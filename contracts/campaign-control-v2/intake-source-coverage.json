@@ -419,13 +419,14 @@
     {
       "id": "meta.receipts",
       "readKey": "sharedReceipt",
-      "locator": "community.meta:raw_receipt:*,deletion_pending:*",
+      "locator": "community.meta:raw_receipt:*,deletion_pending:*,official_account_change_receipt:<operation UUID4>",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "actual acknowledgement/deletion obligation",
+      "positive": "actual acknowledgement/deletion obligation; guarded account-change receipt v1 with matching operation key, lease UUID, work generation, ordered effects and continuous context/dataset snapshots",
       "neutral": "no matching rows",
       "references": [
         "U:lib/community/raw_backfill_runtime.dart:1090",
-        "U:lib/community/capture/server_completed.dart:145"
+        "U:lib/community/capture/server_completed.dart:145",
+        "O:lib/services/account_change_guard.dart"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -652,9 +653,9 @@
     {
       "id": "meta.access",
       "readKey": "sharedAccessEvidence",
-      "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta",
+      "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta,kakao_unlink_asked,kakao_unlink_retry_at",
       "readerOwner": "OWNER",
-      "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API; (S2 round 2) any ownership upload control/snapshot other than the initial allowed/revision-0/empty shape",
+      "positive": "actual denial/revoke/bound capture origin or advanced generation; a stored revocation tombstone is history even if LocalCaptureOrigin.none for current-use API; (S2 round 2) any ownership upload control/snapshot other than the initial allowed/revision-0/empty shape; valid unlink scope and retry records retain their application semantics",
       "neutral": "absent/valid zero numeric revision or proven initial unbound-local default ONLY; revocation tombstone is NOT absent; (D250) access_explicit_denial_v1=kakao_required with its access_denial_revision_v1 integer pair, per creationScope49.intakeValueRules; (D252) the consented-not-linked values in creationScope49.intakeValueRules.consentedNotLinked, ONLY while every link/upload/revoke trace reads absent; (S2 round 2, D252) the three initial ownership_upload values of loginResidue.ownershipUpload, ONLY under its condition",
       "references": [
         "U:lib/community/gate/access_evidence.dart:21",
@@ -662,7 +663,8 @@
         "U:lib/community/sharing/sharing_status.dart:20",
         "U:lib/community/sharing/sharing_status.dart:111",
         "U:lib/community/sharing/sharing_assembly.dart:378",
-        "U:lib/community/ownership/admission.dart:9"
+        "U:lib/community/ownership/admission.dart:9",
+        "U:lib/community/gate/community_gate.dart"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -671,15 +673,16 @@
     {
       "id": "meta.capture_processing",
       "readKey": "sharedJournal",
-      "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*",
+      "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*,v3_activation:<owner UUID>/<dataset SHA-256>,ccjobx:*,ccpass:*,ccpassk:*,ccjobp:*,ccrate:*",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "actual job/status/attempt/scope/reconnect/debt with referenced records; old scopes included",
+      "positive": "actual job/status/attempt/scope/reconnect/debt with referenced records; old scopes included; valid sticky v3 activation is historical sharing evidence; retain supported catchup writer history",
       "neutral": "absent; only exact supported no-job initialized state with no reference may be neutral; (S2 round 2, D252) ingest_status of exactly the cachedIngestStatus shape in loginResidue.ingestStatus, ONLY under its condition",
       "references": [
         "U:lib/community/capture/reconnect_outbox.dart:6",
         "U:lib/community/capture/fine_estimate_resend.dart:21",
         "U:lib/community/consent_catchup.dart:145",
-        "U:lib/community/raw_backfill_runtime.dart:145"
+        "U:lib/community/raw_backfill_runtime.dart:145",
+        "U:lib/community/upload/community_uploader.dart"
       ],
       "scope": "all rows/accounts/scopes in original logical store, including old/inactive namespaces; no current-scope filter",
       "onReadFailure": "unreadable",
@@ -739,7 +742,7 @@
       "readKey": "recoveryHistory",
       "locator": "community.sql:leases",
       "readerOwner": "OWNER",
-      "positive": "recognized shared/consent/upload/change/recovery lease or its pending obligation",
+      "positive": "recognized shared/consent/upload/change/recovery lease or its pending obligation; legacy auth_refresh requires auth:<UUID4> owner and a valid UTC expiry",
       "neutral": "empty table; proven pure personal_sync lease not sharing trace but actual owner exclusion still enforced; unknown lease role rejects",
       "references": [
         "U:lib/community/community_store.dart:72",
@@ -752,9 +755,9 @@
     {
       "id": "sql.retired_campaign",
       "readKey": "recoveryHistory",
-      "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state",
+      "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state; v3_challenge_queue; community.meta:community_auth_generation",
       "readerOwner": "UPLOAD pure reader",
-      "positive": "any retained execution/rec/proof/outcome/reference row; retained does not reactivate removed features",
+      "positive": "any retained execution/rec/proof/outcome/reference row; retained does not reactivate removed features; challenge queue rows include scoped ACK references; unfinished challenges also hold adoption",
       "neutral": "empty supported old schema only; unknown retired format rejects",
       "references": [
         "U:lib/community/campaign/campaign_store.dart:121",
@@ -1392,7 +1395,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "bfc3d9fb0ed597ebd0f995bae68030f5c9375203c1c58fd5f6620ad32c6c9e4e",
+    "documentSha256": "c993eb8ed76294e4f851d4899577f678bb65849683452bcb09661fcea09d48de",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1685,7 +1688,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "80d25baceec07985a4587fbbc65259007f633fd24c27d13c9af60ae848b941a9",
+        "sha256": "34622409ce8825498635739ef5a182c4440eb9a42fc459f2db670710ec96cf8c",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],
@@ -2162,6 +2165,45 @@
           "V275:lib/services/community_auth_service.dart:531"
         ]
       }
+    },
+    "retainedWriterAudit": {
+      "history": "b0a0df6c..d0cf88cf",
+      "grammar": "lib/community/campaign/control/legacy_writer_evidence.dart",
+      "vectors": "test/fixtures/legacy_writer_intake_vectors.json",
+      "readKeys": {
+        "neutral": [
+          "last_status_work_at"
+        ],
+        "sharedJournal": [
+          "v3_activation:<owner>/<dataset>",
+          "ccjobx:*",
+          "ccpass:*",
+          "ccpassk:*",
+          "ccjobp:*",
+          "ccrate:*"
+        ],
+        "sharedReceipt": [
+          "official_account_change_receipt:<operationId>"
+        ],
+        "sharedAccessEvidence": [
+          "kakao_unlink_asked",
+          "kakao_unlink_retry_at",
+          "community_kakao_unlink_probe_v1",
+          "community_writer_registration_block_v1"
+        ],
+        "recoveryHistory": [
+          "community_auth_generation",
+          "v3_challenge_queue",
+          "auth_refresh"
+        ],
+        "personalAccountChangePending": [
+          "community_auth_transition_pending",
+          "capture_preparation_failure_v1",
+          "v3_challenge_queue:receivedPending/responsePending"
+        ]
+      },
+      "policy": "A recognized name requires writer grammar validation. Ordinary intake treats valid shared history as present. Bootstrap folds retained writer evidence into meta_access and retains the unclassified scan. D370 can retain validated history for the verified same owner while pending obligations, malformed values and read failures still block.",
+      "priorCatalogReplay": "Prior catalog digests are used only to match the original canonical read set. Current owner and safety checks still apply. Original native pins and sealed bytes remain exact."
     }
   }
 }

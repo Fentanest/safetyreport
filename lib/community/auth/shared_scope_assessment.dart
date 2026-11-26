@@ -197,6 +197,18 @@ final class SharedScopeAssessment {
                   _scopeOwnerFingerprint(session!.ownerId!)));
   String get scopeStamp =>
       _scopeStamp({'external': _external?.values, 'sql': _sql?.values});
+  bool get canPreserveOfficialScope =>
+      _sql != null && _sql.changeRecord?['remote_disposition'] != 'pending';
+
+  Future<void> requirePreservedOfficialScope(Transaction tx) async {
+    if (!identical(tx.database, _reader.store.db) ||
+        !canPreserveOfficialScope ||
+        _scopeStamp((await _reader._readSql(tx)).values) !=
+            _scopeStamp(_sql!.values)) {
+      throw const AuthFenceWait('local_scope_changed');
+    }
+  }
+
   @override
   String toString() => 'SharedScopeAssessment(${kind.name})';
 }

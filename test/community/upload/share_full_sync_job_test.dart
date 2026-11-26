@@ -189,6 +189,7 @@ void main() {
             for (final row in meta) row['key'] as String: row['value'],
             if (replacement != null) key: jsonEncode(replacement),
           },
+          tables: const [],
           knownMeta: (_) => false,
           leases: await readLegacyProducerLeases(tx),
           knownLease: (_) => true,

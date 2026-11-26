@@ -132,12 +132,21 @@ def scan_sources(sources):
                 if value is not None:
                     funcs.setdefault(name, set()).add(value.split('$', 1)[0] if '$' in value else value)
     local = re.compile(r'(?:final|var|const)\s+(?:String\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\'[^\'\n]*\'|"[^"\n]*")\s*;')
+    conditional_const = re.compile(
+        r"\bconst\s+(?:String\s+)?(\w+)\s*=\s*[^;?]+\?\s*'([^'$]+)'\s*:\s*'([^'$]+)'\s*;"
+    )
     keys, unresolved, kt_files = {}, {}, {}
     for label, path, text in sources:
         if path.endswith('.dart'):
             if 'SharedPreferences' not in text and 'shared_preferences' not in text:
                 continue
             clean = _strip_comments(text)
+            # Resolve a local flavor choice before falling back to a same-named
+            # constant in an unrelated class, such as the SQL auth pending key.
+            local_choices = {
+                name: {first, second}
+                for name, first, second in conditional_const.findall(clean)
+            }
             hits = [(m.end(), m.group(2), m.start()) for m in CALL.finditer(clean)]
             hits += [(m.start(1), 'getKeys.startsWith', m.start()) for m in KEYS_FILTER.finditer(clean)]
             for start, method, at in hits:
@@ -148,7 +157,9 @@ def scan_sources(sources):
                 line = clean.count('\n', 0, at) + 1
                 site = f'{path}:{line}@{label}'
                 resolved = []
-                if kind == 'unresolved':
+                if arg in local_choices:
+                    resolved = [('exact', value) for value in sorted(local_choices[arg])]
+                elif kind == 'unresolved':
                     m = re.fullmatch(r'(?:[A-Za-z_][A-Za-z0-9_]*\.)?([A-Za-z_][A-Za-z0-9_]*)\([^()]*\)', value)
                     if m and m.group(1) in funcs:
                         resolved = [('prefix', v) for v in funcs[m.group(1)]]

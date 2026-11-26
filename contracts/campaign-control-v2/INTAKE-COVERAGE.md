@@ -208,3 +208,25 @@ reported as present and does not by itself block never-bound adoption. Mandatory
 read failures, current account transitions, mismatched binding/identity and F6
 remain rejecting. This exception applies only to intakeReadSet version 2.
 Legacy retry readers / writers retain their existing storage meaning.
+
+## Retained writer records audited for 2.7.9
+
+The ordinary reader and the D370 projection validate the same retained writer
+records. Bootstrap folds this evidence into its existing `meta_access` item.
+The catalog lists the exact families under `creationScope49.retainedWriterAudit`.
+
+- A valid UTC `last_status_work_at` is neutral. A valid `v3_activation` is shared
+  history, including the older format containing only `since`.
+- An official-account-change receipt belongs to the operation UUID in its key.
+  Its lease owner, work generation, effect sequence, and continuous before/after
+  snapshots must match writer grammar. The separate fence change ID is not an
+  operation ID.
+- Historical catchup metadata, auth generation, the auth refresh lease, and
+  terminal challenge rows retain evidence. The challenge queue requires the
+  original column and primary-key shape, and each row requires the stored ACK
+  in its own scope. Incomplete challenges, auth transitions, and unresolved
+  capture preparation hold adoption. A remaining upload migration table also
+  blocks.
+- Unlink throttling, the secure unlink probe, and the secure registration block
+  retain their access semantics. Bootstrap and intake do not consume these
+  records.

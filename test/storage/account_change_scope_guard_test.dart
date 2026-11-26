@@ -11,8 +11,14 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -199,4 +205,122 @@ void main() {
       await CommunityStore.closeForTest(community.path);
     }
   }, timeout: const Timeout(Duration(seconds: 60)));
+  test(
+    'same configured account preserves shared state and all 2625 reports',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'account-local',
+        'native_config_generation': 7,
+      });
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      addTearDown(() => CommunityStore.closeForTest(store.path));
+      final provider = ReportProvider();
+      addTearDown(provider.dispose);
+      SharingScope.install(
+        SharingStatusService(
+          serverCheck: () async => throw StateError('Unexpected remote check'),
+        ),
+      );
+      addTearDown(SharingScope.resetForTest);
+
+      await provider.init();
+      await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+      await LocalDbService.setMeta(LocalDbService.officialRestartKey, 'true');
+      final db = await LocalDbService.db;
+      final batch = db.batch();
+      for (var i = 0; i < 2625; i++) {
+        batch.insert('reports', {'ID': 'fixture-$i', '신고내용': '시험 자료 $i'});
+      }
+      await batch.commit(noResult: true);
+      final reports = await db.query('reports', orderBy: 'ID');
+      final fields = {
+        'contributor_fingerprint': 'a' * 32,
+        'dataset_key': 'b' * 64,
+        'connection_id': newUuidV4(),
+        'consent_grant_id': newUuidV4(),
+        'writer_epoch': 1,
+      };
+      await store.setContext(fields);
+      await store.setMeta('work_generation', '5');
+      await SyncOperationAdmission.runAccountChange(
+        (guard) => guard.write('fixture', guard.deactivate),
+        null,
+        openStore: () async => store,
+        refreshScope: () async {},
+        checkMemory: () {},
+      );
+      await store.setContext(fields);
+      await store.setMeta('access_denial_revision_v1', '9');
+      await store.setMeta('access_explicit_denial_v1', 'reauth_required');
+      final before = await store.db.query('meta', orderBy: 'key');
+      final context = await store.context();
+      final receipt = before.singleWhere(
+        (r) =>
+            (r['key'] as String).startsWith('official_account_change_receipt:'),
+      );
+      final classified = classifyLegacyProducerRows(
+        meta: {receipt['key'] as String: receipt['value']},
+        knownMeta: (_) => false,
+        leases: const [],
+        collectedSql: const {},
+        failedCollectedReads: const {},
+        knownLease: (_) => false,
+      );
+      expect(classified.writers.receipt, RecoveryIntakeReadStatus.present);
+      expect(context?['state'], 'active');
+
+      await provider.prepareStandaloneAccount('  ACCOUNT-LOCAL  ');
+
+      expect(await store.db.query('meta', orderBy: 'key'), before);
+      expect(await store.context(), context);
+      expect(await store.db.query('leases'), isEmpty);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+        'true',
+      );
+      expect(await LocalDbService.dbOwner(), '910001');
+      expect(
+        await (await LocalDbService.db).query('reports', orderBy: 'ID'),
+        reports,
+      );
+    },
+  );
+
+  test(
+    'same account refuses a configuration ABA before owner admission',
+    () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setInt('native_config_generation', 7);
+      await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      addTearDown(() => CommunityStore.closeForTest(store.path));
+      var checked = 0;
+      final reader = fakeScopeReader(
+        readSelection: () async {
+          if (++checked == 5) await prefs.setInt('native_config_generation', 9);
+          return const SharedSelectionEvidence(
+            mayQueryServer: false,
+            hadValidConsent: false,
+          );
+        },
+      );
+      await expectLater(
+        LocalDbService.prepareOfficialAccountChange(
+          scopeRoot: '${dir.path}/scope',
+          resetRequired: false,
+          targetUsername: 'account-local',
+          existingAccountRevision: 7,
+          requestRestart: true,
+          scopeReader: reader,
+        ),
+        throwsA(isA<AccountChangeFailure>()),
+      );
+      expect(await store.meta(sharedScopeChangeRecordKey), isNull);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+        isNull,
+      );
+    },
+  );
 }

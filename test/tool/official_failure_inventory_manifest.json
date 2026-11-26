@@ -332,7 +332,7 @@
     "test": "failed preparation clears another account session"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#c496d19b9464",
+    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#508b090b819b",
     "disposition": "reviewed_owner",
     "reason": "계정 준비 실패를 다시 던진다. 설정과 저장된 세션이 같은 계정을 가리킬 때만 세션을 보존하고, 나머지 후보 자격은 정리한다.",
     "owner": "ReportProvider.prepareStandaloneAccount",
@@ -2176,7 +2176,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#2d69f09f9852",
+    "id": "lib/services/control_bootstrap_inspection.dart#<library>.inspectControlBootstrapSources#reach-catch#0#985f4065ff65",
     "disposition": "no_official_transport",
     "reason": "공유 부트스트랩용 로컬 설정 기록 판독이다. 손상이나 판독 오류를 기존 설치의 흔적 부재로 바꾸지 않는다.",
     "owner": "<library>.inspectControlBootstrapSources",

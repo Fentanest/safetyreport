@@ -1444,10 +1444,27 @@ class ReportProvider with ChangeNotifier {
       if (candidate.isEmpty) {
         throw ForeignDatabaseException('안전신문고 로그인 계정을 확인하지 못했어요.');
       }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      checkScope();
+      final configured = _standaloneUsername.trim().toLowerCase();
+      final saved = prefs.getString(AppPrefsKeys.standaloneUsername);
+      final sameExistingAccount =
+          !wasDemo &&
+          _appMode == AppMode.standalone &&
+          configured.isNotEmpty &&
+          previous == configured &&
+          configured == candidate &&
+          saved?.trim().toLowerCase() == configured &&
+          prefs.getString(AppPrefsKeys.appMode) == AppMode.standalone.name &&
+          prefs.getBool(AppPrefsKeys.standaloneDemoMode) != true;
       final attempt = RuntimeDiagnostics.nextCall();
       final restart = await LocalDbService.prepareOfficialAccountChange(
         diagnosticAttempt: attempt,
         resetRequired: localReset,
+        existingAccountRevision: sameExistingAccount
+            ? prefs.getInt('native_config_generation') ?? 0
+            : null,
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
@@ -1462,7 +1479,12 @@ class ReportProvider with ChangeNotifier {
             rethrow;
           }
         },
-        checkMemoryScope: checkScope,
+        checkMemoryScope: () {
+          checkScope();
+          if (credentials != StandaloneAuthService.credentialGeneration) {
+            throw const AccountChangeFailure('credentials_changed');
+          }
+        },
         releaseBinding: releaseOfficialAccount,
         confirmReset: confirmAccountReset,
         // 공유 판정용 scopeReader: OWNER 공용 로컬 증거 + 엄격 세션 읽기.

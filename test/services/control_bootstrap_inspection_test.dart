@@ -29,6 +29,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 class _OptionsGatedPlatform extends FlutterSecureStoragePlatform
     with MockPlatformInterfaceMixin {
   bool? sawResetOnError;
+  bool failReadAll = false;
 
   @override
   Future<void> write({
@@ -68,7 +69,10 @@ class _OptionsGatedPlatform extends FlutterSecureStoragePlatform
   @override
   Future<Map<String, String>> readAll({
     required Map<String, String> options,
-  }) async => {};
+  }) async {
+    if (failReadAll) throw StateError('synthetic secure storage read failure');
+    return {};
+  }
 }
 
 void main() {
@@ -1171,6 +1175,21 @@ void main() {
       scopeRoot: scopeRootPath,
     );
     expect(badPersonal2.datasetExchange.state, BootstrapItemState.malformed);
+  });
+
+  test('writer secure enumeration failure leaves bootstrap evidence unreadable', () async {
+    final path = await seedCommunity(auth: false, contextActive: false);
+    final platform = FlutterSecureStoragePlatform.instance;
+    FlutterSecureStoragePlatform.instance = _OptionsGatedPlatform()
+      ..failReadAll = true;
+    addTearDown(() => FlutterSecureStoragePlatform.instance = platform);
+
+    final result = await inspectControlBootstrapSources(
+      communityPath: path,
+      scopeRoot: scopeRootPath,
+    );
+    expect(result.secureSession.state, BootstrapItemState.unreadable);
+    expect(result.inventoryUnclassified.state, BootstrapItemState.unreadable);
   });
 
   test('producer projection preserves the ordinary bootstrap residue', () async {

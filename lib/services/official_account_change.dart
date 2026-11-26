@@ -8,6 +8,7 @@ class _OfficialAccountChange {
     int? diagnosticAttempt,
     required bool resetRequired,
     required String targetUsername,
+    int? existingAccountRevision,
     required bool allowCompletedRecovery,
     required bool requestRestart,
     Future<bool> Function()? confirmReset,
@@ -103,7 +104,15 @@ class _OfficialAccountChange {
     final initialPending = await LocalDbService.getMeta(
       LocalDbService.officialChangePendingKey,
     );
-    final initialPhase = await _phase();
+    final initialPhaseRaw = await LocalDbService.getMeta(
+      LocalDbService.officialChangePhaseKey,
+    );
+    final initialPhase = _parsePhase(initialPhaseRaw);
+    final initialOwner = await LocalDbService.dbOwner();
+    final initialOwnerChange = await LocalDbService.getMeta(
+      LocalDbService.localOwnerChangeCommitKey,
+    );
+    final initialLocal = gateAssessment.local;
     // 업그레이드 전 미완료 변경(구 phase + fence 기록 없음)은 구 회복 경로로
     // 그대로 끝낸다. 새 fence는 personal pending을 wait하므로 구 작업을
     // 덮을 수 없고, 버리면 자료가 잠긴다. 신규 phase는 항상 fence_change_id를
@@ -117,6 +126,7 @@ class _OfficialAccountChange {
         await _noSharedChangeRecord(probeStore);
     // 새 변경은 fence가 먼저다. 구 미완료는 위 shim으로만 간다.
     final useFence = !legacyInflight;
+    var preserveLocalScope = false;
     void memory() {
       if (!identical(authState, auth.state.value) ||
           auth.accountIdentityRevision != authRevision) {
@@ -127,6 +137,14 @@ class _OfficialAccountChange {
 
     Future<void> refresh() async {
       memory();
+      if (preserveLocalScope &&
+          (await LocalDbService.getDbPath() != path ||
+              await DatabaseFiles.identity(File(path)) !=
+                  initialLocal?.databaseIdentity ||
+              await LocalOwnerChange._hasJournal(path) ||
+              await LocalOwnerChange._hasExchange(path))) {
+        throw const AccountChangeFailure('identity_changed');
+      }
       // 게이트와 같은 로컬 기준 + 판정 종류를 대조한다. 세션 출현·소실과 로컬 주인
       // 변경(재확인 포함, A→B→A 되돌림 포함)이 있으면 진행을 버린다.
       // 읽기 실패를 다른 모드로 바꾸지 않는다(없으면 그대로 없음).
@@ -143,6 +161,9 @@ class _OfficialAccountChange {
         return;
       }
       final now = await readerFactory(probeStore).assess();
+      if (preserveLocalScope && now.scopeStamp != gateAssessment.scopeStamp) {
+        throw const AccountChangeFailure('identity_changed');
+      }
       // 세션 자체가 바뀌어도 버린다. 판정 종류가 우연히 같아(presentStable 유지)
       // 종류 대조를 통과해도 주인·인스턴스가 다르면 다른 공유 상태다.
       // 우리 revocation·공유 effect는 세션 키를 쓰지 않으므로 이 셋은 바뀌지 않는다.
@@ -253,6 +274,21 @@ class _OfficialAccountChange {
             remote ||
             (initialPhase?['stage'] == 'completed' &&
                 initialPhase?['target'] != target));
+    if (existingAccountRevision != null &&
+        existingAccountRevision != initialLocal?.configurationRevision) {
+      throw const AccountChangeFailure('configuration_changed');
+    }
+    preserveLocalScope =
+        existingAccountRevision != null &&
+        retiredSessionError == null &&
+        !sharedMode &&
+        !remote &&
+        !resetRequired &&
+        initialOwner == kakao &&
+        initialOwnerChange == null &&
+        initialPending == null &&
+        initialPhaseRaw == null &&
+        gateAssessment.canPreserveOfficialScope;
     AccountChangePreparation? preparation;
     File? privateBackup;
     AccountRecoveryAttempt? recoveryAttempt;
@@ -413,6 +449,40 @@ class _OfficialAccountChange {
 
       final result = await SyncOperationAdmission.runAccountChange<bool?>(
         (guard) async {
+          if (preserveLocalScope) {
+            return LocalDbService._withFileExclusive(() async {
+              await guard.check();
+              final d = await LocalDbService.db;
+              final local = await LocalDbService.readLocalSharedEvidence();
+              if (!mapEquals(local.values, initialLocal!.values) ||
+                  await LocalDbService.dbOwner() != initialOwner) {
+                throw const AccountChangeFailure('identity_changed');
+              }
+              await _personal(
+                guard,
+                d,
+                'owner',
+                (tx) async {
+                  final pinned = {
+                    LocalDbService.officialChangePhaseKey: initialPhaseRaw,
+                    LocalDbService.officialChangePendingKey: initialPending,
+                    LocalDbService.localOwnerChangeCommitKey: initialOwnerChange,
+                    LocalDbService.kakaoMemberMetaKey: initialOwner,
+                  };
+                  for (final entry in pinned.entries) {
+                    if (await _readMeta(tx, entry.key) != entry.value) {
+                      throw const AccountChangeFailure('phase_changed');
+                    }
+                  }
+                  await _recordOwner(tx, kakao, requestRestart);
+                },
+                validate: gateAssessment.requirePreservedOfficialScope,
+              );
+              await guard.check();
+              return await _readMeta(d, LocalDbService.officialRestartKey) ==
+                  'true';
+            }, recoverOwnerChange: false);
+          }
           RemoteBindingDisposition? revocationDisposition;
           if (!sharedMode && useFence) {
             final attempt = await readerFactory(guard.store).assess();
@@ -515,16 +585,12 @@ class _OfficialAccountChange {
                     remote ||
                     pending != null ||
                     completedTargetChanged)) {
-                  await _personal(guard, d, 'owner', (tx) async {
-                    await _meta(tx, LocalDbService.kakaoMemberMetaKey, kakao);
-                    if (requestRestart) {
-                      await _meta(
-                        tx,
-                        LocalDbService.officialRestartKey,
-                        'true',
-                      );
-                    }
-                  });
+                  await _personal(
+                    guard,
+                    d,
+                    'owner',
+                    (tx) => _recordOwner(tx, kakao, requestRestart),
+                  );
                   await guard.check();
                   return await LocalDbService.getMeta(
                         LocalDbService.officialRestartKey,
@@ -744,6 +810,7 @@ class _OfficialAccountChange {
           );
         },
         null,
+        openStore: preserveLocalScope ? () async => probeStore : null,
         refreshScope: refresh,
         checkMemory: memory,
         heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
@@ -867,6 +934,10 @@ class _OfficialAccountChange {
     final raw = database == null
         ? await LocalDbService.getMeta(LocalDbService.officialChangePhaseKey)
         : await _readMeta(database, LocalDbService.officialChangePhaseKey);
+    return _parsePhase(raw);
+  }
+
+  static Map<String, dynamic>? _parsePhase(String? raw) {
     if (raw == null) return null;
     try {
       final p = (jsonDecode(raw) as Map).cast<String, dynamic>();
@@ -997,12 +1068,25 @@ class _OfficialAccountChange {
     }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
+  static Future<void> _recordOwner(
+    Transaction tx,
+    String kakao,
+    bool requestRestart,
+  ) async {
+    await _meta(tx, LocalDbService.kakaoMemberMetaKey, kakao);
+    if (requestRestart) {
+      await _meta(tx, LocalDbService.officialRestartKey, 'true');
+    }
+  }
+
   static Future<void> _personal(
     AccountChangeGuard g,
     Database d,
     String step,
-    Future<void> Function(Transaction personalTx) body,
-  ) => g.write(step, (communityTx) async {
+    Future<void> Function(Transaction personalTx) body, {
+    Future<void> Function(Transaction)? validate,
+  }) => g.write(step, (communityTx) async {
+    await validate?.call(communityTx);
     await d.transaction((personalTx) async {
       await body(personalTx);
       await g.check(communityTx: communityTx); // Never pass personalTx here.

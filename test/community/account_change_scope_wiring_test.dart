@@ -120,7 +120,9 @@ void main() {
     ).readAsStringSync();
     final at = src.indexOf('prepareOfficialAccountChange(');
     expect(at, greaterThanOrEqualTo(0));
-    final call = src.substring(at, at + 1500);
+    final end = src.indexOf('\n      );', at);
+    expect(end, greaterThan(at));
+    final call = src.substring(at, end);
     expect(call, contains('scopeReader:'));
     expect(call, contains('CommunityWiring.sharedScopeReaderFor'));
     expect(call, contains('LocalDbService.readLocalSharedEvidence'));

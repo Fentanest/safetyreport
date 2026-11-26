@@ -664,3 +664,17 @@ parser/genesis write path;first-stage create→recorded file-identity interval;c
 backup/import exclusion entry points;iOS identity/root/transfer support. Fix in their
 exclusive implementation files before claiming coverage. No new public $defs/RPC,
 key generation,source nonce,server protocol or numbered scenario is needed.
+
+### Retained writer history and same-owner intake
+
+Use the shared writer grammar for retained SQL and secure evidence. Ordinary
+intake treats readable sharing history as positive. D370 retains readable history
+when the Android owner is independently verified. Malformed rows, failed reads,
+and unresolved transitions still block admission. The adoption transaction
+rechecks the recorded writers in the current SQL snapshot. The existing unlink
+and registration paths remain responsible for interpreting those secure records.
+
+Prior catalog replay substitutes only a previously supported catalog digest
+when comparing the original canonical read set. Always apply current ownership
+and safety checks. Native origin pins and sealed observations keep their
+original bytes.

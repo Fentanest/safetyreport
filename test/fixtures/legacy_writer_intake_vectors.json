@@ -1,0 +1,186 @@
+{
+  "meta": {
+    "last_status_work_at": "2026-10-22T04:00:00.000Z",
+    "v3_activation:550e8400-e29b-41d4-a716-446655440000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+      "since": "2026-10-22T04:00:00.000Z",
+      "contributor_fingerprint": "9861f4d1f4215c86ad738cb08b77dca5"
+    },
+    "official_account_change_receipt:0f8fad5b-d9cb-469f-a165-70867728950e": {
+      "v": 1,
+      "operation_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "owner": "607b9308-af31-4747-9644-4f3e7b1217a5",
+      "generation": "7",
+      "effects": [
+        {
+          "effect": "deactivated",
+          "before": null,
+          "after": {
+            "contributor_fingerprint": null,
+            "connection_id": null,
+            "writer_epoch": null,
+            "dataset_key": null,
+            "consent_grant_id": null,
+            "policy_version": null,
+            "consent_text_sha256": null,
+            "source_app": null,
+            "source_mode": null,
+            "verified_at": null,
+            "id": 1,
+            "state": "inactive",
+            "inactive_reason": "official_account_change"
+          },
+          "before_dataset": "8f0cb022-70e1-43c5-8425-121609431017",
+          "after_dataset": "8f0cb022-70e1-43c5-8425-121609431017"
+        },
+        {
+          "effect": "dataset_rotated",
+          "before": {
+            "contributor_fingerprint": null,
+            "connection_id": null,
+            "writer_epoch": null,
+            "dataset_key": null,
+            "consent_grant_id": null,
+            "policy_version": null,
+            "consent_text_sha256": null,
+            "source_app": null,
+            "source_mode": null,
+            "verified_at": null,
+            "id": 1,
+            "state": "inactive",
+            "inactive_reason": "official_account_change"
+          },
+          "after": {
+            "contributor_fingerprint": null,
+            "connection_id": null,
+            "writer_epoch": null,
+            "dataset_key": null,
+            "consent_grant_id": null,
+            "policy_version": null,
+            "consent_text_sha256": null,
+            "source_app": null,
+            "source_mode": null,
+            "verified_at": null,
+            "id": 1,
+            "state": "inactive",
+            "inactive_reason": "official_account_change"
+          },
+          "before_dataset": "8f0cb022-70e1-43c5-8425-121609431017",
+          "after_dataset": "607b9308-af31-4747-9644-4f3e7b1217a5"
+        }
+      ]
+    },
+    "kakao_unlink_asked": {
+      "scope": "bbbbbbbbbbbbbbbb",
+      "at": 1792641600000
+    },
+    "kakao_unlink_retry_at": "1792641600000",
+    "community_auth_generation": "2",
+    "ccpass:c0f417f1279a8eaca121bc33d7283459#1": {
+      "v": 3,
+      "ver": 3,
+      "binding": {
+        "owner_id": "550e8400-e29b-41d4-a716-446655440000",
+        "fp": "9861f4d1f4215c86ad738cb08b77dca5",
+        "dataset": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "local": "8f0cb022-70e1-43c5-8425-121609431017",
+        "connection": "607b9308-af31-4747-9644-4f3e7b1217a5",
+        "epoch": 1,
+        "grant": "0f8fad5b-d9cb-469f-a165-70867728950e"
+      },
+      "job": "consent_catchup:9861f4d1f4215c86ad738cb08b77dca5:0f8fad5b-d9cb-469f-a165-70867728950e:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "phase": "done",
+      "cursor": "",
+      "count": 0,
+      "rebind_done": true,
+      "created_at": "2026-10-22T04:00:00.000Z",
+      "handoff": "campaign_already_complete"
+    },
+    "ccpassk:c0f417f1279a8eaca121bc33d7283459": "1",
+    "ccrate:bea2dbfe7925691a62d9138bb809594c194925b4e623a5c4bd004df77439298b": {
+      "rolls": [
+        1792641600000
+      ],
+      "due": 1792642200000
+    },
+    "ccjobx:8bec711ba0ca2c85d216826837120aca": {
+      "v": 3,
+      "ver": 1,
+      "state": "superseded_by_grant",
+      "by": "newer_grant",
+      "at": "2026-10-22T04:00:00.000Z"
+    },
+    "ccjobp:8bec711ba0ca2c85d216826837120aca": [
+      "c0f417f1279a8eaca121bc33d7283459#1"
+    ]
+  },
+  "pending": {
+    "capture_preparation_failure_v1": {
+      "code": "capture_dataset_move_mismatch",
+      "at": "2026-10-22T04:00:00.000Z"
+    },
+    "community_auth_transition_pending": {
+      "v": 1,
+      "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "generation": "2"
+    }
+  },
+  "secure": {
+    "community_kakao_unlink_probe_v1": {
+      "v": 1,
+      "user_id": "550e8400-e29b-41d4-a716-446655440000",
+      "login_instance": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "stage": "ask",
+      "access_token": "synthetic-fixture"
+    },
+    "community_writer_registration_block_v1": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "lease": {
+    "name": "auth_refresh",
+    "owner": "auth:0f8fad5b-d9cb-469f-a165-70867728950e",
+    "until": "2026-10-22T04:00:00.000Z"
+  },
+  "challengeDdl": "CREATE TABLE IF NOT EXISTS v3_challenge_queue(scope TEXT NOT NULL,challenge_id TEXT NOT NULL,upload_request_id TEXT NOT NULL,challenge TEXT NOT NULL,ack TEXT NOT NULL,state TEXT NOT NULL,received_request_id TEXT,attempt INTEGER NOT NULL DEFAULT 0,next_due_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,owner TEXT,epoch INTEGER NOT NULL DEFAULT 0,lease_until_ms INTEGER NOT NULL DEFAULT 0,outcome TEXT,finalized INTEGER NOT NULL DEFAULT 0,last_error TEXT,received_failures INTEGER NOT NULL DEFAULT 0,request_resets INTEGER NOT NULL DEFAULT 0,created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,PRIMARY KEY(scope,challenge_id))",
+  "challenge": {
+    "id": "607b9308-af31-4747-9644-4f3e7b1217a5",
+    "account_id": "550e8400-e29b-41d4-a716-446655440000",
+    "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "connection_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "key_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "targets": [
+      {
+        "source_report_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "baseline_revision": 1
+      }
+    ],
+    "comparator_version": "1",
+    "issued_at": "2026-10-22T04:00:00.000Z",
+    "expires_at": "2026-10-22T05:00:00.000Z",
+    "nonce": "fixture",
+    "policy_epoch": 1,
+    "mode": "observe",
+    "score_generation": 1
+  },
+  "ack": {
+    "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+    "challenge": {
+      "id": "607b9308-af31-4747-9644-4f3e7b1217a5",
+      "account_id": "550e8400-e29b-41d4-a716-446655440000",
+      "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "connection_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "key_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+      "targets": [
+        {
+          "source_report_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "baseline_revision": 1
+        }
+      ],
+      "comparator_version": "1",
+      "issued_at": "2026-10-22T04:00:00.000Z",
+      "expires_at": "2026-10-22T05:00:00.000Z",
+      "nonce": "fixture",
+      "policy_epoch": 1,
+      "mode": "observe",
+      "score_generation": 1
+    }
+  }
+}

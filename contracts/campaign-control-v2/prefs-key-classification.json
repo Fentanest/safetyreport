@@ -241,6 +241,16 @@
       ]
     },
     {
+      "key": "export_storage_notice",
+      "match": "exact",
+      "class": "app",
+      "reason": "빌드 flavor별 파일 저장 권한 안내 표식. 공유 설정이나 인증을 담지 않는다.",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:41@worktree",
+        "packages/app_file_storage/lib/src/public_files.dart:80@worktree"
+      ]
+    },
+    {
       "key": "fileManager.ascending",
       "match": "exact",
       "class": "app",
@@ -288,6 +298,33 @@
       "sites": [
         "lib/services/local_owner/direct_kakao_owner.dart:328@hotfix/2.7.7-kakao-link",
         "lib/services/local_owner/owner_change.dart:897@hotfix/2.7.7-kakao-link"
+      ]
+    },
+    {
+      "key": "local_owner_import_ticket_gen_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "이전 직접 카카오 주인 확인이 발급한 일회용 개인 자료 가져오기 티켓의 일부. 공유 이력이나 공유 인증 근거로 쓰지 않는다.",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:131@blob:94c5a531"
+      ]
+    },
+    {
+      "key": "local_owner_import_ticket_owner_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "이전 직접 카카오 주인 확인이 발급한 일회용 개인 자료 가져오기 티켓의 일부. 공유 이력이나 공유 인증 근거로 쓰지 않는다.",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:130@blob:94c5a531"
+      ]
+    },
+    {
+      "key": "local_owner_import_ticket_v1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "이전 직접 카카오 주인 확인이 발급한 일회용 개인 자료 가져오기 티켓의 일부. 공유 이력이나 공유 인증 근거로 쓰지 않는다.",
+      "sites": [
+        "lib/services/local_owner/direct_kakao_owner.dart:129@blob:94c5a531"
       ]
     },
     {
@@ -554,6 +591,16 @@
       "sites": [
         "lib/providers/report_provider.dart:1024@30ad44d6",
         "lib/providers/report_provider.dart:1513@30ad44d6"
+      ]
+    },
+    {
+      "key": "staging_export_storage_notice",
+      "match": "exact",
+      "class": "app",
+      "reason": "빌드 flavor별 파일 저장 권한 안내 표식. 공유 설정이나 인증을 담지 않는다.",
+      "sites": [
+        "packages/app_file_storage/lib/src/public_files.dart:41@worktree",
+        "packages/app_file_storage/lib/src/public_files.dart:80@worktree"
       ]
     },
     {

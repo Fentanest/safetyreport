@@ -61,6 +61,13 @@ const _unreadable = BootstrapItem(BootstrapItemState.unreadable);
 const _malformed = BootstrapItem(BootstrapItemState.malformed);
 const _present = BootstrapItem(BootstrapItemState.present);
 
+BootstrapItem _withWriterEvidence(
+  BootstrapItem original,
+  BootstrapItem candidate,
+) => candidate.state == BootstrapItemState.absent
+    ? original
+    : _combineEvidence({'existing': original, 'writer_history': candidate});
+
 // 계약 4.3 inventory.unclassified용 알려진 집합. 출처는 주석의 파일:줄이다.
 // 여기에 없는 community 표·meta 키·secure community_* 키는 reject(malformed).
 // 다른 갈래가 새 표·키를 만들면 이 집합도 함께 갱신해야 한다.
@@ -114,6 +121,7 @@ const _knownCommunityTables = {
   'campaign_attempt_items',
   'campaign_attempt_source',
   'campaign_reconcile_rec',
+  legacyChallengeTable,
 };
 
 /// community.db meta에 코드·계약이 적는 키(정확히 일치).
@@ -1284,6 +1292,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
               tx,
               meta: meta,
               leases: leases,
+              tables: communityTables,
               knownMeta: (key) =>
                   _knownCommunityMetaKeys.contains(key) ||
                   _knownCommunityMetaPrefixes.any(key.startsWith),
@@ -1365,6 +1374,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
             final name = r['name'];
             if (name is! String) {
               unknown = true;
+              continue;
+            }
+            if (name == 'auth_refresh') {
+              // The snapshot above validates owner and expiry together.
               continue;
             }
             if (_isSharedLease(name)) {
@@ -1573,6 +1586,12 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     final all = await secure.readAll();
     secureKeys = all.keys.toList();
     secureKeysOk = true;
+    metaAccess = _withWriterEvidence(
+      metaAccess,
+      BootstrapItem(
+        BootstrapItemState.values.byName(readLegacyWriterSecure(all).name),
+      ),
+    );
     bool validSlotObject(String raw, {bool requireScopeValue = false}) {
       try {
         final decoded = jsonDecode(raw);
@@ -1660,17 +1679,19 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     final unknownMeta = [
       for (final k in communityMetaKeys)
         if (!_knownCommunityMetaKeys.contains(k) &&
-            !_knownCommunityMetaPrefixes.any(k.startsWith))
+            !_knownCommunityMetaPrefixes.any(k.startsWith) &&
+            !isClassifiedLegacyWriterMeta(k))
           k,
     ];
     var unknownSecure = 0;
     for (final k in secureKeys) {
       if (!k.startsWith('community_')) continue;
-      if (_knownSecureKeys.contains(k)) continue;
+      if (_knownSecureKeys.contains(k) || isLegacyWriterSecureKey(k)) continue;
       if (_knownSecurePrefixes.any(k.startsWith)) continue;
       unknownSecure++;
     }
-    if (unknownTables.isNotEmpty ||
+    if (communityTables.any(legacyMigrationStagingTables.contains) ||
+        unknownTables.isNotEmpty ||
         unknownMeta.isNotEmpty ||
         unknownSecure > 0) {
       inventoryUnclassified = BootstrapItem(BootstrapItemState.malformed, {
@@ -1683,6 +1704,19 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     }
   } catch (_) {
     inventoryUnclassified = _unreadable;
+  }
+
+  final writers = producerInventory.writers;
+  final writerState = BootstrapItemState.values.byName(combineLegacyReads([
+    writers.journal,
+    writers.receipt,
+    writers.access,
+    writers.recovery,
+    writers.pending,
+    writers.neutral,
+  ]).name);
+  if (communityCatalogOk) {
+    metaAccess = _withWriterEvidence(metaAccess, BootstrapItem(writerState));
   }
 
   final valuesForStamp = {

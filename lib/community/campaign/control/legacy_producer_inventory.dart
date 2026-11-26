@@ -1,11 +1,16 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart' show sha256;
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:sqflite/sqflite.dart';
 
 import '../../backfill_progress.dart' show ProgressStates;
 import '../../sharing/sharing_status.dart';
 import '../../v3/normal_observation.dart' show normalObservationColumns;
+import '../../v3/wire.dart' show v3Hash;
 import 'control_recovery_types.dart';
+
+part 'legacy_writer_evidence.dart';
 
 const _absent = RecoveryIntakeReadStatus.absent;
 const _present = RecoveryIntakeReadStatus.present;
@@ -17,6 +22,7 @@ typedef LegacyProducerInventory = ({
   RecoveryIntakeReadStatus sharedAccessEvidence,
   RecoveryIntakeReadStatus recoveryHistory,
   RecoveryIntakeReadStatus unclassified,
+  LegacyWriterEvidence writers,
 });
 
 const unreadableLegacyProducerInventory = (
@@ -24,6 +30,7 @@ const unreadableLegacyProducerInventory = (
   sharedAccessEvidence: _unreadable,
   recoveryHistory: _unreadable,
   unclassified: _unreadable,
+  writers: _unreadableWriters,
 );
 
 final _cloud = RegExp(
@@ -187,11 +194,7 @@ bool _collected(String source, Object? raw, Map<String, Object?>? sql) {
 }
 
 RecoveryIntakeReadStatus _merge(RecoveryIntakeReadStatus current, bool valid) =>
-    current == _unreadable
-    ? current
-    : valid && current != _malformed
-    ? _present
-    : _malformed;
+    combineLegacyReads([current, valid ? _present : _malformed]);
 
 /// Classifies historical producer rows alongside the unchanged ordinary intake.
 /// The projection is private evidence and grants no authority.
@@ -202,15 +205,35 @@ LegacyProducerInventory classifyLegacyProducerRows({
   required Map<String, Map<String, Object?>?> collectedSql,
   required Set<String> failedCollectedReads,
   required bool Function(String) knownLease,
+  RecoveryIntakeReadStatus challengeRecovery = _absent,
+  RecoveryIntakeReadStatus challengePending = _absent,
 }) {
   var journal = _absent;
   var access = _absent;
   var recovery = leases == null ? _unreadable : _absent;
   var residual = _absent;
+  final writers = {
+    _WriterKind.recovery: challengeRecovery,
+    _WriterKind.pending: challengePending,
+  };
+  void addWriter(_WriterKind kind, RecoveryIntakeReadStatus state) {
+    writers[kind] = combineLegacyReads([writers[kind] ?? _absent, state]);
+  }
+
   for (final MapEntry(:key, :value) in meta.entries) {
     final cloud = _cloud.firstMatch(key);
     final job = _job.firstMatch(key);
-    if (const {
+    final kind = _writerKind(key);
+    if (kind != null) {
+      addWriter(
+        kind,
+        !_validWriterMeta(key, value, meta)
+            ? _malformed
+            : kind == _WriterKind.neutral
+            ? _absent
+            : _present,
+      );
+    } else if (const {
       'raw_backfill_unstick',
       'raw_backfill_pace',
       'raw_backfill_progress_call',
@@ -252,7 +275,7 @@ LegacyProducerInventory classifyLegacyProducerRows({
       final source = job[2];
       final scope = job[1]!;
       journal = failedCollectedReads.contains(key)
-          ? _unreadable
+          ? combineLegacyReads([journal, _unreadable])
           : _merge(
               journal,
               source == null
@@ -269,6 +292,13 @@ LegacyProducerInventory classifyLegacyProducerRows({
     final owner = row['owner'];
     if (name is! String) {
       residual = _malformed;
+      continue;
+    }
+    if (name == 'auth_refresh') {
+      addWriter(
+        _WriterKind.recovery,
+        validLegacyAuthRefreshLease(row) ? _present : _malformed,
+      );
       continue;
     }
     final probe = _matches(_probe, name);
@@ -300,6 +330,14 @@ LegacyProducerInventory classifyLegacyProducerRows({
     sharedAccessEvidence: access,
     recoveryHistory: recovery,
     unclassified: residual,
+    writers: (
+      journal: writers[_WriterKind.journal] ?? _absent,
+      receipt: writers[_WriterKind.receipt] ?? _absent,
+      access: writers[_WriterKind.access] ?? _absent,
+      recovery: writers[_WriterKind.recovery] ?? _absent,
+      pending: writers[_WriterKind.pending] ?? _absent,
+      neutral: writers[_WriterKind.neutral] ?? _absent,
+    ),
   );
 }
 
@@ -308,6 +346,7 @@ LegacyProducerInventory classifyLegacyProducerRows({
 Future<LegacyProducerInventory> readLegacyProducerRows(
   DatabaseExecutor db, {
   required Map<String, Object?> meta,
+  required List<String> tables,
   required bool Function(String) knownMeta,
   required List<Map<String, Object?>>? leases,
   required bool Function(String) knownLease,
@@ -330,12 +369,15 @@ Future<LegacyProducerInventory> readLegacyProducerRows(
       failedReads.add(key);
     }
   }
+  final challenge = await _readLegacyChallenges(db, tables);
   return classifyLegacyProducerRows(
     meta: meta,
     knownMeta: knownMeta,
     leases: leases,
     collectedSql: collectedSql,
     failedCollectedReads: failedReads,
+    challengeRecovery: challenge.recovery,
+    challengePending: challenge.pending,
     knownLease: knownLease,
   );
 }
@@ -348,4 +390,12 @@ Future<List<Map<String, Object?>>?> readLegacyProducerLeases(
   } on DatabaseException {
     return null;
   }
+}
+
+bool validLegacyAuthRefreshLease(Map<String, Object?> row) {
+  final owner = row['owner'];
+  return owner is String &&
+      owner.startsWith('auth:') &&
+      _matches(_uuid, owner.substring('auth:'.length)) &&
+      _storedUtcMillis(row['until']);
 }

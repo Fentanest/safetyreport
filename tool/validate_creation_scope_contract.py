@@ -18,6 +18,25 @@ assert a['creationRecord']['storageFormatVersion']==1 and a['creationRecord']['s
 assert a['creationRecord']['phases']==['PREPARED','SQL_PREPARED','PUBLISHED','ACTIVATING','ACTIVATED']
 assert a['remainingGates']  # physical namespace/wiring not falsely claimed implemented
 assert len(c['sources'])==68 and len(s['x-sourceEvidenceRules']['readKeys'])==14
+# Retained-writer additions keep the existing aggregate wire keys and old pins.
+w = a['retainedWriterAudit']
+assert w['history'] == 'b0a0df6c..d0cf88cf'
+assert (root / w['grammar']).is_file()
+writer_vectors = json.loads((root / w['vectors']).read_text())
+expected_writer_keys = {
+    'neutral': {'last_status_work_at'},
+    'sharedJournal': {'v3_activation:<owner>/<dataset>', 'ccjobx:*', 'ccpass:*', 'ccpassk:*', 'ccjobp:*', 'ccrate:*'},
+    'sharedReceipt': {'official_account_change_receipt:<operationId>'},
+    'sharedAccessEvidence': {'kakao_unlink_asked', 'kakao_unlink_retry_at', 'community_kakao_unlink_probe_v1', 'community_writer_registration_block_v1'},
+    'recoveryHistory': {'community_auth_generation', 'v3_challenge_queue', 'auth_refresh'},
+    'personalAccountChangePending': {'community_auth_transition_pending', 'capture_preparation_failure_v1', 'v3_challenge_queue:receivedPending/responsePending'},
+}
+assert {key: set(values) for key, values in w['readKeys'].items()} == expected_writer_keys
+assert 'PRIMARY KEY(scope,challenge_id)' in writer_vectors['challengeDdl']
+assert set(writer_vectors['pending']) == expected_writer_keys['personalAccountChangePending'] - {'v3_challenge_queue:receivedPending/responsePending'}
+assert set(writer_vectors['secure']) <= expected_writer_keys['sharedAccessEvidence']
+assert writer_vectors['lease']['name'] == 'auth_refresh'
+assert 'Retained writer history and same-owner intake' in (f / a['document']).read_text()
 assert len(json.loads((f/'golden-transitions.json').read_text())['scenarios'])==60
 assert [r['id'] for r in v['cases']]==[f'CS{i:02}' for i in range(1,35)]
 assert {r['executor'] for r in v['cases']}=={'dart_native','native_only'}
@@ -87,6 +106,13 @@ spk=tb['sharedPrefsKeys']
 # D249: the D248 list is generated from the full-scan classification table, not from catalog prefs: sources.
 pk=json.loads((f/'prefs-key-classification.json').read_text())
 assert hashlib.sha256((f/'prefs-key-classification.json').read_bytes()).hexdigest()==tb['prefsClassification']['sha256']
+historical_tickets = {
+    'local_owner_import_ticket_v1', 'local_owner_import_ticket_owner_v1',
+    'local_owner_import_ticket_gen_v1',
+}
+assert {entry['key'] for entry in pk['flutterKeys'] if entry['class'] == 'personal'} >= historical_tickets
+assert not any(entry['key'] == 'community_auth_transition_pending' for entry in pk['flutterKeys'])
+
 derived=[{'key':e['key'],'match':e['match']} for e in pk['flutterKeys'] if e['class']=='shared']
 assert spk['decision']=='D248' and spk['keys']==derived
 names={e['key'] for e in pk['flutterKeys'] if e['class']=='shared'}

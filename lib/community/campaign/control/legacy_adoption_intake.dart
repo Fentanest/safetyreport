@@ -62,6 +62,11 @@ import 'legacy_owner_scope.dart';
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
 
 /// `OwnerLegacyIntakeSource` 포트(통합 902f9bfd)의 OWNER 구현.
+bool _knownAdoptionMeta(String key) =>
+    knownCommunityMetaKeysForIntake.contains(key) ||
+    knownCommunityMetaPrefixesForIntake.any(key.startsWith) ||
+    key.startsWith('ownership_upload:');
+
 final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   const OwnerLegacyIntakeReader({
     this.personalDbPath,
@@ -277,6 +282,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             return next.ownerEvidence;
           },
           checkSql: (db) async {
+            await _recheckRetainedWriters(db);
             if (!current() ||
                 await DatabaseFiles.identity(File(logicalStore)) !=
                     sharedIdentity ||
@@ -323,9 +329,11 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       'personalAccountChangePending': combine([
         personal.pending,
         community.sharedChange,
+        producer.writers.pending,
       ]),
       'sharedJournal': combine([
         ...community.journalTables,
+        producer.writers.journal,
         community.captureProcessing,
         files.captureRetry,
         if (includeProducers) producer.sharedJournal,
@@ -333,6 +341,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       'sharedReceipt': combine([
         ...community.receiptTables,
         community.metaReceipts,
+        producer.writers.receipt,
       ]),
       'sharedContext': combine([community.context, secure.connection]),
       'sharedAuthAuthority': combine([
@@ -343,6 +352,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         ...secure.accessEvidence,
         prefsResult.sharedAccess,
         community.metaAccess,
+        producer.writers.access,
         community.metaProgress,
         if (includeProducers) producer.sharedAccessEvidence,
       ]),
@@ -354,6 +364,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       'recoveryHistory': combine([
         if (includeProducers) producer.recoveryHistory else community.leases,
         ...community.recoveryTables,
+        producer.writers.recovery,
+        producer.writers.neutral,
         if (includeProducers) producer.unclassified else community.unclassified,
         secure.unknownSecure,
       ]),
@@ -677,16 +689,14 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     ]);
 
     // sql.shared_leases.
-    final leases = await _readLeases(db);
     final leaseRows = await readLegacyProducerLeases(db);
+    final leases = await _readLeases(db, leaseRows);
     final producerInventory = await readLegacyProducerRows(
       db,
       meta: {...meta, for (final key in badMetaValues) key: null},
       leases: leaseRows,
-      knownMeta: (key) =>
-          knownCommunityMetaKeysForIntake.contains(key) ||
-          knownCommunityMetaPrefixesForIntake.any(key.startsWith) ||
-          key.startsWith('ownership_upload:'),
+      tables: tables,
+      knownMeta: _knownAdoptionMeta,
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
     );
 
@@ -702,6 +712,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       recoveryTables.add(await rows(t, base: false));
     }
     recoveryTables.add(await _v3Remaining(db));
+    if (tables.any(legacyMigrationStagingTables.contains)) {
+      recoveryTables.add(RecoveryIntakeReadStatus.malformed);
+    }
 
     // inventory.unclassified: 알려지지 않은 표·meta 키는 reject.
     // secure 잔여는 _readSecure에서 함께 본다.
@@ -713,9 +726,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     ];
     final unknownMeta = [
       for (final k in meta.keys)
-        if (!knownCommunityMetaKeysForIntake.contains(k) &&
-            !knownCommunityMetaPrefixesForIntake.any(k.startsWith) &&
-            !k.startsWith('ownership_upload:'))
+        if (!_knownAdoptionMeta(k) && !isClassifiedLegacyWriterMeta(k))
           k,
     ];
     final unclassified =
@@ -748,6 +759,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     return _Community(
       identity: identity,
       producerInventory: (
+        writers: producerInventory.writers,
         sharedJournal: producerInventory.sharedJournal,
         sharedAccessEvidence: producerInventory.sharedAccessEvidence,
         recoveryHistory: aggregateHits([
@@ -781,6 +793,47 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       recoveryTables: recoveryTables,
       unclassified: unclassified,
     );
+  }
+
+  // Re-read damaged values and pending obligations inside the guarded SQL
+  // transaction too. Prior catalog replay compares only the original read set.
+  Future<void> _recheckRetainedWriters(DatabaseExecutor db) async {
+    final meta = await db.query('meta', columns: ['key', 'value']);
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table'",
+    );
+    final names = [for (final row in tables) row['name'] as String];
+    if (names.any(legacyMigrationStagingTables.contains) ||
+        names.any((name) => name != 'android_metadata' &&
+            !name.startsWith('sqlite_') &&
+            !knownCommunityTablesForIntake.contains(name))) {
+      throw const FormatException('legacy_writer_catalog_changed');
+    }
+    final inventory = await readLegacyProducerRows(
+      db,
+      meta: {for (final row in meta) row['key'] as String: row['value']},
+      tables: names,
+      knownMeta: _knownAdoptionMeta,
+      leases: await readLegacyProducerLeases(db),
+      knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+    );
+    final rows = inventory.writers;
+    final history = combineLegacyReads([
+      rows.journal,
+      rows.receipt,
+      rows.access,
+      rows.recovery,
+      rows.neutral,
+      inventory.sharedJournal,
+      inventory.sharedAccessEvidence,
+      inventory.recoveryHistory,
+      inventory.unclassified,
+    ]);
+    if (rows.pending != RecoveryIntakeReadStatus.absent ||
+        history == RecoveryIntakeReadStatus.malformed ||
+        history == RecoveryIntakeReadStatus.unreadable) {
+      throw const FormatException('legacy_writer_evidence_changed');
+    }
   }
 
   Future<RecoveryIntakeReadStatus> _readContext(DatabaseExecutor db) async {
@@ -995,18 +1048,27 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         : RecoveryIntakeReadStatus.absent;
   }
 
-  Future<RecoveryIntakeReadStatus> _readLeases(DatabaseExecutor db) async {
-    List<Map<String, Object?>> rows;
-    try {
-      rows = await db.rawQuery('SELECT name FROM leases');
-    } catch (e) {
-      return classifyIntakeTableReadError(e, base: true);
+  Future<RecoveryIntakeReadStatus> _readLeases(
+    DatabaseExecutor db,
+    List<Map<String, Object?>>? rows,
+  ) async {
+    if (rows == null) {
+      try {
+        await db.query('leases', columns: ['owner', 'until'], limit: 1);
+      } catch (error) {
+        return classifyIntakeTableReadError(error, base: true);
+      }
+      return RecoveryIntakeReadStatus.unreadable;
     }
     if (rows.isEmpty) return RecoveryIntakeReadStatus.absent;
     var shared = 0;
     for (final r in rows) {
       final name = r['name'];
       if (name is! String) return RecoveryIntakeReadStatus.malformed;
+      if (name == 'auth_refresh') {
+        // Parsed from this same row by the shared writer classifier.
+        continue;
+      }
       if (_isSharedLease(name)) {
         shared++;
       } else if (!_isPersonalLease(name)) {
@@ -1314,11 +1376,14 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             : RecoveryIntakeReadStatus.absent,
       );
     }
+    evidence.add(readLegacyWriterSecure(all));
     // secure 잔여(community_*): 모름은 reject → malformed.
     var unknownSecure = 0;
     for (final k in all.keys) {
       if (!k.startsWith('community_')) continue;
-      if (knownSecureKeysForIntake.contains(k)) continue;
+      if (knownSecureKeysForIntake.contains(k) || isLegacyWriterSecureKey(k)) {
+        continue;
+      }
       if (knownSecurePrefixesForIntake.any(k.startsWith)) continue;
       unknownSecure++;
     }

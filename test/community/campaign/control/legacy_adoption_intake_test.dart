@@ -17,6 +17,7 @@ import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart'
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
@@ -341,6 +342,448 @@ void main() {
             (key, status) => MapEntry(key, status.name),
           ),
         );
+      },
+    );
+
+    final writerVectors = jsonDecode(
+      File('test/fixtures/legacy_writer_intake_vectors.json')
+          .readAsStringSync(),
+    ) as Map<String, dynamic>;
+    final writerMeta = (writerVectors['meta'] as Map).cast<String, dynamic>();
+    final activationKey = writerMeta.keys.singleWhere(
+      (key) => key.startsWith('v3_activation:'),
+    );
+    final receiptKey = writerMeta.keys.singleWhere(
+      (key) => key.startsWith('official_account_change_receipt:'),
+    );
+
+    Future<void> writeMeta(String path, Map<String, dynamic> rows) async {
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        for (final entry in rows.entries) {
+          await db.insert('meta', {
+            'key': entry.key,
+            'value': entry.value is String
+                ? entry.value
+                : jsonEncode(entry.value),
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      } finally {
+        await db.close();
+      }
+    }
+
+    Future<OwnerBootstrapInspection> inspectWriters(String path) =>
+        inspectControlBootstrapSources(
+          communityPath: path,
+          scopeRoot: recoveryRoot.path,
+        );
+
+    test('writer history is positive in ordinary intake and eligible for the same owner', () async {
+      final path = await original();
+      await markSameOwner();
+      await writeMeta(path, writerMeta);
+      final db = await databaseFactory.openDatabase(path);
+      await db.insert('leases', (writerVectors['lease'] as Map).cast());
+      await db.close();
+      FlutterSecureStorage.setMockInitialValues({
+        for (final e in (writerVectors['secure'] as Map).entries)
+          e.key as String: e.value is String
+              ? e.value as String
+              : jsonEncode(e.value),
+      });
+
+      final ordinary = await read(path);
+      final same = await android(path);
+      expect(same.sameAndroidOwner, isTrue);
+      expect(judge(same), isA<LegacyAdoptionAccepted>());
+      for (final key in [
+        'sharedJournal',
+        'sharedReceipt',
+        'sharedAccessEvidence',
+        'recoveryHistory',
+      ]) {
+        expect(
+          ordinary.reads[key],
+          RecoveryIntakeReadStatus.present,
+          reason: key,
+        );
+        expect(
+          same.adoptionReads[key],
+          RecoveryIntakeReadStatus.present,
+          reason: key,
+        );
+      }
+      final bootstrap = await inspectWriters(path);
+      expect(bootstrap.metaAccess.state, BootstrapItemState.present);
+      expect(bootstrap.inventoryUnclassified.state, BootstrapItemState.absent);
+      expect(
+        bootstrap.producerInventory.writers,
+        same.producerInventory.writers,
+      );
+    });
+
+    test(
+      'status run alone is neutral and fingerprint-less activation is positive',
+      () async {
+        final path = await original();
+        await markSameOwner();
+        final stamp = writerMeta['last_status_work_at'];
+        await writeMeta(path, {'last_status_work_at': stamp});
+        final clean = await android(path);
+        expect(
+          clean.adoptionReads['recoveryHistory'],
+          RecoveryIntakeReadStatus.absent,
+        );
+        expect(
+          (await inspectWriters(path)).metaAccess.state,
+          BootstrapItemState.absent,
+        );
+
+        await writeMeta(path, {
+          activationKey: {'since': stamp},
+        });
+        final active = await android(path);
+        expect(active.reads['sharedJournal'], RecoveryIntakeReadStatus.present);
+        expect(
+          active.adoptionReads['sharedJournal'],
+          RecoveryIntakeReadStatus.present,
+        );
+        expect(
+          (await inspectWriters(path)).metaAccess.state,
+          BootstrapItemState.present,
+        );
+        expect(judge(active), isA<LegacyAdoptionAccepted>());
+      },
+    );
+
+    test('damaged writer rows remain malformed in all three readers', () async {
+      final validActivation = (writerMeta[activationKey] as Map)
+          .cast<String, dynamic>();
+      final receipt = (writerMeta[receiptKey] as Map).cast<String, dynamic>();
+      final effects = receipt['effects'] as List;
+      final pointer = writerMeta.keys.singleWhere(
+        (k) => k.startsWith('ccpassk:'),
+      );
+      final oldPass = writerMeta.keys.singleWhere(
+        (k) => k.startsWith('ccpass:'),
+      );
+      final rate = writerMeta.keys.singleWhere((k) => k.startsWith('ccrate:'));
+      final variants = <(String, dynamic, String)>[
+        ('last_status_work_at', '2026-02-30T04:00:00Z', 'recoveryHistory'),
+        ('last_status_work_at', '', 'recoveryHistory'),
+        (
+          activationKey.replaceFirst(owner, 'no-uuid'),
+          validActivation,
+          'sharedJournal',
+        ),
+        (
+          activationKey,
+          {...validActivation, 'contributor_fingerprint': 'c' * 32},
+          'sharedJournal',
+        ),
+        (
+          activationKey,
+          {...validActivation, 'since': '2026-10-22T04:00:00Z'},
+          'sharedJournal',
+        ),
+        (receiptKey, {...receipt, 'v': 1.0}, 'sharedReceipt'),
+        (
+          receiptKey,
+          {...receipt, 'effects': effects.reversed.toList()},
+          'sharedReceipt',
+        ),
+        (
+          receiptKey,
+          {
+            ...receipt,
+            'effects': [
+              {...effects.first as Map, 'effect': 'unsupported'},
+            ],
+          },
+          'sharedReceipt',
+        ),
+        (receiptKey, {...receipt, 'operation_id': local}, 'sharedReceipt'),
+        (
+          receiptKey,
+          {
+            ...receipt,
+            'effects': [
+              effects.first,
+              {...effects.last as Map, 'before_dataset': older},
+            ],
+          },
+          'sharedReceipt',
+        ),
+        (
+          'kakao_unlink_asked',
+          {'scope': 'b' * 16, 'at': 2.0},
+          'sharedAccessEvidence',
+        ),
+        ('kakao_unlink_retry_at', '2.0', 'sharedAccessEvidence'),
+        (pointer, '2', 'sharedJournal'),
+        (oldPass, {...writerMeta[oldPass] as Map, 'ver': 3.0}, 'sharedJournal'),
+        (
+          rate,
+          {
+            'rolls': [1.5],
+          },
+          'sharedJournal',
+        ),
+      ];
+      for (final (key, value, readKey) in variants) {
+        final path = await original();
+        await markSameOwner();
+        await writeMeta(path, {...writerMeta, key: value});
+        final result = await android(path);
+        expect(
+          result.reads[readKey],
+          RecoveryIntakeReadStatus.malformed,
+          reason: key,
+        );
+        expect(judge(result), malformed(readKey), reason: key);
+        final boot = await inspectWriters(path);
+        expect(
+          boot.metaAccess.state,
+          BootstrapItemState.malformed,
+          reason: key,
+        );
+        // Reuse the fixture's personal file for the next case.
+        final personal = await databaseFactory.openDatabase(personalPath);
+        await personal.delete('sync_meta');
+        await personal.close();
+      }
+    });
+
+    test(
+      'same-owner admission rechecks writer rows inside the SQL transaction',
+      () async {
+        final path = await original();
+        await markSameOwner();
+        await writeMeta(path, {receiptKey: writerMeta[receiptKey]});
+        final observed = await android(path);
+        expect(judge(observed), isA<LegacyAdoptionAccepted>());
+        final db = await databaseFactory.openDatabase(path);
+        try {
+          await db.transaction((tx) async {
+            await tx.update(
+              'meta',
+              {'value': '{}'},
+              where: 'key=?',
+              whereArgs: [receiptKey],
+            );
+            await expectLater(
+              observed.ownerEvidence!.checkSql(tx),
+              throwsA(
+                isA<FormatException>().having(
+                  (e) => e.message,
+                  'reason',
+                  'legacy_writer_evidence_changed',
+                ),
+              ),
+            );
+          });
+        } finally {
+          await db.close();
+        }
+      },
+    );
+
+    test(
+      'unknown writer suffix remains a refusal for the verified owner',
+      () async {
+        final path = await original();
+        await markSameOwner();
+        await writeMeta(path, {
+          'last_status_work_atx': writerMeta['last_status_work_at'],
+        });
+        final result = await android(path);
+        expect(result.sameAndroidOwner, isTrue);
+        expect(judge(result), malformed('recoveryHistory'));
+        expect(
+          (await inspectWriters(path)).inventoryUnclassified.state,
+          BootstrapItemState.malformed,
+        );
+      },
+    );
+
+    test(
+      'recognized unfinished authentication and capture records hold adoption',
+      () async {
+        final path = await original();
+        await markSameOwner();
+        await writeMeta(path, {'community_auth_generation': '2'});
+        final pending = (writerVectors['pending'] as Map)
+            .cast<String, dynamic>();
+        for (final entry in pending.entries) {
+          await writeMeta(path, {entry.key: entry.value});
+          final result = await android(path);
+          expect(result.sameAndroidOwner, isTrue);
+          expect(
+            result.adoptionReads['personalAccountChangePending'],
+            RecoveryIntakeReadStatus.present,
+          );
+          expect(
+            judge(result),
+            isA<LegacyAdoptionRejected>().having(
+              (r) => r.status,
+              'status',
+              RecoveryIntakeReadStatus.present,
+            ),
+          );
+          expect(
+            (await inspectWriters(path)).metaAccess.state,
+            BootstrapItemState.present,
+          );
+          final db = await databaseFactory.openDatabase(path);
+          await db.delete('meta', where: 'key=?', whereArgs: [entry.key]);
+          await db.close();
+        }
+        await writeMeta(path, {
+          'community_auth_transition_pending': {
+            ...pending['community_auth_transition_pending'] as Map,
+            'generation': '3',
+          },
+        });
+        expect(
+          judge(await android(path)),
+          malformed('personalAccountChangePending'),
+        );
+      },
+    );
+
+    test('legacy queue distinguishes empty, terminal, pending, and missing scoped ACK', () async {
+      final path = await original();
+      await markSameOwner();
+      final db = await databaseFactory.openDatabase(path);
+      await db.execute(writerVectors['challengeDdl'] as String);
+      await db.execute(
+        'CREATE TABLE v3_client_state(scope TEXT NOT NULL, '
+        'key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(scope,key))',
+      );
+      const queue = 'v3_challenge_queue';
+      const queueScope = 'e';
+      final scopeKey = queueScope * 64;
+      await db.close();
+      expect(
+        (await android(path)).adoptionReads['recoveryHistory'],
+        RecoveryIntakeReadStatus.absent,
+      );
+      expect(
+        (await inspectWriters(path)).producerInventory.writers.recovery,
+        RecoveryIntakeReadStatus.absent,
+      );
+
+      final writerDb = await databaseFactory.openDatabase(path);
+      final challenge = writerVectors['challenge'] as Map;
+      final ack = writerVectors['ack'] as Map;
+      final request = ack['request_id'];
+      await writerDb.insert('v3_client_state', {
+        'scope': scopeKey,
+        'key': 'ack:$request',
+        'value': jsonEncode(ack),
+      });
+      await writerDb.insert(queue, {
+        'scope': scopeKey,
+        'challenge_id': challenge['id'],
+        'upload_request_id': request,
+        'challenge': jsonEncode(challenge),
+        'ack': jsonEncode(ack),
+        'state': 'abandoned',
+        'next_due_ms': 1792641600000,
+        'expires_ms': DateTime.parse(challenge['expires_at'] as String)
+            .millisecondsSinceEpoch,
+        'created_ms': 1792641600000,
+        'updated_ms': 1792641600000,
+      });
+      await writerDb.close();
+      final finished = await android(path);
+      expect(
+        finished.reads['recoveryHistory'],
+        RecoveryIntakeReadStatus.present,
+      );
+      expect(judge(finished), isA<LegacyAdoptionAccepted>());
+      expect(
+        (await inspectWriters(path)).metaAccess.state,
+        BootstrapItemState.present,
+      );
+
+      final reopen = await databaseFactory.openDatabase(path);
+      await reopen.update(queue, {'state': 'receivedPending'});
+      await reopen.close();
+      final pending = await android(path);
+      expect(
+        pending.adoptionReads['personalAccountChangePending'],
+        RecoveryIntakeReadStatus.present,
+      );
+      expect(judge(pending), isA<LegacyAdoptionRejected>());
+
+      final corrupt = await databaseFactory.openDatabase(path);
+      await corrupt.update('v3_client_state', {'scope': 'f' * 64});
+      await corrupt.close();
+      expect(judge(await android(path)), malformed('recoveryHistory'));
+      expect(
+        (await inspectWriters(path)).metaAccess.state,
+        BootstrapItemState.malformed,
+      );
+    });
+
+    test('empty legacy queue requires the writer schema and base tables stay mandatory', () async {
+      final path = await original();
+      await markSameOwner();
+      final db = await databaseFactory.openDatabase(path);
+      await db.execute(
+        'CREATE TABLE v3_challenge_queue (scope TEXT PRIMARY KEY)',
+      );
+      await db.close();
+      expect(judge(await android(path)), malformed('recoveryHistory'));
+      expect(
+        (await inspectWriters(path)).metaAccess.state,
+        BootstrapItemState.malformed,
+      );
+
+      final broken = await databaseFactory.openDatabase(path);
+      await broken.execute('DROP TABLE v3_challenge_queue');
+      await broken.execute('DROP TABLE outbox');
+      await broken.close();
+      expect(judge(await android(path)), malformed('sharedJournal'));
+
+      final noMeta = await databaseFactory.openDatabase(path);
+      await noMeta.execute('DROP TABLE meta');
+      await noMeta.close();
+      expect(
+        (await android(path)).reads['recoveryHistory'],
+        RecoveryIntakeReadStatus.unreadable,
+      );
+      expect(
+        (await inspectWriters(path)).inventoryUnclassified.state,
+        BootstrapItemState.unreadable,
+      );
+    });
+
+    test(
+      'malformed unlink and registration slots remain access failures',
+      () async {
+        final path = await original();
+        await markSameOwner();
+        final values = (writerVectors['secure'] as Map).cast<String, dynamic>();
+        final probe = values['community_kakao_unlink_probe_v1'] as Map;
+        for (final storage in <Map<String, String>>[
+          {
+            'community_kakao_unlink_probe_v1': jsonEncode({
+              ...probe,
+              'stage': 'confirmed',
+            }),
+          },
+          {'community_writer_registration_block_v1': 'f' * 63},
+        ]) {
+          FlutterSecureStorage.setMockInitialValues(storage);
+          expect(judge(await android(path)), malformed('sharedAccessEvidence'));
+          expect(
+            (await inspectWriters(path)).metaAccess.state,
+            BootstrapItemState.malformed,
+          );
+        }
       },
     );
 
