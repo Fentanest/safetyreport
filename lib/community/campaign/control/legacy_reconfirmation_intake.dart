@@ -23,8 +23,14 @@ final class ReconfirmationLocalSnapshot {
   final LegacyOwnerLogin login;
   final ReconfirmationSqlSnapshot sql;
 
-  String get loginDigest =>
-      reconfirmationDigest('login', [...login.identity, login.sessionId]);
+  String get loginDigest => reconfirmationDigest('login', [
+    login.owner,
+    login.member,
+    login.connectedAt,
+    null,
+    login.project,
+    login.sessionId,
+  ]);
 }
 
 final class ReconfirmationSqlSnapshot {
@@ -34,25 +40,122 @@ final class ReconfirmationSqlSnapshot {
     required this.subject,
     required this.digest,
     required this.approval,
+    this.loginTransitionPending = false,
   });
 
   final ReconfirmationBinding binding;
   final Map<String, Object?> original, subject;
   final String digest;
   final String? approval;
+  final bool loginTransitionPending;
 }
 
 Never _noReconfirmation([
   ReconfirmationLocalFailure reason = ReconfirmationLocalFailure.evidence,
 ]) => throw ReconfirmationLocalRejected(reason);
 
+/// External creation slot tied to this approval's immutable D370 owner digest.
+final class ReconfirmationProgress {
+  const ReconfirmationProgress._(this.record, this.creation);
+
+  final ReconfirmationRecord record;
+  final Map<String, Object?>? creation;
+
+  String? get database => creation?['dbUuid'] as String?;
+  bool get activated => creation?['phase'] == 'ACTIVATED';
+
+  static Future<ReconfirmationProgress> read(
+    ReconfirmationRecord approved,
+    String shared, {
+    String? scopeRoot,
+  }) async {
+    final read = await creationRecordRead(shared, scopeRoot: scopeRoot);
+    if (read is CreationRecordAbsent) {
+      return ReconfirmationProgress._(approved, null);
+    }
+    if (read is! CreationRecordPresent) _noReconfirmation();
+    final record = read.record;
+    final raw = record['intakeEvidence'];
+    if (raw is! String ||
+        record['logicalStore'] != shared ||
+        record['installationId'] != approved.subject['installation'] ||
+        record['creator'] != 'legacy-adoption') {
+      _noReconfirmation();
+    }
+    final envelope = decodeD370OwnerEnvelope(jsonDecode(raw));
+    final owner = envelope['owner'] as Map;
+    if (envelope['pinSha256'] != approved.subject['native_pin'] ||
+        owner['digest'] != approved.ownerDigest ||
+        owner['incarnation'] != approved.subject['db_incarnation'] ||
+        envelope['operationId'] != record['creationOperationId'] ||
+        envelope['dbUuid'] != record['dbUuid']) {
+      _noReconfirmation();
+    }
+    if (const {'ACTIVATING', 'ACTIVATED'}.contains(record['phase'])) {
+      final binding = NeverBoundLedgerBinding.fromRecordValue(
+        jsonDecode(record['activation'] as String),
+      );
+      if (binding.creationOperationId != record['creationOperationId'] ||
+          binding.dbUuid != record['dbUuid']) {
+        _noReconfirmation();
+      }
+    }
+    return ReconfirmationProgress._(approved, record);
+  }
+
+  void checkCreationSql(Map<String, String> meta) {
+    final raw = meta['creation_receipt'];
+    final initial = record.subject['db_incarnation'];
+    final found = meta['db_incarnation'];
+    if (raw == null) {
+      if (found != initial ||
+          (creation != null && creation!['phase'] != 'PREPARED')) {
+        _noReconfirmation();
+      }
+      return;
+    }
+    final receipt = CommunityCreationReceipt.parse(raw);
+    final slot = creation;
+    if (slot == null ||
+        receipt == null ||
+        found != database ||
+        receipt.dbUuid != database ||
+        receipt.creationOperationId != slot['creationOperationId'] ||
+        receipt.creator != 'legacy-adoption' ||
+        receipt.operation != slot['origin'] ||
+        receipt.logicalStore != slot['logicalStore'] ||
+        receipt.installationId != slot['installationId'] ||
+        receipt.revision != 1 ||
+        receipt.activation != null ||
+        !(receipt.phase == 'PREPARED' && !activated ||
+            receipt.phase == 'activated' &&
+                (activated || slot['phase'] == 'ACTIVATING'))) {
+      _noReconfirmation();
+    }
+    meta.remove('creation_receipt');
+    if (initial == null) {
+      meta.remove('db_incarnation');
+    } else {
+      meta['db_incarnation'] = initial as String;
+    }
+  }
+}
+
 extension ReconfirmationIntake on OwnerLegacyIntakeReader {
+  Future<String?> readReconfirmationMember(String personal) async {
+    final result = await _readPersonal(personal);
+    return result.member is String ? result.member as String : null;
+  }
+
   /// The personal and shared reads use separate existing-file handles.
   Future<ReconfirmationLocalSnapshot> readReconfirmation(
     String shared,
     String personalPath,
-    String username,
-  ) async {
+    String username, {
+    ReconfirmationProgress? progress,
+    bool allowActive = false,
+    bool allowConfirmed = false,
+  }) async {
     const absent = RecoveryIntakeReadStatus.absent;
     final auth = CommunityAuthService.configuredProvider;
     final authRevision = auth?.accountIdentityRevision;
@@ -135,7 +238,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final direct = DirectKakaoOwner.acceptedMarker(values);
     final prefsMember = prefsRead.settings[DirectKakaoOwner.prefsMemberIdKey];
     if (login == null ||
-        login.tag != null ||
+        (login.tag != null && progress?.activated != true) ||
         !reconfirmationMatch(reconfirmationUuid, login.sessionId) ||
         direct == null ||
         direct.member != login.member ||
@@ -145,7 +248,13 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     }
     final inspection = await auth.inspectSharedSessionForOwnerChange();
     if (inspection.identityPending ||
-        inspection.kind != SharedSessionKind.legacy ||
+        !(login.tag == null
+            ? inspection.kind == SharedSessionKind.legacy
+            : inspection.loginInstance == login.tag &&
+                  const {
+                    SharedSessionKind.usable,
+                    SharedSessionKind.expired,
+                  }.contains(inspection.kind)) ||
         inspection.ownerId != login.owner ||
         inspection.kakaoMemberId != login.member ||
         inspection.projectNamespace != login.project ||
@@ -183,6 +292,9 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
           login: login,
           dataset: dataset,
           target: target,
+          progress: progress,
+          allowActive: allowActive,
+          allowConfirmed: allowConfirmed,
         );
         final b = result.binding;
         if (!reconfirmationKeys(connection, {
@@ -294,6 +406,9 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     required LegacyOwnerLogin login,
     required String dataset,
     required String target,
+    ReconfirmationProgress? progress,
+    bool allowActive = false,
+    bool allowConfirmed = false,
   }) async {
     final meta = <String, String>{};
     for (final row in await db.query('meta', columns: ['key', 'value'])) {
@@ -302,6 +417,12 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         _noReconfirmation();
       }
       meta[key] = value;
+    }
+    if (progress != null) {
+      if (meta[reconfirmationKey] != progress.record.encoded) {
+        _noReconfirmation();
+      }
+      progress.checkCreationSql(meta);
     }
     final tables = [
       for (final row in await db.rawQuery(
@@ -344,12 +465,63 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         )) {
       _noReconfirmation();
     }
-    for (final table in [
-      'auth_authority',
-      'auth_transition_preparation',
-      'campaign_attempts',
-      legacyChallengeTable,
-    ]) {
+    AuthAuthoritySnapshot? authority;
+    final database = progress?.database;
+    if (progress?.activated == true &&
+        database != null &&
+        tables.contains('auth_authority') &&
+        db is Transaction) {
+      authority = await AuthCommitFence(
+        store: CommunityStore.attached(db.database),
+        dbUuid: database,
+      ).readAuthority(db);
+    }
+    final pendingTag = progress == null
+        ? null
+        : reconfirmationPendingTag(authority, progress.record, login.owner);
+    final prep = tables.contains('auth_transition_preparation')
+        ? await db.query('auth_transition_preparation')
+        : const <Map<String, Object?>>[];
+    bool matchesPrep(Map<String, Object?> row, String tag) =>
+        row['producer_version'] == 1 &&
+        row['db_incarnation'] == database &&
+        row['auth_generation'] == 1 &&
+        row['operation_id'] == progress?.record.confirmationId &&
+        row['descriptor'] ==
+            AuthTransitionTarget.login(login.owner, tag).descriptor;
+
+    if (pendingTag != null) {
+      if ((login.tag != null && login.tag != pendingTag) ||
+          (prep.isNotEmpty &&
+              (prep.length != 1 ||
+                  login.tag != pendingTag ||
+                  !matchesPrep(prep.single, pendingTag)))) {
+        _noReconfirmation();
+      }
+    } else if (login.tag case final String tag) {
+      if (authority?.phase != AuthPhase.stable ||
+          authority?.dbUuid != database ||
+          authority?.generation != 1 ||
+          authority?.ownerId != login.owner ||
+          authority?.loginInstance != tag ||
+          authority?.row['last_completed_op_id'] !=
+              progress?.record.confirmationId ||
+          authority?.row['last_completed_generation'] != 1 ||
+          authority?.row['last_completed_descriptor'] !=
+              AuthTransitionTarget.login(login.owner, tag).descriptor ||
+          prep.length != 1 ||
+          !matchesPrep(prep.single, tag)) {
+        _noReconfirmation();
+      }
+    } else if (prep.isNotEmpty ||
+        authority != null ||
+        tables.contains('auth_authority') &&
+            (await db.rawQuery(
+              'SELECT 1 FROM auth_authority LIMIT 1',
+            )).isNotEmpty) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+    for (final table in ['campaign_attempts', legacyChallengeTable]) {
       if (tables.contains(table) &&
           (await db.rawQuery('SELECT 1 FROM $table LIMIT 1')).isNotEmpty) {
         _noReconfirmation(ReconfirmationLocalFailure.pending);
@@ -435,6 +607,13 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final local = meta['local_dataset_id'];
     final incarnation = meta['db_incarnation'];
     final denial = meta['access_denial_revision_v1'];
+    if (allowConfirmed &&
+        allowActive &&
+        progress?.activated == true &&
+        login.tag != null &&
+        meta['access_explicit_denial_v1'] == null) {
+      meta['access_explicit_denial_v1'] = 'kakao_required';
+    }
     if (!reconfirmationMatch(reconfirmationUuid, local) ||
         (incarnation != null &&
             !reconfirmationMatch(reconfirmationUuid, incarnation)) ||
@@ -454,18 +633,25 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     }
     final before = effects.single['before'] as Map?;
     final after = effects.single['after'] as Map;
-    final stored = (await db.query('context')).singleOrNull;
+    final context = (await db.query('context')).singleOrNull;
+    final stored = {...after, 'inactive_reason': 'gate:kakao_required'};
+    final valid =
+        context != null &&
+        (controlV2Canonical(context) == controlV2Canonical(stored) ||
+            allowActive &&
+                login.tag != null &&
+                context['state'] == 'active' &&
+                context['inactive_reason'] == null &&
+                reconfirmationUtc(context['verified_at']) &&
+                controlV2Canonical({
+                      ...context,
+                      'verified_at': before?['verified_at'],
+                    }) ==
+                    controlV2Canonical(before));
     if (before == null ||
         before['state'] != 'active' ||
         controlV2Canonical(before) != controlV2Canonical(scope['context']) ||
-        stored == null ||
-        stored['state'] != 'inactive' ||
-        stored['inactive_reason'] != 'gate:kakao_required' ||
-        controlV2Canonical(stored) !=
-            controlV2Canonical({
-              ...after,
-              'inactive_reason': 'gate:kakao_required',
-            })) {
+        !valid) {
       _noReconfirmation();
     }
     final fp = normalContributor(login.owner);
@@ -513,7 +699,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       final origin = LocalCaptureOrigin.tryParse(jsonDecode(captureOrigin));
       if (origin == null ||
           !origin.isKnownGrant ||
-          origin.ownerId != fp ||
+          origin.ownerId != login.owner ||
           origin.consentGrantId != grant ||
           origin.datasetKey != dataset ||
           origin.localDatasetId != local ||
@@ -547,6 +733,16 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         row['writer_epoch'] != epoch) {
       _noReconfirmation();
     }
+    final guard = progress == null || (login.tag != null && pendingTag == null)
+        ? null
+        : AccountChangeGuard.current;
+    bool ownFirstBindLease(Map<String, Object?> row) =>
+        guard != null &&
+        progress?.activated == true &&
+        db is Transaction &&
+        db.database.path == guard.store.path &&
+        row['name'] == 'personal_sync' &&
+        row['owner'] == guard.leaseToken;
     final bytes = (await db.rawQuery(
       '''
       SELECT key, CAST(key AS BLOB) AS key_bytes, CAST(value AS BLOB) AS value_bytes
@@ -598,15 +794,24 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
                 !entry.key.startsWith('cloud_availability:'))
               entry.key: entry.value,
         },
-        tables,
+        tables
+            .where(
+              (table) =>
+                  table != 'auth_authority' &&
+                  table != 'auth_transition_preparation',
+            )
+            .toList(),
         stored,
         journal,
         [
           for (final row in leaseRows ?? [])
-            if (!(row['name'] as String).startsWith('cloud_availability:')) row,
+            if (!(row['name'] as String).startsWith('cloud_availability:') &&
+                !ownFirstBindLease(row))
+              row,
         ],
       ]),
       approval: meta[reconfirmationKey],
+      loginTransitionPending: pendingTag != null,
     );
   }
 }

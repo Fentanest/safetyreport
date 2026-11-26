@@ -49,7 +49,10 @@ class _OfficialAccountChange {
     // 첫 local revocation은 새 personal phase·effect를 만들기 전에 원 assessment로
     // 먼저 commit한다. 미완료 personal이 있으면 fence가 wait하므로, 재개는
     // 기록된 fence receipt 검증(같은 changeId)으로만 한다.
-    final gateAssessment = await readerFactory(probeStore).assess();
+    final gateAssessment = await readerFactory(probeStore).assess(
+      preserveOfficialTarget: existingAccountRevision != null && !resetRequired
+          ? target : null,
+    );
     if (gateAssessment.kind == SharedScopeKind.unavailable) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.owner,
@@ -68,7 +71,8 @@ class _OfficialAccountChange {
     }
     // 공유 중(정상 세션·일치 identity·stable authority)만 원격·설치 경로를 쓴다.
     // 나머지는 로컬 revocation 뒤 개인 변경이다. 206 요청 0.
-    final sharedMode = gateAssessment.authenticatedScopeMatches;
+    final sharedMode = gateAssessment.authenticatedScopeMatches &&
+        !gateAssessment.canPreserveReconfirmedOfficialScope;
     if (retiredSessionError != null &&
         (sharedMode || !_sharingSessionRetired(auth))) {
       throw retiredSessionError;

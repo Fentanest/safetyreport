@@ -103,7 +103,10 @@ class CommunityAccountClient {
     required String accessToken,
     String? connectionId,
     void Function()? onSubmitted,
+    bool liveConnectionProof = false,
   }) async {
+    var submitted = false;
+    var fresh200 = false;
     Future<Map<String, Object?>> load() => _post(
       'status',
       {
@@ -111,11 +114,21 @@ class CommunityAccountClient {
           'connection_id': connectionId,
       },
       accessToken,
-      onSubmitted: onSubmitted,
+      onSubmitted: () {
+        submitted = true;
+        onSubmitted?.call();
+      },
+      onResponse: (response) {
+        final age = response.headers['age'];
+        fresh200 = response.statusCode == 200 && (age == null || age == '0');
+      },
+      extraHeaders: liveConnectionProof
+          ? const {'Cache-Control': 'no-cache, no-store'} : const {},
+      followRedirects: !liveConnectionProof,
     );
     final Map<String, Object?> json;
     try {
-      json = statusReads == null
+      json = statusReads == null || liveConnectionProof
           ? await load()
           : await statusReads!.read(
               origin: supabaseUrl,
@@ -153,7 +166,15 @@ class CommunityAccountClient {
       );
     }
     statusReads?.observeControl(json);
-    return CommunityAccountStatus.parse(json);
+    final parsed = CommunityAccountStatus.parse(json);
+    if (!liveConnectionProof) return parsed;
+    if (!submitted || !fresh200 || connectionId == null || connectionId.isEmpty) {
+      throw const CommunityAccountError(
+        code: 'invalid_response',
+        message: '서버 연결을 확인하지 못했어요.',
+      );
+    }
+    return CommunityAccountStatus._scoped(parsed.raw, connectionId);
   }
 
   /// Authenticated own status v2 (server contract 1ab14247). One page; the
@@ -641,7 +662,34 @@ final class CommunityBindingCheck {
 
 /// status 응답 읽기 전용 보기. 게이트 판정은 [evaluateGate] 가 `toGateInput()` 으로 한다.
 class CommunityAccountStatus {
-  CommunityAccountStatus(this.raw);
+  CommunityAccountStatus(this.raw) : _requestedConnection = null;
+  CommunityAccountStatus._scoped(this.raw, this._requestedConnection);
+
+  final String? _requestedConnection;
+
+  bool confirmsActiveWriter({
+    required Object? connectionId,
+    required Object? dataset,
+    required Object? writerEpoch,
+    required Object? ownerFingerprint,
+  }) {
+    final conn = connection;
+    if (connectionId is! String || connectionId.isEmpty || conn == null ||
+        conn['status'] != 'active' || conn['bound_to_current_session'] != true) {
+      return false;
+    }
+    if (conn.containsKey('connection_id')) {
+      return conn['connection_id'] == connectionId;
+    }
+    return _requestedConnection == connectionId &&
+        dataset is String && dataset.isNotEmpty &&
+        writerEpoch is int && writerEpoch > 0 &&
+        ownerFingerprint is String && ownerFingerprint.isNotEmpty &&
+        fingerprint == ownerFingerprint &&
+        officialDatasetKey == dataset &&
+        conn['dataset_key'] == dataset &&
+        conn['writer_epoch'] == writerEpoch;
+  }
 
   final Map<String, Object?> raw;
 

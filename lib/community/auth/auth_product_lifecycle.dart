@@ -132,6 +132,8 @@ class AuthProductLifecycle {
   static Future<AuthStartupRecovery> start({
     required Future<ExternalAuthSession?> Function() readSession,
     AuthSessionTransitions? transitions,
+    Future<void> Function(AuthTransitionTarget, ReconfirmationExecution)?
+      prepareReconfirmedLogin,
   }) async {
     try {
       await ensureInstalled();
@@ -146,7 +148,9 @@ class AuthProductLifecycle {
     }
     final producer = transitions ?? AuthCommitFenceBindings.sessionTransitions;
     if (producer is ControllerSessionTransitions) {
-      return producer.recoverAtStartup(readSession: readSession);
+      return producer.recoverAtStartup(
+        readSession: readSession, prepareReconfirmedLogin: prepareReconfirmedLogin,
+      );
     }
     final result = producer == null
         ? AuthStartupRecovery.unavailable

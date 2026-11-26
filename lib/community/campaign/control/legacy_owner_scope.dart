@@ -8,6 +8,7 @@ import '../../community_store.dart' show projectNamespace;
 import '../../v3/normal_observation.dart' show normalContributor;
 import 'control_v2_codec.dart';
 import 'creation_activation.dart';
+import '../../reconfirmation/reconfirmation_record.dart';
 
 final _uuid = RegExp(
   r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
@@ -127,6 +128,7 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
   required String? dataset,
   required bool requirePositive,
   required bool bindLegacyLogin,
+  ReconfirmationRecord? checkedReconfirmation,
 }) async {
   final local = await _meta(db, 'local_dataset_id');
   if (local != null && !_uuid.hasMatch(local)) {
@@ -151,7 +153,9 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
     'official_account_change_shared_scope_v1',
     'revoke_pending',
   ]) {
-    if (await _meta(db, key) != null) {
+    if (await _meta(db, key) != null &&
+        !(key == reconfirmationFenceKey && checkedReconfirmation != null &&
+            await _meta(db, reconfirmationKey) == checkedReconfirmation.encoded)) {
       throw const FormatException('legacy_scope_pending');
     }
   }

@@ -1,3 +1,5 @@
+import '../services/community_auth_service.dart';
+import 'dart:io';
 // 공용 저장소(community.db)와 그 위의 공유 조립. 앱 시작과 앱 안 회복이 같은 함수를 쓴다.
 //
 // 검수 3회차 P2: 앱 시작 때 공용 저장소 열기가 실패하면 게이트(저장소 없음)·서버 대기 판정·
@@ -137,6 +139,9 @@ abstract final class CommunityAssembly {
     // wire를 다시 도는 길이 없다.
     _sharingAssembled = true;
     await gate.restoreStartupAuthentication();
+    if (Platform.isAndroid) {
+      unawaited(CommunityWiring.resumeStoredReconfirmation(store, CommunityAuthService.instance));
+    }
     // 사용자 조치 알림 판단(8절)과 진행 보고 start(4-1, 연결이 있고 중지·잠금이 아닐 때만 보낸다).
     unawaited(BackfillProgress.report(store, start: true));
   }

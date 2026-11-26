@@ -135,6 +135,7 @@ final class ReconfirmationRecord {
         subject is! Map ||
         !reconfirmationKeys(subject, {
           'installation',
+          'native_pin',
           'files',
           'personal',
           'login',
@@ -147,6 +148,7 @@ final class ReconfirmationRecord {
           'journal',
         }) ||
         !reconfirmationMatch(reconfirmationUuid, subject['installation']) ||
+        !reconfirmationMatch(reconfirmationHash, subject['native_pin']) ||
         !reconfirmationMatch(reconfirmationUuid, subject['local_dataset']) ||
         (subject['db_incarnation'] != null &&
             !reconfirmationMatch(
@@ -197,6 +199,17 @@ final class ReconfirmationRecord {
     );
   }
 
+  String get ownerDigest => reconfirmationDigest('d370-owner', fields);
+
+  bool matchesSnapshot({
+    required String login,
+    required String external,
+    required String sql,
+  }) =>
+      subject['login'] == login &&
+      (fields['baseline'] as Map)['external'] == external &&
+      (fields['baseline'] as Map)['sql'] == sql;
+
   bool matchesFiles({
     required String installation,
     required String filesDigest,
@@ -211,3 +224,17 @@ final class ReconfirmationRecord {
       original['receipt'] == sha256.convert(utf8.encode(receipt)).toString() &&
       key == '$reconfirmationReceiptPrefix${original['operation_id']}';
 }
+
+String reconfirmationFilesDigest(
+  String installation,
+  String personalPath,
+  String personalIdentity,
+  String sharedPath,
+  String sharedIdentity,
+) => reconfirmationDigest('files', [
+  installation,
+  personalPath,
+  personalIdentity,
+  sharedPath,
+  sharedIdentity,
+]);

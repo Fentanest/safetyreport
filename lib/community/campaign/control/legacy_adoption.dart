@@ -43,6 +43,7 @@ final class OwnerLegacyIntake {
     required this.incarnation,
     this.sameAndroidOwner,
     this.ownerEvidence,
+    this.reconfirmationOnly = false,
     this.producerInventory = unreadableLegacyProducerInventory,
     Map<String, RecoveryIntakeReadStatus>? sameOwnerReads,
   }) : reads = Map.unmodifiable(reads),
@@ -70,7 +71,12 @@ final class OwnerLegacyIntake {
 
   /// The exact ten OWNER reads used by adoption, publication, and rechecks.
   Map<String, RecoveryIntakeReadStatus> get adoptionReads =>
+      reconfirmationOnly ? reads : d370Reads;
+
+  Map<String, RecoveryIntakeReadStatus> get d370Reads =>
       sameAndroidOwner == true ? _sameOwnerReads ?? reads : reads;
+
+  final bool reconfirmationOnly;
 
   final String? incarnation;
 
@@ -212,7 +218,13 @@ LegacyAdoptionJudgment judgeD370AliasAdoption({
   return judgeLegacyAdoption(
     legacyRow: legacyRow,
     native: evidence.evaluation,
-    owner: owner,
+    owner: OwnerLegacyIntake(
+      reads: owner.d370Reads,
+      incarnation: owner.incarnation,
+      sameAndroidOwner: owner.sameAndroidOwner,
+      ownerEvidence: owner.ownerEvidence,
+      producerInventory: owner.producerInventory,
+    ),
     transfer: transfer,
   );
 }

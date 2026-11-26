@@ -48,11 +48,16 @@ import '../../../services/control_bootstrap_inspection.dart'
 import '../../../services/file_storage.dart';
 import '../../../services/local_db_service.dart';
 import '../../../services/local_owner/direct_kakao_owner.dart';
+import '../../../services/transfer_owner_facts.dart';
+import '../../reconfirmation/reconfirmation_execution.dart';
+import 'd370_alias_evidence.dart';
+import 'creation_activation.dart' show NeverBoundLedgerBinding;
 import '../../../services/sqlite_connection.dart';
+import '../../../services/sync_operation_admission.dart' show AccountChangeGuard;
 import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
 import '../../creation_scope_record.dart';
-import '../../community_store.dart' show communityStoreFileName;
+import '../../community_store.dart' show CommunityCreationReceipt, CommunityStore, communityStoreFileName;
 import '../../gate/community_account_client.dart' show ReconfirmationBinding;
 import '../../reconfirmation/reconfirmation_record.dart';
 import '../../auth/shared_scope_types.dart' show SharedSessionKind;
@@ -85,6 +90,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     this.accountRecoveryRoot,
     this.androidOwnerForTest,
     this.authConfig,
+    this.reconfirmation,
   });
 
   /// 시험용 명시 경로(인자 주입). 없으면 제품 경로를 쓴다.
@@ -94,6 +100,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   @visibleForTesting
   final Future<bool> Function()? androidOwnerForTest;
   final CommunityAuthConfig? authConfig;
+  final ReconfirmationExecution? reconfirmation;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
   @override
@@ -196,6 +203,19 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     } on FormatException {
       sameAndroidOwner = false;
     }
+    final approved = reconfirmation;
+    ReconfirmationLocalSnapshot? checked;
+    ReconfirmationProgress? progress;
+    if (approved != null) {
+      if (approved.shared != logicalStore || approved.personal != personalPath) {
+        throw const AuthFenceWait('reconfirmation_changed');
+      }
+      progress = await approved.progress();
+      if (forLoginBinding && !progress.activated) {
+        throw const AuthFenceWait('reconfirmation_changed');
+      }
+      checked = await approved.validate();
+    }
     LegacyOwnerScope? scope;
     final community = !trustedPaths
         ? const _Community.unreadable()
@@ -204,12 +224,16 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             prefsResult: prefsResult,
             readScope: sameAndroidOwner == true
                 ? (db) async {
+                    if (approved != null) {
+                      await approved.checkSql(db, checked!, progress!);
+                    }
                     scope = await readLegacyOwnerScope(
                       db,
                       login: login,
                       dataset: dataset,
                       requirePositive: requiresSession || forLoginBinding,
                       bindLegacyLogin: forLoginBinding,
+                      checkedReconfirmation: approved?.record,
                     );
                   }
                 : null,
@@ -249,7 +273,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           files.pendingExchange,
           for (final key in generationKeys) settings[key],
         ];
-        final digest = legacyOwnerScopeDigest([
+        final digest = approved?.record.ownerDigest ?? legacyOwnerScopeDigest([
           'canonical-owner-paths-v2',
           ...inputs(logicalStore, personalPath),
         ]);
@@ -267,7 +291,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         ownerEvidence = LegacyOwnerEvidence(
           digest: digest,
           personalRole: p.basename(personalPath),
-          oldPathDigests: List.unmodifiable(oldPathDigests),
+          oldPathDigests: approved == null ? List.unmodifiable(oldPathDigests) : const [],
           usesSession: requiresSession,
           protect: <T>(Future<T> Function() body) => AuthSessionWriterLatch()
               .run(() => DatabaseStorage.withExchange(personalPath, body)),
@@ -277,7 +301,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
               logicalStore,
               forLoginBinding: forLoginBinding,
             );
-            final reads = next.adoptionReads;
+            final reads = approved == null ? next.adoptionReads : next.d370Reads;
             if (!current() ||
                 reads['personalAccountChangePhase'] !=
                     RecoveryIntakeReadStatus.absent ||
@@ -294,6 +318,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           },
           checkSql: (db) async {
             await _recheckRetainedWriters(db);
+            if (approved != null) {
+              await approved.checkSql(db, checked!, await approved.progress());
+            }
             if (!current() ||
                 await DatabaseFiles.identity(File(logicalStore)) !=
                     sharedIdentity ||
@@ -307,6 +334,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
                           dataset: dataset,
                           requirePositive: requiresSession || forLoginBinding,
                           bindLegacyLogin: forLoginBinding,
+                          checkedReconfirmation: approved?.record,
                         ),
                       ),
                     ) !=
@@ -334,12 +362,15 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     final producer = community.producerInventory;
     Map<String, RecoveryIntakeReadStatus> buildReads({
       required bool includeProducers,
+      bool forD370 = false,
     }) => <String, RecoveryIntakeReadStatus>{
       'canonicalUuid': community.uuid,
       'personalAccountChangePhase': combine([personal.phase, personal.restart]),
       'personalAccountChangePending': combine([
         personal.pending,
-        community.sharedChange,
+        if (!(forD370 && approved != null && ownerEvidence != null &&
+            community.sharedChange == RecoveryIntakeReadStatus.present))
+          community.sharedChange,
         producer.writers.pending,
       ]),
       'sharedJournal': combine([
@@ -394,9 +425,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       reads: reads,
       sameAndroidOwner: sameAndroidOwner,
       sameOwnerReads: sameAndroidOwner == true
-          ? buildReads(includeProducers: true)
+          ? buildReads(includeProducers: true, forD370: approved != null)
           : null,
       ownerEvidence: ownerEvidence,
+      reconfirmationOnly: approved != null,
       producerInventory: community.producerInventory,
       incarnation: community.uuid == RecoveryIntakeReadStatus.present
           ? community.incarnation

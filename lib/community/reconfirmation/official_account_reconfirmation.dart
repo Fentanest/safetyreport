@@ -1,3 +1,5 @@
+import '../community_wiring.dart';
+import 'reconfirmation_execution.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -97,11 +99,13 @@ final class ReconfirmationCandidate {
     required this.installation,
     required this.sharedIdentity,
     required this.providerEpoch,
+    required this.nativePin,
   });
 
   final ReconfirmationLocalSnapshot local;
   final String personal, shared, sharedIdentity, filesDigest, installation;
   final int providerEpoch;
+  final String nativePin;
 
   String get maskedUsername {
     final chars = local.username.trim().runes;
@@ -110,6 +114,7 @@ final class ReconfirmationCandidate {
 
   bool _same(ReconfirmationCandidate other) =>
       filesDigest == other.filesDigest &&
+      nativePin == other.nativePin &&
       providerEpoch == other.providerEpoch &&
       local.authRevision == other.local.authRevision &&
       local.credentialGeneration == other.local.credentialGeneration &&
@@ -128,6 +133,18 @@ final class OfficialAccountReconfirmation {
   /// Unit 2 can join bootstrap using this durable, purpose-limited record.
   final Future<void> Function(ReconfirmationRecord)? onRecorded;
   final _reader = const OwnerLegacyIntakeReader();
+
+  Future<ReconfirmationResult> _continue(ReconfirmationRecord record) async {
+    final callback = onRecorded;
+    if (callback != null) {
+      await callback(record);
+      return const ReconfirmationResult(ReconfirmationOutcome.saved);
+    }
+    final gate = CommunityWiring.gate;
+    return gate == null
+        ? const ReconfirmationResult(ReconfirmationOutcome.wait)
+        : gate.continueReconfirmation(record);
+  }
 
   bool get _standalone =>
       provider.appMode == AppMode.standalone && !provider.isStandaloneDemo;
@@ -148,6 +165,30 @@ final class OfficialAccountReconfirmation {
       final shared = await CreationScopeRecord.canonicalizeOwnerDb(
         p.join(await getDatabasesPath(), communityStoreFileName),
       );
+      final retained = await readRetainedReconfirmation(shared);
+      if (retained != null) {
+        final scope = await ReconfirmationExecution.open(
+          shared: shared,
+          record: retained,
+        );
+        final local = await scope.validate(
+          allowActive: true,
+          requireFresh: false,
+        );
+        if (local.username != provider.standaloneUsername || !_standalone) {
+          return null;
+        }
+        return ReconfirmationCandidate._(
+          local: local,
+          personal: personal,
+          shared: shared,
+          filesDigest: retained.subject['files'] as String,
+          installation: retained.subject['installation'] as String,
+          nativePin: retained.subject['native_pin'] as String,
+          sharedIdentity: scope.sharedIdentity,
+          providerEpoch: provider.accountConfigEpoch,
+        );
+      }
       // Check eligibility before taking an exchange hold. A normal phone
       // never needs to drain its personal handle for this card.
       final observed = await _observe(personal, shared);
@@ -246,18 +287,16 @@ final class OfficialAccountReconfirmation {
       personal: personal,
       shared: shared,
       installation: install.installId,
+      nativePin: pin!,
       sharedIdentity: identity,
       providerEpoch: epoch,
-      filesDigest: reconfirmationDigest('files', [
+      filesDigest: reconfirmationFilesDigest(
         install.installId,
         personal,
         local.personalIdentity,
         shared,
         identity,
-        pin,
-        observation.recoveryId,
-        observation.candidateEpoch,
-      ]),
+      ),
     );
   }
 
@@ -329,18 +368,17 @@ final class OfficialAccountReconfirmation {
     const changed = ReconfirmationResult(ReconfirmationOutcome.changed);
     if (auth == null || !live()) return changed;
     try {
+      final existing = await readRetainedReconfirmation(candidate.shared);
+      if (existing != null) {
+        final scope = await ReconfirmationExecution.open(
+          shared: candidate.shared,
+          record: existing,
+        );
+        await scope.validate(allowActive: true, requireFresh: false);
+        return live() ? await _continue(existing) : changed;
+      }
       final initial = await _observe(candidate.personal, candidate.shared);
       if (!live() || !candidate._same(initial)) return changed;
-      final existing = initial.local.sql.approval;
-      if (existing != null) {
-        final record = ReconfirmationRecord.parse(existing);
-        if (!_matchesRecord(record, initial) || !await record.verify()) {
-          return const ReconfirmationResult(ReconfirmationOutcome.evidence);
-        }
-        if (!live()) return changed;
-        await onRecorded?.call(record);
-        return const ReconfirmationResult(ReconfirmationOutcome.saved);
-      }
       final official = await StandaloneAuthService.nativeCredentials();
       if (official == null || official.username != initial.local.username) {
         return const ReconfirmationResult(ReconfirmationOutcome.account);
@@ -421,6 +459,7 @@ final class OfficialAccountReconfirmation {
             'subject': {
               ...observed.local.sql.subject,
               'installation': observed.installation,
+              'native_pin': observed.nativePin,
               'files': observed.filesDigest,
               'personal': reconfirmationDigest('personal', [
                 observed.local.personalIdentity,
@@ -467,8 +506,7 @@ final class OfficialAccountReconfirmation {
         },
         exclusiveShared: true,
       );
-      if (live()) await onRecorded?.call(record);
-      return const ReconfirmationResult(ReconfirmationOutcome.saved);
+      return live() ? await _continue(record) : changed;
     } catch (error) {
       if (isOfficialIosFailure(error)) rethrow;
       return ReconfirmationResult.fromFailure(error);

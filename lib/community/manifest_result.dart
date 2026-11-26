@@ -17,6 +17,8 @@ enum ManifestStatus {
   final String code;
 }
 
+enum ManifestLeaseStage { acquire, renew, commit }
+
 enum RebuildRecoveryAction { login, consent, connection }
 
 class ManifestResult {
@@ -26,18 +28,28 @@ class ManifestResult {
     this.serverCode,
     this.requestId,
     this.page,
+    this.leaseStage,
+    this.pagesRead = 0,
   });
 
   final ManifestStatus status;
+  final ManifestLeaseStage? leaseStage;
+  final int pagesRead;
   final int? httpStatus;
   final String? serverCode;
   final String? requestId;
   final Map<String, Object?>? page;
-  ManifestResult withStatus(ManifestStatus next) => ManifestResult(
+  ManifestResult withStatus(
+    ManifestStatus next, {
+    ManifestLeaseStage? leaseStage,
+    int? pagesRead,
+  }) => ManifestResult(
     next,
     httpStatus: httpStatus,
     serverCode: serverCode,
     requestId: requestId,
+    leaseStage: leaseStage,
+    pagesRead: pagesRead ?? this.pagesRead,
   );
 
   bool get isOk => status == ManifestStatus.ok;
@@ -93,6 +105,8 @@ class ManifestResult {
 
   Map<String, Object?> get diagnostics => {
     'reason': status.code,
+    if (leaseStage != null) 'lease_stage': leaseStage!.name,
+    if (leaseStage != null) 'pages_read': pagesRead,
     'http_status': httpStatus,
     'server_code': diagnosticToken(serverCode),
     'request_id': diagnosticToken(requestId),

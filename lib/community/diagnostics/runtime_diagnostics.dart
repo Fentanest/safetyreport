@@ -581,12 +581,16 @@ class RuntimeDiagnostics {
     UploadStallPhase phase, {
     String? code,
     Object? error,
+    String? manifestLeaseStage,
+    int? manifestPagesRead,
   }) {
     if (!enabled) return;
     final reason = _stallCodes.contains(code)
         ? code!
         : _closedErrorCode(error) ?? (error == null ? 'blocked' : 'unexpected');
-    final key = (phase, reason);
+    final stage = const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage)
+        ? manifestLeaseStage : null;
+    final key = (phase, stage == null ? reason : '$reason/$stage');
     final now = _stallClock.elapsedMilliseconds;
     final last = _lastStall[key];
     if (last != null && now - last < 30000) return;
@@ -597,6 +601,8 @@ class RuntimeDiagnostics {
       phase: phase.name,
       code: reason,
       error: error,
+      manifestLeaseStage: stage,
+      manifestPagesRead: manifestPagesRead,
     );
   }
 
@@ -646,6 +652,8 @@ class RuntimeDiagnostics {
     ControlCapacitySnapshot? capacity,
     int? failureMask,
     Object? error,
+    String? manifestLeaseStage,
+    int? manifestPagesRead,
   }) {
     if (failureMask != null &&
         (event != RuntimeDiagEvent.bootstrap ||
@@ -657,6 +665,12 @@ class RuntimeDiagnostics {
     try {
       final record = <String, Object>{
         'v': 1,
+        if (event == RuntimeDiagEvent.uploadStall &&
+            const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage))
+          'manifest_lease_stage': manifestLeaseStage!,
+        if (event == RuntimeDiagEvent.uploadStall &&
+            manifestPagesRead != null && manifestPagesRead >= 0)
+          'manifest_pages_read': manifestPagesRead,
         'pid': pid,
         'source': _source,
         'seq': ++_sequence,

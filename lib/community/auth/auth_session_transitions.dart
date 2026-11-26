@@ -7,6 +7,7 @@ class AuthSessionChange {
     String? operationId,
     this.explicitRecovery = false,
     this.beforeLegacyBegin,
+    this.reconfirmation,
   }) : operationId = operationId ?? newUuidV4();
   final AuthTransitionTarget target;
   final String operationId;
@@ -14,6 +15,7 @@ class AuthSessionChange {
 
   /// Only startup migration uses the expected-absent CAS and this in-latch check.
   final Future<bool> Function()? beforeLegacyBegin;
+  final ReconfirmationExecution? reconfirmation;
   AuthTransitionRequest? _prepared;
 }
 
@@ -71,12 +73,16 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       effect: (cap) async {
         // The old active binding cannot be inherited by a fresh login. No journal,
         // outbox, or historical owner evidence is deleted or inferred here.
-        await cap.writeSql(
-          (tx) => controller.fence.store.deactivateContext(
-            'auth_identity_transition',
-            executor: tx,
-          ),
-        );
+        await cap.writeSql((tx) async {
+          final approved = change.reconfirmation;
+          if (approved != null && change.beforeLegacyBegin != null) {
+            await approved.requireInactiveContext(tx);
+          } else {
+            await controller.fence.store.deactivateContext(
+              'auth_identity_transition', executor: tx,
+            );
+          }
+        });
         RuntimeDiagnostics.emit(
           RuntimeDiagEvent.authPreparation,
           RuntimeDiagStage.effectStart,
@@ -139,6 +145,8 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
   /// external preparation. A session merely existing never reopens pending.
   Future<AuthStartupRecovery> recoverAtStartup({
     required Future<ExternalAuthSession?> Function() readSession,
+    Future<void> Function(AuthTransitionTarget, ReconfirmationExecution)?
+      prepareReconfirmedLogin,
   }) async {
     RuntimeDiagnostics.emit(
       RuntimeDiagEvent.authRecovery,
@@ -167,6 +175,33 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
       final request = controller.observedPending(row!);
       if (request.target.kind == AuthTransitionKind.officialScope) {
         return done(AuthStartupRecovery.pending);
+      }
+      final retained = await retainedReconfirmation(controller.fence.store);
+      if (retained?.confirmationId == row.pendingOpId && retained != null) {
+        final approved = ReconfirmationExecution.current;
+        final owner = request.target.ownerId;
+        if (approved == null || approved.record.encoded != retained.encoded ||
+            !approved.fresh || owner == null || prepareReconfirmedLogin == null ||
+            reconfirmationPendingTag(row, retained, owner) != request.target.loginInstance) {
+          return done(AuthStartupRecovery.pending);
+        }
+        final result = await controller.finishObservedPending(
+          request, readSession: readSession,
+          prepareReconfirmed: (cap) async {
+            await prepareReconfirmedLogin(request.target, approved);
+            await cap.writeSql((tx) async {
+              await approved.requireInactiveContext(tx);
+              await tx.execute(_preparationSchema);
+              await tx.insert('auth_transition_preparation', {
+                'id': 1, 'producer_version': 1, 'db_incarnation': request.dbUuid,
+                'auth_generation': cap.generation, 'operation_id': request.operationId,
+                'descriptor': request.target.descriptor,
+              }, conflictAlgorithm: ConflictAlgorithm.replace);
+            });
+          },
+          verifyPreparation: (cap) => cap.writeSql(approved.requireInactiveContext),
+        );
+        return done(result.complete ? AuthStartupRecovery.completed : AuthStartupRecovery.pending);
       }
       final db = controller.fence.store.db;
       if ((await db.rawQuery(

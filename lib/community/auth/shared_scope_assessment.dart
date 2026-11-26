@@ -3,6 +3,11 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
+import '../reconfirmation/reconfirmation_execution.dart';
+import '../reconfirmation/reconfirmation_record.dart';
+import '../gate/gate_state.dart' show communityGateFreshMaxAge;
+import '../gate/access_evidence.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_commit_fence.dart';
 import 'shared_scope_types.dart';
 export 'shared_scope_types.dart';
@@ -131,16 +136,25 @@ bool _privateOfficialReceipt(Map<String, Object?> record) {
 }
 
 final class _ExternalScope {
-  _ExternalScope(this.session, this.local, this.selection, this.activity);
+  _ExternalScope(
+    this.session,
+    this.local,
+    this.selection,
+    this.activity,
+    this.reconfirmationAccess,
+  );
   final SharedSessionInspection session;
   final SharedLocalEvidence local;
   final SharedSelectionEvidence selection;
   final SharedOwnedActivity activity;
+  final String? reconfirmationAccess;
   Map<String, Object?> get values => {
     'session': session.values,
     'local': local.values,
     'selection': selection.values,
     'activity': activity.name,
+    if (reconfirmationAccess != null)
+      'reconfirmation_access': reconfirmationAccess,
   };
 }
 
@@ -151,15 +165,19 @@ final class _SqlScope {
     this.context,
     this.meta,
     this.changeRecord,
+    this.reconfirmationReceipts,
   );
   final AuthAuthoritySnapshot? auth;
   final Map<String, Object?>? preparation, context, changeRecord;
   final Map<String, String?> meta;
+  final List<Map<String, Object?>> reconfirmationReceipts;
   Map<String, Object?> get values => {
     'auth': auth?.row,
     'preparation': preparation,
     'context': context,
     'meta': meta,
+    if (meta[reconfirmationKey] != null)
+      'reconfirmation_receipts': reconfirmationReceipts,
   };
 }
 
@@ -169,8 +187,9 @@ final class SharedScopeAssessment {
     this.kind,
     this.reason,
     this._external,
-    this._sql,
-  );
+    this._sql, [
+    this._reconfirmedAt,
+  ]);
   final SharedScopeReader _reader;
   final SharedScopeKind kind;
 
@@ -178,6 +197,7 @@ final class SharedScopeAssessment {
   final String? reason;
   final _ExternalScope? _external;
   final _SqlScope? _sql;
+  final DateTime? _reconfirmedAt;
   SharedSessionInspection? get session => _external?.session;
   SharedLocalEvidence? get local => _external?.local;
   bool get mayQueryServer => _external?.selection.mayQueryServer ?? false;
@@ -197,14 +217,27 @@ final class SharedScopeAssessment {
                   _scopeOwnerFingerprint(session!.ownerId!)));
   String get scopeStamp =>
       _scopeStamp({'external': _external?.values, 'sql': _sql?.values});
+  bool get canPreserveReconfirmedOfficialScope {
+    final at = _reconfirmedAt;
+    if (at == null || !authenticatedScopeMatches) return false;
+    final age = DateTime.now().difference(at);
+    return !age.isNegative && age < communityGateFreshMaxAge;
+  }
+
   bool get canPreserveOfficialScope =>
-      _sql != null && _sql.changeRecord?['remote_disposition'] != 'pending';
+      _sql != null &&
+      (_sql.changeRecord?['remote_disposition'] != 'pending' ||
+          canPreserveReconfirmedOfficialScope);
 
   Future<void> requirePreservedOfficialScope(Transaction tx) async {
     if (!identical(tx.database, _reader.store.db) ||
         !canPreserveOfficialScope ||
         _scopeStamp((await _reader._readSql(tx)).values) !=
-            _scopeStamp(_sql!.values)) {
+            _scopeStamp(_sql!.values) ||
+        (_reconfirmedAt != null &&
+            (!canPreserveReconfirmedOfficialScope ||
+                _external?.reconfirmationAccess !=
+                    await _reader._accessStamp()))) {
       throw const AuthFenceWait('local_scope_changed');
     }
   }
@@ -236,14 +269,32 @@ final class SharedScopeReader {
     await readLocal(),
     await readSelection(),
     await readOwnedActivity(),
+    null,
   );
 
-  Future<SharedScopeAssessment> assess() async {
+  Future<String> _accessStamp() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return _scopeStamp([
+      prefs.get(accessRevisionKey),
+      prefs.get(processingIdentityKey),
+      prefs.get('native_config_generation'),
+    ]);
+  }
+
+  Future<SharedScopeAssessment> assess({String? preserveOfficialTarget}) async {
     try {
       final before = await _readExternal();
       final sql = await store.db.transaction(_readSql);
+      final access = sql.meta[reconfirmationKey] == null
+          ? null
+          : await _accessStamp();
+      final attested = preserveOfficialTarget == null
+          ? null
+          : await _preservedReconfirmation(preserveOfficialTarget, before, sql);
       final after = await _readExternal();
-      if (_scopeStamp(before.values) != _scopeStamp(after.values)) {
+      if (_scopeStamp(before.values) != _scopeStamp(after.values) ||
+          (access != null && access != await _accessStamp())) {
         return SharedScopeAssessment._(
           this,
           SharedScopeKind.unavailable,
@@ -252,7 +303,14 @@ final class SharedScopeReader {
           sql,
         );
       }
-      return _classify(after, sql);
+      final pinned = _ExternalScope(
+        after.session,
+        after.local,
+        after.selection,
+        after.activity,
+        access,
+      );
+      return _classify(pinned, sql, reconfirmedAt: attested);
     } on Exception catch (error) {
       return SharedScopeAssessment._(
         this,
@@ -262,6 +320,49 @@ final class SharedScopeReader {
         null,
       );
     }
+  }
+
+  Future<DateTime?> _preservedReconfirmation(
+    String target,
+    _ExternalScope external,
+    _SqlScope sql,
+  ) async {
+    final approval = sql.meta[reconfirmationKey];
+    final raw = sql.meta[sharedScopeChangeRecordKey];
+    if (approval == null ||
+        raw == null ||
+        sql.changeRecord?['target_digest'] != target ||
+        sql.changeRecord?['remote_disposition'] != 'pending' ||
+        sql.auth?.phase != AuthPhase.stable ||
+        external.session.kind != SharedSessionKind.usable ||
+        sql.auth?.loginInstance != external.session.loginInstance ||
+        sql.auth?.ownerId != external.session.ownerId ||
+        sql.reconfirmationReceipts.length != 1 ||
+        !external.selection.mayQueryServer) {
+      return null;
+    }
+    final record = ReconfirmationRecord.parse(approval);
+    final receipt = sql.reconfirmationReceipts.single;
+    final key = receipt['key'], value = receipt['value'];
+    if (record.subject['target'] != target ||
+        key is! String ||
+        value is! String ||
+        !record.matchesOriginal(raw, key, value) ||
+        !await hasReconfirmedAccess(store, record)) {
+      return null;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey));
+    final checked = proof?['last_success_at'];
+    if (proof?['reconfirmation_id'] != record.confirmationId ||
+        proof?['native_generation'] != external.local.configurationRevision ||
+        checked is! int ||
+        checked <= 0 ||
+        checked > 8640000000000000) {
+      return null;
+    }
+    return DateTime.fromMillisecondsSinceEpoch(checked);
   }
 
   Future<_SqlScope> _readSql(Transaction tx) async {
@@ -276,6 +377,17 @@ final class SharedScopeReader {
       sharedScopeChangeRecordKey,
     ]) {
       meta[key] = await store.meta(key, tx);
+    }
+    final approved = await store.meta(reconfirmationKey, tx);
+    if (approved != null) {
+      meta[reconfirmationKey] = approved;
+      for (final key in [
+        'source_generation',
+        'creation_receipt',
+        'sharing_capture_origin_v1',
+      ]) {
+        meta[key] = await store.meta(key, tx);
+      }
     }
     final authorityTable = await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
@@ -367,12 +479,31 @@ final class SharedScopeReader {
       context,
       Map.unmodifiable(meta),
       _readSharedChangeRecord(meta[sharedScopeChangeRecordKey]),
+      meta[reconfirmationKey] == null
+          ? const []
+          : await tx.query(
+              'meta',
+              columns: ['key', 'value'],
+              where: "key GLOB 'official_account_change_receipt:*'",
+              orderBy: 'key',
+            ),
     );
   }
 
-  SharedScopeAssessment _classify(_ExternalScope external, _SqlScope sql) {
+  SharedScopeAssessment _classify(
+    _ExternalScope external,
+    _SqlScope sql, {
+    DateTime? reconfirmedAt,
+  }) {
     SharedScopeAssessment value(SharedScopeKind kind, [String? reason]) =>
-        SharedScopeAssessment._(this, kind, reason, external, sql);
+        SharedScopeAssessment._(
+          this,
+          kind,
+          reason,
+          external,
+          sql,
+          kind == SharedScopeKind.presentStable ? reconfirmedAt : null,
+        );
     if (external.session.sourceStamp.isEmpty ||
         (external.session.kind == SharedSessionKind.usable &&
             (!_nonempty(external.session.ownerId) ||

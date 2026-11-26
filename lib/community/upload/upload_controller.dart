@@ -165,7 +165,13 @@ class CommunityUploadController {
           if (prepare != null) {
             final prepared = await prepare();
             if (!prepared.isOk) {
-              RuntimeDiagnostics.uploadStall(phase, code: prepared.jobError);
+              final leaseStage = prepared.leaseStage;
+              RuntimeDiagnostics.uploadStall(
+                phase,
+                code: prepared.jobError,
+                manifestLeaseStage: leaseStage?.name,
+                manifestPagesRead: leaseStage == null ? null : prepared.pagesRead,
+              );
               result = UploadRunResult(
                 runId: '',
                 result: prepared.retryable ? 'cooldown' : 'blocked_gate',

@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart' show Transaction;
 // Local evidence of a REAL successful status check. Never server authority.
 import 'dart:convert';
 
@@ -362,6 +363,8 @@ class AccessEvidence {
     bool adoptLegacyQueue = false,
     bool migration = false,
     Future<void> Function(String)? publishIdentity,
+    String? reconfirmationId,
+    Future<void> Function(Transaction)? verifySql,
   }) async {
     if (attempt.local != binding.local ||
         attempt.database != binding.database) {
@@ -382,6 +385,7 @@ class AccessEvidence {
       }
 
       if (!await guard() || !await current() || !await guard()) return false;
+      await verifySql?.call(tx);
       if (migration && await store.meta(_rejectionKey, tx) != null) {
         return false;
       }
@@ -441,6 +445,19 @@ class AccessEvidence {
         'last_success_at': successfulAt.millisecondsSinceEpoch,
         'context': binding.context,
         'upload_verified': uploadVerified && !migration,
+        if (!migration && uploadVerified &&
+            (reconfirmationId != null ||
+              (sameData && old['login'] == binding.login &&
+                  old['reconfirmation_id'] is String &&
+                  old['reconfirmation_denial'] == attempt.denial &&
+                  old['context'] is Map &&
+                  contextFields.every((key) =>
+                      (old['context'] as Map)[key] == binding.context[key]))))
+          'reconfirmation_id': reconfirmationId ?? old!['reconfirmation_id'],
+        if (reconfirmationId != null ||
+            (sameData && old['reconfirmation_id'] is String &&
+              old['reconfirmation_denial'] == attempt.denial))
+          'reconfirmation_denial': attempt.denial,
       });
       if (publishIdentity != null) {
         await publishIdentity(value);

@@ -1,3 +1,6 @@
+import 'reconfirmation/official_account_reconfirmation.dart';
+import 'reconfirmation/reconfirmation_execution.dart';
+import 'reconfirmation/reconfirmation_record.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import '../services/work_log.dart';
 import 'upload/share_upload_defaults.dart';
@@ -69,6 +72,78 @@ class LiveGateCheck
 
 class CommunityWiring {
   CommunityWiring._();
+
+  static Future<ReconfirmationResult>? _reconfirmation;
+  static String? _wokenConfirmation;
+
+  static Future<ReconfirmationResult> resumeReconfirmation({
+    required CommunityStore store,
+    required CommunityAuthService auth,
+    required ReconfirmationRecord record,
+  }) async {
+    final pending = _reconfirmation;
+    if (pending != null) return pending;
+    final flight = _resumeReconfirmation(store, auth, record);
+    _reconfirmation = flight;
+    try {
+      return await flight;
+    } finally {
+      if (identical(_reconfirmation, flight)) _reconfirmation = null;
+    }
+  }
+
+  static Future<ReconfirmationResult> _resumeReconfirmation(
+    CommunityStore store, CommunityAuthService auth, ReconfirmationRecord record,
+  ) async {
+    final currentGate = gate;
+    if (currentGate == null || sharingStatus == null) {
+      return const ReconfirmationResult(ReconfirmationOutcome.wait);
+    }
+    bool current() => identical(gate, currentGate) && currentGate.appMode == 'standalone';
+    try {
+      if (!await hasReconfirmedAccess(store, record)) {
+        final scope = await ReconfirmationExecution.open(
+          shared: store.path, scopeRoot: store.creationScopeRoot, record: record,
+        );
+        final local = await scope.validate(
+          allowActive: true, requireFresh: false,
+          allowConfirmed: await hasReconfirmedAccess(
+            store, record, requireCaptureOrigin: false,
+          ),
+        );
+        if (local.login.tag == null || local.sql.loginTransitionPending) {
+          await scope.readFresh(auth, local, isCurrent: () async => current());
+          await auth.recheckReconfirmedPreparation(scope);
+        }
+        if (!current()) return const ReconfirmationResult(ReconfirmationOutcome.changed);
+        final result = await scope.run(() => currentGate.refreshReconfirmedWriter(scope));
+        if (result.outcome != ReconfirmationOutcome.saved) return result;
+      }
+      if (!current() || await sharingStatus?.isSharingActive() != true) {
+        return const ReconfirmationResult(ReconfirmationOutcome.wait);
+      }
+      if (record.confirmationId != _wokenConfirmation) {
+        _wokenConfirmation = record.confirmationId;
+        // The existing controller resumes only the active grant's pending
+        // jobs, followed by manifest and the normal upload admission.
+        CommunityUploadController.instance.wake('recovery');
+      }
+      return const ReconfirmationResult(ReconfirmationOutcome.saved);
+    } catch (error) {
+      return ReconfirmationResult.fromFailure(error);
+    }
+  }
+
+  static Future<void> resumeStoredReconfirmation(
+    CommunityStore store, CommunityAuthService auth,
+  ) async {
+    try {
+      final record = await retainedReconfirmation(store);
+      if (record != null) await resumeReconfirmation(store: store, auth: auth, record: record);
+    } on FormatException {
+      // The ordinary gate continues to hold the damaged approval.
+    }
+  }
 
   static CommunityGate? gate;
 
@@ -416,9 +491,12 @@ class CommunityWiring {
       const Duration(minutes: 5),
     )) {
       if (client == null) c.close();
-      return const ManifestResult(ManifestStatus.busyUploadLease);
+      return const ManifestResult(
+        ManifestStatus.busyUploadLease, leaseStage: ManifestLeaseStage.acquire,
+      );
     }
     var last = const ManifestResult(ManifestStatus.invalidResponse);
+    var pagesRead = 0;
     try {
       final ok = await completed.refreshServerCompleted(
         datasetKey: datasetKey,
@@ -447,7 +525,10 @@ class CommunityWiring {
             whereArgs: ['upload', owner, isoUtc(DateTime.now())],
           );
           if (lease.length != 1) {
-            last = last.withStatus(ManifestStatus.busyUploadLease);
+            last = last.withStatus(
+              ManifestStatus.busyUploadLease, leaseStage: ManifestLeaseStage.commit,
+              pagesRead: pagesRead,
+            );
             return false;
           }
           return true;
@@ -458,7 +539,10 @@ class CommunityWiring {
             owner,
             const Duration(minutes: 5),
           )) {
-            last = last.withStatus(ManifestStatus.busyUploadLease);
+            last = last.withStatus(
+              ManifestStatus.busyUploadLease, leaseStage: ManifestLeaseStage.renew,
+              pagesRead: pagesRead,
+            );
             return null;
           }
           if (!await _sameContext(store, ctx!)) {
@@ -473,7 +557,9 @@ class CommunityWiring {
             onMaintenance: (error) =>
                 UploadPause.applyMaintenance(store, error),
           );
-          return last.isOk ? completed.ManifestPage.fromJson(last.page!) : null;
+          final page = last.isOk ? completed.ManifestPage.fromJson(last.page!) : null;
+          if (page != null) pagesRead++;
+          return page;
         },
       );
       return ok

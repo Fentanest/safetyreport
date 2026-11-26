@@ -791,6 +791,7 @@ class AuthTransitionController {
     AuthTransitionRequest r, {
     required Future<ExternalAuthSession?> Function() readSession,
     required Future<void> Function(AuthTransitionCapability) verifyPreparation,
+    Future<void> Function(AuthTransitionCapability)? prepareReconfirmed,
   }) {
     final source = protection;
     if (source == null) {
@@ -803,6 +804,7 @@ class AuthTransitionController {
         r,
         readSession: readSession,
         verifyPreparation: verifyPreparation,
+        prepareReconfirmed: prepareReconfirmed,
       ),
     );
   }
@@ -811,6 +813,7 @@ class AuthTransitionController {
     AuthTransitionRequest r, {
     required Future<ExternalAuthSession?> Function() readSession,
     required Future<void> Function(AuthTransitionCapability) verifyPreparation,
+    Future<void> Function(AuthTransitionCapability)? prepareReconfirmed,
   }) async {
     AuthCommitFence.requireOutsideSql();
     _require(
@@ -872,6 +875,16 @@ class AuthTransitionController {
                     grant,
                   );
                   try {
+                    if (prepareReconfirmed != null) {
+                      final approval = ReconfirmationExecution.current;
+                      _require(
+                        approval != null && approval.fresh &&
+                            approval.record.confirmationId == r.operationId &&
+                            r.target.kind == AuthTransitionKind.login,
+                        'reconfirmation_changed',
+                      );
+                      await prepareReconfirmed(c);
+                    }
                     _require(
                       _sessionMatches(r.target, await readSession()),
                       'auth_session_mismatch',

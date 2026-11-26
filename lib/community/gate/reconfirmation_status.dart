@@ -31,11 +31,13 @@ final class ReconfirmationStatus {
     this.serverTime,
     this.receivedAt,
     this._clock,
+    this.accountStatus,
   );
 
   final String origin, connection, digest;
   final DateTime serverTime, receivedAt;
   final Stopwatch _clock;
+  final CommunityAccountStatus accountStatus;
 
   Duration get age => _clock.elapsed;
 }
@@ -212,6 +214,7 @@ final class ReconfirmationStatusReader {
       parsed,
       receivedAt,
       clock,
+      CommunityAccountStatus.parse(raw),
     );
   }
 }

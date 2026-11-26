@@ -1,3 +1,7 @@
+import '../reconfirmation/reconfirmation_record.dart';
+import '../reconfirmation/reconfirmation_execution.dart';
+import '../community_wiring.dart';
+import '../reconfirmation/official_account_reconfirmation.dart';
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
 import '../sharing/sharing_assembly.dart';
@@ -55,6 +59,10 @@ import 'community_device_label.dart';
 import 'gate_state.dart';
 
 export 'gate_state.dart';
+
+import 'package:sqflite/sqflite.dart' show Transaction;
+
+part 'reconfirmation_gate.dart';
 
 /// writer 연결 충돌 (`connections` 409 `writer_conflict`).
 /// 한 번의 게이트 확인이 카카오 끊김을 이미 물었는가.
@@ -2068,6 +2076,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _notifyIfChanged();
   }
 
+  Future<ReconfirmationResult> continueReconfirmation(ReconfirmationRecord record) async {
+    final store = _storeSlot;
+    return store == null
+        ? const ReconfirmationResult(ReconfirmationOutcome.wait)
+        : CommunityWiring.resumeReconfirmation(store: store, auth: _auth, record: record);
+  }
+
+  Future<bool> _reconfirmationPending([CommunityStore? supplied]) async {
+    final store = supplied ?? _storeSlot;
+    if (store == null || !isStandalone) return false;
+    try {
+      final record = await retainedReconfirmation(store);
+      return record != null && !await hasReconfirmedAccess(store, record);
+    } on FormatException {
+      // A damaged retained approval cannot open a registration path.
+      return true;
+    }
+  }
+
   Future<GateState> refreshNow({bool silent = false}) =>
       _startRefresh(silent: silent);
 
@@ -2146,6 +2173,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
+    if (await _reconfirmationPending()) {
+      _invalidated = true;
+      _apply(const GateState(state: 'verification_required', canEnter: false));
+      _notifyIfChanged();
+      return _state;
+    }
     // 개인 접근은 로컬 판정(네트워크 0). 서버 확인과 무관하게 항상 갱신한다.
     await refreshPersonal();
     if (!silent) {
@@ -2281,11 +2314,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final accessAttempt = await evidence?.begin();
       lastCompleted = GateRefreshCheckpoint.localEvidence;
+      final liveConnectionProof = currentStore != null &&
+          await retainedReconfirmation(currentStore) != null;
       late final CommunityAccountStatus status;
       Future<CommunityAccountStatus> readStatus(String accessToken) =>
           _client().status(
             accessToken: accessToken,
             connectionId: storedConnection?['connection_id'] as String?,
+            liveConnectionProof: liveConnectionProof,
           );
       try {
         try {
@@ -2736,11 +2772,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                       : null,
           );
           if (binding != null) {
-            final conn = status.connection;
-            final uploadVerified =
-                conn?['status'] == 'active' &&
-                conn?['bound_to_current_session'] == true &&
-                conn?['connection_id'] == binding.context['connection_id'];
+            final uploadVerified = status.confirmsActiveWriter(
+              connectionId: binding.context['connection_id'],
+              dataset: binding.dataset,
+              writerEpoch: binding.context['writer_epoch'],
+              ownerFingerprint: binding.owner,
+            );
             final confirmed = await evidence.confirm(
               binding,
               accessAttempt,
@@ -3260,6 +3297,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _deactivate(String reason, {bool consentEnded = false}) async {
     final currentStore = _storeSlot;
+    if (reason == 'login' && await _reconfirmationPending(currentStore)) {
+      return;
+    }
     final generation = _authGen;
     final mode = appMode;
     final state = _state;
@@ -3354,8 +3394,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<int> _activateContext(
     CommunityAccountStatus status,
     int generation,
-    String mode,
-  ) async {
+    String mode, {
+    ReconfirmationStatus? reconfirmed,
+    Future<void> Function(Transaction)? verifyRecoverySql,
+  }) async {
     final currentStore = _storeSlot;
     final store = currentStore;
     if (store == null) return 0;
@@ -3365,6 +3407,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await store.transaction((tx) async {
         _assertCurrent(generation, mode);
+        if (reconfirmed != null &&
+            (stored?['connection_id'] != reconfirmed.connection ||
+             stored?['dataset_key'] != status.officialDatasetKey ||
+             stored?['writer_epoch'] != status.connection?['writer_epoch'])) {
+          throw const AuthFenceWait('reconfirmation_changed');
+        }
+        await verifyRecoverySql?.call(tx);
         await store.setContext({
           'contributor_fingerprint': status.fingerprint,
           'connection_id': stored?['connection_id'],
@@ -3377,6 +3426,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           'source_mode': isStandalone ? 'standalone' : 'client',
         }, executor: tx);
       });
+      if (reconfirmed != null) return 0;
       final active = await store.activeContext();
       if (active != null) {
         await recoverReconnectedOutbox(
@@ -3389,7 +3439,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _assertCurrent(generation, mode);
         final account = await _auth.sessionFingerprint();
         _assertCurrent(generation, mode);
-        final conn = status.connection;
         // This path is reached only after gate/consent and local owner checks.
         // Registration/rebind alone is insufficient: require status to confirm
         // this exact active connection is already bound to the current session.
@@ -3397,9 +3446,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             status.fingerprint == account &&
             status.officialDatasetKey == active['dataset_key'] &&
             status.officialDatasetKey != null &&
-            conn?['status'] == 'active' &&
-            conn?['bound_to_current_session'] == true &&
-            conn?['connection_id'] == active['connection_id']) {
+            status.confirmsActiveWriter(
+              connectionId: active['connection_id'], dataset: active['dataset_key'],
+              writerEpoch: active['writer_epoch'], ownerFingerprint: account,
+            )) {
           final local = await store.localDatasetId();
           _assertCurrent(generation, mode);
           recovered = await recoverVerifiedOutbox(
@@ -3422,6 +3472,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } on _GateScopeChanged {
       rethrow;
     } catch (_) {
+      if (reconfirmed != null) rethrow;
       if (await store.meta(reconnectOutboxKey) != null) {
         _writerConnectionFailure = const _WriterConnectionFailure(
           'reconnect_failed',
@@ -3446,6 +3497,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode, {
     required String? retryWriterScope,
+    ReconfirmationStatus? reconfirmed,
   }) async {
     final currentStore = _storeSlot;
     final previousConflict = _writerConflict;
@@ -3479,6 +3531,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         )
         .toString();
     _checkedWriterScope = scope;
+    if (reconfirmed != null) {
+      // A recovery response is scoped to this existing writer. No registration,
+      // claim, or rebind fallback is reachable when it stops matching.
+      _claimRequested = false;
+      return stored?['connection_id'] == reconfirmed.connection &&
+          stored?['dataset_key'] == datasetKey &&
+          stored?['writer_epoch'] == status.connection?['writer_epoch'] &&
+          status.fingerprint == await _auth.sessionFingerprint()
+          ? null
+          : const _WriterConnectionFailure('writer_conflict');
+    }
     final retry = scope == retryWriterScope;
     final block = await _isWriterRegistrationBlocked(scope);
     _assertCurrent(generation, mode);

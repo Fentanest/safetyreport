@@ -6,6 +6,8 @@ import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_types.dart';
 import 'sync_operation_admission.dart';
+import '../community/reconfirmation/reconfirmation_execution.dart';
+import '../community/reconfirmation/reconfirmation_record.dart';
 import '../community/cloud_availability.dart';
 import '../community/ownership/egress_http.dart';
 import '../community/ownership/send_coordinator.dart';
@@ -37,6 +39,12 @@ import 'community_auth_pkce.dart';
 import 'local_owner/direct_kakao_owner.dart';
 
 /// Standalone 커뮤니티 계정 화면 상태.
+typedef ReconfirmationAuthProof = ({
+  ReconfirmationStatus status,
+  DateTime expiresAt,
+  Future<bool> Function() sessionCurrent,
+});
+
 enum CommunityAccountPhase {
   /// 빌드 설정(`--dart-define`)이 없음 — 로그인 버튼 없음.
   unconfigured,
@@ -721,6 +729,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
     return flight;
   }
 
+  /// Join the earlier startup attempt before installing the purpose-limited
+  /// observer. No caller waits on an installation from inside that installation.
+  Future<void> recheckReconfirmedPreparation(ReconfirmationExecution approved) async {
+    final previous = _preparationFlight;
+    if (previous != null) await previous;
+    await approved.run(recheckPreparation);
+  }
+
   bool _sameSession(_StoredSession? a, _StoredSession? b) =>
       a?.userId == b?.userId &&
       a?.loginInstance == b?.loginInstance &&
@@ -758,6 +774,28 @@ class CommunityAuthService implements SharedScopeSessionReader {
       final recovery = await AuthProductLifecycle.start(
         readSession: externalAuthSession,
         transitions: _sessionTransitions,
+        prepareReconfirmedLogin: (target, approved) async {
+          if (!current()) throw const AuthFenceWait('reconfirmation_changed');
+          await approved.protectPersonal(() async {
+            final observed = await approved.validate();
+            if (!observed.sql.loginTransitionPending ||
+                target.ownerId != observed.login.owner ||
+                !current()) {
+              throw const AuthFenceWait('reconfirmation_changed');
+            }
+            final stored = await _readSessionStrict();
+            if (stored == null ||
+                (stored.loginInstance != null &&
+                    stored.loginInstance != target.loginInstance)) {
+              throw const AuthFenceWait('reconfirmation_changed');
+            }
+            if (stored.loginInstance == null) {
+              await _storage.write(
+                key: sessionKey, value: stored.copyWith(loginInstance: target.loginInstance).encode(),
+              );
+            }
+          });
+        },
       );
       final verifiedProducer = sessionTransitions;
       if (!current() ||
@@ -768,6 +806,13 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (recovery == AuthStartupRecovery.unavailable) {
         await _emitStartupWait(current, original, readIdentity);
         return;
+      }
+      final reconfirmed = ReconfirmationExecution.current;
+      if (recovery == AuthStartupRecovery.completed && reconfirmed != null) {
+        if (!await matchesReconfirmationSession(reconfirmed.record)) {
+          throw const AuthFenceWait('reconfirmation_changed');
+        }
+        original = await _readSessionStrict();
       }
       if (recovery == AuthStartupRecovery.pending) {
         final session = await _readSession();
@@ -847,11 +892,12 @@ class CommunityAuthService implements SharedScopeSessionReader {
       logicalStore: store.path,
       scopeRoot: store.creationScopeRoot,
     );
-    final ownerReader = OwnerLegacyIntakeReader(authConfig: config);
+    final approved = ReconfirmationExecution.current;
+    final ownerReader = approved?.ownerReader ?? OwnerLegacyIntakeReader(authConfig: config);
 
     Future<LegacyOwnerEvidence?> ownerEvidence() async {
       final intake = await ownerReader.read(store.path, forLoginBinding: true);
-      final reads = intake.adoptionReads;
+      final reads = approved == null ? intake.adoptionReads : intake.d370Reads;
       if (intake.incarnation != fence.dbUuid ||
           reads.values.any(
             (value) =>
@@ -890,32 +936,35 @@ class CommunityAuthService implements SharedScopeSessionReader {
     if (before == null) return null;
     final tag = newUuidV4();
     _StoredSession? latest;
+    Future<bool> check() async {
+      final currentRaw = await strictRaw();
+      final observed = LegacyOwnerLogin.read(currentRaw, config);
+      if (!current() ||
+          !identical(sessionTransitions, producer) ||
+          observed == null ||
+          observed.tag != null ||
+          jsonEncode(observed.identity) != jsonEncode(first.identity) ||
+          await _loginBusy() ||
+          await fence.readAuthority() != null) {
+        return false;
+      }
+      final now = await identity.readActivatedLegacy(fence.dbUuid);
+      if (now?.creationOperationId != pair.creationOperationId ||
+          (await ownerEvidence())?.digest != before.digest ||
+          !current() ||
+          !identical(sessionTransitions, producer)) {
+        return false;
+      }
+      latest = _StoredSession.decode(currentRaw!);
+      return latest != null;
+    }
     try {
       await producer.apply(
         AuthSessionChange(
           AuthTransitionTarget.login(first.owner, tag),
-          beforeLegacyBegin: () async {
-            final currentRaw = await strictRaw();
-            final observed = LegacyOwnerLogin.read(currentRaw, config);
-            if (!current() ||
-                !identical(sessionTransitions, producer) ||
-                observed == null ||
-                observed.tag != null ||
-                jsonEncode(observed.identity) != jsonEncode(first.identity) ||
-                await _loginBusy() ||
-                await fence.readAuthority() != null) {
-              return false;
-            }
-            final now = await identity.readActivatedLegacy(fence.dbUuid);
-            if (now?.creationOperationId != pair.creationOperationId ||
-                (await ownerEvidence())?.digest != before.digest ||
-                !current() ||
-                !identical(sessionTransitions, producer)) {
-              return false;
-            }
-            latest = _StoredSession.decode(currentRaw!);
-            return latest != null;
-          },
+          reconfirmation: approved,
+          operationId: approved?.record.confirmationId,
+          beforeLegacyBegin: approved == null ? check : () => before.protect(check),
         ),
         effect: () async {
           try {
@@ -943,6 +992,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         rebound.owner != first.owner ||
         rebound.member != first.member ||
         rebound.connectedAt != first.connectedAt ||
+        (approved != null && rebound.sessionId != first.sessionId) ||
         authority?.phase != AuthPhase.stable ||
         authority?.ownerId != rebound.owner ||
         authority?.loginInstance != rebound.tag ||
@@ -1229,28 +1279,32 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// Verify the existing untagged session without installing a new login.
   /// Authorizes exactly one scoped read, plus a single same-session refresh
   /// when the stored bearer is expiring or the user lookup rejects it.
-  Future<({ReconfirmationStatus status, DateTime expiresAt, Future<bool> Function() sessionCurrent})>
-  readReconfirmationStatus({
+  Future<ReconfirmationAuthProof> readReconfirmationStatus({
     required LegacyOwnerLogin login,
-    required KakaoOwnerCandidate direct,
+    KakaoOwnerCandidate? direct,
+    ReconfirmationExecution? existingApproval,
     required ReconfirmationBinding binding,
     required Future<bool> Function() current,
     void Function(Future<http.Response>)? onActualRequest,
   }) async {
     bool matches(String? raw) {
       final observed = LegacyOwnerLogin.read(raw, config);
-      return observed != null && login.sessionId != null && login.tag == null &&
+      return observed != null && login.sessionId != null &&
           observed.sessionId == login.sessionId &&
-          observed.tag == null && observed.owner == login.owner &&
+          observed.tag == login.tag && observed.owner == login.owner &&
           observed.connectedAt == login.connectedAt &&
           observed.member == login.member && observed.project == login.project;
     }
 
     Future<bool> sameScope() async =>
-        await current() && await direct.isCurrent() &&
+        await current() && (direct == null || await direct.isCurrent()) &&
         matches(await _storage.read(key: sessionKey));
     const changed = AuthFenceWait('reconfirmation_session_changed');
-    if (direct.credential.memberId != login.member ||
+    final verifiedPrincipal = direct != null
+        ? existingApproval == null && login.tag == null &&
+            direct.credential.memberId == login.member
+        : existingApproval?.permits(login, binding) == true;
+    if (!verifiedPrincipal ||
         binding.owner != login.owner || !await sameScope()) {
       throw changed;
     }
@@ -1321,6 +1375,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
         await refresh(bearer);
       }
     }
+  }
+
+  Future<bool> matchesReconfirmationSession(ReconfirmationRecord record) async {
+    final login = LegacyOwnerLogin.read(await _storage.read(key: sessionKey), config);
+    return login != null && login.tag != null && login.sessionId != null &&
+        record.subject['login'] == reconfirmationDigest('login', [
+          login.owner, login.member, login.connectedAt, null, login.project, login.sessionId,
+        ]);
   }
 
   static DateTime? _reconfirmationExpiry(_StoredSession session) {

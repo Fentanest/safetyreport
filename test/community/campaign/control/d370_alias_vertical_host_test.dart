@@ -1,13 +1,31 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:app_file_storage/app_file_storage.dart' show DatabaseStorage;
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseFiles, DatabaseStorage;
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/upload/community_ingest_client.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
 import 'package:safetyreport/community/campaign/control/control_channel.dart';
@@ -33,10 +51,38 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../../support/control_v2_native_process.dart';
+import '../../../support/d422_host_fixture.dart';
 
 const _d = '37c8c2a0-2c09-47a2-8fcb-c6206ff02ed8';
 const _member = '12345';
 const _files = MethodChannel('com.fentanest.app_file_storage/files');
+
+class _D422TestUploader implements CommunityUploader {
+  const _D422TestUploader(this.upload);
+  final Future<void> Function() upload;
+
+  @override
+  Future<UploadRunResult> requestCommunityUpload(String trigger) async {
+    expect(trigger, 'recovery');
+    await upload();
+    return const UploadRunResult(runId: 'd422-fixture', result: 'sent');
+  }
+
+  @override
+  Future<DateTime?> nextDueAt() async => null;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _Transferred implements LegacyTransferEvidenceSource {
+  @override
+  Future<LegacyTransferEvidence> read(String store) async =>
+      const LegacyTransferEvidence(
+        judgment: LegacyTransferJudgment.transferred,
+        quarantine: NoQuarantineManifest(),
+      );
+}
 
 class _GuardedBind implements BootstrapFirstBind {
   const _GuardedBind(
@@ -230,6 +276,8 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 L28', true, false, false, null, null, null, null),
+    ('D422 L28 interrupted login', true, false, false, null, null, null, null),
     ('get-first live', false, false, false, null, null, null, null),
     ('observe-first held', true, false, false, null, null, null, null),
     (
@@ -289,6 +337,7 @@ void main() {
       ),
   ]) {
     test('$flow keeps the pin and D across a new process', () async {
+      final d422 = flow.startsWith('D422 L28') ? D422HostFixture() : null;
       final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
       var host = await ControlV2NativeProcess.start(executable);
       addTearDown(() async {
@@ -341,15 +390,30 @@ void main() {
         'value': '2026-10-22.1',
       });
       await shared.close();
-      final personal = await databaseFactoryFfi.openDatabase(personalPath);
-      await personal.execute(
-        'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
-      );
+      if (d422 != null) SharedPreferences.setMockInitialValues({});
+      final personal = d422 == null
+          ? await databaseFactoryFfi.openDatabase(personalPath)
+          : await LocalDbService.db;
+      if (d422 == null) {
+        await personal.execute(
+          'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+        );
+      }
       await personal.insert('sync_meta', {
         'key': LocalDbService.kakaoMemberMetaKey,
         'value': _member,
-      });
-      await personal.close();
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      if (d422 == null) {
+        await personal.close();
+      } else {
+        await LocalDbService.closeDb();
+        final currentMember = LocalDbService.currentKakaoId;
+        LocalDbService.currentKakaoId = () async => _member;
+        addTearDown(() async {
+          LocalDbService.currentKakaoId = currentMember;
+          await LocalDbService.closeDb();
+        });
+      }
       await Directory('$noBackup/work_logs').create();
       await File('$noBackup/work_logs/state.json').writeAsString(
         jsonEncode({
@@ -395,9 +459,26 @@ void main() {
         }
         return r.containsKey('value') ? r['value'] : r;
       });
+      var sequence = 0;
       messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
         call,
       ) async {
+        if (d422 != null) {
+          if (call.method == 'nextSequence') return ++sequence;
+          if (call.method == 'sign') {
+            return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+          }
+          if (call.method == 'readReconfirmationOriginPin') {
+            return sha256.convert(await pin.readAsBytes()).toString();
+          }
+          if (call.method == 'sealOfficialAccountReconfirmation') {
+            return d422.mac(call.arguments['digest'] as String);
+          }
+          if (call.method == 'verifyOfficialAccountReconfirmation') {
+            return d422.mac(call.arguments['digest'] as String) ==
+                call.arguments['mac'];
+          }
+        }
         if (call.method == 'inspectExistingInstallation' ||
             call.method == 'ensureInstallationForAdoption') {
           return host.command({'op': 'd370_installation'});
@@ -497,6 +578,297 @@ void main() {
         client = newClient();
       }
 
+      if (d422 != null) {
+        await d422.seed(store);
+        await d422.seedPersonalSource(store);
+        SharedScopeReader reader() => SharedScopeReader(
+          store: store,
+          sessions: d422.auth,
+          readLocal: () async => SharedLocalEvidence(
+            memberId: _member,
+            ownerRevision: 'fixture-revision',
+            databasePath: personalPath,
+            databaseIdentity: await DatabaseFiles.identity(File(personalPath)),
+            configurationRevision: 2,
+            personalChangeState: PersonalChangeState.none,
+          ),
+          readSelection: () async => const SharedSelectionEvidence(
+            mayQueryServer: true,
+            hadValidConsent: true,
+          ),
+          readOwnedActivity: () async => SharedOwnedActivity.none,
+        );
+        final target = sha256
+            .convert(utf8.encode(D422HostFixture.user))
+            .toString();
+        expect(
+          (await reader().assess(
+            preserveOfficialTarget: target,
+          )).canPreserveOfficialScope,
+          isFalse,
+        );
+        final rawFence = await store.meta(reconfirmationFenceKey);
+        final rawReceipt = await store.meta(D422HostFixture.receiptKey);
+        final pre = await owner.read(path);
+        expect(pre.reads['personalAccountChangePending']!.name, 'present');
+        expect(pre.ownerEvidence, isNull);
+        expect(await store.meta(reconfirmationKey), isNull);
+        expect(d422.requests, isEmpty);
+        final approval = await d422.choose(
+          store: store,
+          reader: owner,
+          personal: personalPath,
+          install: oldInstall,
+          nativePin: sha256.convert(original).toString(),
+        );
+        final key = d422.key;
+        d422.key = List.filled(32, 7);
+        await expectLater(
+          approval.validate(requireFresh: false),
+          throwsA(isA<AuthFenceWait>()),
+        );
+        d422.key = key;
+        final transferred = await ReconfirmationExecution.open(
+          shared: path,
+          record: approval.record,
+          scopeRoot: scope,
+          reader: owner,
+          transfer: _Transferred(),
+        );
+        await expectLater(
+          transferred.validate(requireFresh: false),
+          throwsA(isA<AuthFenceWait>()),
+        );
+        final local = await approval.validate(requireFresh: false);
+        await approval.readFresh(d422.auth, local, isCurrent: () async => true);
+        final accepted = await approval.ownerReader.read(path);
+        expect(accepted.reads['personalAccountChangePending']!.name, 'present');
+        expect(
+          accepted.d370Reads['personalAccountChangePending']!.name,
+          'absent',
+        );
+        AuthControlWiring.invoker = host.invoke;
+        AuthControlSharing.bind(
+          service: d422,
+          mayQueryServer: () async => true,
+          isSharingActive: () async => true,
+        );
+        addTearDown(() {
+          AuthControlWiring.invoker = null;
+          AuthCommitFenceBindings.productBootstrap = null;
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthControlSharing.unbind();
+        });
+        registerM1fAuthProduct(openStore: () async => store);
+        d422.storage.stopAfterTag = flow.endsWith('interrupted login');
+        await d422.auth.recheckReconfirmedPreparation(approval);
+        if (flow.endsWith('interrupted login')) {
+          final inProgress = await AuthCommitFence(
+            store: store,
+            dbUuid: _d,
+          ).readAuthority();
+          expect(inProgress?.phase, AuthPhase.transitioning);
+          expect(inProgress?.pendingOpId, approval.record.confirmationId);
+          final saved = (await d422.auth.externalAuthSession())?.loginInstance;
+          expect(saved, isNotNull);
+          await CommunityStore.closeForTest(path);
+          await restart();
+          await host.command({'op': 'storage_attach'});
+          await startupF6();
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthControlWiring.invoker = host.invoke;
+          await d422.auth.recheckPreparation();
+          expect(
+            (await AuthCommitFence(
+              store: store,
+              dbUuid: _d,
+            ).readAuthority())?.phase,
+            AuthPhase.transitioning,
+          );
+          final recovered = await ReconfirmationExecution.open(
+            shared: path,
+            record: approval.record,
+            scopeRoot: scope,
+            reader: owner,
+          );
+          final awaiting = await recovered.validate(requireFresh: false);
+          expect(awaiting.sql.loginTransitionPending, isTrue);
+          await recovered.readFresh(
+            d422.auth,
+            awaiting,
+            isCurrent: () async => true,
+          );
+          await d422.auth.recheckReconfirmedPreparation(recovered);
+          expect((await d422.auth.externalAuthSession())?.loginInstance, saved);
+        }
+        final native = await client.status();
+        expect(native.code, 'Ready');
+        expect(native.data['boundDbUuid'], _d);
+        final authority = await AuthCommitFence(
+          store: store,
+          dbUuid: _d,
+        ).readAuthority();
+        expect(authority?.phase, AuthPhase.stable);
+        final login = await d422.auth.externalAuthSession();
+        expect(login?.loginInstance, authority?.loginInstance);
+        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        // Recreate the native engine before the first writer refresh. Only
+        // the existing SQL and secure session survive this cut.
+        await CommunityStore.closeForTest(path);
+        await restart();
+        await host.command({'op': 'storage_attach'});
+        await startupF6();
+        store = await CommunityStore.open(path: path, scopeRoot: scope);
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+        AuthControlWiring.invoker = host.invoke;
+        await d422.auth.recheckPreparation();
+        expect((await client.status()).data['boundDbUuid'], _d);
+        expect(
+          (await d422.auth.externalAuthSession())?.loginInstance,
+          login?.loginInstance,
+        );
+        final resumed = await ReconfirmationExecution.open(
+          shared: path,
+          record: approval.record,
+          scopeRoot: scope,
+          reader: owner,
+        );
+        expect(resumed.fresh, isFalse);
+        final gate = CommunityGate(
+          config: d422.config,
+          auth: d422.auth,
+          store: store,
+          configStatus: () => 'ok',
+          appMode: () => 'standalone',
+          officialAccountId: () async => D422HostFixture.user,
+          checkDataOwner: (_) async => 'ok',
+          mayQuerySharingOverride: () async => true,
+        );
+        addTearDown(gate.dispose);
+        final beforeOrdinary = List<String>.of(d422.requests);
+        await gate.refreshNow();
+        expect(d422.requests, beforeOrdinary);
+        d422.otherDevice = true;
+        await expectLater(
+          gate.refreshReconfirmedWriter(resumed),
+          throwsA(isA<ReconfirmationStatusRejected>()),
+        );
+        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        d422.otherDevice = false;
+        d422.onStatus = () => store.setMeta('access_denial_revision_v1', '11');
+        expect(
+          (await gate.refreshReconfirmedWriter(resumed)).outcome,
+          ReconfirmationOutcome.changed,
+        );
+        expect(await store.meta('access_denial_revision_v1'), '11');
+        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        d422.onStatus = null;
+        await store.setMeta('access_denial_revision_v1', '10');
+
+        final result = await gate.refreshReconfirmedWriter(resumed);
+        expect(result.outcome, ReconfirmationOutcome.saved);
+        expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+        expect(
+          (await reader().assess(
+            preserveOfficialTarget: target,
+          )).canPreserveOfficialScope,
+          isTrue,
+        );
+        expect((await reader().assess()).canPreserveOfficialScope, isFalse);
+        expect(
+          (await reader().assess(
+            preserveOfficialTarget: 'f' * 64,
+          )).canPreserveOfficialScope,
+          isFalse,
+        );
+        var manifests = 0;
+        final manifestClient = CommunityIngestClient(
+          supabaseUrl: d422.config.supabaseUrl,
+          publishableKey: d422.config.publishableKey,
+          httpClient: MockClient((request) async {
+            manifests++;
+            expect(
+              jsonDecode(request.body)['connection_id'],
+              D422HostFixture.connection,
+            );
+            return http.Response(
+              jsonEncode({
+                'protocol': 1,
+                'dataset_key': d422.dataset,
+                'writer_epoch': 5,
+                'total': 0,
+                'manifest_token': '1',
+                'key_prefixes': <String>[],
+                'next_after': null,
+              }),
+              200,
+            );
+          }),
+        );
+        var uploadCount = 0;
+        var jobs = 0;
+        var selectedDriver = false;
+        final sharing = SharingStatusService(
+          serverCheck: () async => selectedDriver && gate.canEnter
+              ? SharingServerDecision.allowed
+              : SharingServerDecision.denied,
+        );
+        final controller = CommunityUploadController.instance;
+        SharingScope.install(sharing);
+        CommunityWiring.gate = gate;
+        addTearDown(() {
+          controller.stop();
+          CommunityWiring.gate = null;
+          SharingScope.resetForTest();
+          manifestClient.close();
+        });
+        controller.start(
+          () async => _D422TestUploader(() async {
+            await d422.uploadRetainedSource(store, gate);
+            uploadCount++;
+          }),
+          sharing: sharing,
+          recoverSharingJobs: () async => jobs++,
+          prepareSharing: () => CommunityWiring.refreshManifest(
+            store,
+            client: manifestClient,
+            token: d422.auth.getAccessToken,
+          ),
+        );
+        await controller.idle();
+        expect(manifests, 0);
+        expect(uploadCount, 0);
+        selectedDriver = true;
+        expect(
+          (await CommunityWiring.resumeReconfirmation(
+            store: store,
+            auth: d422.auth,
+            record: approval.record,
+          )).outcome,
+          ReconfirmationOutcome.saved,
+        );
+        await controller.idle();
+        expect(uploadCount, 1);
+        expect(manifests, 1);
+        expect(jobs, 1);
+        expect(await store.meta('manifest_scope'), '${d422.dataset}:5');
+        await CommunityWiring.resumeReconfirmation(
+          store: store,
+          auth: d422.auth,
+          record: approval.record,
+        );
+        await controller.idle();
+        expect(uploadCount, 1);
+        expect(await store.meta('access_explicit_denial_v1'), isNull);
+        expect(await store.meta('access_denial_revision_v1'), '10');
+        expect(await store.meta(reconfirmationFenceKey), rawFence);
+        expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+        return;
+      }
       if (held) {
         final observed = await client.transport.observeRecovery();
         expect(observed.phase.name, 'awaitingSource');

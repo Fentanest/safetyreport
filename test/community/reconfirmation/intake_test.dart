@@ -136,6 +136,7 @@ void main() {
       'subject': {
         ...local.sql.subject,
         'installation': _install,
+        'native_pin': _hash,
         'files': filesDigest ?? _hash,
         'personal': _hash,
         'login': local.loginDigest,

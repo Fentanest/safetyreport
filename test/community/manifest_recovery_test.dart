@@ -22,7 +22,11 @@ void main() {
     bindSelectedSharingFixture();
     tmp = await Directory.systemTemp.createTemp('manifest-recovery-');
     path = '${tmp.path}/community.db';
-    store = await CommunityStore.open(scopeRoot: '$path.scope', path: path, factory: databaseFactoryFfi);
+    store = await CommunityStore.open(
+      scopeRoot: '$path.scope',
+      path: path,
+      factory: databaseFactoryFfi,
+    );
     UploadPause.current.value = null;
   });
   tearDown(() async {
@@ -75,6 +79,8 @@ void main() {
         token: () async => 'token',
       );
       expect(busy.status, ManifestStatus.busyUploadLease);
+      expect(busy.leaseStage, ManifestLeaseStage.acquire);
+      expect(busy.pagesRead, 0);
       expect(requests, 0);
       expect((await store.db.query('leases')).single['owner'], 'uploader');
       expect(await store.meta('manifest_scope'), isNull);
@@ -263,8 +269,45 @@ void main() {
         token: () async => 't',
       );
       expect(result.status, ManifestStatus.busyUploadLease);
+      expect(result.leaseStage, ManifestLeaseStage.commit);
+      expect(result.pagesRead, 1);
       expect(result.httpStatus, 200);
       expect(result.requestId, 'lease-252');
+      expect(await store.meta('manifest_scope'), isNull);
+    },
+  );
+
+  test(
+    'manifest lease lost before the second request reports renew stage',
+    () async {
+      await activate();
+      var calls = 0;
+      final result = await CommunityWiring.refreshManifest(
+        store,
+        client: client((_) async {
+          calls++;
+          await store.db.update(
+            'leases',
+            {'owner': 'new-uploader'},
+            where: 'name=?',
+            whereArgs: ['upload'],
+          );
+          return http.Response(
+            jsonEncode({
+              ...page(total: 2),
+              'next_after': 'a' * 64,
+              'key_prefixes': ['a' * 24],
+            }),
+            200,
+          );
+        }),
+        token: () async => 'token',
+      );
+      expect(calls, 1);
+      expect(result.status, ManifestStatus.busyUploadLease);
+      expect(result.leaseStage, ManifestLeaseStage.renew);
+      expect(result.pagesRead, 1);
+      expect((await store.leaseRow('upload'))?['owner'], 'new-uploader');
       expect(await store.meta('manifest_scope'), isNull);
     },
   );

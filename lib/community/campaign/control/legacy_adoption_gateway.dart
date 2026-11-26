@@ -166,6 +166,22 @@ Future<String> adoptLegacyStore({
       (!Platform.isIOS && DatabaseStorage.platform.coordinated) &&
       ownerIntake.sameAndroidOwner == true &&
       ownerIntake.ownerEvidence != null;
+  if (ownerIntake.reconfirmationOnly) {
+    if (observedSource == null || guarded == null || !activeOwner ||
+        transferEvidence.judgment != LegacyTransferJudgment.notTransferred ||
+        transferEvidence.quarantine is! NoQuarantineManifest ||
+        nativeIntake.version != 1 ||
+        nativeIntake.reads['activationTrace'] != RecoveryIntakeReadStatus.malformed ||
+        nativeIntake.reads.entries.any((entry) => entry.key != 'activationTrace' &&
+            entry.value != RecoveryIntakeReadStatus.absent)) {
+      throw const CreationActivationRefused('creation_binding_mismatch');
+    }
+    return guarded.recordD370Alias(
+      logicalStore: logicalStore, legacyRow: legacyRow, original: nativeIntake,
+      owner: ownerIntake, transfer: transferEvidence,
+      transport: observedSource._transport,
+    );
+  }
   final producer = activeOwner
       ? await observedSource?._transport.readPinnedD370ProducerIntake()
       : null;

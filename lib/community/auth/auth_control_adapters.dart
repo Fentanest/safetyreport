@@ -1,3 +1,4 @@
+import '../reconfirmation/reconfirmation_execution.dart';
 import 'dart:convert';
 // Common auth adapters. Product campaign/challenge scheduling is not installed.
 import 'dart:async';
@@ -811,6 +812,7 @@ void registerM1fAuthProduct({
             scopeRoot: store.creationScopeRoot,
           ),
           owner:
+              ReconfirmationExecution.current?.ownerReader ??
               AuthControlWiring.legacyOwnerIntake ??
               const OwnerLegacyIntakeReader(),
           recorder: FileLegacyAdoptionRecorder(
@@ -970,7 +972,8 @@ final class _OpenedStoreFirstBind implements BootstrapFirstBind {
     }
     final alias = decodeD370OwnerEnvelope(fields);
     final input =
-        await (AuthControlWiring.legacyOwnerIntake ??
+        await (ReconfirmationExecution.current?.ownerReader ??
+                AuthControlWiring.legacyOwnerIntake ??
                 const OwnerLegacyIntakeReader())
             .read(store.path);
     final evidence = input.ownerEvidence;

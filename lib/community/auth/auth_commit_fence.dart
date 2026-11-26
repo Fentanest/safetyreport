@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart'
     show kIsWeb, defaultTargetPlatform, TargetPlatform, visibleForTesting;
 
+import '../reconfirmation/reconfirmation_execution.dart';
+
 part 'auth_transition.dart';
 part 'auth_session_latch.dart';
 part 'auth_session_transitions.dart';

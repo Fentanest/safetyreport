@@ -142,6 +142,42 @@ void main() {
     },
   );
 
+  test(
+    'ordinary renewal requires a scoped live response to accept an omitted ID',
+    () async {
+      final client = CommunityAccountClient(
+        supabaseUrl: 'https://fixture.example',
+        publishableKey: 'fixture',
+        client: MockClient(
+          (_) async => http.Response(jsonEncode(_response()), 200),
+        ),
+      );
+      bool matches(CommunityAccountStatus response, {String? dataset}) =>
+          response.confirmsActiveWriter(
+            connectionId: _binding.connection,
+            dataset: dataset ?? _binding.dataset,
+            writerEpoch: _binding.epoch,
+            ownerFingerprint: normalContributor(_binding.owner),
+          );
+      expect(
+        matches(
+          await client.status(
+            accessToken: 'fixture',
+            connectionId: _binding.connection,
+          ),
+        ),
+        isFalse,
+      );
+      final live = await client.status(
+        accessToken: 'fixture',
+        connectionId: _binding.connection,
+        liveConnectionProof: true,
+      );
+      expect(matches(live), isTrue);
+      expect(matches(live, dataset: 'other'), isFalse);
+    },
+  );
+
   final mutations = <String, void Function(Map<String, Object?>)>{
     'conflicting connection': (r) =>
         (r['connection'] as Map)['connection_id'] = 'other',
