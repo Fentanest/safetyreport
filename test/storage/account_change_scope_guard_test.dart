@@ -6,15 +6,24 @@
 // - no-reset + 잔재 없음: revocation fence 확인 뒤 로컬로 완결한다. auth 표는
 //   만들지 않고, 공유 변경 기록만 not_applicable로 남긴다.
 // - 판정기 미주입: fail-closed 거절(옛 nullable 경로로 떨어지지 않는다).
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -29,6 +38,17 @@ class _DenyHttp extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
       throw const SocketException('blocked: no scope guard network');
+}
+
+class _LegacySessionFixture extends CommunityAuthService {
+  _LegacySessionFixture(this.inspection, CommunityAuthConfig config)
+    : super(config: config);
+
+  final SharedSessionInspection inspection;
+
+  @override
+  Future<SharedSessionInspection> inspectSharedSessionStrict() async =>
+      inspection;
 }
 
 void main() {
@@ -286,6 +306,344 @@ void main() {
       );
     },
   );
+
+  test('v1 shared scope and receipt cannot attest the official reset intent', () async {
+    const username = 'fixture-account-b';
+    const owner = '550e8400-e29b-41d4-a716-446655440000';
+    const member = '910001';
+    const configRevision = 7;
+    final config = CommunityAuthConfig.validate(
+      url: 'https://fixture.example',
+      key: 'publishable',
+    );
+    final namespace = projectNamespace(config.supabaseUrl);
+    final fingerprint = normalContributor(owner);
+    final dataset = datasetKeyForOfficialId(username);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+    await prefs.setString(AppPrefsKeys.standaloneUsername, 'fixture-account-a');
+    await prefs.setInt('native_config_generation', configRevision - 1);
+    final provider = ReportProvider();
+    addTearDown(provider.dispose);
+    await provider.init();
+    expect(provider.standaloneUsername, 'fixture-account-a');
+
+    // Model a persisted settings update the already initialized provider
+    // has not observed. The v1 writer never compares its cached previous
+    // account with the account in the active shared context.
+    await prefs.setInt('native_config_generation', configRevision);
+    await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, member);
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    addTearDown(() => CommunityStore.closeForTest(store.path));
+    final local = await store.localDatasetId();
+    const receiptPrefix = 'official_account_change_receipt:';
+    const stop = AccountChangeFailure('fixture_interrupted_before_backup');
+    final oldAuth = CommunityAuthService.instance;
+    CommunityAuthService.instance = _LegacySessionFixture(
+      SharedSessionInspection(
+        kind: SharedSessionKind.legacy,
+        sourceStamp: 'fixture-legacy-session',
+        ownerId: owner,
+        kakaoMemberId: member,
+        projectNamespace: namespace,
+        history: [
+          SharedHistoryEvidence(
+            accountFingerprint: fingerprint,
+            localMemberId: member,
+            datasetKey: dataset,
+            grantId: 'fixture-grant',
+          ),
+        ],
+      ),
+      config,
+    );
+    addTearDown(() => CommunityAuthService.instance = oldAuth);
+    SharingScope.install(
+      SharingStatusService(
+        serverCheck: () async => throw StateError('Unexpected remote check'),
+      ),
+    );
+    addTearDown(SharingScope.resetForTest);
+    SharedScopeReader reader(CommunityStore store) =>
+        CommunityWiring.sharedScopeReaderFor(
+          store,
+          readLocal: LocalDbService.readLocalSharedEvidence,
+        );
+    await store.setContext({
+      'contributor_fingerprint': fingerprint,
+      'dataset_key': dataset,
+      'connection_id': 'fixture-connection',
+      'consent_grant_id': 'fixture-grant',
+      'writer_epoch': 1,
+    });
+    final active = (await store.activeContext())!;
+    await store.db.delete('source_journal');
+    await store.db.insert('source_journal', {
+      'event_id': newUuidV4(),
+      'project_namespace': namespace,
+      'local_dataset_id': local,
+      'dataset_key': dataset,
+      'source_report_id': 'fixture-report',
+      'source_revision': 1,
+      'event_type': 'observation',
+      'captured_at': '2026-10-22T04:00:00.000Z',
+      'capture_trigger': 'fixture',
+      'schema_version': 3,
+      'parser_version': 'fixture',
+      'payload_json': '{}',
+      'payload_sha256': sha256.convert(utf8.encode('{}')).toString(),
+      'eligible': 1,
+      'contributor_fingerprint': fingerprint,
+      'connection_id': 'fixture-connection',
+      'writer_epoch': 1,
+      'consent_grant_id': 'fixture-grant',
+      'personal_save_state': 'saved',
+    });
+
+    final loginRaw = jsonEncode({
+      'v': 1,
+      'state': 'active',
+      'user_id': owner,
+      'kakao_id': member,
+      'connected_at': '2026-10-22T04:00:00.000Z',
+      'access_token':
+          'fixture.${base64Url.encode(utf8.encode(jsonEncode({'iss': '${config.supabaseUrl}/auth/v1', 'sub': owner})))}.fixture',
+      'refresh_token': 'fixture',
+      'expires_at': 2000000000,
+    });
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: loginRaw,
+    });
+    final legacyLogin = LegacyOwnerLogin.read(loginRaw, config);
+    expect(legacyLogin, isNotNull);
+    final originalScope = await readLegacyOwnerScope(
+      store.db,
+      login: legacyLogin,
+      dataset: dataset,
+      requirePositive: true,
+      bindLegacyLogin: true,
+    );
+    expect(originalScope.positive, isTrue);
+    final intake = OwnerLegacyIntakeReader(
+      authConfig: config,
+      personalDbPath: await LocalDbService.getDbPath(),
+      documentsDir: dir.path,
+      accountRecoveryRoot: dir,
+    );
+
+    Future<Map<String, Object?>> run({required bool reset}) async {
+      // The saved ID and live context can both be B even if an admitted
+      // caller still intends to reset data for A. The writer receives that
+      // intent separately. This fixture varies the intent only.
+      await store.db.delete(
+        'meta',
+        where: 'key=? OR substr(key,1,?)=?',
+        whereArgs: [
+          sharedScopeChangeRecordKey,
+          receiptPrefix.length,
+          receiptPrefix,
+        ],
+      );
+      await store.db.update('context', active, where: 'id=1');
+      await store.setMeta('access_denial_revision_v1', '9');
+      var confirmed = false;
+      var wroteFence = false;
+      AccountChangeGuard.afterFenceForTest = (step, _) async {
+        if (step == 'local_official_scope_fence') {
+          wroteFence = true;
+          if (reset) throw stop;
+        }
+      };
+      try {
+        if (reset) {
+          await expectLater(
+            provider.prepareStandaloneAccount(
+              username,
+              confirmAccountReset: () async {
+                confirmed = true;
+                return true;
+              },
+            ),
+            throwsA(same(stop)),
+          );
+        } else {
+          // Force the v2.7.6–v2.7.8 behavior whose no-reset path still
+          // committed a local fence.
+          expect(
+            await LocalDbService.prepareOfficialAccountChange(
+              scopeRoot: '${dir.path}/scope',
+              resetRequired: false,
+              targetUsername: username,
+              scopeReader: reader,
+            ),
+            isFalse,
+          );
+        }
+      } finally {
+        AccountChangeGuard.afterFenceForTest = null;
+      }
+
+      expect(wroteFence, isTrue);
+      expect(confirmed, reset);
+      final fence =
+          jsonDecode((await store.meta(sharedScopeChangeRecordKey))!) as Map;
+      final record = (await store.db.query(
+        'meta',
+        where: 'substr(key,1,?)=?',
+        whereArgs: [receiptPrefix.length, receiptPrefix],
+      )).single;
+      final receipt = jsonDecode(record['value'] as String) as Map;
+      expect(record['key'], '$receiptPrefix${receipt['operation_id']}');
+      final effect = (receipt['effects'] as List).single as Map;
+      final scope = (fence['remote_scopes'] as List).single as Map;
+      expect(fence['remote_disposition'], 'pending');
+      expect(
+        fence['target_digest'],
+        sha256.convert(utf8.encode(username)).toString(),
+      );
+      expect(scope['owner'], owner);
+      expect(scope['namespace'], namespace);
+      expect(scope['context'], effect['before']);
+      expect(effect['before'], active);
+      expect(effect['effect'], 'deactivated');
+      expect(effect['before_dataset'], local);
+      expect(effect['after_dataset'], local);
+      expect(await store.meta('dataset_history'), '[]');
+      for (final key in [
+        LocalDbService.officialChangePhaseKey,
+        LocalDbService.officialChangePendingKey,
+        LocalDbService.officialRestartKey,
+        LocalDbService.localOwnerChangeCommitKey,
+      ]) {
+        expect(await LocalDbService.getMeta(key), isNull);
+      }
+
+      // Apply the later inactive reason seen in L28. Original records stay
+      // available to both intake policies.
+      await store.deactivateContext('gate:kakao_required');
+      await store.setMeta('access_explicit_denial_v1', 'kakao_required');
+      final assessment = await reader(store).assess();
+      expect(assessment.kind, SharedScopeKind.presentStable);
+      expect(assessment.canPreserveOfficialScope, isFalse);
+      await expectLater(
+        readLegacyOwnerScope(
+          store.db,
+          login: legacyLogin,
+          dataset: dataset,
+          requirePositive: true,
+          bindLegacyLogin: true,
+        ),
+        throwsA(
+          isA<FormatException>().having(
+            (error) => error.message,
+            'reason',
+            'legacy_scope_pending',
+          ),
+        ),
+      );
+
+      final ordinary = await intake.read(store.path);
+      final binding = await intake.read(store.path, forLoginBinding: true);
+      expect(
+        ordinary.reads['personalAccountChangePending'],
+        RecoveryIntakeReadStatus.present,
+      );
+      expect(ordinary.ownerEvidence, isNull);
+      expect(binding.ownerEvidence, isNull);
+      expect(prefs.getString(AppPrefsKeys.standaloneUsername), username);
+
+      // Only freshly minted IDs are irrelevant to the comparison. Preserve
+      // both original scope stamps. They hash the same inputs in both paths.
+      return {
+        'fence': {...fence}..remove('change_id'),
+        'receipt': {...receipt}
+          ..remove('operation_id')
+          ..remove('owner'),
+        'context': await store.context(),
+        'denialRevision': await store.meta('access_denial_revision_v1'),
+        'denial': await store.meta('access_explicit_denial_v1'),
+        'journal': await store.db.query('source_journal'),
+      };
+    }
+
+    final relogin = await run(reset: false);
+    final interrupted = await run(reset: true);
+    expect(interrupted, relogin);
+  });
+
+  test('an empty remote scope also lacks evidence of reset intent', () async {
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    addTearDown(() => CommunityStore.closeForTest(store.path));
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+    await store.db.delete('context');
+    const receiptPrefix = 'official_account_change_receipt:';
+    await store.db.delete(
+      'meta',
+      where: 'substr(key,1,?)=?',
+      whereArgs: [receiptPrefix.length, receiptPrefix],
+    );
+    final reader = fakeScopeReader();
+    const stop = AccountChangeFailure('fixture_interrupted_before_backup');
+
+    Future<Map<String, Object?>> record({required bool reset}) async {
+      await store.db.delete(
+        'meta',
+        where: 'key=?',
+        whereArgs: [sharedScopeChangeRecordKey],
+      );
+      var confirmed = false;
+      AccountChangeGuard.afterFenceForTest = (step, _) async {
+        if (reset && step == 'local_official_scope_fence') throw stop;
+      };
+      try {
+        final attempt = LocalDbService.prepareOfficialAccountChange(
+          scopeRoot: '${dir.path}/scope',
+          resetRequired: reset,
+          targetUsername: 'fixture-account-b',
+          confirmReset: () async {
+            confirmed = true;
+            return true;
+          },
+          scopeReader: reader,
+        );
+        if (reset) {
+          await expectLater(attempt, throwsA(same(stop)));
+        } else {
+          expect(await attempt, isFalse);
+        }
+      } finally {
+        AccountChangeGuard.afterFenceForTest = null;
+      }
+
+      expect(confirmed, reset);
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePhaseKey),
+        isNull,
+      );
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+        isNull,
+      );
+      expect(
+        await store.db.query(
+          'meta',
+          where: 'substr(key,1,?)=?',
+          whereArgs: [receiptPrefix.length, receiptPrefix],
+        ),
+        isEmpty,
+      );
+      final fence = (jsonDecode(
+        (await store.meta(sharedScopeChangeRecordKey))!,
+      ) as Map).cast<String, Object?>();
+      expect(fence['remote_disposition'], 'not_applicable');
+      expect(fence['remote_scopes'], isEmpty);
+      return fence..remove('change_id');
+    }
+
+    final relogin = await record(reset: false);
+    expect(await record(reset: true), relogin);
+  });
 
   test(
     'same account refuses a configuration ABA before owner admission',
