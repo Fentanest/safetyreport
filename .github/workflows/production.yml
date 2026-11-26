@@ -226,6 +226,9 @@ jobs:
       with:
         ref: ${{ github.sha }}
         fetch-depth: 0
+    - name: Prepare mobile job scratch
+      id: mobile-scratch
+      run: python3 tool/ci_runner/workflow_scratch.py prepare
 
     - name: Resolve version (name = input version, code = Play max + 1)
       id: version
@@ -280,6 +283,12 @@ jobs:
         name: mysafetyreport-${{ inputs.version }}+${{ steps.version.outputs.version_code }}-aab
         path: build/app/outputs/bundle/release/mysafetyreport.aab
         retention-days: 1
+    - name: Clean mobile job scratch
+      if: ${{ always() }}
+      continue-on-error: true
+      env:
+        SCRATCH_DIRECTORY: ${{ steps.mobile-scratch.outputs.directory }}
+      run: exec python3 tool/ci_runner/workflow_scratch.py finish "$SCRATCH_DIRECTORY"
 
   # ────────────────────────────────────────────────────────────────
   # build-aab 와 분리된 job — 비밀값(PLAY_SERVICE_ACCOUNT_JSON)은 이 job(environment: play)에만 전달된다.

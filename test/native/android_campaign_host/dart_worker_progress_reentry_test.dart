@@ -151,7 +151,7 @@ void main() {
           } on TimeoutException {
             final stuck = await native.host.command({'op': 'snapshot'});
             await File(
-              '/tmp/control-worker-progress-fail-facts.json',
+              '${Directory.systemTemp.path}/control-worker-progress-fail-facts.json',
             ).writeAsString(
               jsonEncode({
                 'phase': session.finishPhase.name,

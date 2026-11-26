@@ -1,5 +1,6 @@
 """child_jvm_tmp: a child's own java.io.tmpdir is removed after the child is killed, and nothing else is touched."""
 from pathlib import Path
+import os
 import signal
 import subprocess
 import sys
@@ -14,10 +15,13 @@ def entries(folder):
     return sorted(str(p.relative_to(folder)) for p in Path(folder).rglob('*'))
 
 
-# The default owner folder is inside this checkout and git-ignored, so the CI checkout (git clean -ffdx) removes
-# whatever a killed parent left there.
-assert OWNER == ROOT / '.agent-runs/child-jvm-tmp'
-subprocess.run(['git', 'check-ignore', '-q', str(OWNER / 'jvm-tmp-x')], cwd=ROOT, check=True)
+# CI can reclaim the child directory after a killed parent. Local runs keep the git-ignored checkout location.
+scratch = os.environ.get('SR_CI_SCRATCH')
+if scratch:
+    assert OWNER == Path(scratch) / 'child-jvm-tmp'
+else:
+    assert OWNER == ROOT / '.agent-runs/child-jvm-tmp'
+    subprocess.run(['git', 'check-ignore', '-q', str(OWNER / 'jvm-tmp-x')], cwd=ROOT, check=True)
 
 with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
     owner = Path(raw) / 'owner'
@@ -73,4 +77,4 @@ with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
         assert folder != held
     assert held.is_dir() and entries(owner) == sorted(others + [held.name, held.name + '/robolectric-nativeruntime2'])
 
-print('child_jvm_tmp: killed child, failed block, links not followed, killed parent, others untouched, owner git-ignored: PASS')
+print('child_jvm_tmp: killed child, failed block, symlinks, killed parent, and owner scope: PASS')

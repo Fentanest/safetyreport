@@ -29,6 +29,9 @@ jobs:
 
     - name: Checkout repository
       uses: actions/checkout@v6
+    - name: Prepare mobile job scratch
+      id: mobile-scratch
+      run: python3 tool/ci_runner/workflow_scratch.py prepare
 
     # Flutter 는 tool/flutter-version 고정(다르면 스크립트가 실패). 서명키는 러너의 ~/mysafetyreport-android/ (없으면 실패 — debug 서명으로 대체하지 않음).
     - name: Build release-mode APK for dev
@@ -62,3 +65,9 @@ jobs:
     - name: Remove staged signing config
       if: ${{ always() }}
       run: rm -f -- android/key.properties
+    - name: Clean mobile job scratch
+      if: ${{ always() }}
+      continue-on-error: true
+      env:
+        SCRATCH_DIRECTORY: ${{ steps.mobile-scratch.outputs.directory }}
+      run: exec python3 tool/ci_runner/workflow_scratch.py finish "$SCRATCH_DIRECTORY"

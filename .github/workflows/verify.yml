@@ -47,6 +47,9 @@ jobs:
       PUBLISH_REUSE_PROOF: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/verify.yml@', github.repository)) }}
     steps:
       - uses: actions/checkout@v6
+      - name: Prepare mobile job scratch
+        id: mobile-scratch
+        run: python3 tool/ci_runner/workflow_scratch.py prepare
       - name: Fetch verify fixture tags
         run: bash tool/verify_fixture_tags.sh
       # Node 24, like checkout@v6; self-hosted runner must be >= 2.327.1.
@@ -105,3 +108,9 @@ jobs:
           path: ${{ runner.temp }}/verify-proof.tsv
           if-no-files-found: error
           retention-days: 1
+      - name: Clean mobile job scratch
+        if: ${{ always() }}
+        continue-on-error: true
+        env:
+          SCRATCH_DIRECTORY: ${{ steps.mobile-scratch.outputs.directory }}
+        run: exec python3 tool/ci_runner/workflow_scratch.py finish "$SCRATCH_DIRECTORY"
