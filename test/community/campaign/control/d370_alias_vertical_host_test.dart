@@ -705,9 +705,13 @@ void main() {
         var simulateBound = false;
         String? preBootstrapChallenge;
         var sealChecked = false;
+        Future<void> Function()? duringAliasProposal;
         final control = OwnershipBroker.engine.controlTransport(
           invoke: (method, args) async {
             final action = args['action'];
+            if (action == 'd370AliasPropose') {
+              await duringAliasProposal?.call();
+            }
             if (liveContext && action == 'd370AliasSeal' && !sealChecked) {
               final challenge = preBootstrapChallenge;
               expect(challenge, isNotNull);
@@ -878,8 +882,36 @@ void main() {
         expect(await confirmationFlow.candidate(), isNull);
         expect(d422.requests, beforeCandidateRequests);
         await d422.storage.write(key: historyKey, value: history);
+        const uploadOwner = 'run:fixture:startup';
+        const uploadDuration = Duration(minutes: 1);
+        if (continueInPlace) {
+          duringAliasProposal = () async {
+            duringAliasProposal = null;
+            expect(
+              await store.acquireLease('upload', uploadOwner, uploadDuration),
+              isTrue,
+            );
+            await store.setMeta('manifest_scope', '${d422.dataset}:5');
+          };
+        }
         final candidate = await confirmationFlow.candidate();
         expect(candidate, isNotNull);
+        if (continueInPlace) {
+          expect(duringAliasProposal, isNull);
+          expect((await store.leaseRow('upload'))?['owner'], uploadOwner);
+          await store.releaseLease('upload', uploadOwner);
+          final denialRevision = await store.meta('access_denial_revision_v1');
+          await store.setMeta('access_denial_revision_v1', '11');
+          expect(
+            (await confirmationFlow.confirm(
+              candidate!,
+              current: () => true,
+              chooseMethod: (_) async => KakaoLoginMethod.account,
+            )).outcome,
+            ReconfirmationOutcome.changed,
+          );
+          await store.setMeta('access_denial_revision_v1', denialRevision!);
+        }
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(d422.requests, beforeCandidateRequests);
         expect(portalRequests, isEmpty);
@@ -927,9 +959,18 @@ void main() {
           final outcome = await confirmationFlow.confirm(
             candidate,
             current: () => true,
-            chooseMethod: (_) async => KakaoLoginMethod.account,
+            chooseMethod: (_) async {
+              expect(
+                await store.acquireLease('upload', uploadOwner, uploadDuration),
+                isTrue,
+              );
+              await store.setMeta('progress_report.result', '{"status":"ok"}');
+              return KakaoLoginMethod.account;
+            },
           );
           expect(outcome.outcome, ReconfirmationOutcome.saved);
+          expect((await store.leaseRow('upload'))?['owner'], uploadOwner);
+          await store.releaseLease('upload', uploadOwner);
           expect(personalBeforeConfirm.isOpen, isFalse);
           final personalAfter = await LocalDbService.db;
           expect(await personalAfter.query('sync_meta'), isNotEmpty);

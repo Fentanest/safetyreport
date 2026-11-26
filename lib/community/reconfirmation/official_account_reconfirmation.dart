@@ -262,10 +262,12 @@ final class OfficialAccountReconfirmation {
         installation: c.installation,
         filesDigest: c.filesDigest,
       ) &&
-      record.subject['login'] == c.local.loginDigest &&
-      (record.fields['baseline'] as Map)['external'] ==
-          c.local.externalDigest &&
-      (record.fields['baseline'] as Map)['sql'] == c.local.sql.digest;
+      record.matchesSnapshot(
+        login: c.local.loginDigest,
+        external: c.local.externalDigest,
+        sql: c.local.sql.digest,
+        legacySql: c.local.sql.legacyDigest,
+      );
 
   Future<ReconfirmationCandidate> _observe(
     String personal,

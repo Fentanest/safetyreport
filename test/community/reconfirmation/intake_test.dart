@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/file_storage.dart';
@@ -123,6 +124,7 @@ void main() {
     ReconfirmationLocalSnapshot local,
     String id, {
     String? filesDigest,
+    String? sqlDigest,
     bool legacyBaseline = false,
   }) {
     final original = Map<String, Object?>.of(local.sql.original)
@@ -144,7 +146,7 @@ void main() {
       },
       'baseline': {
         'external': local.externalDigest,
-        'sql': local.sql.digest,
+        'sql': sqlDigest ?? local.sql.digest,
         if (!legacyBaseline) 'denial_reason': local.sql.denialReason,
       },
       'server': {
@@ -414,6 +416,146 @@ CREATE TABLE source_journal (
     expect(await record.verify(), isTrue);
   });
 
+  test(
+    'operational writes do not change the observation or approval CAS',
+    () async {
+      final store = CommunityStore.attached(db);
+      String ingestStatus(int contract, {String grant = _grant}) => jsonEncode({
+        'consent': {
+          'state': 'active',
+          'grant_id': grant,
+          'policy_version': 'policy',
+        },
+        'ingest': {
+          'contracts': [contract],
+          'raw_policy_version': 'v$contract',
+        },
+      });
+      await meta('ingest_status', ingestStatus(1));
+      final local = await read();
+      final record = await seal(local, _change);
+      const owner = 'run:fixture:startup';
+      expect(
+        await store.acquireLease('upload', owner, const Duration(minutes: 1)),
+        isTrue,
+      );
+      for (final entry in {
+        'ingest_status': ingestStatus(2),
+        'manifest_scope': '$_dataset:5',
+        'upload_pause': jsonEncode({
+          'paused': true,
+          'resume_at': null,
+          'wake_at': null,
+          'message': null,
+          'source': 'status',
+          'saved_at': 123,
+        }),
+        'last_status_work_at': '2026-11-26T01:01:00.000Z',
+        'raw_backfill_pace': '{"day":"2026-11-26","fg":1,"bg":0}',
+        'raw_backfill_progress_call': jsonEncode({
+          'day': '2026-11-26',
+          'at': 123,
+          'key': jsonEncode(['done', null, null, 'ok', false, false, false]),
+        }),
+        'progress_report.last': '{"connection":{"at":123}}',
+        'progress_report.maintenance': '{"at":"$_time","resume_at":null}',
+        'progress_report.result':
+            '{"at":123,"status":"skipped","detail":"pace"}',
+      }.entries) {
+        await meta(entry.key, entry.value);
+        expect((await read()).sql.digest, local.sql.digest, reason: entry.key);
+      }
+      await commit(local, record);
+      await store.releaseLease('upload', owner);
+      expect((await read()).sql.digest, local.sql.digest);
+      expect((await read()).sql.approval, record.encoded);
+      await meta('ingest_status', ingestStatus(2, grant: _connection));
+      expect((await read()).sql.digest, isNot(local.sql.digest));
+    },
+  );
+
+  test('a retained approval can match its original SQL digest', () async {
+    final local = await read();
+    final legacySql = reconfirmationDigest('sql', [
+      {
+        for (final row in await db.query('meta'))
+          row['key'] as String: row['value'],
+      },
+      ['context', 'leases', 'meta', 'source_journal'],
+      (await db.query('context')).single,
+      [
+        {...(await db.query('source_journal')).single, 'count': 1},
+      ],
+      [],
+    ]);
+    expect(legacySql, isNot(local.sql.digest));
+    final record = await seal(local, _change, sqlDigest: legacySql);
+    await meta(reconfirmationKey, record.encoded);
+    Future<bool> matches() async {
+      final observed = await read();
+      return record.matchesSnapshot(
+        login: observed.loginDigest,
+        external: observed.externalDigest,
+        sql: observed.sql.digest,
+        legacySql: observed.sql.legacyDigest,
+      );
+    }
+
+    expect(await matches(), isTrue);
+    await meta('access_denial_revision_v1', '11');
+    expect(await matches(), isFalse);
+  });
+
+  for (final (name, owner) in [
+    ('revoke', 'revoke:$_operation'),
+    ('auth_refresh', 'auth:$_operation'),
+    ('v3-attestation', _operation),
+  ]) {
+    test(
+      '$name still blocks an existing candidate and the approval CAS',
+      () async {
+        final local = await read();
+        final record = await seal(local, _change);
+        await db.insert('leases', {
+          'name': name,
+          'owner': owner,
+          'until': _time,
+        });
+        final pending = throwsA(
+          isA<ReconfirmationLocalRejected>().having(
+            (error) => error.reason,
+            'reason',
+            ReconfirmationLocalFailure.pending,
+          ),
+        );
+        await expectLater(read(), pending);
+        await expectLater(commit(local, record), pending);
+      },
+    );
+  }
+
+  for (final name in ['personal_sync', 'rebuild', 'consent-history:$_fp']) {
+    test('$name remains part of the compared SQL evidence', () async {
+      final local = await read();
+      final record = await seal(local, _change);
+      await db.insert('leases', {
+        'name': name,
+        'owner': _operation,
+        'until': _time,
+      });
+      expect((await read()).sql.digest, isNot(local.sql.digest));
+      await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));
+    });
+  }
+
+  test('raw receipt bytes remain bound to the approval CAS', () async {
+    final local = await read();
+    final record = await seal(local, _change);
+    await meta(_receiptKey, jsonEncode(_receipt()));
+    expect((await read()).sql.digest, isNot(local.sql.digest));
+    await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));
+  });
+
   for (final (context, denial) in [
     ('official_account_change', 'kakao_required'),
     ('gate:kakao_required', 'reauth_required'),
@@ -592,6 +734,7 @@ CREATE TABLE source_journal (
     'dataset history': ('dataset_history', () => [_local]),
     'pending deletion': ('deletion_pending:$_local', () => {'v': 1}),
     'revoke pending': ('revoke_pending', () => {'v': 1}),
+    'upload ownership evidence': ('ownership_upload:$_owner', () => {'v': 1}),
     'unknown writer': ('unknown_writer', () => {'v': 1}),
     'partial approval': (reconfirmationKey, () => {'v': 1}),
   };

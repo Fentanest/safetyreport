@@ -45,6 +45,7 @@ final class ReconfirmationSqlSnapshot {
     required this.original,
     required this.subject,
     required this.digest,
+    required this.legacyDigest,
     required this.approval,
     required this.denialReason,
     this.loginTransitionPending = false,
@@ -53,8 +54,41 @@ final class ReconfirmationSqlSnapshot {
   final ReconfirmationBinding binding;
   final Map<String, Object?> original, subject;
   final String digest, denialReason;
-  final String? approval;
+  final String? approval, legacyDigest;
   final bool loginTransitionPending;
+}
+
+// These exact keys record transport maintenance, delivery telemetry or pacing.
+// The manifest marker records which cached list was fetched. The actual
+// dataset and writer binding come from context, the receipt and the journal.
+const _reconfirmationOperationalMeta = {
+  'manifest_scope',
+  'upload_pause',
+  'progress_report.last',
+  'progress_report.maintenance',
+  'progress_report.result',
+  'raw_backfill_pace',
+  'raw_backfill_progress_call',
+  'last_status_work_at',
+};
+
+Object _reconfirmationIngestEvidence(String raw) {
+  // Keep consent, ownership and any unfamiliar fields in the comparison.
+  // Only the two capabilities used to route raw uploads can change freely.
+  try {
+    final status = jsonDecode(raw);
+    if (status is Map<String, dynamic> &&
+        status['ingest'] is Map<String, dynamic>) {
+      final ingest =
+          Map<String, dynamic>.of(status['ingest'] as Map<String, dynamic>)
+            ..remove('contracts')
+            ..remove('raw_policy_version');
+      return {...status, 'ingest': ingest};
+    }
+  } on FormatException {
+    // An unrecognized value remains byte-sensitive.
+  }
+  return raw;
 }
 
 Never _noReconfirmation([
@@ -424,8 +458,8 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
   }
 
   /// The same projection is read under the final write transaction by the
-  /// recorder. It excludes only independent Cloud retry/probe accounting and
-  /// the approval under CAS.
+  /// recorder. It excludes independent operational state and the approval
+  /// under CAS after the full producer inventory has been checked.
   Future<ReconfirmationSqlSnapshot> readReconfirmationSql(
     DatabaseExecutor db, {
     required LegacyOwnerLogin login,
@@ -777,6 +811,35 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final receiptBytes = bytes.singleWhere((row) => row['key'] == receiptKey);
     String hash(Object? raw) =>
         raw is List<int> ? sha256.convert(raw).toString() : _noReconfirmation();
+    final baselineMeta = {
+      for (final entry in meta.entries)
+        if (entry.key != reconfirmationKey &&
+            !entry.key.startsWith('cloud_availability:'))
+          entry.key: entry.value,
+    };
+    final baselineTables = tables
+        .where(
+          (table) =>
+              table != 'auth_authority' &&
+              table != 'auth_transition_preparation',
+        )
+        .toList();
+    final baselineLeases = [
+      for (final row in leaseRows ?? const <Map<String, Object?>>[])
+        if (!(row['name'] as String).startsWith('cloud_availability:') &&
+            !ownFirstBindLease(row))
+          row,
+    ];
+    String digest(
+      Map<String, Object> values,
+      List<Map<String, Object?>> leases,
+    ) => reconfirmationDigest('sql', [
+      values,
+      baselineTables,
+      stored,
+      journal,
+      leases,
+    ]);
     return ReconfirmationSqlSnapshot._(
       binding: (
         owner: login.owner,
@@ -807,29 +870,23 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         'source_generation': rawSource,
         'journal': reconfirmationDigest('journal', row),
       },
-      digest: reconfirmationDigest('sql', [
+      digest: digest(
         {
-          for (final entry in meta.entries)
-            if (entry.key != reconfirmationKey &&
-                !entry.key.startsWith('cloud_availability:'))
-              entry.key: entry.value,
+          for (final entry in baselineMeta.entries)
+            if (!_reconfirmationOperationalMeta.contains(entry.key))
+              entry.key: entry.key == 'ingest_status'
+                  ? _reconfirmationIngestEvidence(entry.value)
+                  : entry.value,
         },
-        tables
-            .where(
-              (table) =>
-                  table != 'auth_authority' &&
-                  table != 'auth_transition_preparation',
-            )
-            .toList(),
-        stored,
-        journal,
         [
-          for (final row in leaseRows ?? [])
-            if (!(row['name'] as String).startsWith('cloud_availability:') &&
-                !ownFirstBindLease(row))
-              row,
+          for (final row in baselineLeases)
+            if (row['name'] != 'upload') row,
         ],
-      ]),
+      ),
+      // Previously sealed approvals can still match their exact v1 baseline.
+      legacyDigest: meta.containsKey(reconfirmationKey)
+          ? digest(baselineMeta, baselineLeases)
+          : null,
       approval: meta[reconfirmationKey],
       denialReason: denialReason!,
       loginTransitionPending: pendingTag != null,

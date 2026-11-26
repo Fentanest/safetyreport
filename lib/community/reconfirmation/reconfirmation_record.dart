@@ -245,10 +245,12 @@ final class ReconfirmationRecord {
     required String login,
     required String external,
     required String sql,
+    String? legacySql,
   }) =>
       subject['login'] == login &&
       (fields['baseline'] as Map)['external'] == external &&
-      (fields['baseline'] as Map)['sql'] == sql;
+      ((fields['baseline'] as Map)['sql'] == sql ||
+          (fields['baseline'] as Map)['sql'] == legacySql);
 
   bool matchesFiles({
     required String installation,
