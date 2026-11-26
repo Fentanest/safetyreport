@@ -246,10 +246,14 @@ final class ReconfirmationRecord {
     required String external,
     required String sql,
     String? legacySql,
+    String? previousSql,
+    String? legacyExternal,
   }) =>
       subject['login'] == login &&
-      (fields['baseline'] as Map)['external'] == external &&
+      ((fields['baseline'] as Map)['external'] == external ||
+          (fields['baseline'] as Map)['external'] == legacyExternal) &&
       ((fields['baseline'] as Map)['sql'] == sql ||
+          (fields['baseline'] as Map)['sql'] == previousSql ||
           (fields['baseline'] as Map)['sql'] == legacySql);
 
   bool matchesFiles({

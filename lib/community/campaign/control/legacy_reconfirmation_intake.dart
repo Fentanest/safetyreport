@@ -13,6 +13,7 @@ final class ReconfirmationLocalSnapshot {
     required this.login,
     required this.personalIdentity,
     required this.externalDigest,
+    required this.legacyExternalDigest,
     required this.selectedExternalDigest,
     required this.sharingSelected,
     required this.authRevision,
@@ -24,6 +25,7 @@ final class ReconfirmationLocalSnapshot {
       personalIdentity,
       externalDigest,
       selectedExternalDigest;
+  final String? legacyExternalDigest;
   final bool sharingSelected;
   final int authRevision, credentialGeneration;
   final LegacyOwnerLogin login;
@@ -46,6 +48,7 @@ final class ReconfirmationSqlSnapshot {
     required this.subject,
     required this.digest,
     required this.legacyDigest,
+    required this.previousDigest,
     required this.approval,
     required this.denialReason,
     this.loginTransitionPending = false,
@@ -54,7 +57,7 @@ final class ReconfirmationSqlSnapshot {
   final ReconfirmationBinding binding;
   final Map<String, Object?> original, subject;
   final String digest, denialReason;
-  final String? approval, legacyDigest;
+  final String? approval, legacyDigest, previousDigest;
   final bool loginTransitionPending;
 }
 
@@ -71,6 +74,59 @@ const _reconfirmationOperationalMeta = {
   'raw_backfill_progress_call',
   'last_status_work_at',
 };
+
+Object _reconfirmationConsentEvidence(String raw) {
+  final history = jsonDecode(raw);
+  // Accept the producer's encoding only. This keeps duplicate keys and other
+  // ambiguous encodings byte-sensitive, along with malformed timestamps.
+  if (history is! Map<String, dynamic> || jsonEncode(history) != raw) {
+    return raw;
+  }
+  final last = history['last_g1'];
+  final success = history['last_success_at'];
+  bool timestamp(Object? value) => value is int && value >= 0;
+  if ((history.containsKey('last_success_at') && !timestamp(success)) ||
+      (history.containsKey('last_g1') &&
+          (last is! Map<String, dynamic> || !timestamp(last['at'])))) {
+    return raw;
+  }
+  if (success == null && last == null) return raw;
+  return [
+    jsonEncode({
+      ...history,
+      if (success != null) 'last_success_at': true,
+      if (last is Map) 'last_g1': {...last, 'at': true},
+    }),
+  ];
+}
+
+bool _reconfirmationNoticeTelemetry(String key, String raw) {
+  if (key != 'client_notice' && key != 'client_notice_shown') return false;
+  try {
+    final value = jsonDecode(raw);
+    if (value is! Map<String, dynamic> || jsonEncode(value) != raw) {
+      return false;
+    }
+    if (key == 'client_notice_shown') {
+      return value.entries.every(
+        (e) =>
+            reconfirmationHash.hasMatch(e.key) &&
+            e.value is int &&
+            (e.value as int) >= 0,
+      );
+    }
+    const keys = {'level', 'message', 'min_version', 'url', 'deadline'};
+    return value.keys.every(keys.contains) &&
+        const {'info', 'warning'}.contains(value['level']) &&
+        ClientNotice.valid(value) &&
+        ['min_version', 'url'].every(
+          (key) =>
+              (value[key] as Map).keys.every(const {'pc', 'mobile'}.contains),
+        );
+  } on FormatException {
+    return false;
+  }
+}
 
 Object _reconfirmationIngestEvidence(String raw) {
   // Keep consent, ownership and any unfamiliar fields in the comparison.
@@ -378,7 +434,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               personal.identity) {
         _noReconfirmation(ReconfirmationLocalFailure.account);
       }
-      String digest(Map<String, Object?> settings) =>
+      String digest(Map<String, Object?> settings, {bool legacy = false}) =>
           reconfirmationDigest('external', [
             settings,
             prefsRev,
@@ -395,7 +451,12 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
                     )
                     .toList()
                   ..sort())
-              [key, values[key]],
+              [
+                key,
+                !legacy && key.startsWith('community_consent_history_v1:')
+                    ? _reconfirmationConsentEvidence(values[key]!)
+                    : values[key],
+              ],
           ]);
       return ReconfirmationLocalSnapshot._(
         username: username,
@@ -404,6 +465,9 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         credentialGeneration: credentials,
         personalIdentity: personal.identity!,
         externalDigest: digest(prefsRead.settings),
+        legacyExternalDigest: sql.approval == null
+            ? null
+            : digest(prefsRead.settings, legacy: true),
         selectedExternalDigest: digest({
           ...prefsRead.settings,
           AppPrefsKeys.sharingSelected: true,
@@ -830,6 +894,17 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
             !ownFirstBindLease(row))
           row,
     ];
+    final operationalMeta = {
+      for (final entry in baselineMeta.entries)
+        if (!_reconfirmationOperationalMeta.contains(entry.key))
+          entry.key: entry.key == 'ingest_status'
+              ? _reconfirmationIngestEvidence(entry.value)
+              : entry.value,
+    };
+    final operationalLeases = [
+      for (final row in baselineLeases)
+        if (row['name'] != 'upload') row,
+    ];
     String digest(
       Map<String, Object> values,
       List<Map<String, Object?>> leases,
@@ -870,20 +945,18 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         'source_generation': rawSource,
         'journal': reconfirmationDigest('journal', row),
       },
-      digest: digest(
-        {
-          for (final entry in baselineMeta.entries)
-            if (!_reconfirmationOperationalMeta.contains(entry.key))
-              entry.key: entry.key == 'ingest_status'
-                  ? _reconfirmationIngestEvidence(entry.value)
-                  : entry.value,
-        },
-        [
-          for (final row in baselineLeases)
-            if (row['name'] != 'upload') row,
-        ],
-      ),
-      // Previously sealed approvals can still match their exact v1 baseline.
+      digest: digest({
+        for (final entry in operationalMeta.entries)
+          if (!_reconfirmationNoticeTelemetry(
+            entry.key,
+            baselineMeta[entry.key]!,
+          ))
+            entry.key: entry.value,
+      }, operationalLeases),
+      // Both older projections remain available for exact sealed comparisons.
+      previousDigest: meta.containsKey(reconfirmationKey)
+          ? digest(operationalMeta, operationalLeases)
+          : null,
       legacyDigest: meta.containsKey(reconfirmationKey)
           ? digest(baselineMeta, baselineLeases)
           : null,

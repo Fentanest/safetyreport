@@ -54,6 +54,7 @@ import 'd370_alias_evidence.dart';
 import 'creation_activation.dart' show NeverBoundLedgerBinding;
 import '../../../services/sqlite_connection.dart';
 import '../../../services/sync_operation_admission.dart' show AccountChangeGuard;
+import '../../client_notice.dart';
 import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
 import '../../creation_scope_record.dart';

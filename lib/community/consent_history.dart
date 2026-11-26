@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart';
 import 'community_store.dart';
 import 'gate/gate_policy.dart';
 import 'gate/access_evidence.dart' show explicitAccessDenial;
@@ -17,9 +18,9 @@ class ConsentHistory {
     : storage =
           storage ??
           const FlutterSecureStorage(
-              aOptions: appSecureStorageOptions,
-              iOptions: appIosSecureStorageOptions,
-            );
+            aOptions: appSecureStorageOptions,
+            iOptions: appIosSecureStorageOptions,
+          );
   final CommunityStore store;
   final FlutterSecureStorage storage;
   static String key(String account) => 'community_consent_history_v1:$account';
@@ -30,17 +31,36 @@ class ConsentHistory {
   }
 
   static final Map<String, Future<void>> _writes = {};
-  Future<void> _write(String account, Future<void> Function() body) {
+  Future<void> _write(
+    String account,
+    Future<void> Function() body, {
+    Future<bool> Function(Transaction)? tryStatusRefresh,
+  }) {
     final previous = _writes[account] ?? Future<void>.value();
     final operation = previous.then((_) async {
       final lease = 'consent-history:$account', owner = newUuidV4();
+      const duration = Duration(seconds: 30);
+      if (tryStatusRefresh != null &&
+          await store.transaction((tx) async {
+            // Use the same lock as consent transitions. A no-op or timestamp
+            // refresh completes before the lease becomes visible to readers.
+            if (!await store.acquireLease(
+              lease,
+              owner,
+              duration,
+              executor: tx,
+            )) {
+              return false;
+            }
+            final done = await tryStatusRefresh(tx);
+            await store.releaseLease(lease, owner, tx);
+            return done;
+          })) {
+        return;
+      }
       var acquired = false;
       for (var attempt = 0; attempt < 100; attempt++) {
-        if (await store.acquireLease(
-          lease,
-          owner,
-          const Duration(seconds: 30),
-        )) {
+        if (await store.acquireLease(lease, owner, duration)) {
           acquired = true;
           break;
         }
@@ -78,13 +98,15 @@ class ConsentHistory {
     bool localRevoke = false,
   }) async {
     if (result == 'unknown') return;
-    await _write(account, () async {
+    Future<bool> record({required bool write}) async {
       final previous = await latest(account) ?? <String, Object?>{};
-      grant = status != null ? grant : grant ?? previous['grant_id'] as String?;
+      final currentGrant = status != null
+          ? grant
+          : grant ?? previous['grant_id'] as String?;
       final sticky =
           localRevoke ||
           (previous['local_revoke'] == true &&
-              (grant == null || grant == previous['grant_id']));
+              (currentGrant == null || currentGrant == previous['grant_id']));
       final contributor = status?['contributor'];
       // Consent and suspension are independent. Only an explicit server status
       // declaring this contributor active can clear a recorded suspension.
@@ -102,15 +124,15 @@ class ConsentHistory {
           : (consent is Map ? consent['state'] : previous['consent_state']);
       final isConsentTransition =
           result == 'ok' &&
-          grant != null &&
+          currentGrant != null &&
           !sticky &&
           !suspended &&
           (previous['accepted_explicitly'] == true ||
               (previous['consent_state'] != null &&
                   (previous['consent_state'] != 'active' ||
-                      previous['grant_id'] != grant)));
+                      previous['grant_id'] != currentGrant)));
       final catchupGrant = isConsentTransition
-          ? grant
+          ? currentGrant
           : previous['catchup_grant'];
       // 계보가 바뀐 재동의: 이전에 알던 동의 상태가 active 가 아니었다가 active 로 돌아온 경우(철회를 거쳤다).
       // 같은 계보의 동의문 갱신(active -> active, grant 만 바뀜)은 포함하지 않는다.
@@ -120,21 +142,22 @@ class ConsentHistory {
                 consentState == 'active'
           : previous['catchup_lineage_changed'] == true;
       if (previous['result'] == effective &&
-          previous['grant_id'] == grant &&
+          previous['grant_id'] == currentGrant &&
           previous['local_revoke'] == sticky &&
           previous['consent_state'] == consentState &&
           previous['suspended'] == suspended &&
           previous['catchup_grant'] == catchupGrant &&
           (previous['catchup_lineage_changed'] == true) == lineageChanged) {
-        return;
+        return true;
       }
+      if (!write) return false;
       final records = (previous['transitions'] as List? ?? []).cast<Object?>();
       records.add({
         'state': effective,
         'consent_state': consentState,
         'source': source,
         'at': isoUtc(DateTime.now()),
-        'grant_id': grant,
+        'grant_id': currentGrant,
       });
       await storage.write(
         key: key(account),
@@ -142,7 +165,7 @@ class ConsentHistory {
           ...previous,
           'result': effective,
           'consent_state': consentState,
-          'grant_id': grant,
+          'grant_id': currentGrant,
           'local_revoke': sticky,
           'suspended': suspended,
           'catchup_grant': catchupGrant,
@@ -152,7 +175,19 @@ class ConsentHistory {
           'status': ?status,
         }),
       );
-    });
+      return true;
+    }
+
+    await _write(
+      account,
+      () async {
+        await record(write: true);
+      },
+      tryStatusRefresh:
+          const {'server-status', 'background-status'}.contains(source)
+          ? (_) => record(write: false)
+          : null,
+    );
   }
 
   /// 시험용: 동의 기록 쓰기를 실패시킨다.
@@ -160,7 +195,9 @@ class ConsentHistory {
   static bool failAcceptedWritesForTest = false;
 
   Future<void> acceptedExplicitly(String account) => _write(account, () async {
-    if (failAcceptedWritesForTest) throw StateError('consent record write failed');
+    if (failAcceptedWritesForTest) {
+      throw StateError('consent record write failed');
+    }
     final previous = await latest(account) ?? <String, Object?>{};
     previous['local_revoke'] = false;
     previous['accepted_explicitly'] = true;
@@ -176,31 +213,34 @@ class ConsentHistory {
     DateTime? successfulAt,
     String? expectedAccessRevision,
     String? expectedNativeRevision,
-  }) => _write(account, () async {
-    await store.transaction((tx) async {
+  }) {
+    Future<bool> apply(Transaction tx, {required bool timestampsOnly}) async {
       if (expectedWorkGeneration != null &&
           ((await store.meta('work_generation', tx) ?? '0') !=
                   expectedWorkGeneration ||
               await store.meta('revoke_pending', tx) != null)) {
-        return;
+        return true;
       }
       if (expectedAccessRevision != null &&
           (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
               expectedAccessRevision) {
-        return;
+        return true;
       }
       if (expectedNativeRevision != null) {
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
         if ((prefs.getString('community_access_revision_v1') ?? '0') !=
             expectedNativeRevision) {
-          return;
+          return true;
         }
       }
-      final previous = await latest(account) ?? <String, Object?>{};
+      final raw = await storage.read(key: key(account));
+      final previous = raw == null
+          ? <String, Object?>{}
+          : (jsonDecode(raw) as Map).cast<String, Object?>();
       if (previous['local_revoke'] == true ||
           explicitAccessDenial(previous['result'] as String? ?? '')) {
-        return;
+        return true;
       }
       final before = previous['last_g1'];
       // A missing dataset never erases a known one for the same member.
@@ -210,8 +250,7 @@ class ConsentHistory {
       final confirmedAt = (successfulAt ?? DateTime.now())
           .toUtc()
           .millisecondsSinceEpoch;
-      previous['last_success_at'] = confirmedAt;
-      previous['last_g1'] = {
+      final lastG1 = {
         'at': confirmedAt,
         'member': member,
         'dataset': dataset ?? kept,
@@ -223,9 +262,28 @@ class ConsentHistory {
                 ? before['session']
                 : null),
       };
+      if (timestampsOnly &&
+          (jsonEncode(previous) != raw ||
+              confirmedAt < 0 ||
+              previous['last_success_at'] is! int ||
+              (previous['last_success_at'] as int) < 0 ||
+              before is! Map ||
+              before['at'] is! int ||
+              (before['at'] as int) < 0 ||
+              jsonEncode({...before, 'at': confirmedAt}) !=
+                  jsonEncode(lastG1))) {
+        return false;
+      }
+      previous['last_success_at'] = confirmedAt;
+      previous['last_g1'] = lastG1;
       await storage.write(key: key(account), value: jsonEncode(previous));
-    });
-  });
+      return true;
+    }
+
+    return _write(account, () async {
+      await store.transaction((tx) => apply(tx, timestampsOnly: false));
+    }, tryStatusRefresh: (tx) => apply(tx, timestampsOnly: true));
+  }
 
   /// A reset consumed the G1 evidence: later revoked/none answers are a plain
   /// consent request (G4), never another reset.

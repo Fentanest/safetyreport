@@ -164,6 +164,8 @@ final class ReconfirmationExecution {
           external: snapshot.externalDigest,
           sql: snapshot.sql.digest,
           legacySql: snapshot.sql.legacyDigest,
+          previousSql: snapshot.sql.previousDigest,
+          legacyExternal: snapshot.legacyExternalDigest,
         ) ||
         (requireFresh && !fresh)) {
       throw refused;

@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/file_storage.dart';
@@ -125,6 +127,7 @@ void main() {
     String id, {
     String? filesDigest,
     String? sqlDigest,
+    String? externalDigest,
     bool legacyBaseline = false,
   }) {
     final original = Map<String, Object?>.of(local.sql.original)
@@ -145,7 +148,7 @@ void main() {
         'login': local.loginDigest,
       },
       'baseline': {
-        'external': local.externalDigest,
+        'external': externalDigest ?? local.externalDigest,
         'sql': sqlDigest ?? local.sql.digest,
         if (!legacyBaseline) 'denial_reason': local.sql.denialReason,
       },
@@ -416,6 +419,219 @@ CREATE TABLE source_journal (
     expect(await record.verify(), isTrue);
   });
 
+  final consentKey = ConsentHistory.key(_fp);
+  Map<String, Object?> consentHistory() => {
+    'result': 'ok',
+    'consent_state': 'active',
+    'grant_id': _grant,
+    'local_revoke': false,
+    'suspended': false,
+    'catchup_grant': null,
+    'catchup_lineage_changed': false,
+    'accepted_explicitly': false,
+    'status': {
+      'consent': {'state': 'active'},
+    },
+    'transitions': <Object?>[],
+    'last_success_at': 1000,
+    'last_g1': {
+      'at': 1000,
+      'member': _member,
+      'dataset': _dataset,
+      'session': _time,
+    },
+  };
+  void writeHistory(Map<String, Object?> value) {
+    FlutterSecureStorage.setMockInitialValues({
+      ...secure,
+      consentKey: jsonEncode(value),
+    });
+  }
+
+  bool matches(
+    ReconfirmationRecord record,
+    ReconfirmationLocalSnapshot local,
+  ) => record.matchesSnapshot(
+    login: local.loginDigest,
+    external: local.externalDigest,
+    legacyExternal: local.legacyExternalDigest,
+    sql: local.sql.digest,
+    legacySql: local.sql.legacyDigest,
+    previousSql: local.sql.previousDigest,
+  );
+
+  Future<bool> matchesCurrent(ReconfirmationRecord record) async {
+    try {
+      return matches(record, await read());
+    } on ReconfirmationLocalRejected {
+      return false;
+    }
+  }
+
+  test(
+    'same-binding status refresh and display notices preserve the approval',
+    () async {
+      writeHistory(consentHistory());
+      final start = await read();
+      final record = await seal(start, _change);
+      final store = CommunityStore.attached(db);
+      final history = ConsentHistory(store);
+      await history.event(
+        _fp,
+        'ok',
+        'background-status',
+        status: {
+          'consent': {'state': 'active'},
+        },
+        grant: _grant,
+      );
+      await history.markG1(
+        _fp,
+        _member,
+        _dataset,
+        session: _time,
+        successfulAt: DateTime.fromMillisecondsSinceEpoch(2000),
+      );
+      expect((await history.latest(_fp))?['last_success_at'], 2000);
+      final notice = {...ClientNotice.fallback, 'level': 'warning'};
+      await meta('client_notice', jsonEncode(notice));
+      await ClientNotice.markShown(store, notice);
+      expect(matches(record, await read()), isTrue);
+      await commit(start, record);
+      await history.markG1(
+        _fp,
+        _member,
+        _dataset,
+        session: _time,
+        successfulAt: DateTime.fromMillisecondsSinceEpoch(3000),
+      );
+      await db.delete('meta', where: 'key=?', whereArgs: ['client_notice']);
+      expect(matches(record, await read()), isTrue);
+      await meta('client_notice', jsonEncode(ClientNotice.fallback));
+      expect(matches(record, await read()), isFalse);
+    },
+  );
+
+  test(
+    'retained byte-sensitive consent seals require the exact old history',
+    () async {
+      writeHistory(consentHistory());
+      final initial = await read();
+      const notice =
+          '{"level":"info","message":"Fixture","min_version":{},"url":{}}';
+      await meta('client_notice', notice);
+      // Read the two original digest inputs the same way a retained row would.
+      await meta(reconfirmationKey, (await seal(initial, _change)).encoded);
+      final local = await read();
+      final originalExternal = reconfirmationDigest('external', [
+        {
+          AppPrefsKeys.standaloneUsername: _user,
+          AppPrefsKeys.officialSessionEpoch: 'fixture-epoch',
+          AppPrefsKeys.sharingSelected: true,
+          AppPrefsKeys.communityOwnerQuarantined: null,
+          DirectKakaoOwner.prefsMemberIdKey: _member,
+          DirectKakaoOwner.prefsOwnerRevisionKey: null,
+          'native_config_generation': 2,
+        },
+        null,
+        null,
+        null,
+        null,
+        [_member, 'fixture', _member],
+        ['community_connection_v1', secure['community_connection_v1']],
+        [consentKey, jsonEncode(consentHistory())],
+      ]);
+      expect(local.legacyExternalDigest, originalExternal);
+      final record = await seal(
+        local,
+        _change,
+        externalDigest: originalExternal,
+        sqlDigest: local.sql.previousDigest!,
+      );
+      await meta(reconfirmationKey, record.encoded);
+      expect(await record.verify(), isTrue);
+      expect(matches(record, await read()), isTrue);
+      writeHistory({...consentHistory(), 'last_success_at': 2000});
+      expect(matches(record, await read()), isFalse);
+      writeHistory({...consentHistory(), 'grant_id': _connection});
+      expect(await matchesCurrent(record), isFalse);
+    },
+  );
+
+  test(
+    'clearG1 consumes the evidence and changes the external digest',
+    () async {
+      writeHistory(consentHistory());
+      final record = await seal(await read(), _change);
+      await ConsentHistory(CommunityStore.attached(db)).clearG1(_fp);
+      expect(await matchesCurrent(record), isFalse);
+    },
+  );
+
+  test('duplicate consent timestamp keys remain byte-sensitive', () async {
+    final history = consentHistory();
+    writeHistory(history);
+    final record = await seal(await read(), _change);
+    FlutterSecureStorage.setMockInitialValues({
+      ...secure,
+      consentKey: jsonEncode(history).replaceFirst(
+        '"last_success_at":1000',
+        '"last_success_at":2000,"last_success_at":1000',
+      ),
+    });
+    expect(await matchesCurrent(record), isFalse);
+  });
+
+  for (final entry in <String, Object?>{
+    'result': 'kakao_required',
+    'grant_id': _connection,
+    'catchup_grant': _grant,
+    'catchup_lineage_changed': true,
+    'accepted_explicitly': true,
+    'transitions': ['changed'],
+    'status': {'unexpected': true},
+    'unknown': true,
+    'last_success_at': true,
+    'last_g1': 'invalid',
+  }.entries) {
+    test('consent evidence detects ${entry.key} changes', () async {
+      writeHistory(consentHistory());
+      final record = await seal(await read(), _change);
+      writeHistory({...consentHistory(), entry.key: entry.value});
+      expect(await matchesCurrent(record), isFalse);
+    });
+  }
+  for (final entry in <String, Object?>{
+    'member': '99999',
+    'dataset': _local,
+    'session': 'changed',
+    'migrated': true,
+    'seeded': true,
+    'at': 1000.5,
+    'unknown': true,
+  }.entries) {
+    test('last G1 evidence detects ${entry.key} changes', () async {
+      final history = consentHistory();
+      writeHistory(history);
+      final record = await seal(await read(), _change);
+      writeHistory({
+        ...history,
+        'last_g1': {...history['last_g1'] as Map, entry.key: entry.value},
+      });
+      expect(await matchesCurrent(record), isFalse);
+    });
+  }
+  for (final entry in <String, Object?>{
+    'local_revoke': true,
+    'suspended': true,
+    'consent_state': 'revoked',
+  }.entries) {
+    test('consent evidence rejects ${entry.key}', () async {
+      writeHistory({...consentHistory(), entry.key: entry.value});
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+    });
+  }
+
   test(
     'operational writes do not change the observation or approval CAS',
     () async {
@@ -544,6 +760,21 @@ CREATE TABLE source_journal (
         'until': _time,
       });
       expect((await read()).sql.digest, isNot(local.sql.digest));
+      await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));
+    });
+  }
+
+  for (final (key, value) in [
+    ('offline_capture', '{"blocked_reason":"consent_denied"}'),
+    ('raw_backfill', '{"scope":"changed"}'),
+    ('source_generation', '2'),
+    ('client_notice_shown', '{"unknown":true}'),
+  ]) {
+    test('$key remains in the SQL baseline', () async {
+      final local = await read();
+      final record = await seal(local, _change);
+      await meta(key, value);
+      expect(matches(record, await read()), isFalse);
       await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));
     });
   }

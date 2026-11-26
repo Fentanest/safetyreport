@@ -7,6 +7,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
+import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
@@ -884,7 +885,16 @@ void main() {
         await d422.storage.write(key: historyKey, value: history);
         const uploadOwner = 'run:fixture:startup';
         const uploadDuration = Duration(minutes: 1);
+        final consent = ConsentHistory(store);
+        Future<void> refreshG1(int second) => consent.markG1(
+          d422.fingerprint,
+          D422HostFixture.member,
+          d422.dataset,
+          session: D422HostFixture.at,
+          successfulAt: DateTime.utc(2026, 11, 26, 0, 0, second),
+        );
         if (continueInPlace) {
+          await refreshG1(1);
           duringAliasProposal = () async {
             duringAliasProposal = null;
             expect(
@@ -911,6 +921,10 @@ void main() {
             ReconfirmationOutcome.changed,
           );
           await store.setMeta('access_denial_revision_v1', denialRevision!);
+          await refreshG1(2);
+          final notice = {...ClientNotice.fallback, 'level': 'info'};
+          await ClientNotice.save(store, notice);
+          await ClientNotice.markShown(store, notice);
         }
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(d422.requests, beforeCandidateRequests);
@@ -965,6 +979,8 @@ void main() {
                 isTrue,
               );
               await store.setMeta('progress_report.result', '{"status":"ok"}');
+              await refreshG1(3);
+              await ClientNotice.save(store, null);
               return KakaoLoginMethod.account;
             },
           );

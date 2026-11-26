@@ -267,6 +267,8 @@ final class OfficialAccountReconfirmation {
         external: c.local.externalDigest,
         sql: c.local.sql.digest,
         legacySql: c.local.sql.legacyDigest,
+        previousSql: c.local.sql.previousDigest,
+        legacyExternal: c.local.legacyExternalDigest,
       );
 
   Future<ReconfirmationCandidate> _observe(
