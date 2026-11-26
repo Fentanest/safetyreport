@@ -1466,87 +1466,95 @@
     "test": "portal GET retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#0#887cecbd7a29",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#9d16b9a922c7",
+    "disposition": "reviewed_owner",
+    "reason": "사용자가 직접 시도한 실패 안내를 따로 기록한 뒤 원래 로그인 오류를 호출자에게 올린다.",
+    "owner": "StandaloneAuthService.login",
+    "testFile": "test/services/official_session_test.dart",
+    "test": "manual failures keep auto rejection and account verification can recover"
+  },
+  {
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#26b4fd75ce42",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#1#13e5ca959c7a",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#1#8688a2accb58",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#13e5ca959c7a",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#0#8688a2accb58",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#finally#2#dacd46cb9bc0",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#2#4a4ca8230dc5",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#1#dacd46cb9bc0",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#1#4a4ca8230dc5",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#2#887cecbd7a29",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#2#26b4fd75ce42",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#3#887cecbd7a29",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#3#26b4fd75ce42",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#4#887cecbd7a29",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#4#26b4fd75ce42",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
-    "owner": "StandaloneAuthService.login",
+    "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
     "testFile2": "test/native/ios_campaign/error_surface.dart",
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#finally#0#13a74a83abc8",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#finally#0#39b9d23c5d44",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1556,7 +1564,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#catch#0#13a74a83abc8",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#catch#0#39b9d23c5d44",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1576,7 +1584,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#catch#0#a22b857d46c1",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#catch#0#1a65f4f18754",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._loginWithRetry",
@@ -1606,7 +1614,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#reach-catch#0#5cc0dc93cbeb",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#reach-catch#0#7039f042d4ba",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1636,7 +1644,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#reach-catch#0#a22b857d46c1",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._loginWithRetry#reach-catch#0#1a65f4f18754",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._loginWithRetry",

@@ -233,6 +233,7 @@ void main() {
     // grant_type=refresh_token 을 먼저 쓰고, 안 되면 비밀번호 로그인으로 넘어간다.
     var refreshStatus = 200;
     var refreshGivesToken = true;
+    var useHostCookies = false;
     final refreshRequests = <_Request>[];
     var passwordLogins = 0;
     Cookie cookie(String name, String value, int maxAge) =>
@@ -240,6 +241,7 @@ void main() {
     setUp(() {
       refreshStatus = 200;
       refreshGivesToken = true;
+      useHostCookies = false;
       refreshRequests.clear();
       passwordLogins = 0;
       StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
@@ -274,8 +276,24 @@ void main() {
             jsonEncode({'token_type': 'bearer', 'expires_in': 599}),
             [
               if (refreshGivesToken)
-                cookie('safepeople.accessToken', 'refreshed-access', 600),
-              cookie('safepeople.refreshToken', 'refreshed-refresh', 1800),
+                cookie(
+                  useHostCookies
+                      ? '__Host-safepeople.accessToken'
+                      : 'safepeople.accessToken',
+                  'refreshed-access',
+                  600,
+                ),
+              cookie(
+                useHostCookies
+                    ? '__Host-safepeople.refreshToken'
+                    : 'safepeople.refreshToken',
+                'refreshed-refresh',
+                1800,
+              ),
+              if (useHostCookies) ...[
+                cookie('safepeople.accessToken', 'deleted', 0),
+                cookie('safepeople.refreshToken', '', 0),
+              ],
               Cookie('JSESSIONID', 'refreshed-session'),
             ],
           );
@@ -295,6 +313,11 @@ void main() {
               'login-refresh-$passwordLogins',
               1800,
             ),
+            if (useHostCookies) ...[
+              cookie('__Host-safepeople.accessToken', 'host-access', 600),
+              cookie('__Host-safepeople.refreshToken', 'host-refresh', 1800),
+              cookie('safepeople.refreshToken', '', 0),
+            ],
             cookie('safepeople.loginState', 'Y', 1800),
             Cookie('JSESSIONID', 'login-session-$passwordLogins'),
           ],
@@ -350,16 +373,48 @@ void main() {
       },
     );
 
-    test('after a password rejection relogin skips the refresh', () async {
-      await StandaloneAuthService.login('tester', 'password-secret');
+    test('2.7.8 rejection blocks both refresh and password requests', () async {
+      expect(
+        (await StandaloneAuthService.relogin()).outcome,
+        ReloginOutcome.success,
+      );
       final prefs = await SharedPreferences.getInstance();
+      const reason = '저장된 비밀번호를 확인해 주세요. (401)';
+      await prefs.setString(AppPrefsKeys.standaloneAuthLastMessage, reason);
       await prefs.setString(
         AppPrefsKeys.standaloneAuthLastOutcome,
         ReloginOutcome.rejected.name,
       );
-      final result = await StandaloneAuthService.relogin();
+      for (var i = 0; i < 2; i++) {
+        final result = await StandaloneAuthService.relogin();
+        expect(result.outcome, ReloginOutcome.rejected);
+        expect(result.message, reason);
+        expect(result.httpStatus, 401);
+      }
       expect(refreshRequests, isEmpty);
-      expect(result.token, 'login-access-2');
+      expect(passwordLogins, 1);
+    });
+
+    test('host refresh survives deletion of legacy cookies', () async {
+      useHostCookies = true;
+      expect(
+        await StandaloneAuthService.login('tester', 'password-secret'),
+        'host-access',
+      );
+      expect((await StandaloneAuthService.relogin()).token, 'refreshed-access');
+      expect(passwordLogins, 1);
+      expect(
+        refreshRequests.single.cookies.map((cookie) => cookie.name),
+        contains('__Host-safepeople.refreshToken'),
+      );
+      final session = (await StandaloneAuthService.storedSession())!;
+      expect(session.cookies.keys, isNot(contains('safepeople.accessToken')));
+      expect(
+        session.cookieHeader,
+        contains('__Host-safepeople.refreshToken=refreshed-refresh'),
+      );
+      expect(session.cookieLive('__Host-safepeople.refreshToken'), isTrue);
+      expect(session.cookieExpiry, isNot(contains('safepeople.accessToken')));
     });
 
     test('rejected refresh falls back to password login', () async {
@@ -654,6 +709,130 @@ void main() {
     },
   );
 
+  test('combined Set-Cookie parsing preserves host cookies and their expiry', () {
+    final updates = OfficialSession.parseSetCookie(
+      '__Host-safepeople.accessToken=new; Secure; Path=/; '
+      'Expires=Wed, 09 Jun 2099 10:18:14 GMT, '
+      '__Host-safepeople.refreshToken=deleted; Secure; Path=/; Max-Age=0, '
+      'safepeople.accessToken=deleted; Max-Age=0, '
+      'safepeople.refreshToken=legacy; Max-Age=1800',
+    ).toList();
+    final cookies = OfficialSession.mergeCookies({
+      'JSESSIONID': 'fixture',
+      '__Host-safepeople.refreshToken': 'old',
+      'safepeople.accessToken': 'old',
+    }, updates);
+    final expiry = OfficialSession.mergeExpiry(const {}, updates, cookies);
+    final stored = OfficialSession(
+      token: 'new',
+      username: 'tester',
+      epoch: '',
+      cookies: cookies,
+      cookieExpiry: expiry,
+    );
+    final decoded = OfficialSession.decode(stored.encode())!;
+    expect(decoded.cookieExpiry, expiry);
+    expect(decoded.cookieLive('__Host-safepeople.accessToken'), isTrue);
+    expect(decoded.cookieLive('safepeople.refreshToken'), isTrue);
+    expect(
+      decoded.cookieHeader,
+      'JSESSIONID=fixture; __Host-safepeople.accessToken=new; safepeople.refreshToken=legacy',
+    );
+    final sessionExpired = OfficialSession(
+      token: 'new',
+      username: 'tester',
+      epoch: '',
+      cookies: decoded.cookies,
+      cookieExpiry: {...expiry, '__Host-safepeople.accessToken': 1},
+    );
+    expect(
+      sessionExpired.cookieHeader,
+      isNot(contains('__Host-safepeople.accessToken')),
+    );
+  });
+
+  test(
+    'manual failures keep auto rejection and account verification can recover',
+    () async {
+      await StandaloneAuthService.saveToken(
+        'still-valid',
+        username: 'tester',
+        cookies: {'JSESSIONID': 'existing'},
+      );
+      final prefs = await SharedPreferences.getInstance();
+      const oldReason = '저장된 비밀번호를 확인해 주세요. (401)';
+      await prefs.setInt(AppPrefsKeys.standaloneAuthLastAt, 1);
+      await prefs.setString(AppPrefsKeys.standaloneAuthLastMessage, oldReason);
+      await prefs.setString(AppPrefsKeys.standaloneAuthLastOutcome, 'rejected');
+      final authHeaders = <String?>[];
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((req) async {
+            authHeaders.add(req.headers['Authorization']);
+            expect(req.url.path, '/api/v1/portal/mypage/mysafereport');
+            return http.Response('{"result":[],"totalCnt":0}', 200);
+          });
+      Future<void> verifyAccount() async {
+        final scope = (await StandaloneAuthService.nativeCredentials())!;
+        await StandaloneApiService.verifyCurrentOfficialAccount(scope);
+      }
+
+      await verifyAccount();
+      expect(logins, 0);
+
+      final success = StandaloneAuthService.httpClientFactoryForTest;
+      var response = 200;
+      var attempts = 0;
+      StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        if (req.uri.path.endsWith('getPublicKey')) {
+          return _Response(
+            200,
+            jsonEncode({
+              'RSAModulus': List.filled(128, 'c7').join(),
+              'RSAExponent': '10001',
+            }),
+            [Cookie('JSESSIONID', 'fixture')],
+          );
+        }
+        attempts++;
+        return _Response(response, '{}', []);
+      });
+      await expectLater(
+        StandaloneAuthService.login('tester', 'new-password'),
+        throwsA(isA<AuthTemporarilyUnavailableException>()),
+      );
+      await StandaloneAuthService.reloadStatus();
+      expect(
+        StandaloneAuthService.manualLoginFailure.value,
+        contains('응답이 비어 있어요'),
+      );
+      expect(StandaloneAuthService.status.value?.message, oldReason);
+      response = 400;
+      await expectLater(
+        StandaloneAuthService.login('tester', 'new-password'),
+        throwsA(isA<LoginRejectedException>()),
+      );
+      expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(400)'));
+      expect((await StandaloneAuthService.relogin()).message, oldReason);
+      expect(attempts, 2);
+
+      StandaloneAuthService.httpClientFactoryForTest = success;
+      await StandaloneAuthService.login('tester', 'new-password');
+      await StandaloneAuthService.reloadStatus();
+      expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+      expect(
+        StandaloneAuthService.status.value?.outcome,
+        ReloginOutcome.success,
+      );
+      await verifyAccount();
+      expect(authHeaders, ['BEARER still-valid', 'BEARER token-secret-1']);
+      expect(
+        (await StandaloneAuthService.relogin()).outcome,
+        ReloginOutcome.success,
+      );
+      expect(logins, 2);
+    },
+  );
+
   test(
     'login rejection keeps the official site notice (e.g. locked account)',
     () async {
@@ -684,6 +863,11 @@ void main() {
           ),
         ),
       );
+      expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(400)'));
+      await StandaloneAuthService.clearToken();
+      await StandaloneAuthService.reloadStatus();
+      expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+      expect(await secure.read(key: AppPrefsKeys.standalonePassword), isNull);
     },
   );
 

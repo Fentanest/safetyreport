@@ -17,7 +17,7 @@ class OfficialMemberInfoException implements Exception, UserFacingError {
 /// 공식 사이트 토큰과 서버 세션을 한 저장 단위로 묶는다. 로그에 출력하지 않는다.
 ///
 /// 포털 세션은 [cookieNames]을 다룬다. 2026-10-30 실측부터 포털 `/oauth/token` 이
-/// 토큰을 JSON 본문 대신 `Set-Cookie`(`safepeople.accessToken` 등)로 내리므로
+/// 토큰을 JSON 본문 대신 `Set-Cookie`로 내리므로
 /// 이 이름들도 보관·전송한다. 앱용 세션([allCookies] true)은 공식 앱의 쿠키 저장소처럼
 /// 앱용 주소가 준 쿠키를 이름 제한 없이 모두 보관·전송한다(2026-10-24 사용자 결정).
 class OfficialSession {
@@ -84,13 +84,18 @@ class OfficialSession {
     for (final name in allCookies ? cookies.keys : cookieNames)
       if (cookieLive(name)) '$name=${cookies[name]}',
   ].join('; ');
+  static const accessCookie = '__Host-safepeople.accessToken';
+  static const refreshCookie = '__Host-safepeople.refreshToken';
+  static const legacyAccessCookie = 'safepeople.accessToken';
+  static const legacyRefreshCookie = 'safepeople.refreshToken';
   static const cookieNames = [
     'JSESSIONID',
     'WMONID',
-    // 2026-10-30 실측: 포털이 토큰을 이 쿠키로 내린다. 없으면 로그인·동기화가
-    // '응답에 토큰이 없습니다'로 막힌다(이슈 22).
-    'safepeople.accessToken',
-    'safepeople.refreshToken',
+    // 2026-11-26부터 포털 토큰 쿠키에 __Host- 접두사가 붙는다.
+    accessCookie,
+    refreshCookie,
+    legacyAccessCookie,
+    legacyRefreshCookie,
     'safepeople.loginState',
   ];
 

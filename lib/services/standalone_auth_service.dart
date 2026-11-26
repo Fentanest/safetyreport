@@ -15,6 +15,8 @@ import 'dart:math';
 
 import 'package:flutter/foundation.dart'
     show ValueNotifier, debugPrint, visibleForTesting;
+import 'package:flutter/services.dart'
+    show MissingPluginException, PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -132,6 +134,12 @@ class ReloginStatus {
       outcome == ReloginOutcome.rejected;
 }
 
+typedef _StoredCredentialScope = ({
+  String username,
+  String revision,
+  String epoch,
+});
+
 class StandaloneAuthService {
   static const _base = 'https://www.safetyreport.go.kr';
 
@@ -149,6 +157,9 @@ class StandaloneAuthService {
   static Timer? _keepAliveTimer;
   static const sessionStorageKey = 'official_session_v1';
   static const nativeSessionStorageKey = 'official_app_session_v1';
+  static const _credentialRevisionKey = 'official_credential_revision_v1';
+  static const _rejectedScopeKey = 'official_rejected_scope_v1';
+  static const _manualFailureKey = 'official_manual_login_failure_v1';
   static const _sessionEpochKey = AppPrefsKeys.officialSessionEpoch;
   @visibleForTesting
   static HttpClient Function()? httpClientFactoryForTest;
@@ -238,6 +249,34 @@ class StandaloneAuthService {
     requireProductionSource();
     if (saveCredentials) invalidateOperations();
     final generation = _credentialGeneration;
+    try {
+      return await _login(username, password, saveCredentials, generation);
+    } catch (error) {
+      if (saveCredentials && generation == _credentialGeneration) {
+        await _writeCredentials(() async {
+          if (generation != _credentialGeneration) return;
+          const fallback = '잠시 후 다시 시도해 주세요.';
+          final message = error is UserFacingError
+              ? officialFailureMessage(error, fallback: fallback)
+              : fallback;
+          manualLoginFailure.value = message;
+          try {
+            await _secureStorage.write(key: _manualFailureKey, value: message);
+          } on PlatformException catch (error) {
+            debugPrint('[auth] manual_failure_store ${error.runtimeType}');
+          }
+        });
+      }
+      rethrow;
+    }
+  }
+
+  static Future<String> _login(
+    String username,
+    String password,
+    bool saveCredentials,
+    int generation,
+  ) async {
     void checkCurrent() {
       if (isIosApp) SafepeopleClientIdentity.requireSupported();
       if (generation != _credentialGeneration) {
@@ -455,11 +494,17 @@ class StandaloneAuthService {
           checkCurrent();
           await _secureStorage.delete(key: nativeSessionStorageKey);
           checkCurrent();
+          await _secureStorage.write(
+            key: _credentialRevisionKey,
+            value:
+                '${DateTime.now().microsecondsSinceEpoch}:${Random.secure().nextInt(1 << 32)}',
+          );
         });
         // 사용자가 직접 로그인에 성공하면 이전 실패 기록·경고는 해소된 것이다.
         await _recordResult(
           const ReloginResult(ReloginOutcome.success),
           generation: generation,
+          manual: true,
         );
       }
 
@@ -486,13 +531,9 @@ class StandaloneAuthService {
     }
   }
 
-  static const _accessCookie = 'safepeople.accessToken';
-  static const _refreshCookie = 'safepeople.refreshToken';
-
   /// `/oauth/token` 응답(로그인·갱신 공통)에서 토큰과 만료 시각을 꺼낸다. 본문이 JSON 이 아니면 던진다.
   ///
-  /// 2026-10-30 실측: 포털이 토큰을 JSON 본문 대신 HttpOnly `Set-Cookie`(`safepeople.accessToken`, JWT)로만
-  /// 내린다(포털 웹 `common.util.js` 도 같다). 본문에 없으면 쿠키에서 꺼내고, 둘 다 없으면 토큰은 null.
+  /// 본문에 토큰이 없으면 포털의 HttpOnly 쿠키에서 읽는다. 새 쿠키 이름을 우선한다.
   /// 만료는 본문 `expires_in`(실측 599초, 예전 3599초) → 토큰 JWT `exp` → 600초 순이다.
   static ({String? token, int expiresAt}) _issuedToken(
     String body,
@@ -500,7 +541,12 @@ class StandaloneAuthService {
   ) {
     final data = jsonDecode(body) as Map<String, dynamic>;
     var token = data['access_token'] as String?;
-    if (token == null || token.isEmpty) token = cookies[_accessCookie];
+    if (token == null || token.isEmpty) {
+      token = cookies[OfficialSession.accessCookie];
+    }
+    if (token == null || token.isEmpty) {
+      token = cookies[OfficialSession.legacyAccessCookie];
+    }
     if (token != null && token.isEmpty) token = null;
     // JWT exp 는 기기 시계와 비교하므로 시계가 빠르면 방금 받은 토큰도 만료로 보인다. 그때는 600초를 쓴다
     // (그렇지 않으면 요청마다 다시 로그인한다). 실제로 만료됐으면 401 재로그인이 맡는다.
@@ -538,7 +584,8 @@ class StandaloneAuthService {
     if (session == null ||
         session.username != username ||
         !session.ready ||
-        !session.cookieLive(_refreshCookie)) {
+        !(session.cookieLive(OfficialSession.refreshCookie) ||
+            session.cookieLive(OfficialSession.legacyRefreshCookie))) {
       return null;
     }
     final client = _newClient();
@@ -569,10 +616,10 @@ class StandaloneAuthService {
       );
       // 토큰은 이 응답에서만 읽는다. 병합한 쿠키에는 이전 액세스 토큰이 남아 있어, 새 토큰이 안 오면
       // 만료된 토큰을 새 만료 시각으로 다시 저장하게 된다.
-      final issued = _issuedToken(text, {
-        for (final c in res.cookies)
-          if (c.value.isNotEmpty) c.name: c.value,
-      });
+      final issued = _issuedToken(
+        text,
+        OfficialSession.mergeCookies(const {}, res.cookies),
+      );
       final token = issued.token;
       if (token == null || cookies['JSESSIONID']?.isNotEmpty != true) {
         return null;
@@ -911,7 +958,11 @@ class StandaloneAuthService {
       await prefs.remove(AppPrefsKeys.standaloneAuthLastAt);
       await prefs.remove(AppPrefsKeys.standaloneAuthLastOutcome);
       await prefs.remove(AppPrefsKeys.standaloneAuthLastMessage);
+      await _secureStorage.delete(key: _credentialRevisionKey);
+      await _secureStorage.delete(key: _rejectedScopeKey);
+      await _secureStorage.delete(key: _manualFailureKey);
       status.value = null;
+      manualLoginFailure.value = null;
       await _secureStorage.delete(key: _securePasswordKey);
     });
   }
@@ -991,7 +1042,8 @@ class StandaloneAuthService {
         message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
       );
     }
-    final username = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
+    final credentials = await _storedCredentialScope(prefs);
+    final username = credentials.username;
     String? password;
     try {
       password =
@@ -1001,52 +1053,129 @@ class StandaloneAuthService {
       password = null; // 보안 저장소를 읽지 못함 — 수동 로그인 필요
     }
 
+    await prefs.reload();
+    if (await _storedCredentialScope(prefs) != credentials ||
+        generation != _credentialGeneration ||
+        prefs.getString(AppPrefsKeys.appMode) == 'server' ||
+        prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
+      return _credentialsChanged;
+    }
+    final blocked = await _rejectedScope(prefs);
+    if (generation != _credentialGeneration) return _credentialsChanged;
+    final hasCredentials =
+        username.isNotEmpty && password != null && password.isNotEmpty;
+    if (username.isNotEmpty && _matchesRejection(blocked, credentials)) {
+      final message =
+          prefs.getString(AppPrefsKeys.standaloneAuthLastMessage) ??
+          '안전신문고가 로그인을 거부했어요. 설정에서 다시 로그인해 주세요.';
+      // 이전 버전도 오류 번호를 저장 문구 끝에 붙였다.
+      final code = RegExp(r' \((\d{3})\)$').firstMatch(message);
+      if (blocked == '' && hasCredentials) {
+        await _writeCredentials(() async {
+          await prefs.reload();
+          if (await _storedCredentialScope(prefs) == credentials &&
+              await _rejectedScope(prefs) == '' &&
+              generation == _credentialGeneration) {
+            await _saveRejectionScope(credentials);
+          }
+        });
+      }
+      if (generation != _credentialGeneration) return _credentialsChanged;
+      return ReloginResult(
+        ReloginOutcome.rejected,
+        message: message,
+        httpStatus: code == null ? null : int.parse(code.group(1)!),
+      );
+    }
+
+    // 리프레시 쿠키로 먼저 갱신하고, 갱신할 수 없으면 저장된 비밀번호로 로그인한다.
     ReloginResult result;
-    // 포털 웹처럼 리프레시 토큰으로 먼저 갱신한다. 리프레시 쿠키가 없거나(30분 경과) 거부되면 비밀번호로 로그인한다.
-    // 직전 결과가 비밀번호 거부면 갱신하지 않는다 — 비밀번호를 바꾼 뒤 30분 안의 갱신 성공이 '재로그인 필요'
-    // 경고를 지웠다가 다음 비밀번호 로그인에서 다시 띄우는 일을 막는다.
-    final lastRejected =
-        prefs.getString(AppPrefsKeys.standaloneAuthLastOutcome) ==
-        ReloginOutcome.rejected.name;
-    final refreshed = username.isEmpty || lastRejected
+    final refreshed = username.isEmpty
         ? null
         : await _refreshWithCookie(username, generation);
     if (refreshed != null) {
       result = ReloginResult(ReloginOutcome.success, token: refreshed);
-    } else if (username.isEmpty || password == null || password.isEmpty) {
+    } else if (!hasCredentials) {
       result = const ReloginResult(
         ReloginOutcome.noCredentials,
         message: '저장된 로그인 정보가 없어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
       );
     } else {
-      result = await _loginWithRetry(username, password);
-    }
-    await prefs.reload();
-    if (generation != _credentialGeneration ||
-        prefs.getString(AppPrefsKeys.standaloneUsername) != username) {
-      return const ReloginResult(
-        ReloginOutcome.transient,
-        message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
-      );
+      result = await _loginWithRetry(username, password, generation);
     }
     try {
-      await _recordResult(result, generation: generation);
-    } on AuthTemporarilyUnavailableException {
-      return const ReloginResult(
-        ReloginOutcome.transient,
-        message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
+      await _recordResult(
+        result,
+        generation: generation,
+        credentials: credentials,
       );
+    } on AuthTemporarilyUnavailableException {
+      return _credentialsChanged;
     }
     return result;
+  }
+
+  static const _credentialsChanged = ReloginResult(
+    ReloginOutcome.transient,
+    message: '로그인하는 사이 계정이나 설정이 바뀌어 멈췄어요. 다시 시도해 주세요.',
+  );
+
+  static Future<_StoredCredentialScope> _storedCredentialScope(
+    SharedPreferences prefs,
+  ) async => (
+    username: prefs.getString(AppPrefsKeys.standaloneUsername) ?? '',
+    epoch: prefs.getString(_sessionEpochKey) ?? '',
+    revision: await _readAuthMetadata(_credentialRevisionKey) ?? '',
+  );
+
+  static String _encodeRejectionScope(_StoredCredentialScope credentials) =>
+      jsonEncode([
+        credentials.username,
+        credentials.epoch,
+        credentials.revision,
+      ]);
+
+  // null은 거부 기록 없음, 빈 값은 범위 기록이 없던 2.7.8의 거부다.
+  static Future<String?> _rejectedScope(SharedPreferences prefs) async {
+    if (prefs.getString(AppPrefsKeys.standaloneAuthLastOutcome) !=
+        ReloginOutcome.rejected.name) {
+      return null;
+    }
+    return await _readAuthMetadata(_rejectedScopeKey) ?? '';
+  }
+
+  static bool _matchesRejection(
+    String? blocked,
+    _StoredCredentialScope credentials,
+  ) => blocked == ''
+      ? credentials.revision.isEmpty
+      : blocked == _encodeRejectionScope(credentials);
+
+  static Future<void> _saveRejectionScope(_StoredCredentialScope credentials) =>
+      _secureStorage.write(
+        key: _rejectedScopeKey,
+        value: _encodeRejectionScope(credentials),
+      );
+
+  static Future<String?> _readAuthMetadata(String key) async {
+    try {
+      return await _secureStorage.read(key: key);
+    } on PlatformException {
+      return null;
+    } on MissingPluginException {
+      return null;
+    }
   }
 
   /// 일시 오류는 한 번 더 시도한다. login() 안에서 네트워크 오류는 이미 여러 번 재시도한다.
   static Future<ReloginResult> _loginWithRetry(
     String username,
     String password,
+    int generation,
   ) async {
     Object? lastError;
     for (var attempt = 1; attempt <= 2; attempt++) {
+      if (generation != _credentialGeneration) return _credentialsChanged;
       try {
         final token =
             await (loginOverride?.call(username, password) ??
@@ -1077,16 +1206,39 @@ class StandaloneAuthService {
   /// 마지막 로그인 결과(대시보드 경고·설정 계정 카드가 구독). 백그라운드 점검이 남긴 결과는
   /// 다른 isolate 라 여기 바로 반영되지 않으므로 앱 시작·복귀 때 [reloadStatus] 로 다시 읽는다.
   static final ValueNotifier<ReloginStatus?> status = ValueNotifier(null);
+  static final ValueNotifier<String?> manualLoginFailure = ValueNotifier(null);
 
-  static Future<void> reloadStatus() async {
-    status.value = await lastReloginStatus();
-  }
+  static Future<void> reloadStatus() => _writeCredentials(() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    status.value = await _lastReloginStatus(prefs);
+    manualLoginFailure.value = await _readAuthMetadata(_manualFailureKey);
+  });
 
-  static Future<void> _recordResult(ReloginResult r, {int? generation}) async {
+  static Future<void> _recordResult(
+    ReloginResult r, {
+    int? generation,
+    _StoredCredentialScope? credentials,
+    bool manual = false,
+  }) async {
     final scope = await UserActionNotifier.processingScope();
     await _writeCredentials(() async {
       _checkGeneration(generation);
       final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      _checkGeneration(generation);
+      final current = await _storedCredentialScope(prefs);
+      _checkGeneration(generation);
+      if (credentials != null &&
+          (credentials != current ||
+              prefs.getString(AppPrefsKeys.appMode) == 'server' ||
+              prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true)) {
+        throw AuthTemporarilyUnavailableException(_credentialsChanged.message);
+      }
+      if (r.outcome == ReloginOutcome.transient &&
+          _matchesRejection(await _rejectedScope(prefs), current)) {
+        return;
+      }
       final now = DateTime.now();
       status.value = ReloginStatus(now, r.outcome, r.message);
       if (r.outcome != ReloginOutcome.success) {
@@ -1096,11 +1248,21 @@ class StandaloneAuthService {
         AppPrefsKeys.standaloneAuthLastAt,
         now.millisecondsSinceEpoch,
       );
+      await prefs.setString(AppPrefsKeys.standaloneAuthLastMessage, r.message);
+      if (r.outcome == ReloginOutcome.rejected) {
+        await _saveRejectionScope(current);
+      }
       await prefs.setString(
         AppPrefsKeys.standaloneAuthLastOutcome,
         r.outcome.name,
       );
-      await prefs.setString(AppPrefsKeys.standaloneAuthLastMessage, r.message);
+      if (r.outcome != ReloginOutcome.rejected) {
+        await _secureStorage.delete(key: _rejectedScopeKey);
+      }
+      if (manual) {
+        await _secureStorage.delete(key: _manualFailureKey);
+        manualLoginFailure.value = null;
+      }
       _checkGeneration(generation);
     });
     _checkGeneration(generation);
@@ -1112,12 +1274,26 @@ class StandaloneAuthService {
     }
   }
 
-  /// 마지막 자동/수동 로그인 결과. 기록이 없으면 null.
+  /// 자동 로그인 결과 또는 수동 로그인 성공. 수동 실패는 설정에 별도로 표시한다.
   static Future<ReloginStatus?> lastReloginStatus() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    return _lastReloginStatus(prefs);
+  }
+
+  static Future<ReloginStatus?> _lastReloginStatus(
+    SharedPreferences prefs,
+  ) async {
     final at = prefs.getInt(AppPrefsKeys.standaloneAuthLastAt);
     final name = prefs.getString(AppPrefsKeys.standaloneAuthLastOutcome);
     if (at == null || name == null) return null;
+    if (name == ReloginOutcome.rejected.name &&
+        !_matchesRejection(
+          await _rejectedScope(prefs),
+          await _storedCredentialScope(prefs),
+        )) {
+      return null;
+    }
     final outcome = ReloginOutcome.values.firstWhere(
       (o) => o.name == name,
       orElse: () => ReloginOutcome.transient,

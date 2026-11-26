@@ -112,6 +112,24 @@ class AuthStatusLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    return ValueListenableBuilder<String?>(
+      valueListenable: StandaloneAuthService.manualLoginFailure,
+      builder: (context, failure, _) {
+        if (failure != null) {
+          return Text(
+            '다시 로그인하지 못했어요. $failure',
+            style: TextStyle(
+              fontSize: 12,
+              color: Theme.of(context).colorScheme.error,
+            ),
+          );
+        }
+        return _automaticStatus();
+      },
+    );
+  }
+
+  Widget _automaticStatus() {
     return ValueListenableBuilder<ReloginStatus?>(
       valueListenable: StandaloneAuthService.status,
       builder: (context, status, _) {

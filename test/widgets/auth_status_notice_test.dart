@@ -31,7 +31,10 @@ Future<void> _pump(WidgetTester tester, ReportProvider provider) =>
     );
 
 void main() {
-  tearDown(() => StandaloneAuthService.status.value = null);
+  tearDown(() {
+    StandaloneAuthService.status.value = null;
+    StandaloneAuthService.manualLoginFailure.value = null;
+  });
 
   ReloginStatus status(ReloginOutcome o) =>
       ReloginStatus(DateTime(2026, 9, 24, 9), o, '사유 메시지');
@@ -63,5 +66,25 @@ void main() {
       await _pump(tester, provider);
       expect(find.text('안전신문고에 다시 로그인해야 해요'), findsNothing);
     }
+  });
+
+  testWidgets('계정 카드는 예전 자동 거부 대신 직접 시도한 실패를 보여 준다', (tester) async {
+    StandaloneAuthService.status.value = ReloginStatus(
+      DateTime(2026, 11, 26),
+      ReloginOutcome.rejected,
+      '저장된 비밀번호를 확인해 주세요. (401)',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(Brightness.light),
+        home: const Scaffold(body: AuthStatusLine()),
+      ),
+    );
+    expect(find.textContaining('(401)'), findsOneWidget);
+    StandaloneAuthService.manualLoginFailure.value = '잠시 후 다시 시도해 주세요. (503)';
+    await tester.pump();
+    expect(find.textContaining('다시 로그인하지 못했어요.'), findsOneWidget);
+    expect(find.textContaining('(503)'), findsOneWidget);
+    expect(find.textContaining('(401)'), findsNothing);
   });
 }

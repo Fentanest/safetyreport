@@ -108,13 +108,20 @@ void main() {
   test('비밀번호 거부는 재시도하지 않고 재로그인 안내(TokenExpiredException)', () async {
     StandaloneAuthService.loginOverride = (u, p) async {
       loginCalls++;
-      throw const LoginRejectedException('아이디 또는 비밀번호가 올바르지 않습니다.');
+      throw const LoginRejectedException(
+        '아이디 또는 비밀번호가 올바르지 않습니다.',
+        httpStatus: 401,
+      );
     };
 
     final r = await StandaloneAuthService.relogin();
     expect(loginCalls, 1);
     expect(r.outcome, ReloginOutcome.rejected);
     expect(r.needsManualLogin, isTrue);
+    final repeated = await StandaloneAuthService.relogin();
+    expect(repeated.outcome, ReloginOutcome.rejected);
+    expect(repeated.message, r.message);
+    expect(repeated.httpStatus, 401);
     await expectLater(
       StandaloneAuthService.ensureValidToken(),
       throwsA(
@@ -125,6 +132,26 @@ void main() {
         ),
       ),
     );
+    expect(loginCalls, 1);
+  });
+
+  test('changing the saved username releases the previous rejection', () async {
+    StandaloneAuthService.loginOverride = (username, _) async {
+      loginCalls++;
+      if (username == 'tester') {
+        throw const LoginRejectedException('로그인이 거부됐어요.', httpStatus: 401);
+      }
+      return 'new-token';
+    };
+    expect(
+      (await StandaloneAuthService.relogin()).outcome,
+      ReloginOutcome.rejected,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.standaloneUsername, 'other-account');
+    expect(await StandaloneAuthService.lastReloginStatus(), isNull);
+    expect((await StandaloneAuthService.relogin()).token, 'new-token');
+    expect(loginCalls, 2);
   });
 
   test('저장된 비밀번호가 없거나 보안 저장소를 못 읽으면 로그인 시도 없이 재로그인 안내', () async {
@@ -156,7 +183,11 @@ void main() {
       return 'new';
     };
 
-    await StandaloneAuthService.saveToken('cached', username: 'tester', cookies: {'JSESSIONID': 'fixture'});
+    await StandaloneAuthService.saveToken(
+      'cached',
+      username: 'tester',
+      cookies: {'JSESSIONID': 'fixture'},
+    );
     expect(await StandaloneAuthService.ensureValidToken(), 'cached');
     await StandaloneAuthService.refreshSessionIfNeeded();
     expect(loginCalls, 0);

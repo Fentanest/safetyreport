@@ -449,7 +449,7 @@ void main() {
         final envelope = jsonDecode(r.body) as Map;
         final head = envelope['head'] as Map;
         expect(head['app_name'], '안전신문고');
-        expect(head['app_version'], '3.2.9');
+        expect(head['app_version'], '3.3.0');
         expect(head['appid'], 'kr.go.safepeople');
         expect(head['system_name'], 'Android');
         expect(head['system_version'], '30');
@@ -1025,7 +1025,7 @@ void main() {
           if (i > 0) 'Cookie': 'JSESSIONID=native-cookie-secret',
         });
         expect(packet['head'], {
-          'app_version': '3.2.9',
+          'app_version': '3.3.0',
           'app_name': '안전신문고',
           'appid': 'kr.go.safepeople',
           'screen_id': '$i',

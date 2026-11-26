@@ -71,11 +71,11 @@ void main() {
         req.response.headers.add('set-cookie', 'WMONID=one; Path=/');
         req.response.headers.add(
           'set-cookie',
-          'safepeople.accessToken=two; Expires=Wed, 01 Jan 2031 00:00:00 GMT; Path=/',
+          '__Host-safepeople.accessToken=two; Expires=Wed, 09 Jun 2099 10:18:14 GMT; Path=/; Secure',
         );
         req.response.headers.add(
           'set-cookie',
-          'safepeople.refreshToken=; Max-Age=0; Path=/',
+          '__Host-safepeople.refreshToken=; Max-Age=0; Path=/; Secure',
         );
         req.response.write('{"access_token":"synthetic","expires_in":599}');
         await req.response.close();
@@ -115,6 +115,18 @@ void main() {
           expect(
             after.cookies.map((c) => c.toString()),
             before.cookies.map((c) => c.toString()),
+          );
+          expect(
+            after.cookies
+                .singleWhere((c) => c.name == '__Host-safepeople.accessToken')
+                .expires,
+            isNotNull,
+          );
+          expect(
+            after.cookies
+                .singleWhere((c) => c.name == '__Host-safepeople.refreshToken')
+                .maxAge,
+            0,
           );
         }
         expect(records, hasLength(10));
