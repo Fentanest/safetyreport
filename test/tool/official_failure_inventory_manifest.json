@@ -1466,12 +1466,14 @@
     "test": "portal GET retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#9d16b9a922c7",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#181402a589ad",
     "disposition": "reviewed_owner",
-    "reason": "사용자가 직접 시도한 실패 안내를 따로 기록한 뒤 원래 로그인 오류를 호출자에게 올린다.",
+    "reason": "수동 실패를 별도로 표시하고 보안 저장소 메타데이터 쓰기에서 플랫폼 오류가 발생해도 원래 로그인 오류를 호출자에게 올린다.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/services/official_session_test.dart",
-    "test": "manual failures keep auto rejection and account verification can recover"
+    "test": "manual failures keep auto rejection and account verification can recover",
+    "testFile2": "test/services/official_session_test.dart",
+    "test2": "missing metadata plugin preserves login errors and cleanup"
   },
   {
     "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#26b4fd75ce42",

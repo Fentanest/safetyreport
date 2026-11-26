@@ -260,11 +260,7 @@ class StandaloneAuthService {
               ? officialFailureMessage(error, fallback: fallback)
               : fallback;
           manualLoginFailure.value = message;
-          try {
-            await _secureStorage.write(key: _manualFailureKey, value: message);
-          } on PlatformException catch (error) {
-            debugPrint('[auth] manual_failure_store ${error.runtimeType}');
-          }
+          await _writeAuthMetadata(_manualFailureKey, message);
         });
       }
       rethrow;
@@ -959,8 +955,8 @@ class StandaloneAuthService {
       await prefs.remove(AppPrefsKeys.standaloneAuthLastOutcome);
       await prefs.remove(AppPrefsKeys.standaloneAuthLastMessage);
       await _secureStorage.delete(key: _credentialRevisionKey);
-      await _secureStorage.delete(key: _rejectedScopeKey);
-      await _secureStorage.delete(key: _manualFailureKey);
+      await _deleteAuthMetadata(_rejectedScopeKey);
+      await _deleteAuthMetadata(_manualFailureKey);
       status.value = null;
       manualLoginFailure.value = null;
       await _secureStorage.delete(key: _securePasswordKey);
@@ -1152,10 +1148,7 @@ class StandaloneAuthService {
       : blocked == _encodeRejectionScope(credentials);
 
   static Future<void> _saveRejectionScope(_StoredCredentialScope credentials) =>
-      _secureStorage.write(
-        key: _rejectedScopeKey,
-        value: _encodeRejectionScope(credentials),
-      );
+      _writeAuthMetadata(_rejectedScopeKey, _encodeRejectionScope(credentials));
 
   static Future<String?> _readAuthMetadata(String key) async {
     try {
@@ -1164,6 +1157,26 @@ class StandaloneAuthService {
       return null;
     } on MissingPluginException {
       return null;
+    }
+  }
+
+  static Future<void> _writeAuthMetadata(String key, String value) async {
+    try {
+      await _secureStorage.write(key: key, value: value);
+    } on PlatformException catch (error) {
+      debugPrint('[auth] metadata_write ${error.runtimeType}');
+    } on MissingPluginException catch (error) {
+      debugPrint('[auth] metadata_write ${error.runtimeType}');
+    }
+  }
+
+  static Future<void> _deleteAuthMetadata(String key) async {
+    try {
+      await _secureStorage.delete(key: key);
+    } on PlatformException catch (error) {
+      debugPrint('[auth] metadata_delete ${error.runtimeType}');
+    } on MissingPluginException catch (error) {
+      debugPrint('[auth] metadata_delete ${error.runtimeType}');
     }
   }
 
@@ -1257,10 +1270,10 @@ class StandaloneAuthService {
         r.outcome.name,
       );
       if (r.outcome != ReloginOutcome.rejected) {
-        await _secureStorage.delete(key: _rejectedScopeKey);
+        await _deleteAuthMetadata(_rejectedScopeKey);
       }
-      if (manual) {
-        await _secureStorage.delete(key: _manualFailureKey);
+      if (manual || r.outcome == ReloginOutcome.success) {
+        await _deleteAuthMetadata(_manualFailureKey);
         manualLoginFailure.value = null;
       }
       _checkGeneration(generation);

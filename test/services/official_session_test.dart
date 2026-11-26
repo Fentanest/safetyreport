@@ -2,8 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -67,6 +70,7 @@ void main() {
   const secure = FlutterSecureStorage();
   var logins = 0;
   var expiresIn = 3600;
+  var tokenResponseStatus = 200;
   final logs = <String>[];
   late DebugPrintCallback originalPrint;
   setUp(() {
@@ -89,6 +93,7 @@ void main() {
     });
     logins = 0;
     expiresIn = 3600;
+    tokenResponseStatus = 200;
     StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
       if (req.uri.path.endsWith('getPublicKey')) {
         return _Response(
@@ -110,6 +115,9 @@ void main() {
       );
       expect(req.body.toString(), isNot(contains('password-secret')));
       logins++;
+      if (tokenResponseStatus != 200) {
+        return _Response(tokenResponseStatus, '{}', []);
+      }
       return _Response(
         200,
         jsonEncode({
@@ -813,6 +821,8 @@ void main() {
       );
       expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(400)'));
       expect((await StandaloneAuthService.relogin()).message, oldReason);
+      await StandaloneAuthService.reloadStatus();
+      expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(400)'));
       expect(attempts, 2);
 
       StandaloneAuthService.httpClientFactoryForTest = success;
@@ -832,6 +842,138 @@ void main() {
       expect(logins, 2);
     },
   );
+
+  test('automatic relogin success clears the saved manual failure', () async {
+    tokenResponseStatus = 500;
+    await expectLater(
+      StandaloneAuthService.login('tester', 'password-secret'),
+      throwsA(
+        isA<AuthTemporarilyUnavailableException>().having(
+          (e) => e.httpStatus,
+          'httpStatus',
+          500,
+        ),
+      ),
+    );
+    await StandaloneAuthService.reloadStatus();
+    expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(500)'));
+
+    expect(
+      (await StandaloneAuthService.relogin()).outcome,
+      ReloginOutcome.transient,
+    );
+    await StandaloneAuthService.reloadStatus();
+    expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(500)'));
+
+    StandaloneAuthService.passwordReaderOverride = () async => null;
+    expect(
+      (await StandaloneAuthService.relogin()).outcome,
+      ReloginOutcome.noCredentials,
+    );
+    await StandaloneAuthService.reloadStatus();
+    expect(StandaloneAuthService.manualLoginFailure.value, endsWith('(500)'));
+
+    StandaloneAuthService.passwordReaderOverride = null;
+    tokenResponseStatus = 200;
+    expect(
+      (await StandaloneAuthService.relogin()).outcome,
+      ReloginOutcome.success,
+    );
+    expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+    await StandaloneAuthService.reloadStatus();
+    expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+    expect(StandaloneAuthService.status.value?.outcome, ReloginOutcome.success);
+  });
+
+  for (final missingPlugin in [false, true]) {
+    test(
+      missingPlugin
+          ? 'missing metadata plugin preserves login errors and cleanup'
+          : 'metadata platform errors preserve login errors and cleanup',
+      () async {
+        const channel = MethodChannel(
+          'plugins.it_nomads.com/flutter_secure_storage',
+        );
+        const metadataKeys = {
+          'official_rejected_scope_v1',
+          'official_manual_login_failure_v1',
+        };
+        final originalPlatform = FlutterSecureStoragePlatform.instance;
+        FlutterSecureStoragePlatform.instance =
+            MethodChannelFlutterSecureStorage();
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final values = {AppPrefsKeys.standalonePassword: 'password-secret'};
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(channel, null);
+          FlutterSecureStoragePlatform.instance = originalPlatform;
+        });
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          final key = call.arguments['key'] as String;
+          if (call.method == 'read') return values[key];
+          if (metadataKeys.contains(key)) {
+            if (missingPlugin) throw MissingPluginException();
+            throw PlatformException(code: 'synthetic-storage-failure');
+          }
+          switch (call.method) {
+            case 'write':
+              values[key] = call.arguments['value'] as String;
+            case 'delete':
+              values.remove(key);
+            default:
+              throw StateError('Unexpected storage method: ${call.method}');
+          }
+          return null;
+        });
+
+        tokenResponseStatus = 500;
+        await expectLater(
+          StandaloneAuthService.login('tester', 'password-secret'),
+          throwsA(
+            isA<AuthTemporarilyUnavailableException>().having(
+              (e) => e.httpStatus,
+              'httpStatus',
+              500,
+            ),
+          ),
+        );
+        expect(
+          StandaloneAuthService.manualLoginFailure.value,
+          endsWith('(500)'),
+        );
+
+        tokenResponseStatus = 400;
+        expect(
+          (await StandaloneAuthService.relogin()).outcome,
+          ReloginOutcome.rejected,
+        );
+        expect(
+          StandaloneAuthService.status.value?.outcome,
+          ReloginOutcome.rejected,
+        );
+        expect(
+          StandaloneAuthService.manualLoginFailure.value,
+          endsWith('(500)'),
+        );
+
+        tokenResponseStatus = 200;
+        expect(
+          await StandaloneAuthService.login('tester', 'password-secret'),
+          isNotEmpty,
+        );
+        expect(
+          StandaloneAuthService.status.value?.outcome,
+          ReloginOutcome.success,
+        );
+        expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+
+        await StandaloneAuthService.clearToken();
+        expect(StandaloneAuthService.status.value, isNull);
+        expect(StandaloneAuthService.manualLoginFailure.value, isNull);
+        expect(values, isEmpty);
+      },
+    );
+  }
 
   test(
     'login rejection keeps the official site notice (e.g. locked account)',
