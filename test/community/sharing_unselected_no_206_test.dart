@@ -199,6 +199,16 @@ void main() {
     // (sharing_assembly_test: recorded grant is evidence).
   });
 
+  test('login refresh fails closed if the sharing database is closed', () async {
+    await CommunityStore.closeForTest(store.path);
+    final g = gate();
+    auth.setPhase(CommunityAccountPhase.connected);
+    final state = await g.refreshNow();
+    expect(state.canEnter, isFalse);
+    expect(state.reasons, contains('local_db_unavailable'));
+    expect(server.requests, isEmpty);
+  });
+
   test('M2: gate denial is enforced, not bypassed', () async {
     // 변이 M2(게이트의 mayQuerySharing 차단을 지움)를 죽인다.
     // 유효 세션 + 명시적 거부 → sharing_unselected에서 멈춘다.

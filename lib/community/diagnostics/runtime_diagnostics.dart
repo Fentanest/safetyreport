@@ -810,6 +810,7 @@ class RuntimeDiagnostics {
     'gate_owner',
     'gate_adopt',
     'gate_refresh',
+    'gate_deactivate',
     'publish_deferred',
   };
   static const _localDbMethods = {

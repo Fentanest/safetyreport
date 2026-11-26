@@ -212,8 +212,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
 
   /// 이 휴대폰의 동의 기록을 남기지 못했으면 서버에 동의가 보여도 끝난 것이 아니다 — 기록이 없으면 로컬 철회 표시가
   /// 남거나 소급 공유가 빠진다(게이트도 같은 이유로 열리지 않는다, `community_gate.dart` `_flushConsentRecord`).
+  /// 기록을 다시 남긴 뒤에도 이번 서버 확인이 끝날 때까지 확인 카드를 유지한다.
   bool get _consentDone =>
       _kakaoOk &&
+      !_consentBusy &&
+      !_recheckBusy &&
       !_localRecordFailed &&
       (_consentSaved || _consentActiveOnServer);
 

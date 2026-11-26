@@ -58,10 +58,14 @@ void main() {
           find.byType(CircularProgressIndicator).evaluate().isEmpty,
       reason: 'consent action and gate verification finished',
     );
-    // _apply schedules a separate DB-backed cache write. Reading the DB from
-    // runAsync before its fake-Zone continuation runs can block that read.
+    // The action and any in-flight gate refresh must finish before the
+    // separate DB-backed cache write and the test's reads from runAsync.
     var persisted = false;
-    unawaited(gate.persistForBackground().then((_) => persisted = true));
+    unawaited(() async {
+      await gate.idleForTest();
+      await gate.persistForBackground();
+      persisted = true;
+    }());
     await pumpUntil(tester, () => persisted, reason: 'gate cache persisted');
   }
 
@@ -395,6 +399,14 @@ void main() {
           expect(setup.gate.isChecking, isTrue);
           expect(setup.gate.state.reasons, contains('consent_record_pending'));
           expect(setup.gate.canEnter, isFalse);
+          expect(find.text('확인 중…'), findsOneWidget);
+          expect(find.text('동의 완료'), findsNothing);
+          expect(
+            tester
+                .widget<FilledButton>(find.widgetWithText(FilledButton, '다음'))
+                .enabled,
+            isFalse,
+          );
           releaseVerification.complete();
         }
         await consentActionFinished(tester);

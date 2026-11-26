@@ -784,9 +784,11 @@ void main() {
   }
 
   test(
-    'owner change after actual official login preparation on an unshared phone',
+    'owner change after first official login preparation on an unshared phone',
     () async {
       await seedUnsharedStartup(store);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove(AppPrefsKeys.standaloneUsername);
       SharingScope.install(SharingStatusService(store: store));
       addTearDown(SharingScope.resetForTest);
       final provider = ReportProvider();
@@ -794,11 +796,16 @@ void main() {
       await provider.init();
       provider.officialAccountNeedsReset = (_) async =>
           fail('unexpected remote lookup');
+      expect(provider.standaloneUsername, isEmpty);
+      expect(await store.meta(sharedScopeChangeRecordKey), isNull);
       await provider.prepareStandaloneAccount(_fixtureOfficial);
-      await provider.prepareStandaloneAccount(_fixtureOfficial);
+      expect(await store.meta(sharedScopeChangeRecordKey), isNotNull);
+      await provider.setStandaloneConfig(_fixtureOfficial, phoneNumber: '');
       final receipt = (await store.meta(sharedScopeChangeRecordKey))!;
       final personalBefore = await _snapshot(await LocalDbService.db);
       final sharingBefore = await _snapshot(store.db);
+      await provider.prepareStandaloneAccount(_fixtureOfficial);
+      expect(await _snapshot(store.db), sharingBefore);
       await LocalOwnerChange.commit(await review());
       expect(await LocalDbService.dbOwner(), _b);
       expect(await local.currentKakaoId(), _b);

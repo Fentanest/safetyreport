@@ -2083,9 +2083,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         : CommunityWiring.resumeReconfirmation(store: store, auth: _auth, record: record);
   }
 
-  Future<bool> _reconfirmationPending([CommunityStore? supplied]) async {
-    final store = supplied ?? _storeSlot;
-    if (store == null || !isStandalone) return false;
+  Future<bool> _reconfirmationPending(CommunityStore? store) async {
+    if (_disposed || store == null || !isStandalone) return false;
     try {
       final record = await retainedReconfirmation(store);
       return record != null && !await hasReconfirmedAccess(store, record);
@@ -2142,6 +2141,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     String? retryWriterScope,
   }) async {
+    if (_disposed) return _state;
     _captureOriginConfirmation = null;
     final currentStore = _storeSlot;
     final authGen = _authGen;
@@ -2173,20 +2173,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return _state;
     }
     if (_changingOfficialAccount) return _state;
-    if (await _reconfirmationPending()) {
-      _invalidated = true;
-      _apply(const GateState(state: 'verification_required', canEnter: false));
-      _notifyIfChanged();
-      return _state;
-    }
     // 개인 접근은 로컬 판정(네트워크 0). 서버 확인과 무관하게 항상 갱신한다.
     await refreshPersonal();
-    if (!silent) {
-      _checking = true;
-      _notifyIfChanged();
-    }
     var lastCompleted = GateRefreshCheckpoint.personal;
     try {
+      _assertCurrent(authGen, checkedMode);
+      if (!silent) {
+        _checking = true;
+        _notifyIfChanged();
+      }
+      final reconfirmationPending = await _reconfirmationPending(currentStore);
+      _assertCurrent(authGen, checkedMode);
+      if (reconfirmationPending) {
+        _invalidated = true;
+        _apply(const GateState(state: 'verification_required', canEnter: false));
+        _notifyIfChanged();
+        return _state;
+      }
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
       final config = configStatus();
@@ -2874,6 +2877,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } on _GateScopeChanged {
       return _state;
     } catch (e) {
+      if (_disposed || authGen != _authGen || checkedMode != appMode) {
+        return _state;
+      }
       // An unexpected failure used to escape refreshNow and leave the previous (often initial) state on
       // screen: the retry button looked dead and the generic "server" text stayed although the server
       // answered (2026-11-08 fold). A passed gate is not closed by this; a blocked one says what failed.
@@ -3297,12 +3303,28 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _deactivate(String reason, {bool consentEnded = false}) async {
     final currentStore = _storeSlot;
-    if (reason == 'login' && await _reconfirmationPending(currentStore)) {
-      return;
-    }
     final generation = _authGen;
     final mode = appMode;
     final state = _state;
+    if (_disposed) return;
+    if (reason == 'login' && isStandalone && currentStore != null) {
+      try {
+        if (!currentStore.db.isOpen ||
+            await _reconfirmationPending(currentStore)) {
+          return;
+        }
+        _assertCurrent(generation, mode);
+        if (!identical(state, _state)) return;
+      } on _GateScopeChanged {
+        return;
+      } catch (error) {
+        // Without the retained record, this login cannot safely change context.
+        if (!_disposed && currentStore.db.isOpen) {
+          RuntimeDiagnostics.localDb('gate_deactivate', error);
+        }
+        return;
+      }
+    }
     if (const {
       'login',
       'logout',
