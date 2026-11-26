@@ -16,9 +16,11 @@ import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:provider/provider.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
@@ -42,7 +44,11 @@ import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/report_map_screen.dart';
+import 'package:safetyreport/screens/sharing_reconfirmation_view.dart';
+import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -290,6 +296,7 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 L28', true, false, false, null, null, null, null),
     ('D422 L28 interrupted login', true, false, false, null, null, null, null),
     ('get-first live', false, false, false, null, null, null, null),
@@ -350,10 +357,12 @@ void main() {
         step,
       ),
   ]) {
-    test('$flow keeps the pin and D across a new process', () async {
-      final d422 = flow.startsWith('D422 L28')
+    final liveContext = flow.startsWith('D422 S20');
+    Future<void> run([WidgetTester? tester]) async {
+      final d422 = flow.startsWith('D422')
           ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
           : null;
+      final interruptLogin = liveContext || flow.endsWith('interrupted login');
       final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
       var host = await ControlV2NativeProcess.start(executable);
       addTearDown(() async {
@@ -662,7 +671,54 @@ void main() {
           StandaloneApiService.httpClientFactoryForTest = null;
           StandaloneApiService.resetPacingForTest();
         });
-        OwnershipBroker.engine.controlTransport(invoke: host.invoke);
+        String? traceOverride;
+        var simulateBound = false;
+        String? preBootstrapChallenge;
+        var sealChecked = false;
+        final control = OwnershipBroker.engine.controlTransport(
+          invoke: (method, args) async {
+            final action = args['action'];
+            if (liveContext && action == 'd370AliasSeal' && !sealChecked) {
+              final challenge = preBootstrapChallenge;
+              expect(challenge, isNotNull);
+              final replay = await host.invoke(method, {
+                ...args,
+                'challenge': challenge,
+              });
+              expect(replay?['code'], 'CompletionMismatch');
+              expect(
+                await File('$noBackup/native_d370_alias_transition_v1.json').exists(),
+                isFalse,
+              );
+              sealChecked = true;
+            }
+            final reply = await host.invoke(method, args);
+            if (reply == null) return null;
+            if (liveContext && action == 'd370AliasPropose') {
+              preBootstrapChallenge ??= reply['challenge'] as String?;
+            }
+            if (method == 'status' && simulateBound) {
+              expect(reply['boundDbUuid'], isNull);
+              return {...reply, 'boundDbUuid': _d};
+            }
+            if (action == 'observe' && traceOverride != null) {
+              expect(reply['state'], 'idle');
+              expect(reply['phase'], 'none');
+              final intake = reply['nativeIntake'] as Map;
+              return {
+                ...reply,
+                'nativeIntake': {
+                  ...intake,
+                  'reads': {
+                    ...intake['reads'] as Map,
+                    'activationTrace': traceOverride,
+                  },
+                },
+              };
+            }
+            return reply;
+          },
+        );
         ReconfirmationRecord? recorded;
         final confirmationFlow = OfficialAccountReconfirmation.forAndroidHost(
           provider: provider,
@@ -678,17 +734,120 @@ void main() {
         await prefs.reload();
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
+        CommunityGate makeGate() => CommunityGate(
+          config: d422.config,
+          auth: d422.auth,
+          store: store,
+          httpClient: d422.client,
+          configStatus: () => 'ok',
+          appMode: () => 'standalone',
+          officialAccountId: () async => D422HostFixture.user,
+          checkDataOwner: (_) async => 'ok',
+        );
+
+        Future<void> showMap(CommunityGate gate, {required bool card}) async {
+          final widget = tester!;
+          expect(gate.canEnter, isTrue);
+          await widget.pumpWidget(
+            MultiProvider(
+              providers: [
+                ChangeNotifierProvider<ReportProvider>.value(value: provider),
+                ChangeNotifierProvider<CommunityGate>.value(value: gate),
+                Provider<OfficialAccountReconfirmation>.value(
+                  value: confirmationFlow,
+                ),
+              ],
+              child: MaterialApp(
+                theme: AppTheme.light(),
+                home: ReportMapScreen(
+                  payloadLoader: ({
+                    bounds,
+                    required zoom,
+                    year,
+                    required category,
+                    required pinBasis,
+                  }) async => ReportMapPayload.fromJson({}),
+                ),
+              ),
+            ),
+          );
+          await widget.pump();
+          final futureBuilder = widget.widget<FutureBuilder<ReconfirmationCandidate?>>(
+            find.descendant(
+              of: find.byType(SharingReconfirmationCard),
+              matching: find.byType(FutureBuilder<ReconfirmationCandidate?>),
+            ),
+          );
+          await futureBuilder.future;
+          await widget.pump();
+          final action = find.text('계정 확인하기');
+          final map = find.byKey(const ValueKey('map-community-map-button'));
+          expect(action, card ? findsOneWidget : findsNothing);
+          expect(map, card ? findsNothing : findsOneWidget);
+          await widget.pumpWidget(const SizedBox.shrink());
+        }
+
+        Map<String, Object?>? reactivated;
+        if (liveContext) {
+          final status = await control.status();
+          expect(status['code'], 'Recovering');
+          expect(status['boundDbUuid'], isNull);
+          final observed = await control.observeRecovery();
+          expect(observed.state.name, 'idle');
+          expect(observed.phase.name, 'none');
+          expect(observed.nativeIntake!.reads['activationTrace']!.name, 'malformed');
+
+          await d422.auth.load();
+          final gate = makeGate();
+          try {
+            await gate.refreshNow();
+            expect(gate.canEnter, isTrue, reason: gate.state.state);
+            expect(d422.requests, contains('/functions/v1/community-account/status'));
+            // The JSON-lines bridge forwards calls without delivering
+            // databaseDrain callbacks from Android to Dart.
+            await LocalDbService.closeDb();
+            reactivated = (await store.activeContext())!;
+            expect(reactivated['inactive_reason'], isNull);
+            expect(reactivated['verified_at'], isNot(D422HostFixture.at));
+            expect(reconfirmationUtc(reactivated['verified_at']), isTrue);
+            expect(await store.meta('access_explicit_denial_v1'), d422.denialReason);
+            expect(await store.meta(reconfirmationFenceKey), rawFence);
+            expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+            expect(await confirmationFlow.candidate(), isNotNull);
+
+            for (final mutation in <String, Object?>{
+              'connection_id': _d,
+              'writer_epoch': 6,
+              'inactive_reason': 'gate:kakao_required',
+              'verified_at': '2026-11-26T00:01:00+09:00',
+            }.entries) {
+              await store.db.update('context', {mutation.key: mutation.value});
+              expect(await confirmationFlow.candidate(), isNull, reason: mutation.key);
+              await store.db.update('context', reactivated);
+            }
+            traceOverride = 'absent';
+            expect(await confirmationFlow.candidate(), isNull);
+            traceOverride = null;
+            simulateBound = true;
+            expect(await confirmationFlow.candidate(), isNull);
+            simulateBound = false;
+            await showMap(gate, card: true);
+          } finally {
+            gate.dispose();
+          }
+        }
+        final beforeCandidateRequests = List<String>.of(d422.requests);
         final historyKey = ConsentHistory.key(d422.fingerprint);
         final history = await d422.storage.read(key: historyKey);
         expect(history, isNotNull);
         await d422.storage.delete(key: historyKey);
         expect(await confirmationFlow.candidate(), isNull);
-        expect(d422.requests, isEmpty);
+        expect(d422.requests, beforeCandidateRequests);
         await d422.storage.write(key: historyKey, value: history);
         final candidate = await confirmationFlow.candidate();
         expect(candidate, isNotNull);
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
-        expect(d422.requests, isEmpty);
+        expect(d422.requests, beforeCandidateRequests);
         expect(portalRequests, isEmpty);
         expect(
           (await confirmationFlow.confirm(
@@ -700,7 +859,12 @@ void main() {
         );
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(await store.meta(reconfirmationKey), isNull);
-        expect(d422.requests, isEmpty);
+        expect(d422.requests, beforeCandidateRequests);
+        if (reactivated != null) {
+          await store.db.update('context', {
+            'verified_at': '2026-11-26T00:01:01.000Z',
+          });
+        }
         final outcome = await confirmationFlow.confirm(
           candidate,
           current: () => true,
@@ -747,7 +911,7 @@ void main() {
             await tx.update('context', {
               'inactive_reason': reconfirmationInactiveReason(otherDenial),
             });
-            await approval.requireInactiveContext(tx);
+            await approval.requireOriginalContext(tx);
           }),
           throwsA(isA<AuthFenceWait>()),
         );
@@ -775,9 +939,9 @@ void main() {
           AuthControlSharing.unbind();
         });
         registerM1fAuthProduct(openStore: () async => store);
-        d422.storage.stopAfterTag = flow.endsWith('interrupted login');
+        d422.storage.stopAfterTag = interruptLogin;
         await d422.auth.recheckReconfirmedPreparation(approval);
-        if (flow.endsWith('interrupted login')) {
+        if (interruptLogin) {
           final inProgress = await AuthCommitFence(
             store: store,
             dbUuid: _d,
@@ -821,6 +985,16 @@ void main() {
         final native = await client.status();
         expect(native.code, 'Ready');
         expect(native.data['boundDbUuid'], _d);
+        if (liveContext) {
+          expect(sealChecked, isTrue);
+          final slot = CreationScopeRecord.decode(await slotFile.readAsString())!;
+          expect(slot['phase'], 'ACTIVATED');
+          final envelope = decodeD370OwnerEnvelope(
+            jsonDecode(slot['intakeEvidence'] as String),
+          );
+          expect(envelope['dbUuid'], _d);
+          expect((await store.activeContext())?['verified_at'], '2026-11-26T00:01:01.000Z');
+        }
         final authority = await AuthCommitFence(
           store: store,
           dbUuid: _d,
@@ -855,15 +1029,7 @@ void main() {
           reader: owner,
         );
         expect(resumed.fresh, isFalse);
-        final gate = CommunityGate(
-          config: d422.config,
-          auth: d422.auth,
-          store: store,
-          configStatus: () => 'ok',
-          appMode: () => 'standalone',
-          officialAccountId: () async => D422HostFixture.user,
-          checkDataOwner: (_) async => 'ok',
-        );
+        final gate = makeGate();
         addTearDown(gate.dispose);
         final beforeOrdinary = List<String>.of(d422.requests);
         await gate.refreshNow();
@@ -894,6 +1060,10 @@ void main() {
         final result = await gate.refreshReconfirmedWriter(resumed);
         expect(result.outcome, ReconfirmationOutcome.saved);
         expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+        if (liveContext) {
+          expect(await confirmationFlow.candidate(), isNull);
+          await showMap(gate, card: false);
+        }
         expect(
           (await reader().assess(
             preserveOfficialTarget: target,
@@ -990,6 +1160,7 @@ void main() {
         expect(await store.meta('access_denial_revision_v1'), '10');
         expect(await store.meta(reconfirmationFenceKey), rawFence);
         expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+        expect(await pin.readAsBytes(), original);
         return;
       }
       if (held) {
@@ -1191,6 +1362,20 @@ void main() {
         )!['creationOperationId'],
         slot['creationOperationId'],
       );
-    }, timeout: const Timeout(Duration(minutes: 3)));
+    }
+
+    final name = '$flow keeps the pin and D across a new process';
+    const timeout = Timeout(Duration(minutes: 3));
+    if (liveContext) {
+      testWidgets(name, (tester) async {
+        try {
+          await tester.runAsync(() => run(tester));
+        } finally {
+          debugDefaultTargetPlatformOverride = null;
+        }
+      }, timeout: timeout);
+    } else {
+      test(name, run, timeout: timeout);
+    }
   }
 }

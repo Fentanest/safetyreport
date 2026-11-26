@@ -32,6 +32,7 @@ internal class D370AliasTransition(
         engine: Any,
         personalRole: String,
         anchor: D370LedgerAnchor,
+        sealable: Boolean,
         current: () -> D370NativeInventory,
     ): JSONObject {
         val existing = receipts.load()
@@ -41,7 +42,9 @@ internal class D370AliasTransition(
         }
         val observed = observe(session, engine, personalRole, anchor, current)
         val challenge = uuid()
-        proposal = Proposal(session, challenge, observed)
+        // Eligibility can be observed before the live bootstrap begins.
+        // Only the proposal made by the bootstrap owner supplies a seal challenge.
+        if (sealable) proposal = Proposal(session, challenge, observed)
         return obj(
             "kind" to D370_ALIAS_KIND,
             "challenge" to challenge,

@@ -24,6 +24,7 @@ class SharingReconfirmationCard extends StatefulWidget {
 
 class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
   OfficialAccountReconfirmation? _service;
+  OfficialAccountReconfirmation? _providedService;
   ReportProvider? _provider;
   int? _epoch;
   Future<ReconfirmationCandidate?>? _candidate;
@@ -32,13 +33,17 @@ class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final provider = context.watch<ReportProvider?>();
+    final service = context.watch<OfficialAccountReconfirmation?>();
     if (!identical(_provider, provider) ||
-        _epoch != provider?.accountConfigEpoch) {
+        _epoch != provider?.accountConfigEpoch ||
+        !identical(_providedService, service)) {
       _provider = provider;
+      _providedService = service;
       _epoch = provider?.accountConfigEpoch;
-      _service = provider == null
-          ? null
-          : OfficialAccountReconfirmation(provider: provider);
+      _service = service ??
+          (provider == null
+              ? null
+              : OfficialAccountReconfirmation(provider: provider));
       _candidate = _service?.candidate();
     }
   }

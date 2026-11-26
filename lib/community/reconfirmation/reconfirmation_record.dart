@@ -56,6 +56,26 @@ bool reconfirmationUtc(Object? value) {
       parsed.toIso8601String().substring(0, 19) == value.substring(0, 19);
 }
 
+/// A status refresh can restore the exact former binding with a new timestamp.
+/// The receipt's inactive row remains the baseline for both representations.
+bool matchesReconfirmationContext(
+  Map<String, Object?>? context, {
+  required Map before,
+  required Map stored,
+  required bool allowActive,
+}) =>
+    context != null &&
+    (controlV2Canonical(context) == controlV2Canonical(stored) ||
+        allowActive &&
+            context['state'] == 'active' &&
+            context['inactive_reason'] == null &&
+            reconfirmationUtc(context['verified_at']) &&
+            controlV2Canonical({
+                  ...context,
+                  'verified_at': before['verified_at'],
+                }) ==
+                controlV2Canonical(before));
+
 /// Only the two inactive states written by the account-change guard or its
 /// subsequent Kakao gate check can be used as a reconfirmation baseline.
 String? reconfirmationInactiveReason(Object? denial) => switch (denial) {

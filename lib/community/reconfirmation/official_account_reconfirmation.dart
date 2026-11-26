@@ -298,6 +298,7 @@ final class OfficialAccountReconfirmation {
       );
     }
     final control = OwnershipBroker.engine.controlTransport();
+    var opened = false;
     try {
       final status = await control.status();
       if (status['code'] != 'Recovering' || status['boundDbUuid'] != null) {
@@ -305,16 +306,29 @@ final class OfficialAccountReconfirmation {
           ReconfirmationLocalFailure.evidence,
         );
       }
+      opened = true;
     } on ControlV2NativeError catch (error) {
       if (error.code != 'BootstrapRequired') rethrow;
     }
     final observation = await control.observeRecovery();
-    if (observation.state != ControlRecoveryState.recovering ||
-        observation.phase != ControlRecoveryPhase.awaitingSource ||
-        observation.nativeIntake?.version != 1 ||
+    final awaitingSource =
+        observation.state == ControlRecoveryState.recovering &&
+        observation.phase == ControlRecoveryPhase.awaitingSource;
+    final liveUnbound =
+        opened &&
+        observation.state == ControlRecoveryState.idle &&
+        observation.phase == ControlRecoveryPhase.none;
+    final intake = observation.nativeIntake;
+    final reads = intake?.reads;
+    if ((!awaitingSource && !liveUnbound) ||
+        intake?.version != 1 ||
+        reads?['activationTrace'] != RecoveryIntakeReadStatus.malformed ||
+        reads?['nativeValidControlRow'] != RecoveryIntakeReadStatus.absent ||
+        reads?['creatorReceipt'] != RecoveryIntakeReadStatus.absent ||
+        reads?['currentGenerationTrace'] != RecoveryIntakeReadStatus.absent ||
         (alias != null &&
             controlV2Canonical(alias.original.toWire()) !=
-                controlV2Canonical(observation.nativeIntake?.toWire()))) {
+                controlV2Canonical(intake?.toWire()))) {
       throw const ReconfirmationLocalRejected(
         ReconfirmationLocalFailure.evidence,
       );

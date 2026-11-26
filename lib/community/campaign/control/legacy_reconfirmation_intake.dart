@@ -663,23 +663,15 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final after = effects.single['after'] as Map;
     final context = (await db.query('context')).singleOrNull;
     final stored = {...after, 'inactive_reason': inactiveReason};
-    final valid =
-        context != null &&
-        (controlV2Canonical(context) == controlV2Canonical(stored) ||
-            allowActive &&
-                login.tag != null &&
-                context['state'] == 'active' &&
-                context['inactive_reason'] == null &&
-                reconfirmationUtc(context['verified_at']) &&
-                controlV2Canonical({
-                      ...context,
-                      'verified_at': before?['verified_at'],
-                    }) ==
-                    controlV2Canonical(before));
     if (before == null ||
         before['state'] != 'active' ||
         controlV2Canonical(before) != controlV2Canonical(scope['context']) ||
-        !valid) {
+        !matchesReconfirmationContext(
+          context,
+          before: before,
+          stored: stored,
+          allowActive: login.tag == null || pendingTag != null || allowActive,
+        )) {
       _noReconfirmation();
     }
     final fp = normalContributor(login.owner);

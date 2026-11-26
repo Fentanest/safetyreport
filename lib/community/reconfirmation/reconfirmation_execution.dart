@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../services/app_prefs_keys.dart';
@@ -198,25 +197,39 @@ final class ReconfirmationExecution {
     }
   }
 
-  Future<void> requireInactiveContext(Transaction tx) async {
+  Future<void> requireOriginalContext(Transaction tx) async {
     final store = CommunityStore.attached(tx.database);
-    final row = await store.context(tx);
-    final raw = await store.meta(reconfirmationFenceKey, tx);
+    final rawFence = await store.meta(reconfirmationFenceKey, tx);
+    final key = '$reconfirmationReceiptPrefix${record.original['operation_id']}';
+    final rawReceipt = await store.meta(key, tx);
+    const changed = AuthFenceWait('reconfirmation_changed');
     if (!fresh ||
-        raw == null ||
+        rawFence == null ||
+        rawReceipt == null ||
         await store.meta(reconfirmationKey, tx) != record.encoded ||
         await store.meta('access_explicit_denial_v1', tx) !=
             record.denialReason ||
-        row?['inactive_reason'] !=
-            reconfirmationInactiveReason(record.denialReason) ||
-        sha256.convert(utf8.encode(raw)).toString() !=
-            record.original['fence']) {
-      throw const AuthFenceWait('reconfirmation_changed');
+        !record.matchesOriginal(rawFence, key, rawReceipt)) {
+      throw changed;
     }
-    final remote = (jsonDecode(raw) as Map)['remote_scopes'] as List;
-    if (reconfirmationDigest('scope', [remote.single, row]) !=
-        record.original['scope']) {
-      throw const AuthFenceWait('reconfirmation_changed');
+    final remote = ((jsonDecode(rawFence) as Map)['remote_scopes'] as List).single
+        as Map;
+    final effect = ((jsonDecode(rawReceipt) as Map)['effects'] as List).single
+        as Map;
+    final stored = {
+      ...effect['after'] as Map,
+      'inactive_reason': reconfirmationInactiveReason(record.denialReason),
+    };
+    if (reconfirmationDigest('scope', [remote, stored]) !=
+            record.original['scope'] ||
+        !matchesReconfirmationContext(
+          await store.context(tx),
+          before: remote['context'] as Map,
+          stored: stored,
+          allowActive: true,
+        ) ||
+        !fresh) {
+      throw changed;
     }
   }
 

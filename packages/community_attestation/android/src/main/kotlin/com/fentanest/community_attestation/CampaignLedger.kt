@@ -255,18 +255,20 @@ internal class CampaignLedger private constructor(
      * The caller supplies the actual attachment, never the Dart engine label. */
     @Synchronized internal fun <T> whileD370NeverBound(
         attachment: CampaignAttachment,
+        requireBootstrap: Boolean,
         action: (JSONObject) -> T,
     ): T {
         checkOwner()
         val c = control()
-        val bootstrap = c.optJSONObject("bootstrap") ?: throw ControlError("CompletionMismatch")
-        if (attachment.closed || attachment.admissionClosed || bootstrap.optString("engineId") != attachment.engineId ||
-            bootstrap.optString("rootId") != attachment.rootId || bootstrap.optString("producer") != "dartRoot" ||
+        val bootstrap = c.optJSONObject("bootstrap")
+        val bootstrapMatches = if (bootstrap == null) !requireBootstrap && !c.has("bootstrap")
+            else bootstrap.optString("engineId") == attachment.engineId &&
+                bootstrap.optString("rootId") == attachment.rootId && bootstrap.optString("producer") == "dartRoot"
+        if (attachment.closed || attachment.admissionClosed || !bootstrapMatches ||
             !isD370NeverBoundControl(c) || c.text("health") != "Recovering" ||
             v2.hasUncertainNativeControl()) throw ControlError("CompletionMismatch")
-        // beginBootstrap has been ACKed before the Dart store callback runs.
-        // The retained request_stream, producer and control.bootstrap rows are
-        // expected. Ongoing heads or receipts must finish their real ACK.
+        // The store callback follows the beginBootstrap ACK. A pre-bootstrap
+        // observation has no bootstrap row. Both require idle request lanes.
         val activeTables = listOf("request_head", "pending_outcome", "operation_receipt", "participant",
             "permit", "intent", "delivery", "barrier", "unit_retry", "evaluation_event")
         if (activeTables.any { count(it) != 0L }) throw ControlError("CompletionMismatch")

@@ -62,9 +62,13 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
     }
     private fun aliasCall(session: NativeCompletionSession, engine: Any, request: ControlRecoveryRequest): JSONObject {
         owner.storageProof().check()
-        fun invoke(anchor: D370LedgerAnchor, read: () -> D370NativeInventory): JSONObject {
+        fun invoke(
+            anchor: D370LedgerAnchor,
+            sealable: Boolean = true,
+            read: () -> D370NativeInventory,
+        ): JSONObject {
             val value = if (request.action == RecoveryAction.D370_PROPOSE) {
-                aliasTransition.propose(session, engine, request.payload.text("personalRole"), anchor, read)
+                aliasTransition.propose(session, engine, request.payload.text("personalRole"), anchor, sealable, read)
             } else aliasTransition.seal(session, engine, request.payload, anchor, read)
             check(controlV2Matches(controlV2Schemas.getJSONObject("d370AliasReply"), value))
             return value
@@ -73,12 +77,12 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         if (live != null) {
             val attached = session.root ?: throw ControlError("CompletionMismatch")
             if (session.boundLedger !== live) throw ControlError("CompletionMismatch")
-            return live.whileD370NeverBound(attached) { row ->
+            return live.whileD370NeverBound(attached, requireBootstrap = request.action == RecoveryAction.D370_SEAL) { row ->
                 val identity = com.fentanest.app_file_storage.RecoveryReadStorage(app).controlBaseIdentity()
                     ?: throw ControlError("CompletionMismatch")
                 val epoch = row.text("ledgerEpoch").also(::requireRecoveryUuid)
                 val anchor = D370LedgerAnchor.Live(epoch, digest("d370-control:$identity"))
-                invoke(anchor) {
+                invoke(anchor, sealable = row.has("bootstrap")) {
                     val probe = RecoveryProbeResult(RecoveryProbeKind.HEALTHY, emptyList(),
                         RecoveryContinuity(row.number("schemaVersion"), epoch, null, "Ready", null),
                         RecoveryReason.NONE, controlMetadata = canonical(row), priorRowsStatus = "absent",

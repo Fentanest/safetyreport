@@ -71,12 +71,12 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
     final result = await controller.run(
       request,
       effect: (cap) async {
-        // The old active binding cannot be inherited by a fresh login. No journal,
-        // outbox, or historical owner evidence is deleted or inferred here.
+        // An ordinary fresh login deactivates the old binding. Reconfirmation
+        // rechecks the sealed binding here and verifies access separately.
         await cap.writeSql((tx) async {
           final approved = change.reconfirmation;
           if (approved != null && change.beforeLegacyBegin != null) {
-            await approved.requireInactiveContext(tx);
+            await approved.requireOriginalContext(tx);
           } else {
             await controller.fence.store.deactivateContext(
               'auth_identity_transition', executor: tx,
@@ -190,7 +190,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
           prepareReconfirmed: (cap) async {
             await prepareReconfirmedLogin(request.target, approved);
             await cap.writeSql((tx) async {
-              await approved.requireInactiveContext(tx);
+              await approved.requireOriginalContext(tx);
               await tx.execute(_preparationSchema);
               await tx.insert('auth_transition_preparation', {
                 'id': 1, 'producer_version': 1, 'db_incarnation': request.dbUuid,
@@ -199,7 +199,7 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
               }, conflictAlgorithm: ConflictAlgorithm.replace);
             });
           },
-          verifyPreparation: (cap) => cap.writeSql(approved.requireInactiveContext),
+          verifyPreparation: (cap) => cap.writeSql(approved.requireOriginalContext),
         );
         return done(result.complete ? AuthStartupRecovery.completed : AuthStartupRecovery.pending);
       }
