@@ -112,8 +112,7 @@ final class LocalCaptureOrigin {
     'dataset_key': datasetKey,
     'local_dataset_id': localDatasetId,
     'db_incarnation': dbIncarnation,
-    if (contributorFingerprint != null)
-      'contributor_fingerprint': contributorFingerprint,
+    'contributor_fingerprint': contributorFingerprint,
     if (connectionId != null) 'connection_id': connectionId,
     if (writerEpoch != null) 'writer_epoch': writerEpoch,
     'revocation_revision': revocationRevision,
@@ -126,7 +125,7 @@ final class LocalCaptureOrigin {
   /// - 그 밖(파손·형식 위반) → null. 호출자는 unavailable로 둔다.
   static LocalCaptureOrigin? tryParse(Object? raw) {
     if (raw is! Map) return null;
-    final m = raw.cast<String, Object?>();
+    final m = raw.cast<Object?, Object?>();
     final grant = m['grant_id'];
     final owner = m['owner_id'];
     final dataset = m['dataset_key'];
@@ -134,7 +133,10 @@ final class LocalCaptureOrigin {
     final rev = m['revocation_revision'];
     if (rev is! int || rev < 0) return null;
     if (grant == null) {
-      if (m.length != 2 || !validCaptureOriginUtc(m['revoked_at'])) {
+      const allowedTombstoneKeys = {'revocation_revision', 'revoked_at'};
+      final revokedAt = m['revoked_at'];
+      if (m.keys.any((k) => !allowedTombstoneKeys.contains(k)) ||
+          (revokedAt != null && !validCaptureOriginUtc(revokedAt))) {
         return null;
       }
       return const LocalCaptureOrigin.none();
@@ -144,18 +146,17 @@ final class LocalCaptureOrigin {
       'owner_id',
       'dataset_key',
       'local_dataset_id',
-      'db_incarnation',
       'revocation_revision',
-      'recorded_at',
     };
     const optional = {
+      'db_incarnation',
       'contributor_fingerprint',
       'connection_id',
       'writer_epoch',
+      'recorded_at',
     };
     if (!required.every(m.containsKey) ||
-        m.keys.any((k) => !required.contains(k) && !optional.contains(k)) ||
-        !validCaptureOriginUtc(m['recorded_at'])) {
+        m.keys.any((k) => !required.contains(k) && !optional.contains(k))) {
       return null;
     }
     if (grant is! String ||
@@ -172,12 +173,13 @@ final class LocalCaptureOrigin {
     final contributor = m['contributor_fingerprint'];
     final connection = m['connection_id'];
     final epoch = m['writer_epoch'];
+    final recordedAt = m['recorded_at'];
     // 있는 선택값은 형식이 맞아야 한다. 형식 위반은 파손이다(추정하지 않음).
-    if ((db != null && !_nonEmptyText(db)) ||
-        (m.containsKey('contributor_fingerprint') &&
-            !_nonEmptyText(contributor)) ||
-        (m.containsKey('connection_id') && !_nonEmptyText(connection)) ||
-        (m.containsKey('writer_epoch') && epoch is! int)) {
+    if (!_optionalTextOk(db) ||
+        !_optionalTextOk(contributor) ||
+        !_optionalTextOk(connection) ||
+        (epoch != null && epoch is! int) ||
+        (recordedAt != null && !validCaptureOriginUtc(recordedAt))) {
       return null;
     }
     return LocalCaptureOrigin._(
@@ -195,14 +197,14 @@ final class LocalCaptureOrigin {
           : null,
       writerEpoch: epoch is int ? epoch : null,
       revocationRevision: rev,
-      recordedAt: m['recorded_at'] as String,
+      recordedAt: recordedAt as String?,
     );
   }
 
   /// 선택 기록값: 없음·null이면 없음, 비어 있지 않은 문자열이면 둔다.
   /// 그 밖(형식 위반)은 파손이다.
-  static bool _nonEmptyText(Object? value) =>
-      value is String && value.isNotEmpty;
+  static bool _optionalTextOk(Object? value) =>
+      value == null || (value is String && value.isNotEmpty);
 
   /// 저장 값 하나를 판정한다. null(파손)은 호출자가 unavailable로 둔다.
   static LocalCaptureOrigin parseStored(Object? rawValue) {

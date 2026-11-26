@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 
 const present = RecoveryIntakeReadStatus.present;
 const malformed = RecoveryIntakeReadStatus.malformed;
@@ -51,6 +52,37 @@ void main() {
       },
     );
   }
+
+  test('runtime accepts a grant without recorded_at', () {
+    final meta = fixture['239']['meta'] as Map;
+    final grant = jsonDecode(meta[localCaptureOriginMetaKey] as String) as Map;
+    grant.remove('recorded_at');
+
+    expect(LocalCaptureOrigin.tryParse(grant)?.isKnownGrant, isTrue);
+    expect(
+      inspect(
+        '239',
+        overrides: {localCaptureOriginMetaKey: jsonEncode(grant)},
+      ).sharedAccessEvidence,
+      malformed,
+    );
+  });
+
+  test('runtime accepts a tombstone without revoked_at', () {
+    const tombstone = {'revocation_revision': 3};
+
+    expect(
+      LocalCaptureOrigin.tryParse(tombstone),
+      const LocalCaptureOrigin.none(),
+    );
+    expect(
+      inspect(
+        '239',
+        overrides: {localCaptureOriginMetaKey: jsonEncode(tombstone)},
+      ).sharedAccessEvidence,
+      malformed,
+    );
+  });
 
   test('single broken fields and unreadable lease table remain failures', () {
     expect(

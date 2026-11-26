@@ -219,14 +219,27 @@ LegacyProducerInventory classifyLegacyProducerRows({
     } else if (key == 'upload_pause') {
       access = _merge(access, _pause(value));
     } else if (key == localCaptureOriginMetaKey) {
-      final origin = LocalCaptureOrigin.tryParse(_decode(value));
-      access = _merge(
-        access,
-        origin != null &&
-            (origin.dbIncarnation == null ||
-                (_matches(_uuid, origin.dbIncarnation) &&
-                    origin.dbIncarnation == meta['db_incarnation'])),
-      );
+      final decoded = _decode(value);
+      final origin = LocalCaptureOrigin.tryParse(decoded);
+      // Historical producer evidence requires the stored writer's full shape.
+      final valid =
+          decoded is Map &&
+          origin != null &&
+          (origin.isKnownGrant
+              ? decoded.containsKey('db_incarnation') &&
+                    validCaptureOriginUtc(decoded['recorded_at']) &&
+                    (!decoded.containsKey('contributor_fingerprint') ||
+                        origin.contributorFingerprint != null) &&
+                    (!decoded.containsKey('connection_id') ||
+                        origin.connectionId != null) &&
+                    (!decoded.containsKey('writer_epoch') ||
+                        origin.writerEpoch != null) &&
+                    (origin.dbIncarnation == null ||
+                        (_matches(_uuid, origin.dbIncarnation) &&
+                            origin.dbIncarnation == meta['db_incarnation']))
+              : decoded.length == 2 &&
+                    validCaptureOriginUtc(decoded['revoked_at']));
+      access = _merge(access, valid);
     } else if (key == 'consent_record_pending_v1') {
       access = _merge(access, _matches(RegExp(r'^[0-9a-f]{32}$'), value));
     } else if (cloud != null && cloud.end == key.length) {
