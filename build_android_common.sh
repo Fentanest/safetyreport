@@ -295,9 +295,13 @@ android_signing_cert() {
 #   write_android_build_meta <repo_dir> <dist_dir> <build_name> <build_number> <signing_label>
 write_android_build_meta() {
   local repo_dir="$1" dist_dir="$2" build_name="$3" build_number="$4" signing="$5"
-  local flutter_json java_version
+  local flutter_json java_output java_version
   flutter_json="$("$FLUTTER_BIN" --version --machine 2>/dev/null)"
-  java_version="$(java -version 2>&1 | head -1)"
+  if ! java_output="$(java -version 2>&1)" ||
+     ! java_version="$(grep -m1 -E '^(openjdk|java) version "[0-9]' <<< "$java_output")"; then
+    echo "❌ JDK 버전을 확인하지 못했습니다" >&2
+    return 1
+  fi
   python3 - "$repo_dir" "$dist_dir" "$build_name" "$build_number" "$signing" "$flutter_json" "$java_version" <<'PY'
 import json, os, re, subprocess, sys
 repo, dist, name, number, signing, flutter_raw, java = sys.argv[1:8]

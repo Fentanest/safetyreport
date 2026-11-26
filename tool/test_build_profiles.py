@@ -6,7 +6,10 @@ as staging) and injects it as a dart-define, failing the build step when
 it is missing. Executes the extracted case block in bash for both the
 present and missing cases.
 """
+import json
+import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -133,6 +136,44 @@ class BuildProfileArgs(unittest.TestCase):
             proc = self.run_profile("preview", env)
             self.assertNotEqual(proc.returncode, 0, msg=key)
             self.assertIn(message, proc.stderr, msg=key)
+
+
+class BuildMetadata(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("java"), "requires a JDK to reproduce JVM option banners")
+    def test_build_meta_records_jdk_version_without_option_banners(self):
+        clean_env = os.environ.copy()
+        for name in ("JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS"):
+            clean_env.pop(name, None)
+        version = subprocess.check_output(["java", "-version"], env=clean_env,
+                                          stderr=subprocess.STDOUT, text=True, timeout=30)
+        expected = next(line for line in version.splitlines()
+                        if line.startswith(('openjdk version "', 'java version "')))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scratch = root / "sr-ci-scratch" / "job-example"
+            scratch.mkdir(parents=True)
+            flutter = root / "flutter"
+            flutter.write_text("#!/bin/sh\nprintf '%s\\n' '{\"frameworkVersion\": \"3.47.5\"}'\n")
+            flutter.chmod(0o755)
+            env = dict(clean_env, FLUTTER_BIN=str(flutter),
+                       JAVA_TOOL_OPTIONS=f'"-Djava.io.tmpdir={scratch}"',
+                       _JAVA_OPTIONS="-Dsr.test.banner=true")
+            banner = subprocess.check_output(["java", "-version"], env=env,
+                                             stderr=subprocess.STDOUT, text=True, timeout=30)
+            self.assertIn("Picked up JAVA_TOOL_OPTIONS:", banner)
+            self.assertIn("Picked up _JAVA_OPTIONS:", banner)
+            self.assertIn(str(scratch), banner)
+            subprocess.run(
+                ["bash", "-euo", "pipefail", "-c",
+                 'source "$1/build_android_common.sh"; write_android_build_meta "$1" "$2" 0.0.0 1 test',
+                 "bash", str(ROOT), str(root)],
+                env=env, check=True, capture_output=True, text=True, timeout=30,
+            )
+            raw = (root / "build-meta.json").read_text()
+            self.assertEqual(json.loads(raw)["jdk"], expected)
+            self.assertNotIn("Picked up", raw)
+            self.assertNotIn(str(scratch), raw)
 
 
 if __name__ == "__main__":
