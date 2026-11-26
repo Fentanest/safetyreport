@@ -1252,7 +1252,9 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
         (reservation == null || reservation.state != 'reserved')) {
       throw _srQuiesced(); // cancelled by a reclaim (or never reserved here): never open late
     }
+    final scopeRid = argumentsMap['srScope'] as int?;
     if (_srHostQuiesced ||
+        _srScopes[scopeRid]?.sealed == true ||
         _srQuiescedFamilies.any((f) => _srInFamily(path, f))) {
       reservation?.state = 'cancelled';
       throw _srQuiesced();
@@ -1307,6 +1309,8 @@ extension SqfliteFfiMethodCallHandler on FfiMethodCall {
 
   /// SR patch P8: reserve an open (nothing is opened yet).
   Map<String, Object?> srHandleOpenReserve() {
+    final scopeRid = argumentsMap['srScope'] as int?;
+    if (_srScopes[scopeRid]?.sealed == true) throw _srQuiesced();
     final r = _SrReservation(argumentsMap['path'] as String?);
     _srReservations[++_srLastReservation] = r;
     return {'hostId': srHostId, 'reservation': _srLastReservation};

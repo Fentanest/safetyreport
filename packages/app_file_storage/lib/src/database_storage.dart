@@ -213,6 +213,25 @@ class _Exchange {
   final Map<Object, Future<void> Function()> handles = {};
 }
 
+/// B2-3: the activity owns this reservation for the first open of its family.
+class _ScopeReservation {
+  _ScopeReservation({
+    required this.host,
+    required this.id,
+    required this.family,
+  });
+
+  final String host, family;
+  final int id;
+  bool _claimed = false;
+
+  ({String host, int id})? claim(String targetFamily) {
+    if (_claimed || targetFamily != family) return null;
+    _claimed = true;
+    return (host: host, id: id);
+  }
+}
+
 class _Handle {
   _Handle(this.connection) : controlOwner = ControlStorageScope._current;
   final ControlStorageScope? controlOwner;
@@ -271,7 +290,7 @@ class DatabaseStorage {
   static bool get _native => platform.coordinated;
   static final Object _scopeKey = Object();
 
-  /// B2-3: an open reservation `(host, id)` to use for the next open in this zone (see [readActivity]).
+  /// The shared one-use slot installed by [readActivity].
   static final Object _reservationKey = Object();
 
   /// Zone values the transport must keep when it re-enters the root zone (e.g. the SQLite helper's
@@ -718,8 +737,8 @@ class DatabaseStorage {
   /// [workerHost]/[workerId]: a raw worker registered with this engine's SQLite helper (B2-2). The guard
   /// is tagged with them in the same native call, so its helper's worker receipt can return it later.
   ///
-  /// [scopeHost]/[scopeReservation] (B2-3): an open reservation of this engine's helper that [body] uses for
-  /// its one open; the guard is tagged with it, so settling that reservation proves both.
+  /// [scopeHost]/[scopeReservation] (B2-3): this engine's helper reservation for [body]'s first open of
+  /// this family. The guard is tagged with it, so settling that reservation proves both.
   ///
   /// [onReleased] runs once the guard and everything it took natively are released — or native granted
   /// nothing (Reviewer(sol) b24-62b8e296 P2): only then may a caller drop the helper's evidence for that
@@ -780,10 +799,21 @@ class DatabaseStorage {
     }
     if (scopeHost != null) {
       final inner = body;
-      body = () => runZoned(
-        inner,
-        zoneValues: {_reservationKey: (host: scopeHost, id: scopeReservation!)},
-      );
+      body = () async {
+        final family = connection.family.isNotEmpty
+            ? connection.family
+            : (await resolve(path, controlBootstrap: controlBootstrap)).path;
+        return runZoned(
+          inner,
+          zoneValues: {
+            _reservationKey: _ScopeReservation(
+              host: scopeHost,
+              id: scopeReservation!,
+              family: family,
+            ),
+          },
+        );
+      };
     }
     final scope = connection.borrowed;
     // Inside an exchange scope the activity has no lease of its own: record it natively under that exchange
@@ -1049,7 +1079,7 @@ class DatabaseStorage {
     // caller's paused zone (e.g. a Flutter frame/fake clock). Business callbacks
     // remain in sqflite's caller zone; preserve only the explicit IO lease scope.
     final scopes = _scopes;
-    final reservation = Zone.current[_reservationKey];
+    final scopeSlot = Zone.current[_reservationKey];
     final propagated = {
       for (final key in propagatedZoneKeys) key: Zone.current[key],
     };
@@ -1065,7 +1095,7 @@ class DatabaseStorage {
             : _invokeIo(backend, method, arguments),
         zoneValues: {
           _scopeKey: scopes,
-          _reservationKey: reservation,
+          _reservationKey: scopeSlot,
           ...propagated,
           _controlStorageKey: controlScope,
           _controlStorageAdmissionKey: controlAdmission,
@@ -1150,8 +1180,15 @@ class DatabaseStorage {
     if (method == 'openDatabase') {
       // B2-3: reserve the open with the helper first, so the helper knows it before any lease or open
       // exists; the lease is tagged with the reservation in the same native call.
-      var reservation =
-          Zone.current[_reservationKey] as ({String host, int id})?;
+      final scopeSlot = Zone.current[_reservationKey] as _ScopeReservation?;
+      ({String host, int id})? reservation;
+      if (scopeSlot != null) {
+        final target = await resolve(args['path'] as String);
+        final targetKey = target.family.isNotEmpty
+            ? target.family
+            : target.path;
+        reservation = scopeSlot.claim(targetKey);
+      }
       // A scope's reservation (readActivity) is forgotten by that scope after its guard is released.
       final ownReservation = reservation == null;
       if (reservation == null) {
