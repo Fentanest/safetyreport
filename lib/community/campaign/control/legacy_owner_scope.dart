@@ -28,6 +28,7 @@ final class LegacyOwnerLogin {
     this.connectedAt,
     this.tag,
     this.project,
+    this.sessionId,
   );
 
   final String owner;
@@ -35,6 +36,7 @@ final class LegacyOwnerLogin {
   final String connectedAt;
   final String? tag;
   final String project;
+  final String? sessionId;
 
   List<Object?> get identity => [owner, member, connectedAt, tag, project];
 
@@ -81,6 +83,7 @@ final class LegacyOwnerLogin {
           connectedAt.toIso8601String(),
           tag as String?,
           projectNamespace(config.supabaseUrl),
+          claims['session_id'] is String ? claims['session_id'] as String : null,
         );
       }
     } on FormatException {

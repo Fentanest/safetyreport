@@ -23,6 +23,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
@@ -31,6 +32,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../services/app_prefs_keys.dart';
+import '../../../services/app_version.dart';
+import '../../notify/user_action_notifier.dart';
+import '../../update_requirement.dart';
 import '../../../services/app_storage_scope.dart';
 import '../../../services/community_auth_config.dart';
 import '../../../services/community_auth_service.dart';
@@ -49,6 +53,11 @@ import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
 import '../../creation_scope_record.dart';
 import '../../community_store.dart' show communityStoreFileName;
+import '../../gate/community_account_client.dart' show ReconfirmationBinding;
+import '../../reconfirmation/reconfirmation_record.dart';
+import '../../auth/shared_scope_types.dart' show SharedSessionKind;
+import '../../sharing/sharing_status.dart' show LocalCaptureOrigin;
+import '../../v3/normal_observation.dart' show normalContributor;
 import '../../capture/capture_retry_store.dart';
 import '../../gate/gate_state.dart' show datasetKeyForOfficialId;
 import 'control_recovery_types.dart';
@@ -57,6 +66,8 @@ import 'legacy_adoption.dart';
 import 'legacy_producer_inventory.dart';
 import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
 import 'legacy_owner_scope.dart';
+
+part 'legacy_reconfirmation_intake.dart';
 
 /// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).
@@ -1114,7 +1125,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
 
   // -- personal DB ----------------------------------------------------------
 
-  Future<_Personal> _readPersonal(String path) async {
+  Future<_Personal> _readPersonal(
+    String path, {
+    bool strictRestartAbsent = false,
+  }) async {
     try {
       if (!await File(path).exists()) return const _Personal.unreadable();
     } catch (_) {
@@ -1183,7 +1197,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             } else if (v == 'true') {
               restart = RecoveryIntakeReadStatus.present;
             } else if (v == 'false') {
-              restart = RecoveryIntakeReadStatus.absent;
+              restart = strictRestartAbsent
+                  ? RecoveryIntakeReadStatus.present
+                  : RecoveryIntakeReadStatus.absent;
             } else {
               restart = RecoveryIntakeReadStatus.malformed;
             }

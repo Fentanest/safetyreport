@@ -1,0 +1,612 @@
+part of 'legacy_adoption_intake.dart';
+
+enum ReconfirmationLocalFailure { account, pending, evidence }
+
+final class ReconfirmationLocalRejected implements Exception {
+  const ReconfirmationLocalRejected(this.reason);
+  final ReconfirmationLocalFailure reason;
+}
+
+final class ReconfirmationLocalSnapshot {
+  const ReconfirmationLocalSnapshot._({
+    required this.username,
+    required this.login,
+    required this.personalIdentity,
+    required this.externalDigest,
+    required this.authRevision,
+    required this.credentialGeneration,
+    required this.sql,
+  });
+
+  final String username, personalIdentity, externalDigest;
+  final int authRevision, credentialGeneration;
+  final LegacyOwnerLogin login;
+  final ReconfirmationSqlSnapshot sql;
+
+  String get loginDigest =>
+      reconfirmationDigest('login', [...login.identity, login.sessionId]);
+}
+
+final class ReconfirmationSqlSnapshot {
+  const ReconfirmationSqlSnapshot._({
+    required this.binding,
+    required this.original,
+    required this.subject,
+    required this.digest,
+    required this.approval,
+  });
+
+  final ReconfirmationBinding binding;
+  final Map<String, Object?> original, subject;
+  final String digest;
+  final String? approval;
+}
+
+Never _noReconfirmation([
+  ReconfirmationLocalFailure reason = ReconfirmationLocalFailure.evidence,
+]) => throw ReconfirmationLocalRejected(reason);
+
+extension ReconfirmationIntake on OwnerLegacyIntakeReader {
+  /// The personal and shared reads use separate existing-file handles.
+  Future<ReconfirmationLocalSnapshot> readReconfirmation(
+    String shared,
+    String personalPath,
+    String username,
+  ) async {
+    const absent = RecoveryIntakeReadStatus.absent;
+    final auth = CommunityAuthService.configuredProvider;
+    final authRevision = auth?.accountIdentityRevision;
+    final credentials = StandaloneAuthService.credentialGeneration;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final storedUser = prefs.get(AppPrefsKeys.standaloneUsername);
+    if (storedUser != username ||
+        prefs.get(AppPrefsKeys.appMode) != 'standalone' ||
+        prefs.get(AppPrefsKeys.standaloneDemoMode) == true ||
+        (prefs.get(AppPrefsKeys.communityOwnerQuarantined) != null &&
+            prefs.get(AppPrefsKeys.communityOwnerQuarantined) != false)) {
+      _noReconfirmation(ReconfirmationLocalFailure.account);
+    }
+    if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+    final update = prefs.getString(UpdateRequirement.prefsKey);
+    if (update != null) {
+      final required = UpdateRequirement.fromJson(jsonDecode(update));
+      if (required.locked &&
+          (compareAppVersions(AppVersion.value, required.minVersion) ?? -1) <
+              0) {
+        _noReconfirmation(ReconfirmationLocalFailure.pending);
+      }
+    }
+    final prefsRead = _classifyPrefs(prefs);
+    final prefsRev = prefs.get('community_access_revision_v1');
+    if (prefsRead.revisionBad ||
+        (prefsRev != null &&
+            (prefsRead.revision == null || prefsRead.revision! < 0))) {
+      _noReconfirmation();
+    }
+    if ([
+      prefs.get('community_server_consent_lock'),
+      prefs.get('community_client_account_lock_v1'),
+    ].any((value) => value != null && value != 0)) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+    final personal = await _readPersonal(
+      personalPath,
+      strictRestartAbsent: true,
+    );
+    final files = await _readFiles(personalPath);
+    final sharedFiles = await _readFiles(shared);
+    if (personal.identity == null ||
+        [
+          personal.phase,
+          personal.restart,
+          personal.pending,
+          personal.datasetExchange,
+          files.exchange,
+          sharedFiles.exchange,
+        ].any((state) => state != absent) ||
+        files.pendingExchange ||
+        sharedFiles.pendingExchange) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+    final secure = await _readSecure();
+    final values = secure.values;
+    if (values == null ||
+        secure.unknownSecure != absent ||
+        secure.accessEvidence.contains(RecoveryIntakeReadStatus.malformed)) {
+      _noReconfirmation();
+    }
+    if (DirectKakaoOwner.hasPreparedMarker(values) ||
+        const {
+          AppPrefsKeys.communityPendingLogin,
+          'community_kakao_unlink_probe_v1',
+          'community_writer_registration_block_v1',
+        }.any(values.containsKey)) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+    final config = authConfig ?? auth?.config;
+    if (config == null || auth == null) _noReconfirmation();
+    final login = LegacyOwnerLogin.read(
+      values[CommunityAuthService.sessionKey],
+      config,
+    );
+    final direct = DirectKakaoOwner.acceptedMarker(values);
+    final prefsMember = prefsRead.settings[DirectKakaoOwner.prefsMemberIdKey];
+    if (login == null ||
+        login.tag != null ||
+        !reconfirmationMatch(reconfirmationUuid, login.sessionId) ||
+        direct == null ||
+        direct.member != login.member ||
+        (prefsMember != null && prefsMember != direct.member) ||
+        personal.member != direct.member) {
+      _noReconfirmation(ReconfirmationLocalFailure.account);
+    }
+    final inspection = await auth.inspectSharedSessionForOwnerChange();
+    if (inspection.identityPending ||
+        inspection.kind != SharedSessionKind.legacy ||
+        inspection.ownerId != login.owner ||
+        inspection.kakaoMemberId != login.member ||
+        inspection.projectNamespace != login.project ||
+        DateTime.tryParse(
+              inspection.connectedAt ?? '',
+            )?.toUtc().toIso8601String() !=
+            login.connectedAt) {
+      _noReconfirmation();
+    }
+    final history = inspection.history.map((row) => row.values).toList();
+    final official = await StandaloneAuthService.storedSession();
+    final officialEpoch = prefsRead.settings[AppPrefsKeys.officialSessionEpoch];
+    if (official == null ||
+        !official.ready ||
+        official.username != username ||
+        official.epoch != (officialEpoch ?? '') ||
+        (officialEpoch != null && officialEpoch is! String)) {
+      _noReconfirmation(ReconfirmationLocalFailure.account);
+    }
+    final dataset = datasetKeyForOfficialId(username);
+    final target = sha256
+        .convert(utf8.encode(username.trim().toLowerCase()))
+        .toString();
+    if (username.trim().isEmpty) _noReconfirmation();
+    final connection = jsonDecode(values['community_connection_v1'] ?? 'null');
+    final db = await openAppDatabase(
+      shared,
+      readOnly: true,
+      singleInstance: false,
+    );
+    try {
+      final sql = await OwnerLegacyIntakeReader._readSnapshot(db, (tx) async {
+        final result = await readReconfirmationSql(
+          tx,
+          login: login,
+          dataset: dataset,
+          target: target,
+        );
+        final b = result.binding;
+        if (!reconfirmationKeys(connection, {
+              'v',
+              'connection_id',
+              'connection_secret',
+              'dataset_key',
+              'project_namespace',
+              'writer_epoch',
+            }) ||
+            connection is! Map ||
+            connection['v'] is! int ||
+            connection['v'] != 1 ||
+            connection['connection_id'] != b.connection ||
+            connection['dataset_key'] != b.dataset ||
+            connection['project_namespace'] != login.project ||
+            connection['writer_epoch'] is! int ||
+            connection['writer_epoch'] != b.epoch ||
+            connection['connection_secret'] is! String ||
+            (connection['connection_secret'] as String).trim().isEmpty ||
+            reconfirmationDigest('history', history) !=
+                result.original['history']) {
+          _noReconfirmation();
+        }
+        return result;
+      });
+      if (authRevision != auth.accountIdentityRevision ||
+          credentials != StandaloneAuthService.credentialGeneration ||
+          !identical(auth, CommunityAuthService.configuredProvider) ||
+          await DatabaseFiles.identity(File(personalPath)) !=
+              personal.identity) {
+        _noReconfirmation(ReconfirmationLocalFailure.account);
+      }
+      return ReconfirmationLocalSnapshot._(
+        username: username,
+        login: login,
+        authRevision: authRevision!,
+        credentialGeneration: credentials,
+        personalIdentity: personal.identity!,
+        externalDigest: reconfirmationDigest('external', [
+          prefsRead.settings,
+          prefsRev,
+          prefs.get(AppPrefsKeys.sharingHadValidConsent),
+          prefs.get(UserActionNotifier.prefsWriterSuperseded),
+          update,
+          [direct.member, direct.nonce, personal.member],
+          for (final key
+              in values.keys
+                  .where(
+                    (key) =>
+                        key.startsWith('community_') &&
+                        key != CommunityAuthService.sessionKey,
+                  )
+                  .toList()
+                ..sort())
+            [key, values[key]],
+        ]),
+        sql: sql,
+      );
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// Called only within the recorder's existing-file write transaction.
+  Future<void> recordReconfirmationInTransaction(
+    Transaction tx, {
+    required ReconfirmationLocalSnapshot baseline,
+    required ReconfirmationRecord record,
+    required bool Function() fresh,
+  }) async {
+    final observed = await readReconfirmationSql(
+      tx,
+      login: baseline.login,
+      dataset: baseline.sql.binding.dataset,
+      target: baseline.sql.subject['target'] as String,
+    );
+    const changed = AuthFenceWait('reconfirmation_changed');
+    final original = Map<String, Object?>.of(observed.original)
+      ..remove('history');
+    final storedBaseline = record.fields['baseline'] as Map;
+    if (!fresh() ||
+        observed.digest != baseline.sql.digest ||
+        storedBaseline['sql'] != observed.digest ||
+        storedBaseline['external'] != baseline.externalDigest ||
+        record.subject['login'] != baseline.loginDigest ||
+        controlV2Canonical(record.original) != controlV2Canonical(original) ||
+        observed.subject.entries.any((e) => e.value != record.subject[e.key])) {
+      throw changed;
+    }
+    if (observed.approval case final String existing) {
+      if (ReconfirmationRecord.parse(existing).encoded == record.encoded) {
+        return;
+      }
+      throw const AuthFenceWait('reconfirmation_conflict');
+    }
+    await tx.insert('meta', {
+      'key': reconfirmationKey,
+      'value': record.encoded,
+    });
+    if (!fresh()) throw changed;
+  }
+
+  /// The same projection is read under the final write transaction by the
+  /// recorder. It excludes only independent Cloud retry/probe accounting and
+  /// the approval under CAS.
+  Future<ReconfirmationSqlSnapshot> readReconfirmationSql(
+    DatabaseExecutor db, {
+    required LegacyOwnerLogin login,
+    required String dataset,
+    required String target,
+  }) async {
+    final meta = <String, String>{};
+    for (final row in await db.query('meta', columns: ['key', 'value'])) {
+      final key = row['key'], value = row['value'];
+      if (key is! String || value is! String || meta.containsKey(key)) {
+        _noReconfirmation();
+      }
+      meta[key] = value;
+    }
+    final tables = [
+      for (final row in await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+      ))
+        row['name'] as String,
+    ];
+    if (tables.any(
+      (table) =>
+          table != 'android_metadata' &&
+          !knownCommunityTablesForIntake.contains(table),
+    )) {
+      _noReconfirmation();
+    }
+    final leaseRows = await readLegacyProducerLeases(db);
+    final inventory = await readLegacyProducerRows(
+      db,
+      meta: meta,
+      tables: tables,
+      knownMeta: _knownAdoptionMeta,
+      leases: leaseRows,
+      knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+    );
+    const absent = RecoveryIntakeReadStatus.absent;
+    if (inventory.writers.pending != absent ||
+        inventory.unclassified != absent ||
+        [
+          inventory.writers.receipt,
+          inventory.writers.access,
+          inventory.writers.journal,
+          inventory.writers.recovery,
+          inventory.writers.neutral,
+          inventory.sharedJournal,
+          inventory.sharedAccessEvidence,
+          inventory.recoveryHistory,
+        ].any(
+          (s) =>
+              s == RecoveryIntakeReadStatus.malformed ||
+              s == RecoveryIntakeReadStatus.unreadable,
+        )) {
+      _noReconfirmation();
+    }
+    for (final table in [
+      'auth_authority',
+      'auth_transition_preparation',
+      'campaign_attempts',
+      legacyChallengeTable,
+    ]) {
+      if (tables.contains(table) &&
+          (await db.rawQuery('SELECT 1 FROM $table LIMIT 1')).isNotEmpty) {
+        _noReconfirmation(ReconfirmationLocalFailure.pending);
+      }
+    }
+    if (meta.keys.any(
+          (key) =>
+              const {
+                'revoke_pending',
+                'legacy_reset',
+                'consent_record_pending_v1',
+                'community_auth_generation',
+                'kakao_unlink_asked',
+                'kakao_unlink_retry_at',
+                'writer_reconnect_pending_v1',
+                'creation_receipt',
+                'control_creation_v1',
+                'client_upgrade_required',
+              }.contains(key) ||
+              key.startsWith('ownership_upload:') ||
+              key.startsWith('pc_import_current:') ||
+              key.startsWith('deletion_pending:'),
+        ) ||
+        (leaseRows ?? []).any(
+          (row) => const {
+            'revoke',
+            'auth_refresh',
+            'v3-attestation',
+          }.contains(row['name']),
+        )) {
+      _noReconfirmation(ReconfirmationLocalFailure.pending);
+    }
+
+    final fenceRaw = meta[reconfirmationFenceKey];
+    final fence = jsonDecode(fenceRaw ?? 'null');
+    if (!reconfirmationKeys(fence, {
+          'v',
+          'change_id',
+          'target_digest',
+          'remote_disposition',
+          'remote_scopes',
+          'external_stamp',
+          'fenced_sql_stamp',
+        }) ||
+        fence is! Map ||
+        fence['v'] is! int ||
+        fence['v'] != 1 ||
+        !reconfirmationMatch(reconfirmationV4, fence['change_id']) ||
+        fence['remote_disposition'] != 'pending' ||
+        !reconfirmationMatch(reconfirmationHash, fence['external_stamp']) ||
+        !reconfirmationMatch(reconfirmationHash, fence['fenced_sql_stamp'])) {
+      _noReconfirmation();
+    }
+    if (fence['target_digest'] != target) {
+      _noReconfirmation(ReconfirmationLocalFailure.account);
+    }
+    final scopes = fence['remote_scopes'];
+    if (scopes is! List || scopes.length != 1) _noReconfirmation();
+    final scope = scopes.single;
+    if (!reconfirmationKeys(scope, {
+          'owner',
+          'namespace',
+          'context',
+          'history',
+        }) ||
+        scope is! Map ||
+        scope['owner'] != login.owner ||
+        scope['namespace'] != login.project) {
+      _noReconfirmation();
+    }
+    final receipts = meta.keys.where(
+      (k) => k.startsWith(reconfirmationReceiptPrefix),
+    );
+    final receiptKey = receipts.singleOrNull;
+    if (receiptKey == null ||
+        !validLegacyOfficialChangeReceipt(receiptKey, meta[receiptKey])) {
+      _noReconfirmation();
+    }
+    final receipt = jsonDecode(meta[receiptKey]!) as Map;
+    final effects = receipt['effects'] as List;
+    final rawWork = meta['work_generation'];
+    final rawSource = meta['source_generation'];
+    final local = meta['local_dataset_id'];
+    final incarnation = meta['db_incarnation'];
+    final denial = meta['access_denial_revision_v1'];
+    if (!reconfirmationMatch(reconfirmationUuid, local) ||
+        (incarnation != null &&
+            !reconfirmationMatch(reconfirmationUuid, incarnation)) ||
+        !reconfirmationGeneration(rawWork) ||
+        !reconfirmationGeneration(rawSource) ||
+        denial == null ||
+        !reconfirmationGeneration(denial) ||
+        denial == '0' ||
+        meta['access_explicit_denial_v1'] != 'kakao_required' ||
+        receipt['generation'] != (rawWork ?? '0') ||
+        receipt['operation_id'] == fence['change_id'] ||
+        effects.length != 1 ||
+        effects.single['effect'] != 'deactivated' ||
+        effects.single['before_dataset'] != local ||
+        effects.single['after_dataset'] != local) {
+      _noReconfirmation();
+    }
+    final before = effects.single['before'] as Map?;
+    final after = effects.single['after'] as Map;
+    final stored = (await db.query('context')).singleOrNull;
+    if (before == null ||
+        before['state'] != 'active' ||
+        controlV2Canonical(before) != controlV2Canonical(scope['context']) ||
+        stored == null ||
+        stored['state'] != 'inactive' ||
+        stored['inactive_reason'] != 'gate:kakao_required' ||
+        controlV2Canonical(stored) !=
+            controlV2Canonical({
+              ...after,
+              'inactive_reason': 'gate:kakao_required',
+            })) {
+      _noReconfirmation();
+    }
+    final fp = normalContributor(login.owner);
+    final connection = stored['connection_id'];
+    final grant = stored['consent_grant_id'];
+    final epoch = stored['writer_epoch'];
+    final app = stored['source_app'];
+    final mode = stored['source_mode'];
+    final policy = stored['policy_version'];
+    final policyHash = stored['consent_text_sha256'];
+    if (stored['contributor_fingerprint'] != fp ||
+        stored['dataset_key'] != dataset ||
+        !reconfirmationMatch(reconfirmationUuid, connection) ||
+        !reconfirmationMatch(reconfirmationUuid, grant) ||
+        epoch is! int ||
+        epoch < 1 ||
+        app != 'safetyreport-mobile' ||
+        mode != 'standalone' ||
+        policy is! String ||
+        policy.trim().isEmpty ||
+        !reconfirmationMatch(reconfirmationHash, policyHash)) {
+      _noReconfirmation();
+    }
+    if (meta['dataset_history'] case final String history) {
+      final parsed = jsonDecode(history);
+      if (parsed is! List || parsed.isNotEmpty) _noReconfirmation();
+    }
+    final scopeHistory = scope['history'];
+    final expectedHistory = {
+      'account': fp,
+      'member': login.member,
+      'grant': grant,
+      'dataset': dataset,
+    };
+    if (scopeHistory is! List ||
+        scopeHistory.isEmpty ||
+        scopeHistory.any(
+          (row) =>
+              controlV2Canonical(row) != controlV2Canonical(expectedHistory),
+        )) {
+      _noReconfirmation();
+    }
+    final captureOrigin = meta['sharing_capture_origin_v1'];
+    if (captureOrigin != null) {
+      final origin = LocalCaptureOrigin.tryParse(jsonDecode(captureOrigin));
+      if (origin == null ||
+          !origin.isKnownGrant ||
+          origin.ownerId != fp ||
+          origin.consentGrantId != grant ||
+          origin.datasetKey != dataset ||
+          origin.localDatasetId != local ||
+          origin.dbIncarnation != incarnation ||
+          (origin.connectionId != null && origin.connectionId != connection) ||
+          (origin.writerEpoch != null && origin.writerEpoch != epoch)) {
+        _noReconfirmation(ReconfirmationLocalFailure.pending);
+      }
+    }
+    if (meta.keys
+        .where((k) => k.startsWith('v3_activation:'))
+        .any((k) => k != 'v3_activation:${login.owner}/$dataset')) {
+      _noReconfirmation();
+    }
+    final journal = await db.rawQuery('''
+      SELECT local_dataset_id, project_namespace, contributor_fingerprint,
+             dataset_key, connection_id, consent_grant_id, writer_epoch,
+             COUNT(*) AS count
+      FROM source_journal
+      GROUP BY local_dataset_id, project_namespace, contributor_fingerprint,
+               dataset_key, connection_id, consent_grant_id, writer_epoch
+    ''');
+    if (journal.length != 1) _noReconfirmation();
+    final row = journal.single;
+    if (row['local_dataset_id'] != local ||
+        row['project_namespace'] != login.project ||
+        row['contributor_fingerprint'] != fp ||
+        row['dataset_key'] != dataset ||
+        row['connection_id'] != connection ||
+        row['consent_grant_id'] != grant ||
+        row['writer_epoch'] != epoch) {
+      _noReconfirmation();
+    }
+    final bytes = (await db.rawQuery(
+      '''
+      SELECT key, CAST(key AS BLOB) AS key_bytes, CAST(value AS BLOB) AS value_bytes
+      FROM meta WHERE key IN (?, ?)
+    ''',
+      [reconfirmationFenceKey, receiptKey],
+    )).toList();
+    if (bytes.length != 2) _noReconfirmation();
+    final fenceBytes = bytes.singleWhere(
+      (row) => row['key'] == reconfirmationFenceKey,
+    );
+    final receiptBytes = bytes.singleWhere((row) => row['key'] == receiptKey);
+    String hash(Object? raw) =>
+        raw is List<int> ? sha256.convert(raw).toString() : _noReconfirmation();
+    return ReconfirmationSqlSnapshot._(
+      binding: (
+        owner: login.owner,
+        dataset: dataset,
+        connection: connection as String,
+        grant: grant as String,
+        epoch: epoch,
+        sourceApp: app as String,
+        sourceMode: mode as String,
+        policy: policy,
+        policyHash: policyHash as String,
+      ),
+      original: {
+        'change_id': fence['change_id'],
+        'operation_id': receipt['operation_id'],
+        'fence': hash(fenceBytes['value_bytes']),
+        'receipt_key': hash(receiptBytes['key_bytes']),
+        'receipt': hash(receiptBytes['value_bytes']),
+        'scope': reconfirmationDigest('scope', [scope, stored]),
+        'history': reconfirmationDigest('history', scopeHistory),
+      },
+      subject: {
+        'target': target,
+        'dataset': dataset,
+        'local_dataset': local,
+        'db_incarnation': incarnation,
+        'work_generation': rawWork,
+        'source_generation': rawSource,
+        'journal': reconfirmationDigest('journal', row),
+      },
+      digest: reconfirmationDigest('sql', [
+        {
+          for (final entry in meta.entries)
+            if (entry.key != reconfirmationKey &&
+                !entry.key.startsWith('cloud_availability:'))
+              entry.key: entry.value,
+        },
+        tables,
+        stored,
+        journal,
+        [
+          for (final row in leaseRows ?? [])
+            if (!(row['name'] as String).startsWith('cloud_availability:')) row,
+        ],
+      ]),
+      approval: meta[reconfirmationKey],
+    );
+  }
+}

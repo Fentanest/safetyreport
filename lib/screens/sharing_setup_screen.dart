@@ -19,6 +19,7 @@ import '../community/community_store.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
+import '../community/reconfirmation/official_account_reconfirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
@@ -38,6 +39,8 @@ import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
+import 'sharing_reconfirmation_view.dart';
+import 'settings_screen.dart';
 
 class SharingSetupScreen extends StatefulWidget {
   const SharingSetupScreen({
@@ -54,6 +57,10 @@ class SharingSetupScreen extends StatefulWidget {
     this.officialUsername,
     this.recordConsent,
     this.localOwner,
+    this.reconfirmation,
+    this.reconfirmationCandidate,
+    this.openOfficialLogin,
+    this.openNormalSharing = false,
   });
 
   static Future<void> open(BuildContext context, {WidgetBuilder? builder}) =>
@@ -61,6 +68,10 @@ class SharingSetupScreen extends StatefulWidget {
         MaterialPageRoute(builder: builder ?? (_) => const SharingSetupScreen()),
       );
 
+  final OfficialAccountReconfirmation? reconfirmation;
+  final ReconfirmationCandidate? reconfirmationCandidate;
+  final VoidCallback? openOfficialLogin;
+  final bool openNormalSharing;
   final CommunityGate? gate;
   final CommunityAuthService? auth;
   final DirectKakaoOwner? localOwner;
@@ -150,12 +161,32 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   static const _bindingChanged = '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.';
   static const _localOwnerMismatch = '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.';
 
+  OfficialAccountReconfirmation? _reconfirmation;
+  ReconfirmationCandidate? _reconfirmationCandidate;
+  bool _readingReconfirmation = true;
+
+  Future<void> _readReconfirmation() async {
+    _reconfirmation = widget.reconfirmation;
+    _reconfirmationCandidate = widget.reconfirmationCandidate;
+    if (_reconfirmation == null && !widget.openNormalSharing &&
+        widget.auth == null && widget.officialUsername == null) {
+      final provider = context.read<ReportProvider?>();
+      if (provider != null) {
+        _reconfirmation = OfficialAccountReconfirmation(provider: provider);
+        _reconfirmationCandidate = await _reconfirmation?.candidate();
+      }
+    }
+    if (!mounted) return;
+    setState(() => _readingReconfirmation = false);
+    _onAuthChanged();
+  }
+
   @override
   void initState() {
     super.initState();
     _auth.state.addListener(_onAuthChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _onAuthChanged();
+      if (mounted) unawaited(_readReconfirmation());
     });
   }
 
@@ -169,6 +200,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   void _onAuthChanged() {
+    if (_readingReconfirmation || _reconfirmationCandidate != null) return;
     final phase = _auth.state.value.phase;
     if (_approvedScope != null && _checkedCandidate == null &&
         (phase == CommunityAccountPhase.reauthRequired ||
@@ -1199,6 +1231,53 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final recovery = _reconfirmationCandidate;
+    if (_readingReconfirmation || recovery != null) {
+      return Scaffold(
+        appBar: AppBar(title: const Text('지도에 자료 공유하기')),
+        body: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(24),
+            child: recovery == null
+                ? const LinearProgressIndicator()
+                : SharingReconfirmationView(
+                    maskedUsername: recovery.maskedUsername,
+                    confirm: (current) => _reconfirmation!.confirm(
+                      recovery,
+                      current: current,
+                      chooseMethod: (talk) => current()
+                          ? localOwnerInteraction(context).chooseMethod(talk)
+                          : Future.value(),
+                    ),
+                    reload: () async {
+                      final next = await _reconfirmation!.candidate();
+                      if (!mounted || next == null) return false;
+                      setState(() => _reconfirmationCandidate = next);
+                      return true;
+                    },
+                    openSharing: () => SharingSetupScreen.open(
+                      context,
+                      builder: (_) => const SharingSetupScreen(openNormalSharing: true),
+                    ),
+                    openSupport: () => launchUrl(
+                      Uri.parse(SupportLinks.issueList),
+                      mode: LaunchMode.externalApplication,
+                    ),
+                    openOfficialLogin: widget.openOfficialLogin == null
+                        ? () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(builder: (_) => const SettingsScreen(
+                              openReloginOnStart: true,
+                            )),
+                          )
+                        : () {
+                            widget.openOfficialLogin!();
+                            Navigator.maybePop(context);
+                          },
+                  ),
+          ),
+        ),
+      );
+    }
     // 진행값이 실제로 있을 때만 진행 화면을 보인다. scope만 있거나 서버 허용만으로는
     // "공유하고 있어요."를 보이지 않는다(가짜 성공 금지, P2-1).
     final showProgress = _progress != null;

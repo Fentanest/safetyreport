@@ -4,6 +4,12 @@ import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
 import '../ownership/upload_gate.dart';
 import '../community_store.dart' show newUuidV4;
+import '../campaign/control/control_v2_codec.dart';
+import '../ownership/admission.dart' show AccountUploadControl;
+import '../v3/capability.dart';
+import '../reconfirmation/reconfirmation_record.dart' show reconfirmationUtc;
+import '../update_requirement.dart';
+import '../v3/normal_observation.dart' show normalContributor;
 import 'dart:async';
 import 'dart:io' show IOException;
 import 'dart:math' show max;
@@ -20,7 +26,10 @@ import 'package:http/http.dart' as http;
 
 import '../../services/app_version.dart';
 import 'community_client_rules.dart';
+import 'gate_state.dart' show communityGateFreshMaxAge;
 import 'kakao_unlink_signal.dart';
+
+part 'reconfirmation_status.dart';
 
 /// `community-account` 함수 REST 클라이언트 (`contracts/community-ingest/account-api.md`).
 ///
@@ -395,11 +404,19 @@ class CommunityAccountClient {
     Map<String, Object?> body,
     String accessToken, {
     void Function()? onSubmitted,
+    void Function(http.Response)? onResponse,
+    Future<bool> Function()? current,
+    Map<String, String> extraHeaders = const {},
+    bool followRedirects = true,
   }) => _postAbsolute(
     'community-account/$action',
     {'protocol': 1, ...body},
     accessToken,
     onSubmitted: onSubmitted,
+    onResponse: onResponse,
+    current: current,
+    extraHeaders: extraHeaders,
+    followRedirects: followRedirects,
   );
 
   Future<Map<String, Object?>> _postAbsolute(
@@ -408,6 +425,10 @@ class CommunityAccountClient {
     String accessToken, {
     int? maxResponseBytes,
     void Function()? onSubmitted,
+    void Function(http.Response)? onResponse,
+    Future<bool> Function()? current,
+    Map<String, String> extraHeaders = const {},
+    bool followRedirects = true,
   }) async {
     final changesStatus = StatusReadCache.changesStatus(route);
     if (changesStatus) statusReads?.invalidate();
@@ -426,11 +447,13 @@ class CommunityAccountClient {
           route: route,
           body: body,
           jsonEncoding: true,
-          extraHeaders: version,
+          extraHeaders: {...version, ...extraHeaders},
+          followRedirects: followRedirects,
         ),
         timeout: timeout,
         onActual: onActualRequest,
         onSubmitted: onSubmitted,
+        current: current,
       );
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
         throw const CommunityAccountError(
@@ -441,6 +464,7 @@ class CommunityAccountClient {
       if (res.statusCode == 401 || res.statusCode == 403) {
         statusReads?.invalidate();
       }
+      onResponse?.call(res);
       return _decode(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),

@@ -1226,6 +1226,117 @@ class CommunityAuthService implements SharedScopeSessionReader {
   SharingRecoveryCandidate? _recoveryCandidate;
   bool _recoveryPreparing = false;
 
+  /// Verify the existing untagged session without installing a new login.
+  /// Authorizes exactly one scoped read, plus a single same-session refresh
+  /// when the stored bearer is expiring or the user lookup rejects it.
+  Future<({ReconfirmationStatus status, DateTime expiresAt, Future<bool> Function() sessionCurrent})>
+  readReconfirmationStatus({
+    required LegacyOwnerLogin login,
+    required KakaoOwnerCandidate direct,
+    required ReconfirmationBinding binding,
+    required Future<bool> Function() current,
+    void Function(Future<http.Response>)? onActualRequest,
+  }) async {
+    bool matches(String? raw) {
+      final observed = LegacyOwnerLogin.read(raw, config);
+      return observed != null && login.sessionId != null && login.tag == null &&
+          observed.sessionId == login.sessionId &&
+          observed.tag == null && observed.owner == login.owner &&
+          observed.connectedAt == login.connectedAt &&
+          observed.member == login.member && observed.project == login.project;
+    }
+
+    Future<bool> sameScope() async =>
+        await current() && await direct.isCurrent() &&
+        matches(await _storage.read(key: sessionKey));
+    const changed = AuthFenceWait('reconfirmation_session_changed');
+    if (direct.credential.memberId != login.member ||
+        binding.owner != login.owner || !await sameScope()) {
+      throw changed;
+    }
+    var refreshed = false;
+    Future<void> refresh(String? rejected) async {
+      if (refreshed) throw changed;
+      refreshed = true;
+      final result = await _sessionLatch.run(() => _refreshLock(() async {
+        if (!await sameScope()) throw changed;
+        return _refreshLocked(
+          rejected, reconfirmation: matches, onActual: onActualRequest,
+          current: sameScope,
+        );
+      }));
+      if (result.status != CommunityTokenStatus.ok || !await sameScope()) {
+        throw const CommunityKakaoIdUnavailable();
+      }
+    }
+
+    final initial = await _readSession();
+    if (initial == null) throw changed;
+    final expiry = _reconfirmationExpiry(initial);
+    if (expiry == null || expiry.difference(_now()) <= refreshMargin) {
+      await refresh(initial.accessToken);
+    }
+    final reader = ReconfirmationStatusReader(
+      origin: config.supabaseUrl,
+      publicKey: config.publishableKey,
+      client: _client,
+      timeout: _timeout,
+      onActualRequest: onActualRequest,
+    );
+    while (true) {
+      final session = await _readSession();
+      if (session == null || !await sameScope()) throw changed;
+      final bearer = session.accessToken;
+      final expiry = _reconfirmationExpiry(session);
+      if (expiry == null || !expiry.isAfter(_now())) throw changed;
+      Future<bool> bearerCurrent() async =>
+          expiry.isAfter(_now()) && await sameScope() &&
+          (await _readSession())?.accessToken == bearer;
+      final response = await _viaEgress(
+        'GET', config.authUri('user'), const {}, bearer,
+        current: bearerCurrent, onActual: onActualRequest, followRedirects: false,
+      );
+      if (response.statusCode == 401 && !refreshed) {
+        await refresh(bearer);
+        continue;
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        throw const ReconfirmationStatusRejected(ReconfirmationStatusFailure.account);
+      }
+      if (response.statusCode != 200) {
+        throw const CommunityKakaoIdUnavailable();
+      }
+      final verified = _User.parse(_body(response), expectedKakaoId: login.member);
+      if (verified.id != login.owner || verified.kakaoId != login.member) {
+        throw const ReconfirmationStatusRejected(ReconfirmationStatusFailure.account);
+      }
+      if (!await bearerCurrent()) throw changed;
+      try {
+        final result = await reader.read(
+          bearer: bearer, binding: binding, current: bearerCurrent,
+        );
+        return (status: result, expiresAt: expiry, sessionCurrent: bearerCurrent);
+      } on CommunityAccountError catch (error) {
+        if (error.httpStatus != 401 || refreshed) rethrow;
+        await refresh(bearer);
+      }
+    }
+  }
+
+  static DateTime? _reconfirmationExpiry(_StoredSession session) {
+    try {
+      final claims = jsonDecode(utf8.decode(base64Url.decode(
+        base64Url.normalize(session.accessToken.split('.')[1]),
+      )));
+      final exp = claims is Map ? claims['exp'] : null;
+      if (exp is! int || exp <= 0 || exp > 8640000000000) return null;
+      final jwtExpiry = DateTime.fromMillisecondsSinceEpoch(exp * 1000, isUtc: true);
+      return jwtExpiry.isBefore(session.expiresAt) ? jwtExpiry : session.expiresAt;
+    } on FormatException {
+      return null;
+    }
+  }
+
   Future<SharingRecoveryCandidate?> prepareSharingRecovery({
     required KakaoOwnerCandidate direct,
     required bool Function() screen,
@@ -2054,21 +2165,38 @@ class CommunityAuthService implements SharedScopeSessionReader {
     return s.expiresAt.difference(_now()) > refreshMargin;
   }
 
-  Future<CommunityTokenResult> _refreshLocked(String? rejected) async {
+  Future<CommunityTokenResult> _refreshLocked(
+    String? rejected, {
+    bool Function(String?)? reconfirmation,
+    Future<bool> Function()? current,
+    void Function(Future<http.Response>)? onActual,
+  }) async {
+    if (reconfirmation != null &&
+        !reconfirmation(await _storage.read(key: sessionKey))) {
+      throw const AuthFenceWait('reconfirmation_session_changed');
+    }
     final s = await _readSession();
     if (s == null || s.reauthRequired) return _fromCurrent(s);
-    if (_hasForeignIssuer(s)) return _retireForeignSessionLocked();
+    if (_hasForeignIssuer(s)) {
+      if (reconfirmation != null) {
+        throw const AuthFenceWait('reconfirmation_session_changed');
+      }
+      return _retireForeignSessionLocked();
+    }
     if (_freshEnough(s, rejected)) {
       return CommunityTokenResult(CommunityTokenStatus.ok, s.accessToken);
     }
     final forced = rejected != null;
     final now = _now();
-    final stillValid = !forced && s.expiresAt.isAfter(now);
+    final stillValid = reconfirmation == null && !forced && s.expiresAt.isAfter(now);
     http.Response res;
     try {
-      res = await _post(
+      res = await _viaEgress(
+        'POST',
         config.authUri('token', {'grant_type': 'refresh_token'}),
         {'refresh_token': s.refreshToken},
+        null,
+        current: current, onActual: onActual, followRedirects: reconfirmation == null,
       );
     } catch (_) {
       return stillValid
@@ -2095,18 +2223,21 @@ class CommunityAuthService implements SharedScopeSessionReader {
           current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
+      final next = s.copyWith(
+        accessToken: t.access,
+        refreshToken: t.refresh,
+        expiresAt: t.expiresAt,
+      ).encode();
+      if (reconfirmation != null &&
+          (!reconfirmation(current.encode()) || !reconfirmation(next))) {
+        throw const AuthFenceWait('reconfirmation_session_changed');
+      }
       // 회전된 access+refresh 를 한 번에 저장.
-      await _storage.write(
-        key: sessionKey,
-        value: s
-            .copyWith(
-              accessToken: t.access,
-              refreshToken: t.refresh,
-              expiresAt: t.expiresAt,
-            )
-            .encode(),
-      );
+      await _storage.write(key: sessionKey, value: next);
       return CommunityTokenResult(CommunityTokenStatus.ok, t.access);
+    }
+    if (reconfirmation != null) {
+      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
     }
     if (_isInvalidGrant(res)) {
       final current = await _readSession();
@@ -2587,8 +2718,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
     String method,
     Uri uri,
     Map<String, Object?> body,
-    String? bearer,
-  ) async {
+    String? bearer, {
+    Future<bool> Function()? current,
+    void Function(Future<http.Response>)? onActual,
+    bool followRedirects = true,
+  }) async {
     final route =
         '${uri.path.replaceFirst(RegExp(r'^/'), '')}${uri.hasQuery ? '?${uri.query}' : ''}';
     final kind = RoutePolicy.classify(route);
@@ -2601,6 +2735,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         publicKey: config.publishableKey,
         accessToken: bearer,
         timeout: _timeout,
+        current: current,
+        onActual: onActual,
         packet: FrozenPacket(
           kind: kind,
           route: route,
@@ -2609,6 +2745,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
           jsonEncoding: true,
           anonymous: bearer == null,
           extraHeaders: const {'Accept': 'application/json'},
+          followRedirects: followRedirects,
         ),
       );
     } finally {

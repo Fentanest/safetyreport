@@ -27,7 +27,7 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
   void Function()? onSubmitted,
 }) async {
   final base = origin.replaceFirst(RegExp(r'/+$'), '');
-  final cloud = CloudAvailability.shared;
+  final cloud = CloudAvailability.forEgress;
   final route = packet.route.startsWith('auth/')
       ? '$base/${packet.route}'
       : '$base/functions/v1/${packet.route}';

@@ -682,6 +682,24 @@ class StandaloneApiService {
     return jsonDecode(res.body) as Map<String, dynamic>;
   }
 
+  /// Use one authenticated portal response without cached list totals.
+  static Future<void> verifyCurrentOfficialAccount(
+    OfficialCredentialScope scope,
+  ) async {
+    await StandaloneAuthService.checkNativeScope(scope);
+    final data = await _fetchWindowPage(listWindows(DateTime.now()).first, 1, 1);
+    final total = ListInventory.readTotal(data);
+    if ((data['result'] as List).length != (total == 0 ? 0 : 1)) {
+      throw const FormatException('official_account_list_invalid');
+    }
+    await StandaloneAuthService.checkNativeScope(scope);
+    final session = await StandaloneAuthService.storedSession();
+    if (session == null || !session.ready || session.username != scope.username ||
+        session.epoch != scope.epoch) {
+      throw const FormatException('official_account_session_changed');
+    }
+  }
+
   static Future<List<int>> _refreshWindowTotals(
     List<({String from, String to})> windows,
     String key,

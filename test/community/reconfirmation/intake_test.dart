@@ -1,0 +1,570 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+const _origin = 'https://fixture.example';
+const _user = 'fixture_user';
+const _member = '12345';
+const _owner = '550e8400-e29b-41d4-a716-446655440000';
+const _local = '8f0cb022-70e1-43c5-8425-121609431017';
+const _connection = '2ae9cc75-a4eb-41f1-a7ec-cc5ed80d88c8';
+const _grant = 'e6e2fbb3-04ae-49b3-8ab0-1be4b4738152';
+const _change = '4fbe1e31-4043-4efd-ae9a-01ae6cbfca11';
+const _operation = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const _receiptKey = '$reconfirmationReceiptPrefix$_operation';
+const _install = 'd02a5e21-7b39-4b86-8ffb-f2a69069251c';
+const _session = 'be24186f-12bf-4fe3-b8bb-be42d145cd8a';
+const _time = '2026-11-26T01:00:00.000Z';
+final _hash = 'a' * 64;
+final _dataset = datasetKeyForOfficialId(_user);
+final _fp = normalContributor(_owner);
+final _project = sha256
+    .convert(utf8.encode(_origin))
+    .toString()
+    .substring(0, 16);
+final _history = {
+  'account': _fp,
+  'member': _member,
+  'grant': _grant,
+  'dataset': _dataset,
+};
+
+Map<String, Object?> _context() => {
+  'id': 1,
+  'state': 'active',
+  'inactive_reason': null,
+  'contributor_fingerprint': _fp,
+  'dataset_key': _dataset,
+  'connection_id': _connection,
+  'writer_epoch': 5,
+  'consent_grant_id': _grant,
+  'policy_version': 'policy',
+  'consent_text_sha256': _hash,
+  'source_app': 'safetyreport-mobile',
+  'source_mode': 'standalone',
+  'verified_at': _time,
+};
+
+Map<String, Object?> _fence() => {
+  'v': 1,
+  'change_id': _change,
+  'target_digest': sha256.convert(utf8.encode(_user)).toString(),
+  'remote_disposition': 'pending',
+  'remote_scopes': [
+    {
+      'owner': _owner,
+      'namespace': _project,
+      'context': _context(),
+      'history': [_history],
+    },
+  ],
+  'external_stamp': _hash,
+  'fenced_sql_stamp': _hash,
+};
+
+Map<String, Object?> _receipt() => {
+  'v': 1,
+  'operation_id': _operation,
+  'owner': _install,
+  'generation': '0',
+  'effects': [
+    {
+      'effect': 'deactivated',
+      'before': _context(),
+      'after': {
+        ..._context(),
+        'state': 'inactive',
+        'inactive_reason': 'official_account_change',
+      },
+      'before_dataset': _local,
+      'after_dataset': _local,
+    },
+  ],
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory directory;
+  late String personal, shared;
+  late Database db;
+  late OwnerLegacyIntakeReader reader;
+  late Map<String, String> secure;
+  late Map<String, Object> prefs;
+  var sealKey = 'installation-one';
+
+  Future<void> meta(String key, String value) => db.insert('meta', {
+    'key': key,
+    'value': value,
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+  Future<ReconfirmationLocalSnapshot> read() =>
+      reader.readReconfirmation(shared, personal, _user);
+
+  Future<ReconfirmationRecord> seal(
+    ReconfirmationLocalSnapshot local,
+    String id, {
+    String? filesDigest,
+  }) {
+    final original = Map<String, Object?>.of(local.sql.original)
+      ..remove('history');
+    return ReconfirmationRecord.seal({
+      'v': 1,
+      'purpose': reconfirmationKey,
+      'confirmation_id': id,
+      'action': 'keep_current_connection',
+      'confirmed_at': _time,
+      'original': original,
+      'subject': {
+        ...local.sql.subject,
+        'installation': _install,
+        'files': filesDigest ?? _hash,
+        'personal': _hash,
+        'login': local.loginDigest,
+      },
+      'baseline': {'external': local.externalDigest, 'sql': local.sql.digest},
+      'server': {
+        'origin': _hash,
+        'connection': _hash,
+        'permissions': _hash,
+        'server_time': _time,
+        'received_at': _time,
+        'session': local.loginDigest,
+      },
+    });
+  }
+
+  Future<void> commit(
+    ReconfirmationLocalSnapshot source,
+    ReconfirmationRecord record, {
+    bool Function()? fresh,
+  }) => db.transaction(
+    (tx) => reader.recordReconfirmationInTransaction(
+      tx,
+      baseline: source,
+      record: record,
+      fresh: fresh ?? () => true,
+    ),
+    exclusive: true,
+  );
+
+  setUpAll(() {
+    sqfliteFfiInit();
+    databaseFactory = databaseFactoryFfi;
+  });
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp(
+      'sr_reconfirmation_fixture_',
+    );
+    personal = '${directory.path}/standalone_reports.db';
+    shared = '${directory.path}/community.db';
+    final config = CommunityAuthConfig.validate(url: _origin, key: 'fixture');
+    CommunityAuthService.instance = CommunityAuthService(config: config);
+    reader = OwnerLegacyIntakeReader(
+      authConfig: config,
+      personalDbPath: personal,
+      documentsDir: directory.path,
+      accountRecoveryRoot: Directory('${directory.path}/account_recovery'),
+    );
+    final claims = base64UrlEncode(
+      utf8.encode(
+        jsonEncode({
+          'iss': '$_origin/auth/v1',
+          'sub': _owner,
+          'session_id': _session,
+          'exp': 1900000000,
+        }),
+      ),
+    );
+    sealKey = 'installation-one';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(reconfirmationChannel, (call) async {
+          final digest = call.arguments['digest'] as String;
+          final mac = Hmac(
+            sha256,
+            utf8.encode(sealKey),
+          ).convert(utf8.encode(digest)).toString();
+          return call.method == 'sealOfficialAccountReconfirmation'
+              ? mac
+              : mac == call.arguments['mac'];
+        });
+    prefs = {
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: _user,
+      AppPrefsKeys.officialSessionEpoch: 'fixture-epoch',
+      AppPrefsKeys.sharingSelected: true,
+      DirectKakaoOwner.prefsMemberIdKey: _member,
+      'native_config_generation': 2,
+    };
+    SharedPreferences.setMockInitialValues(prefs);
+    secure = {
+      StandaloneAuthService.sessionStorageKey: const OfficialSession(
+        token: 'fixture-official',
+        username: _user,
+        epoch: 'fixture-epoch',
+        cookies: {'JSESSIONID': 'fixture'},
+      ).encode(),
+      CommunityAuthService.sessionKey: jsonEncode({
+        'v': 1,
+        'state': 'active',
+        'user_id': _owner,
+        'kakao_id': _member,
+        'connected_at': _time,
+        'expires_at': 1900000000,
+        'access_token': 'fixture.$claims.fixture',
+        'refresh_token': 'fixture-refresh',
+      }),
+      'local_owner_kakao_accepted_v1': jsonEncode({
+        'member': _member,
+        'id_token': 'fixture',
+        'access_token': 'fixture',
+        'nonce': 'fixture',
+        'expires_at': 1900000000000,
+      }),
+      'community_connection_v1': jsonEncode({
+        'v': 1,
+        'connection_id': _connection,
+        'connection_secret': 'fixture-secret',
+        'dataset_key': _dataset,
+        'project_namespace': _project,
+        'writer_epoch': 5,
+      }),
+      'community_consent_history_v1:$_fp': jsonEncode({
+        'grant_id': _grant,
+        'last_g1': {'dataset': _dataset, 'member': _member},
+      }),
+    };
+    FlutterSecureStorage.setMockInitialValues(secure);
+    final owner = await databaseFactory.openDatabase(personal);
+    await owner.execute(
+      'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+    );
+    await owner.insert('sync_meta', {
+      'key': LocalDbService.kakaoMemberMetaKey,
+      'value': _member,
+    });
+    await owner.close();
+    db = await databaseFactory.openDatabase(shared);
+    await db.execute(
+      'CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
+    await db.execute(
+      'CREATE TABLE leases (name TEXT PRIMARY KEY, owner TEXT, until TEXT)',
+    );
+    await db.execute('''
+CREATE TABLE context (
+ id INTEGER PRIMARY KEY, state TEXT, inactive_reason TEXT,
+ contributor_fingerprint TEXT, dataset_key TEXT, connection_id TEXT, writer_epoch INTEGER,
+ consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT,
+ source_mode TEXT, verified_at TEXT
+)''');
+    await db.execute('''
+CREATE TABLE source_journal (
+ local_dataset_id TEXT, project_namespace TEXT, contributor_fingerprint TEXT,
+ dataset_key TEXT, connection_id TEXT, consent_grant_id TEXT, writer_epoch INTEGER
+)''');
+    await db.insert('context', {
+      ..._context(),
+      'state': 'inactive',
+      'inactive_reason': 'gate:kakao_required',
+    });
+    await db.insert('source_journal', {
+      'local_dataset_id': _local,
+      'project_namespace': _project,
+      'contributor_fingerprint': _fp,
+      'dataset_key': _dataset,
+      'connection_id': _connection,
+      'consent_grant_id': _grant,
+      'writer_epoch': 5,
+    });
+    await meta(reconfirmationFenceKey, ' ${jsonEncode(_fence())}');
+    await meta(_receiptKey, '${jsonEncode(_receipt())}\n');
+    await meta('local_dataset_id', _local);
+    await meta('dataset_history', '[]');
+    await meta('access_denial_revision_v1', '10');
+    await meta('access_explicit_denial_v1', 'kakao_required');
+    await meta(
+      'v3_activation:$_owner/$_dataset',
+      jsonEncode({'since': _time, 'contributor_fingerprint': _fp}),
+    );
+    await meta('last_status_work_at', _time);
+  });
+
+  tearDown(() async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(reconfirmationChannel, null);
+    await db.close();
+    await directory.delete(recursive: true);
+  });
+
+  test(
+    'L28-shaped candidate and idempotent CAS preserve both TEXT values',
+    () async {
+      final raw = await db.query(
+        'meta',
+        where: 'key IN (?, ?)',
+        whereArgs: [reconfirmationFenceKey, _receiptKey],
+        orderBy: 'key',
+      );
+      final local = await read();
+      expect(local.sql.binding.connection, _connection);
+      expect(local.sql.subject['work_generation'], isNull);
+      expect(local.sql.approval, isNull);
+      final record = await seal(local, _change);
+      expect(await record.verify(), isTrue);
+      expect(
+        record.matchesOriginal(
+          ' ${jsonEncode(_fence())}',
+          _receiptKey,
+          '${jsonEncode(_receipt())}\n',
+        ),
+        isTrue,
+      );
+      await commit(local, record);
+      await commit(local, record);
+      expect((await read()).sql.approval, record.encoded);
+      expect(
+        await db.query(
+          'meta',
+          where: 'key IN (?, ?)',
+          whereArgs: [reconfirmationFenceKey, _receiptKey],
+          orderBy: 'key',
+        ),
+        raw,
+      );
+      expect(record.encoded, isNot(contains('fixture-secret')));
+      expect(record.encoded, isNot(contains(_user)));
+      final other = await seal(local, _operation);
+      await expectLater(commit(local, other), throwsA(isA<AuthFenceWait>()));
+      final ordinary = await reader.read(shared);
+      expect(
+        ordinary.reads['personalAccountChangePending'],
+        RecoveryIntakeReadStatus.present,
+      );
+      expect(ordinary.reads['sharedReceipt'], RecoveryIntakeReadStatus.present);
+    },
+  );
+
+  test(
+    'changed raw fence conflicts even when the JSON value is the same',
+    () async {
+      final local = await read();
+      final record = await seal(local, _change);
+      await meta(reconfirmationFenceKey, jsonEncode(_fence()));
+      await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));
+      expect((await read()).sql.approval, isNull);
+    },
+  );
+
+  test('expiry or cancellation before or during insert rolls back', () async {
+    final local = await read();
+    final record = await seal(local, _change);
+    await expectLater(
+      commit(local, record, fresh: () => false),
+      throwsA(isA<AuthFenceWait>()),
+    );
+    var checks = 0;
+    await expectLater(
+      commit(local, record, fresh: () => checks++ == 0),
+      throwsA(isA<AuthFenceWait>()),
+    );
+    expect((await read()).sql.approval, isNull);
+  });
+
+  test('60-second threshold and bearer expiry both refuse CAS', () async {
+    final local = await read();
+    final approved = await seal(local, _change);
+    final now = DateTime.parse(_time);
+    final later = now.add(const Duration(seconds: 10));
+    bool allowed(Duration age, DateTime exp) =>
+        reconfirmationEvidenceIsFresh(age: age, expiresAt: exp, now: now);
+    expect(allowed(const Duration(milliseconds: 59999), later), isTrue);
+    await expectLater(
+      commit(
+        local,
+        approved,
+        fresh: () => allowed(const Duration(seconds: 60), later),
+      ),
+      throwsA(isA<AuthFenceWait>()),
+    );
+    await expectLater(
+      commit(local, approved, fresh: () => allowed(Duration.zero, now)),
+      throwsA(isA<AuthFenceWait>()),
+    );
+    expect((await read()).sql.approval, isNull);
+  });
+
+  test(
+    'a copied file has a different subject even with the original MAC',
+    () async {
+      final local = await read();
+      Future<String> identity(File file) async => reconfirmationDigest(
+        'files',
+        [_install, await DatabaseFiles.identity(file)],
+      );
+      final path = File(shared);
+      final originalIdentity = await identity(path);
+      final record = await seal(local, _change, filesDigest: originalIdentity);
+      await commit(local, record);
+      final copy = await path.copy('${directory.path}/other.db');
+      expect(await record.verify(), isTrue);
+      expect(
+        record.matchesFiles(
+          installation: _install,
+          filesDigest: originalIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        record.matchesFiles(
+          installation: _install,
+          filesDigest: await identity(copy),
+        ),
+        isFalse,
+      );
+    },
+  );
+
+  test(
+    'tamper and installation key replacement make the seal unusable',
+    () async {
+      final record = await seal(await read(), _change);
+      final raw = jsonDecode(record.encoded) as Map;
+      (raw['seal'] as Map)['mac'] = '0' * 64;
+      expect(
+        await ReconfirmationRecord.parse(jsonEncode(raw)).verify(),
+        isFalse,
+      );
+      (raw['subject'] as Map)['files'] = '0' * 64;
+      expect(() => assertParse(raw), throwsFormatException);
+      sealKey = 'installation-two';
+      expect(await record.verify(), isFalse);
+    },
+  );
+
+  test(
+    'independent denial and settings ABA change the baseline digest',
+    () async {
+      final first = await read();
+      await meta('access_denial_revision_v1', '11');
+      expect((await read()).sql.digest, isNot(first.sql.digest));
+      await meta('access_denial_revision_v1', '10');
+      SharedPreferences.setMockInitialValues({
+        ...prefs,
+        'native_config_generation': 4,
+      });
+      final after = await read();
+      expect(after.username, first.username);
+      expect(after.externalDigest, isNot(first.externalDigest));
+    },
+  );
+
+  final metaMutations = <String, (String, Object? Function())>{
+    'unrelated grant': (
+      reconfirmationFenceKey,
+      () {
+        final fence = _fence();
+        final scope = (fence['remote_scopes'] as List).single as Map;
+        scope['history'] = [
+          {..._history, 'grant': _local},
+        ];
+        return fence;
+      },
+    ),
+    'unresolved remote scope': (
+      reconfirmationFenceKey,
+      () {
+        final fence = _fence();
+        ((fence['remote_scopes'] as List).single as Map)['unresolved'] = true;
+        return fence;
+      },
+    ),
+    'changed target': (
+      reconfirmationFenceKey,
+      () => {..._fence(), 'target_digest': _hash},
+    ),
+    'unrelated receipt generation': (
+      _receiptKey,
+      () => {..._receipt(), 'generation': '2'},
+    ),
+    'receipt key mismatch': (
+      _receiptKey,
+      () => {..._receipt(), 'operation_id': _local},
+    ),
+    'additional receipt': ('$reconfirmationReceiptPrefix$_local', _receipt),
+    'dataset history': ('dataset_history', () => [_local]),
+    'pending deletion': ('deletion_pending:$_local', () => {'v': 1}),
+    'revoke pending': ('revoke_pending', () => {'v': 1}),
+    'unknown writer': ('unknown_writer', () => {'v': 1}),
+    'partial approval': (reconfirmationKey, () => {'v': 1}),
+  };
+  for (final entry in metaMutations.entries) {
+    test('rejects ${entry.key}', () async {
+      final (key, value) = entry.value;
+      await meta(key, jsonEncode(value()));
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+    });
+  }
+
+  test(
+    'rejects a conflicting source journal or a rotated local dataset',
+    () async {
+      await db.update('source_journal', {'local_dataset_id': _grant});
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+      await db.update('source_journal', {
+        'local_dataset_id': _local,
+        'consent_grant_id': _grant,
+      });
+      await db.update('context', {
+        'inactive_reason': 'official_account_change',
+      });
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+    },
+  );
+
+  test('rejects personal pending and reassigned direct owner', () async {
+    final db = await databaseFactory.openDatabase(personal);
+    try {
+      await db.insert('sync_meta', {
+        'key': 'official_account_change_pending',
+        'value': 'fixture',
+      });
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+      await db.delete(
+        'sync_meta',
+        where: 'key = ?',
+        whereArgs: ['official_account_change_pending'],
+      );
+      await db.update(
+        'sync_meta',
+        {'value': '999'},
+        where: 'key = ?',
+        whereArgs: [LocalDbService.kakaoMemberMetaKey],
+      );
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+    } finally {
+      await db.close();
+    }
+  });
+}
+
+void assertParse(Map raw) => ReconfirmationRecord.parse(jsonEncode(raw));

@@ -26,12 +26,18 @@ writer_vectors = json.loads((root / w['vectors']).read_text())
 expected_writer_keys = {
     'neutral': {'last_status_work_at'},
     'sharedJournal': {'v3_activation:<owner>/<dataset>', 'ccjobx:*', 'ccpass:*', 'ccpassk:*', 'ccjobp:*', 'ccrate:*'},
-    'sharedReceipt': {'official_account_change_receipt:<operationId>'},
+    'sharedReceipt': {'official_account_change_receipt:<operationId>', 'official_account_change_reconfirmation_v1'},
     'sharedAccessEvidence': {'kakao_unlink_asked', 'kakao_unlink_retry_at', 'community_kakao_unlink_probe_v1', 'community_writer_registration_block_v1'},
     'recoveryHistory': {'community_auth_generation', 'v3_challenge_queue', 'auth_refresh'},
     'personalAccountChangePending': {'community_auth_transition_pending', 'capture_preparation_failure_v1', 'v3_challenge_queue:receivedPending/responsePending'},
 }
 assert {key: set(values) for key, values in w['readKeys'].items()} == expected_writer_keys
+assert w['reconfirmation']['key'] in expected_writer_keys['sharedReceipt']
+assert w['reconfirmation']['requiresRetainedOriginalText'] is True
+assert w['reconfirmation']['ordinaryPending'] == 'unchanged'
+assert writer_vectors['reconfirmation']['key'] == w['reconfirmation']['key']
+assert writer_vectors['reconfirmation']['partial'] == {'v': 1}
+assert hashlib.sha256((f/'d370-alias-origin-pins.json').read_bytes()).hexdigest() == '89ab1d6c3dd2e98a10d8c5405362f56489126f8a2bf20c5034c19dc43cd32f67'
 assert 'PRIMARY KEY(scope,challenge_id)' in writer_vectors['challengeDdl']
 assert set(writer_vectors['pending']) == expected_writer_keys['personalAccountChangePending'] - {'v3_challenge_queue:receivedPending/responsePending'}
 assert set(writer_vectors['secure']) <= expected_writer_keys['sharedAccessEvidence']

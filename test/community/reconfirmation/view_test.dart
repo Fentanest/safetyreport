@@ -1,0 +1,117 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
+import 'package:safetyreport/screens/sharing_reconfirmation_view.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+
+void main() {
+  Widget host(Future<ReconfirmationResult> Function(bool Function()) approve) =>
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => Navigator.push<void>(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => Scaffold(
+                    appBar: AppBar(),
+                    body: SharingReconfirmationView(
+                      maskedUsername: 'a**',
+                      confirm: approve,
+                      openSharing: () {},
+                      openSupport: () {},
+                    ),
+                  ),
+                ),
+              ),
+              child: const Text('열기'),
+            ),
+          ),
+        ),
+      );
+
+  testWidgets('non-candidate card stays absent', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: SharingReconfirmationCard()),
+    );
+    expect(find.text('계정 확인하기'), findsNothing);
+  });
+
+  testWidgets('shows a masked account and later records zero approvals', (
+    tester,
+  ) async {
+    var calls = 0;
+    await tester.pumpWidget(
+      host((_) async {
+        calls++;
+        return const ReconfirmationResult(ReconfirmationOutcome.saved);
+      }),
+    );
+    await tester.tap(find.text('열기'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('안전신문고 계정 a**'), findsOneWidget);
+    await tester.tap(find.text('나중에'));
+    await tester.pumpAndSettle();
+    expect(calls, 0);
+  });
+
+  testWidgets('double tap submits once and back cancels the live attempt', (
+    tester,
+  ) async {
+    final pending = Completer<ReconfirmationResult>();
+    var calls = 0;
+    late bool Function() current;
+    await tester.pumpWidget(
+      host((isCurrent) {
+        calls++;
+        current = isCurrent;
+        return pending.future;
+      }),
+    );
+    await tester.tap(find.text('열기'));
+    await tester.pumpAndSettle();
+    final button = find.text('이 계정으로 공유 계속하기');
+    await tester.tap(button);
+    await tester.tap(button);
+    await tester.pump();
+    expect(calls, 1);
+    expect(current(), isTrue);
+    expect(find.text('이 휴대폰의 신고 자료와 공유 연결을 확인하고 있어요.'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(current(), isFalse);
+    pending.complete(
+      const ReconfirmationResult(ReconfirmationOutcome.cancelled),
+    );
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('official authentication rejection offers account login', (
+    tester,
+  ) async {
+    var opened = false;
+    final result = ReconfirmationResult.fromFailure(
+      const OfficialSessionRejectedException(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SharingReconfirmationView(
+            maskedUsername: 'a**',
+            confirm: (_) async => result,
+            openOfficialLogin: () => opened = true,
+            openSharing: () {},
+            openSupport: () {},
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('이 계정으로 공유 계속하기'));
+    await tester.pumpAndSettle();
+    expect(find.text('이 휴대폰의 신고 자료를 사용하던 계정으로 로그인해 주세요.'), findsOneWidget);
+    await tester.tap(find.text('로그인 화면 보기'));
+    expect(opened, isTrue);
+  });
+}

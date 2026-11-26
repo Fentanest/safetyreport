@@ -7536,7 +7536,7 @@
       "wireVersion": 1,
       "wireKeyCount": 14,
       "catalogFile": "intake-source-coverage.json",
-      "catalogSha256": "b5abba40c29843a3aa33102eb98bb2a7aeaf452ef6b4fe9ff2bfacc378b69611",
+      "catalogSha256": "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539",
       "byReadKey": {
         "canonicalUuid": [
           {
@@ -7651,7 +7651,7 @@
           },
           {
             "id": "meta.capture_processing",
-            "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*"
+            "locator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*,v3_activation:<owner UUID>/<dataset SHA-256>,ccjobx:*,ccpass:*,ccpassk:*,ccjobp:*,ccrate:*"
           },
           {
             "id": "file.capture_retry",
@@ -7673,7 +7673,7 @@
           },
           {
             "id": "meta.receipts",
-            "locator": "community.meta:raw_receipt:*,deletion_pending:*"
+            "locator": "community.meta:raw_receipt:*,deletion_pending:*,official_account_change_receipt:<operation UUID4>,official_account_change_reconfirmation_v1"
           }
         ],
         "sharedContext": [
@@ -7735,7 +7735,7 @@
           },
           {
             "id": "meta.access",
-            "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta"
+            "locator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta,kakao_unlink_asked,kakao_unlink_retry_at"
           },
           {
             "id": "meta.progress",
@@ -7759,7 +7759,7 @@
           },
           {
             "id": "sql.retired_campaign",
-            "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state"
+            "locator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state; v3_challenge_queue; community.meta:community_auth_generation"
           },
           {
             "id": "sql.v3_remaining",

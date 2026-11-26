@@ -10,6 +10,8 @@ import '../../v3/normal_observation.dart' show normalObservationColumns;
 import '../../v3/wire.dart' show v3Hash;
 import 'control_recovery_types.dart';
 
+import '../../reconfirmation/reconfirmation_record.dart';
+
 part 'legacy_writer_evidence.dart';
 
 const _absent = RecoveryIntakeReadStatus.absent;

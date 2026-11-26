@@ -419,7 +419,7 @@
     {
       "id": "meta.receipts",
       "readKey": "sharedReceipt",
-      "locator": "community.meta:raw_receipt:*,deletion_pending:*,official_account_change_receipt:<operation UUID4>",
+      "locator": "community.meta:raw_receipt:*,deletion_pending:*,official_account_change_receipt:<operation UUID4>,official_account_change_reconfirmation_v1",
       "readerOwner": "UPLOAD pure reader",
       "positive": "actual acknowledgement/deletion obligation; guarded account-change receipt v1 with matching operation key, lease UUID, work generation, ordered effects and continuous context/dataset snapshots",
       "neutral": "no matching rows",
@@ -2170,6 +2170,13 @@
       "history": "b0a0df6c..d0cf88cf",
       "grammar": "lib/community/campaign/control/legacy_writer_evidence.dart",
       "vectors": "test/fixtures/legacy_writer_intake_vectors.json",
+      "reconfirmation": {
+        "key": "official_account_change_reconfirmation_v1",
+        "kind": "sharedReceipt",
+        "requiresRetainedOriginalText": true,
+        "ordinaryPending": "unchanged",
+        "authority": "purpose-limited verification only"
+      },
       "readKeys": {
         "neutral": [
           "last_status_work_at"
@@ -2183,7 +2190,8 @@
           "ccrate:*"
         ],
         "sharedReceipt": [
-          "official_account_change_receipt:<operationId>"
+          "official_account_change_receipt:<operationId>",
+          "official_account_change_reconfirmation_v1"
         ],
         "sharedAccessEvidence": [
           "kakao_unlink_asked",

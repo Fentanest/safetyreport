@@ -36,6 +36,7 @@ const _receiptPrefix = 'official_account_change_receipt:';
 
 _WriterKind? _writerKind(String key) => switch (key) {
   'last_status_work_at' => _WriterKind.neutral,
+  reconfirmationKey => _WriterKind.receipt,
   'capture_preparation_failure_v1' ||
   'community_auth_transition_pending' => _WriterKind.pending,
   'kakao_unlink_asked' || 'kakao_unlink_retry_at' => _WriterKind.access,
@@ -136,7 +137,8 @@ bool _receiptContext(Object? value) {
           _positive(value['writer_epoch']));
 }
 
-bool _validReceipt(String key, Object? raw) {
+bool validLegacyOfficialChangeReceipt(String key, Object? raw) {
+  if (!key.startsWith(_receiptPrefix)) return false;
   final id = key.substring(_receiptPrefix.length);
   final row = _decode(raw);
   if (!_matches(_uuid, id) ||
@@ -378,7 +380,21 @@ bool _validWriterMeta(String key, Object? raw, Map<String, Object?> meta) {
           _decimalNumber(row['generation'], positive: true) &&
           row['generation'] == meta['community_auth_generation'];
   }
-  if (key.startsWith(_receiptPrefix)) return _validReceipt(key, raw);
+  if (key == reconfirmationKey) {
+    try {
+      final record = ReconfirmationRecord.parse(raw);
+      final key = '$reconfirmationReceiptPrefix${record.original['operation_id']}';
+      final fence = meta[reconfirmationFenceKey];
+      final receipt = meta[key];
+      return fence is String && receipt is String &&
+          meta.keys.where((key) => key.startsWith(reconfirmationReceiptPrefix)).length == 1 &&
+          validLegacyOfficialChangeReceipt(key, receipt) &&
+          record.matchesOriginal(fence, key, receipt);
+    } on FormatException {
+      return false;
+    }
+  }
+  if (key.startsWith(_receiptPrefix)) return validLegacyOfficialChangeReceipt(key, raw);
   if (key.startsWith('v3_activation:')) return _validActivation(key, raw);
   return _validOldCatchup(key, raw, meta);
 }

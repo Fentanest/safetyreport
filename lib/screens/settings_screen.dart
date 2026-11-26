@@ -33,6 +33,7 @@ import '../services/standalone_auth_service.dart';
 import '../services/community_auth_service.dart';
 import '../community/gate/community_account_client.dart';
 import 'sharing_setup_screen.dart';
+import 'sharing_reconfirmation_view.dart';
 import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
 import '../services/support_device_info.dart';
@@ -1513,6 +1514,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     } catch (_) {}
                     return Column(
                       children: [
+                        SharingReconfirmationCard(openOfficialLogin: _showReloginDialog),
                         CommunityAccountCard(
                           gate: gate,
                           accountClient: gate?.accountClient,

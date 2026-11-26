@@ -31,6 +31,7 @@ import '../widgets/report_map_overlays.dart';
 import 'report_list_screen.dart';
 import 'settings_screen.dart';
 import 'sharing_setup_screen.dart';
+import 'sharing_reconfirmation_view.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/external_link.dart';
@@ -1299,7 +1300,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         onPressed: _openCommunityMap,
       );
     }
-    return Column(
+    return SharingReconfirmationCard(fallback: Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.end,
       children: [
@@ -1314,7 +1315,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           ),
         ),
       ],
-    );
+    ));
   }
 
   Future<void> _openSharingSetup() async {

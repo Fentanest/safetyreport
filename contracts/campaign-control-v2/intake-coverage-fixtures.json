@@ -626,7 +626,7 @@
     },
     {
       "sourceId": "meta.receipts",
-      "artifactLocator": "community.meta:raw_receipt:*,deletion_pending:*",
+      "artifactLocator": "community.meta:raw_receipt:*,deletion_pending:*,official_account_change_receipt:<operation UUID4>,official_account_change_reconfirmation_v1",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",
@@ -972,7 +972,7 @@
     },
     {
       "sourceId": "meta.access",
-      "artifactLocator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1",
+      "artifactLocator": "meta:access_explicit_denial_v1,access_denial_revision_v1,revoke_pending,work_generation,source_generation,sharing_capture_origin_v1,ownership_upload:<hex64>,ownership_upload:<hex64>:snapshot,ownership_upload:<hex64>:snapshot_meta,kakao_unlink_asked,kakao_unlink_retry_at",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",
@@ -992,7 +992,7 @@
     },
     {
       "sourceId": "meta.capture_processing",
-      "artifactLocator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*",
+      "artifactLocator": "meta:raw_backfill,raw_backfill_retry,raw_login_manual,raw_login_pauses,offline_capture,ingest_status,raw_contract_scope,writer_reconnect_pending_v1,consent_catchup:*,ccm:*,v3_status:*,manifest_scope,fine_estimate_resend_*,rebuild_*,v3_activation:<owner UUID>/<dataset SHA-256>,ccjobx:*,ccpass:*,ccpassk:*,ccjobp:*,ccrate:*",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",
@@ -1092,7 +1092,7 @@
     },
     {
       "sourceId": "sql.retired_campaign",
-      "artifactLocator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state",
+      "artifactLocator": "supported old campaign_runs/attempts/attempt_items/attempt_source/campaign_reconcile_rec;old control-feature SQL/state; v3_challenge_queue; community.meta:community_auth_generation",
       "producer": "isolated real source artifact in supported namespace, all other mandatory sources freshly read absent",
       "singleton": {
         "variant": "positive_bound_or_obligation_artifact",

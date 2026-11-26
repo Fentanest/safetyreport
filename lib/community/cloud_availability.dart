@@ -87,6 +87,17 @@ class CloudAvailability extends ChangeNotifier {
   /// 확인 잠금 소유자 이름을 만들고, 남은 잠금의 소유자가 죽었는지 판정한다([LeaseLiveness]).
   final LeaseLiveness liveness;
   static CloudAvailability? shared;
+  static final _readControlZone = Object();
+
+  /// The pre-bootstrap confirmation reads the existing shared file. Its
+  /// cooldown and probe bookkeeping must not replace an installed gate.
+  static CloudAvailability? get forEgress =>
+      Zone.current[_readControlZone] as CloudAvailability? ?? shared;
+
+  static Future<T> withExistingReadControl<T>(
+    CloudAvailability availability,
+    Future<T> Function() body,
+  ) => runZoned(body, zoneValues: {_readControlZone: availability});
   final CommunityStore store;
   final String url;
   final DateTime Function() now;

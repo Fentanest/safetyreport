@@ -2,8 +2,7 @@
 // sink ONLY through OwnershipEgress.commitNow (a CommitPermit), and that the
 // publication fence / budget behave as specified.
 //
-// Limit stated honestly: the structural part is a source scan (no
-// package:analyzer is available offline). It pins the exact set of files and
+// The structural check pins the exact set of files and
 // counts of direct send/post/client-construction sites, so a NEW site (or a
 // removed one) fails until it is classified here; it does not prove tear-off or
 // dynamic-delegate paths. The runtime spy part does exercise the real adapters.
@@ -11,6 +10,9 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:analyzer/dart/analysis/utilities.dart';
+import 'package:analyzer/dart/ast/ast.dart';
+import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -33,6 +35,24 @@ class SpySink extends http.BaseClient {
     final r = await (reply?.call() ?? Future.value(http.Response('{}', 200)));
     return http.StreamedResponse(Stream.value(r.bodyBytes), r.statusCode);
   }
+}
+
+class _RecoveryArguments extends RecursiveAstVisitor<void> {
+  bool found = false;
+
+  @override
+  void visitNamedExpression(NamedExpression node) {
+    if (node.parent is ArgumentList && node.name.label.name == 'recovery') {
+      found = true;
+    }
+    super.visitNamedExpression(node);
+  }
+}
+
+bool _hasRecoveryArgument(String source) {
+  final visitor = _RecoveryArguments();
+  parseString(content: source, throwIfDiagnostics: false).unit.accept(visitor);
+  return visitor.found;
 }
 
 void main() {
@@ -70,7 +90,10 @@ void main() {
       const expected = <String, (int, String)>{
         'lib/community/ownership/send_coordinator.dart': (1, 'SINK'),
         'lib/community/v3/upload.dart': (2, 'DOMAIN'),
-        'lib/community/v3/binding_recovery.dart': (2, 'DOMAIN exact receipt/request recovery'),
+        'lib/community/v3/binding_recovery.dart': (
+          2,
+          'DOMAIN exact receipt/request recovery',
+        ),
         'lib/community/v3/upload_gate.dart': (1, 'DOMAIN'),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
         // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
@@ -131,6 +154,17 @@ void main() {
     },
   );
 
+  test('recovery argument check distinguishes a record field from a call', () {
+    expect(
+      _hasRecoveryArgument('final evidence = (recovery: true,);'),
+      isFalse,
+    );
+    expect(
+      _hasRecoveryArgument('final packet = FrozenPacket(recovery: true);'),
+      isTrue,
+    );
+  });
+
   test(
     'EM-P3-B: public raw http client holders are pinned; V3Http/challenge hold none',
     () {
@@ -178,13 +212,9 @@ void main() {
           'lib/community/ownership/upload_gate.dart',
         },
         RegExp(r'\bOwnershipReady\('): {
-        'lib/community/ownership/send_coordinator.dart', // a `case` pattern, no construction
+          'lib/community/ownership/send_coordinator.dart', // a `case` pattern, no construction
           'lib/community/ownership/applied_view.dart',
           'lib/community/ownership/upload_gate.dart',
-        },
-        RegExp(r'\brecovery:\s'): {
-          'lib/community/ownership/send_coordinator.dart',
-          'lib/community/challenge/challenge_http.dart',
         },
         RegExp(r'\bOwnershipEgress\('): {
           'lib/community/ownership/send_coordinator.dart',
@@ -200,8 +230,18 @@ void main() {
           'lib/services/community_auth_service.dart',
         },
       };
+      const recoveryOwners = {
+        'lib/community/ownership/send_coordinator.dart',
+        'lib/community/challenge/challenge_http.dart',
+      };
       final offenders = <String>[];
       for (final f in productionFiles()) {
+        final fullSource = f.readAsStringSync();
+        if (!recoveryOwners.contains(f.path) &&
+            fullSource.contains('recovery:') &&
+            _hasRecoveryArgument(fullSource)) {
+          offenders.add('${f.path}: recovery argument');
+        }
         final src = code(f);
         for (final e in allowed.entries) {
           if (e.key.hasMatch(src) && !e.value.contains(f.path)) {

@@ -75,13 +75,21 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
             }
             return
         }
-        if (call.method !in setOf("inspectExistingInstallation", "ensureInstallationForAdoption", "key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("inspectExistingInstallation", "ensureInstallationForAdoption", "readReconfirmationOriginPin", "sealOfficialAccountReconfirmation", "verifyOfficialAccountReconfirmation", "key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
         (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime by lazy { AttestationRuntime.get(app) }
                 val value: Any? = when (call.method) {
+                    "readReconfirmationOriginPin" -> OfficialAccountReconfirmation.originalPin(app)
+                    "sealOfficialAccountReconfirmation" -> OfficialAccountReconfirmation.seal(
+                        requireNotNull(call.argument<String>("digest"))
+                    )
+                    "verifyOfficialAccountReconfirmation" -> OfficialAccountReconfirmation.verify(
+                        requireNotNull(call.argument<String>("digest")),
+                        requireNotNull(call.argument<String>("mac"))
+                    )
                     "ownershipPublicationAcquire" -> OwnershipPublicationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "",engineId)
                     "ownershipPublicationRelease" -> { OwnershipPublicationFence.release(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "");true }
                     "authLockSessionAcquire" -> SessionOperationFence.acquire(app.noBackupFilesDir,call.argument<String>("lease_id") ?: "",campaignChannel?.engineId ?: engineId)

@@ -1,4 +1,8 @@
 {
+  "reconfirmation": {
+    "key": "official_account_change_reconfirmation_v1",
+    "partial": {"v": 1}
+  },
   "meta": {
     "last_status_work_at": "2026-10-22T04:00:00.000Z",
     "v3_activation:550e8400-e29b-41d4-a716-446655440000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {

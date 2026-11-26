@@ -140,6 +140,7 @@ const _knownCommunityMetaKeys = {
   'work_generation',
   'source_generation',
   'official_account_change_shared_scope_v1',
+  'official_account_change_reconfirmation_v1',
   'creation_receipt',
   'control_creation_v1',
   'legacy_db_instance',

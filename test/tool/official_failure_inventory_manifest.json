@@ -2238,5 +2238,21 @@
     "owner": "LocalOwnerChange._freshOfficial",
     "testFile": "test/community/sharing_binding_recovery_test.dart",
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
+  },
+  {
+    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#677c14f69d35",
+    "disposition": "reviewed_owner",
+    "reason": "저장된 공식 세션 범위를 읽고 기존 공유 파일의 읽기 핸들을 finally에서 닫는다. 공식 인증 요청이나 실패 결과를 변환하지 않는다.",
+    "owner": "OwnerLegacyIntakeReader.readReconfirmation",
+    "testFile": "test/community/reconfirmation/intake_test.dart",
+    "test": "L28-shaped candidate and idempotent CAS preserve both TEXT values"
+  },
+  {
+    "id": "lib/community/reconfirmation/official_account_reconfirmation.dart#OfficialAccountReconfirmation.confirm#catch#0#966706deaf9d",
+    "disposition": "reviewed_owner",
+    "reason": "Android 전경 재확인에서 공식 인증 거절을 계정 확인 안내로 바꾼다. iOS 공식 연결 오류는 동일한 오류로 전파한다.",
+    "owner": "OfficialAccountReconfirmation.confirm",
+    "testFile": "test/community/reconfirmation/view_test.dart",
+    "test": "official authentication rejection offers account login"
   }
 ]
