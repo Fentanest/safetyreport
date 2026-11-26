@@ -9,6 +9,7 @@ import 'creation_scope_record.dart';
 // 공유 기록 내보내기는 별도 진단 사본만 만들며 복원하거나 연결을 활성화하지 않는다.
 // 앱 isolate 와 Workmanager 백그라운드 isolate 가 함께 열 수 있다 → WAL + busy_timeout, 쓰기는 짧은 트랜잭션,
 // 동시 업로드·초기화는 leases 표로 막는다. 비밀(토큰·연결 비밀)은 여기에 두지 않는다(secure storage).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -16,12 +17,18 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
+// The app pins sqflite_common with its SQLite backend.
+// ignore: depend_on_referenced_packages, implementation_imports
+import 'package:sqflite_common/src/batch.dart' show SqfliteBatchMixin;
+// ignore: depend_on_referenced_packages, implementation_imports
+import 'package:sqflite_common/src/exception.dart' show SqfliteDatabaseException;
 import '../services/sqlite_connection.dart';
 import '../services/file_storage.dart';
 import '../services/database_snapshot.dart';
 import '../services/db_export_diagnostics.dart';
 
 part 'community_creation.dart';
+part 'community_store_connection.dart';
 
 const int communityStoreSchemaVersion = 5;
 const String communityStoreFileName = 'community.db';
@@ -183,6 +190,66 @@ class CommunityStore {
   /// root (D253).
   final String? creationScopeRoot;
   static final Map<String, Future<CommunityStore>> _open = {};
+  static final Map<String, _CommunityConnection> _connections = {};
+  static final Map<String, Completer<void>> _exchanges = {};
+
+  /// Keep the cached store valid for the gate and its existing consumers.
+  /// Only connections admitted before the exchange are closed here. Reads and
+  /// writes on newly opened handles still go through the native coordinator.
+  static Future<T> withFileExchange<T>(
+    String path,
+    Future<T> Function() body,
+  ) async {
+    final key = (await DatabaseStorage.resolve(path)).path;
+    if (_exchanges.containsKey(key) ||
+        (_open.containsKey(key) && !_connections.containsKey(key))) {
+      throw const DatabaseStorageBusy();
+    }
+    final barrier = _exchanges[key] = Completer<void>();
+    try {
+      await _connections[key]?.suspend();
+      return await DatabaseStorage.withExchange(path, body);
+    } finally {
+      _exchanges.remove(key);
+      barrier.complete();
+    }
+  }
+
+  static Future<void> _drain(String path) async {
+    final key = (await DatabaseStorage.resolve(path)).path;
+    final pending = _open[key];
+    if (pending == null) return;
+    final store = await pending;
+    final connection = store.db;
+    if (connection is! _CommunityConnection) return;
+    while (connection._users != 0) {
+      await (connection._idle ??= Completer<void>()).future;
+    }
+    if (_exchanges.containsKey(key)) return;
+    final barrier = _exchanges[key] = Completer<void>();
+    try {
+      await connection.suspend();
+    } finally {
+      _exchanges.remove(key);
+      barrier.complete();
+    }
+  }
+
+  /// Keep connection-local state, such as TEMP tables, across several calls.
+  /// Call the returned release function in finally.
+  Future<void Function()> retainConnection() async {
+    final connection = db;
+    if (connection is! _CommunityConnection) return () {};
+    return connection.use((_) async {
+      connection._users++;
+      var released = false;
+      return () {
+        if (released) return;
+        released = true;
+        connection._release();
+      };
+    });
+  }
 
   /// `path` 를 주지 않으면 앱 DB 폴더의 `community.db`. 테스트는 databaseFactory(ffi)·임시 경로를 준다.
   ///
@@ -201,8 +268,13 @@ class CommunityStore {
     /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
     String? scopeRoot,
   }) async {
-    final resolved =
+    final requested =
         path ?? p.join(await getDatabasesPath(), communityStoreFileName);
+    final resolved = (await DatabaseStorage.resolve(requested)).path;
+    onAppDatabaseDrain(CommunityStore, _drain);
+    while (_exchanges.containsKey(resolved)) {
+      await _exchanges[resolved]!.future;
+    }
     final pending = _open.putIfAbsent(resolved, () async {
       // F6 전송 격리가 끝나지 않았으면 이 묶음의 어떤 쓰기(원 생성 record, 끊긴 발행 이어하기,
       // SQLite 파일)보다 먼저 거절한다. 원 생성 record 묶음도 전송 판정 근거다.
@@ -241,17 +313,22 @@ class CommunityStore {
       }
       await _recoverInterruptedPublication(resolved, scopeRoot: scopeRoot);
       final f = factory ?? databaseFactory;
-      final db = await openAppDatabase(
+      Future<Database> connect({String? expectedIdentity}) => openAppDatabase(
         resolved,
         factory: f,
         busyTimeoutMs: 30000,
         singleInstance: true,
         onConfigure: (d) async {
+          if (expectedIdentity != null &&
+              await DatabaseFiles.identity(File(resolved)) != expectedIdentity) {
+            throw const DatabaseStorageBusy();
+          }
           await d.rawQuery('PRAGMA journal_mode=WAL');
           await d.execute('PRAGMA foreign_keys=ON');
           await d.execute('PRAGMA synchronous=FULL');
         },
       );
+      final db = await connect();
       final store = CommunityStore._(db, resolved, creationScopeRoot: scopeRoot);
       try {
         await store._migrate(
@@ -259,7 +336,27 @@ class CommunityStore {
           creation: creation ?? const CommunityCreation.unspecified(),
           scopeRoot: scopeRoot,
         );
-        return store;
+        if (Platform.isIOS || !DatabaseStorage.platform.coordinated) {
+          return store;
+        }
+        final identity = await DatabaseFiles.identity(File(resolved));
+        final connection = _connections[resolved] = _CommunityConnection(
+          db,
+          resolved,
+          () async {
+            // A reconnect is never a creation path. The onConfigure check
+            // repeats the identity proof with the connection lease held.
+            if (!await File(resolved).exists()) {
+              throw const DatabaseStorageBusy();
+            }
+            return connect(expectedIdentity: identity);
+          },
+        );
+        return CommunityStore._(
+          connection,
+          resolved,
+          creationScopeRoot: scopeRoot,
+        );
       } catch (_) {
         await db.close();
         rethrow;
@@ -275,8 +372,14 @@ class CommunityStore {
 
   /// 테스트 전용: 열린 인스턴스를 닫고 캐시에서 뺀다.
   static Future<void> closeForTest(String path) async {
-    final pending = _open.remove(path);
-    if (pending != null) await (await pending).db.close();
+    // The native engine can already be detached in test teardown.
+    final key = p.normalize(p.absolute(path));
+    final pending = _open.remove(key);
+    if (pending != null) {
+      final connection = (await pending).db;
+      await connection.close();
+      if (identical(_connections[key], connection)) _connections.remove(key);
+    }
   }
 
   /// 끊긴 no-clobber 게시를 이어서 끝낸다. 기록이 없거나 이미 끝난

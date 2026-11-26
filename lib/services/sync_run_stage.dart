@@ -12,19 +12,44 @@ class SyncStagedItem {
 /// One run owns these private TEMP tables. All account-sized state stays in
 /// SQLite; list/status payloads cross to Dart in at most 200-row pages.
 class SyncRunStage {
-  SyncRunStage._(this.personal, this.community, this.table, this.events);
+  SyncRunStage._(
+    this.personal,
+    this.community,
+    this.table,
+    this.events,
+    this._releaseCommunity,
+  );
   final Database personal;
   final CommunityStore community;
   final String table;
   final String events;
+  final void Function() _releaseCommunity;
 
   static Future<SyncRunStage> create(Database personal, CommunityStore community) async {
     final suffix = newUuidV4().replaceAll('-', '');
-    final stage = SyncRunStage._(personal, community, 'sr_sync_$suffix', 'sr_sync_events_$suffix');
-    await personal.execute('CREATE TEMP TABLE ${stage.table}(seq INTEGER PRIMARY KEY, source_id TEXT UNIQUE NOT NULL, item TEXT NOT NULL, original_exists INTEGER NOT NULL, original_status TEXT, original_finished TEXT, original_supplement TEXT, todo INTEGER NOT NULL DEFAULT 0)');
-    try { await community.db.execute('CREATE TEMP TABLE ${stage.events}(event_id TEXT PRIMARY KEY NOT NULL)'); }
-    catch (_) { await personal.execute('DROP TABLE temp.${stage.table}'); rethrow; }
-    return stage;
+    final release = await community.retainConnection();
+    final stage = SyncRunStage._(
+      personal,
+      community,
+      'sr_sync_$suffix',
+      'sr_sync_events_$suffix',
+      release,
+    );
+    try {
+      await personal.execute('CREATE TEMP TABLE ${stage.table}(seq INTEGER PRIMARY KEY, source_id TEXT UNIQUE NOT NULL, item TEXT NOT NULL, original_exists INTEGER NOT NULL, original_status TEXT, original_finished TEXT, original_supplement TEXT, todo INTEGER NOT NULL DEFAULT 0)');
+      try {
+        await community.db.execute(
+          'CREATE TEMP TABLE ${stage.events}(event_id TEXT PRIMARY KEY NOT NULL)',
+        );
+      } catch (_) {
+        await personal.execute('DROP TABLE temp.${stage.table}');
+        rethrow;
+      }
+      return stage;
+    } catch (_) {
+      release();
+      rethrow;
+    }
   }
 
   Future<void> addPage(List<Map<String,dynamic>> items) => personal.transaction((tx) async {
@@ -63,7 +88,14 @@ class SyncRunStage {
     return (acked:(row['acked'] as num).toInt(),queued:(row['queued'] as num).toInt());
   }
   Future<void> close() async {
-    try { await personal.execute('DROP TABLE IF EXISTS temp.$table'); }
-    finally { await community.db.execute('DROP TABLE IF EXISTS temp.$events'); }
+    try {
+      await personal.execute('DROP TABLE IF EXISTS temp.$table');
+    } finally {
+      try {
+        await community.db.execute('DROP TABLE IF EXISTS temp.$events');
+      } finally {
+        _releaseCommunity();
+      }
+    }
   }
 }

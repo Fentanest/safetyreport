@@ -58,10 +58,13 @@ Future<bool> refreshServerCompleted({
   final suffix = newUuidV4().replaceAll('-', '');
   final stage = 'sr_manifest_$suffix';
   final cursors = '${stage}_cursors';
-  await s.db.execute(
-    'CREATE TEMP TABLE $stage (key_prefix TEXT PRIMARY KEY NOT NULL)',
-  );
+  final release = await s.retainConnection();
+  var stageCreated = false;
   try {
+    await s.db.execute(
+      'CREATE TEMP TABLE $stage (key_prefix TEXT PRIMARY KEY NOT NULL)',
+    );
+    stageCreated = true;
     await s.db.execute(
       'CREATE TEMP TABLE $cursors (cursor TEXT PRIMARY KEY NOT NULL)',
     );
@@ -136,8 +139,14 @@ Future<bool> refreshServerCompleted({
     }
     return false;
   } finally {
-    await s.db.execute('DROP TABLE IF EXISTS temp.$cursors');
-    await s.db.execute('DROP TABLE IF EXISTS temp.$stage');
+    try {
+      if (stageCreated) {
+        await s.db.execute('DROP TABLE IF EXISTS temp.$cursors');
+        await s.db.execute('DROP TABLE IF EXISTS temp.$stage');
+      }
+    } finally {
+      release();
+    }
   }
 }
 

@@ -295,7 +295,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           oldPathDigests: approved == null ? List.unmodifiable(oldPathDigests) : const [],
           usesSession: requiresSession,
           protect: <T>(Future<T> Function() body) => AuthSessionWriterLatch()
-              .run(() => DatabaseStorage.withExchange(personalPath, body)),
+              .run(() => LocalDbService.withStorageExchange(personalPath, body)),
           reread: () async {
             if (!current()) return null;
             final next = await read(

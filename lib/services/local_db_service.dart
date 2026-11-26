@@ -280,6 +280,7 @@ class LocalDbService {
     Future<T> Function() body, {
     bool refuseIfBusy = false,
     bool recoverOwnerChange = true,
+    String? path,
   }) async {
     if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
       throw const OwnerChangeRejected(OwnerChangeFailure.busy);
@@ -292,12 +293,12 @@ class LocalDbService {
     if (refuseIfBusy) _fileOp = op;
     try {
       await _closeDb(hold: op);
-      final path = await getDbPath();
+      final target = path ?? await getDbPath();
       return await DatabaseStorage.withExchange(
-        path,
+        target,
         () => runZoned(() async {
           try {
-            if (recoverOwnerChange) await LocalOwnerChange._recover(path);
+            if (recoverOwnerChange) await LocalOwnerChange._recover(target);
             return await body();
           } finally {
             await closeDb();
@@ -308,6 +309,36 @@ class LocalDbService {
       if (identical(_fileOp, op)) _fileOp = null;
       op.complete();
     }
+  }
+
+  /// Drain this engine's cached handle before native drain excludes other
+  /// engines. Callers may already hold the session/creation locks, so an
+  /// active local job or a pending open must be allowed to finish and retry.
+  static Future<T> withStorageExchange<T>(
+    String path,
+    Future<T> Function() body,
+  ) async {
+    if (await DatabaseStorage.isExclusive(path)) {
+      return DatabaseStorage.withExchange(path, body);
+    }
+    final target = (await DatabaseStorage.resolve(path)).family;
+    final current = (await DatabaseStorage.resolve(await getDbPath())).family;
+    final opened = _db;
+    if (target != current) {
+      if (opened == null ||
+          target != (await DatabaseStorage.resolve(opened.path)).family) {
+        return DatabaseStorage.withExchange(path, body);
+      }
+    }
+    if (_fileOp != null ||
+        _closeRequested ||
+        _backgroundWork != 0 ||
+        (_db == null && _initFuture != null) ||
+        Zone.current[_fileOpZoneKey] == true ||
+        Zone.current[_backgroundZoneKey] == true) {
+      throw const DatabaseStorageBusy();
+    }
+    return _withFileExclusive(body, path: path, recoverOwnerChange: false);
   }
 
   @visibleForTesting
@@ -387,19 +418,19 @@ class LocalDbService {
   /// Both in-place owner recovery and file publication share the native
   /// exchange lease, including when a dead engine hands over its lease.
   static Future<void> recoverFileExchange(String path) =>
-      DatabaseStorage.withExchange(path, () async {
+      withStorageExchange(path, () async {
         await LocalOwnerChange._recover(path);
         await LocalDatabaseExchange.recover(path);
       });
 
   static Future<Database> _open() async {
     final path = await getDbPath();
-    DatabaseStorage.onDrain = (requested) async {
+    onAppDatabaseDrain(LocalDbService, (requested) async {
       if ((await DatabaseStorage.resolve(requested)).path ==
           (await DatabaseStorage.resolve(path)).path) {
         await closeDb();
       }
-    };
+    });
     final ordinary = await _openOrdinary(path);
     if (ordinary != null) return ordinary;
     await DatabaseStorage.withExchange(path, () async {
@@ -1467,11 +1498,7 @@ class LocalDbService {
       // the destination is physically replaced and needs an exchange lease.
       await DatabaseStorage.withExchange(target, copy);
     } else {
-      if (_db != null &&
-          File(_db!.path).absolute.path == File(sourcePath).absolute.path) {
-        await closeDb();
-      }
-      await DatabaseStorage.withExchange(sourcePath, copy);
+      await withStorageExchange(sourcePath, copy);
     }
   }
 

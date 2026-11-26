@@ -1318,3 +1318,8 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 - 파일 관리의 묶음 삭제·공유·내보내기는 유지한다. 목록에 보이는 DB/딸린 파일이 복원 가능한 앱 백업이라는 보증은 하지 않는다. 공유 진단 `.db`도 복원 입력이 아니다.
 
 근거: `lib/services/local_db_service.dart`의 `requireSingleBackupFile`, `validateBackupFiles`, `_dbKind`, `_prepareExternalDbSnapshot`, `replaceFromBackupFiles`; `pending_db_import_action.dart`, `client_retirement_screen.dart`, `settings_screen.dart`, `setup_screen.dart`. 시험: `test/storage/single_backup_input_test.dart`, `server_import_test.dart`, `backup_restore_test.dart` 및 pending/전환/undo 회귀.
+
+## 코드 대조 정정 — Android 재확인 중 DB 연결 (2026-11-27)
+
+- Android의 `dbDrain` 알림은 다른 Flutter 엔진으로 간다. 재확인 후보 조회·확정, 기존 로그인 봉인, 자동 채택이 호출 엔진의 개인 DB까지 비워야 할 때는 `LocalDbService.withStorageExchange`가 연결을 닫고 새 열기를 막은 뒤 native 배타 잠금을 받는다. 세션·생성 잠금을 이미 가진 작업과 기존 로컬 작업이 서로 기다리는 상황은 busy로 끝낸다.
+- 공유 DB에서 승인을 저장할 때 `CommunityStore.withFileExchange`가 기존 SQLite 연결을 닫고 잠금이 풀릴 때까지 일반 SQL을 기다리게 한다. 이후 같은 파일을 다시 열어 게이트·지도·전송이 갖고 있던 저장소와 DB 객체를 계속 사용한다. SQL 트랜잭션과 전송 목록·동기화에 쓰는 TEMP 표는 사용 중인 연결을 고정한다.

@@ -1,6 +1,18 @@
 import 'package:sqflite/sqflite.dart';
 import 'file_storage.dart';
 
+final _drainHandlers = <Object, Future<void> Function(String)>{};
+
+/// The native callback is per engine. Both long-lived app stores participate.
+void onAppDatabaseDrain(Object owner, Future<void> Function(String) handler) {
+  _drainHandlers[owner] = handler;
+  DatabaseStorage.onDrain = (path) async {
+    for (final drain in List.of(_drainHandlers.values)) {
+      await drain(path);
+    }
+  };
+}
+
 /// Applies connection-local settings on every open, including independent
 /// WorkManager engines, snapshot readers and duplicate rebuild publishers.
 /// Keep journal mode at the call site: portable exports intentionally use DELETE.

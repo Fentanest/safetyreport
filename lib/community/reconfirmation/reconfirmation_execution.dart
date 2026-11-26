@@ -102,7 +102,7 @@ final class ReconfirmationExecution {
   );
 
   Future<T> protectPersonal<T>(Future<T> Function() effect) =>
-      DatabaseStorage.withExchange(personal, effect);
+      LocalDbService.withStorageExchange(personal, effect);
 
   Future<String?> readPersonalMember() =>
       reader.readReconfirmationMember(personal);

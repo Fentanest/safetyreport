@@ -376,7 +376,7 @@ final class OfficialAccountReconfirmation {
     );
     try {
       return await AuthSessionWriterLatch().run(
-        () => DatabaseStorage.withExchange(personal, () async {
+        () => LocalDbService.withStorageExchange(personal, () async {
           Future<T> readProtected() async {
             final alias = await OwnershipBroker.engine
                 .controlTransport()
@@ -391,7 +391,7 @@ final class OfficialAccountReconfirmation {
           }
 
           if (exclusiveShared) {
-            return DatabaseStorage.withExchange(shared, readProtected);
+            return CommunityStore.withFileExchange(shared, readProtected);
           }
           final family = await openAppDatabase(
             shared,

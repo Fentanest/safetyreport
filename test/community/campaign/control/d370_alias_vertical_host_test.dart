@@ -20,6 +20,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
@@ -75,6 +77,17 @@ class _D422ReportProvider extends ReportProvider {
 
   @override
   String get standaloneUsername => D422HostFixture.user;
+}
+
+class _D422FixturePaths extends PathProviderPlatform {
+  _D422FixturePaths(this.root);
+  final String root;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => '$root/docs';
 }
 
 class _D422TestUploader implements CommunityUploader {
@@ -297,6 +310,16 @@ void main() {
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
     ('D422 S20 live context', false, false, false, null, null, null, null),
+    (
+      'D422 S20 open stores through continuation',
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+    ),
     ('D422 L28', true, false, false, null, null, null, null),
     ('D422 L28 interrupted login', true, false, false, null, null, null, null),
     ('get-first live', false, false, false, null, null, null, null),
@@ -358,11 +381,13 @@ void main() {
       ),
   ]) {
     final liveContext = flow.startsWith('D422 S20');
+    final continueInPlace = flow.endsWith('through continuation');
     Future<void> run([WidgetTester? tester]) async {
       final d422 = flow.startsWith('D422')
           ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
           : null;
-      final interruptLogin = liveContext || flow.endsWith('interrupted login');
+      final interruptLogin =
+          (liveContext && !continueInPlace) || flow.endsWith('interrupted login');
       final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
       var host = await ControlV2NativeProcess.start(executable);
       addTearDown(() async {
@@ -432,11 +457,11 @@ void main() {
         'value': '2026-10-22.1',
       });
       await shared.close();
-      if (d422 != null) SharedPreferences.setMockInitialValues({});
-      final personal = d422 == null
+      if (d422 != null || fresh) SharedPreferences.setMockInitialValues({});
+      final personal = d422 == null && !fresh
           ? await databaseFactoryFfi.openDatabase(personalPath)
           : await LocalDbService.db;
-      if (d422 == null) {
+      if (d422 == null && !fresh) {
         await personal.execute(
           'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
         );
@@ -445,7 +470,7 @@ void main() {
         'key': LocalDbService.kakaoMemberMetaKey,
         'value': _member,
       }, conflictAlgorithm: ConflictAlgorithm.replace);
-      if (d422 == null) {
+      if (d422 == null && !fresh) {
         await personal.close();
       } else {
         await LocalDbService.closeDb();
@@ -543,6 +568,11 @@ void main() {
 
       await startupF6();
       final base = host.directory.path;
+      if (continueInPlace) {
+        final previous = PathProviderPlatform.instance;
+        PathProviderPlatform.instance = _D422FixturePaths(base);
+        addTearDown(() => PathProviderPlatform.instance = previous);
+      }
       final owner = OwnerLegacyIntakeReader(
         personalDbPath: personalPath,
         documentsDir: (await Directory('$base/docs').create()).path,
@@ -728,7 +758,9 @@ void main() {
             backend: FakeDirectKakaoBackend(memberId: int.parse(_member)),
             nativeAppKey: 'fixture',
           ),
-          onRecorded: (record) async => recorded = record,
+          onRecorded: continueInPlace
+              ? null
+              : (record) async => recorded = record,
         );
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
@@ -803,9 +835,9 @@ void main() {
             await gate.refreshNow();
             expect(gate.canEnter, isTrue, reason: gate.state.state);
             expect(d422.requests, contains('/functions/v1/community-account/status'));
-            // The JSON-lines bridge forwards calls without delivering
-            // databaseDrain callbacks from Android to Dart.
-            await LocalDbService.closeDb();
+            // The bridge runs the actual Android coordinator without sending
+            // databaseDrain back to the engine that started each exchange.
+            final openPersonal = await LocalDbService.db;
             reactivated = (await store.activeContext())!;
             expect(reactivated['inactive_reason'], isNull);
             expect(reactivated['verified_at'], isNot(D422HostFixture.at));
@@ -814,6 +846,8 @@ void main() {
             expect(await store.meta(reconfirmationFenceKey), rawFence);
             expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
             expect(await confirmationFlow.candidate(), isNotNull);
+            expect(openPersonal.isOpen, isFalse);
+            expect(store.db.isOpen, isTrue);
 
             for (final mutation in <String, Object?>{
               'connection_id': _d,
@@ -831,7 +865,7 @@ void main() {
             simulateBound = true;
             expect(await confirmationFlow.candidate(), isNull);
             simulateBound = false;
-            await showMap(gate, card: true);
+            if (!continueInPlace) await showMap(gate, card: true);
           } finally {
             gate.dispose();
           }
@@ -865,12 +899,69 @@ void main() {
             'verified_at': '2026-11-26T00:01:01.000Z',
           });
         }
+        final personalBeforeConfirm = await LocalDbService.db;
+        if (continueInPlace) {
+          final gate = makeGate();
+          CommunityWiring.gate = gate;
+          SharingScope.install(SharingStatusService(
+            serverCheck: () async => SharingServerDecision.allowed,
+          ));
+          AuthControlWiring.invoker = host.invoke;
+          AuthControlSharing.bind(
+            service: d422,
+            mayQueryServer: () async => true,
+            isSharingActive: () async => true,
+          );
+          registerM1fAuthProduct(openStore: () async => store);
+          addTearDown(() {
+            gate.dispose();
+            CommunityWiring.gate = null;
+            SharingScope.resetForTest();
+            AuthControlWiring.invoker = null;
+            AuthCommitFenceBindings.productBootstrap = null;
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+            AuthControlSharing.unbind();
+          });
+          final gateDb = store.db;
+          final outcome = await confirmationFlow.confirm(
+            candidate,
+            current: () => true,
+            chooseMethod: (_) async => KakaoLoginMethod.account,
+          );
+          expect(outcome.outcome, ReconfirmationOutcome.saved);
+          expect(personalBeforeConfirm.isOpen, isFalse);
+          final personalAfter = await LocalDbService.db;
+          expect(await personalAfter.query('sync_meta'), isNotEmpty);
+          expect(store.db, same(gateDb));
+          expect(
+            await CommunityStore.open(path: path, scopeRoot: scope),
+            same(store),
+          );
+          expect(await store.meta(reconfirmationFenceKey), rawFence);
+          expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+          expect(await pin.readAsBytes(), original);
+          expect((await client.status()).code, 'Ready');
+          expect(gate.canEnter, isTrue);
+          final approval = await ReconfirmationExecution.open(
+            shared: path,
+            record: (await retainedReconfirmation(store))!,
+            scopeRoot: scope,
+          );
+          await approval.protectPersonal(() async {
+            expect(await DatabaseStorage.isExclusive(personalPath), isTrue);
+            expect(personalAfter.isOpen, isFalse);
+          });
+          await d422.uploadRetainedSource(store, gate);
+          return;
+        }
         final outcome = await confirmationFlow.confirm(
           candidate,
           current: () => true,
           chooseMethod: (_) async => KakaoLoginMethod.account,
         );
         expect(outcome.outcome, ReconfirmationOutcome.saved);
+        expect(personalBeforeConfirm.isOpen, isFalse);
         expect(portalRequests, hasLength(2));
         await prefs.reload();
         expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
@@ -1323,9 +1414,20 @@ void main() {
         expect(await pin.readAsBytes(), original);
         return;
       }
+      final personalBeforeAdoption = fresh ? await LocalDbService.db : null;
       final result = await bootstrap();
       expect(result.status, ControlBootstrapStatus.ran, reason: result.reason);
       if (fresh) {
+        expect(personalBeforeAdoption!.isOpen, isFalse);
+        expect(
+          await (await LocalDbService.db).query(
+            'sync_meta',
+            where: 'key = ?',
+            whereArgs: [LocalDbService.kakaoMemberMetaKey],
+          ),
+          isNotEmpty,
+        );
+        await LocalDbService.closeDb();
         original = await pin.readAsBytes();
         final metadata = jsonDecode(utf8.decode(original)) as Map;
         expect(metadata['format'], 2);
@@ -1364,9 +1466,11 @@ void main() {
       );
     }
 
-    final name = '$flow keeps the pin and D across a new process';
+    final name = continueInPlace
+        ? '$flow reaches Ready and uploads on the same store'
+        : '$flow keeps the pin and D across a new process';
     const timeout = Timeout(Duration(minutes: 3));
-    if (liveContext) {
+    if (liveContext && !continueInPlace) {
       testWidgets(name, (tester) async {
         try {
           await tester.runAsync(() => run(tester));
