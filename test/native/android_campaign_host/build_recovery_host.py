@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory(prefix='recovery-host-gradle-') as tmp:
     init = Path(tmp) / 'export.gradle'
     init.write_text('''allprojects { afterEvaluate { p -> if (p.name == "community_attestation") {
         tasks.register("exportRecoveryHostClasspath") {
-            dependsOn("compileDebugUnitTestJavaWithJavac", "processDebugUnitTestJavaRes", "processDebugJavaRes", "packageDebugUnitTestForUnitTest", "generateDebugUnitTestConfig")
+            dependsOn("compileDebugJavaWithJavac", "compileDebugUnitTestJavaWithJavac", "processDebugUnitTestJavaRes", "processDebugJavaRes", "packageDebugUnitTestForUnitTest", "generateDebugUnitTestConfig")
             doLast { new File(''' + json.dumps(str(classpath)) + ''').text = tasks.named("testDebugUnitTest").get().classpath.files.collect { it.absolutePath }.join(File.pathSeparator) }
         }
     } } }
@@ -33,6 +33,7 @@ jar = OUT / 'control-v2-host.jar'
 classdirs = [
     ROOT / 'build/community_attestation/tmp/kotlin-classes/debug',
     ROOT / 'build/community_attestation/tmp/kotlin-classes/debugUnitTest',
+    ROOT / 'build/community_attestation/intermediates/javac/debug/compileDebugJavaWithJavac/classes',
     ROOT / 'build/community_attestation/intermediates/javac/debugUnitTest/compileDebugUnitTestJavaWithJavac/classes',
     ROOT / 'build/app_file_storage/tmp/kotlin-classes/debug',
     ROOT / 'build/app_file_storage/intermediates/javac/debug/compileDebugJavaWithJavac/classes',
