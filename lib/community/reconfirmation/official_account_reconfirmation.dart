@@ -3,6 +3,7 @@ import 'reconfirmation_execution.dart';
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
@@ -34,6 +35,7 @@ import '../creation_scope_record.dart';
 import '../gate/community_account_client.dart';
 import '../gate/gate_state.dart' show communityGateFreshMaxAge;
 import '../installation_identity_port.dart';
+import '../sharing/sharing_assembly.dart' show sharingConsentEvidence;
 import '../sharing/sharing_status.dart';
 import 'reconfirmation_record.dart';
 
@@ -112,13 +114,14 @@ final class ReconfirmationCandidate {
     return chars.length < 3 ? '**' : '${String.fromCharCode(chars.first)}**';
   }
 
-  bool _same(ReconfirmationCandidate other) =>
+  bool _same(ReconfirmationCandidate other, {bool selected = false}) =>
       filesDigest == other.filesDigest &&
       nativePin == other.nativePin &&
       providerEpoch == other.providerEpoch &&
       local.authRevision == other.local.authRevision &&
       local.credentialGeneration == other.local.credentialGeneration &&
-      local.externalDigest == other.local.externalDigest &&
+      (selected ? local.selectedExternalDigest : local.externalDigest) ==
+          other.local.externalDigest &&
       local.loginDigest == other.local.loginDigest &&
       local.sql.digest == other.local.sql.digest;
 }
@@ -126,13 +129,54 @@ final class ReconfirmationCandidate {
 /// Pre-bootstrap recovery. All work before the user's choice is local, and
 /// the original fence continues to be an ordinary pending account change.
 final class OfficialAccountReconfirmation {
-  OfficialAccountReconfirmation({required this.provider, this.onRecorded});
+  OfficialAccountReconfirmation({required this.provider, this.onRecorded})
+    : _reader = const OwnerLegacyIntakeReader(),
+      _isAndroid = Platform.isAndroid,
+      _scopeRoot = null,
+      _directOwner = DirectKakaoOwner.instance;
+
+  @visibleForTesting
+  OfficialAccountReconfirmation.forAndroidHost({
+    required this.provider,
+    required OwnerLegacyIntakeReader reader,
+    required DirectKakaoOwner directOwner,
+    required String scopeRoot,
+    this.onRecorded,
+  }) : _reader = reader,
+       _isAndroid = true,
+       _scopeRoot = scopeRoot,
+       _directOwner = directOwner;
 
   final ReportProvider provider;
 
   /// Unit 2 can join bootstrap using this durable, purpose-limited record.
   final Future<void> Function(ReconfirmationRecord)? onRecorded;
-  final _reader = const OwnerLegacyIntakeReader();
+  final OwnerLegacyIntakeReader _reader;
+  final bool _isAndroid;
+  final String? _scopeRoot;
+  final DirectKakaoOwner _directOwner;
+
+  SharingStatusService _sharing(String personal, String shared) =>
+      SharingStatusService(
+        priorConsentEvidence: () async {
+          final auth = CommunityAuthService.configuredProvider;
+          if (auth == null) return false;
+          final db = await openAppDatabase(
+            shared,
+            readOnly: true,
+            singleInstance: false,
+          );
+          try {
+            return await sharingConsentEvidence(
+              store: CommunityStore.attached(db),
+              dbOwner: () => _reader.readReconfirmationMember(personal),
+              sessionFingerprint: auth.sessionFingerprint,
+            );
+          } finally {
+            await db.close();
+          }
+        },
+      );
 
   Future<ReconfirmationResult> _continue(ReconfirmationRecord record) async {
     final callback = onRecorded;
@@ -150,7 +194,7 @@ final class OfficialAccountReconfirmation {
       provider.appMode == AppMode.standalone && !provider.isStandaloneDemo;
 
   Future<ReconfirmationCandidate?> candidate() async {
-    if (!Platform.isAndroid ||
+    if (!_isAndroid ||
         !_standalone ||
         provider.standaloneUsername.trim().isEmpty) {
       return null;
@@ -158,18 +202,20 @@ final class OfficialAccountReconfirmation {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      if (!await SharingStatusService().mayQueryServer()) return null;
       final personal = await CreationScopeRecord.canonicalizeOwnerDb(
-        await LocalDbService.getDbPath(),
+        _reader.personalDbPath ?? await LocalDbService.getDbPath(),
       );
       final shared = await CreationScopeRecord.canonicalizeOwnerDb(
         p.join(await getDatabasesPath(), communityStoreFileName),
       );
+      if (!await _sharing(personal, shared).mayQueryServer()) return null;
       final retained = await readRetainedReconfirmation(shared);
       if (retained != null) {
         final scope = await ReconfirmationExecution.open(
           shared: shared,
           record: retained,
+          reader: _reader,
+          scopeRoot: _scopeRoot,
         );
         final local = await scope.validate(
           allowActive: true,
@@ -306,7 +352,10 @@ final class OfficialAccountReconfirmation {
     Future<T> Function(PrivateFileHold, D370AliasProposal) body, {
     bool exclusiveShared = false,
   }) async {
-    final record = await CreationScopeRecord.fileFor(shared);
+    final record = await CreationScopeRecord.fileFor(
+      shared,
+      scopeRoot: _scopeRoot,
+    );
     await PrivateFiles.ensureDirectory(record.parent);
     final hold = await PrivateFiles.holdExclusiveLock(
       creationScopeLockFile(record),
@@ -373,6 +422,8 @@ final class OfficialAccountReconfirmation {
         final scope = await ReconfirmationExecution.open(
           shared: candidate.shared,
           record: existing,
+          reader: _reader,
+          scopeRoot: _scopeRoot,
         );
         await scope.validate(allowActive: true, requireFresh: false);
         return live() ? await _continue(existing) : changed;
@@ -385,7 +436,7 @@ final class OfficialAccountReconfirmation {
       }
       await StandaloneApiService.verifyCurrentOfficialAccount(official);
       if (!live()) return changed;
-      final direct = await DirectKakaoOwner.instance.authenticateCandidate(
+      final direct = await _directOwner.authenticateCandidate(
         chooseMethod: chooseMethod,
         current: live,
         databaseScope: () async =>
@@ -426,7 +477,7 @@ final class OfficialAccountReconfirmation {
         candidate.personal,
         candidate.shared,
         (hold, alias) async {
-          final observed = await _observe(
+          var observed = await _observe(
             candidate.personal,
             candidate.shared,
             alias: alias,
@@ -446,6 +497,27 @@ final class OfficialAccountReconfirmation {
             throw const ReconfirmationStatusRejected(
               ReconfirmationStatusFailure.unavailable,
             );
+          }
+          // Persist only the user's explicit choice, after both accounts and
+          // the existing writer have been confirmed. Pin that one prefs
+          // change before sealing and reject any unrelated concurrent change.
+          final beforeSelection = observed;
+          if (!beforeSelection.local.sharingSelected) {
+            await _sharing(
+              candidate.personal,
+              candidate.shared,
+            ).markSharingSelected();
+            observed = await _observe(
+              candidate.personal,
+              candidate.shared,
+              alias: alias,
+            );
+            if (!observed.local.sharingSelected ||
+                !beforeSelection._same(observed, selected: true) ||
+                !fresh() ||
+                !await permitted.sessionCurrent()) {
+              throw const AuthFenceWait('reconfirmation_changed');
+            }
           }
           final original = Map<String, Object?>.of(observed.local.sql.original)
             ..remove('history');
@@ -470,6 +542,7 @@ final class OfficialAccountReconfirmation {
             'baseline': {
               'external': observed.local.externalDigest,
               'sql': observed.local.sql.digest,
+              'denial_reason': observed.local.sql.denialReason,
             },
             'server': {
               'origin': reconfirmationDigest('origin', status.origin),
@@ -536,7 +609,10 @@ final class OfficialAccountReconfirmation {
   ) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
-    if (!await SharingStatusService().mayQueryServer()) {
+    if (!await _sharing(
+      candidate.personal,
+      candidate.shared,
+    ).mayQueryServer()) {
       throw const AuthFenceWait('reconfirmation_not_selected');
     }
     final db = await _openExisting(candidate);

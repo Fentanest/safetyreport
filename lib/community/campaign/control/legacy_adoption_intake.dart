@@ -57,6 +57,7 @@ import '../../../services/sync_operation_admission.dart' show AccountChangeGuard
 import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
 import '../../creation_scope_record.dart';
+import '../../consent_history.dart';
 import '../../community_store.dart' show CommunityCreationReceipt, CommunityStore, communityStoreFileName;
 import '../../gate/community_account_client.dart' show ReconfirmationBinding;
 import '../../reconfirmation/reconfirmation_record.dart';

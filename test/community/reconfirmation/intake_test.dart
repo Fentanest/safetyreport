@@ -123,6 +123,7 @@ void main() {
     ReconfirmationLocalSnapshot local,
     String id, {
     String? filesDigest,
+    bool legacyBaseline = false,
   }) {
     final original = Map<String, Object?>.of(local.sql.original)
       ..remove('history');
@@ -141,7 +142,11 @@ void main() {
         'personal': _hash,
         'login': local.loginDigest,
       },
-      'baseline': {'external': local.externalDigest, 'sql': local.sql.digest},
+      'baseline': {
+        'external': local.externalDigest,
+        'sql': local.sql.digest,
+        if (!legacyBaseline) 'denial_reason': local.sql.denialReason,
+      },
       'server': {
         'origin': _hash,
         'connection': _hash,
@@ -364,6 +369,78 @@ CREATE TABLE source_journal (
       expect(ordinary.reads['sharedReceipt'], RecoveryIntakeReadStatus.present);
     },
   );
+
+  Future<void> inactive(String context, String denial) async {
+    await db.update('context', {'inactive_reason': context});
+    await meta('access_explicit_denial_v1', denial);
+  }
+
+  test(
+    'immediate account-change denial is sealed and cannot switch to the Kakao pair',
+    () async {
+      await inactive('official_account_change', 'reauth_required');
+      final local = await read();
+      final record = await seal(local, _change);
+      expect(record.denialReason, 'reauth_required');
+      await commit(local, record);
+      final progress = await ReconfirmationProgress.read(
+        record,
+        shared,
+        scopeRoot: directory.path,
+      );
+      expect(
+        (await reader.readReconfirmation(
+          shared,
+          personal,
+          _user,
+          progress: progress,
+        )).sql.digest,
+        local.sql.digest,
+      );
+      await inactive('gate:kakao_required', 'kakao_required');
+      expect((await read()).sql.denialReason, 'kakao_required');
+      await expectLater(
+        reader.readReconfirmation(shared, personal, _user, progress: progress),
+        throwsA(isA<ReconfirmationLocalRejected>()),
+      );
+    },
+  );
+
+  test('old v1 seals still imply the Kakao denial only', () async {
+    final local = await read();
+    final record = await seal(local, _change, legacyBaseline: true);
+    expect(record.denialReason, 'kakao_required');
+    await commit(local, record);
+    expect(await record.verify(), isTrue);
+  });
+
+  for (final (context, denial) in [
+    ('official_account_change', 'kakao_required'),
+    ('gate:kakao_required', 'reauth_required'),
+    ('gate:unrelated', 'kakao_required'),
+    ('official_account_change', 'unrelated'),
+  ]) {
+    test('rejects inactive pair $context / $denial', () async {
+      await inactive(context, denial);
+      await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+    });
+  }
+
+  for (final field in ['local_revoke', 'suspended', 'consent_state']) {
+    test(
+      'retained history with $field cannot supply reconfirmation evidence',
+      () async {
+        final key = 'community_consent_history_v1:$_fp';
+        final history = jsonDecode(secure[key]!) as Map;
+        history[field] = field == 'consent_state' ? 'revoked' : true;
+        FlutterSecureStorage.setMockInitialValues({
+          ...secure,
+          key: jsonEncode(history),
+        });
+        await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
+      },
+    );
+  }
 
   test(
     'changed raw fence conflicts even when the JSON value is the same',

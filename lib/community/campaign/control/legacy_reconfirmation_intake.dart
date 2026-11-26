@@ -13,12 +13,18 @@ final class ReconfirmationLocalSnapshot {
     required this.login,
     required this.personalIdentity,
     required this.externalDigest,
+    required this.selectedExternalDigest,
+    required this.sharingSelected,
     required this.authRevision,
     required this.credentialGeneration,
     required this.sql,
   });
 
-  final String username, personalIdentity, externalDigest;
+  final String username,
+      personalIdentity,
+      externalDigest,
+      selectedExternalDigest;
+  final bool sharingSelected;
   final int authRevision, credentialGeneration;
   final LegacyOwnerLogin login;
   final ReconfirmationSqlSnapshot sql;
@@ -40,12 +46,13 @@ final class ReconfirmationSqlSnapshot {
     required this.subject,
     required this.digest,
     required this.approval,
+    required this.denialReason,
     this.loginTransitionPending = false,
   });
 
   final ReconfirmationBinding binding;
   final Map<String, Object?> original, subject;
-  final String digest;
+  final String digest, denialReason;
   final String? approval;
   final bool loginTransitionPending;
 }
@@ -246,6 +253,15 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         personal.member != direct.member) {
       _noReconfirmation(ReconfirmationLocalFailure.account);
     }
+    final consent = jsonDecode(
+      values[ConsentHistory.key(normalContributor(login.owner))] ?? 'null',
+    );
+    if (consent is! Map ||
+        consent['local_revoke'] == true ||
+        consent['suspended'] == true ||
+        consent['consent_state'] == 'revoked') {
+      _noReconfirmation();
+    }
     final inspection = await auth.inspectSharedSessionForOwnerChange();
     if (inspection.identityPending ||
         !(login.tag == null
@@ -328,30 +344,38 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               personal.identity) {
         _noReconfirmation(ReconfirmationLocalFailure.account);
       }
+      String digest(Map<String, Object?> settings) =>
+          reconfirmationDigest('external', [
+            settings,
+            prefsRev,
+            prefs.get(AppPrefsKeys.sharingHadValidConsent),
+            prefs.get(UserActionNotifier.prefsWriterSuperseded),
+            update,
+            [direct.member, direct.nonce, personal.member],
+            for (final key
+                in values.keys
+                    .where(
+                      (key) =>
+                          key.startsWith('community_') &&
+                          key != CommunityAuthService.sessionKey,
+                    )
+                    .toList()
+                  ..sort())
+              [key, values[key]],
+          ]);
       return ReconfirmationLocalSnapshot._(
         username: username,
         login: login,
         authRevision: authRevision!,
         credentialGeneration: credentials,
         personalIdentity: personal.identity!,
-        externalDigest: reconfirmationDigest('external', [
-          prefsRead.settings,
-          prefsRev,
-          prefs.get(AppPrefsKeys.sharingHadValidConsent),
-          prefs.get(UserActionNotifier.prefsWriterSuperseded),
-          update,
-          [direct.member, direct.nonce, personal.member],
-          for (final key
-              in values.keys
-                  .where(
-                    (key) =>
-                        key.startsWith('community_') &&
-                        key != CommunityAuthService.sessionKey,
-                  )
-                  .toList()
-                ..sort())
-            [key, values[key]],
-        ]),
+        externalDigest: digest(prefsRead.settings),
+        selectedExternalDigest: digest({
+          ...prefsRead.settings,
+          AppPrefsKeys.sharingSelected: true,
+        }),
+        sharingSelected:
+            prefsRead.settings[AppPrefsKeys.sharingSelected] == true,
         sql: sql,
       );
     } finally {
@@ -380,6 +404,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         observed.digest != baseline.sql.digest ||
         storedBaseline['sql'] != observed.digest ||
         storedBaseline['external'] != baseline.externalDigest ||
+        record.denialReason != observed.denialReason ||
         record.subject['login'] != baseline.loginDigest ||
         controlV2Canonical(record.original) != controlV2Canonical(original) ||
         observed.subject.entries.any((e) => e.value != record.subject[e.key])) {
@@ -612,8 +637,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         progress?.activated == true &&
         login.tag != null &&
         meta['access_explicit_denial_v1'] == null) {
-      meta['access_explicit_denial_v1'] = 'kakao_required';
+      meta['access_explicit_denial_v1'] = progress!.record.denialReason;
     }
+    final denialReason = meta['access_explicit_denial_v1'];
+    final inactiveReason = reconfirmationInactiveReason(denialReason);
     if (!reconfirmationMatch(reconfirmationUuid, local) ||
         (incarnation != null &&
             !reconfirmationMatch(reconfirmationUuid, incarnation)) ||
@@ -622,7 +649,8 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         denial == null ||
         !reconfirmationGeneration(denial) ||
         denial == '0' ||
-        meta['access_explicit_denial_v1'] != 'kakao_required' ||
+        inactiveReason == null ||
+        (progress != null && denialReason != progress.record.denialReason) ||
         receipt['generation'] != (rawWork ?? '0') ||
         receipt['operation_id'] == fence['change_id'] ||
         effects.length != 1 ||
@@ -634,7 +662,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final before = effects.single['before'] as Map?;
     final after = effects.single['after'] as Map;
     final context = (await db.query('context')).singleOrNull;
-    final stored = {...after, 'inactive_reason': 'gate:kakao_required'};
+    final stored = {...after, 'inactive_reason': inactiveReason};
     final valid =
         context != null &&
         (controlV2Canonical(context) == controlV2Canonical(stored) ||
@@ -811,6 +839,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         ],
       ]),
       approval: meta[reconfirmationKey],
+      denialReason: denialReason!,
       loginTransitionPending: pendingTag != null,
     );
   }

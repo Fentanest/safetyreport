@@ -11,6 +11,7 @@ import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
@@ -40,6 +41,10 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -52,10 +57,19 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../../support/control_v2_native_process.dart';
 import '../../../support/d422_host_fixture.dart';
+import '../../../support/kakao_owner.dart';
 
 const _d = '37c8c2a0-2c09-47a2-8fcb-c6206ff02ed8';
 const _member = '12345';
 const _files = MethodChannel('com.fentanest.app_file_storage/files');
+
+class _D422ReportProvider extends ReportProvider {
+  @override
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  String get standaloneUsername => D422HostFixture.user;
+}
 
 class _D422TestUploader implements CommunityUploader {
   const _D422TestUploader(this.upload);
@@ -337,7 +351,9 @@ void main() {
       ),
   ]) {
     test('$flow keeps the pin and D across a new process', () async {
-      final d422 = flow.startsWith('D422 L28') ? D422HostFixture() : null;
+      final d422 = flow.startsWith('D422 L28')
+          ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
+          : null;
       final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
       var host = await ControlV2NativeProcess.start(executable);
       addTearDown(() async {
@@ -372,6 +388,23 @@ void main() {
         (_) => host.command({'op': 'd370_installation'}),
       );
       addTearDown(() => messenger.setMockMethodCallHandler(attestation, null));
+      if (d422 != null && !d422.immediateDenial) {
+        SharedPreferences.setMockInitialValues({});
+        final provider = _D422ReportProvider();
+        try {
+          final fresh = OfficialAccountReconfirmation.forAndroidHost(
+            provider: provider,
+            reader: OwnerLegacyIntakeReader(personalDbPath: personalPath),
+            directOwner: DirectKakaoOwner.instance,
+            scopeRoot: scope,
+          );
+          expect(await fresh.candidate(), isNull);
+          expect(await File(path).exists(), isFalse);
+          expect(d422.requests, isEmpty);
+        } finally {
+          provider.dispose();
+        }
+      }
       await CommunityStore.open(path: path, scopeRoot: scope);
       await CommunityStore.closeForTest(path);
       final slotFile = await CreationScopeRecord.fileFor(
@@ -614,12 +647,76 @@ void main() {
         expect(pre.ownerEvidence, isNull);
         expect(await store.meta(reconfirmationKey), isNull);
         expect(d422.requests, isEmpty);
-        final approval = await d422.choose(
-          store: store,
+        final provider = _D422ReportProvider();
+        addTearDown(provider.dispose);
+        final portalRequests = <http.Request>[];
+        StandaloneApiService.httpClientFactoryForTest = () =>
+            MockClient((request) async {
+              portalRequests.add(request);
+              expect(request.url.host, 'www.safetyreport.go.kr');
+              expect(request.method, 'GET');
+              return http.Response('{"totalCnt":0,"result":[]}', 200);
+            });
+        StandaloneApiService.resetPacingForTest();
+        addTearDown(() {
+          StandaloneApiService.httpClientFactoryForTest = null;
+          StandaloneApiService.resetPacingForTest();
+        });
+        OwnershipBroker.engine.controlTransport(invoke: host.invoke);
+        ReconfirmationRecord? recorded;
+        final confirmationFlow = OfficialAccountReconfirmation.forAndroidHost(
+          provider: provider,
           reader: owner,
-          personal: personalPath,
-          install: oldInstall,
-          nativePin: sha256.convert(original).toString(),
+          scopeRoot: scope,
+          directOwner: DirectKakaoOwner(
+            backend: FakeDirectKakaoBackend(memberId: int.parse(_member)),
+            nativeAppKey: 'fixture',
+          ),
+          onRecorded: (record) async => recorded = record,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
+        expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
+        final historyKey = ConsentHistory.key(d422.fingerprint);
+        final history = await d422.storage.read(key: historyKey);
+        expect(history, isNotNull);
+        await d422.storage.delete(key: historyKey);
+        expect(await confirmationFlow.candidate(), isNull);
+        expect(d422.requests, isEmpty);
+        await d422.storage.write(key: historyKey, value: history);
+        final candidate = await confirmationFlow.candidate();
+        expect(candidate, isNotNull);
+        expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
+        expect(d422.requests, isEmpty);
+        expect(portalRequests, isEmpty);
+        expect(
+          (await confirmationFlow.confirm(
+            candidate!,
+            current: () => true,
+            chooseMethod: (_) async => null,
+          )).outcome,
+          ReconfirmationOutcome.cancelled,
+        );
+        expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
+        expect(await store.meta(reconfirmationKey), isNull);
+        expect(d422.requests, isEmpty);
+        final outcome = await confirmationFlow.confirm(
+          candidate,
+          current: () => true,
+          chooseMethod: (_) async => KakaoLoginMethod.account,
+        );
+        expect(outcome.outcome, ReconfirmationOutcome.saved);
+        expect(portalRequests, hasLength(2));
+        await prefs.reload();
+        expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
+        expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
+        expect(recorded?.denialReason, d422.denialReason);
+        final approval = await ReconfirmationExecution.open(
+          shared: path,
+          record: recorded!,
+          reader: owner,
+          scopeRoot: scope,
         );
         final key = d422.key;
         d422.key = List.filled(32, 7);
@@ -641,6 +738,23 @@ void main() {
         );
         final local = await approval.validate(requireFresh: false);
         await approval.readFresh(d422.auth, local, isCurrent: () async => true);
+        final otherDenial = d422.immediateDenial
+            ? 'kakao_required'
+            : 'reauth_required';
+        await expectLater(
+          store.db.transaction((tx) async {
+            await store.setMeta('access_explicit_denial_v1', otherDenial, tx);
+            await tx.update('context', {
+              'inactive_reason': reconfirmationInactiveReason(otherDenial),
+            });
+            await approval.requireInactiveContext(tx);
+          }),
+          throwsA(isA<AuthFenceWait>()),
+        );
+        expect(
+          await store.meta('access_explicit_denial_v1'),
+          d422.denialReason,
+        );
         final accepted = await approval.ownerReader.read(path);
         expect(accepted.reads['personalAccountChangePending']!.name, 'present');
         expect(
@@ -714,7 +828,10 @@ void main() {
         expect(authority?.phase, AuthPhase.stable);
         final login = await d422.auth.externalAuthSession();
         expect(login?.loginInstance, authority?.loginInstance);
-        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        expect(
+          await store.meta('access_explicit_denial_v1'),
+          d422.denialReason,
+        );
         // Recreate the native engine before the first writer refresh. Only
         // the existing SQL and secure session survive this cut.
         await CommunityStore.closeForTest(path);
@@ -746,7 +863,6 @@ void main() {
           appMode: () => 'standalone',
           officialAccountId: () async => D422HostFixture.user,
           checkDataOwner: (_) async => 'ok',
-          mayQuerySharingOverride: () async => true,
         );
         addTearDown(gate.dispose);
         final beforeOrdinary = List<String>.of(d422.requests);
@@ -757,7 +873,10 @@ void main() {
           gate.refreshReconfirmedWriter(resumed),
           throwsA(isA<ReconfirmationStatusRejected>()),
         );
-        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        expect(
+          await store.meta('access_explicit_denial_v1'),
+          d422.denialReason,
+        );
         d422.otherDevice = false;
         d422.onStatus = () => store.setMeta('access_denial_revision_v1', '11');
         expect(
@@ -765,7 +884,10 @@ void main() {
           ReconfirmationOutcome.changed,
         );
         expect(await store.meta('access_denial_revision_v1'), '11');
-        expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+        expect(
+          await store.meta('access_explicit_denial_v1'),
+          d422.denialReason,
+        );
         d422.onStatus = null;
         await store.setMeta('access_denial_revision_v1', '10');
 
@@ -843,6 +965,7 @@ void main() {
         expect(manifests, 0);
         expect(uploadCount, 0);
         selectedDriver = true;
+        expect(await sharing.isSharingActive(), isTrue);
         expect(
           (await CommunityWiring.resumeReconfirmation(
             store: store,

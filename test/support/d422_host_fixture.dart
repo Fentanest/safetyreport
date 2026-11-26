@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:app_file_storage/app_file_storage.dart' show DatabaseFiles;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,10 +14,7 @@ import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
-import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/gate/community_account_client.dart';
-import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -68,6 +64,12 @@ class D422FixtureStorage extends FlutterSecureStorage {
 }
 
 class D422HostFixture {
+  D422HostFixture({this.immediateDenial = false});
+
+  final bool immediateDenial;
+  String get denialReason =>
+      immediateDenial ? 'reauth_required' : 'kakao_required';
+
   static const user = 'fixture_user';
   static const member = '12345';
   static const owner = '550e8400-e29b-41d4-a716-446655440000';
@@ -184,8 +186,6 @@ class D422HostFixture {
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.standaloneUsername: user,
       AppPrefsKeys.officialSessionEpoch: 'fixture-epoch',
-      AppPrefsKeys.sharingSelected: true,
-      AppPrefsKeys.sharingHadValidConsent: true,
       DirectKakaoOwner.prefsMemberIdKey: member,
       'native_config_generation': 2,
     });
@@ -200,6 +200,7 @@ class D422HostFixture {
       ),
     );
     FlutterSecureStorage.setMockInitialValues({
+      AppPrefsKeys.standalonePassword: 'fixture',
       StandaloneAuthService.sessionStorageKey: const OfficialSession(
         token: 'fixture',
         username: user,
@@ -259,11 +260,11 @@ class D422HostFixture {
     };
     await store.db.insert('context', {
       ...after,
-      'inactive_reason': 'gate:kakao_required',
+      'inactive_reason': reconfirmationInactiveReason(denialReason),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     await store.setMeta('local_dataset_id', local);
     await store.setMeta('access_denial_revision_v1', '10');
-    await store.setMeta('access_explicit_denial_v1', 'kakao_required');
+    await store.setMeta('access_explicit_denial_v1', denialReason);
     await store.setMeta('last_status_work_at', at);
     await store.setMeta(
       'v3_activation:$owner/$dataset',
@@ -333,76 +334,6 @@ class D422HostFixture {
       'writer_epoch': 5,
       'consent_grant_id': grant,
     });
-  }
-
-  Future<ReconfirmationExecution> choose({
-    required CommunityStore store,
-    required OwnerLegacyIntakeReader reader,
-    required String personal,
-    required String install,
-    required String nativePin,
-  }) async {
-    final local = await reader.readReconfirmation(store.path, personal, user);
-    final seen =
-        await ReconfirmationStatusReader(
-          origin: config.supabaseUrl,
-          publicKey: config.publishableKey,
-          client: client,
-        ).read(
-          bearer: 'fixture',
-          binding: local.sql.binding,
-          current: () async => true,
-        );
-    final original = Map<String, Object?>.of(local.sql.original)
-      ..remove('history');
-    final record = await ReconfirmationRecord.seal({
-      'v': 1,
-      'purpose': reconfirmationKey,
-      'action': 'keep_current_connection',
-      'confirmation_id': newUuidV4(),
-      'confirmed_at': seen.receivedAt.toIso8601String(),
-      'original': original,
-      'subject': {
-        ...local.sql.subject,
-        'installation': install,
-        'native_pin': nativePin,
-        'files': reconfirmationFilesDigest(
-          install,
-          personal,
-          local.personalIdentity,
-          store.path,
-          await DatabaseFiles.identity(File(store.path)),
-        ),
-        'personal': reconfirmationDigest('personal', [
-          local.personalIdentity,
-          local.externalDigest,
-        ]),
-        'login': local.loginDigest,
-      },
-      'baseline': {'external': local.externalDigest, 'sql': local.sql.digest},
-      'server': {
-        'origin': reconfirmationDigest('origin', seen.origin),
-        'connection': reconfirmationDigest('connection', seen.connection),
-        'permissions': seen.digest,
-        'server_time': seen.serverTime.toIso8601String(),
-        'received_at': seen.receivedAt.toIso8601String(),
-        'session': local.loginDigest,
-      },
-    });
-    await store.db.transaction(
-      (tx) => reader.recordReconfirmationInTransaction(
-        tx,
-        baseline: local,
-        record: record,
-        fresh: () => seen.age < communityGateFreshMaxAge,
-      ),
-    );
-    return ReconfirmationExecution.open(
-      shared: store.path,
-      record: record,
-      scopeRoot: store.creationScopeRoot,
-      reader: reader,
-    );
   }
 
   Future<void> seedPersonalSource(CommunityStore store) async {

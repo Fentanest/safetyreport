@@ -56,6 +56,14 @@ bool reconfirmationUtc(Object? value) {
       parsed.toIso8601String().substring(0, 19) == value.substring(0, 19);
 }
 
+/// Only the two inactive states written by the account-change guard or its
+/// subsequent Kakao gate check can be used as a reconfirmation baseline.
+String? reconfirmationInactiveReason(Object? denial) => switch (denial) {
+  'kakao_required' => 'gate:kakao_required',
+  'reauth_required' => 'official_account_change',
+  _ => null,
+};
+
 final class ReconfirmationRecord {
   const ReconfirmationRecord._(this.fields);
   final Map<String, Object?> fields;
@@ -166,7 +174,14 @@ final class ReconfirmationRecord {
           'journal',
         }) ||
         baseline is! Map ||
-        !reconfirmationKeys(baseline, {'external', 'sql'}) ||
+        !(reconfirmationKeys(baseline, {'external', 'sql'}) ||
+            (reconfirmationKeys(baseline, {
+                  'external',
+                  'sql',
+                  'denial_reason',
+                }) &&
+                reconfirmationInactiveReason(baseline['denial_reason']) !=
+                    null)) ||
         !hashes(baseline, {'external', 'sql'}) ||
         server is! Map ||
         !reconfirmationKeys(server, {
@@ -198,6 +213,11 @@ final class ReconfirmationRecord {
       controlV2Freeze(fields) as Map<String, Object?>,
     );
   }
+
+  /// Existing v1 records could only have been sealed for the Kakao denial.
+  String get denialReason =>
+      (fields['baseline'] as Map)['denial_reason'] as String? ??
+      'kakao_required';
 
   String get ownerDigest => reconfirmationDigest('d370-owner', fields);
 

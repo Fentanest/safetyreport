@@ -205,8 +205,10 @@ final class ReconfirmationExecution {
     if (!fresh ||
         raw == null ||
         await store.meta(reconfirmationKey, tx) != record.encoded ||
-        await store.meta('access_explicit_denial_v1', tx) != 'kakao_required' ||
-        row?['inactive_reason'] != 'gate:kakao_required' ||
+        await store.meta('access_explicit_denial_v1', tx) !=
+            record.denialReason ||
+        row?['inactive_reason'] !=
+            reconfirmationInactiveReason(record.denialReason) ||
         sha256.convert(utf8.encode(raw)).toString() !=
             record.original['fence']) {
       throw const AuthFenceWait('reconfirmation_changed');
