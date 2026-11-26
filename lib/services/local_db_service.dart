@@ -215,6 +215,7 @@ class LocalDbService {
 
   /// 데모 계정(심사용) DB 파일 이름.
   static const demoDbFileName = 'standalone_reports_demo.db';
+  static const _personalDbFileName = 'standalone_reports.db';
 
   static Future<String> getDbPath() async {
     final dbPath = await getDatabasesPath();
@@ -222,7 +223,7 @@ class LocalDbService {
     final demo =
         Zone.current[_realDatabaseKey] != true &&
         (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false);
-    return join(dbPath, demo ? demoDbFileName : 'standalone_reports.db');
+    return join(dbPath, demo ? demoDbFileName : _personalDbFileName);
   }
 
   // ── 공유 연결과 백그라운드 작업 (M-25) ──────────────────────────────────
@@ -322,9 +323,13 @@ class LocalDbService {
       return DatabaseStorage.withExchange(path, body);
     }
     final target = (await DatabaseStorage.resolve(path)).family;
-    final current = (await DatabaseStorage.resolve(await getDbPath())).family;
+    // Host copies can run in a plain isolate. Personal families still take
+    // the local file guard there, including when their first open has yet to run.
+    final personal = DatabaseStorage.platform.coordinated
+        ? target == (await DatabaseStorage.resolve(await getDbPath())).family
+        : const {_personalDbFileName, demoDbFileName}.contains(basename(target));
     final opened = _db;
-    if (target != current) {
+    if (!personal) {
       if (opened == null ||
           target != (await DatabaseStorage.resolve(opened.path)).family) {
         return DatabaseStorage.withExchange(path, body);

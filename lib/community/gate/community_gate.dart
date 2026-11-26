@@ -322,6 +322,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   late CommunityAccountPhase _authPhase;
   late CommunityAccountPhase _settledAuthPhase;
   String? _settledSessionStamp;
+  Future<void>? _reauthGateUpdate;
 
   /// 이 기기에서 카카오 로그인·공유 동의를 방금 마쳤다(2026-09-28): 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다.
   /// 앱 시작·주기 확인만으로는 세우지 않는다(기기끼리 서로 뺏지 않게). PC `community_gate._claim_requested` 와 같은 규칙.
@@ -454,10 +455,27 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _changingOfficialAccount = false;
     _hardLocalBlock = null;
     _authGen++;
-    _invalidate(
+    final deactivation = _invalidate(
       phase == CommunityAccountPhase.connected ? 'login' : 'logout',
       sharingOnly: isStandalone,
     );
+    if (phase == CommunityAccountPhase.reauthRequired) {
+      final generation = _authGen;
+      late final Future<void> update;
+      update = deactivation.then((_) async {
+        if (!_disposed &&
+            generation == _authGen &&
+            (!isStandalone || authState.claimDeviceOnConnect != false)) {
+          await _refreshAfterPending(silent: true);
+        }
+      }).whenComplete(() {
+        if (identical(_reauthGateUpdate, update)) _reauthGateUpdate = null;
+      });
+      _reauthGateUpdate = update;
+      unawaited(update);
+      return;
+    }
+    unawaited(deactivation);
     // A login while a withdrawal is pending finishes it (the session may have been lost meanwhile).
     if (phase == CommunityAccountPhase.connected && currentStore != null) {
       final store = currentStore;
@@ -1605,17 +1623,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
-  void invalidate(String reason) => _invalidate(reason);
+  void invalidate(String reason) => unawaited(_invalidate(reason));
 
-  void _invalidate(String reason, {bool sharingOnly = false}) {
+  Future<void> _invalidate(String reason, {bool sharingOnly = false}) {
     StatusReadCache.shared.invalidate();
     if (!sharingOnly) _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
       _invalidated = true;
       _setWriterSuperseded(true);
-      unawaited(_deactivate('writer:$reason'));
+      final deactivation = _deactivate('writer:$reason');
       _notifyIfChanged();
-      return;
+      return deactivation;
     }
     _localAllowed = false;
     _invalidated = true;
@@ -1629,7 +1647,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         invalidated: true,
       ),
     );
-    unawaited(_deactivate(reason));
+    return _deactivate(reason);
   }
 
   /// 실행 모드(Standalone·데모·Client)가 바뀌었을 수 있을 때(`ReportProvider` 변경 알림). 바뀌었으면 검사 중 화면을 보이고 다시 확인한다.
@@ -1878,6 +1896,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final mode = appMode;
     final token = await _auth.getAccessToken();
     if (token == null) {
+      // Retirement publishes the phase before its gate listener finishes
+      // writing consent history. The caller re-reads that history on auth error.
+      await _reauthGateUpdate;
       throw const CommunityAccountError(
         code: 'auth_required',
         message: '카카오 인증을 먼저 마쳐 주세요.',
@@ -1897,6 +1918,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             next == null ||
             next.isEmpty ||
             next == token) {
+          if (renewed.status == CommunityTokenStatus.reauthRequired) {
+            await _reauthGateUpdate;
+          }
           rethrow;
         }
         _assertCurrent(generation, mode);

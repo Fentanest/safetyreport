@@ -3,8 +3,10 @@
 // VACUUM INTO 는 SQLite 3.27 부터라 Android 7~10(API 24~29)에서 실패한다(Sol 재검증 4). 호스트 SQLite 로는 그 실패를 재현할 수 없어서
 // 사본 내용을 원본과 전부 비교하고, 앱 코드가 VACUUM INTO 를 다시 실행하지 않는지 소스로도 확인한다.
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -20,6 +22,25 @@ void main() {
     dir = Directory.systemTemp.createTempSync('sr_db_copy_test_');
   });
   tearDown(() => dir.deleteSync(recursive: true));
+
+  test('an isolate without Flutter bindings holds the personal file exchange', () async {
+    final path = '${dir.path}/standalone_reports.db';
+    final exclusive = await Isolate.run(() async {
+      return LocalDbService.withStorageExchange(
+        path,
+        () => DatabaseStorage.isExclusive(path),
+      );
+    });
+    expect(exclusive, isTrue);
+    // A second isolate can acquire the same lease after the first releases it.
+    expect(
+      await DatabaseStorage.withExchange(
+        path,
+        () => DatabaseStorage.isExclusive(path),
+      ),
+      isTrue,
+    );
+  });
 
   test('the copy has every table, row, index, view, sequence and the version, including WAL-only rows', () async {
     final src = '${dir.path}/src.db';

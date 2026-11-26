@@ -6,8 +6,12 @@
 // This file pins the integration behaviour with the REAL strict session reader
 // (CommunityAuthService on the stored JSON), the real assessment, the real
 // lifecycle/producer and local SQLite. Synthetic values only.
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -16,6 +20,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -32,6 +37,27 @@ class _Units implements AuthBusinessUnitProvider {
     String uuid,
     Future<T> Function(AuthExecutionContext) body,
   ) => AuthExecutionContext.run(f.native, body);
+}
+
+class _PausedConsentHistory extends TestFlutterSecureStoragePlatform {
+  _PausedConsentHistory(super.data, this.historyKey);
+
+  final String historyKey;
+  final started = Completer<void>();
+  final resume = Completer<void>();
+
+  @override
+  Future<void> write({
+    required String key,
+    required String value,
+    required Map<String, String> options,
+  }) async {
+    if (key == historyKey && !started.isCompleted) {
+      started.complete();
+      await resume.future;
+    }
+    await super.write(key: key, value: value, options: options);
+  }
 }
 
 void main() {
@@ -189,8 +215,9 @@ void main() {
     },
   );
   CommunityGate statusGate(
-    Future<http.Response> Function(http.Request) respond,
-  ) {
+    Future<http.Response> Function(http.Request) respond, {
+    String Function()? configStatus,
+  }) {
     final gate = CommunityGate(
       auth: auth,
       store: f.store,
@@ -200,10 +227,61 @@ void main() {
         client: MockClient(respond),
       ),
       appMode: () => 'standalone',
+      configStatus: configStatus,
     );
     addTearDown(gate.dispose);
     return gate;
   }
+
+  test('retirement settles the gate history before personal reassessment', () async {
+    await setUpWith(
+      legacy: false,
+      seed: true,
+      nearExpiry: true,
+      authResponse: (_) async => http.Response(
+        '{"error_code":"refresh_token_not_found"}',
+        400,
+      ),
+    );
+    final account = (await auth.sessionFingerprint())!;
+    final original = FlutterSecureStoragePlatform.instance;
+    final storage = _PausedConsentHistory(
+      Map.of(await const FlutterSecureStorage().readAll()),
+      ConsentHistory.key(account),
+    );
+    FlutterSecureStoragePlatform.instance = storage;
+    addTearDown(() => FlutterSecureStoragePlatform.instance = original);
+    final requests = <String>[];
+    final gate = statusGate(
+      (request) async {
+        requests.add(request.url.path);
+        return http.Response('{"protocol":1,"unlinked":false}', 200);
+      },
+      configStatus: () => 'ok',
+    );
+    final result = expectLater(
+      relogin(remoteResetRequired: () async {
+        try {
+          return await gate.officialAccountNeedsReset('synthetic-a');
+        } on CommunityAccountError {
+          final history = await ConsentHistory(f.store).latest(account);
+          expect(history?['result'], 'kakao_reauth_required');
+          rethrow;
+        }
+      }),
+      completion(isFalse),
+    );
+    await storage.started.future;
+    try {
+      expect((await f.fence.readAuthority())!.phase, AuthPhase.reauthRequired);
+      expect(await ConsentHistory(f.store).latest(account), isNull);
+    } finally {
+      storage.resume.complete();
+    }
+    await result;
+    expect(await LocalDbService.dbOwner(), '910001');
+    expect(requests, [endsWith('/community-kakao-unlink-check')]);
+  });
 
   for (final nearExpiry in [true, false]) {
     test(
