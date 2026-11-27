@@ -133,20 +133,17 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
                 pointer['journal_revision'] == row['source_revision'] &&
                 pointer['raw_sha256'] == row['raw_sha256'] &&
                 pointer['supplement_sha256'] == row['supplement_sha256']) ||
-            (row['raw_sha256'] is String &&
-                row['supplement_sha256'] is String &&
-                row['raw_fetched_at'] is String &&
-                row['raw_source'] is String &&
+            (observation != null &&
                 (await normalSupersededEventForObservation(
                           state,
                           scope,
-                          NormalObservation.fromRow(row),
+                          observation,
                         ) !=
                         null ||
                     await normalOwnershipHoldForObservation(
                           state,
                           scope,
-                          NormalObservation.fromRow(row),
+                          observation,
                         ) !=
                         null))) {
           // The exact current observation once referenced evidence which can
