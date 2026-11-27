@@ -1,3 +1,4 @@
+import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../reconfirmation/reconfirmation_record.dart';
 import '../reconfirmation/reconfirmation_execution.dart';
 import '../community_wiring.dart';
@@ -42,7 +43,7 @@ import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
 import '../diagnostics/runtime_diagnostics.dart';
-import 'package:sqflite/sqflite.dart' show DatabaseException;
+import 'package:sqflite/sqflite.dart' show DatabaseException, DatabaseExecutor;
 import '../auth/product_auth_fence.dart' show ProductAuthSessionReader;
 import '../../services/sync_operation_admission.dart';
 import '../capture/server_completed.dart' show deletionState;
@@ -2110,13 +2111,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<bool> _reconfirmationPending(CommunityStore? store) async {
     if (_disposed || store == null || !isStandalone) return false;
-    try {
-      final record = await retainedReconfirmation(store);
-      return record != null && !await hasReconfirmedAccess(store, record);
-    } on FormatException {
-      // A damaged retained approval cannot open a registration path.
-      return true;
-    }
+    return await SharingWorkAdmission.read(store, foreground: true) == null;
   }
 
   Future<GateState> refreshNow({bool silent = false}) =>
@@ -2207,14 +2202,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _checking = true;
         _notifyIfChanged();
       }
-      final reconfirmationPending = await _reconfirmationPending(currentStore);
-      _assertCurrent(authGen, checkedMode);
-      if (reconfirmationPending) {
+      GateState holdSharing() {
+        _assertCurrent(authGen, checkedMode);
         _invalidated = true;
         _apply(const GateState(state: 'verification_required', canEnter: false));
         _notifyIfChanged();
         return _state;
       }
+      if (await _reconfirmationPending(currentStore)) return holdSharing();
+      _assertCurrent(authGen, checkedMode);
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
       final config = configStatus();
@@ -2340,6 +2336,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       final evidence = currentStore == null
           ? null
           : AccessEvidence(currentStore, await SharedPreferences.getInstance());
+      final workAdmission = currentStore == null || !isStandalone
+          ? null
+          : await SharingWorkAdmission.read(currentStore, foreground: true);
+      if (isStandalone && currentStore != null && workAdmission == null) {
+        return holdSharing();
+      }
+      Future<void> checkAdmission(DatabaseExecutor db) async {
+        if (workAdmission != null && !await workAdmission.current(db)) {
+          holdSharing();
+          throw _GateScopeChanged();
+        }
+      }
       final accessAttempt = await evidence?.begin();
       lastCompleted = GateRefreshCheckpoint.localEvidence;
       final liveConnectionProof = currentStore != null &&
@@ -2459,6 +2467,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      if (currentStore != null) await checkAdmission(currentStore.db);
       if (accessAttempt != null &&
           !await evidence!.attemptCurrent(accessAttempt)) {
         _localAllowed = false;
@@ -2606,6 +2615,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           account,
           next.state,
           'server-status',
+          admission: workAdmission,
           status: status.raw,
           grant: status.consentGrantId,
         );
@@ -2719,6 +2729,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             status,
             authGen,
             checkedMode,
+            verifyRecoverySql: checkAdmission,
           );
         } else {
           await _deactivate('writer:${blocked.code}');
@@ -2776,6 +2787,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           account,
           member,
           official == null ? null : datasetKeyForOfficialId(official),
+          admission: workAdmission,
           session: await _auth.sessionConnectedAt(),
           successfulAt: _verifiedAt,
           expectedAccessRevision: accessAttempt?.denial,
@@ -2810,6 +2822,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               binding,
               accessAttempt,
               _verifiedAt!,
+              verifySql: checkAdmission,
               current: () async {
                 _assertCurrent(authGen, checkedMode);
                 return await _auth.sessionFingerprint() == account;
@@ -2869,6 +2882,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       lastCompleted = GateRefreshCheckpoint.accessEvidence;
       if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
+      if (await _reconfirmationPending(currentStore)) return holdSharing();
+      _assertCurrent(authGen, checkedMode);
       _apply(next);
       _passedMode = checkedMode;
       lastCompleted = GateRefreshCheckpoint.state;

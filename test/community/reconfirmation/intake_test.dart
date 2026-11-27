@@ -1,3 +1,5 @@
+import 'package:safetyreport/services/app_version.dart';
+import 'package:safetyreport/community/update_requirement.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -454,6 +456,7 @@ CREATE TABLE source_journal (
   ) => record.matchesSnapshot(
     login: local.loginDigest,
     external: local.externalDigest,
+    previousExternal: local.previousExternalDigest,
     legacyExternal: local.legacyExternalDigest,
     sql: local.sql.digest,
     legacySql: local.sql.legacyDigest,
@@ -492,7 +495,12 @@ CREATE TABLE source_journal (
         session: _time,
         successfulAt: DateTime.fromMillisecondsSinceEpoch(2000),
       );
-      expect((await history.latest(_fp))?['last_success_at'], 2000);
+      expect((await history.latest(_fp))?['last_success_at'], 1000);
+      // Retain compatibility with the same-session timestamps older builds wrote.
+      final refreshed = consentHistory()..['last_success_at'] = 2000;
+      (refreshed['last_g1'] as Map)['at'] = 2000;
+      writeHistory(refreshed);
+      expect(matches(record, await read()), isTrue);
       final notice = {...ClientNotice.fallback, 'level': 'warning'};
       await meta('client_notice', jsonEncode(notice));
       await ClientNotice.markShown(store, notice);
@@ -509,6 +517,33 @@ CREATE TABLE source_journal (
       expect(matches(record, await read()), isTrue);
       await meta('client_notice', jsonEncode(ClientNotice.fallback));
       expect(matches(record, await read()), isFalse);
+    },
+  );
+
+  test(
+    'removing a fulfilled version lock preserves the baseline and a new lock blocks',
+    () async {
+      final version = AppVersion.value;
+      addTearDown(() => AppVersion.value = version);
+      AppVersion.value = '3.0';
+      final p = await SharedPreferences.getInstance();
+      Future<void> require(String minimum) => p.setString(
+        UpdateRequirement.prefsKey,
+        jsonEncode(
+          UpdateRequirement(
+            locked: true,
+            minVersion: minimum,
+            decidedAt: 100,
+          ).toJson(),
+        ),
+      );
+      await require('2.9');
+      final record = await seal(await read(), _change);
+      expect((await UpdateRequirement.load(p)).locked, isFalse);
+      expect(p.containsKey(UpdateRequirement.prefsKey), isFalse);
+      expect(matches(record, await read()), isTrue);
+      await require('3.1');
+      expect(await matchesCurrent(record), isFalse);
     },
   );
 
@@ -750,6 +785,27 @@ CREATE TABLE source_journal (
     );
   }
 
+  test(
+    'an active personal writer must drain before observing or sealing',
+    () async {
+      final first = await read();
+      final record = await seal(first, _change);
+      final store = CommunityStore.attached(db);
+      await store.acquireLease(
+        'personal_sync',
+        _operation,
+        const Duration(minutes: 1),
+      );
+      await expectLater(read(), throwsA(isA<DatabaseStorageBusy>()));
+      await expectLater(
+        commit(first, record),
+        throwsA(isA<DatabaseStorageBusy>()),
+      );
+      await store.releaseLease('personal_sync', _operation);
+      expect(matches(record, await read()), isTrue);
+    },
+  );
+
   for (final name in ['personal_sync', 'rebuild', 'consent-history:$_fp']) {
     test('$name remains part of the compared SQL evidence', () async {
       final local = await read();
@@ -757,7 +813,7 @@ CREATE TABLE source_journal (
       await db.insert('leases', {
         'name': name,
         'owner': _operation,
-        'until': _time,
+        'until': '2000-01-01T00:00:00.000Z',
       });
       expect((await read()).sql.digest, isNot(local.sql.digest));
       await expectLater(commit(local, record), throwsA(isA<AuthFenceWait>()));

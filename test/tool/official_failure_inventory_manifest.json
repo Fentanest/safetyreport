@@ -140,7 +140,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-unawaited#0#ccf1ddc4c313",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-unawaited#0#831cf59df203",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.start",
@@ -148,7 +148,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-catchError#0#9db76820e32a",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.start#reach-catchError#0#fd784027a936",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.start",
@@ -188,7 +188,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#f49b7216b236",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#9fb45ed2adb5",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.run",
@@ -196,7 +196,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend._loginPause#reach-catch#0#28fe74d342ed",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend._loginPause#reach-catch#0#487bcc2125de",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend._loginPause",
@@ -2250,7 +2250,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#51d54e1bccb1",
+    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#58ec337e2727",
     "disposition": "reviewed_owner",
     "reason": "저장된 공식 세션 범위를 읽고 기존 공유 파일의 읽기 핸들을 finally에서 닫는다. 공식 인증 요청이나 실패 결과를 변환하지 않는다.",
     "owner": "OwnerLegacyIntakeReader.readReconfirmation",
@@ -2258,7 +2258,7 @@
     "test": "L28-shaped candidate and idempotent CAS preserve both TEXT values"
   },
   {
-    "id": "lib/community/reconfirmation/official_account_reconfirmation.dart#OfficialAccountReconfirmation.confirm#catch#0#63c89f49adca",
+    "id": "lib/community/reconfirmation/official_account_reconfirmation.dart#OfficialAccountReconfirmation.confirm#catch#0#52fed1e6da7e",
     "disposition": "reviewed_owner",
     "reason": "Android 전경 재확인에서 공식 인증 거절을 계정 확인 안내로 바꾼다. iOS 공식 연결 오류는 동일한 오류로 전파한다.",
     "owner": "OfficialAccountReconfirmation.confirm",
@@ -2266,7 +2266,7 @@
     "test": "official authentication rejection offers account login"
   },
   {
-    "id": "lib/community/reconfirmation/official_account_reconfirmation.dart#OfficialAccountReconfirmation.confirm#finally#0#63c89f49adca",
+    "id": "lib/community/reconfirmation/official_account_reconfirmation.dart#OfficialAccountReconfirmation.confirm#finally#0#52fed1e6da7e",
     "disposition": "reviewed_owner",
     "reason": "확정의 전경 작업 표식을 해제하고 대기 중인 후보 조회를 깨운다. 공식 인증 실패를 변환하지 않는다.",
     "owner": "OfficialAccountReconfirmation.confirm",

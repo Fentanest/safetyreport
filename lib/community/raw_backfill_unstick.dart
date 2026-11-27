@@ -1,3 +1,4 @@
+import 'package:sqflite/sqflite.dart';
 // 이미 멈춘 기기 풀기 — CLIENT-RULES 2절(2-3). 새 버전 첫 실행에 한 번.
 //
 // 한 트랜잭션에서 지금 run(`meta.raw_backfill.run_id`)의 항목과 marker 를 함께 바꾸고,
@@ -16,10 +17,14 @@ const rawBackfillUnstickVersion = '2026-10-22.1';
 const rawLoginManualKey = 'raw_login_manual';
 
 /// 결과: 이미 했으면 null, 했으면 되돌린 항목 수(run 이 없으면 0).
-Future<int?> unstickRawBackfill(CommunityStore store) async {
+Future<int?> unstickRawBackfill(
+  CommunityStore store, {
+  Future<bool> Function(DatabaseExecutor)? current,
+}) async {
   if (await store.meta(rawBackfillUnstickKey) != null) return null;
   final codec = SqliteBackfillItems(store, () async {});
   return store.transaction<int?>((tx) async {
+    if (current != null && !await current(tx)) return null;
     if (await store.meta(rawBackfillUnstickKey, tx) != null) return null;
     var reverted = 0;
     Map<String, dynamic>? marker;

@@ -404,6 +404,8 @@ void main() {
       expect(server.registerTakeovers, [false]);
       final client = server.accountClient();
       for (var i = 0; i < 3; i++) {
+        final reads = server.statusCalls;
+        final alreadyDenied = await store.meta('access_explicit_denial_v1') != null;
         expect(
           await refreshGateHeadless(
             store,
@@ -414,9 +416,9 @@ void main() {
           ),
           HeadlessGate.needsForeground,
         );
+        expect(server.statusCalls, alreadyDenied ? reads : reads + 1);
         expect((await gate.requireFresh()).canEnter, isTrue);
       }
-      expect(server.statusCalls, greaterThan(3));
       expect(server.registerTakeovers, [false]);
       final restored = makeGate();
       expect((await restored.refreshNow()).canEnter, isTrue);

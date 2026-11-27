@@ -1,3 +1,4 @@
+import 'auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../services/official_ios_failure.dart';
 import '../services/safepeople_adapter.dart';
 import '../services/native_work_scheduler.dart';
@@ -116,8 +117,9 @@ class RawBackfillRuntime {
     required SharingStatusService sharing,
   }) async {
     _entry = (store: store, verify: verify, sharing: sharing);
-    await _unstick(store);
-    if (!await _v2Ready(store)) {
+    final admission = await SharingWorkAdmission.read(store);
+    if (admission != null) await _unstick(store, admission);
+    if (admission == null || !await _v2Ready(store)) {
       _cancelTimer();
       return;
     }
@@ -156,9 +158,9 @@ class RawBackfillRuntime {
   }
 
   /// 2-3: 새 버전 첫 실행에 한 번 멈춘 run 을 푼다(완료 표시가 있으면 아무것도 하지 않는다).
-  static Future<void> _unstick(CommunityStore store) async {
+  static Future<void> _unstick(CommunityStore store, SharingWorkAdmission admission) async {
     try {
-      if (await unstickRawBackfill(store) != null) changed.value++;
+      if (await unstickRawBackfill(store, current: admission.current) != null) changed.value++;
     } catch (_) {}
   }
 
@@ -298,7 +300,11 @@ class RawBackfillRuntime {
   static Future<void> retry({required SharingStatusService sharing}) async {
     final entry = _entry;
     final s = entry?.store ?? await CommunityStore.open();
-    await s.setMeta('raw_backfill_retry', 'true');
+    final admission = await SharingWorkAdmission.read(s);
+    if (admission == null) return;
+    await s.transaction((tx) async {
+      if (await admission.current(tx)) await s.setMeta('raw_backfill_retry', 'true', tx);
+    });
     await run(
       store: s,
       verify: entry?.verify ?? () async => false,
@@ -329,7 +335,9 @@ class RawBackfillRuntime {
   }) async {
     final gate = sharing;
     if (_running) return null;
-    await _unstick(store);
+    final admission = await SharingWorkAdmission.read(store);
+    if (admission == null) return null;
+    await _unstick(store, admission);
     // Cheap local checks first: no network, no lease, no fresh gate when there is nothing to do.
     if (!await _v2Ready(store)) return null;
     final before = await status(store);
@@ -350,13 +358,15 @@ class RawBackfillRuntime {
         if (!background) await _plan(store, before);
         return null;
       }
-      await store.db.delete(
-        'meta',
-        where: 'key IN (?,?)',
-        whereArgs: [_manualLoginKey, _loginPausesKey],
-      );
-      before['next_attempt_at'] = 0;
-      await store.setMeta('raw_backfill', jsonEncode(before));
+      if (!await store.transaction((tx) async {
+        if (!await admission.current(tx)) return false;
+        await tx.delete('meta', where: 'key IN (?,?)', whereArgs: [_manualLoginKey, _loginPausesKey]);
+        before['next_attempt_at'] = 0;
+        await store.setMeta('raw_backfill', jsonEncode(before), tx);
+        return true;
+      })) {
+        return null;
+      }
     }
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -384,11 +394,9 @@ class RawBackfillRuntime {
     // 되므로, 기록하고 run 의 실패로 호출자에게 알린다(run 자체 실패가 먼저다).
     ({Object error, StackTrace stack})? wakeFailure;
     try {
-      if (!await store.acquireLease(
-        'raw_backfill',
-        owner,
-        const Duration(minutes: 2),
-      )) {
+      if (!await store.transaction((tx) async =>
+          await admission.current(tx) &&
+          await store.acquireLease('raw_backfill', owner, const Duration(minutes: 2), executor: tx))) {
         return null;
       }
       var leaseLost = false;
@@ -408,22 +416,26 @@ class RawBackfillRuntime {
       final backend = RawBackfillRuntimeBackend(
         store,
         () => generation == _generation && !leaseLost,
+        admission: admission,
         slice: background ? backgroundSlice : foregroundSlice,
         background: background,
         sharing: gate,
       );
       await BackfillProgress.countRun(store, background: background);
-      final retry = await store.meta('raw_backfill_retry') == 'true';
-      await store.db.delete(
-        'meta',
-        where: 'key=?',
-        whereArgs: ['raw_backfill_retry'],
-      );
+      final retry = await store.transaction((tx) async {
+        if (!await admission.current(tx)) throw BackfillCancelled();
+        final requested = await store.meta('raw_backfill_retry', tx) == 'true';
+        if (requested) await tx.delete('meta', where: 'key=?', whereArgs: ['raw_backfill_retry']);
+        return requested;
+      });
       outcome = await RawBackfill(
         load: () => status(store),
         save: (marker, scope) async {
           if (!await backend.current(scope)) throw BackfillCancelled();
-          await store.setMeta('raw_backfill', jsonEncode(marker));
+          await store.transaction((tx) async {
+            if (!await admission.current(tx)) throw BackfillCancelled();
+            await store.setMeta('raw_backfill', jsonEncode(marker), tx);
+          });
           changed.value++;
         },
         backend: backend,
@@ -436,11 +448,10 @@ class RawBackfillRuntime {
       ).run(budget: 1000, retryHolds: retry);
       yielded = backend.yieldRequested();
       if (outcome != null && outcome['reason'] != 'official_login_required') {
-        await store.db.delete(
-          'meta',
-          where: 'key IN (?,?)',
-          whereArgs: [_manualLoginKey, _loginPausesKey],
-        );
+        await store.transaction((tx) async {
+          if (!await admission.current(tx)) throw BackfillCancelled();
+          await tx.delete('meta', where: 'key IN (?,?)', whereArgs: [_manualLoginKey, _loginPausesKey]);
+        });
       }
     } on BackfillCancelled {
       /* The persisted cursor resumes under the next valid scope. */
@@ -514,6 +525,7 @@ class RawBackfillRuntimeBackend
   RawBackfillRuntimeBackend(
     this.store,
     this.allowed, {
+    this.admission,
     required Duration slice,
     this.background = false,
     required this.sharing,
@@ -526,6 +538,7 @@ class RawBackfillRuntimeBackend
   final String namespace;
   final CommunityStore store;
   final bool Function() allowed;
+  final SharingWorkAdmission? admission;
 
   /// 공유 판정(필수). run()이 받은 것을 그대로 넘긴다.
   final SharingStatusService sharing;
@@ -636,7 +649,8 @@ class RawBackfillRuntimeBackend
 
   @override
   Future<bool> current(Map<String, dynamic> scope) async {
-    if (!allowed() || LocalDbService.closeRequested) {
+    if (!allowed() || LocalDbService.closeRequested ||
+        (admission != null && !await admission!.current(store.db))) {
       return false;
     }
     final ctx = await store.activeContext();
@@ -695,15 +709,17 @@ class RawBackfillRuntimeBackend
     try {
       login = await StandaloneAuthService.lastReloginStatus();
     } catch (_) {}
-    if (login?.needsManualLogin == true) {
-      await store.setMeta(_manualLoginKey, '1');
-      return BackfillPaused('official_login_required', retrySeconds: 3600);
-    }
-    final count =
-        (int.tryParse(await store.meta(_loginPausesKey) ?? '0') ?? 0) + 1;
-    await store.setMeta(_loginPausesKey, '$count');
-    final seconds = math.min(3600, 300 * (1 << math.min(count - 1, 6)));
-    return BackfillPaused('official_login_required', retrySeconds: seconds);
+    return store.transaction((tx) async {
+      if (admission != null && !await admission!.current(tx)) throw BackfillCancelled();
+      if (login?.needsManualLogin == true) {
+        await store.setMeta(_manualLoginKey, '1', tx);
+        return BackfillPaused('official_login_required', retrySeconds: 3600);
+      }
+      final count = (int.tryParse(await store.meta(_loginPausesKey, tx) ?? '0') ?? 0) + 1;
+      await store.setMeta(_loginPausesKey, '$count', tx);
+      final seconds = math.min(3600, 300 * (1 << math.min(count - 1, 6)));
+      return BackfillPaused('official_login_required', retrySeconds: seconds);
+    });
   }
 
   // ── A: list inventory ─────────────────────────────────────────────────────

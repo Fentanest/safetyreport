@@ -249,9 +249,11 @@ final class ReconfirmationRecord {
     String? previousSql,
     String? previousNoticeSql,
     String? legacyExternal,
+    String? previousExternal,
   }) =>
       subject['login'] == login &&
       ((fields['baseline'] as Map)['external'] == external ||
+          (fields['baseline'] as Map)['external'] == previousExternal ||
           (fields['baseline'] as Map)['external'] == legacyExternal) &&
       ((fields['baseline'] as Map)['sql'] == sql ||
           (fields['baseline'] as Map)['sql'] == previousSql ||

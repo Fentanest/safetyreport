@@ -1,3 +1,4 @@
+import '../community/auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 // The notification worker may collect within seven days of a real successful
 // check. This is not an upload permit and never starts reconnect/reissue.
 import 'package:shared_preferences/shared_preferences.dart';
@@ -34,7 +35,8 @@ Future<NotificationAccessDecision> verifyNotificationAccess({
   final evidence = AccessEvidence(store, prefs);
   // Upgrade binding uses only an actual, dated G1 for this member/dataset. It
   // preserves that date. A changed existing DB/login binding is never adopted.
-  var binding = await readBinding();
+  final admission = await SharingWorkAdmission.read(store);
+  var binding = admission == null ? null : await readBinding();
   if (binding != null && prefs.getString(processingIdentityKey) == null) {
     final history = await ConsentHistory(store).latest(binding.owner);
     final last = history?['last_g1'];
@@ -68,15 +70,18 @@ Future<NotificationAccessDecision> verifyNotificationAccess({
     }
   }
   HeadlessObservation? observation;
-  final gate = await refresh((value) => observation = value);
-  binding = await readBinding();
+  final gate = admission == null
+      ? HeadlessGate.blocked
+      : await refresh((value) => observation = value);
+  final current = admission != null && await admission.current(store.db);
+  binding = current ? await readBinding() : null;
   final proof = binding == null ? null : await evidence.valid(binding, clock());
   final localFailure = bindingFailure?.call();
-  if (localFailure != null && explicitAccessDenial(localFailure)) {
+  if (current && localFailure != null && explicitAccessDenial(localFailure)) {
     await evidence.reject(localFailure);
   }
   final rejection = await evidence.rejection();
-  if (gate == HeadlessGate.blocked ||
+  if (!current || gate == HeadlessGate.blocked ||
       gate == HeadlessGate.needsForeground ||
       rejection != null) {
     final cached = AccessEvidence.decode(

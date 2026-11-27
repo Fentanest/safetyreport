@@ -1324,8 +1324,12 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
     }
 
-    final initial = await _readSession();
-    if (initial == null) throw changed;
+    Future<_StoredSession> readMatching() async {
+      final raw = await _storage.read(key: sessionKey);
+      if (raw == null || !matches(raw)) throw changed;
+      return _StoredSession.decode(raw) ?? (throw changed);
+    }
+    final initial = await readMatching();
     final expiry = _reconfirmationExpiry(initial);
     if (expiry == null || expiry.difference(_now()) <= refreshMargin) {
       await refresh(initial.accessToken);
@@ -1338,17 +1342,26 @@ class CommunityAuthService implements SharedScopeSessionReader {
       onActualRequest: onActualRequest,
     );
     while (true) {
-      final session = await _readSession();
-      if (session == null || !await sameScope()) throw changed;
+      final session = await readMatching();
       final bearer = session.accessToken;
       final expiry = _reconfirmationExpiry(session);
       if (expiry == null || !expiry.isAfter(_now())) throw changed;
-      Future<bool> bearerCurrent() async =>
-          expiry.isAfter(_now()) && await sameScope() &&
-          (await _readSession())?.accessToken == bearer;
+      // Both requests send the same verified bearer. A same-session rotation
+      // can neither extend its proof deadline nor replace the request bearer.
+      Future<bool> proofCurrent() async {
+        if (!await current() || (direct != null && !await direct.isCurrent())) {
+          return false;
+        }
+        final raw = await _storage.read(key: sessionKey);
+        if (raw == null || !matches(raw)) return false;
+        final session = _StoredSession.decode(raw);
+        final currentExpiry = session == null ? null : _reconfirmationExpiry(session);
+        return currentExpiry != null && currentExpiry.isAfter(_now()) &&
+            expiry.isAfter(_now()) && await current();
+      }
       final response = await _viaEgress(
         'GET', config.authUri('user'), const {}, bearer,
-        current: bearerCurrent, onActual: onActualRequest, followRedirects: false,
+        current: proofCurrent, onActual: onActualRequest, followRedirects: false,
       );
       if (response.statusCode == 401 && !refreshed) {
         await refresh(bearer);
@@ -1364,12 +1377,12 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (verified.id != login.owner || verified.kakaoId != login.member) {
         throw const ReconfirmationStatusRejected(ReconfirmationStatusFailure.account);
       }
-      if (!await bearerCurrent()) throw changed;
+      if (!await proofCurrent()) throw changed;
       try {
         final result = await reader.read(
-          bearer: bearer, binding: binding, current: bearerCurrent,
+          bearer: bearer, binding: binding, current: proofCurrent,
         );
-        return (status: result, expiresAt: expiry, sessionCurrent: bearerCurrent);
+        return (status: result, expiresAt: expiry, sessionCurrent: proofCurrent);
       } on CommunityAccountError catch (error) {
         if (error.httpStatus != 401 || refreshed) rethrow;
         await refresh(bearer);

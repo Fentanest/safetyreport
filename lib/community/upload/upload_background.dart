@@ -1,3 +1,4 @@
+import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../sharing/sharing_status.dart';
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
@@ -183,8 +184,16 @@ Future<HeadlessGate> refreshGateHeadless(
     return result;
   }
 
+  final admission = await SharingWorkAdmission.read(store);
+  if (admission == null) {
+    final reason = await evidence.rejection();
+    return finish(reason != null && unconfirmedAccessDenial(reason)
+        ? HeadlessGate.needsForeground
+        : HeadlessGate.blocked);
+  }
+
   Future<HeadlessGate> foreground() async {
-    await evidence.reject('needs_foreground');
+    await evidence.reject('needs_foreground', currentSql: admission.current);
     return finish(HeadlessGate.needsForeground);
   }
 
@@ -198,7 +207,8 @@ Future<HeadlessGate> refreshGateHeadless(
   final workGeneration = await store.meta('work_generation') ?? '0';
   final localDataset = await store.localDatasetId();
   Future<void> guardTx(DatabaseExecutor tx) async {
-    if ((await store.meta('access_denial_revision_v1', tx) ?? '0') !=
+    if (!await admission.current(tx) ||
+        (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
             accessAttempt.denial ||
         (await store.meta('work_generation', tx) ?? '0') != workGeneration ||
         await store.meta('revoke_pending', tx) != null ||
@@ -239,6 +249,7 @@ Future<HeadlessGate> refreshGateHeadless(
       state,
       clock(),
       record: record,
+      admission: admission,
       expectedWorkGeneration: workGeneration,
       owner: owner,
     );
@@ -335,6 +346,7 @@ Future<HeadlessGate> refreshGateHeadless(
   } catch (_) {
     return finish(HeadlessGate.transient);
   }
+  if (!await admission.current(store.db)) return finish(HeadlessGate.blocked);
   await guard();
   final next = evaluateGate(
     config: 'ok',
@@ -412,6 +424,7 @@ Future<HeadlessGate> refreshGateHeadless(
     account,
     next.state,
     'background-status',
+    admission: admission,
     status: status.raw,
     grant: status.consentGrantId,
   );
@@ -503,6 +516,7 @@ Future<HeadlessGate> refreshGateHeadless(
           ? datasetKeyForOfficialId(localId)
           : ctx['dataset_key'] as String?,
       expectedWorkGeneration: workGeneration,
+      admission: admission,
       expectedAccessRevision: accessAttempt.denial,
       expectedNativeRevision: accessAttempt.nativeRevision,
       successfulAt: clock(),
@@ -512,7 +526,7 @@ Future<HeadlessGate> refreshGateHeadless(
     );
   }
   await guard();
-  await ConsentHistory(store).clearCapture();
+  await ConsentHistory(store).clearCapture(admission: admission);
   // Sharing validation does not create another collection job. Consent and
   // update entry points use the one D206 service; the existing pump resumes
   // its durable jobs. Re-entering that service here would also recurse through
@@ -534,6 +548,7 @@ Future<HeadlessGate> refreshGateHeadless(
         await validateScope?.call();
         return true;
       },
+      verifySql: guardTx,
       publishIdentity: persistIdentity,
       adoptLegacyQueue: await evidence.canAdoptLegacyQueue(
         binding,
@@ -584,6 +599,7 @@ Future<HeadlessGate> _block(
   String state,
   DateTime at, {
   bool record = true,
+  SharingWorkAdmission? admission,
   String? expectedWorkGeneration,
   String? owner,
 }) async {
@@ -596,10 +612,16 @@ Future<HeadlessGate> _block(
   }
 
   await check(store.db);
+  final denial = explicitAccessDenial(state) ? state : 'needs_foreground';
   await AccessEvidence(store, prefs).reject(
-    explicitAccessDenial(state) ? state : 'needs_foreground',
+    denial,
+    currentSql: admission?.current,
     expectedWorkGeneration: expectedWorkGeneration,
   );
+  final denied = await SharingWorkAdmission.read(store, foreground: true);
+  if (denied == null || await store.meta('access_explicit_denial_v1') != denial) {
+    return HeadlessGate.blocked;
+  }
   final ctx = await store.context();
   final account = ctx?['contributor_fingerprint'] as String?;
   if (record && account != null) {
@@ -607,6 +629,7 @@ Future<HeadlessGate> _block(
       account,
       state,
       'background-denial',
+      admission: denied,
       grant: ctx?['consent_grant_id'] as String?,
     );
   }
@@ -621,6 +644,7 @@ Future<HeadlessGate> _block(
   }
   await store.transaction((tx) async {
     await check(tx);
+    if (!await denied.current(tx)) return;
     await prefs.setString(
       'community_gate_cache_v1',
       // A Client lock keeps the owner so the notification worker can resume once the PC allows it.

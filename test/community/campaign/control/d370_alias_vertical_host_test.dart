@@ -76,6 +76,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common/src/mixin/factory.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import '../../sharing_fixture.dart';
 import '../../../support/control_v2_native_process.dart';
 import '../../../support/d422_host_fixture.dart';
 import '../../../support/kakao_owner.dart';
@@ -611,6 +617,7 @@ void main() {
         return r.containsKey('value') ? r['value'] : r;
       });
       var sequence = 0;
+      Future<void> Function()? afterSessionRead;
       messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
         call,
       ) async {
@@ -640,6 +647,7 @@ void main() {
               : 'd370_auth_release',
           'lease': (call.arguments as Map)['lease_id'],
         });
+        if (call.method == 'authLockSessionRelease') await afterSessionRead?.call();
         return r['value'];
       });
       DatabaseStorage.debugNativeBridge = true;
@@ -764,6 +772,9 @@ void main() {
           isFalse,
         );
         final rawFence = await store.meta(reconfirmationFenceKey);
+        await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
+        expect(await SharingWorkAdmission.read(store), isNull);
+        await store.setMeta('access_explicit_denial_v1', d422.denialReason);
         final rawReceipt = await store.meta(D422HostFixture.receiptKey);
         final pre = await owner.read(path);
         expect(pre.reads['personalAccountChangePending']!.name, 'present');
@@ -874,7 +885,7 @@ void main() {
         Future<void> showMap(CommunityGate gate, {required bool card}) async {
           final widget = tester!;
           final location = _ResumeLocation();
-          expect(gate.canEnter, isTrue);
+          expect(gate.canEnter, !card);
           await widget.pumpWidget(
             MultiProvider(
               providers: [
@@ -955,8 +966,13 @@ void main() {
           final gate = makeGate();
           try {
             await gate.refreshNow();
-            expect(gate.canEnter, isTrue, reason: gate.state.state);
-            expect(d422.requests, contains('/functions/v1/community-account/status'));
+            expect(gate.canEnter, isFalse, reason: gate.state.state);
+            expect(d422.requests, isEmpty);
+            expect(await store.activeContext(), isNull);
+            // Build 262 could persist this active row before the fix. Keep
+            // exercising recovery and tamper checks on those installations.
+            final inactive = (await store.context())!;
+            await store.setContext({for (final k in contextFields) k: inactive[k]});
             // The bridge runs the actual Android coordinator without sending
             // databaseDrain back to the engine that started each exchange.
             final openPersonal = await LocalDbService.db;
@@ -1079,6 +1095,25 @@ void main() {
         }
         final personalBeforeConfirm = await LocalDbService.db;
         if (continueInPlace) {
+          final previousSink = RuntimeDiagnostics.sink;
+          final records = <String>[];
+          final denial = await store.meta('access_denial_revision_v1');
+          try {
+            RuntimeDiagnostics.sink = records.add;
+            final unsafe = await confirmationFlow.confirm(candidate,
+              current: () => true,
+              chooseMethod: (_) async {
+                await store.setMeta('access_denial_revision_v1', '11');
+                return KakaoLoginMethod.account;
+              });
+            expect(unsafe.outcome, ReconfirmationOutcome.changed);
+            expect(records.where((line) => line.contains('"code":"changed_sql"') &&
+                line.contains('"phase":"confirmKakao"')), hasLength(1));
+            expect(await store.meta(reconfirmationKey), isNull);
+          } finally {
+            RuntimeDiagnostics.sink = previousSink;
+            await store.setMeta('access_denial_revision_v1', denial!);
+          }
           if (competingCreation) {
             // Once the admitted body has begun, even a busy error must
             // unwind with no second proposal, seal or commit.
@@ -1248,7 +1283,38 @@ void main() {
                 isTrue,
               );
               await store.setMeta('progress_report.result', '{"status":"ok"}');
+              final rawSession = (await d422.storage.read(key: CommunityAuthService.sessionKey))!;
+              final session = jsonDecode(rawSession) as Map;
+              await d422.storage.write(key: CommunityAuthService.sessionKey,
+                value: jsonEncode({...session,
+                  'access_token': "${session['access_token']}-rotated",
+                  'refresh_token': 'fixture-rotated',
+                }));
+              await prefs.setBool(AppPrefsKeys.secureStorageV10Migrated, true);
+              var backgroundChecks = 0;
+              Future<HeadlessGate> check(CommunityStore _, SharedPreferences p) async {
+                backgroundChecks++;
+                return HeadlessGate.ok;
+              }
+              expect(await runCommunityUploadTask(communityPeriodicTaskName, openStore: () async => store, verifyGate: check), isTrue);
+              final statusTask = await runCommunityStatusTask(openStore: () async => store, verifyGate: check);
+              expect(statusTask, 'deferred');
+              expect(backgroundChecks, 0);
+              final priorHistory = await consent.latest(d422.fingerprint);
+              final requests = d422.requests.length;
+              expect(await refreshGateHeadless(store, sharing: AllowedSharing()), HeadlessGate.blocked);
               await refreshG1(3);
+              await consent.clearCapture();
+              expect(await consent.latest(d422.fingerprint), priorHistory);
+              expect(await RawBackfillRuntime.run(store: store, background: true,
+                verify: () => throw StateError('unexpected verification'), sharing: AllowedSharing()), isNull);
+              expect(d422.requests, hasLength(requests));
+              final syncOwner = newUuidV4();
+              expect(await store.acquireLease('personal_sync', syncOwner, const Duration(minutes: 1)), isTrue);
+              afterSessionRead = () async {
+                afterSessionRead = null;
+                await store.releaseLease('personal_sync', syncOwner);
+              };
               await ClientNotice.save(store, notice);
               expect(ClientNotice.current.value, isNull);
               return KakaoLoginMethod.account;
@@ -1313,6 +1379,7 @@ void main() {
             expect(await DatabaseStorage.isExclusive(personalPath), isTrue);
             expect(personalAfter.isOpen, isFalse);
           });
+          expect(await SharingWorkAdmission.read(store), isNotNull);
           await d422.uploadRetainedSource(store, gate);
           return;
         }

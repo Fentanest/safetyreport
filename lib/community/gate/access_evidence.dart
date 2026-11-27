@@ -299,6 +299,7 @@ class AccessEvidence {
   Future<void> reject(
     String reason, {
     bool Function()? stillCurrent,
+    Future<bool> Function(Transaction)? currentSql,
     String? expectedWorkGeneration,
     String? expectedLocal,
   }) async {
@@ -307,6 +308,7 @@ class AccessEvidence {
     try {
       await store.transaction((tx) async {
         if (stillCurrent?.call() == false ||
+            (currentSql != null && !await currentSql(tx)) ||
             (expectedWorkGeneration != null &&
                 (await store.meta('work_generation', tx) ?? '0') !=
                     expectedWorkGeneration) ||

@@ -1,3 +1,4 @@
+import 'auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../services/app_storage_scope.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -95,9 +96,18 @@ class ConsentHistory {
     String source, {
     Map<String, Object?>? status,
     String? grant,
+    SharingWorkAdmission? admission,
     bool localRevoke = false,
   }) async {
     if (result == 'unknown') return;
+    final isStatus = const {
+      'server-status',
+      'background-status',
+    }.contains(source);
+    final statusAdmission = isStatus && result == 'ok'
+        ? admission ?? await SharingWorkAdmission.read(store, foreground: true)
+        : admission;
+    if (isStatus && result == 'ok' && statusAdmission == null) return;
     Future<bool> record({required bool write}) async {
       final previous = await latest(account) ?? <String, Object?>{};
       final currentGrant = status != null
@@ -178,16 +188,15 @@ class ConsentHistory {
       return true;
     }
 
-    await _write(
-      account,
-      () async {
+    await _write(account, () async {
+      if (statusAdmission == null) {
         await record(write: true);
-      },
-      tryStatusRefresh:
-          const {'server-status', 'background-status'}.contains(source)
-          ? (_) => record(write: false)
-          : null,
-    );
+      } else {
+        await store.transaction((tx) async {
+          if (await statusAdmission.current(tx)) await record(write: true);
+        });
+      }
+    }, tryStatusRefresh: isStatus ? (_) => record(write: false) : null);
   }
 
   /// 시험용: 동의 기록 쓰기를 실패시킨다.
@@ -211,10 +220,14 @@ class ConsentHistory {
     String? expectedWorkGeneration,
     String? session,
     DateTime? successfulAt,
+    SharingWorkAdmission? admission,
     String? expectedAccessRevision,
     String? expectedNativeRevision,
-  }) {
+  }) async {
+    final write = admission ?? await SharingWorkAdmission.read(store);
+    if (write == null) return;
     Future<bool> apply(Transaction tx, {required bool timestampsOnly}) async {
+      if (!await write.current(tx)) return true;
       if (expectedWorkGeneration != null &&
           ((await store.meta('work_generation', tx) ?? '0') !=
                   expectedWorkGeneration ||
@@ -406,6 +419,8 @@ class ConsentHistory {
     String dataset, {
     bool consentDenied = false,
   }) async {
+    final admission = await SharingWorkAdmission.read(store, foreground: true);
+    if (admission == null) return;
     final history = await latest(account);
     final ctx = await store.context();
     final same =
@@ -424,25 +439,32 @@ class ConsentHistory {
         lastAllows &&
         !consentDenied &&
         !await uploadBlocked(account, ctx['consent_grant_id']?.toString());
-    await store.setMeta(
-      'offline_capture',
-      jsonEncode({
-        'account': account,
-        'dataset_key': dataset,
-        'local_dataset_id': await store.localDatasetId(),
-        'context': transferable ? ctx : null,
-        'blocked_reason': transferable
-            ? null
-            : (consentDenied ? 'consent_denied' : 'consent_unknown'),
-      }),
-    );
+    final datasetId = await store.localDatasetId();
+    await store.transaction((tx) async {
+      if (!await admission.current(tx)) return;
+      await store.setMeta(
+        'offline_capture',
+        jsonEncode({
+          'account': account,
+          'dataset_key': dataset,
+          'local_dataset_id': datasetId,
+          'context': transferable ? ctx : null,
+          'blocked_reason': transferable
+              ? null
+              : (consentDenied ? 'consent_denied' : 'consent_unknown'),
+        }),
+        tx,
+      );
+    });
   }
 
-  Future<void> clearCapture() async {
-    await store.db.delete(
-      'meta',
-      where: 'key=?',
-      whereArgs: ['offline_capture'],
-    );
+  Future<void> clearCapture({SharingWorkAdmission? admission}) async {
+    final write =
+        admission ?? await SharingWorkAdmission.read(store, foreground: true);
+    if (write == null) return;
+    await store.transaction((tx) async {
+      if (!await write.current(tx)) return;
+      await tx.delete('meta', where: 'key=?', whereArgs: ['offline_capture']);
+    });
   }
 }

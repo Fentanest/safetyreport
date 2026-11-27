@@ -122,6 +122,11 @@ void main() {
     expect(calls, 1);
     expect(current(), isTrue);
     expect(find.text('이 휴대폰의 신고 자료와 공유 연결을 확인하고 있어요.'), findsOneWidget);
+    await tester.binding.setSurfaceSize(const Size(800, 400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pump();
+    expect(current(), isTrue);
+    expect(calls, 1);
     await tester.pageBack();
     await tester.pumpAndSettle();
     expect(current(), isFalse);

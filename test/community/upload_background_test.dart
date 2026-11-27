@@ -147,6 +147,31 @@ void main() {
   }
 
   group('headless gate refresh (stale cache in the background)', () {
+    test('durable denial stops status, upload and raw maintenance before sharing work', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: AppMode.standalone.name,
+        AppPrefsKeys.secureStorageV10Migrated: true,
+        AppPrefsKeys.sharingSelected: true,
+      });
+      await store.setMeta('access_explicit_denial_v1', 'official_account_change_required');
+      await store.deactivateContext('official_account_change');
+      await store.setMeta('offline_capture', 'retained');
+      var checks = 0;
+      Future<HeadlessGate> verify(CommunityStore _, SharedPreferences p) async {
+        checks++;
+        return HeadlessGate.ok;
+      }
+      expect(await runCommunityStatusTask(openStore: () async => store, verifyGate: verify), 'deferred');
+      expect(await runCommunityUploadTask(communityPeriodicTaskName, openStore: () async => store, verifyGate: verify), isTrue);
+      expect(await refreshGateHeadless(store, sharing: AllowedSharing(), config: config,
+          tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'acc')),
+          client: client(() { checks++; return (200, status()); })), HeadlessGate.blocked);
+      expect(checks, 0);
+      expect(await store.activeContext(), isNull);
+      expect(await store.meta('offline_capture'), 'retained');
+      expect(await store.meta('raw_backfill_unstick'), isNull);
+      expect(await cache(), isNull);
+    });
     test('late status after reset cannot restore writer or ok cache', () async {
       final reply = Completer<http.Response>();
       final called = Completer<void>();
@@ -173,6 +198,22 @@ void main() {
       );
       await expectLater(result, throwsStateError);
       expect(await store.activeContext(), isNull);
+      expect(await cache(), isNull);
+    });
+    test('fence installed during a status request wins even without a revision change', () async {
+      final reply = Completer<http.Response>();
+      final called = Completer<void>();
+      final request = refreshGateHeadless(store, config: config, sharing: AllowedSharing(),
+        tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'acc')),
+        client: CommunityAccountClient(supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey,
+          client: MockClient((_) {called.complete(); return reply.future;})));
+      await called.future;
+      await store.setMeta('official_account_change_shared_scope_v1', 'pending');
+      await store.deactivateContext('official_account_change');
+      reply.complete(http.Response.bytes(utf8.encode(jsonEncode(status())), 200));
+      expect(await request, HeadlessGate.blocked);
+      expect(await store.activeContext(), isNull);
+      expect(await store.meta('ingest_status'), isNull);
       expect(await cache(), isNull);
     });
     test('Client refreshes stale gate without a Standalone writer', () async {
@@ -215,6 +256,7 @@ void main() {
           HeadlessGate.blocked,
         );
         expect((await cache())!['state'], 'db_owner_mismatch');
+        await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
         await expectLater(
           refreshGateHeadless(store, sharing: AllowedSharing(),
             config: config,
@@ -300,6 +342,7 @@ void main() {
         );
         expect(first, HeadlessGate.blocked);
         expect((await cache())!['state'], 'consent_required');
+        await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
         // With evidence and suspension together, suspension wins (no reset: the context stays recorded).
         await ConsentHistory(store).event(
           'fp1',
@@ -318,7 +361,7 @@ void main() {
           sessionMember: () async => '910001',
         );
         expect(second, HeadlessGate.blocked);
-        expect((await cache())!['state'], isNot('kakao_required'));
+        expect((await cache())!['state'], 'suspended');
         expect(
           (await ConsentHistory(store).latest('fp1'))!['last_g1'],
           isNotNull,
@@ -459,6 +502,11 @@ void main() {
           ),
         );
         expect(r2, HeadlessGate.blocked);
+        expect((await cache())!['state'], 'consent_required');
+        await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
+        expect(await refreshGateHeadless(store, sharing: AllowedSharing(), config: config,
+          tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.reauthRequired))),
+          HeadlessGate.blocked);
         expect((await cache())!['state'], 'kakao_reauth_required');
       },
     );

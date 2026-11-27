@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 import '../../services/sync_operation_admission.dart';
+import '../../services/community_auth_service.dart';
 import '../community_store.dart';
 import '../reconfirmation/reconfirmation_execution.dart';
 import '../reconfirmation/reconfirmation_record.dart';
@@ -133,6 +134,68 @@ bool _privateOfficialReceipt(Map<String, Object?> record) {
     'pending' => _legacyUnsharedScopes(scopes),
     _ => false,
   };
+}
+
+/// Pin the committed denial and change receipt before ordinary sharing work.
+/// The receipt remains after successful D422 recovery, so its presence alone
+/// cannot distinguish a blocked device from an approved writer.
+final class SharingWorkAdmission {
+  const SharingWorkAdmission._(this._stamp);
+  final Map<String, Object?> _stamp;
+
+  static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
+    for (final row in await db.query(
+      'meta',
+      where: 'key IN (?, ?, ?, ?)',
+      whereArgs: [
+        'access_explicit_denial_v1',
+        'access_denial_revision_v1',
+        sharedScopeChangeRecordKey,
+        reconfirmationKey,
+      ],
+    ))
+      row['key'] as String: row['value'],
+  };
+
+  Future<bool> current(DatabaseExecutor db) async {
+    final next = await _read(db);
+    return next.length == _stamp.length &&
+        next.entries.every((e) => _stamp[e.key] == e.value);
+  }
+
+  static Future<SharingWorkAdmission?> read(
+    CommunityStore store, {
+    bool foreground = false,
+  }) async {
+    final stamp = await _read(store.db);
+    final denial = stamp['access_explicit_denial_v1'];
+    if (denial != null &&
+        (!foreground || denial == 'official_account_change_required')) {
+      return null;
+    }
+    final raw = stamp[sharedScopeChangeRecordKey] as String?;
+    if (raw != null) {
+      try {
+        final change = _readSharedChangeRecord(raw)!;
+        if (!_privateOfficialReceipt(change)) {
+          final record = await retainedReconfirmation(store);
+          if (record == null ||
+              !await hasReconfirmedAccess(
+                store,
+                record,
+                auth: CommunityAuthService.instance,
+              )) {
+            return null;
+          }
+        }
+      } on AuthFenceWait {
+        return null;
+      } on FormatException {
+        return null;
+      }
+    }
+    return SharingWorkAdmission._(stamp);
+  }
 }
 
 final class _ExternalScope {

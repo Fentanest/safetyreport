@@ -166,7 +166,8 @@ final class ReconfirmationExecution {
           legacySql: snapshot.sql.legacyDigest,
           previousSql: snapshot.sql.previousDigest,
           previousNoticeSql: snapshot.sql.previousNoticeDigest,
-          legacyExternal: snapshot.legacyExternalDigest,
+          previousExternal: snapshot.previousExternalDigest,
+        legacyExternal: snapshot.legacyExternalDigest,
         ) ||
         (requireFresh && !fresh)) {
       throw refused;
@@ -335,6 +336,7 @@ Future<bool> hasReconfirmedAccess(
   CommunityStore store,
   ReconfirmationRecord record, {
   bool requireCaptureOrigin = true,
+  CommunityAuthService? auth,
 }) async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
@@ -428,7 +430,7 @@ Future<bool> hasReconfirmedAccess(
     store: store,
     dbUuid: database,
   ).readAuthority();
-  final auth = CommunityAuthService.configuredProvider;
+  auth ??= CommunityAuthService.configuredProvider;
   final login = await auth?.externalAuthSession();
   if (authority?.phase != AuthPhase.stable ||
       authority?.generation != 1 ||

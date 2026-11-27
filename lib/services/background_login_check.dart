@@ -1,3 +1,4 @@
+import '../community/auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import 'dart:async';
 import '../community/notify/user_action_notifier.dart';
 import 'native_work_scheduler.dart';
@@ -257,6 +258,8 @@ Future<String> runCommunityStatusTask({
     }
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return 'bootstrap_failed';
+    final admission = await SharingWorkAdmission.read(store);
+    if (admission == null) return 'deferred';
     // 연동을 선택하지 않은 폰은 중앙 상태 확인을 시작하지 않는다(206 요청 0).
     // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
     final bool mayQuery;
@@ -282,7 +285,9 @@ Future<String> runCommunityStatusTask({
       'last_status_work_at',
       DateTime.now().toUtc().toIso8601String(),
     );
-    if (gate != HeadlessGate.ok) return 'deferred';
+    if (gate != HeadlessGate.ok || !await admission.current(store.db)) {
+      return 'deferred';
+    }
     if (wakeUpload != null) {
       await wakeUpload();
     } else {
@@ -343,6 +348,8 @@ Future<bool> runCommunityUploadTask(
   }
   if (!mayQuery) return true;
   if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
+  final admission = await SharingWorkAdmission.read(store);
+  if (admission == null) return true;
   // Inactive context must still get a bounded opportunity to recover.
   final gate =
       await (verifyGate?.call(store, prefs) ??
@@ -353,6 +360,7 @@ Future<bool> runCommunityUploadTask(
                 SharingScope.service ??
                 backgroundPrecheckSharing(store: store),
           ));
+  if (!await admission.current(store.db)) return true;
   final backgroundCache = CacheGateCheck(
     store: store,
     background: true,

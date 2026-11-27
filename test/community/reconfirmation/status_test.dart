@@ -500,6 +500,11 @@ void main() {
             expect(path, '/functions/v1/community-account/status');
             if (bearer == 'Bearer $old') return http.Response('{}', 401);
             expect(bearer, 'Bearer $next');
+            const storage = FlutterSecureStorage();
+            final active = jsonDecode((await storage.read(key: CommunityAuthService.sessionKey))!) as Map;
+            await storage.write(key: CommunityAuthService.sessionKey, value: jsonEncode({
+              ...active, 'access_token': token('during-response'),
+            }));
             return http.Response(jsonEncode(_response()), 200);
           });
           final auth = CommunityAuthService(config: config, client: client);
@@ -530,9 +535,17 @@ void main() {
                       (await after.read(key: CommunityAuthService.sessionKey))!,
                     )
                     as Map;
-            expect(current['access_token'], next);
+            expect(current['access_token'], token('during-response'));
             expect(current['refresh_token'], 'next-refresh');
             expect(current['login_instance'], isNull);
+            Future<void> replaceBearer(String bearer) => after.write(
+              key: CommunityAuthService.sessionKey,
+              value: jsonEncode({...current, 'access_token': bearer}),
+            );
+            await replaceBearer(token('rotated'));
+            expect(await proof.sessionCurrent(), isTrue);
+            await replaceBearer(token('other', session: '617fd450-8213-4ce5-a52b-ed974297e559'));
+            expect(await proof.sessionCurrent(), isFalse);
             expect(sent, [
               '/auth/v1/user',
               '/functions/v1/community-account/status',

@@ -14,6 +14,7 @@ final class ReconfirmationLocalSnapshot {
     required this.personalIdentity,
     required this.externalDigest,
     required this.legacyExternalDigest,
+    required this.previousExternalDigest,
     required this.selectedExternalDigest,
     required this.sharingSelected,
     required this.authRevision,
@@ -25,7 +26,7 @@ final class ReconfirmationLocalSnapshot {
       personalIdentity,
       externalDigest,
       selectedExternalDigest;
-  final String? legacyExternalDigest;
+  final String? legacyExternalDigest, previousExternalDigest;
   final bool sharingSelected;
   final int authRevision, credentialGeneration;
   final LegacyOwnerLogin login;
@@ -286,12 +287,21 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       _noReconfirmation(ReconfirmationLocalFailure.pending);
     }
     final update = prefs.getString(UpdateRequirement.prefsKey);
+    var effectiveUpdate = update;
     if (update != null) {
       final required = UpdateRequirement.fromJson(jsonDecode(update));
       if (required.locked &&
           (compareAppVersions(AppVersion.value, required.minVersion) ?? -1) <
               0) {
         _noReconfirmation(ReconfirmationLocalFailure.pending);
+      }
+      // load() removes a fulfilled requirement. Only the exact encoding
+      // produced by applyStatus can be treated as that same unlocked state.
+      if (required.locked &&
+          required.decidedAt != null &&
+          required.decidedAt! >= 0 &&
+          jsonEncode(required.toJson()) == update) {
+        effectiveUpdate = null;
       }
     }
     final prefsRead = _classifyPrefs(prefs);
@@ -449,30 +459,33 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               personal.identity) {
         _noReconfirmation(ReconfirmationLocalFailure.account);
       }
-      String digest(Map<String, Object?> settings, {bool legacy = false}) =>
-          reconfirmationDigest('external', [
-            settings,
-            prefsRev,
-            prefs.get(AppPrefsKeys.sharingHadValidConsent),
-            prefs.get(UserActionNotifier.prefsWriterSuperseded),
-            update,
-            [direct.member, direct.nonce, personal.member],
-            for (final key
-                in values.keys
-                    .where(
-                      (key) =>
-                          key.startsWith('community_') &&
-                          key != CommunityAuthService.sessionKey,
-                    )
-                    .toList()
-                  ..sort())
-              [
-                key,
-                !legacy && key.startsWith('community_consent_history_v1:')
-                    ? _reconfirmationConsentEvidence(values[key]!)
-                    : values[key],
-              ],
-          ]);
+      String digest(
+        Map<String, Object?> settings, {
+        bool legacy = false,
+        bool previous = false,
+      }) => reconfirmationDigest('external', [
+        settings,
+        prefsRev,
+        prefs.get(AppPrefsKeys.sharingHadValidConsent),
+        prefs.get(UserActionNotifier.prefsWriterSuperseded),
+        legacy || previous ? update : effectiveUpdate,
+        [direct.member, direct.nonce, personal.member],
+        for (final key
+            in values.keys
+                .where(
+                  (key) =>
+                      key.startsWith('community_') &&
+                      key != CommunityAuthService.sessionKey,
+                )
+                .toList()
+              ..sort())
+          [
+            key,
+            !legacy && key.startsWith('community_consent_history_v1:')
+                ? _reconfirmationConsentEvidence(values[key]!)
+                : values[key],
+          ],
+      ]);
       return ReconfirmationLocalSnapshot._(
         username: username,
         login: login,
@@ -480,6 +493,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         credentialGeneration: credentials,
         personalIdentity: personal.identity!,
         externalDigest: digest(prefsRead.settings),
+        previousExternalDigest:
+            sql.approval != null && effectiveUpdate != update
+            ? digest(prefsRead.settings, previous: true)
+            : null,
         legacyExternalDigest: sql.approval == null
             ? null
             : digest(prefsRead.settings, legacy: true),
@@ -509,12 +526,12 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       dataset: baseline.sql.binding.dataset,
       target: baseline.sql.subject['target'] as String,
     );
-    const changed = AuthFenceWait('reconfirmation_changed');
+    const changed = AuthFenceWait('reconfirmation_sql_changed');
     final original = Map<String, Object?>.of(observed.original)
       ..remove('history');
     final storedBaseline = record.fields['baseline'] as Map;
-    if (!fresh() ||
-        observed.digest != baseline.sql.digest ||
+    if (!fresh()) throw const AuthFenceWait('reconfirmation_scope_changed');
+    if (observed.digest != baseline.sql.digest ||
         storedBaseline['sql'] != observed.digest ||
         storedBaseline['external'] != baseline.externalDigest ||
         record.denialReason != observed.denialReason ||
@@ -533,7 +550,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       'key': reconfirmationKey,
       'value': record.encoded,
     });
-    if (!fresh()) throw changed;
+    if (!fresh()) throw const AuthFenceWait('reconfirmation_scope_changed');
   }
 
   /// The same projection is read under the final write transaction by the
@@ -602,6 +619,19 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               s == RecoveryIntakeReadStatus.unreadable,
         )) {
       _noReconfirmation();
+    }
+    // Personal sync and account change use the same lease. Never capture an
+    // active writer as the baseline of a new approval. Expired rows remain
+    // byte-sensitive, and continuation verifies its own first-bind owner.
+    final now = DateTime.now().toUtc();
+    if (progress == null &&
+        (leaseRows ?? []).any(
+          (row) =>
+              row['name'] == 'personal_sync' &&
+              row['until'] is String &&
+              DateTime.tryParse(row['until'] as String)?.isAfter(now) == true,
+        )) {
+      throw const DatabaseStorageBusy();
     }
     AuthAuthoritySnapshot? authority;
     final database = progress?.database;
