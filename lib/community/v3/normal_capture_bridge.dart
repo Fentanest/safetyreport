@@ -246,6 +246,8 @@ class NormalCaptureBridge {
           final fields = normalCaptureLinkObservationFields(latest);
           if (superseded == null ||
               link['scope'] != normalObligationScope(scope) ||
+              link['client_observation_sha256'] !=
+                  latest.clientObservationSha ||
               fields.entries.any(
                 (field) => v3Hash(link[field.key]) != v3Hash(field.value),
               ) ||
@@ -286,6 +288,8 @@ class NormalCaptureBridge {
           await durable.write(key, {
             ...normalCaptureLinkObservationFields(latest),
             'scope': normalObligationScope(scope),
+            if (latest.clientObservationSha != null)
+              'client_observation_sha256': latest.clientObservationSha,
             'server_superseded_event_id': superseded,
             'resolved_queue_item_id': p.row['item_id'],
           });

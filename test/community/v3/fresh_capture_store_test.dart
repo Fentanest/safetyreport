@@ -193,13 +193,17 @@ void main() {
     );
   }
 
-  Future<void> fresh(int n) async {
+  Future<void> fresh(
+    int n, {
+    String trigger = 'sync',
+    Map<String, Object?>? adapterInput,
+  }) async {
     await raw(n, text: 'new-$n');
     final saved = (await loadStoredRawSnapshot(id(n))).snapshot!;
     final cap = await capture(
-      legacy.adapter('처리완료'),
+      adapterInput ?? legacy.adapter('처리완료'),
       sourceReportId: id(n),
-      trigger: 'sync',
+      trigger: trigger,
       store: store,
       scope: await UploadScope.read(projectNamespace: legacy.kNs, store: store),
       rawDetailSnapshot: saved,
@@ -246,12 +250,35 @@ void main() {
     return api;
   }
 
-  for (final aliasQueued in [false, true]) {
+  for (final (aliasQueued, trigger) in [
+    (false, 'sync'),
+    (true, 'sync'),
+    (true, fineEstimateResendTrigger),
+  ]) {
     test(
-      'superseded journal stays unconfirmed and rebind avoids duplicate queue work (aliasQueued=$aliasQueued)',
+      'superseded journal stays unconfirmed and rebind avoids duplicate queue work (aliasQueued=$aliasQueued, trigger=$trigger)',
       () async {
         await seed(1);
-        await fresh(1);
+        if (trigger == fineEstimateResendTrigger) {
+          final input = {
+            ...legacy.adapter('처리완료'),
+            'penalty_amount': '과태료',
+            'entry_value': '',
+            'report_name': '',
+          };
+          await fresh(1, adapterInput: input);
+          await fresh(
+            1,
+            trigger: trigger,
+            adapterInput: {
+              ...input,
+              'entry_value': '불법주정차신고-장애인 전용구역 불법주차',
+              'report_name': '장애인구역 불법주차',
+            },
+          );
+        } else {
+          await fresh(1);
+        }
         final api = await send(
           await collect(journalOnly: true),
           server: _SupersededApi(),
@@ -259,8 +286,8 @@ void main() {
         );
         expect(api.sent, hasLength(1));
         expect(api.receiptCalls, 0);
-        final original =
-            ((api.sent.single['events'] as List).single as Map)['event_id'];
+        final event = (api.sent.single['events'] as List).single as Map;
+        final original = event['event_id'];
         expect(await state.entries('completion_ref:'), isEmpty);
         expect(await queue.pending(), isEmpty);
 
@@ -309,6 +336,13 @@ void main() {
         )).values.single;
         expect(capture['server_superseded_event_id'], original);
         expect(capture['resolved_queue_item_id'], resolved);
+        if (trigger == fineEstimateResendTrigger) {
+          expect(event['client_observation_sha256'], isA<String>());
+          expect(
+            capture['client_observation_sha256'],
+            event['client_observation_sha256'],
+          );
+        }
         expect(
           await normalJournalNextDue(
             db: store.db,
