@@ -545,6 +545,7 @@ class _SnackQueue with WidgetsBindingObserver {
   bool _watchingLifecycle = false;
   final _pending = <_Notice>[];
   _Attempt? _current;
+  _Notice? _suspendedInfo;
   final _retiredTokens = <Object>{};
   int? _frameCallback;
   bool _postFramePending = false;
@@ -613,11 +614,22 @@ class _SnackQueue with WidgetsBindingObserver {
       return notice.handle;
     }
     _inputEpoch++;
+    // The SDK has no current bar while backgrounded, but an explicit
+    // replacement can still end the information that was showing.
+    final suspendedInfo = _suspendedInfo;
+    final replacesSuspendedInfo =
+        suspendedInfo != null && (replaceCurrent || infoKey != null);
+    if (replacesSuspendedInfo) {
+      _pending.remove(suspendedInfo);
+      suspendedInfo.handle._finish(SnackBarClosedReason.remove);
+    }
+    if (replacesSuspendedInfo || urgent) _suspendedInfo = null;
     final previous = infoKey == null
         ? -1
         : _pending.indexWhere((n) => !n.urgent && n.infoKey == infoKey);
     final replacingInfo =
-        infoKey != null && _current != null && !_current!.notice.urgent;
+        infoKey != null &&
+        (replacesSuspendedInfo || _current?.notice.urgent == false);
     if (replaceCurrent) {
       _pending.insert(0, notice);
     } else if (previous >= 0 && !replacingInfo) {
@@ -646,11 +658,13 @@ class _SnackQueue with WidgetsBindingObserver {
   }
 
   void hideInfo() {
-    if (_current != null && !_current!.notice.urgent) _close(_current!.notice);
+    final notice = _current?.notice ?? _suspendedInfo;
+    if (notice != null && !notice.urgent) _close(notice);
   }
 
   void _close(_Notice notice) {
     if (_pending.remove(notice)) {
+      if (identical(_suspendedInfo, notice)) _suspendedInfo = null;
       notice.handle._finish(SnackBarClosedReason.hide);
     } else if (identical(_current?.notice, notice)) {
       _current!.replayInfo = false; // The user/owner ended it: never replay.
@@ -728,7 +742,7 @@ class _SnackQueue with WidgetsBindingObserver {
       attempt.notice.exposure < attempt.notice.snack.duration;
 
   /// Only an attempt still alive on screen was pushed aside by an error. One
-  /// the SDK already ended (its timer ran out in the background, the user
+  /// the SDK already ended (its visible duration elapsed, the user
   /// swiped it) or is closing is final: the SDK's own signals say so, either
   /// the closed result already delivered or the SnackBar animation having left
   /// forward/completed. Re-queueing it here would skip that terminal result,
@@ -774,6 +788,7 @@ class _SnackQueue with WidgetsBindingObserver {
     while (_pending.isNotEmpty) {
       final notice = _pending.first;
       if (!notice.urgent && notice.isInfoRelevant?.call() == false) {
+        if (identical(_suspendedInfo, notice)) _suspendedInfo = null;
         _pending.removeAt(0);
         notice.handle._finish(SnackBarClosedReason.remove);
         continue;
@@ -784,6 +799,7 @@ class _SnackQueue with WidgetsBindingObserver {
           _sameSurface(failed, surface.revision)) {
         return; // No blind repaint loop on an unproven, unchanged surface.
       }
+      if (identical(_suspendedInfo, notice)) _suspendedInfo = null;
       _pending.removeAt(0);
       notice.failedSurface = null;
       notice.failedInput = null;
@@ -963,19 +979,24 @@ class _SnackQueue with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed && _current?.notice.urgent == true) {
-      _interrupt(_current!, SnackBarClosedReason.remove, redisplay: true);
-    }
-    if (state != AppLifecycleState.resumed &&
-        _current?.notice.urgent == false) {
-      // Information keeps its SDK attempt, but time off screen is not time
-      // shown: close the exposure segment now; the next displayed frame after
-      // resume opens a new one.
-      _exposure(_current!, visible: false);
-    }
     if (state == AppLifecycleState.resumed) {
       _inputEpoch++;
       _drain();
+    } else if (_current case final attempt?) {
+      // Keep the SDK's terminal result when information is already closing.
+      if (!attempt.notice.urgent &&
+          (attempt.cancelled ||
+              attempt.notice.actionInvoked ||
+              _sdkEnded(attempt))) {
+        _exposure(attempt, visible: false);
+      } else {
+        // Removal cancels the SDK timer. The next attempt uses the duration
+        // left after the exposure recorded in the foreground.
+        _interrupt(attempt, SnackBarClosedReason.remove, redisplay: true);
+        if (!attempt.notice.urgent && _pending.contains(attempt.notice)) {
+          _suspendedInfo = attempt.notice;
+        }
+      }
     }
     _syncObservation();
   }
@@ -985,6 +1006,7 @@ class _SnackQueue with WidgetsBindingObserver {
     _disposed = true;
     _current?.notice.handle._finish(SnackBarClosedReason.remove);
     _current = null;
+    _suspendedInfo = null;
     for (final notice in _pending) {
       notice.handle._finish(SnackBarClosedReason.remove);
     }
