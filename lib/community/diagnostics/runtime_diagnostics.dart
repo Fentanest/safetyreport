@@ -6,10 +6,11 @@ import 'dart:async';
 import '../../services/app_platform_capabilities.dart';
 
 import 'dart:convert';
-import 'dart:io' show pid;
+import 'dart:io' show HttpException, SocketException, pid;
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart'
     show MissingPluginException, PlatformException;
 import 'package:sqflite/sqflite.dart' show DatabaseException;
@@ -157,8 +158,10 @@ enum UploadStallPhase {
   manifest,
   preflight,
   v3Admission,
+  v3Execution,
   sqlParticipation,
   nativeEntry,
+  nextDue,
 }
 
 enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
@@ -585,6 +588,22 @@ class RuntimeDiagnostics {
     'busy_other_run',
     'deletion_cleanup_pending',
     'gate_not_fresh',
+    'cloud_unavailable',
+    'gate_retry_scheduled',
+    'upload_due_read_failed',
+    'ownership_blocked',
+    'ownership_control_changed',
+    'ownership_control_invalid',
+    'ownership_snapshot_pending',
+    'ownership_refresh_pending',
+    'ownership_snapshot_expired',
+    'access_denial_changed',
+    'work_generation_changed',
+    'scope_changed',
+    'db_incarnation_unavailable',
+    'write_context_required',
+    'original_operation_changed',
+    'legacy_admission_unavailable',
     'writer_epoch_missing',
     'fresh_status_required',
     'upload_trigger_invalid',
@@ -619,6 +638,9 @@ class RuntimeDiagnostics {
       .toSet();
   static final _stallClock = Stopwatch()..start();
   static final _lastStall = <(UploadStallPhase, String), int>{};
+
+  @visibleForTesting
+  static void resetUploadStallsForTest() => _lastStall.clear();
 
   static String? _closedErrorCode(Object? error) {
     final code = switch (error) {
@@ -684,6 +706,16 @@ class RuntimeDiagnostics {
     // OWNER typed 실패는 코드까지 남긴다(자체 enum이라 안전, 외부 입력 아님).
     CreationScopeException(:final code) => 'creation_scope_${code.name}',
     _ => 'other',
+  };
+
+  static String _uploadError(Object error) => switch (error) {
+    TimeoutException() => 'timeout',
+    SocketException() => 'socket',
+    HttpException() => 'http',
+    DatabaseStorageBusy() => 'sqlite_busy',
+    AuthFenceWait() => 'auth_fence_wait',
+    AttestationExchangeFailure() => 'attestation_exchange',
+    _ => _error(error),
   };
 
   /// All dynamic strings are either exact allowlist members or SHA-256 refs.
@@ -798,7 +830,11 @@ class RuntimeDiagnostics {
       }
       if (grant != null) record['grant'] = grant;
       if (replayed != null) record['replayed'] = replayed;
-      if (error != null) record['error'] = _error(error);
+      if (error != null) {
+        record['error'] = event == RuntimeDiagEvent.uploadStall
+            ? _uploadError(error)
+            : _error(error);
+      }
       final line = '$tag ${jsonEncode(record)}';
       final output = sink;
       if (output != null) {

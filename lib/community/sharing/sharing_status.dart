@@ -5,7 +5,8 @@ import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 import 'dart:convert';
 
 import '../../services/app_prefs_keys.dart';
-import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
+import '../auth/auth_commit_fence.dart'
+    show AuthFenceWait, AuthFreshSharingRequired;
 import '../community_store.dart';
 
 /// 서버(206)가 공유를 허용한 상태인가. 실제 판정은 UPLOAD·CONTROL 갈래가 넣는다.
@@ -20,6 +21,35 @@ import '../community_store.dart';
 /// 다음 확인에 맡긴다(D225). 전송 허가([SharingStatus.isSharingActive])는
 /// 모름이면 닫힌다 — "지금 서버로 보내도 되는가"의 거절 문이다.
 enum SharingServerDecision { allowed, denied, unknown }
+
+final class SharingStatusUnknown extends AuthFenceWait {
+  const SharingStatusUnknown() : super('sharing_status_unknown');
+}
+
+/// Shared by the assembled status and a later fresh upload-gate check.
+SharingServerDecision sharingDecisionForBlockedGate(String? state) =>
+    switch (state) {
+      'consent_required' ||
+      'revoke_pending' ||
+      'suspended' ||
+      'kakao_required' ||
+      'kakao_reauth_required' ||
+      'server_consent_required' ||
+      'official_account_mismatch' ||
+      'official_account_taken' ||
+      'official_account_change_required' ||
+      'official_account_required' ||
+      'writer_conflict' ||
+      'writer_superseded' ||
+      'connection_superseded' ||
+      'connection_suspended' ||
+      'ownership_blocked' ||
+      'ownership_excluded' ||
+      'db_owner_mismatch' ||
+      'client_account_mismatch' ||
+      'update_required' => SharingServerDecision.denied,
+      _ => SharingServerDecision.unknown,
+    };
 
 /// community.db meta 행 키: 로컬 관측 근거 한 덩어리(JSON).
 /// 스키마 없는 키-값 행이라 마이그레이션이 필요 없다. 키 부재 = none.
@@ -249,6 +279,9 @@ class SharingStatus {
   bool get isSharingActive =>
       mayQueryServer && server == SharingServerDecision.allowed;
 
+  bool get awaitingServer =>
+      mayQueryServer && server == SharingServerDecision.unknown;
+
   @override
   String toString() =>
       'SharingStatus(mayQueryServer: $mayQueryServer, server: $server)';
@@ -431,6 +464,13 @@ class SharingStatusService implements LocalCaptureJudge {
   /// 공유가 실제로 동작해도 되는가(선택 + 서버 허용). UPLOAD·CONTROL 갈래가
   /// worker 예약·native 제어 시작 전에 부른다.
   Future<bool> isSharingActive() async => (await check()).isSharingActive;
+
+  /// Preserve an undecided check on paths that unwind an upload operation.
+  Future<bool> isSharingActiveForUpload() async {
+    final status = await check();
+    if (status.awaitingServer) throw const SharingStatusUnknown();
+    return status.isSharingActive;
+  }
 
   /// 로컬에 기록된 최종 동의의 근거. HTTP·token 갱신·native bootstrap 0 —
   /// 폰 안의 영속 기록만 읽는다. 전송 허가가 아니라 수집 관측의 출처다.

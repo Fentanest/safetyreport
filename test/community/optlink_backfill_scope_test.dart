@@ -274,13 +274,21 @@ Future<void> seedSameGrantEvidence(CommunityStore store, String id) async {
   await store.setMeta('next_revision', '2');
 }
 
-/// 앱 화면 게이트: requireFresh만 답한다(그 밖의 호출은 시험 밖 I/O라 실패로 드러낸다).
+/// 앱 화면 게이트의 확인 결과와 이미 준비된 writer를 제공한다.
 class _FreshGate implements CommunityGate {
   _FreshGate(this.onFresh);
   final GateState Function() onFresh;
   @override
   Future<GateState> requireFresh({Duration maxAge = Duration.zero}) async =>
       onFresh();
+  @override
+  Future<GateState> requireFreshSharing() => requireFresh();
+  @override
+  bool get writerSuperseded => false;
+  @override
+  String? get writerConnectionBlockCode => null;
+  @override
+  bool get writerConnectionDelayed => false;
   @override
   dynamic noSuchMethod(Invocation invocation) =>
       throw StateError('unexpected_gate_call: ${invocation.memberName}');

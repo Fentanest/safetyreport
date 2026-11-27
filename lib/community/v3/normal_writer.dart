@@ -24,7 +24,7 @@ class NormalV3Writer {
     store: store,
     owner: owner,
     readSession: readSession,
-    isSharingActive: sharing.isSharingActive,
+    isSharingActive: sharing.isSharingActiveForUpload,
     body: (authority) => body(NormalV3Writer._(authority)),
   );
 

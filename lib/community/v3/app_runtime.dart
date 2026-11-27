@@ -35,6 +35,8 @@ import 'legacy_outbox.dart';
 import 'upload.dart';
 import 'upload_gate.dart';
 import '../ownership/upload_gate.dart';
+import '../ownership/send_coordinator.dart'
+    show SpacedSendBudget, communityUploadRequestInterval;
 import 'wire.dart';
 
 const v3CloudProject = int.fromEnvironment(
@@ -54,6 +56,7 @@ const _uploadLeaseLength = Duration(minutes: 5);
 /// A read-only current() renews the lease only when less than this is left;
 /// every server send and every fenced write renews it anyway (S2′).
 const _uploadLeaseRenewBefore = Duration(minutes: 4, seconds: 45);
+final _normalSendBudget = SpacedSendBudget(communityUploadRequestInterval);
 
 Future<bool> Function(DatabaseExecutor) v3QueueFence({
   required CommunityStore store,
@@ -468,6 +471,7 @@ class V3AppRuntime {
     final ownership = await OwnershipUploadGate.forStore(store);
     final client = http.Client();
     final api = V3Http(
+      normalSendBudget: _normalSendBudget,
       statusReads: StatusReadCache.shared,
       ownershipGate: ownership,
       origin: config.supabaseUrl,

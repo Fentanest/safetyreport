@@ -3,12 +3,16 @@ import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
-import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
+import '../../services/sync_operation_admission.dart'
+    show SyncAdmissionDenied, SyncAdmissionReason, SyncSqlParticipation;
 import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
+import '../gate/access_evidence.dart'
+    show confirmedAccessDenial, unconfirmedAccessDenial;
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
+import '../ownership/send_coordinator.dart' show communityUploadRequestInterval;
 import '../v3/legacy_outbox.dart';
 import '../v3/persistence.dart';
 import 'staging_status_view.dart';
@@ -107,7 +111,7 @@ const int maxBodyBytes = 256 * 1024;
 const Duration uploadLeaseDuration = Duration(seconds: 120);
 const int runMaxRequests = 25;
 const Duration runMaxDuration = Duration(seconds: 90);
-const Duration minRequestInterval = Duration(milliseconds: 1100);
+const Duration minRequestInterval = communityUploadRequestInterval;
 const int pageRows = 200;
 const int runsKeepRows = 500;
 const Duration runsKeepAge = Duration(days: 30);
@@ -118,6 +122,7 @@ const Set<String> _recordedWithoutRequests = {
   'needs_consent',
   'blocked_gate',
   'writer_superseded',
+  'ownership_blocked',
   'failed',
 };
 const Set<String> _rerunTriggers = {
@@ -141,7 +146,7 @@ const String _ctxFilter =
     " AND j.consent_grant_id IS ? AND (j.blocked_reason IS NULL OR j.blocked_reason='')";
 
 /// 실행 결과. [result] 는 UC-1 결과 코드(sent·partial·no_pending·not_due·cooldown·busy_other_run·needs_auth·
-/// needs_consent·blocked_gate·failed·more_pending).
+/// needs_consent·blocked_gate·writer_superseded·ownership_blocked·failed·more_pending).
 class UploadRunResult {
   const UploadRunResult({
     required this.runId,
@@ -150,6 +155,8 @@ class UploadRunResult {
     this.errorCode,
     this.requestIds = const [],
     this.nextAttemptAt,
+    this.retrySharingGate = false,
+    this.madeV3Progress = false,
     // P2-B: runId가 gate 확정 뒤 scope에서 계산된 keyed id인지. 아니면
     // (로그아웃·dataset 없음·resolver 실패) 임의 UUID이며 envelope join에
     // 쓸 수 없다. errorCode를 바꾸지 않고 이 사실만 표시한다.
@@ -164,6 +171,13 @@ class UploadRunResult {
 
   /// cooldown 이면 다음 시도 가능 시각(UTC ISO).
   final String? nextAttemptAt;
+
+  /// A fresh sharing check could not decide. The controller may recheck after
+  /// back-off. This flag never grants permission to enter a run or send.
+  final bool retrySharingGate;
+
+  /// A completed normal V3 selection window settled at least one stored ACK.
+  final bool madeV3Progress;
 
   /// gate 확정 뒤 scope에서 계산된 keyed id인지. false면 임의 UUID다.
   final bool runIdKeyed;
@@ -696,9 +710,9 @@ class CommunityUploader {
       RuntimeDiagnostics.uploadFailureScope(() => _requestWhileSharing(trigger));
 
   Future<UploadRunResult> _requestWhileSharing(String trigger) async {
-    final bool active;
+    final SharingStatus status;
     try {
-      active = await sharing.isSharingActive();
+      status = await sharing.check();
     } catch (error, trace) {
       RuntimeDiagnostics.failureLocation(
         RuntimeDiagFailureStage.uploadPreflight,
@@ -708,12 +722,18 @@ class CommunityUploader {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
       rethrow;
     }
-    if (!active) {
+    if (!status.isSharingActive) {
       RuntimeDiagnostics.uploadStall(
         UploadStallPhase.sharingActive,
         code: 'sharing_not_allowed',
       );
-      return const UploadRunResult(runId:'',result:'blocked_gate',errorCode:'sharing_not_allowed',runIdKeyed:false);
+      return UploadRunResult(
+        runId: '',
+        result: 'blocked_gate',
+        errorCode: 'sharing_not_allowed',
+        runIdKeyed: false,
+        retrySharingGate: status.awaitingServer,
+      );
     }
     final arrived = _runSeq; // 내가 도착하기 전까지 시작된 실행 수
     final waits = _enqueueTriggers.contains(trigger);
@@ -1196,7 +1216,11 @@ ORDER BY rl.source_report_id
     bool? resolvedKeyed;
     var preflight = true;
 
-    Future<UploadRunResult> finish(String result) async {
+    Future<UploadRunResult> finish(
+      String result, {
+      bool retrySharingGate = false,
+      bool madeV3Progress = false,
+    }) async {
       if (preflight) {
         RuntimeDiagnostics.uploadStall(
           UploadStallPhase.preflight,
@@ -1211,6 +1235,8 @@ ORDER BY rl.source_report_id
         runIdKeyed: resolvedKeyed ?? false,
         requestIds: List.of(requestIds),
         nextAttemptAt: state.nextAttemptAt,
+        retrySharingGate: retrySharingGate,
+        madeV3Progress: madeV3Progress,
       );
       await _recordRun(store, trigger, started, out);
       _progress(
@@ -1272,8 +1298,17 @@ ORDER BY rl.source_report_id
       return finish('cooldown');
     }
     if (!await gate.requireFresh()) {
-      state.errorCode = gate.blockedState ?? 'gate_not_fresh';
-      return finish(_gateResult(gate.blockedState));
+      final blocked = gate.blockedState;
+      state.errorCode = blocked ?? 'gate_not_fresh';
+      final result = _gateResult(blocked);
+      return finish(
+        result,
+        retrySharingGate:
+            result == 'blocked_gate' &&
+            sharingDecisionForBlockedGate(blocked) ==
+                SharingServerDecision.unknown &&
+            !confirmedAccessDenial(blocked ?? ''),
+      );
     }
     final ctx = await store.activeContext();
     if (ctx == null ||
@@ -1436,25 +1471,18 @@ ORDER BY rl.source_report_id
         }
       }
       V3AppRuntime? runtime;
+      var phase = UploadStallPhase.v3Admission;
       try {
         final Map<String, int> outcome;
         final runtimeHook = v3RuntimeUploadForTest;
         if (runtimeHook != null) {
-          outcome = await runtimeHook(
-              ctx, trigger, owner, runId, runSnapshot);
+          phase = UploadStallPhase.v3Execution;
+          outcome = await runtimeHook(ctx, trigger, owner, runId, runSnapshot);
         } else {
-          try {
-            runtime = await V3AppRuntime.open(
-              sharing: sharing,
-              participation: participation,
-            );
-          } catch (error) {
-            RuntimeDiagnostics.uploadStall(
-              UploadStallPhase.v3Admission,
-              error: error,
-            );
-            rethrow;
-          }
+          runtime = await V3AppRuntime.open(
+            sharing: sharing,
+            participation: participation,
+          );
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&
@@ -1466,6 +1494,7 @@ ORDER BY rl.source_report_id
             );
             throw const V3Failure('context_mismatch', retryable: false);
           }
+          phase = UploadStallPhase.v3Execution;
           outcome = await runtime.upload(
             ctx,
             clientVersion,
@@ -1511,11 +1540,10 @@ ORDER BY rl.source_report_id
           return await finish('ownership_blocked');
         }
         return await finish(
-          outcome['waiting']! > 0
+          outcome['waiting']! > 0 || outcome['blocked']! > 0
               ? 'partial'
-              : outcome['blocked']! > 0
-              ? 'blocked_gate'
               : 'sent',
+          madeV3Progress: outcome['acked']! > 0,
         );
       } on AuthFreshSharingRequired catch (error) {
         // The upload's real native unit has settled. Wake the normal lane,
@@ -1523,6 +1551,10 @@ ORDER BY rl.source_report_id
         state.errorCode = error.code;
         RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
         return await finish('more_pending');
+      } on SharingStatusUnknown catch (error) {
+        state.errorCode = error.code;
+        RuntimeDiagnostics.uploadStall(phase, error: error);
+        return await finish('blocked_gate', retrySharingGate: true);
       } on InvalidV3UploadTrigger {
         state.errorCode = InvalidV3UploadTrigger.code;
         RuntimeDiagnostics.uploadStall(
@@ -1530,15 +1562,53 @@ ORDER BY rl.source_report_id
           code: InvalidV3UploadTrigger.code,
         );
         return await finish('blocked_gate');
+      } on SyncAdmissionDenied catch (error) {
+        final ownership = error.reason == SyncAdmissionReason.ownershipBlocked;
+        if (ownership) {
+          state.errorCode = 'ownership_blocked';
+          RuntimeDiagnostics.uploadStall(
+            phase,
+            code: state.errorCode,
+            error: error,
+          );
+          return await finish('ownership_blocked');
+        }
+        final rejection = await store.meta('access_explicit_denial_v1');
+        final undecided =
+            rejection != null && unconfirmedAccessDenial(rejection);
+        state.errorCode = undecided
+            ? 'sharing_status_unknown'
+            : 'sharing_not_allowed';
+        RuntimeDiagnostics.uploadStall(
+          phase,
+          code: state.errorCode,
+          error: error,
+        );
+        return await finish('blocked_gate', retrySharingGate: undecided);
       } on V3Failure catch (e) {
+        RuntimeDiagnostics.uploadStall(phase, error: e);
         state.errorCode = e.reason ?? e.code;
         if (e.code == 'writer_superseded') {
           await UserActionNotifier.setWriterSuperseded(true);
           gate.invalidate(e.code);
           return await finish('writer_superseded');
         }
+        if (e.code == 'ownership_blocked' && e.queueHold) {
+          switch (e.reason) {
+            case 'ownership_snapshot_pending':
+            case 'ownership_refresh_pending':
+            case 'ownership_snapshot_expired':
+              state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
+              return await finish('cooldown');
+            default:
+              return await finish('ownership_blocked');
+          }
+        }
         if (e.retryable) state.nextAttemptAt = isoUtc(_now().add(e.retryAfter));
         return await finish(e.retryable ? 'cooldown' : 'blocked_gate');
+      } catch (error) {
+        RuntimeDiagnostics.uploadStall(phase, error: error);
+        rethrow;
       } finally {
         runtime?.client.close();
         await store.releaseLease('upload', owner);
@@ -1749,6 +1819,11 @@ ORDER BY rl.source_report_id
       if (!await _sameScope(store, ctx)) {
         state.errorCode = 'context_changed';
         return finish('blocked_gate');
+      }
+      if (interp.code == 'ownership_blocked' && sent.notSent) {
+        state.errorCode = 'ownership_blocked';
+        await _holdSuspects(store, run, state);
+        return finish('ownership_blocked');
       }
       for (final row in batch) {
         tried.add(row.eventId);
@@ -2074,6 +2149,15 @@ ORDER BY rl.source_report_id
     final cls = interp.errorClass!;
     final code = interp.code ?? cls;
     state.errorCode = code;
+    if (code == 'ownership_blocked') {
+      // A definitive hold keeps the immutable observations. Release rows
+      // already marked in-flight so a later authorized wake can retry them.
+      await store.transaction(
+        (tx) => _retryRows(tx, batch, code, interp.hint, interp.requestId),
+      );
+      counts['retry'] = counts['retry']! + batch.length;
+      return 'ownership_blocked';
+    }
     if (cls == 'request_too_large' || cls == 'payload_invalid') {
       final ambiguous =
           cls == 'payload_invalid' &&
@@ -2919,7 +3003,11 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
         'contributor_fingerprint': fingerprint,
         'started_at': started,
         'finished_at': isoUtc(_now()),
-        'result': result.result,
+        // The on-disk upload_runs vocabulary already stores gate holds.
+        // Keep the specific ownership reason alongside that existing result.
+        'result': result.result == 'ownership_blocked'
+            ? 'blocked_gate'
+            : result.result,
         'counts_json': jsonEncode(result.counts),
         'request_ids': jsonEncode(result.requestIds),
         'error_code': result.errorCode,
