@@ -26,7 +26,7 @@ class CampaignOwnerLockTest {
     private fun process(file:File,hold:Boolean=false):Process {
         val classes=listOf(CampaignOwnerProbe::class.java,CampaignOwnerLock::class.java,NativeFileLocks::class.java,StorageHostLockIdentity::class.java,kotlin.jvm.internal.Intrinsics::class.java,android.content.Context::class.java)
         val cp=classes.map {it.protectionDomain.codeSource.location.toURI().path}.distinct().joinToString(File.pathSeparator)
-        return ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-cp",cp,CampaignOwnerProbe::class.java.name,file.path,if(hold)"hold" else "once").redirectErrorStream(true).start()
+        return ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}","-cp",cp,CampaignOwnerProbe::class.java.name,file.path,if(hold)"hold" else "once").apply { environment().remove("JAVA_TOOL_OPTIONS"); environment().remove("_JAVA_OPTIONS") }.redirectErrorStream(true).start()
     }
     @Test fun liveOwnerBlocksOtherProcessAndOnlyActualDeathReleasesLock() {
         val dir=Files.createTempDirectory("campaign-owner").toFile();val file=File(dir,"campaign_owner.lock")

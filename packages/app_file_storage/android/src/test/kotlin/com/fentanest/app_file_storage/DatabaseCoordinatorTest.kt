@@ -59,7 +59,7 @@ class DatabaseCoordinatorTest {
     // 잠금을 잡고 기다리는 자식 프로세스. 시작하자마자 종료 확인을 정리 목록에 넣는다.
     private fun startHoldingChild(file: File, signal: File): Process {
         val cp = childClassPath(DatabaseCoordinator::class.java,CoordinatorProcess::class.java,DatabaseCoordinatorTest::class.java)
-        val process = ProcessBuilder("${System.getProperty("java.home")}/bin/java", "-cp",cp,CoordinatorProcess::class.java.name,file.path,"hold",signal.path).redirectErrorStream(true).start()
+        val process = ProcessBuilder("${System.getProperty("java.home")}/bin/java", "-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}", "-cp",cp,CoordinatorProcess::class.java.name,file.path,"hold",signal.path).apply { environment().remove("JAVA_TOOL_OPTIONS"); environment().remove("_JAVA_OPTIONS") }.redirectErrorStream(true).start()
         keep(Closeable { stopChild(process) })
         val pool = java.util.concurrent.Executors.newSingleThreadExecutor()
         try { assertEquals("ready",pool.submit<String> { process.inputStream.bufferedReader().readLine() }.get(10,TimeUnit.SECONDS)) }

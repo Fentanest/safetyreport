@@ -87,7 +87,7 @@ internal class BarrierProcessScenario:AutoCloseable {
         val androidJar=File(props.getProperty("sdk.dir"),"platforms/android-36/android.jar");check(androidJar.isFile)
         cp=(listOf(File(host,"control-v2-host.jar").path)+host.listFiles()!!.filter {it.extension=="jar"}.map {it.path}+classDirs+androidJar.path).distinct().joinToString(File.pathSeparator)
     }
-    private fun process(dir:File,mode:String,origin:String="ordinary_owner")=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-cp",cp,CampaignBarrierOwnerProcess::class.java.name,dir.path,mode,origin).redirectErrorStream(true).start()
+    private fun process(dir:File,mode:String,origin:String="ordinary_owner")=ProcessBuilder(File(System.getProperty("java.home"),"bin/java").path,"-Djava.io.tmpdir=${System.getProperty("java.io.tmpdir")}","-cp",cp,CampaignBarrierOwnerProcess::class.java.name,dir.path,mode,origin).apply { environment().remove("JAVA_TOOL_OPTIONS"); environment().remove("_JAVA_OPTIONS") }.redirectErrorStream(true).start()
     fun act(action:String,args:JSONObject):JSONObject=when(action) {
         "barrier_start_actual_process_A_unconfirmed_owners"->{
             val origins=args.getJSONArray("origins")
