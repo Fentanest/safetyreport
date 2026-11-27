@@ -29,6 +29,9 @@ class StartupObservationProcessFixture {
             override fun getNoBackupFilesDir()=dir
         }
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        // Host-only JKS as every recovery fixture uses: Robolectric has no AndroidKeyStore, and an unreadable key
+        // history is never proof of a new install (D274 §2.5 shared rule). A phone reads its keystore.
+        if(version=="current")AttestationRuntime.get(context).inspectionKeyStoreForTest={java.security.KeyStore.getInstance("JKS").apply {load(null,null)}}
         val control=Class.forName("com.fentanest.community_attestation.CampaignControl")
         val ledger=Class.forName("com.fentanest.community_attestation.CampaignLedger")
         check(ledger.methods.any {it.name.startsWith("getV2")}==(version=="current")) {"wrong native source loaded for $version"}

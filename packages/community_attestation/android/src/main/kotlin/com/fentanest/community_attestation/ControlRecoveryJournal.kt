@@ -14,6 +14,14 @@ internal class ControlRecoveryIo(private val app:Context,directory:File,private 
     val root=directory.canonicalFile
     internal val recovery=RecoveryFileIo.open(app,root)
     internal var cutForTest:((String)->Unit)?=null
+    companion object {
+        /** The atomic-write staging folder name under the native root (TORN-WRITES). */
+        const val STAGING="control-recovery-tmp"
+        internal val originMetadataLock = Any()
+        /** Null in production. A separate host process arms it to halt at a named durable step
+         * (D221 plan v2 §7.2); it observes the step and never changes a recovery decision. */
+        @Volatile internal var processCutForTest:((String)->Unit)?=null
+    }
     fun check(){proof();require(root.isDirectory)}
     /** TORN-WRITES: the staging root of this root's atomic writes — ONE dedicated real sub-folder directly under this
      * root (same file system, so the move is a plain rename; a single folder name in the flat namespace, not a
@@ -23,16 +31,11 @@ internal class ControlRecoveryIo(private val app:Context,directory:File,private 
         // The storage owner opens (and creates) the folder: link, escape and non-direct names are refused there.
         return recovery.ownedSubfolder(STAGING)
     }
-    companion object {
-        /** The atomic-write staging folder name under the native root (TORN-WRITES). */
-        const val STAGING="control-recovery-tmp"
-        internal val originMetadataLock = Any()
-    }
     fun file(name:String):File {
         check();require(name.matches(Regex("[A-Za-z0-9_.-]{1,160}")) && name!="." && name!="..")
         return File(root,name).also {require(it.canonicalFile==it.absoluteFile && it.parentFile==root)}
     }
-    fun step(point:String){check();cutForTest?.invoke(point);check()}
+    fun step(point:String){check();cutForTest?.invoke(point);processCutForTest?.invoke(point);check()}
     fun read(file:File):ByteArray {check();require(file==this.file(file.name));require(file.isFile && file.length() in 1..16384);return file.readBytes().also {check()}}
     fun readNativeRecoveryMetadata(name: String): ByteArray? {
         check()
@@ -80,7 +83,11 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
     private val base get()=io.file("campaign_control_recovery_v1.json")
     private val fresh get()=io.file("campaign_control_recovery_v1.json.new")
     private fun decode(file:File):RecoveryPlan=try {RecoveryPlan.parse(ControlRecoveryJson.objectFrom(io.read(file)))}catch(_:Exception){throw ControlError("Fault")}
-    private fun sameOperation(a:RecoveryPlan,b:RecoveryPlan):Boolean = a.recoveryId==b.recoveryId && a.candidateEpoch==b.candidateEpoch && a.stageBasename==b.stageBasename && a.archiveOperation==b.archiveOperation && a.inventory==b.inventory && a.continuity==b.continuity
+    private fun sameOperation(a:RecoveryPlan,b:RecoveryPlan):Boolean = a.format==b.format && a.recoveryId==b.recoveryId && a.candidateEpoch==b.candidateEpoch && a.stageBasename==b.stageBasename && a.archiveOperation==b.archiveOperation && a.inventory==b.inventory && a.continuity==b.continuity
+    /** Pinned once, never replaced (CORRECTION-45 Q-a/Q-b): a later commit keeps the recorded value. */
+    private fun pinnedKept(previous:RecoveryPlan,plan:RecoveryPlan):Boolean =
+        (previous.publication==null || previous.publication==plan.publication) && (previous.controlProgram==null || previous.controlProgram==plan.controlProgram) &&
+        (previous.candidateHash==null || previous.candidateHash==plan.candidateHash)
     /** TORN-WRITES: a `.new` that is an uncommitted write (empty, or a strict prefix — [ControlRecoveryJson.isTruncatedPrefix])
      * is removed here under the owner proof, then the directory is synced. A `.new` is never authoritative (a base wins;
      * a `.new` alone exists only when the first PLANNED commit stopped before its rename, after which nothing touched
@@ -96,30 +103,53 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
         if(!ControlRecoveryJson.isTruncatedPrefix(f.readBytes()))return@synchronized
         io.recovery.removeOwned(f);io.syncDirectory()
     }
-    fun read():RecoveryPlan? = synchronized(journalLock) {readLocked()}
-    private fun readLocked():RecoveryPlan? {
+    /** A restart verdict checks the journal without repairing it on disk. */
+    fun read(promote:Boolean=true):RecoveryPlan? = synchronized(journalLock) {readLocked(promote)}
+    private fun readLocked(promote:Boolean):RecoveryPlan? {
         io.check()
         if(io.file("campaign_control_recovery_v1.json.bak").exists())throw ControlError("Fault")
-        discardUncommitted()
+        if(promote)discardUncommitted()
+        val freshPresent=fresh.exists() && (promote || fresh.length()>16384 ||
+            !ControlRecoveryJson.isTruncatedPrefix(fresh.readBytes().also { io.check() }))
         if(base.exists()) {
             val plan=decode(base)
-            if(fresh.exists() && !sameOperation(plan,decode(fresh)))throw ControlError("Fault")
+            if(freshPresent) {
+                val next=decode(fresh)
+                // A crash inside migrateControlPlanToFormat2 leaves exactly the format-2 form of the base.
+                val upgrade=plan.format==1 && next==plan.copy(format=2,stageBasename=RecoveryPlan.PUBLISH_STAGE)
+                if(!sameOperation(plan,next) && !upgrade)throw ControlError("Fault")
+            }
             return plan // a complete .new never supersedes an authoritative base, especially approval
         }
-        if(!fresh.exists())return null
+        if(!freshPresent)return null
         val plan=decode(fresh)
         if(plan.phase!=RecoveryJournalPhase.PLANNED || plan.candidateHash!=null || plan.approvalNonce!=null || io.inventory()!=plan.inventory || io.file(plan.stageBasename).exists())throw ControlError("Fault")
         if(plan.inventory.any {io.file("campaign_control_v1.db${it.suffix}.corrupt.${plan.archiveOperation}").exists()})throw ControlError("Fault")
         // Sole allowed new-only recovery: original set untouched, no stage/archive publication.
+        if(!promote)return plan
         io.syncFile(fresh);io.replaceJournal(fresh,base)
         return decode(base).also {if(it!=plan)throw ControlError("Fault")}
     }
     /** One lock for every journal reader/writer of this process (get() and observe hold different monitors), so a
      * read's discard of an uncommitted `.new` never meets a commit that is writing it. */
     companion object {private val journalLock=Any()}
+    /** A format-1 control-only plan (only unreleased builds wrote one) is still at planned with
+     * nothing moved or staged: it continues as the same operation under format 2 (fixed OWNER
+     * stage name). Any other format-1 control-only plan is not resumable. */
+    fun migrateControlPlanToFormat2(old:RecoveryPlan):RecoveryPlan = synchronized(journalLock) {
+        io.check();require(read()==old)
+        if(old.format!=1 || old.origin!=RecoveryOrigin.CONTROL || old.phase!=RecoveryJournalPhase.PLANNED || old.candidateHash!=null || old.approvalNonce!=null)throw ControlError("Fault")
+        if(io.file(old.stageBasename).exists() || ControlPublishNames.ALL.any {io.file(it).exists()})throw ControlError("Fault")
+        if(old.inventory.any {io.file("campaign_control_v1.db${it.suffix}.corrupt.${old.archiveOperation}").exists()})throw ControlError("Fault")
+        val upgraded=old.copy(format=2,stageBasename=RecoveryPlan.PUBLISH_STAGE)
+        val bytes=upgraded.json().toString().toByteArray(Charsets.UTF_8)
+        io.writeSynced(fresh,bytes);io.replaceJournal(fresh,base)
+        if(decode(base)!=upgraded)throw ControlError("Fault")
+        upgraded
+    }
     fun commit(plan:RecoveryPlan)=synchronized(journalLock) {
         io.check();val previous=read()
-        if(previous!=null && (!sameOperation(previous,plan) || plan.phase.ordinal<previous.phase.ordinal || (previous.origin!=RecoveryOrigin.NONE && previous.origin!=plan.origin) || (previous.approvalNonce!=null && previous.approvalNonce!=plan.approvalNonce)))throw ControlError("Fault")
+        if(previous!=null && (!sameOperation(previous,plan) || !pinnedKept(previous,plan) || plan.phase.ordinal<previous.phase.ordinal || (previous.origin!=RecoveryOrigin.NONE && previous.origin!=plan.origin) || (previous.approvalNonce!=null && previous.approvalNonce!=plan.approvalNonce)))throw ControlError("Fault")
         if(previous==null && plan.phase!=RecoveryJournalPhase.PLANNED)throw ControlError("Fault")
         val bytes=plan.json().toString().toByteArray(Charsets.UTF_8)
         RecoveryPlan.parse(ControlRecoveryJson.objectFrom(bytes))

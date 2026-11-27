@@ -7,10 +7,13 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
+const val CONTROL_PUBLISH_STRATEGY = "owner_locked_rename"
+
 /**
  * Journaled no-clobber publication (optlink-4.1 Q2, OWNER sole owner).
  *
- * Strategy is always link_then_unlink: the exact stage file is hard-linked to
+ * Control uses an owner-locked rename of the exact stage into an absent target.
+ * Retained personal publication uses link_then_unlink: the stage is hard-linked to
  * the exact target path (a no-clobber creation — an existing target is never
  * overwritten), then only the stage alias is unlinked. The whole link/unlink
  * is NOT an atomic rename: durability comes from the journal
@@ -58,7 +61,7 @@ data class PublishEntry(
 ) {
     init {
         require(op.isNotEmpty() && stage.isNotEmpty() && target.isNotEmpty())
-        require(expectedHash.isNotEmpty() && strategy == "link_then_unlink")
+        require(expectedHash.isNotEmpty() && (strategy == "link_then_unlink" || strategy == CONTROL_PUBLISH_STRATEGY))
         require(programRef == null || programRef.isValid())
     }
 }
@@ -129,6 +132,7 @@ interface PublishSyscalls {
     data class Identity(val dev: Long, val ino: Long, val nlink: Long, val regular: Boolean)
     /** Null when the path does not exist. Never follows a trailing symlink. */
     fun stat(path: String): Identity?
+    fun rename(stage: String, target: String): Unit = throw UnsupportedOperationException("rename")
     fun link(stage: String, target: String)
     fun unlink(path: String)
     fun syncDir(dir: String)
@@ -145,6 +149,7 @@ internal object AndroidPublishSyscalls : PublishSyscalls {
             regular = OsConstants.S_ISREG(s.st_mode),
         )
     }
+    override fun rename(stage: String, target: String) = Os.rename(stage, target)
     override fun link(stage: String, target: String) = Os.link(stage, target)
     override fun unlink(path: String) = Os.remove(path)
     override fun syncDir(dir: String) {
@@ -361,7 +366,6 @@ internal fun publishNoReplaceInternal(
     } catch (_: Exception) {
         return PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
     }
-    if (entry.strategy != "link_then_unlink") return PublishOutcome.Refused(PublishRefusal.UNSUPPORTED)
     if (entry.op.isEmpty() || entry.stage.isEmpty() || entry.target.isEmpty() || entry.expectedHash.isEmpty()) {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
@@ -386,6 +390,9 @@ internal fun publishNoReplaceInternal(
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (stage.absoluteFile.normalize().path != File(target.path + ".publish-stage").absoluteFile.normalize().path) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    if (entry.strategy == CONTROL_PUBLISH_STRATEGY && scope != "control") {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (scope == "personal") {
@@ -492,6 +499,9 @@ private fun runPublish(
         if (targetId != null) return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
         return freshPublish(entry, writer, stage, target, stageId, io, proof, record, fault)
     }
+    if (entry.strategy == CONTROL_PUBLISH_STRATEGY) {
+        return resumeControlRename(writer, journal, stage, target, io, proof, fault)
+    }
     return reenter(entry, writer, journal, stage, target, stageId, targetId, io, proof, record, fault)
 }
 
@@ -527,7 +537,11 @@ private fun freshPublish(
         programRef = entry.programRef,
     )
     commitPhase(writer, record, proof)?.let { return it }
-    return linkThenUnlink(entry, writer, record, stage, target, io, proof, fault)
+    return if (entry.strategy == CONTROL_PUBLISH_STRATEGY) {
+        resumeControlRename(writer, record, stage, target, io, proof, fault)
+    } else {
+        linkThenUnlink(entry, writer, record, stage, target, io, proof, fault)
+    }
 }
 
 /** Journal commit with a typed refusal: the hold is rechecked first, then an
@@ -558,6 +572,65 @@ private fun checkOwner(proof: PublishOwnerProof): PublishOutcome? {
         PublishOutcome.Refused(PublishRefusal.OWNER_DETACHED)
     }
 }
+
+/** All creators of the control target hold the same campaign owner lock. The target OS lock
+ * additionally serializes publication. A PLANNED entry may have already moved its exact inode. */
+private fun resumeControlRename(
+    writer: PublishPhaseWriter,
+    record: PublishRecord,
+    stage: File,
+    target: File,
+    io: PublishSyscalls,
+    proof: PublishOwnerProof,
+    fault: ((String) -> Unit)?,
+): PublishOutcome {
+    fun matches(id: PublishSyscalls.Identity?) =
+        id != null && id.regular && id.nlink == 1L && id.dev == record.dev && id.ino == record.ino
+
+    checkOwner(proof)?.let { return it }
+    val stageId = io.stat(stage.path)
+    if (stageId != null) {
+        if (record.phase != PublishPhase.PLANNED) return PublishOutcome.Refused(PublishRefusal.CORRUPT_PRESERVED)
+        if (!matches(stageId) || io.sha256(stage.path) != record.hash) {
+            return PublishOutcome.Refused(PublishRefusal.STAGE_CHANGED)
+        }
+        checkOwner(proof)?.let { return it }
+        if (io.stat(target.path) != null) return PublishOutcome.Refused(PublishRefusal.TARGET_EXISTS)
+        try {
+            io.rename(stage.path, target.path)
+        } catch (e: android.system.ErrnoException) {
+            return renameRefusal(e.errno)
+        } catch (e: PublishErrno) {
+            return renameRefusal(e.errno)
+        }
+        fault?.invoke("rename")
+    }
+
+    if (io.stat(stage.path) != null || !matches(io.stat(target.path)) ||
+        (record.phase != PublishPhase.PUBLISHED && io.sha256(target.path) != record.hash)
+    ) {
+        return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+    }
+    io.syncDir(target.parentFile!!.path)
+    checkOwner(proof)?.let { return it }
+    if (record.phase == PublishPhase.PLANNED) {
+        fault?.invoke("target_sync")
+        commitPhase(writer, record.copy(phase = PublishPhase.TARGET_DURABLE), proof)?.let { return it }
+        fault?.invoke("commit_target_durable")
+    }
+    if (record.phase != PublishPhase.PUBLISHED) {
+        commitPhase(writer, record.copy(phase = PublishPhase.PUBLISHED), proof)?.let { return it }
+        fault?.invoke("commit_published")
+    }
+    return PublishOutcome.Published
+}
+
+private fun renameRefusal(errno: Int) = PublishOutcome.Refused(when (errno) {
+    OsConstants.EEXIST -> PublishRefusal.TARGET_EXISTS
+    OsConstants.EXDEV, OsConstants.EPERM, OsConstants.EACCES, OsConstants.EOPNOTSUPP, OsConstants.ENOSYS ->
+        PublishRefusal.UNSUPPORTED
+    else -> PublishRefusal.CONFLICT
+})
 
 /** Shared tail: link (no-clobber) -> target fsync -> TARGET_DURABLE -> unlink stage -> PUBLISHED.
  * The owner hold is rechecked before the link and after the target-dir fsync

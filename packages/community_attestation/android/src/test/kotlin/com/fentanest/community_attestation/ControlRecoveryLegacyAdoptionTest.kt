@@ -348,6 +348,38 @@ class ControlRecoveryLegacyAdoptionTest {
             } finally {s.serial.shutdownNow()}
         } finally {resetCampaignControl()}
     }
+    /** K1 re-review note 1: a phone that finished its D228 adoption and is damaged again is never opened ordinarily
+     * (that would clear the damaged rows unpreserved); it stops as a preserved Fault, for status and observe alike. */
+    @Test fun adoptedPhoneDamagedAgainStopsAsPreservedFault():Unit=World().use {w ->
+        resetCampaignControl()
+        ShadowApplication.setProcessName(RuntimeEnvironment.getApplication().packageName)
+        shareOwnerWithGet(w)
+        try {
+            seedV1D244(w.root)
+            assertEquals("BootstrapRequired",assertThrows(ControlError::class.java){CampaignControl.get(w.app)}.code)
+            val s=NativeCompletionSession.engine()
+            try {
+                val c=w.coordinator();val observed=w.observeOf(c,s);val db=uuid()
+                val evidence=legacyEvidence(observed.text("recoveryId"),observed.text("candidateEpoch"),db,"eligible_input")
+                val verified=callSource(c,s,"sourceVerified",observed,evidence,program(db))
+                assertEquals("approved",callSource(c,s,"pendingResolved",verified,published(evidence),program(db)).text("phase"))
+                assertNotNull(CampaignControl.get(w.app))
+            } finally {s.serial.shutdownNow()}
+        } finally {resetCampaignControl()}
+        // The adopted ledger is damaged again after the process is gone.
+        val control=File(w.root,"campaign_control_v1.db")
+        SQLiteDatabase.openDatabase(control.path,null,SQLiteDatabase.OPEN_READWRITE).use {it.execSQL("INSERT INTO barrier(id,body) VALUES(?,?)",arrayOf(uuid(),"{broken"))}
+        val damaged=control.readBytes().toList()
+        try {
+            assertEquals("Fault",assertThrows(ControlError::class.java){CampaignControl.get(w.app)}.code)
+            assertEquals("Fault",assertThrows(ControlError::class.java){CampaignControl.get(w.app)}.code)
+            assertEquals(damaged,control.readBytes().toList())
+            SQLiteDatabase.openDatabase(control.path,null,SQLiteDatabase.OPEN_READONLY).use {db ->
+                assertEquals(1L,db.rawQuery("SELECT count(*) FROM barrier WHERE body='{broken'",null).use {it.moveToFirst();it.getLong(0)})}
+            val seen=CampaignControl.recover(w.app,NativeCompletionSession.engine(),obj("protocol" to 2,"action" to "observe"))
+            assertEquals("fault",seen.text("state"));assertNotEquals("none",seen.text("reason"))
+        } finally {resetCampaignControl()}
+    }
     @Test fun emptyFileStatusFirstRoutesToObserve():Unit=World().use {w ->
         resetCampaignControl()
         ShadowApplication.setProcessName(RuntimeEnvironment.getApplication().packageName)
@@ -402,7 +434,11 @@ class ControlRecoveryLegacyAdoptionTest {
                     seed(w)
                     val s=NativeCompletionSession.engine()
                     try {
-                        assertEquals("recovering:$name", "recovering",w.observeOf(w.coordinator(),s).text("state"))
+                        // The trace blocks genesis either way. A manifest that the storage owner's quarantine verdict
+                        // rejects is the same Fault for observe as for status (K2 case 57 finding, K1-FIX2): observe
+                        // no longer plans recovery over a disputed quarantine directory.
+                        val expected=if(name=="manifest")"fault" else "recovering"
+                        assertEquals("$expected:$name", expected,w.observeOf(w.coordinator(),s).text("state"))
                     } finally {s.serial.shutdownNow()}
                 } finally {resetCampaignControl()}
             }

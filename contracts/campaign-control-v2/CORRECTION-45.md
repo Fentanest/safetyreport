@@ -2,7 +2,7 @@
 
 Existing control wire definitions,including args_cancelUnaccepted,stay unchanged.
 Add ONLY completionProgressEvent/completionProgressAck definitions for one native
-callback. Business24/client-RPC12/numbered60/key vectors stay. Source catalog changes
+callback. Business24/client-RPC12/numbered60 [E9: +case61, see CREATION-SCOPE F7]/key vectors stay. Source catalog changes
 ONLY by the capture
 retry reader/exclusion and related hash/count. L1 is UNRESOLVED: engine-loss recovery
 scope is a user decision pending; no source-lost pin disposition is defined here. [superseded: L1 resolved by ENGINE-ORPHAN.md §5, optlink-4.9 (D236/D240)]
@@ -91,10 +91,14 @@ wrapping the original actual held object. No public no-op implementation/verifie
 owner string as authority. ownerId is display lineage only. Existing Exchange token,
 when present,is checked against actual registry/original owner and correct target.
 
-checkHeld at entry,before every link/unlink,before EACH durable phase writer commit,
-and AFTER fsync. Under SAME target OS lock recheck actual aliases' expected dev/ino/hash
-immediately before link/unlink. At already PUBLISHED target-only,keep Q2 accepted
-identity+nlink1 checks;do not compare old content hash against legitimate later writes.
+Check the owner at entry, immediately before the namespace change, before each
+durable phase commit, and after directory fsync. For Android control, hold the
+campaign and target OS locks while checking the exact PLANNED stage and that the
+target is absent, renaming, verifying the target's device, inode and hash, and
+syncing the directory. A matching target with its stage gone can resume a
+PLANNED control entry. Personal publication retains the link/unlink checks.
+At PUBLISHED, require the original single-link target identity and allow changes
+to content from ordinary use.
 Callbacks only write their original journal,no ledger/session re-entry.
 
 Personal creator without Exchange needs actual PRIVATE original creator+journal op/
@@ -199,7 +203,7 @@ stop→original end Foreign becomes Ended (not a cleanup success cast). Actual r
 stage producer can reach its cut after original Ended. Auto-Closed permit probes must
 retain row until original Closed. Golden scenarios contain only case33 missingHandleError:
 Foreign,which is a genuinely unknown/collected handle path;none fixes early-auto-GC
-Foreign as successful cleanup,so numbered60 need NOT change and remain unchanged.
+Foreign as successful cleanup,so numbered60 need NOT change and remain unchanged. [E9: +case61, see CREATION-SCOPE F7]
 
 ### item5 subsequent correction4.6 (P1/P2 only)
 

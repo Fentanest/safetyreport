@@ -1,6 +1,7 @@
 package com.fentanest.community_attestation
 
 import android.content.Context
+import com.fentanest.app_file_storage.NativeStorage
 import android.content.ContextWrapper
 import android.os.Looper
 import io.flutter.plugin.common.*
@@ -37,6 +38,13 @@ class ControlRecoveryNativeHostFixture {
         val repo=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"test/native/android_campaign_host/host-inputs.json").isFile}
         CampaignHostArtifact.requireCurrent(repo,File(requireNotNull(System.getProperty("recovery.host.artifact"))))
         val directory=File(requireNotNull(System.getProperty("recovery.host.root"))).also {it.mkdirs()}
+        // D274 D2+ request 2: `SR_RECOVERY_DATA_ROOT` puts the whole app data root in the scenario folder (Android's
+        // layout: <data>/no_backup, files, cache, databases, app_<name>), so OWNER's data-root paths and the files a
+        // later process opens are the same files across host processes. The host root must then be <data>/no_backup.
+        // Unset, only no_backup is the scenario folder (every existing scenario). Shared preferences stay Robolectric's
+        // (in memory, one process).
+        val dataRoot=System.getenv("SR_RECOVERY_DATA_ROOT")?.takeIf {it.isNotEmpty()}?.let {File(it).absoluteFile}
+        if(dataRoot!=null)require(directory.absoluteFile==File(dataRoot,"no_backup")) {"host root must be SR_RECOVERY_DATA_ROOT/no_backup"}
         var aliasLayout = false
         val noBackup = File(directory, "no_backup")
         val alias = File(directory, "os-spelling-no-backup")
@@ -44,12 +52,26 @@ class ControlRecoveryNativeHostFixture {
         val context=object:ContextWrapper(app) {
             override fun getApplicationContext(): Context = this
             override fun getNoBackupFilesDir(): File = if (aliasLayout) alias else directory
-            override fun getApplicationInfo() = if (!aliasLayout) super.getApplicationInfo()
-                else android.content.pm.ApplicationInfo(super.getApplicationInfo()).apply { dataDir = directory.path }
-            override fun getDatabasePath(name: String): File = if (aliasLayout) File(directory, "databases/$name")
-                else super.getDatabasePath(name)
+            override fun getApplicationInfo() = android.content.pm.ApplicationInfo(super.getApplicationInfo()).apply {
+                if (aliasLayout || dataRoot != null) dataDir = (dataRoot ?: directory).path
+            }
+            override fun getFilesDir(): File = dataRoot?.resolve("files")?.also { it.mkdirs() } ?: super.getFilesDir()
+            override fun getCacheDir(): File = dataRoot?.resolve("cache")?.also { it.mkdirs() } ?: super.getCacheDir()
+            override fun getDir(name: String, mode: Int): File =
+                dataRoot?.resolve("app_$name")?.also { it.mkdirs() } ?: super.getDir(name, mode)
+            override fun getDatabasePath(name: String): File =
+                (dataRoot ?: directory.takeIf { aliasLayout })?.resolve("databases/$name")?.also { it.parentFile!!.mkdirs() }
+                    ?: super.getDatabasePath(name)
         }
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        if (System.getenv("SR_RECOVERY_RENAME_DENIED") == "1") {
+            NativeStorage.publishSyscallsForTest = object : com.fentanest.app_file_storage.PublishSyscalls by HostPublishSyscalls {
+                override fun rename(stage: String, target: String) {
+                    throw com.fentanest.app_file_storage.PublishErrno(android.system.OsConstants.EACCES)
+                }
+            }
+        }
+        armProcessCut()
         // Explicit host-only JCA store backed by a real public-JWK fixture file.
         // It emulates certificate retrieval, never Android hardware or a source verdict.
         val runtime=AttestationRuntime.get(context)
@@ -174,7 +196,16 @@ class ControlRecoveryNativeHostFixture {
                             val plugin=com.fentanest.app_file_storage.AppFileStoragePlugin();plugin.onAttachedToEngine(binding)
                             current().storage=plugin;current().storageBinding=binding;obj("attached" to true)
                         }
-                        "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args"))
+                        "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args")).also {afterStorageCall?.invoke(command.text("method"))}
+                        // D274 D2+ request 1: the attestation plugin attached through the product entry
+                        // (CommunityAttestationPlugin.onAttachedToEngine: TransferDecisiveEvidence.install() and the
+                        // restart port), on its own messenger so the host's control channel keeps its session.
+                        "attestation_attach"->{
+                            val ctor=io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding::class.java.constructors.single {it.parameterCount==7}
+                            val binding=ctor.newInstance(context,null,Messenger {_,ack ->ack(null)},null,null,null,null) as io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding
+                            CommunityAttestationPlugin().onAttachedToEngine(binding)
+                            obj("attached" to true,"decisiveReader" to (com.fentanest.app_file_storage.TransferDecisive.reader!=null),"restartPort" to (com.fentanest.app_file_storage.RestartControl.port!=null))
+                        }
                         "async_send"->obj("id" to current().messenger.sendAsync(command.text("method"),command.getJSONObject("args")))
                         "async_result"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current()).messenger.asyncResult(command.number("id").toInt())
                         "async_await"->(command.optString("sessionId").takeIf {it.isNotEmpty()}?.let {sessions[it]} ?: current()).messenger.asyncAwait(command.number("id").toInt())
@@ -218,8 +249,43 @@ class ControlRecoveryNativeHostFixture {
             progress.close()
             sessions.values.forEach {it.channel.detach();it.session.serial.shutdown();it.session.serial.awaitTermination(5,TimeUnit.SECONDS)}
             published()?.db?.close();runtime.inspectionKeyStoreForTest=null;clearStorageHostIo()
+            ControlRecoveryIo.processCutForTest=null;CampaignLedger.creationStepForTest=null;afterStorageCall=null
+            for(seam in listOf("beginStepForTest","moveStepForTest"))com.fentanest.app_file_storage.TransferQuarantine::class.java.getDeclaredField(seam).apply {isAccessible=true}.set(null,null)
+            com.fentanest.app_file_storage.RestartControl.port=null
         }
     }
+    /** D221 plan v2 §7.2: `SR_RECOVERY_CUT=<seam>[@n]` halts THIS host process (Runtime.halt, no
+     * cleanup) the n-th time the product reaches that named durable step; the reached step and PID
+     * go to `SR_RECOVERY_CUT_OUT` first. Only a name crosses this boundary, never a value/verdict. */
+    private fun armProcessCut() {
+        val spec=System.getenv("SR_RECOVERY_CUT")?.takeIf {it.isNotEmpty()} ?: return
+        val out=File(requireNotNull(System.getenv("SR_RECOVERY_CUT_OUT")){"SR_RECOVERY_CUT_OUT"})
+        val seam=spec.substringBefore('@');val wanted=spec.substringAfter('@',"1").toInt();require(seam.isNotEmpty() && wanted>=1)
+        val seen=java.util.concurrent.atomic.AtomicInteger()
+        fun reached(point:String) {
+            if(point!=seam || seen.incrementAndGet()!=wanted)return
+            java.io.FileOutputStream(out).use {it.write(obj("cutReached" to point,"occurrence" to wanted,"pid" to File("/proc/self").canonicalFile.name.toLong()).toString().toByteArray());it.fd.sync()}
+            Runtime.getRuntime().halt(0)
+        }
+        ControlRecoveryIo.processCutForTest={reached(it)}
+        CampaignLedger.creationStepForTest={reached(it)}
+        // D274 D2+ request 3 (design v4.5 §2.4 rows): the sharing-restart steps. OWNER's begin steps
+        // (`restart_begin_hashed|staged|manifestWritten|committed`), each unit moved (`restart_move_unit@n`), and right
+        // after a restart channel call returns (`restart_after_<method>`: transferRestartClaim, transferRestartBegin,
+        // transferQuarantineMove, transferQuarantineRecordKeys, transferQuarantineComplete) — before its reply.
+        val quarantine=com.fentanest.app_file_storage.TransferQuarantine::class.java
+        quarantine.getDeclaredField("beginStepForTest").apply {isAccessible=true}.set(null,{step:String ->reached("restart_begin_$step")})
+        quarantine.getDeclaredField("moveStepForTest").apply {isAccessible=true}.set(null,{_:String ->reached("restart_move_unit")})
+        afterStorageCall={method ->reached("restart_after_$method")}
+        // The original family moves inside OWNER's quarantine through the host syscalls: the cut
+        // lands right after a real rename of an original part into this operation's archive.
+        val calls=com.fentanest.app_file_storage.NativeStorage.systemCallsForTest!!
+        com.fentanest.app_file_storage.NativeStorage.systemCallsForTest=object:com.fentanest.app_file_storage.StorageSystemCalls by calls {
+            override fun rename(from:File,to:File) {calls.rename(from,to);if(to.name.contains(".corrupt."))reached("archive_family_renamed")}
+        }
+    }
+    /** Host-only: called after a storage channel call returned, before its reply line. */
+    private var afterStorageCall:((String)->Unit)?=null
     private data class HostSession(val session:NativeCompletionSession,val channel:CampaignControlChannel,val messenger:Messenger,val task:String?) {
         // ENGINE-ORPHAN: the same engine's real app_file_storage plugin on the SAME messenger object.
         var storage:com.fentanest.app_file_storage.AppFileStoragePlugin?=null
@@ -277,6 +343,9 @@ class ControlRecoveryNativeHostFixture {
                     else -> JSONObject().put("value", JSONObject.wrap(value) ?: JSONObject.NULL)
                 }
             }
+            // Harness budget, not a product answer: say so on stderr so a slow-but-correct product call is never
+            // mistaken for the product's own StorageWait (K2 diagnosis of the high-load golden/cut failures).
+            System.err.println("HOST_REPLY_TIMEOUT channel=$name method=$method");System.err.flush()
             throw ControlError("StorageWait")
         }
     }

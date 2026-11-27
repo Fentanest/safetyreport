@@ -199,7 +199,7 @@ writer/version/current+legacy namespace inventory is fixed and actual reads all
 succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot be
 stamped with newly minted ID;healthy ExistingVerified continues independently of
 missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
-vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
+vertical artifact tests are separate from frozen60,not runtime PASS from fixtures. [E9: +case61, see CREATION-SCOPE F7]
 
 ## Android D370 original-source adoption
 

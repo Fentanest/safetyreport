@@ -142,6 +142,10 @@ internal class CampaignLedger private constructor(
             c.put("previousSchema",c.number("schemaVersion")).put("schemaVersion",2)
             c.put("processEpoch",processEpoch).put("health","Recovering").remove("bootstrap")
             c.remove("activeDriver"); c.remove("planner")
+            // D221 (D1 request 3): the restricted recovery chain names the handles/barriers/permits of the process
+            // that owned them; the same ProcessGone that deletes those rows below ends that chain. A new process
+            // re-runs its original obligations under a new gate and chain.
+            c.remove("recoveryChain")
             // ProcessGone proves these obligations ended. Their terminal state
             // and collection are one atomic recovery, not per-row live rewrites.
             c.put("lastRecovery",obj("participants" to count("participant"),"permits" to count("permit"),"barriers" to count("barrier")))

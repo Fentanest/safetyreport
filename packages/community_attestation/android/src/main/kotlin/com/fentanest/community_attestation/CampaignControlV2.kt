@@ -54,10 +54,50 @@ internal class CampaignControlV2(private val ledger:CampaignLedger) {
     private val attachments=mutableMapOf<String,CampaignAttachment>()
     private var recoveryGate:ControlRecoveryGate?=null
     internal fun installRecoveryProgram(gate:ControlRecoveryGate)=ledger.v2Transaction {
-        if(control().optString("recoveryGatePhase").isEmpty())throw ControlError("InvalidTransition")
+        val c=control()
+        if(c.optString("recoveryGatePhase").isEmpty())throw ControlError("InvalidTransition")
+        // A new session continuing the same recovery in this process (engine loss, ENGINE-ORPHAN §7) starts its own
+        // chain only after every resource of the lost session's chain actually ended; otherwise the source waits.
+        val previous=recoveryGate
+        if(previous!=null && previous.session!==gate.session) {
+            if(!chainSettled(c))throw ControlError("CompletionPending")
+            c.remove("recoveryChain");write("control","1",c)
+        }
         recoveryGate=gate
     }
-    private fun recoveryClosed()=control().optString("recoveryGatePhase").let {it.isNotEmpty() && it!="approved"}
+    /** In-memory hold of a gated recovery candidate opened by the coordinator: ordinary admission stays closed
+     * until the journal approval also committed, whatever the candidate's durable gate phase says. */
+    @Volatile private var recoveryHold=false
+    internal fun holdRecovery(){recoveryHold=true}
+    internal fun releaseRecoveryHold(){recoveryHold=false}
+    private fun recoveryClosed()=recoveryHold || control().optString("recoveryGatePhase").let {it.isNotEmpty() && it!="approved"}
+    /** D221 K1b: every resource the restricted recovery chain obtained has actually ended (participants Ended or
+     * collected, no barrier still held by the chain, permits Closed or collected). */
+    internal fun recoveryChainSettled():Boolean=ledger.v2Transaction {chainSettled(control())}
+    /** A chain barrier counts as live while the chain still marks it held AND its row is still Held (an expired or
+     * released row no longer holds anything, whoever released it). */
+    private fun chainSettled(control:JSONObject):Boolean {
+        val chain=control.optJSONObject("recoveryChain") ?: return true
+        val handles=chain.getJSONObject("handles");val barriers=chain.getJSONObject("barriers");val permits=chain.getJSONObject("permits")
+        return handles.keys().asSequence().all {read("participant",it)?.text("state").let {s ->s==null || s=="Ended"}} &&
+            barriers.keys().asSequence().none {barriers.optBoolean(it) && read("barrier",it)?.text("state")=="Held"} &&
+            permits.keys().asSequence().all {read("permit",it)?.text("state").let {s ->s==null || s=="Closed"}}
+    }
+    /** The candidate's approval commit (plan v2 §1.2-6): the gate opens and the approval identity is stamped in
+     * ONE transaction. Idempotent for the same identity; any other identity is a Fault. */
+    internal fun recordRecoveryApproval(recoveryId:String,candidateEpoch:String,approvalNonce:String,verifiedRevision:String)=ledger.v2Transaction {
+        val c=control();val stamp=c.optJSONObject("recoveryCandidate") ?: throw ControlError("Fault")
+        if(stamp.text("recoveryId")!=recoveryId || c.text("ledgerEpoch")!=candidateEpoch)throw ControlError("Fault")
+        val approval=obj("recoveryId" to recoveryId,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision)
+        if(c.optString("recoveryGatePhase")=="approved") {
+            if(canonical(c.optJSONObject("recoveryApproval") ?: throw ControlError("Fault"))!=canonical(approval))throw ControlError("Fault")
+        }else {
+            if(!recoveryClosed())throw ControlError("Fault")
+            c.put("recoveryGatePhase","approved").put("recoveryApproval",approval);write("control","1",c)
+        }
+        recoveryGate=null
+    }
+    internal fun recoveryApproval():JSONObject?=ledger.v2Transaction {control().takeIf {it.optString("recoveryGatePhase")=="approved"}?.optJSONObject("recoveryApproval")}
     private fun reply(disposition:String,vararg fields:Pair<String,Any?>)=obj("disposition" to disposition,"grant" to false,*fields)
     private fun slot(root:String,lane:String)="$root:$lane"
     private val ticketPurposes=setOf("bootstrap")

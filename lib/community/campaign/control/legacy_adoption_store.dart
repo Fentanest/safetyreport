@@ -125,6 +125,7 @@ String legacyAdoptionIntakeCanonical({
 bool _matchesPreviousCatalog(String? recorded, String intake) {
   final evidence = jsonDecode(intake) as Map<String, Object?>;
   for (final hash in const [
+    '755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539',
     'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1',
     'b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee',
   ]) {

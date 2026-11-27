@@ -146,7 +146,7 @@ internal class D370AliasReceipt private constructor(val encoded: String) {
     }
 
     companion object {
-        const val FILE_NAME = "native_d370_alias_transition_v1.json"
+        const val FILE_NAME = com.fentanest.app_file_storage.TransferQuarantine.ALIAS_RECEIPT
 
         fun parse(value: JSONObject): D370AliasReceipt {
             require(value.keys().asSequence().toSet() == setOf(

@@ -1,7 +1,7 @@
 # optlink-4.1 — normative QA correction
 
 This correction implements Astra RV-DESIGN-OPTLINK-CONTROL-recovery-qa-astra in full.
-D227/D228 stay selected. Business24/channel12/case60 stay; protocol2 and old core
+D227/D228 stay selected. Business24/channel12/case60 stay [E9: +case61, see CREATION-SCOPE F7]; protocol2 and old core
 wire definitions/examples/case1–45 stay unchanged. Extra execution supplements are
 mandatory evidence, not additional numbered cases or runtime PASS from assets.
 Consumers of3386e34d must update together: source notice without the new required
@@ -83,14 +83,20 @@ not re-enter ledger/session. Community creator uses its original owner/journal.
 
 Exact same-filesystem regular stage is complete, checkpointed, flushed, actually
 closed before publication. Planned records op/stage/target/dev/inode/hash/epoch/
-strategy before any target creation. Strategy=link_then_unlink. link creates the
-no-clobber target; the whole link/unlink is NOT atomic rename. Target parent fsync
-then checked durable target_durable COMMIT precedes stage unlink. Stage parent fsync
-then published COMMIT completes. Distinct parents each receive required fsync.
+strategy before any target creation. Android control uses `owner_locked_rename`.
+Under the campaign owner lock and target OS lock, recheck the stage's recorded
+device, inode, single link and hash, confirm the target is absent, and rename.
+Recheck the target against the PLANNED stage and verify the stage name is gone,
+fsync the common parent, then commit TARGET_DURABLE and PUBLISHED in order.
+PLANNED with target only can resume when its exact inode and hash match.
+TARGET_DURABLE requires the same verified target only. PUBLISHED requires its
+original single-link inode. A missing durable target, foreign target, stage
+alias or changed identity refuses without writing either name.
+Retained personal publication uses `link_then_unlink` and the matrix below.
 Gate and ALL COMMON OPEN journal checks prevent premature target open/SQL use:
 main/runPersonal and other engines must not bypass this with ordinary open.
 
-| durable phase x actual aliases | Only permitted action |
+| Personal publication phase and aliases | Only permitted action |
 |---|---|
 | planned before target_durable + stage only | Verify original op/stage identity/hash/close then link retry. Incomplete unpublished stage only through proven original create recovery. |
 | planned/target_durable publication in progress + exact two-name pair | Verify same dev/inode,original op,expected content,only expected aliases;target-dir fsync;commit target_durable;unlink ONLY original stage;stage-dir fsync;commit published. |
@@ -200,6 +206,14 @@ case29 both executors;34/60 cross-root effects;iOS nondeferred repair;and frozen
 signature verification with no generation/signing/network side effect. Asset PASS is
 NOT runtime PASS. Missing mandatory supplement => affected case/group incomplete,
 not silently full60 PASS. Android/iOS root-case counts and13 deferred IDs stay unchanged.
+[E9: full61 — case61 is the CREATION-SCOPE F7 restart, Android61 and14 iOS deferred IDs (46–53/55–59/61).]
+[D315: case57 supplement case57-receipt-sources variants `external_receipt_only_restored` and
+`old_prepared_backup_vs_activated` are 2.7.6 known defects — requirement and expected values unchanged,
+counted separately from the PASS count, never PASS; see EXECUTORS.]
+[E9-4d: case54 "typed_ui", `recoveringBeforeChecks`, `recoveredAfterBothCommits` name the typed recovery
+state measured from the control reply (`recoveryReply.state`) on the actual host, not screen output;
+`fakeRecoveryButtonCount` is a static count of direct recovery-path calls in `lib/screens`/`lib/widgets`.
+Names and expected values unchanged; see EXECUTORS matrix 54.]
 
 ## optlink-4.2 Q1 — fixed coverage and aggregation (normative)
 
@@ -220,7 +234,9 @@ Coverage revision1 supplements wire readSet version1: SAME14 fields, no new wire
 Native reads original native namespace facts (including all sequence-* and alias/
 issuance traces even if F0),not OWNER files; nativeIntake4 retains its namespace-only
 meaning. activationTrace is the conservative native history/attempt aggregate for
-all native control/recovery/attestation/shared-work remnants. OWNER's own readings
+all native control/recovery/attestation/shared-work remnants (E9: a complete CREATION-SCOPE F7
+restart's lineage sits under no_backup/transfer-quarantine/<id>/ and is never a root remnant of
+the new installation; the new-install rule is F7's freshGenesisAllowed). OWNER's own readings
 and native snapshot merge conservatively. Source audits persist coverage revision,
 catalog hash,actual reader IDs/statuses linked to the same immutable intake digest
 before proof. Native detailed audit stays local; no SR_U2 vector/raw secret output.
@@ -272,7 +288,7 @@ reducer tests completeness/aggregation,NOT production I/O. Runtime producers mus
 seed the actual cataloged table/meta/secure/native artifact and invoke the actual
 reader;status/expect seed injection into native is forbidden. Removing a reader or
 using a destructive/filtered loader must fail that real fixture. Missing production
-coverage tests keep the group INCOMPLETE,not full60 PASS.
+coverage tests keep the group INCOMPLETE,not full60 PASS [E9: +case61, see CREATION-SCOPE F7].
 
 ### Fixed14 aggregate → actual required locations
 
@@ -361,4 +377,4 @@ writer/version/current+legacy namespace inventory is fixed and actual reads all
 succeed;not a public oldVersion bool or assumption. A/C restored receipt cannot be
 stamped with newly minted ID;healthy ExistingVerified continues independently of
 missing receipt. D228 actual legacy + all reads + no other traces only. New CS01–13
-vertical artifact tests are separate from frozen60,not runtime PASS from fixtures.
+vertical artifact tests are separate from frozen60,not runtime PASS from fixtures. [E9: +case61, see CREATION-SCOPE F7]

@@ -53,6 +53,8 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
         TransferDecisiveEvidence.install()
+        // D274 R1: the sharing-restart verdict, lineage and cold claim OWNER asks (process lifetime, like the reader above).
+        com.fentanest.app_file_storage.RestartControl.port = RestartControlPortImpl
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         // The decisive reader is process lifetime: detaching one engine must not clear it.

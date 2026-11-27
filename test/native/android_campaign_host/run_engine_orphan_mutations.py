@@ -25,10 +25,18 @@ CA = 'packages/community_attestation/android/src/main/kotlin/com/fentanest/commu
 FS = 'packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/'
 MODULES = {CA: ('com.fentanest.community_attestation_community_attestation_debug', 'build/community_attestation/tmp/kotlin-classes/debug'),
            FS: ('com.fentanest.app_file_storage_app_file_storage_debug', 'build/app_file_storage/tmp/kotlin-classes/debug')}
-TESTS = ['test_engine_orphan_host.py', 'test_engine_orphan_activeio_host.py', 'test_engine_orphan_waiter_host.py', 'test_engine_orphan_rootgc_host.py']
+TESTS = ['test_engine_orphan_host.py', 'test_engine_orphan_activeio_host.py', 'test_engine_orphan_recovery_source_host.py', 'test_engine_orphan_waiter_host.py', 'test_engine_orphan_rootgc_host.py']
 variants = {
     'detach_deletes_capability': [(CA + 'NativeCompletionSession.kt', 'boundLedger?.bootstrapGate?.seal(engineId) {task ->submit(task)}', 'boundLedger?.bootstrapActualEnd(engineId)')],
-    'skip_storage_registration': [(FS + 'DatabaseBridge.kt', '        gate.admit(capability,owner,id,binding)\n', '')],
+    # The controlBootstrap admission (bootstrapRecord). The same-shaped admit in sourceRecord is a separate variant
+    # below, so each target is the admit line plus its own Held line and still occurs exactly once.
+    'skip_storage_registration': [(FS + 'DatabaseBridge.kt',
+        '        gate.admit(capability,owner,id,binding)\n        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability) }',
+        '        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability) }')],
+    # O1 controlRecoverySource admission (sourceRecord): source I/O is registered under its sourceCheckId owner.
+    'skip_recovery_source_registration': [(FS + 'DatabaseBridge.kt',
+        '        gate.admit(capability,owner,id,binding)\n        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability,recoverySource=true) }',
+        '        try { held[id]=Held(p,Borrowed(),owner,System.currentTimeMillis(),tag=tag,bootstrap=capability,recoverySource=true) }')],
     'drained_before_actual_close': [(FS + 'DatabaseBridge.kt', '(if(h.bootstrap!=null) (p[0]=="scope" && p[2].toIntOrNull() in closedScopes) else', '(if(h.bootstrap!=null) (p[0]=="scope" && (p[2].toIntOrNull() in closedScopes || p[2].toIntOrNull() in closedReservations)) else')],
     'remove_original_capability_cas': [(CA + 'CampaignLedger.kt', 'if(c.text("health")=="Recovering" && b!=null && b.optString("id")==capability && b.optString("engineId")==engine &&\n            bootstrapGate.drainedOrphan(capability,engine))', 'if(c.text("health")=="Recovering" && b!=null)')],
     # Ignore every reference the root still holds (engine resource rows, staged head, non-terminal receipt);

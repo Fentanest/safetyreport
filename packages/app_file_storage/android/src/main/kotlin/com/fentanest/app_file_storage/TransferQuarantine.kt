@@ -17,6 +17,9 @@ import java.util.UUID
  * FIRST (paths, sizes, sha256, reason, the copied DB incarnation). Nothing is deleted, nothing is read back
  * as input, and a crash resumes the same quarantine id. */
 
+/** D274 genesis record of a user restart (TransferQuarantine.restartGenesisState). */
+enum class RestartGenesis(val wire: String) { NONE("none"), STARTED("started"), CONSUMED("consumed") }
+
 enum class TransferRead(val wire: String) { ABSENT("absent"), PRESENT("present"), UNREADABLE("unreadable") }
 
 enum class TransferLedger(val wire: String) { NEVER_BOUND("neverBound"), BOUND("bound"), PENDING("pending"), UNREADABLE("unreadable") }
@@ -34,7 +37,9 @@ interface TransferDecisiveReader { fun read(context: Context): NativeDecisive }
 
 object TransferDecisive { @Volatile var reader: TransferDecisiveReader? = null }
 
-/** Installed by the storage plugin at engine attach. */
+/** Implemented by OWNER ([OwnerTransferEvidence]): the creation record family of the decisive set. The C-row
+ * identity judgment and the T4 personal account-change rows are computed by Dart from their one reader each
+ * (D274-O3: C-2 with the raw `communityRows.creationReceipt`, P-2 with the inspection readers). */
 interface OwnerTransferReader {
     fun creationRecordFamily(context: Context): TransferRead
 }
@@ -47,6 +52,53 @@ object TransferQuarantine {
     private val roots = listOf("databases/", "shared_prefs/", "files/", "app_flutter/")
     private val relative = Regex("^[A-Za-z0-9_.:-]+(/[A-Za-z0-9_.:-]+)*$")
     private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+
+    /** T2 routes (device transfer) and the D274 user-confirmed sharing restart (design v4.2 §2.2, I0-4). */
+    private val transferRoutes = setOf("decisiveAbsent", "cRowNeverBound")
+    const val ROUTE_USER_RESTART = "userRestart"
+    private fun reasonFor(route: String) = if (route == ROUTE_USER_RESTART) "user_confirmed_restart" else "transferred_in_T2"
+
+    /* userRestart only: the exact no_backup names it may record and move (design §2.2). Each pattern is the name
+     * the producing code writes (ControlRecoveryJournal/Archive/Candidate/Probe, ControlPublishNames,
+     * QuarantineManifest + CheckedAtomicState, ControlRecoveryOriginAudit, CreationScopeRecord, the D1 program
+     * record). Anything else under no_backup/ — the owner lock, the attestation counter, work logs, the
+     * restart request, this quarantine namespace, another key's creation record — is refused. */
+    private const val U = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    private const val SIDE = "(?:-wal|-shm|-journal)?"
+    const val ALIAS_RECEIPT = "native_d370_alias_transition_v1.json"
+    private val controlLineageNames = listOf(
+        Regex(Regex.escape(ALIAS_RECEIPT)),
+        Regex("^campaign_control_v1\\.db$SIDE$"),
+        Regex("^campaign_control_recovery_v1\\.json(?:\\.new|\\.bak)?$"),
+        Regex("^campaign_control_v1\\.db$SIDE\\.corrupt\\.$U$"),
+        // v4.2a 6f: every control manifest name, i.e. every campaign_control* name containing `.manifest.json`
+        // (the same rule as native `unclassified()`); the OWNER writer produces `.quarantine-<op>.manifest.json`
+        // and its `.new`/`.bak`/`.complete` forms.
+        Regex("^campaign_control[A-Za-z0-9_.:-]*\\.manifest\\.json[A-Za-z0-9_.:-]*$"),
+        Regex("^campaign_control_v1\\.db\\.stage-$U$SIDE$"),
+        Regex("^campaign_control_v1\\.db\\.publish-stage$SIDE$"),
+        Regex("^campaign_control_v1\\.db\\.publish-(?:journal|journal\\.tmp|lock)$"),
+        Regex("^campaign_control_probe-$U\\.db$SIDE$"),
+    )
+    private val controlFamily = Regex("^no_backup/campaign_control_v1\\.db$SIDE$")
+    const val PIN = "no_backup/native_origin_audit_v1.json"
+    private val communityKeyPattern = Regex("^[0-9a-f]{64}$")
+    private val creationScopeName = Regex("^no_backup/creation-scope/([0-9a-f]{64})\\.(?:creation-record\\.json(?:\\.tmp|\\.bak)?|control-recovery-program\\.json)$")
+    private fun creationScopeNames(key: String) = listOf(
+        "no_backup/creation-scope/$key.creation-record.json",
+        "no_backup/creation-scope/$key.creation-record.json.tmp",
+        "no_backup/creation-scope/$key.creation-record.json.bak",
+        "no_backup/creation-scope/$key.control-recovery-program.json",
+    )
+
+    /** Move rank of a userRestart entry: control lineage → pin → creation records → shared family (I0-4). */
+    private fun restartRank(rel: String): Int = when {
+        rel.startsWith("no_backup/") && rel.count { it == '/' } == 1 && controlLineageNames.any { it.matches(rel.removePrefix("no_backup/")) } -> 0
+        rel == PIN -> 1
+        creationScopeName.matches(rel) -> 2
+        rel.startsWith("no_backup/") -> throw IllegalArgumentException("restart_path")
+        else -> 3
+    }
     private val staging = Regex("^\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.staging$")
     private val lock = Any()
 
@@ -67,6 +119,9 @@ object TransferQuarantine {
     fun startupObservation(engine: Any): StartupObservation? = synchronized(lock) {
         if (processFence || startupEngine?.get() !== engine) null else releasedObservation
     }
+    /** Test seam only: called after each unit is renamed into the quarantine; throwing simulates a process death
+     * between two units. Null in production. */
+    @Volatile internal var moveStepForTest: ((String) -> Unit)? = null
 
     /** Process-wide (every engine of this process): the startup T2/T3 step has not finished normally. Set
      * fail-closed BEFORE T2 and cleared only after a completed (or no-op) decision. */
@@ -90,7 +145,34 @@ object TransferQuarantine {
         return file
     }
 
-    internal fun namespace(context: Context): File = File(context.applicationContext.noBackupFilesDir, NAMESPACE)
+    internal fun namespace(context: Context): File = File(context.applicationContext.noBackupFilesDir.canonicalFile, NAMESPACE)
+
+    /** A userRestart no_backup entry, by its exact name only; the result stays inside noBackupFilesDir with no link
+     * on the way (the `no_backup/` prefix is the data-root-relative spelling of that directory). */
+    internal fun restartOwned(context: Context, rel: String): File {
+        require(relative.matches(rel) && restartRank(rel) < 3) { "restart_path" }
+        val noBackup = context.applicationContext.noBackupFilesDir.canonicalFile
+        if (File(dataRoot(context), "no_backup").canonicalFile != noBackup) {
+            // The historical framework spelling is usable only after proving the same root identity.
+            require(RecoveryReadStorage(context).historicalRootIsAlias(RecoveryReadStorage.Root.NO_BACKUP)) { "restart_path" }
+        }
+        return StoragePaths.within(noBackup, File(noBackup, rel.removePrefix("no_backup/")))
+    }
+
+    /** The file an entry names under its manifest's route: no_backup names exist only for userRestart. */
+    private fun entry(context: Context, rel: String, route: String): File =
+        if (route == ROUTE_USER_RESTART && rel.startsWith("no_backup/")) restartOwned(context, rel) else shared(context, rel)
+
+    /** The read state of one no_backup restart entry: a plain readable file or absent; anything else unreadable. */
+    private fun readRestart(context: Context, rel: String): TransferRead = try {
+        val file = restartOwned(context, rel)
+        when {
+            isLink(file) -> TransferRead.UNREADABLE
+            !file.exists() -> TransferRead.ABSENT
+            file.isFile && file.canRead() -> TransferRead.PRESENT
+            else -> TransferRead.UNREADABLE
+        }
+    } catch (_: Exception) { TransferRead.UNREADABLE }
 
     private fun isLink(file: File): Boolean = StoragePaths.isLink(file)
 
@@ -185,6 +267,7 @@ object TransferQuarantine {
     internal data class CommunityRead(
         val incarnation: JSONObject,
         val receipt: JSONObject,
+        val rows: JSONObject,
         val sharedDbIdentity: String? = null,
     )
 
@@ -194,15 +277,22 @@ object TransferQuarantine {
      * does not prove it: a WAL is rewritten at the same size); a change while copying makes BOTH unreadable,
      * never absent. The original is never opened.
      *
-     * A successful receipt query returns typed SQLite values, including an empty array for no rows.
-     * An absent DB or an unsuccessful read has no array.
+     * `communityRows` (design v4.5 B′) carries raw rows, never judged here: `authorityTable`, every
+     * `auth_authority` row with id=1, every `deletion_pending:*` meta row and (D274-O3, C-2) every
+     * `meta.creation_receipt` value, each value as a typed envelope
+     * ([envelope]). Its state is `absent` only when the original community.db does not exist, `unreadable` when the
+     * copy, the open, the integrity check or a row query failed, else `present`. Raw rows hold account identifiers:
+     * nothing here logs them.
      */
     internal fun communityRead(context: Context, dbRel: String = "databases/community.db"): CommunityRead = synchronized(lock) {
         fun inc(state: TransferRead, value: String?, reason: String) =
             JSONObject().put("state", state.wire).put("value", value ?: JSONObject.NULL).put("reason", reason)
         fun rows(state: TransferRead, values: JSONArray? = null) =
             JSONObject().put("state", state.wire).put("rows", values ?: JSONObject.NULL)
-        val unreadable = CommunityRead(inc(TransferRead.UNREADABLE, null, "read"), rows(TransferRead.UNREADABLE))
+        fun unobservedRows(state: TransferRead) = JSONObject().put("state", state.wire)
+            .put("authorityTable", JSONObject.NULL).put("authority", JSONObject.NULL)
+            .put("deletionPending", JSONObject.NULL).put("creationReceipt", JSONObject.NULL)
+        val unreadable = CommunityRead(inc(TransferRead.UNREADABLE, null, "read"), rows(TransferRead.UNREADABLE), unobservedRows(TransferRead.UNREADABLE))
         shared(context, dbRel)
         if (dbRel.substringBefore('/') != "databases") {
             throw RecoverySourceFailure(RecoverySourceFailure.Kind.unsafePath)
@@ -214,7 +304,7 @@ object TransferQuarantine {
                 dbRel.substringAfter('/'),
                 afterCopy = afterIncarnationCopyForTest,
             ) { copy ->
-                if (copy == null) return@sqlite CommunityRead(inc(TransferRead.ABSENT, null, "noSharedDb"), rows(TransferRead.ABSENT))
+                if (copy == null) return@sqlite CommunityRead(inc(TransferRead.ABSENT, null, "noSharedDb"), rows(TransferRead.ABSENT), unobservedRows(TransferRead.ABSENT))
                 SQLiteDatabase.openDatabase(copy.file.path, null, SQLiteDatabase.OPEN_READWRITE, android.database.DatabaseErrorHandler { }).use { sql ->
                 sql.rawQuery("PRAGMA quick_check", null).use { require(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext()) }
                 val incarnation = try {
@@ -240,7 +330,8 @@ object TransferQuarantine {
                 } catch (_: Exception) {
                     rows(TransferRead.UNREADABLE)
                 }
-                    CommunityRead(incarnation, raw, copy.baseIdentity)
+                    val communityRows = try { rawCommunityRows(sql) } catch (_: Exception) { unobservedRows(TransferRead.UNREADABLE) }
+                    CommunityRead(incarnation, raw, communityRows, copy.baseIdentity)
                 }
             }
         } catch (error: RecoverySourceFailure) {
@@ -248,6 +339,27 @@ object TransferQuarantine {
         } catch (_: Exception) {
             unreadable
         }
+    }
+
+    /** The raw rows of `communityRows` (state present). Queries are the design's text (I0-5 v4.5). */
+    private fun rawCommunityRows(sql: SQLiteDatabase): JSONObject {
+        val table = sql.rawQuery("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'", null).use { it.moveToFirst() }
+        val authority = JSONArray()
+        if (table) sql.rawQuery("SELECT * FROM auth_authority WHERE id=1", null).use { c ->
+            while (c.moveToNext()) authority.put(JSONObject().apply { for (i in 0 until c.columnCount) put(c.getColumnName(i), envelope(c, i)) })
+        }
+        val pending = JSONArray()
+        sql.rawQuery("SELECT key, value FROM meta WHERE substr(key,1,17)='deletion_pending:'", null).use { c ->
+            while (c.moveToNext()) {
+                check(c.getType(0) == android.database.Cursor.FIELD_TYPE_STRING) { "community_rows_key" }
+                pending.put(JSONObject().put("key", c.getString(0)).put("value", envelope(c, 1)))
+            }
+        }
+        // D274-O3 (C-2): the raw creation receipt row(s); Dart judges the C row with its one F1 reader.
+        val receipt = JSONArray()
+        sql.rawQuery("SELECT value FROM meta WHERE key='creation_receipt'", null).use { c -> while (c.moveToNext()) receipt.put(envelope(c, 0)) }
+        return JSONObject().put("state", TransferRead.PRESENT.wire).put("authorityTable", table).put("authority", authority)
+            .put("deletionPending", pending).put("creationReceipt", receipt)
     }
 
     /** One SQLite value with its storage class (Cursor.getType), so Dart rebuilds the type sqflite would return. */
@@ -259,6 +371,10 @@ object TransferQuarantine {
         android.database.Cursor.FIELD_TYPE_BLOB -> JSONObject().put("t", "blob").put("v", android.util.Base64.encodeToString(c.getBlob(i), android.util.Base64.NO_WRAP))
         else -> error("community_rows_type")
     }
+
+    /** `transferSweepTemporaryCopies` (v4.5): the local data wipe removes copies a dead process left. Under [lock], so
+     * a copy a live read is using is never removed. */
+    fun sweepTemporaryCopies(context: Context) = synchronized(lock) { sweepIncarnationCopies(context) }
 
     private fun manifests(
         context: Context,
@@ -283,15 +399,29 @@ object TransferQuarantine {
         val m = JSONObject(text)
         require(m.keys().asSequence().toSet() == setOf("formatVersion", "quarantineId", "route", "content", "reason", "state", "files", "sharedDbIncarnation", "keys", "createdAtMs"))
         require(m.getInt("formatVersion") == FORMAT && m.getString("quarantineId") == id)
-        require(m.getString("route") in setOf("decisiveAbsent", "cRowNeverBound") && m.getString("content") in setOf("sharedFiles", "sharedPrefsKeysOnly"))
-        require(m.getString("reason") == "transferred_in_T2" && m.getString("state") in setOf("moving", "keysRecorded", "complete"))
+        val route = m.getString("route")
+        require(route in transferRoutes + ROUTE_USER_RESTART && m.getString("content") in setOf("sharedFiles", "sharedPrefsKeysOnly"))
+        require(m.getString("reason") == reasonFor(route) && m.getString("state") in setOf("moving", "keysRecorded", "complete"))
         val files = m.getJSONArray("files")
+        var lastRank = 0
+        val keys = mutableSetOf<String>()
         for (i in 0 until files.length()) {
             val f = files.getJSONObject(i)
             require(f.keys().asSequence().toSet() == setOf("path", "bytes", "sha256", "moveAs"))
             require(f.getLong("bytes") >= 0 && Regex("^[0-9a-f]{64}$").matches(f.getString("sha256")) && relative.matches(f.getString("path")))
             require(relative.matches(f.getString("moveAs")))
+            if (route == ROUTE_USER_RESTART) {
+                // userRestart: the exact §2.2 names, in move order, one community key; a no_backup entry is a file.
+                require(m.getString("content") == "sharedFiles")
+                val path = f.getString("path")
+                val rank = restartRank(path)
+                require(rank >= lastRank) { "restart_order" }
+                lastRank = rank
+                if (rank < 3) require(f.getString("moveAs") == path)
+                creationScopeName.matchEntire(path)?.let { keys += it.groupValues[1] }
+            }
         }
+        require(keys.size <= 1) { "restart_key" }
         return m
     }
 
@@ -322,6 +452,13 @@ object TransferQuarantine {
             else -> JSONObject().put("state", "none").put("id", JSONObject.NULL).put("phase", JSONObject.NULL)
         }
         val community = communityRead(context)
+        val restarts = list.filter { it.getString("route") == ROUTE_USER_RESTART }
+        val openRestart = restarts.filter { it.getString("state") != "complete" }
+        val userRestart = when {
+            openRestart.isNotEmpty() -> JSONObject().put("state", "inProgress").put("id", openRestart[0].getString("quarantineId"))
+            restarts.isNotEmpty() -> JSONObject().put("state", "complete").put("id", restarts.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId"))
+            else -> JSONObject().put("state", "none").put("id", JSONObject.NULL)
+        }
         JSONObject()
             .put("version", 3)
             .put("sharedFiles", files)
@@ -340,6 +477,124 @@ object TransferQuarantine {
                     startupObservation = StartupObservation(response.toString(), identity)
                 }
             }
+            .put("userRestart", userRestart)
+            .put("communityRows", community.rows)
+
+    }
+
+    /**
+     * I0-2, meaning changed by D274-R1-BLANKS-DECISION §C ("one restart, one genesis"): the GENESIS PERMISSION of
+     * a user restart — a complete userRestart manifest that moved the native control family exists AND that
+     * id's genesis record ([restartGenesisState]) is not `consumed`. More than one such manifest, or any read
+     * failure, throws (never folded to false or true). Native asks this for its fresh-genesis rule only.
+     *
+     * The FACT "this installation was restarted by the user" is a different value with a different source: the
+     * evidence `userRestart` (manifests only, [evidence]) that T2 reads so a restarted phone is never taken for a
+     * transferred-in one. It stays `complete` after the genesis is consumed.
+     */
+    fun completeUserRestart(context: Context): Boolean = restartGenesisTarget(context) != null
+
+    /** Completed restart history survives consumption of the one genesis permission. */
+    fun hasUserRestartHistory(context: Context): Boolean = synchronized(lock) {
+        manifests(context).any { it.getString("route") == ROUTE_USER_RESTART && it.getString("state") == "complete" }
+    }
+
+    /** The id of the user restart whose genesis is still permitted (see [completeUserRestart]), or null. */
+    fun restartGenesisTarget(context: Context): String? = synchronized(lock) {
+        val open = manifests(context).filter(::isGenesisTarget).filter { m ->
+            val id = m.getString("quarantineId")
+            readGenesisIn(File(namespace(context), id), id) != RestartGenesis.CONSUMED
+        }
+        require(open.size <= 1) { "restart_genesis_multiple" }
+        open.singleOrNull()?.getString("quarantineId")
+    }
+
+    // ---- genesis record (D274-R1-BLANKS-DECISION §C) -------------------------------------------------------------
+    // `no_backup/transfer-quarantine/<restartId>/genesis.json` = {"formatVersion":1,"quarantineId":<id>,
+    // "state":"started"|"consumed"}, exactly these keys. Written atomically (tmp + sync + rename + dir sync) and
+    // read back; absent only when the folder listing has no such name. `started` → `consumed` only, never back.
+
+    private const val GENESIS = "genesis.json"
+
+    private fun isGenesisTarget(m: JSONObject): Boolean =
+        m.getString("route") == ROUTE_USER_RESTART && m.getString("state") == "complete" &&
+            m.getJSONArray("files").let { files -> (0 until files.length()).any { controlFamily.matches(files.getJSONObject(it).getString("path")) } }
+
+    /** The quarantine folder of a genesis target; anything else (unknown id, T2 route, unfinished, no control
+     * family moved) is refused. */
+    private fun genesisDir(context: Context, id: String): File {
+        require(uuid.matches(id)) { "restart_genesis_id" }
+        val dir = File(namespace(context), id)
+        require(!isLink(dir) && dir.isDirectory) { "restart_genesis_target" }
+        require(isGenesisTarget(parse(File(dir, "manifest.json").readText(), id))) { "restart_genesis_target" }
+        return dir
+    }
+
+    private fun readGenesisIn(dir: File, id: String): RestartGenesis {
+        val names = dir.list() ?: throw java.io.IOException("restart genesis inventory")
+        if (GENESIS !in names) return RestartGenesis.NONE
+        val file = File(dir, GENESIS)
+        require(!isLink(file) && file.isFile) { "restart_genesis_record" }
+        val bytes = file.readBytes()
+        require(JsonFiles.completeObject(bytes)) { "restart_genesis_record" }
+        val m = JSONObject(String(bytes, Charsets.UTF_8))
+        require(m.keys().asSequence().toSet() == setOf("formatVersion", "quarantineId", "state")) { "restart_genesis_record" }
+        require(m.get("formatVersion") == 1 && m.get("quarantineId") == id) { "restart_genesis_record" }
+        return when (m.get("state")) {
+            "started" -> RestartGenesis.STARTED
+            "consumed" -> RestartGenesis.CONSUMED
+            else -> throw IllegalArgumentException("restart_genesis_record")
+        }
+    }
+
+    private fun writeGenesis(dir: File, id: String, state: RestartGenesis) {
+        val tmp = File(dir, "$GENESIS.tmp")
+        require(!isLink(tmp) && (!tmp.exists() || tmp.isFile)) { "restart_genesis_record" }
+        val bytes = JSONObject().put("formatVersion", 1).put("quarantineId", id).put("state", state.wire).toString().toByteArray()
+        RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(bytes); raf.fd.sync() }
+        AndroidStateIo.rename(tmp, File(dir, GENESIS))
+        AndroidStateIo.syncDirectory(dir)
+        check(readGenesisIn(dir, id) == state) { "restart_genesis_write" }
+    }
+
+    /** The genesis record of the user restart [id]: NONE (no record), STARTED or CONSUMED. Read failure throws. */
+    fun restartGenesisState(context: Context, id: String): RestartGenesis = synchronized(lock) {
+        readGenesisIn(genesisDir(context, id), id)
+    }
+
+    /** Native writes this right before the first genesis after the restart. NONE → STARTED; STARTED again is a
+     * no-op (resumed genesis); CONSUMED is refused (never back). */
+    fun markRestartGenesisStarted(context: Context, id: String) = synchronized(lock) {
+        val dir = genesisDir(context, id)
+        when (readGenesisIn(dir, id)) {
+            RestartGenesis.NONE -> writeGenesis(dir, id, RestartGenesis.STARTED)
+            RestartGenesis.STARTED -> Unit
+            RestartGenesis.CONSUMED -> throw IllegalStateException("restart_genesis_consumed")
+        }
+    }
+
+    /** Native writes this after the new family is durable and the pin stored. STARTED → CONSUMED; CONSUMED again is
+     * a no-op; NONE is refused (`started` first). */
+    fun markRestartGenesisConsumed(context: Context, id: String) = synchronized(lock) {
+        val dir = genesisDir(context, id)
+        when (readGenesisIn(dir, id)) {
+            RestartGenesis.STARTED -> writeGenesis(dir, id, RestartGenesis.CONSUMED)
+            RestartGenesis.CONSUMED -> Unit
+            RestartGenesis.NONE -> throw IllegalStateException("restart_genesis_not_started")
+        }
+    }
+
+    /** D274-O4 (orchestrator decision): native `get()`/`recover()` refuse with the non-sticky `StorageWait` while
+     * this is true (design §2.3 "V4-3"). The confirmation record `<noBackupFilesDir>/sharing-restart/request.json`:
+     * absent → false; `requested` → true; `applied`/`not_applied` → false; a read failure or a format violation
+     * (exactly R2's reading, [RestartRequest]) → true. Read-only. Not used by the verdict port (the re-judge runs
+     * while the record is `requested`). */
+    fun restartRequestPending(context: Context): Boolean = RestartRequest.pending(context)
+
+    /** I0-2 (K1 Q5): the native control may open only with no unfinished userRestart manifest on disk. An
+     * unreadable inventory is not "none": it refuses. */
+    fun controlOpenAllowed(context: Context): Boolean = synchronized(lock) {
+        try { manifests(context).none { it.getString("route") == ROUTE_USER_RESTART && it.getString("state") != "complete" } } catch (_: Exception) { false }
     }
 
     private fun sha256(file: File): String = MessageDigest.getInstance("SHA-256").let { md ->
@@ -356,14 +611,50 @@ object TransferQuarantine {
         syncDir(dir)
     }
 
+    /** The userRestart move list (design §2.2): the port's control lineage (exact names only), the pin, the four
+     * creation-scope names of THE community store's key, then the Dart shared family (shared roots only). The
+     * key Dart passes must be the key of `databases/community.db` (CreationScopeRecord rule): a personal DB's
+     * record is never in this list. */
+    private fun restartEntries(context: Context, content: String, communityKey: String, sharedFiles: List<String>): List<String> {
+        require(content == "sharedFiles") { "restart_content" }
+        require(communityKeyPattern.matches(communityKey)) { "restart_community_key" }
+        val community = CreationScopeRecord.canonicalize(File(dataRoot(context), "databases/community.db").path)
+        require(CreationScopeRecord.keyFor(community) == communityKey) { "restart_community_key" }
+        val lineage = RestartControl.controlLineage(context)
+        for (rel in lineage) require(relative.matches(rel) && restartRank(rel) == 0) { "restart_lineage_name" }
+        for (rel in sharedFiles) shared(context, rel)
+        val all = lineage + PIN + creationScopeNames(communityKey) + sharedFiles
+        require(all.toSet().size == all.size) { "restart_duplicate" }
+        return all
+    }
+
     /** T3 step 1: the manifest is durable BEFORE any byte moves. Directories are recorded file by file and move
      * as one rename (no empty source directory is left to look like new content). */
-    fun begin(context: Context, id: String, route: String, content: String, sharedFiles: List<String>): JSONObject = synchronized(lock) {
-        require(uuid.matches(id) && route in setOf("decisiveAbsent", "cRowNeverBound") && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
+    fun begin(context: Context, id: String, route: String, content: String, sharedFiles: List<String>, communityKey: String? = null): JSONObject {
+        require(uuid.matches(id) && route in transferRoutes + ROUTE_USER_RESTART && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
+        require((route == ROUTE_USER_RESTART) == (communityKey != null)) { "restart_community_key" }
+        // Read the native lineage before entering the OWNER monitor. CampaignControl can call the
+        // OWNER readers while it holds its own monitor. The cold owner and pending request protect
+        // the lineage during restart.
+        val ordered = if (route == ROUTE_USER_RESTART) restartEntries(context, content, communityKey!!, sharedFiles) else sharedFiles
+        return synchronized(lock) {
+            beginLocked(context, id, route, content, ordered)
+        }
+    }
+
+    private fun beginLocked(context: Context, id: String, route: String, content: String, ordered: List<String>): JSONObject {
         require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
         // 1. Read and hash every source BEFORE anything exists on disk (a failure here leaves nothing).
         val files = JSONArray()
-        for (rel in sharedFiles) {
+        for (rel in ordered) {
+            if (route == ROUTE_USER_RESTART && rel.startsWith("no_backup/")) {
+                val state = readRestart(context, rel)
+                check(state != TransferRead.UNREADABLE) { "quarantine_unreadable_source" }
+                if (state == TransferRead.ABSENT) continue
+                val source = restartOwned(context, rel)
+                files.put(JSONObject().put("path", rel).put("bytes", source.length()).put("sha256", sha256(source)).put("moveAs", rel))
+                continue
+            }
             val (state, _) = readShared(context, rel)
             check(state != TransferRead.UNREADABLE) { "quarantine_unreadable_source" }
             if (state == TransferRead.ABSENT) continue
@@ -374,9 +665,10 @@ object TransferQuarantine {
             } else files.put(JSONObject().put("path", rel).put("bytes", source.length()).put("sha256", sha256(source)).put("moveAs", rel))
         }
         val manifest = JSONObject().put("formatVersion", FORMAT).put("quarantineId", id).put("route", route).put("content", content)
-            .put("reason", "transferred_in_T2").put("state", "moving").put("files", files)
+            .put("reason", reasonFor(route)).put("state", "moving").put("files", files)
             .put("sharedDbIncarnation", incarnation(context)).put("keys", JSONObject.NULL).put("createdAtMs", System.currentTimeMillis())
         beginStepForTest?.invoke("hashed")
+        parse(manifest.toString(), id) // the manifest this begin would publish obeys the route's own rules
         // 2. Stage the complete manifest under a name no reader treats as a quarantine. A stale stage from an earlier
         //    interrupted begin never received a moved file (moves target committed quarantines only): clear it.
         val root = namespace(context)
@@ -396,7 +688,7 @@ object TransferQuarantine {
         // already complete under its own name (review F6 P3-A).
         beginStepForTest?.invoke("committed")
         syncDir(root)
-        parse(File(dir, "manifest.json").readText(), id)
+        return parse(File(dir, "manifest.json").readText(), id)
     }
 
     /** T3 step 2 (idempotent, resumable): move each recorded entry, verify bytes, reset moved prefs in memory. */
@@ -405,9 +697,10 @@ object TransferQuarantine {
         val manifest = parse(File(dir, "manifest.json").readText(), id)
         check(manifest.getString("state") == "moving") { "quarantine_not_moving" }
         val files = manifest.getJSONArray("files")
+        val route = manifest.getString("route")
         val units = (0 until files.length()).map { files.getJSONObject(it).getString("moveAs") }.distinct()
         for (unit in units) {
-            val source = shared(context, unit)
+            val source = entry(context, unit, route)
             val target = File(dir, "files/$unit")
             val sourceThere = source.exists() || isLink(source)
             when {
@@ -417,6 +710,7 @@ object TransferQuarantine {
                     if (source.isFile) RandomAccessFile(source, "rw").use { it.fd.sync() }
                     check(source.renameTo(target)) { "quarantine_move" }
                     syncDir(source.parentFile!!); syncDir(target.parentFile!!)
+                    moveStepForTest?.invoke(unit)
                 }
                 !sourceThere && target.exists() -> Unit // moved before a crash; verified below
                 sourceThere && target.exists() -> {
@@ -514,6 +808,10 @@ object TransferQuarantine {
      * or an empty map are both "no arguments" (the Flutter codec sends null for a call without arguments).
      */
     val argumentKeys: Map<String, Set<String>> = mapOf(
+        "transferRestartEligibility" to emptySet(),
+        "transferRestartClaim" to emptySet(),
+        "transferRestartBegin" to setOf("id", "communityKey", "sharedFiles"),
+        "transferSweepTemporaryCopies" to emptySet(),
         "transferEvidence" to setOf("sharedFiles"),
         "transferQuarantineBegin" to setOf("id", "route", "content", "sharedFiles"),
         "transferQuarantineMove" to setOf("id"),
@@ -544,7 +842,12 @@ object TransferQuarantine {
         }
         return when (method) {
             "transferEvidence" -> plain(evidence(context, texts("sharedFiles"), engine))
+            "transferRestartEligibility" -> RestartControl.eligibility(context).wire()
+            "transferRestartClaim" -> { RestartControl.claimColdOwner(context); null }
+            "transferSweepTemporaryCopies" -> { sweepTemporaryCopies(context); null }
             "transferQuarantineBegin" -> plain(begin(context, text("id"), text("route"), text("content"), texts("sharedFiles")))
+            // D274 I0-4 (v4.2a 6d): its own exact key set; the route and content are fixed here, never Dart's.
+            "transferRestartBegin" -> plain(begin(context, text("id"), ROUTE_USER_RESTART, "sharedFiles", texts("sharedFiles"), text("communityKey")))
             "transferQuarantineMove" -> { move(context, text("id")); null }
             "transferQuarantineRecordKeys" -> {
                 recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null

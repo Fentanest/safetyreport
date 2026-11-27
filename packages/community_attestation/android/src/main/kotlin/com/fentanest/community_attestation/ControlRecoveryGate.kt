@@ -5,7 +5,13 @@ import org.json.JSONObject
 /** Native admission for one original verified program, not a caller-purpose or consumer-only allowlist. */
 internal class ControlRecoveryGate(val session:NativeCompletionSession,val consumer:String,val program:RecoveryProgram) {
     init {requireRecoveryUuid(consumer);program.json()}
-    fun checkAttachment(actual:NativeCompletionSession?) {if(actual!==session)throw ControlError("StorageWait")}
+    /** Only the bound recovery session attaches. Another engine's session is told to route through
+     * recoverControl observe (BootstrapRequired, as before the source notice — CREATION-SCOPE §5 row (3)): after an
+     * engine loss that observe is where the same recovery is handed to it (ENGINE-ORPHAN §7). */
+    fun checkAttachment(actual:NativeCompletionSession?) {
+        if(actual==null)throw ControlError("StorageWait")
+        if(actual!==session)throw ControlError("BootstrapRequired")
+    }
     fun checkTicket(a:CampaignAttachment,owner:String,producer:String) {
         if(a.completionSession!==session || owner!=consumer || producer!="dartRoot")throw ControlError("IntentOwnerMismatch")
     }

@@ -55,7 +55,8 @@ private fun controlFamily(source: RecoveryReadStorage, databasePresent: Boolean)
         if (name in dbNames || !name.startsWith("campaign_control") || name.startsWith("campaign_control_probe-")) continue
         if (source.size(root, name) == null) throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
         if (!(name.startsWith("campaign_control_recovery_v1.json") || name.contains(".manifest.json") ||
-            name.contains(".stage-") || name.contains(".corrupt."))) unknown = true
+            name.contains(".stage-") || name.contains(".corrupt.") || name in ControlPublishNames.ALL ||
+            RestartControlPortImpl.isLineageName(name))) unknown = true
         present = true
     }
     return when {

@@ -15,8 +15,8 @@ D221 Android recovery; D228 case59 first-binding exception; D227 iOS B. Both pol
 are SELECTED. Old wire definitions/examples/cases1–45 remain unchanged. Missing
 production actions/source adapters are NOT_IMPLEMENTED, never scalar-seeded PASS.
 
-Android60 assignments: native28 / Dart2 / integration30. iOS47 actual: native24 /
-Dart3 / integration20; exact13 DEFERRED_IOS are NOT_IMPLEMENTED and iOS release blockers.
+Android61 assignments: native28 / Dart2 / integration31 (E9: +case61). iOS47 actual: native24 /
+Dart3 / integration20; exact14 DEFERRED_IOS (E9: +61) are NOT_IMPLEMENTED and iOS release blockers.
 Case54 actual deferred DTO/plugin/simulator-module build is required now;60 and core45
 execute their existing support. No Android PASS copied, no skip/NOT_APPLICABLE rename.
 
@@ -71,17 +71,18 @@ execute their existing support. No Android PASS copied, no skip/NOT_APPLICABLE r
 | 47 | `recovery_independent_authority_rejection_matrix` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 48 | `recovery_durable_cutpoints_reenter_same_operation` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 49 | `recovery_original_auth_pending_continues_without_new_intent` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
-| 50 | `recovery_unknown_reset_target_is_not_dataset_identity` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
+| 50 | `recovery_unknown_reset_target_is_not_dataset_identity` | integration / CONTROL Dart (actual host); step 2 on Android: no original exchange workflow (D274), existing expected values only (E9) | **DEFERRED_IOS — release blocker** |
 | 51 | `recovery_only_initial_cold_owner_no_hot_reset` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 52 | `recovery_remote_unknown_frozen_and_sequence_preserved` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 53 | `recovery_restricted_owner_never_waits_on_normal_admission` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
-| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host) | actual deferred surface + build |
+| 54 | `recovery_typed_ui_and_personal_unselected_separation` | integration / CONTROL Dart (actual host); "typed_ui" = the typed recovery state, not a screen (E9-4d, see matrix 54) | actual deferred surface + build |
 | 55 | `recovery_session_challenge_and_approval_reply_loss` | native / Kotlin | **DEFERRED_IOS — release blocker** |
 | 56 | `recovery_source_change_and_approval_crash_revalidate` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
-| 57 | `recovery_unknown_continuity_or_file_inventory_preserves_fault` | native / Kotlin | **DEFERRED_IOS — release blocker** |
+| 57 | `recovery_unknown_continuity_or_file_inventory_preserves_fault` | native / Kotlin (5 native-read faults); integration / CONTROL Dart (actual host) for the 4 receipt-sourced faults, supplement `case57-receipt-sources` (E9) | **DEFERRED_IOS — release blocker** |
 | 58 | `creation_write_ahead_receipt_publish_crash_reentry` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 59 | `creation_legacy_missing_receipt_and_empty_control_classification` | integration / CONTROL Dart (actual host) | **DEFERRED_IOS — release blocker** |
 | 60 | `native_internal_stop_checks_actual_affected_callbacks` | native / Kotlin | actual supported variant |
+| 61 | `sharing_restart_user_confirmed_quarantine_then_relink` | integration / CONTROL Dart (actual host; relink step needs the local server stack) | **DEFERRED_IOS — release blocker** |
 
 ## Selected branch execution / reporting
 
@@ -116,7 +117,7 @@ Core12 retains100008 controls/11112 actual SQL;14 Android Worker boundary is not
 Case23 processGone/updated history preserves personal/normal data. Old100k evaluation
 soak is not retained auth/write or recovery evidence. Normal1000 roots must leave0.
 
-## New recovery matrices46–60
+## New recovery matrices46–61
 
 46 supported auxiliary corruption + original continuity/independent authorities;
 47 strict malformed/read/close/UUID/auth/schema/ACK/counter/WAL-only-target rejection;
@@ -127,6 +128,12 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
 52 original frozen bytes/ACK/receipt/counter, ensureKey/nextSequence/sign/POST0;
 53 original program+parent+permit kind+consumer, illegal same-consumer writes/new intent0;
 54 unselected main/runPersonal creates local provenance, later sharing; D220 personal use;
+   (E9-4d, where each value is measured; names and expected values unchanged) step 2
+   `recoveringBeforeChecks`/`recoveredAfterBothCommits` are the recovery STATE read on the actual host
+   from the control reply (`recoveryReply.state`; Dart `ControlRecoveryState`, native
+   `ControlRecoveryReply.state`), not a screen; `fakeRecoveryButtonCount` is a STATIC measurement: the
+   places in `lib/screens` and `lib/widgets` that call the recovery path directly (expected 0). No
+   contract sentence asks a screen to show recovering/recovered.
 55 issued binding and both applied source notice replies lost, same payload1 effect;
 56 A authority/F existing frozen stable while personal unsigned P append continues;
 57 established-use unknown continuity/inventory faults, not D228 eligible legacy;
@@ -134,7 +141,39 @@ soak is not retained auth/write or recovery evidence. Normal1000 roots must leav
    SQL→external activation→binding and17+3 native observed cuts with same op/D;
 59 positive creation/healthy existing no-receipt/legacy first-bind and selected D228
    eligible shapes, every positive trace/unreadable/current-generation exclusion;
-60 actual related callback vs proven unrelated state; method name status is not proof.
+60 actual related callback vs proven unrelated state; method name status is not proof;
+61 (E9, CREATION-SCOPE F7) user-confirmed sharing restart: offer only on the five proven
+   targets, zero writes/moves/fresh before confirmation and in the same process, next cold
+   start claim → re-judge → one userRestart quarantine (byte-identical, personal records
+   untouched) → one native and one shared genesis, every durable cut resumes the same id,
+   status/observe agree, source-mismatch target needs the same re-computed fact on both
+   starts, unreadable request record kept, repeated failed starts counted (failedStarts) and shown with
+   the D273 second message from the second one (E9-3), takeover relink + server_completed, same report
+   new server row0, first upload after relink accepted with the same device key fingerprint (E9-3). Mutations: probe I/O failure as row-unreadable, requested refusal removed,
+   re-judge before claim, completeUserRestart branch removed, creation record left at root,
+   lineage after shared family, restart counted as transferred-in, unreadable/malformed fact as absent.
+61 (E9-5) native supplement case61-native-genesis-record (native_only, actual host): kill at each cut of
+   the first native genesis after an applied restart — genesis exactly 1, NONE plan 0, adoption entry 0,
+   second genesis 0; after `consumed`, family+pin removed → not fresh. Mutation
+   `continuation_without_started_check` must fail the D228 empty-shape adoption test;
+   `completeUserRestart_without_consumed_check` must fail the second-genesis test. (E9-7) The closed list
+   of interrupted-genesis shapes is fixed (CREATION-SCOPE F7). Native evidence (feat/case48-recovery-cuts
+   cc41395d): `RestartControlPortTest.theRestartsFirstGenesisKilledAtEveryWriteEndsInOneGenesis`,
+   `constructedPreCommitShapesUnderAStartedGenesisContinueToOneGenesis`,
+   `anEmptyShapeWithoutAStartedGenesisIsNotContinued` (the started-check mutation),
+   `familyAndPinBothLostAfterTheConsumedGenesisIsNotANewInstall`, `RestartGenesisCutShapesTest` — run in
+   one Robolectric process with the on-disk bytes copied at each cut and restored. A run of this supplement
+   with actual host-process kills, as its `requires` states, is NOT_RUN. The offer matrix adds the orphan-sidecar quarantine states as targets
+   and recovery_pending/archive_orphan/control_family_lost/quarantine_manifest_invalid as no-offer.
+50 (E9) step 2: Android has no original exchange workflow (D274); measure the step-1 original's
+   reset operation/target unchanged from the actual control row; never run/count case61 here.
+57 (E9) the four receipt-sourced faults (SQL meta receipt, OWNER no-backup record) are not
+   native inputs; dart_native supplement case57-receipt-sources runs them with the same expected
+   values; case57 is COMPLETE only with both executors' evidence.
+   (D315) 2.7.6 known defects: `external_receipt_only_restored` and `old_prepared_backup_vs_activated`
+   fail on the current pair check (`control_bootstrap_inspection.dart:927-941`). Their requirement and
+   expected values are unchanged and they are never removed or skipped; the release gate counts them
+   separately as known defects, never as PASS.
 
 Corrected Kotlin f0b9048e literal catalog0 is separate from initial android_metadata-
 only business-table0. Runtime.halt is actual process exit, not a power-loss claim.
@@ -147,7 +186,7 @@ OWNER exclusively owns CommunityStore actual creator/publish/strict inventory; U
 extracts pure existing readonly validators (normal loader/migration/discard/cursor0);
 CONTROL Dart owns original private source/program/DTO/runner; Kotlin owns candidate/
 journal/gates and read-existing key/counter outside ledger lock; FLOW owns factory/UI.
-iOS does minimal deferred DTO/build now; its13 auto-execution obligations stay blockers.
+iOS does minimal deferred DTO/build now; its14 (E9: +61) auto-execution obligations stay blockers.
 No file is edited simultaneously by two owners. Existing OWNER repair/UPLOAD personal
 witness hunks retain serial ownership. Native host fingerprint19cab020 already exists;
 verify actual source/schema/compiler/runtime handshake, do not duplicate that work.
@@ -169,7 +208,7 @@ case29 step5 is native_only; integration complete needs both fixed-source eviden
 sets. ExistingKeyId is canonical-JWK SHA256,never server UUID or SPKI; use returned
 existingPublicKeyJwk to actually verify retained P1363 frozen signatures. Missing
 verification/mandatory supplement is incomplete,not PASS. Business24/channel12/case60
-and old core definitions/examples/first45 objects remain; four actions unchanged.
+and old core definitions/examples/first45 objects remain; four actions unchanged. [E9: +case61, see CREATION-SCOPE F7]
 
 ## optlink-4.2 source coverage supplement
 
@@ -189,7 +228,7 @@ must include all refs+raw secure uncertainty+counter integrity. empty source_que
 is not F0; coherent remoteUnknown is NONEMPTY. UPLOAD returns serverKeyId and
 sequenceScopeHash/signingBytes/P1363;CONTROL private consumer alone performs JWK verify.
 Recovery/session-only JWK is never diagnostic;unselected/ensureKey reads0. No recovered=
-upload permission, no server-rejection frozen re-sign/new key_id. D22713 stays deferred.
+upload permission, no server-rejection frozen re-sign/new key_id. D22713 stays deferred [E9: 14 with case61].
 
 ## optlink-4.3: exclusion6 only
 
@@ -200,7 +239,7 @@ the two original producer-shaped cursor fixtures,not a valid-row=fresh inference
 ## optlink-4.4 unassigned-ticket-closing (existing lifetime, both platforms actual)
 
 Read UNASSIGNED-CANCEL.md. Native-only race/binding/tx/cache/root-pin checks and actual
-sealed Dart cleanup/collector are both required for this supplement;case60 total stays.
+sealed Dart cleanup/collector are both required for this supplement;case60 total stays. [E9: +case61, see CREATION-SCOPE F7]
 Kotlin host must add {op:stop_admission} invoking ORIGINAL session.stopAdmission through
 that actual session serial. Use issue-ticket response known→worker deadline/onStopped
 native stop→Dart cancel/ack→actual collector finish. Raw finishOwnedScope is not a normal

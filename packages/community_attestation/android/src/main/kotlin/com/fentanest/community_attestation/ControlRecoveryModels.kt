@@ -94,36 +94,78 @@ internal data class RecoveryFamilyPart(val suffix:String,val present:Boolean,val
     }
 }
 internal enum class RecoveryJournalPhase(val wire:String){PLANNED("planned"),ARCHIVED("archived"),CANDIDATE("candidate"),AWAITING_SOURCE("awaiting_source"),AWAITING_PENDING("awaiting_pending"),APPROVING("approving"),APPROVED("approved")}
-/** Metadata only. No caller path, account, HTTP body or guessed verification result. */
+/** D221 publication authorization pinned in the journal BEFORE the publish entry exists
+ * (CORRECTION-45 Q-a/Q-b): the ORIGINAL native-issued sourceCheckId that authorized this
+ * candidate publication, the publication-journal entry epoch allocated once, and the
+ * complete stage hash. Immutable once recorded; never follows a rotated checkId. */
+internal data class RecoveryPublication(val sourceCheckId:String,val entryEpoch:Long,val stageSha256:String) {
+    init {requireRecoveryUuid(sourceCheckId);require(entryEpoch>=1L);require(Regex("[0-9a-f]{64}").matches(stageSha256))}
+    fun json()=obj("sourceCheckId" to sourceCheckId,"entryEpoch" to entryEpoch,"stageSha256" to stageSha256)
+    companion object {
+        fun parse(value:JSONObject):RecoveryPublication {
+            require(value.keys().asSequence().toSet()==setOf("sourceCheckId","entryEpoch","stageSha256"))
+            return RecoveryPublication(value.text("sourceCheckId"),value.number("entryEpoch"),value.text("stageSha256"))
+        }
+    }
+}
+/** Metadata only. No caller path, account, HTTP body or guessed verification result.
+ * Format 2 (D221 plan v2 §7.1): the candidate stage is OWNER's fixed publication stage
+ * `campaign_control_v1.db.publish-stage` and the plan carries [publication] and the
+ * control-only [controlProgram]. Format 1 plans (written before format 2) stay readable
+ * and keep their original stage name; they never carry the format-2 fields. */
 internal data class RecoveryPlan(val recoveryId:String,val candidateEpoch:String,val stageBasename:String,val archiveOperation:String,
     val inventory:List<RecoveryFamilyPart>,val continuity:RecoveryContinuity?,val origin:RecoveryOrigin,
-    val phase:RecoveryJournalPhase=RecoveryJournalPhase.PLANNED,val candidateHash:String?=null,val approvalNonce:String?=null,val verifiedRevision:String?=null,val legacyEvidence:String?=null,val legacyProgram:String?=null,val nativeAudit:String?=null) {
+    val phase:RecoveryJournalPhase=RecoveryJournalPhase.PLANNED,val candidateHash:String?=null,val approvalNonce:String?=null,val verifiedRevision:String?=null,val legacyEvidence:String?=null,val legacyProgram:String?=null,val nativeAudit:String?=null,
+    val format:Int=2,val publication:RecoveryPublication?=null,val controlProgram:String?=null) {
     init {
         listOf(recoveryId,candidateEpoch,archiveOperation).forEach(::requireRecoveryUuid)
-        require(stageBasename=="campaign_control_v1.db.stage-$recoveryId")
+        when(format) {
+            1->{require(stageBasename=="campaign_control_v1.db.stage-$recoveryId");require(publication==null && controlProgram==null)}
+            2->require(stageBasename==PUBLISH_STAGE)
+            else->throw IllegalArgumentException("unsupported recovery journal format")
+        }
         require(inventory.map {it.suffix}==RecoveryFamilyPart.SUFFIXES)
         require(origin!=RecoveryOrigin.DEFERRED_IOS)
         candidateHash?.let {require(Regex("[0-9a-f]{64}").matches(it))}
         approvalNonce?.let(::requireRecoveryUuid);verifiedRevision?.let(::requireRecoveryUuid)
         require((approvalNonce==null)==(verifiedRevision==null))
         require(phase!=RecoveryJournalPhase.APPROVED || approvalNonce!=null)
+        publication?.let {require(origin==RecoveryOrigin.CONTROL && candidateHash==it.stageSha256)}
+        controlProgram?.let {require(origin==RecoveryOrigin.CONTROL);RecoveryProgram.parse(JSONObject(it))}
+        // A control-only candidate is never published without its pinned authorization.
+        if(origin==RecoveryOrigin.CONTROL && phase.ordinal>=RecoveryJournalPhase.CANDIDATE.ordinal)require(format==2 && publication!=null)
     }
-    fun json()=obj("format" to 1,"recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"stageBasename" to stageBasename,"archiveOperation" to archiveOperation,
-        "inventory" to JSONArray().apply {inventory.forEach {put(it.json())}},"continuity" to continuity?.json(),"origin" to origin.wire,"phase" to phase.wire,"candidateHash" to candidateHash,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision,
-        "legacyEvidence" to legacyEvidence?.let {JSONObject(it)},"legacyProgram" to legacyProgram?.let {JSONObject(it)},"nativeAudit" to nativeAudit?.let {JSONObject(it)})
+    fun json():JSONObject {
+        val value=obj("format" to format,"recoveryId" to recoveryId,"candidateEpoch" to candidateEpoch,"stageBasename" to stageBasename,"archiveOperation" to archiveOperation,
+            "inventory" to JSONArray().apply {inventory.forEach {put(it.json())}},"continuity" to continuity?.json(),"origin" to origin.wire,"phase" to phase.wire,"candidateHash" to candidateHash,"approvalNonce" to approvalNonce,"verifiedRevision" to verifiedRevision,
+            "legacyEvidence" to legacyEvidence?.let {JSONObject(it)},"legacyProgram" to legacyProgram?.let {JSONObject(it)},"nativeAudit" to nativeAudit?.let {JSONObject(it)})
+        if(format==2)value.put("publication",publication?.json() ?: JSONObject.NULL).put("controlProgram",controlProgram?.let {JSONObject(it)} ?: JSONObject.NULL)
+        return value
+    }
     companion object {
+        const val PUBLISH_STAGE=ControlPublishNames.STAGE
         fun planned(inventory:List<RecoveryFamilyPart>,continuity:RecoveryContinuity?,origin:RecoveryOrigin):RecoveryPlan {
-            val id=uuid();return RecoveryPlan(id,uuid(),"campaign_control_v1.db.stage-$id",uuid(),inventory.toList(),continuity,origin)
+            return RecoveryPlan(uuid(),uuid(),PUBLISH_STAGE,uuid(),inventory.toList(),continuity,origin)
         }
         fun parse(value:JSONObject):RecoveryPlan {
-            require(value.number("format")==1L)
-            val exact=setOf("format","recoveryId","candidateEpoch","stageBasename","archiveOperation","inventory","continuity","origin","phase","candidateHash","approvalNonce","verifiedRevision","legacyEvidence","legacyProgram","nativeAudit")
-            require(value.keys().asSequence().toSet()==exact)
+            val format=value.number("format")
+            require(format==1L || format==2L)
+            val v1=setOf("format","recoveryId","candidateEpoch","stageBasename","archiveOperation","inventory","continuity","origin","phase","candidateHash","approvalNonce","verifiedRevision","legacyEvidence","legacyProgram","nativeAudit")
+            require(value.keys().asSequence().toSet()==(if(format==1L)v1 else v1+setOf("publication","controlProgram")))
             val parts=value.getJSONArray("inventory");require(parts.length()==4)
             fun nullable(k:String)=if(value.isNull(k))null else value.text(k)
-            fun canonicalOrNull(k:String)=if(value.isNull(k))null else canonical(value.getJSONObject(k))
+            fun canonicalOrNull(k:String)=if(!value.has(k) || value.isNull(k))null else canonical(value.getJSONObject(k))
             return RecoveryPlan(value.text("recoveryId"),value.text("candidateEpoch"),value.text("stageBasename"),value.text("archiveOperation"),(0 until parts.length()).map {RecoveryFamilyPart.parse(parts.getJSONObject(it))},
-                if(value.isNull("continuity"))null else RecoveryContinuity.parse(value.getJSONObject("continuity")),RecoveryOrigin.entries.single {it.wire==value.text("origin")},RecoveryJournalPhase.entries.single {it.wire==value.text("phase")},nullable("candidateHash"),nullable("approvalNonce"),nullable("verifiedRevision"),canonicalOrNull("legacyEvidence"),canonicalOrNull("legacyProgram"),if(value.isNull("nativeAudit"))null else canonical(value.getJSONObject("nativeAudit")))
+                if(value.isNull("continuity"))null else RecoveryContinuity.parse(value.getJSONObject("continuity")),RecoveryOrigin.entries.single {it.wire==value.text("origin")},RecoveryJournalPhase.entries.single {it.wire==value.text("phase")},nullable("candidateHash"),nullable("approvalNonce"),nullable("verifiedRevision"),canonicalOrNull("legacyEvidence"),canonicalOrNull("legacyProgram"),canonicalOrNull("nativeAudit"),
+                format.toInt(),if(format==2L && !value.isNull("publication"))RecoveryPublication.parse(value.getJSONObject("publication")) else null,canonicalOrNull("controlProgram"))
         }
     }
+}
+/** OWNER's fixed control publication names (CREATION-SCOPE PublishPaths: stageFor/journalFor/
+ * journalTmpFor/lockFor of `campaign_control_v1.db`). Native lineage, never unclassified residue. */
+internal object ControlPublishNames {
+    const val TARGET="campaign_control_v1.db"
+    const val STAGE="$TARGET.publish-stage"
+    const val JOURNAL="$TARGET.publish-journal"
+    val ALL=setOf(STAGE,JOURNAL,"$JOURNAL.tmp","$TARGET.publish-lock")
 }

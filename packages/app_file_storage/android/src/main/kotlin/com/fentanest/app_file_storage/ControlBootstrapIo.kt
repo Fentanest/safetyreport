@@ -22,4 +22,16 @@ object ControlBootstrapIo {
     /** The published control ledger's gate; null until control is used in this process (then every
      * `controlBootstrap` lease is refused as foreign: there is no capability to bind to). */
     @Volatile var gate: ControlBootstrapGate? = null
+    /** D221-O1 source lease port (§7.4): K1b's `RecoverySourceGate` implementation registers here.
+     * Null until the control coordinator registers it in `CampaignControl.recover()`. */
+    @Volatile var recoverySourceGate: ControlRecoverySourceGate? = null
+}
+
+/** D221-O1 (§7.4): the storage side of a recovery-source lease port. Same LEAF-lock shape as
+ * [ControlBootstrapGate]: [admit] runs BEFORE a recovery-source lease is recorded, [released] is
+ * called only for an admissible release of the live original consumer's `dbRelease`. */
+interface ControlRecoverySourceGate {
+    fun admit(sourceCheckId: String, storageOwner: String, leaseId: String, engineBinding: Any)
+    fun abortAdmit(sourceCheckId: String, leaseId: String)
+    fun released(sourceCheckId: String, leaseId: String)
 }

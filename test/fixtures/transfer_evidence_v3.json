@@ -26,5 +26,16 @@
   "creationReceipt": {
     "state": "present",
     "rows": []
+  },
+  "userRestart": {
+    "state": "none",
+    "id": null
+  },
+  "communityRows": {
+    "state": "present",
+    "authorityTable": false,
+    "authority": [],
+    "deletionPending": [],
+    "creationReceipt": []
   }
 }

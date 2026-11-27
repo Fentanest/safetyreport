@@ -37,6 +37,12 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private fun lineage():List<String> = fields().filter {it.startsWith("campaign_control") && it !in setOf("campaign_control_v1.db","campaign_control_v1.db-wal","campaign_control_v1.db-shm","campaign_control_v1.db-journal","campaign_owner.lock") && !it.startsWith("campaign_control_probe-")}
     private fun history(ignoreOwnJournal: Boolean = false):NativeHistoryRead {
         source.verifyControlLineage()
+        // The same OWNER directory status ControlFamilyVerdict gives every entry point. Here it is not an open
+        // verdict but this reader's own question — "can the history be read?": a manifest nobody can parse is
+        // `malformed` history (IllegalArgumentException below); any other status is history present or absent by
+        // the lineage names that follow.
+        val decision=ControlFamilyVerdict.quarantineStatus(app)
+        require(decision!="blocked_manifest")
         val records=lineage()
         for(f in records) {
             if (source.size(Root.NO_BACKUP, f) == null) throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
@@ -44,6 +50,10 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 f.startsWith("campaign_control_recovery_v1.json")->RecoveryPlan.parse(json(f))
                 f.contains(".manifest.json")->com.fentanest.app_file_storage.QuarantineManifest.parse(io.file("campaign_control_v1.db"),bytes(Root.NO_BACKUP, f).decodeToString())
                 f.contains(".corrupt.") || f.contains(".stage-")->Unit // paired inventory is separately validated by coordinator; presence is history
+                // OWNER publication journal of a native candidate: strictly parsed; the stage/tmp/lock
+                // names are presence-only history like the stage above.
+                f==ControlPublishNames.JOURNAL->com.fentanest.app_file_storage.FilePublishPhaseWriter(io.file(f)).read() ?: throw IllegalArgumentException("publication journal vanished")
+                f in ControlPublishNames.ALL || RestartControlPortImpl.isLineageName(f)->Unit
                 else->throw IllegalArgumentException("unsupported native lineage")
             }
         }
@@ -51,9 +61,9 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             it in setOf("campaign_control_recovery_v1.json", "campaign_control_recovery_v1.json.new")
         } else records
         if (originalRecords.isNotEmpty()) noteAlias("file.control_history", D370AliasRole.NO_BACKUP)
-        return found(originalRecords.isNotEmpty())
+        return found(originalRecords.isNotEmpty() || com.fentanest.app_file_storage.TransferQuarantine.hasUserRestartHistory(app))
     }
-    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-")})
+    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it in ControlPublishNames.ALL})
     private fun activation():NativeHistoryRead {
         val stamp=metadata?.optJSONObject("recoveryCandidate")
         return found(stamp?.has("approvalNonce")==true || metadata?.has("recoveryApproval")==true)
@@ -221,7 +231,9 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private fun unclassified():NativeHistoryRead {
         val allowedControl=Regex("campaign_control_v1\\.db(?:-wal|-shm|-journal)?")
         for(file in fields().filter {it.startsWith("campaign_control")}) {
-            if(allowedControl.matches(file) || file.startsWith("campaign_control_recovery_v1.json") || file.contains(".corrupt.") || file.contains(".stage-") || file.contains(".manifest.json") || file.startsWith("campaign_control_probe-"))continue
+            if(allowedControl.matches(file) || file.startsWith("campaign_control_recovery_v1.json") || file.contains(".corrupt.") || file.contains(".stage-") || file.contains(".manifest.json") || file.startsWith("campaign_control_probe-") || file in ControlPublishNames.ALL ||
+                // D274 O2 check 2: the exact producer names (e.g. the publish stage's -wal/-shm/-journal pair).
+                RestartControlPortImpl.isLineageName(file))continue
             throw IllegalArgumentException("unclassified native control file")
         }
         // F6 T2/T3 quarantine namespace (Opus TransferQuarantine.kt): a known item, never
@@ -356,6 +368,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     }
     companion object {
         private val previousOwnerCatalogHashes = setOf(
+            "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539", // 2.7.9 retained writer catalog
             "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
             "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
             "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",

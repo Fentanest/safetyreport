@@ -128,6 +128,8 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
                     // report names the holder: self / other live engine / detached engine.
                     // A publication refusal is a typed value (every byte preserved), not a generic failure.
                     if (error is PublishRefused) { main.post { result.error("PUBLISH_REFUSED", "파일을 저장하지 못했어요.", error.code) }; return@execute }
+                    // D274 I0-4 (v4.2a 6e): a refused cold owner claim is a typed value; its reason is the details.
+                    if (error is RestartClaimRefused) { main.post { result.error("RESTART_CLAIM_REFUSED", null, error.reason) }; return@execute }
                     // Exclusive-hold outcomes are typed values (the guard refuses with them), not generic failures.
                     if (error is PrivateFiles.HoldBusy) { main.post { result.error("HOLD_BUSY", "파일을 사용 중이에요.", null) }; return@execute }
                     if (error is PrivateFiles.HoldChanged) { main.post { result.error("HOLD_CHANGED", "파일이 바뀌었어요.", null) }; return@execute }

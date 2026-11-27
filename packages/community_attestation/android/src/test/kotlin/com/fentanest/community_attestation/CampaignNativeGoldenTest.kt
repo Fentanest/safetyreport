@@ -26,21 +26,7 @@ class CampaignNativeGoldenTest {
         val root=generateSequence(File(System.getProperty("user.dir")!!)) {it.parentFile}.first {File(it,"contracts/campaign-control-v2/golden-transitions.json").isFile}
         return JSONObject(File(root,"contracts/campaign-control-v2/golden-transitions.json").readText())
     }
-    /**
-     * Native golden cases that 2.7.6 does not implement yet, by user decision D324 (2026-11-17): the D221 automatic
-     * recovery (its later part) moved to the next version. Coordinator decision D326: they stay in the run and must
-     * report exactly NOT_IMPLEMENTED; every other native case must pass. This is the ONLY place that lists them.
-     *
-     * Must be EMPTY when the next-version line that implements D221 (`feat/case48-recovery-cuts`, golden 28/28) is
-     * merged: a listed case that passes fails this test with "remove it from the list".
-     */
-    private val deferredByD324:Map<Long,String> = mapOf(
-        // Measured at 59f2cb5a with every case run to its end: 25/28 pass; exactly these three are not implemented.
-        // Cases 51 and 60 (also D221 draft) pass and are therefore NOT listed.
-        48L to "D324, next version: D221 recovery durable cut points (native executor K2 after K1a/K1b)",
-        55L to "D324, next version: D221 recovery session challenge and approval reply loss",
-        57L to "D324, next version: D221 recovery unknown continuity / file inventory preserves Fault",
-    )
+    private val deferredByD324 = emptyMap<Long, String>()
 
     private sealed class CaseResult {
         object Pass:CaseResult() {override fun toString()="Pass"}
@@ -101,18 +87,19 @@ class CampaignNativeGoldenTest {
         val corruptDriver=if(scenario.number("caseId") in setOf(42L,45L))CorruptNativeGoldenDriver() else null
         val callbackDriver=if(scenario.number("caseId")==60L)ActualCallbackNativeGoldenDriver() else null
         val coldOwnerDriver=if(scenario.number("caseId")==51L)RecoveryColdOwnerGoldenDriver() else null
-        val driver=if(platformOnly || barrierDriver!=null || processDriver!=null || corruptDriver!=null || callbackDriver!=null || coldOwnerDriver!=null)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
+        val recoveryDriver=if(scenario.number("caseId") in setOf(48L,55L,57L))RecoveryNativeCasesGoldenDriver(scenario.number("caseId")) else null
+        val driver=if(platformOnly || barrierDriver!=null || processDriver!=null || corruptDriver!=null || callbackDriver!=null || coldOwnerDriver!=null || recoveryDriver!=null)null else CampaignV2GoldenDriver(v).also {it.reset(seed)}
         try {
             for(j in 0 until steps.length()) {
                 val step=steps.getJSONObject(j)
-                val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else barrierDriver?.act(step.text("action"),step.getJSONObject("args")) ?: processDriver?.act(step.text("action"),step.getJSONObject("args")) ?: corruptDriver?.act(step.text("action"),step.getJSONObject("args")) ?: callbackDriver?.act(step.text("action"),step.getJSONObject("args")) ?: coldOwnerDriver?.act(step.text("action"),step.getJSONObject("args")) ?: driver!!.act(step.text("action"),step.getJSONObject("args"))
+                val actual=if(platformOnly)deliverRemovedVariants(step.getJSONObject("args")) else barrierDriver?.act(step.text("action"),step.getJSONObject("args")) ?: processDriver?.act(step.text("action"),step.getJSONObject("args")) ?: corruptDriver?.act(step.text("action"),step.getJSONObject("args")) ?: callbackDriver?.act(step.text("action"),step.getJSONObject("args")) ?: coldOwnerDriver?.act(step.text("action"),step.getJSONObject("args")) ?: recoveryDriver?.act(step.text("action"),step.getJSONObject("args")) ?: driver!!.act(step.text("action"),step.getJSONObject("args"))
                 val expected=step.getJSONObject("expect")
                 if(actual.optString("error")=="Unsupported" && !expected.has("error")) {
                     throw NotImplemented("${step.text("action")}")
                 }
                 expected.keys().forEach {key ->assertEquals("case ${scenario.number("caseId")}/${step.text("action")}/$key",expected.get(key).toString(),actual.get(key).toString())}
             }
-        }finally {driver?.close();barrierDriver?.close();processDriver?.close();corruptDriver?.close();coldOwnerDriver?.close()}
+        }finally {driver?.close();barrierDriver?.close();processDriver?.close();corruptDriver?.close();coldOwnerDriver?.close();recoveryDriver?.close()}
     }
     private fun deliverRemovedVariants(args:JSONObject):JSONObject {
         val app=RuntimeEnvironment.getApplication()

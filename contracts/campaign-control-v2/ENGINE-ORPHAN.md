@@ -9,7 +9,7 @@ below, not Android names). Changes, stated plainly ("control wire 0" was never a
   ticket/handle). Absent → byte-identical old canonical core, old codec/HMAC vectors and
   old wire examples unchanged (validator proves both).
 - **Storage API:** `controlBootstrap`/`controlRecoverySource` on app_file_storage `dbConnect`.
-- Unchanged by this document (4.8): business24, numbered60, frozen key vectors, intake
+- Unchanged by this document (4.8): business24, numbered60 [E9: +case61, see CREATION-SCOPE F7], frozen key vectors, intake
   catalog/hash, every other definition. (The merged optlink-4.9 CREATION-SCOPE changes the
   catalog hash; see CREATION-SCOPE.md.) No bool proof replaces an actual registration or release.
 

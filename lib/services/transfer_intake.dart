@@ -131,7 +131,10 @@ class TransferEvidence {
     List<String> expectedFiles,
     TransferRead keys,
   ) {
-    final top = _object(wire, const {
+    // Android's v3 reply appends the restart evidence as a pair. This decoder
+    // continues to validate the fields used by the existing intake.
+    final hasRestart = wire is Map && wire.containsKey('userRestart');
+    final top = _object(wire, {
       'version',
       'sharedFiles',
       'decisive',
@@ -139,6 +142,7 @@ class TransferEvidence {
       'creationReceipt',
       'quarantine',
       'sharedDbIncarnation',
+      if (hasRestart) ...{'userRestart', 'communityRows'},
     });
     if (top['version'] is! int || top['version'] != wireVersion) {
       throw const FormatException('version');
