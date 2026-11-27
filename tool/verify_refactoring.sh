@@ -163,6 +163,9 @@ run_prefs_inventory() {
 }
 # - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
 step_host_scripts() {
+# The restore gate stages its race probes in disposable projects and checks
+# the Flutter result there. Lane 235 runs this host check for both CI lanes.
+python3 -B tool/verify_restore_regression.py --flutter "$flutter_cli"
 # Restore gate host safety checks use fake adb/manifest tools.
 python3 --version
 python3 -m unittest discover -s integration_test/support/tests
