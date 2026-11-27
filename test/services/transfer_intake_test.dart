@@ -400,12 +400,21 @@ void main() {
         'value': '0f8fad5b-d9cb-469f-a165-70867728950e',
         'reason': 'read',
       },
+      'userRestart': {'state': 'none', 'id': null},
+      'communityRows': {
+        'state': 'present',
+        'authorityTable': false,
+        'authority': <Object?>[],
+        'deletionPending': <Object?>[],
+        'creationReceipt': <Object?>[],
+      },
     };
 
     TransferEvidence? parse(Object? w) => TransferEvidence.fromWire(
       w,
       expectedSharedFiles: files,
       sharedPrefsKeys: TransferRead.absent,
+
     );
 
     test('a complete reply parses into the same decision as CS25', () {
@@ -449,6 +458,14 @@ void main() {
               'state': 'absent',
               'value': null,
               'reason': 'noSharedDb',
+            }
+            // v2: no community.db is the one fact both replies share (design v4.5a).
+            ..['communityRows'] = {
+              'state': 'absent',
+              'authorityTable': null,
+              'authority': null,
+              'deletionPending': null,
+              'creationReceipt': null,
             },
         )!;
         expect(none.sharedDbIncarnation.reason, 'noSharedDb');
@@ -569,7 +586,10 @@ void main() {
               w['quarantine'] = {'state': 'partial', 'id': null, 'phase': null},
           'quarantine id without one': (w) =>
               w['quarantine'] = {'state': 'none', 'id': 'q', 'phase': null},
-          'cRow bool': (w) => w['cRowMismatch'] = true,
+          'native cRowMismatch key (v2 removed it)': (w) =>
+              w['cRowMismatch'] = 'absent',
+          'native personalAccountChange key (v2 removed it)': (w) =>
+              w['personalAccountChange'] = 'absent',
         };
         mutations.forEach((name, mutate) {
           final w = wire();

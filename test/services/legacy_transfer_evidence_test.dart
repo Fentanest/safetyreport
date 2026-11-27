@@ -26,7 +26,6 @@ TransferEvidence _ev({
   TransferRead work = TransferRead.absent,
   TransferLedger ledger = TransferLedger.neverBound,
   TransferRead cRow = TransferRead.absent,
-  TransferRead personal = TransferRead.absent,
   TransferQuarantineState quarantine = TransferQuarantineState.none,
   String? quarantineId,
   String? quarantinePhase,
@@ -44,15 +43,16 @@ TransferEvidence _ev({
   nativeWorkState: work,
   ledger: ledger,
   cRowMismatch: cRow,
-  personalAccountChange: personal,
+  personalAccountChange: TransferRead.absent,
   quarantine: quarantine,
   quarantineId: quarantineId,
   quarantinePhase: quarantinePhase,
   sharedDbIncarnation: incarnation,
 );
 
-Map<String, TransferRead> _copied() =>
-    {for (final f in _files) f: TransferRead.present};
+Map<String, TransferRead> _copied() => {
+  for (final f in _files) f: TransferRead.present,
+};
 
 /// manifest 기록 wire 1건: 실제 F6 기록 모양 {state,value,reason} 그대로.
 Map<String, Object?> _manifestWire(
@@ -129,24 +129,27 @@ void main() {
       );
     });
 
-    test('unresolved: 복사 내용 있으나 decisive 미판정 → NotApplicable(transferUnresolved)', () {
-      final evidence = _ev(
-        sharedFiles: _copied(),
-        control: TransferRead.unreadable,
-      );
-      final decision = decideTransfer(evidence);
-      expect(decision, isA<TransferUnresolved>());
-      final t = legacyTransferEvidenceFromF6(
-        decision: decision,
-        evidence: evidence,
-        manifestIncarnations: const [],
-      );
-      expect(t.judgment, LegacyTransferJudgment.unresolved);
-      expect(
-        (_judge(t) as LegacyAdoptionNotApplicable).block,
-        LegacyAdoptionBlock.transferUnresolved,
-      );
-    });
+    test(
+      'unresolved: 복사 내용 있으나 decisive 미판정 → NotApplicable(transferUnresolved)',
+      () {
+        final evidence = _ev(
+          sharedFiles: _copied(),
+          control: TransferRead.unreadable,
+        );
+        final decision = decideTransfer(evidence);
+        expect(decision, isA<TransferUnresolved>());
+        final t = legacyTransferEvidenceFromF6(
+          decision: decision,
+          evidence: evidence,
+          manifestIncarnations: const [],
+        );
+        expect(t.judgment, LegacyTransferJudgment.unresolved);
+        expect(
+          (_judge(t) as LegacyAdoptionNotApplicable).block,
+          LegacyAdoptionBlock.transferUnresolved,
+        );
+      },
+    );
 
     test('inProgress: 같은 격리 재개 → NotApplicable(quarantineInProgress)', () {
       final evidence = _ev(
@@ -209,10 +212,10 @@ void main() {
       final j = _judge(t, incarnation: _d);
       expect(j, isA<LegacyAdoptionRejected>());
       final r = j as LegacyAdoptionRejected;
-      expect((r.source, r.status), (
-        'canonicalUuid',
-        RecoveryIntakeReadStatus.present,
-      ));
+      expect(
+        (r.source, r.status),
+        ('canonicalUuid', RecoveryIntakeReadStatus.present),
+      );
     });
 
     test('다른 값만 기록 → 통과(D246 accepted, D 유지)', () {
@@ -238,11 +241,7 @@ void main() {
         evidence: evidence,
         manifestIncarnations: [
           _manifestOf(
-            const TransferIncarnation(
-              TransferRead.absent,
-              null,
-              'noSharedDb',
-            ),
+            const TransferIncarnation(TransferRead.absent, null, 'noSharedDb'),
           ),
         ],
       );
@@ -266,7 +265,10 @@ void main() {
       );
       final j = _judge(t, incarnation: _d);
       expect(j, isA<LegacyAdoptionRejected>());
-      expect((j as LegacyAdoptionRejected).status, RecoveryIntakeReadStatus.unreadable);
+      expect(
+        (j as LegacyAdoptionRejected).status,
+        RecoveryIntakeReadStatus.unreadable,
+      );
     });
 
     test('전송 실패(manifestFailure) → 대조 불가로 거절, 커뮤니티는 별도', () {
@@ -283,7 +285,10 @@ void main() {
       );
       final j = _judge(t, incarnation: _d);
       expect(j, isA<LegacyAdoptionRejected>());
-      expect((j as LegacyAdoptionRejected).status, RecoveryIntakeReadStatus.unreadable);
+      expect(
+        (j as LegacyAdoptionRejected).status,
+        RecoveryIntakeReadStatus.unreadable,
+      );
     });
 
     test('malformed 기록(깨진 wire) → 대조 불가로 거절, absent로 낮추지 않음', () {
@@ -291,9 +296,7 @@ void main() {
       final t = legacyTransferEvidenceFromF6(
         decision: decideTransfer(evidence),
         evidence: evidence,
-        manifestIncarnations: [
-          _manifestWire('present', 'not-a-uuid', 'read'),
-        ],
+        manifestIncarnations: [_manifestWire('present', 'not-a-uuid', 'read')],
       );
       expect(
         (t.quarantine as CompleteQuarantineManifests).incarnationsRead,
@@ -301,7 +304,10 @@ void main() {
       );
       final j = _judge(t, incarnation: _d);
       expect(j, isA<LegacyAdoptionRejected>());
-      expect((j as LegacyAdoptionRejected).status, RecoveryIntakeReadStatus.malformed);
+      expect(
+        (j as LegacyAdoptionRejected).status,
+        RecoveryIntakeReadStatus.malformed,
+      );
     });
 
     test('완료 격리분은 D228/D244 흔적이 아님 (incarnation 없음 → 막지 않음)', () {

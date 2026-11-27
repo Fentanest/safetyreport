@@ -23,10 +23,7 @@ import 'fixture_first_bind.dart';
 final class AuthProductRestartFixture {
   AuthProductRestartFixture._(this._executable, RestartHostProcess host)
     : _host = host {
-    client = CampaignControlClient(
-      invoke,
-      newRequestId: controlV2NewNonce,
-    );
+    client = CampaignControlClient(invoke, newRequestId: controlV2NewNonce);
   }
 
   /// Fixture-owned canonical DB UUID. Written to the real store first; never remapped.
@@ -54,7 +51,8 @@ final class AuthProductRestartFixture {
   /// Each entry is applied to the REAL host reply first: the host always runs,
   /// then delivery corrupts the received reply. Fabricating a reply without
   /// calling the host is prohibited.
-  final statusReplies = <Map<String, Object?>? Function(Map<String, Object?>)>[];
+  final statusReplies =
+      <Map<String, Object?>? Function(Map<String, Object?>)>[];
 
   /// Optional delay before a matching business executeRequest (overlap tests).
   Duration? delay;
@@ -144,8 +142,7 @@ final class AuthProductRestartFixture {
         method == 'ackRequest') {
       final handle = (args['handle'] as Map?)?.cast<String, Object?>();
       final ticket = (args['ticket'] as Map?)?.cast<String, Object?>();
-      final n =
-          (handle?['intentNonce'] ?? ticket?['intentNonce']) as String?;
+      final n = (handle?['intentNonce'] ?? ticket?['intentNonce']) as String?;
       String? b = business;
       if (n != null) {
         final entry = staged[n];

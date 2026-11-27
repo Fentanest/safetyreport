@@ -8,6 +8,7 @@ import 'package:app_file_storage/app_file_storage.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -97,7 +98,14 @@ void main() {
       );
       SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
-      await TransferIntakeRunner(android: true).run();
+      await TransferIntakeRunner(
+        android: true,
+        // D274: no confirmed restart (an absent no-backup root on this host).
+        restartRequests: SharingRestartRequestStore(
+          noBackupRoot:
+              '${Directory.systemTemp.path}/no_restart_contract_absent',
+        ),
+      ).run();
       expect(
         sent.map((c) => c.$1),
         containsAll(['transferFenceCommunity', 'transferEvidence']),

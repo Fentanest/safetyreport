@@ -6,7 +6,7 @@
 //   strict Absent이고 같은 저장소의 OWNER 생성 기록 family도 strict Absent(v2 receipt는 ID·기록이 있을 때만 써지고
 //   둘 다 noBackup이라 기기 이전이 옮기지 않는다 — CREATION-SCOPE.md:51-56, :484-486).
 // - absent: receipt 없음(D244 경계 :547-549), 또는 같은 ID(기록 유무와 무관 — 기록 없는 쪽은 생성 판정 A행이 막는다).
-// - unreadable: 필요한 판독 하나라도 실패·형식 위반, receipt가 여러 행, v1 receipt(정의 밖 — 총괄 질문 중).
+// - unreadable: 필요한 판독 하나라도 실패·형식 위반, receipt가 여러 행, v1 receipt(계약 E9-3: v1 = unreadable; 출고 v2.0.0~v2.7.5에는 receipt 코드가 없어 v1을 쓴 출고 판 0).
 import 'dart:io';
 
 import '../community/community_store.dart' show CommunityCreationReceipt;
@@ -61,7 +61,7 @@ Future<TransferRead> cRowMismatchFrom(
   if (receipt == null) return TransferRead.unreadable;
   final receiptId = receipt.installationId;
   if (receipt.creationOperationId == null) {
-    // v1 receipt: 설치 ID가 없어 양성 증명도, 같은 설치 증명도 할 수 없다(정의 밖). 판정이 정해질 때까지 unreadable.
+    // v1 receipt: 설치 ID가 없어 양성 증명도, 같은 설치 증명도 할 수 없다. 계약 E9-3에 따라 unreadable.
     return TransferRead.unreadable;
   }
   if (receiptId == null || !_uuid.hasMatch(receiptId)) {

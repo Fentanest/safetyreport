@@ -1,4 +1,6 @@
 import '../services/app_platform_capabilities.dart';
+import '../community/sharing_restart_service.dart';
+import '../community/sharing_restart_state.dart';
 import '../community/sharing/sharing_status.dart';
 import '../community/sharing/sharing_assembly.dart' show SharingScope;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -9,6 +11,7 @@ import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
 import '../community/deletion_retry.dart' show deletionUploadStoppedText;
 import 'deletion_retry_notice.dart';
+import 'sharing_restart_notice.dart';
 import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
@@ -285,7 +288,11 @@ class CommunityUploadPanelHost extends StatefulWidget {
     required this.sharing,
     this.loader = loadCommunityPanelData,
     this.recover,
+    this.restart,
   });
+
+  /// D274 공유 새로 시작. 비우면 제품 서비스([SharingRestartService.instance]). 시험이 넣는다.
+  final SharingRestartService? restart;
 
   final CommunityServerUploadClient? serverClient;
   final UploadPanelSharing sharing;
@@ -309,9 +316,13 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   String? _notice;
   Timer? _refresh;
 
+  SharingRestartService get _restart =>
+      widget.restart ?? SharingRestartService.instance;
+
   @override
   void initState() {
     super.initState();
+    _restart.loadStartup();
     RawBackfillRuntime.changed.addListener(_onBackfillChanged);
     _reload();
   }
@@ -489,6 +500,16 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     return Column(
       children: [
         if (!data.clientMode) const DeletionRetryNoticeHost(),
+        // D274: 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
+        ValueListenableBuilder<CommunityRestartState?>(
+          valueListenable: _restart.state,
+          builder: (context, restart, _) => restart == null
+              ? const SizedBox.shrink()
+              : SharingRestartNotice(
+                  state: restart,
+                  onConfirmRestart: _restart.confirm,
+                ),
+        ),
         if (!data.clientMode) const OwnershipUploadCardHost(),
         CommunityUploadPanel(
           data: data,

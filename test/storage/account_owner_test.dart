@@ -169,6 +169,31 @@ void main() {
     expect(await db.query(LocalDbService.effectiveReportsView), hasLength(1));
   });
 
+  test('D274: the temp-copy sweep runs first; its failure aborts the wipe with nothing deleted', () async {
+    await LocalDbService.adoptOwnerIfEmpty('910001');
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    final dataset = await store.localDatasetId();
+    final original = LocalDbService.sweepTransferTempCopies;
+    addTearDown(() => LocalDbService.sweepTransferTempCopies = original);
+    LocalDbService.sweepTransferTempCopies = () async => throw StateError('sweep_failed');
+    await expectLater(
+      LocalDbService.wipeReportData('kakao_logout', scopeRoot: '${dir.path}/scope'),
+      throwsA(isA<StateError>()),
+    );
+    expect(await _count('reports'), 3, reason: '정리 실패면 신고를 지우지 않는다(반쯤 지운 상태 0)');
+    expect(await store.localDatasetId(), dataset, reason: '공유 dataset 선회전도 하지 않는다');
+    expect(await LocalDbService.dbOwner(), '910001');
+
+    var swept = 0;
+    LocalDbService.sweepTransferTempCopies = () async {
+      expect(await _count('reports'), 3, reason: '정리가 지우기보다 먼저');
+      swept++;
+    };
+    await LocalDbService.wipeReportData('kakao_logout', scopeRoot: '${dir.path}/scope');
+    expect(swept, 1);
+    expect(await _count('reports'), 0);
+  });
+
   test('session-only logout quarantines unowned data across reopen until explicit adopt', () async {
     final readOwner = LocalDbService.currentKakaoId;
     LocalDbService.currentKakaoId = () async => '910002';

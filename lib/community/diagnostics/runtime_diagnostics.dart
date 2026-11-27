@@ -300,8 +300,15 @@ class RuntimeDiagnostics {
     'native_Unavailable',
   };
 
+  // D221 control-only recovery (auth_control_adapters.dart ControlRecoveryInstallationWait): a recovery that is
+  // legitimately not finished yet (the original obligation or native still waits) is an expected delay. A
+  // refused/unverifiable original (`control_recovery_unverified`) stays an error: it does not resolve by itself,
+  // happens once per app start (each start re-validates), and needs a bug report or the D274 path.
+  static const _recoveryInstallWaits = {'control_recovery_waiting'};
+
   static bool isExpectedInstallWait(String code) =>
       _nativeInstallWaits.contains(code) ||
+      _recoveryInstallWaits.contains(code) ||
       (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
@@ -323,6 +330,7 @@ class RuntimeDiagnostics {
     'auth_login_in_progress',
     'auth_session_changed',
     'AuthTransitionRequired',
+    ..._recoveryInstallWaits,
     'Ready',
     'Recovering',
     'Reserved',
@@ -383,6 +391,12 @@ class RuntimeDiagnostics {
     'community_db_open_failed',
     // 공용 저장소 열기의 typed 실패(OWNER 원 생성 기록·F6 전송 격리 대기) — CommunityAssembly.openFailureCode.
     'community_transfer_quarantine_pending',
+    // D274 §2.3·§2.4 보탬 ①: 공유 새로 시작 단계가 끝나지 못함(확인 기록 판독 실패·claim 거절·그 밖).
+    'sharing_restart_request_unreadable',
+    'sharing_restart_claim_refused',
+    'sharing_restart_step_failed',
+    // 공유 새로 시작 확인 기록 쓰기 실패(살아 있는 프로세스, 확인되지 않음).
+    'sharing_restart_request_write_failed',
     'community_creation_root_unavailable',
     'community_creation_parent_missing',
     'community_creation_record_unreadable',
@@ -449,6 +463,13 @@ class RuntimeDiagnostics {
     'legacy_read_malformed',
     'legacy_native_intake_unavailable',
     'legacy_recovery_out_of_phase',
+    // D221 control-only recovery routing and refusals (closed set; the detailed refusal reason stays in the
+    // typed outcome, never a free value here).
+    'legacy_recovery_control_only',
+    'recovery_origin_unsupported',
+    'control_recovery_unverified',
+    'recovery_read_only',
+    'recovery_pending_changed',
     'legacy_transfer_intake_failed',
     'legacy_transfer_intake_unavailable',
     'deferred_start_failed',

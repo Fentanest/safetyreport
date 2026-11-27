@@ -1,4 +1,5 @@
 import 'file_storage.dart';
+import 'sharing_restart_native.dart' show ChannelSharingRestartNative;
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_assessment.dart';
 import '../community/campaign/control/ownership.dart' show OwnershipBroker;
@@ -1100,6 +1101,16 @@ class LocalDbService {
     return _withFileExclusive(
       () => _wipeReportDataLocked(reason, thenOwner, scopeRoot: scopeRoot),
     );
+  }
+
+  /// D274 v4.5 검토 ④: 죽은 프로세스가 남긴 native 임시 사본(공유 신고가 담긴 community.db 사본,
+  /// `cacheDir/transfer-incarnation-*`)을 지운다. 그 사본은 Android native만 만든다. 시험은 이 값을 바꾼다.
+  @visibleForTesting
+  static Future<void> Function() sweepTransferTempCopies = _sweepTransferTempCopies;
+
+  static Future<void> _sweepTransferTempCopies() async {
+    if (!Platform.isAndroid) return; // 다른 플랫폼에는 그 사본을 만드는 쪽이 없다.
+    await ChannelSharingRestartNative().sweepTemporaryCopies();
   }
 
   static Future<Map<String, Object?>> _wipeReportDataLocked(

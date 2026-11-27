@@ -3,6 +3,8 @@ import 'dart:convert';
 // Common auth adapters. Product campaign/challenge scheduling is not installed.
 import 'dart:async';
 import 'package:flutter/services.dart' show MissingPluginException;
+import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import '../community_store.dart';
 import '../campaign/control/control_channel.dart';
 import '../campaign/control/control_executor.dart';
@@ -11,12 +13,15 @@ import '../campaign/control/ownership.dart';
 import 'auth_commit_fence.dart';
 import 'auth_control_bootstrap.dart';
 import 'auth_control_sharing.dart';
+import 'recovery/control_recovery_source.dart';
 import 'bootstrap_first_bind.dart';
 import '../creation_activation_port.dart';
 import '../creation_identity_reader.dart';
 import '../campaign/control/d370_alias_evidence.dart';
 import '../campaign/control/legacy_adoption.dart';
 import '../../services/transfer_owner_facts.dart';
+import '../campaign/control/control_recovery_types.dart';
+import '../campaign/control/control_v2_codec.dart' show ControlV2ProtocolError;
 import '../campaign/control/legacy_adoption_gateway.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
 import '../campaign/control/legacy_adoption_store.dart';
@@ -55,9 +60,14 @@ class M1fAuthWritePort implements AuthNativeWritePort {
     required this.broker,
     required this.identity,
     required this.parent,
+    this.readOnly = false,
   });
   final CampaignControlClient client;
   final OwnershipBroker broker;
+
+  /// D221 Sol §5.1: the recovery preparation port reads D/auth only; it never opens a business write (native's
+  /// ControlRecoveryGate refuses beginWrite as well).
+  final bool readOnly;
   final OperationRecord parent;
   final Set<OperationRecord> _entryGrants = {};
   AuthDbObservation? _dbObservation;
@@ -105,6 +115,7 @@ class M1fAuthWritePort implements AuthNativeWritePort {
 
   @override
   Future<AuthPermitReservation> beginWrite() async {
+    if (readOnly) throw const AuthFenceWait('recovery_read_only');
     if (!parent.isOwner ||
         parent.consumerOwner == null ||
         parent.admissionsSealed) {
@@ -330,17 +341,30 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
     required this.newId,
     OwnershipBroker? broker,
   }) : broker = broker ?? client.broker,
-       _preparation = false;
+       _preparation = false,
+       _recoveryConsumer = null;
   M1fAuthBusinessUnits._preparation({
     required this.client,
     required this.newId,
     OwnershipBroker? broker,
   }) : broker = broker ?? client.broker,
-       _preparation = true;
+       _preparation = true,
+       _recoveryConsumer = null;
+
+  /// D221 Sol §5.1: the original install preparation unit inside the recovery gate — the same U-C.local
+  /// preparation, allocated for native's recovery consumer, with a read-only execution port.
+  M1fAuthBusinessUnits._recoveryPreparation({
+    required this.client,
+    required this.newId,
+    required String consumerOwner,
+  }) : broker = client.broker,
+       _preparation = true,
+       _recoveryConsumer = consumerOwner;
   final CampaignControlClient client;
   final String Function() newId;
   final OwnershipBroker broker;
   final bool _preparation;
+  final String? _recoveryConsumer;
   @override
   Future<T> withUnit<T>(
     String dbUuid,
@@ -390,6 +414,7 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
       control: client,
       newRequestId: newId,
       broker: broker,
+      consumerOwner: _recoveryConsumer,
     );
     final result = await executor.withDriver<T>(
       dbUuid: dbUuid,
@@ -405,6 +430,7 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
               client: client,
               broker: broker,
               parent: op,
+              readOnly: _recoveryConsumer != null,
               identity: AuthExecutionIdentity(
                 ledgerEpoch: client.ledgerEpoch!,
                 processEpoch: client.processEpoch!,
@@ -444,11 +470,17 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
     this.ttlMs = 60000,
     this.drainTimeout = const Duration(seconds: 60),
     this.pollEvery = const Duration(milliseconds: 20),
+    this.recoveryConsumer,
   }) : broker = broker ?? client.broker;
   final CampaignControlClient client;
   final OwnershipBroker broker;
   final int ttlMs;
   final Duration drainTimeout, pollEvery;
+
+  /// D221 Sol §5.1: inside the recovery gate the original pending's protected entry is owned by native's
+  /// recovery consumer (ControlRecoveryGate.checkTicket). Null (every ordinary use): the original auth
+  /// operation UUID is the consumer, as before.
+  final String? recoveryConsumer;
   final Map<String, _BarrierOwner> _barriers = {};
   final Set<OperationRecord> _entryGrants = {};
   @override
@@ -472,7 +504,7 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
       throw const AuthFenceWait('db_replaced');
     }
     // This original auth operation UUID is a consumer, not a control sequence.
-    final consumer = requestId;
+    final consumer = recoveryConsumer ?? requestId;
     final ownerId = 'auth-$requestId';
     _BarrierOwner? owned;
     var abandoned = false;
@@ -777,8 +809,171 @@ class AuthControlInstallationWait extends AuthFenceWait {
   final Object cause;
 }
 
+/// D221 §1.4: a control-only recovery that did not reach native approval. [cause] is the typed
+/// [ControlRecoveryOutcome] (refused: the original records could not be verified — nothing was notified, the
+/// original stays preserved and the candidate gated until the next actual restart; waiting: the original
+/// obligation or native is not finished). Personal use is not affected by this wait.
+final class ControlRecoveryInstallationWait
+    extends AuthControlInstallationWait {
+  ControlRecoveryInstallationWait(ControlRecoveryOutcome outcome)
+    : super(switch (outcome) {
+        ControlRecoveryRefused() => 'control_recovery_unverified',
+        ControlRecoveryWaiting() => 'control_recovery_waiting',
+        ControlRecoveryApproved() => throw ArgumentError.value(outcome),
+      }, outcome);
+  ControlRecoveryOutcome get outcome => cause as ControlRecoveryOutcome;
+}
+
+/// D221 §1.2-5 / Sol §5.1: the original obligation of a verified program, continued inside native's recovery
+/// gate for native's recovery consumer (ControlRecoveryGate.checkTicket). bootstrap_only: the original
+/// bootstrap of the bound D (beginBootstrap → bootstrapDbVerified(program D) → ActualEnd, first bind R1
+/// ExistingVerified) unless native already reports it Ready for that D, then the read-only U-C.local
+/// preparation unit that verifies D; auth_pending additionally finishes its original pending
+/// ([_finishOriginalPending]). No new intent, write, signature, sequence or POST.
+final class _ProductRecoveryContinuation
+    implements ControlRecoveryContinuation {
+  _ProductRecoveryContinuation(this._client, this._open);
+  final CampaignControlClient _client;
+  final Future<CommunityStore> Function() _open;
+
+  @override
+  Future<String?> resume({
+    required RecoveryProgram program,
+    required ControlRecoveryReply applied,
+  }) async {
+    final consumer = applied.recoveryConsumerOwner;
+    if (consumer == null) {
+      throw const ControlV2ProtocolError('recovery_consumer');
+    }
+    switch (program.kind) {
+      case RecoveryProgramKind.bootstrapOnly:
+      case RecoveryProgramKind.authPending:
+        break;
+      case RecoveryProgramKind.dbResetExisting:
+        // No Dart workflow continues an original db reset (plan §6 U2): never guessed finished.
+        return 'recovery_db_reset_unsupported';
+    }
+    final d = program.dbUuid;
+    final before = await _client.status();
+    if (before.code != 'Ready' || before.data['boundDbUuid'] != d) {
+      final result = await AuthControlBootstrap(
+        client: _client,
+        newId: newUuidV4,
+        consumerOwner: consumer,
+        firstBind: _OpenedStoreFirstBind(_open),
+        bootstrapDb: () async {
+          final local = await AuthControlWiring.readDbIncarnation(
+            await _open(),
+          );
+          // The verified original D only: a different or missing D is never minted or adopted here.
+          if (local != d) throw const AuthFenceWait('db_unverified');
+          return local!;
+        },
+      ).run(endCapabilityOnFailure: true);
+      if (result.reason != 'BootstrapReady') {
+        throw AuthFenceWait('bootstrap_${result.reason}');
+      }
+    }
+    final bound = (await _client.status()).data['boundDbUuid'];
+    if (bound != d) throw const AuthFenceWait('db_unverified');
+    await M1fAuthBusinessUnits._recoveryPreparation(
+      client: _client,
+      newId: newUuidV4,
+      consumerOwner: consumer,
+    ).withUnit<void>(d, (execution) async {
+      try {
+        await AuthCommitFence(
+          store: await _open(),
+          dbUuid: d,
+        ).verifyExecutionDb(execution);
+      } on AuthDbObservedMismatch catch (error) {
+        throw AuthControlInstallationWait('db_unverified', error);
+      }
+    });
+    if (program.kind == RecoveryProgramKind.authPending) {
+      return _finishOriginalPending(program, consumer);
+    }
+    return null;
+  }
+
+  /// auth_pending (case 49): the ORIGINAL pending of [program] — same op, target and generation, never a new
+  /// transition — finished through the existing startup completion (`recoverAtStartup` →
+  /// `finishObservedPending`, community_prepare under reset Ready) with the protected entry owned by the
+  /// recovery consumer. A pending that legitimately waits (official scope, no verified preparation, no session
+  /// reader) is a waiting reason, not a completion.
+  Future<String?> _finishOriginalPending(
+    RecoveryProgram program,
+    String consumer,
+  ) async {
+    final store = await _open();
+    final fence = AuthCommitFence(store: store, dbUuid: program.dbUuid);
+    final row = await fence.readAuthority();
+    if (row == null) throw const AuthFenceWait('recovery_pending_changed');
+    if (row.phase != AuthPhase.transitioning) {
+      // Re-entry after this same original op already finished: nothing left to run.
+      final done = row.row['last_completed_descriptor'];
+      if (row.row['last_completed_op_id'] == program.pendingOperationId &&
+          row.row['last_completed_generation'] == program.authGeneration &&
+          done is String &&
+          controlRecoveryTargetDigest(done) == program.targetDigest) {
+        return null;
+      }
+      throw const AuthFenceWait('recovery_pending_changed');
+    }
+    final descriptor = row.row['target_descriptor'];
+    if (row.pendingOpId != program.pendingOperationId ||
+        row.generation != program.authGeneration ||
+        descriptor is! String ||
+        controlRecoveryTargetDigest(descriptor) != program.targetDigest) {
+      throw const AuthFenceWait('recovery_pending_changed');
+    }
+    final readSession = AuthProductLifecycle.recoverySessionReader;
+    if (readSession == null) return 'recovery_auth_session_unavailable';
+    final result = await ControllerSessionTransitions(
+      AuthTransitionController(
+        fence: fence,
+        protection: M1fAuthProtection(
+          client: _client,
+          recoveryConsumer: consumer,
+        ),
+      ),
+    ).recoverAtStartup(readSession: readSession);
+    return result == AuthStartupRecovery.completed
+        ? null
+        : 'recovery_auth_pending_${result.name}';
+  }
+}
+
+Future<void> _recoverControlOnly(
+  CampaignControlClient client,
+  ControlRecoveryReply observation,
+  Future<CommunityStore> Function() open,
+  String? creationScopeRoot,
+) async {
+  final continuation = _ProductRecoveryContinuation(client, open);
+  final ControlRecoveryOutcome outcome;
+  try {
+    outcome = await ControlRecoverySource(
+      transport: client.transport,
+      communityPath: p.join(await getDatabasesPath(), communityStoreFileName),
+      continuation: continuation,
+      scopeRoot: creationScopeRoot,
+    ).run(observation);
+  } on ControlV2NativeError catch (error) {
+    throw AuthControlInstallationWait('native_${error.code}', error);
+  }
+  if (outcome is! ControlRecoveryApproved) {
+    throw ControlRecoveryInstallationWait(outcome);
+  }
+}
+
 void registerM1fAuthProduct({
   required Future<CommunityStore?> Function() openStore,
+
+  /// The creation-scope root the store from [openStore] uses (tests pass the explicit root they open the store
+  /// with, like `CommunityStore.open(scopeRoot:)`; the product passes none = the platform no-backup root). The
+  /// control-only source reads its program record there without opening the store (D221 §1.3).
+  String? creationScopeRoot,
 }) {
   AuthCommitFenceBindings.productBootstrap = () async {
     try {
@@ -802,7 +997,8 @@ void registerM1fAuthProduct({
           required FileCreationIdentityReader identity,
           required OwnerLegacyIntakeSource owner,
           required FileLegacyAdoptionRecorder recorder,
-        }) step,
+        })
+        step,
       ) async {
         final store = await open();
         await step(
@@ -826,10 +1022,28 @@ void registerM1fAuthProduct({
         status = await client.status();
       } on ControlError catch (error) {
         if (error.code != 'BootstrapRequired') rethrow;
-        // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
-        await adoptionStep(
-          ({required store, required identity, required owner, required recorder}) =>
-              approveHeldLegacyStore(
+        // BootstrapRequired is native's routing answer; the plan's origin decides who answers it (D221 §2.3).
+        final observation = await client.transport.observeRecovery();
+        switch (nativeOpeningForObservation(observation)) {
+          case NativeControlRecoveryRequired(:final observation):
+            // A damaged control-only family: the private source verifies the original records first. It never
+            // opens CommunityStore (no migration/loader before verification, §1.3).
+            await _recoverControlOnly(
+              client,
+              observation,
+              open,
+              creationScopeRoot,
+            );
+          case NativeAdoptionRequired():
+            // Native holds a never-bound legacy family until its adoption is approved (E6/E8).
+            await adoptionStep(
+              ({
+                required store,
+                required identity,
+                required owner,
+                required recorder,
+              }) => approveHeldLegacyStore(
+                observation: observation,
                 transport: client.transport,
                 logicalStore: store.path,
                 scopeRoot: store.creationScopeRoot,
@@ -840,7 +1054,12 @@ void registerM1fAuthProduct({
                 recorder: recorder,
                 newId: newUuidV4,
               ),
-        );
+            );
+          case NativeLedgerOpened():
+            throw const ControlV2ProtocolError(
+              'bootstrap_required_without_plan',
+            );
+        }
         status = await client.status();
       }
       final opened = status.data;
@@ -857,16 +1076,20 @@ void registerM1fAuthProduct({
               // A never-bound ledger over a pre-4.9 store with no creation record: adopt it first, so the D read
               // here is the adoption's D and the first bind activates its record (E5–E7).
               await adoptionStep(
-                ({required store, required identity, required owner, required recorder}) =>
-                    adoptUnrecordedStore(
-                      nativeStatus: opened,
-                      logicalStore: store.path,
-                      identity: identity,
-                      native: ObservedNativeLegacyIntake(client.transport),
-                      owner: owner,
-                      transfer: const MainProcessTransferEvidence(),
-                      recorder: recorder,
-                    ),
+                ({
+                  required store,
+                  required identity,
+                  required owner,
+                  required recorder,
+                }) => adoptUnrecordedStore(
+                  nativeStatus: opened,
+                  logicalStore: store.path,
+                  identity: identity,
+                  native: ObservedNativeLegacyIntake(client.transport),
+                  owner: owner,
+                  transfer: const MainProcessTransferEvidence(),
+                  recorder: recorder,
+                ),
               );
               return AuthControlWiring.ensureDbIncarnation(await open());
             }

@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../services/community_auth_config.dart';
 import '../services/file_storage.dart' show TransferQuarantinePending;
+import '../services/transfer_intake_runner.dart' show SharingRestartStepFailure;
 import 'backfill_progress.dart';
 import 'cloud_availability.dart';
 import 'community_store.dart';
@@ -53,6 +54,8 @@ abstract final class CommunityAssembly {
   /// [CreationScopeFailure]는 빠짐없이 나눈다(새 값이 생기면 여기서 컴파일이 멈춘다).
   static String openFailureCode(Object error) => switch (error) {
     TransferQuarantinePending() => 'community_transfer_quarantine_pending',
+    // D274 §2.3: the restart step of this start did not finish (the record or claim failed); its own code.
+    SharingRestartStepFailure(:final code) => code,
     CreationScopeException(:final code) => switch (code) {
       CreationScopeFailure.rootUnavailable =>
         'community_creation_root_unavailable',

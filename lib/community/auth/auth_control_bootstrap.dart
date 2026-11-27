@@ -44,7 +44,14 @@ class AuthControlBootstrap {
     required this.newId,
     OwnershipBroker? broker,
     required this.firstBind,
+    this.consumerOwner,
   }) : broker = broker ?? client.broker;
+
+  /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the consumer of this bootstrap's capability. Only the
+  /// control-only recovery continuation passes it — native's recovery consumer, which ControlRecoveryGate
+  /// requires for beginBootstrap/bootstrapDbVerified/bootstrapActualEnd. Null (every other caller): a fresh
+  /// nonce per run, as before.
+  final String? consumerOwner;
 
   /// CREATION-SCOPE §4 (D253): the first native bind goes through [ActivationFirstBind] only.
   final BootstrapFirstBind firstBind;
@@ -111,7 +118,7 @@ class AuthControlBootstrap {
         [],
       );
     }
-    final consumer = controlV2NewNonce();
+    final consumer = consumerOwner ?? controlV2NewNonce();
     op.consumerOwner = consumer;
     RuntimeDiagnostics.emit(RuntimeDiagEvent.bootstrap, RuntimeDiagStage.start);
     String? capability;

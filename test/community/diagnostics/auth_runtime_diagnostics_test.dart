@@ -274,6 +274,48 @@ void main() {
     );
   }
 
+  // D221 (review P3-2): the control-only recovery stops keep their own names. A recovery still legitimately
+  // waiting is an expected delay (observed); a refused/unverifiable original is an error once per start.
+  test(
+    'control_recovery_waiting is an expected installation wait under its own name',
+    () async {
+      const wait = AuthFenceWait('control_recovery_waiting');
+      AuthCommitFenceBindings.productBootstrap = () async => throw wait;
+      await expectLater(
+        AuthProductLifecycle.ensureInstalled(),
+        throwsA(same(wait)),
+      );
+      expect(records.last['event'], 'authInstall');
+      expect(records.last['stage'], 'observed');
+      expect(records.last['code'], 'control_recovery_waiting');
+      expect(records.last.containsKey('code_ref'), isFalse);
+    },
+  );
+
+  for (final code in [
+    'control_recovery_unverified',
+    'legacy_recovery_control_only',
+    'recovery_origin_unsupported',
+    'recovery_read_only',
+    'recovery_pending_changed',
+  ]) {
+    test(
+      '$code is recorded as an error under its own name (not a hashed ref)',
+      () async {
+        final wait = AuthFenceWait(code);
+        AuthCommitFenceBindings.productBootstrap = () async => throw wait;
+        await expectLater(
+          AuthProductLifecycle.ensureInstalled(),
+          throwsA(same(wait)),
+        );
+        expect(records.last['event'], 'authInstall');
+        expect(records.last['stage'], 'error');
+        expect(records.last['code'], code);
+        expect(records.last.containsKey('code_ref'), isFalse);
+      },
+    );
+  }
+
   for (final platform in [TargetPlatform.android, TargetPlatform.iOS]) {
     test(
       'native_Unsupported classification preserves $platform behavior',

@@ -7,6 +7,8 @@ import 'dart:convert';
 // themselves are native (app_file_storage `transferEvidence`, with the Kotlin native and OWNER readers
 // plugged in at plugin composition) plus the Dart read of the shared catalog prefs keys (D248).
 
+import 'dart:convert' show base64Decode;
+
 /// One strict read. `unreadable` covers read failure, partial/unsupported content and missing readers.
 enum TransferRead { absent, present, unreadable }
 
@@ -31,6 +33,51 @@ class TransferCreationReceipt {
 
   final TransferRead state;
   final List<Object?>? rows;
+}
+
+/// D274 B′ (design v4.5 I0-5): raw community rows the native strict copy read hands over, unwrapped to the
+/// Dart types sqflite returns (int/String/null/double/Uint8List). Never interpreted here — the Dart readers
+/// (`AuthCommitFence.authorityFromRows`, `deletionPendingFromMeta`) are the only interpreters. Never logged
+/// (account identifiers inside).
+class TransferCommunityRows {
+  const TransferCommunityRows._(
+    this.state,
+    this.authorityTable,
+    this.authority,
+    this.deletionPending,
+    this.creationReceipt,
+  );
+  const TransferCommunityRows.absent()
+    : this._(TransferRead.absent, null, null, null, null);
+  const TransferCommunityRows.unreadable()
+    : this._(TransferRead.unreadable, null, null, null, null);
+  const TransferCommunityRows.present({
+    required bool authorityTable,
+    required List<Map<String, Object?>> authority,
+    required List<Map<String, Object?>> deletionPending,
+    List<Object?> creationReceipt = const [],
+  }) : this._(
+         TransferRead.present,
+         authorityTable,
+         authority,
+         deletionPending,
+         creationReceipt,
+       );
+
+  final TransferRead state;
+  final bool? authorityTable;
+
+  /// Every `auth_authority` row with `id=1` (row count judged by the reader).
+  final List<Map<String, Object?>>? authority;
+
+  /// Every meta row whose key starts with `deletion_pending:` (`key`, `value`).
+  final List<Map<String, Object?>>? deletionPending;
+
+  /// D274 O3: every `meta.creation_receipt` value (0 rows = no receipt; the row count is judged by Dart).
+  final List<Object?>? creationReceipt;
+
+  @override
+  String toString() => 'TransferCommunityRows(${state.name})';
 }
 
 /// T2(a) = the decisive set (non-transferable stores only, D247) was all read Absent;
@@ -63,6 +110,9 @@ class TransferEvidence {
       null,
       'noSharedDb',
     ),
+    this.userRestart = TransferQuarantineState.none,
+    this.userRestartId,
+    this.communityRows = const TransferCommunityRows.absent(),
   });
 
   /// T1 shared family (generated list), each file read by native.
@@ -78,8 +128,6 @@ class TransferEvidence {
 
   /// present = installation/managed target/op mismatch positively proven (OWNER).
   final TransferRead cRowMismatch;
-
-  /// T4: personal account-change rows at T2; handed to OWNER, never reset here.
   final TransferRead personalAccountChange;
   final TransferQuarantineState quarantine;
   final String? quarantineId;
@@ -88,13 +136,23 @@ class TransferEvidence {
   final String? quarantinePhase;
   final TransferIncarnation sharedDbIncarnation;
 
+  /// D274 (design v4.5 I0-5): the user-confirmed restart quarantine on disk. `complete` = this installation's
+  /// own history (§2.6): T2(a) is false.
+  final TransferQuarantineState userRestart;
+  final String? userRestartId;
+
+  /// D274 B′: raw community rows from the same native copy as [sharedDbIncarnation].
+  final TransferCommunityRows communityRows;
+
   final TransferCreationReceipt creationReceipt;
 
   static const wireVersion = 3;
 
   /// Strict parse of the native `transferEvidence` reply (version 3). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
-  /// null as unreadable (never Absent, never T).
+  /// null as unreadable (never Absent, never T). D274 O3: [cRowMismatch] is
+  /// computed by Dart (the native reply no longer carries it). The T4 rows are not part of the evidence at all
+  /// (contract E9-2): Dart reads them with its own personal readers where they are judged (the restart step); see [communityRowsOf].
   static TransferEvidence? fromWire(
     Object? wire, {
     required List<String> expectedSharedFiles,
@@ -104,6 +162,17 @@ class TransferEvidence {
       return _parse(wire, expectedSharedFiles, sharedPrefsKeys);
     } on FormatException {
       return null;
+    }
+  }
+
+  /// The community rows of a reply alone (for the Dart C-row computation before the full parse). A malformed
+  /// reply gives unreadable rows (the full parse then rejects the reply as a whole).
+  static TransferCommunityRows communityRowsOf(Object? wire) {
+    try {
+      if (wire is! Map) throw const FormatException('wire');
+      return _communityRows(wire['communityRows']);
+    } on FormatException {
+      return const TransferCommunityRows.unreadable();
     }
   }
 
@@ -131,10 +200,7 @@ class TransferEvidence {
     List<String> expectedFiles,
     TransferRead keys,
   ) {
-    // Android's v3 reply appends the restart evidence as a pair. This decoder
-    // continues to validate the fields used by the existing intake.
-    final hasRestart = wire is Map && wire.containsKey('userRestart');
-    final top = _object(wire, {
+    final top = _object(wire, const {
       'version',
       'sharedFiles',
       'decisive',
@@ -142,7 +208,8 @@ class TransferEvidence {
       'creationReceipt',
       'quarantine',
       'sharedDbIncarnation',
-      if (hasRestart) ...{'userRestart', 'communityRows'},
+      'userRestart',
+      'communityRows',
     });
     if (top['version'] is! int || top['version'] != wireVersion) {
       throw const FormatException('version');
@@ -200,6 +267,21 @@ class TransferEvidence {
       _ => false,
     };
     if (!incOk) throw const FormatException('incarnation');
+    final restart = _object(top['userRestart'], const {'state', 'id'});
+    final rState = _enum(TransferQuarantineState.values, restart['state']);
+    final rId = restart['id'];
+    if (!(rState == TransferQuarantineState.none
+        ? rId == null
+        : rId is String && _uuidLike(rId))) {
+      throw const FormatException('userRestart');
+    }
+    final rows = _communityRows(top['communityRows']);
+    // design v4.5a: communityRows has its own read state. Only "no community.db" is shared: rows `absent`
+    // exactly when the incarnation reply says `noSharedDb` (a DB without a db_incarnation row is incarnation
+    // `absent`/`read` but rows `present`).
+    if ((rows.state == TransferRead.absent) != (incReason == 'noSharedDb')) {
+      throw const FormatException('communityRows');
+    }
     return TransferEvidence(
       sharedFiles: shared,
       sharedPrefsKeys: keys,
@@ -228,6 +310,9 @@ class TransferEvidence {
         incValue as String?,
         incReason as String,
       ),
+      userRestart: rState,
+      userRestartId: rId as String?,
+      communityRows: rows,
     );
   }
 
@@ -247,6 +332,66 @@ class TransferEvidence {
     throw const FormatException('creationReceipt');
   }
 
+  static TransferCommunityRows _communityRows(Object? wire) {
+    final m = _object(wire, const {
+      'state',
+      'authorityTable',
+      'authority',
+      'deletionPending',
+      'creationReceipt',
+    });
+    final state = _enum(TransferRead.values, m['state']);
+    if (state != TransferRead.present) {
+      if (m['authorityTable'] != null ||
+          m['authority'] != null ||
+          m['deletionPending'] != null ||
+          m['creationReceipt'] != null) {
+        throw const FormatException('communityRows');
+      }
+      return state == TransferRead.absent
+          ? const TransferCommunityRows.absent()
+          : const TransferCommunityRows.unreadable();
+    }
+    final table = m['authorityTable'];
+    final authority = m['authority'];
+    final deletion = m['deletionPending'];
+    final receipt = m['creationReceipt'];
+    if (table is! bool ||
+        authority is! List ||
+        deletion is! List ||
+        receipt is! List) {
+      throw const FormatException('communityRows');
+    }
+    Map<String, Object?> row(Object? raw) {
+      if (raw is! Map || raw.isEmpty) throw const FormatException('row');
+      final out = <String, Object?>{};
+      for (final e in raw.entries) {
+        final k = e.key;
+        if (k is! String || k.isEmpty) throw const FormatException('column');
+        out[k] = _unwrap(e.value);
+      }
+      return out;
+    }
+
+    Map<String, Object?> metaRow(Object? raw) {
+      if (raw is! Map ||
+          raw.length != 2 ||
+          raw['key'] is! String ||
+          !raw.containsKey('value')) {
+        throw const FormatException('meta row');
+      }
+      return {'key': raw['key'], 'value': _unwrap(raw['value'])};
+    }
+
+    return TransferCommunityRows.present(
+      authorityTable: table,
+      authority: [for (final r in authority) row(r)],
+      deletionPending: [for (final r in deletion) metaRow(r)],
+      creationReceipt: [for (final r in receipt) _unwrap(r)],
+    );
+  }
+
+  /// The typed value envelope `{"t","v"}` → the Dart type sqflite returns for that SQLite storage class.
   static Object? _unwrap(Object? envelope) {
     final e = _object(envelope, const {'t', 'v'});
     final v = e['v'];
@@ -287,6 +432,9 @@ class TransferEvidence {
     quarantinePhase: quarantinePhase,
     sharedDbIncarnation: sharedDbIncarnation,
     creationReceipt: creationReceipt,
+    userRestart: userRestart,
+    userRestartId: userRestartId,
+    communityRows: communityRows,
   );
 
   /// Quarantine ids are native-minted UUIDs; tests use short fixed ids, so only shape is checked here.
@@ -340,7 +488,11 @@ TransferDecision decideTransfer(TransferEvidence e) {
     e.nativeWorkState,
   ];
   // T2(a): true only when every decisive store was positively read Absent; null = undecidable.
-  final bool? a = decisive.contains(TransferRead.present)
+  // D274 §2.6: a complete user-confirmed restart quarantine is this installation's own history, never a
+  // transferred-in one (the shared prefs keys that reappear before the new genesis are not copied content).
+  final bool? a =
+      decisive.contains(TransferRead.present) ||
+          e.userRestart == TransferQuarantineState.complete
       ? false
       : decisive.contains(TransferRead.unreadable)
       ? null
@@ -387,7 +539,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
     return TransferredIn(
       TransferRoute.cRowNeverBound,
       TransferContent.sharedFiles,
-      e.personalAccountChange,
+        e.personalAccountChange,
     );
   }
   if (a == null || b == null) {

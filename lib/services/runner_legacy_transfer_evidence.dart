@@ -12,7 +12,8 @@ import 'transfer_intake_runner.dart';
 /// A runner that did not finish (its [TransferIntakeOutcome.failure], e.g. the community fence could not be
 /// released) is refused here, before the adapter is asked anything: an unfinished intake is never read as
 /// "not transferred".
-final class RunnerLegacyTransferEvidence implements LegacyTransferEvidenceSource {
+final class RunnerLegacyTransferEvidence
+    implements LegacyTransferEvidenceSource {
   const RunnerLegacyTransferEvidence(this._outcome);
   final TransferIntakeOutcome _outcome;
 
@@ -34,13 +35,18 @@ final class RunnerLegacyTransferEvidence implements LegacyTransferEvidenceSource
 /// before any shared consumer. A process that never ran F6 (a background isolate) or has not recorded it yet
 /// refuses with `legacy_transfer_intake_unavailable`: the adoption judgment never runs without F6's own reading,
 /// and the store is adopted by the foreground app start.
-final class MainProcessTransferEvidence implements LegacyTransferEvidenceSource {
+final class MainProcessTransferEvidence
+    implements LegacyTransferEvidenceSource {
   const MainProcessTransferEvidence();
 
   static TransferIntakeOutcome? _outcome;
 
   /// Called once by main with the runner's outcome (failure included; [RunnerLegacyTransferEvidence] refuses it).
   static void record(TransferIntakeOutcome outcome) => _outcome = outcome;
+
+  /// The recorded outcome of this process's start (null until main recorded it). D274: the restart step result
+  /// is read from here by the screen ([SharingRestartService.loadStartup]); main.dart is not changed for it.
+  static TransferIntakeOutcome? get outcome => _outcome;
 
   /// Test isolation only.
   static void resetForTest() => _outcome = null;
@@ -49,7 +55,9 @@ final class MainProcessTransferEvidence implements LegacyTransferEvidenceSource 
   Future<LegacyTransferEvidence> read(String logicalStore) {
     final outcome = _outcome;
     if (outcome == null) {
-      throw const CreationActivationRefused('legacy_transfer_intake_unavailable');
+      throw const CreationActivationRefused(
+        'legacy_transfer_intake_unavailable',
+      );
     }
     return RunnerLegacyTransferEvidence(outcome).read(logicalStore);
   }

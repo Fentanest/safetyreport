@@ -1,7 +1,7 @@
 // optlink-4.9.1 F6 T2/T3 startup step: call order against the native quarantine, raw key record, shared-only
 // key reset (personal untouched, D245), resume by phase, and failures surfaced (never folded).
 import 'dart:convert';
-import 'dart:io' show File;
+import 'dart:io' show Directory, File;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -10,12 +10,20 @@ import 'package:safetyreport/community/campaign/control/control_recovery_types.d
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/services/legacy_transfer_evidence.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
 import 'package:safetyreport/services/transfer_family.g.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _channel = MethodChannel('com.fentanest.app_file_storage/files');
+
+/// D274: no confirmed restart on this host (an empty no-backup root, not an unreadable one).
+SharingRestartRequestStore _noRestart() => SharingRestartRequestStore(
+  noBackupRoot: (Directory.systemTemp.createTempSync(
+    'no_restart',
+  )..deleteSync()).path,
+);
 const _id = '0f8fad5b-d9cb-469f-a165-70867728950e';
 
 Map<String, Object?> _evidence({
@@ -49,6 +57,14 @@ Map<String, Object?> _evidence({
     'state': 'absent',
     'value': null,
     'reason': 'noSharedDb',
+  },
+  'userRestart': {'state': 'none', 'id': null},
+  'communityRows': {
+    'state': 'absent',
+    'authorityTable': null,
+    'authority': null,
+    'deletionPending': null,
+    'creationReceipt': null,
   },
 };
 
@@ -93,8 +109,12 @@ void main() {
         .setMockMethodCallHandler(_channel, null),
   );
 
-  TransferIntakeRunner runner() =>
-      TransferIntakeRunner(newId: () => _id, android: true);
+  TransferIntakeRunner runner() => TransferIntakeRunner(
+    newId: () => _id,
+    android: true,
+    restartRequests: _noRestart(),
+    readPersonalChange: () async => TransferRead.absent,
+  );
 
   test(
     'structural evidence failure retains the fence and emits one closed mask',
@@ -155,6 +175,8 @@ void main() {
         newId: () => _id,
         android: true,
         secure: const _MisreadingSecure(),
+        restartRequests: _noRestart(),
+        readPersonalChange: () async => TransferRead.absent,
       ).run();
       expect(
         out.failure,
@@ -388,7 +410,7 @@ void main() {
       final failed = await runner().run();
       expect(failed.decision, isA<TransferUnresolved>());
       expect(failed.communityAllowed, isFalse);
-      answer = (m) => m == 'transferEvidence' ? {'version': 2} : null;
+      answer = (m) => m == 'transferEvidence' ? {'version': 3} : null;
       final malformed = await runner().run();
       expect(malformed.decision, isA<TransferUnresolved>());
       expect(malformed.communityAllowed, isFalse);
