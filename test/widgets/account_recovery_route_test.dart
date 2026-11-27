@@ -229,6 +229,7 @@ void main() {
         );
         expect(find.byType(UnsharedRebuildFlow), findsNothing);
       } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(_cleanDefaultDbs);
       }
     },
@@ -262,6 +263,7 @@ void main() {
           findsNothing,
         );
       } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
         await tester.runAsync(_cleanDefaultDbs);
       }
     },

@@ -1317,6 +1317,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
           dbPath: LocalDbService.getDbPath,
         ),
       );
+      if (!mounted) rethrow;
       if (kind == DbFailureKind.other) {
         _failureKind = kind;
         rethrow;
@@ -1326,6 +1327,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       } else {
         await Future<void>.delayed(widget.lockRetryDelay);
       }
+      if (!mounted) rethrow;
       try {
         return await _decideOnce();
       } on ForeignDatabaseException {

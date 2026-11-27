@@ -6,6 +6,8 @@ import 'package:safetyreport/main.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/screens/rebuild_prepare_failure_screen.dart';
 import 'package:safetyreport/services/db_failure.dart';
+import 'package:safetyreport/services/file_storage.dart'
+    show DatabaseStorageBusy;
 
 void main() {
   Future<int Function()> pumpGate(
@@ -106,6 +108,58 @@ void main() {
     expect(attempts, 2);
     expect(done, 1);
     expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
+  });
+
+  testWidgets('DB in use after disposal: leaves no pending retry timer', (
+    tester,
+  ) async {
+    final prepared = Completer<CommunityRebuild?>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StandaloneRebuildGate(
+          prepare: () => prepared.future,
+          onDone: () {},
+        ),
+      ),
+    );
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    prepared.completeError(const DatabaseStorageBusy(), StackTrace.empty);
+    await tester.pump();
+    // The test binding checks for pending timers without advancing the clock.
+  });
+
+  testWidgets('disposal during storage-full cleanup: skips the retry', (
+    tester,
+  ) async {
+    final cleanup = Completer<void>();
+    var cleanups = 0;
+    var attempts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StandaloneRebuildGate(
+          cleanup: () {
+            cleanups++;
+            return cleanup.future;
+          },
+          prepare: () {
+            attempts++;
+            return Future.error(
+              Exception('database or disk is full'),
+              StackTrace.empty,
+            );
+          },
+          onDone: () {},
+        ),
+      ),
+    );
+    expect(cleanups, 1);
+    expect(attempts, 1);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    cleanup.complete();
+    await tester.pump();
+    expect(attempts, 1);
   });
 
   testWidgets('storage full: cleans the cache, explains, and can enter', (
