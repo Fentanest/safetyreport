@@ -64,8 +64,8 @@ final class ReconfirmationResult {
       return this;
     }
     final reason = switch (error) {
-      DatabaseStorageBusy() ||
-      PrivateFileHoldBusy() => ReconfirmationReason.storageBusy,
+      DatabaseStorageBusy() => ReconfirmationReason.storageBusy,
+      PrivateFileHoldBusy() => ReconfirmationReason.holdBusy,
       AuthFenceWait() => ReconfirmationReason.authFence,
       ReconfirmationStatusRejected(
         reason: ReconfirmationStatusFailure.unavailable,
@@ -194,6 +194,14 @@ final class OfficialAccountReconfirmation {
   final String? _scopeRoot;
   final DirectKakaoOwner _directOwner;
 
+  // The map, settings and setup route can each create a service in the
+  // foreground isolate. Use one admission gate for all of them.
+  static Future<void>? _confirming;
+  static ({
+    Object scope,
+    Future<ReconfirmationCandidate?> result,
+  })? _readingCandidate;
+
   SharingStatusService _sharing(String personal, String shared) =>
       SharingStatusService(
         priorConsentEvidence: () async {
@@ -232,23 +240,51 @@ final class OfficialAccountReconfirmation {
       provider.appMode == AppMode.standalone && !provider.isStandaloneDemo;
 
   Future<ReconfirmationCandidate?> candidate() async {
-    if (!_isAndroid ||
-        !_standalone ||
-        provider.standaloneUsername.trim().isEmpty) {
-      return null;
+    if (!_isAndroid) return null;
+    while (true) {
+      final confirmation = _confirming;
+      if (confirmation != null) {
+        // Confirmation can change the session or sharing state. Take a
+        // fresh scope snapshot once it has finished.
+        await confirmation;
+        continue;
+      }
+      final user = provider.standaloneUsername;
+      if (!_standalone || user.trim().isEmpty) return null;
+
+      final epoch = provider.accountConfigEpoch;
+      final credentials = StandaloneAuthService.credentialGeneration;
+      final auth = CommunityAuthService.configuredProvider;
+      final authEpoch = auth?.accountIdentityRevision;
+      bool live() =>
+          _standalone &&
+          provider.accountConfigEpoch == epoch &&
+          provider.standaloneUsername == user &&
+          StandaloneAuthService.credentialGeneration == credentials &&
+          identical(CommunityAuthService.configuredProvider, auth) &&
+          auth?.accountIdentityRevision == authEpoch;
+      final scope = (
+        provider, epoch, user, credentials, auth, authEpoch, _scopeRoot,
+      );
+      final reading = _readingCandidate;
+      if (reading != null) {
+        final candidate = await reading.result;
+        if (reading.scope == scope) return live() ? candidate : null;
+        continue;
+      }
+      final result = _readCandidateIfCurrent(live);
+      _readingCandidate = (scope: scope, result: result);
+      try {
+        return await result;
+      } finally {
+        _readingCandidate = null;
+      }
     }
-    final epoch = provider.accountConfigEpoch;
-    final user = provider.standaloneUsername;
-    final credentials = StandaloneAuthService.credentialGeneration;
-    final auth = CommunityAuthService.configuredProvider;
-    final authEpoch = auth?.accountIdentityRevision;
-    bool live() =>
-        _standalone &&
-        provider.accountConfigEpoch == epoch &&
-        provider.standaloneUsername == user &&
-        StandaloneAuthService.credentialGeneration == credentials &&
-        identical(CommunityAuthService.configuredProvider, auth) &&
-        auth?.accountIdentityRevision == authEpoch;
+  }
+
+  Future<ReconfirmationCandidate?> _readCandidateIfCurrent(
+    bool Function() live,
+  ) async {
     try {
       final found = await _retryStorage(live, _readCandidate);
       return live() ? found : null;
@@ -481,16 +517,19 @@ final class OfficialAccountReconfirmation {
   Future<T> _retryStorage<T>(
     FutureOr<bool> Function() current,
     Future<T> Function() attempt, {
+    Duration budget = const Duration(milliseconds: 2500),
     bool Function()? entered,
   }) async {
-    const budget = Duration(milliseconds: 2500);
     final clock = Stopwatch()..start();
     var delay = const Duration(milliseconds: 50);
     while (true) {
       if (!await current()) throw const AuthFenceWait('reconfirmation_changed');
       try {
         return await attempt();
-      } on DatabaseStorageBusy {
+      } catch (error) {
+        if (error is! DatabaseStorageBusy && error is! PrivateFileHoldBusy) {
+          rethrow;
+        }
         if (entered?.call() == true) rethrow;
         if (!await current()) {
           throw const AuthFenceWait('reconfirmation_changed');
@@ -525,7 +564,16 @@ final class OfficialAccountReconfirmation {
     const changed = ReconfirmationResult(ReconfirmationOutcome.changed);
     var stage = ReconfirmationStage.confirmLocal;
     if (auth == null || !live()) return changed.report(stage);
+    if (_confirming != null) {
+      return const ReconfirmationResult(ReconfirmationOutcome.wait).report(stage);
+    }
+    final confirmationDone = Completer<void>();
+    _confirming = confirmationDone.future;
     try {
+      // An already admitted read may be inside native code. Let it release
+      // its holds before starting this confirmation.
+      await _readingCandidate?.result;
+      if (!live()) return changed.report(stage);
       final existing = await readRetainedReconfirmation(candidate.shared);
       if (existing != null) {
         final scope = await ReconfirmationExecution.open(
@@ -709,6 +757,7 @@ final class OfficialAccountReconfirmation {
             if (!fresh()) throw const AuthFenceWait('reconfirmation_changed');
           },
         ),
+        budget: const Duration(seconds: 10),
         entered: () => entered,
       );
       stage = ReconfirmationStage.confirmContinue;
@@ -718,6 +767,9 @@ final class OfficialAccountReconfirmation {
       return ReconfirmationResult.fromFailure(
         error,
       ).report(stage, error: error);
+    } finally {
+      _confirming = null;
+      confirmationDone.complete();
     }
   }
 

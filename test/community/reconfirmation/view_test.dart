@@ -1,12 +1,55 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:app_file_storage/app_file_storage.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/screens/sharing_reconfirmation_view.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 
 void main() {
+  test('reconfirmation reports separate fixed codes for file and DB busy', () {
+    final previousSink = RuntimeDiagnostics.sink;
+    final lines = <String>[];
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    for (final error in const [
+      PrivateFileHoldBusy(),
+      DatabaseStorageBusy({'detail': 'fixture private path'}),
+    ]) {
+      final result = ReconfirmationResult.fromFailure(error);
+      expect(result.outcome, ReconfirmationOutcome.wait);
+      result.report(ReconfirmationStage.confirmExchange, error: error);
+    }
+    final records = lines.map(
+      (line) => jsonDecode(line.substring('SR_U2 '.length)) as Map,
+    );
+    expect(records.map((record) => record['code']), [
+      'hold_busy',
+      'storage_busy',
+    ]);
+    for (final record in records) {
+      expect(record['event'], 'reconfirmation');
+      expect(record['phase'], 'confirmExchange');
+      expect(
+        record.keys,
+        unorderedEquals([
+          'v',
+          'pid',
+          'source',
+          'seq',
+          'event',
+          'stage',
+          'phase',
+          'code',
+        ]),
+      );
+    }
+    expect(lines.join(), isNot(contains('fixture private path')));
+  });
+
   Widget host(Future<ReconfirmationResult> Function(bool Function()) approve) =>
       MaterialApp(
         home: Builder(

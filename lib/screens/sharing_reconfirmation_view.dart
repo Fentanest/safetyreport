@@ -28,6 +28,7 @@ class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
   ReportProvider? _provider;
   int? _epoch;
   Future<ReconfirmationCandidate?>? _candidate;
+  bool _setupOpen = false;
 
   @override
   void didChangeDependencies() {
@@ -44,7 +45,7 @@ class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
           (provider == null
               ? null
               : OfficialAccountReconfirmation(provider: provider));
-      _candidate = _service?.candidate();
+      if (!_setupOpen) _candidate = _service?.candidate();
     }
   }
 
@@ -76,18 +77,25 @@ class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
                 const SizedBox(height: 8),
                 FilledButton(
                   onPressed: () async {
+                    if (_setupOpen) return;
+                    _setupOpen = true;
                     final login = widget.openOfficialLogin;
                     var openLogin = false;
-                    await SharingSetupScreen.open(
-                      context,
-                      builder: (_) => SharingSetupScreen(
-                        reconfirmation: _service,
-                        reconfirmationCandidate: candidate,
-                        openOfficialLogin: login == null
-                            ? null
-                            : () => openLogin = true,
-                      ),
-                    );
+                    final service = _service;
+                    try {
+                      await SharingSetupScreen.open(
+                        context,
+                        builder: (_) => SharingSetupScreen(
+                          reconfirmation: service,
+                          reconfirmationCandidate: candidate,
+                          openOfficialLogin: login == null
+                              ? null
+                              : () => openLogin = true,
+                        ),
+                      );
+                    } finally {
+                      _setupOpen = false;
+                    }
                     if (!mounted) return;
                     if (openLogin) login?.call();
                     setState(() => _candidate = _service?.candidate());

@@ -267,7 +267,16 @@ class ControlRecoveryNativeHostFixture {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
             handlers.getValue(name).onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
-            while(System.nanoTime()<until){shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {val value=StandardMethodCodec.INSTANCE.decodeEnvelope(it);return if(value is Map<*,*>)JSONObject(value) else JSONObject().put("value",JSONObject.wrap(value) ?: JSONObject.NULL)}}
+            while (System.nanoTime() < until) {
+                shadowOf(Looper.getMainLooper()).idle()
+                val response = responses.poll(5, TimeUnit.MILLISECONDS) ?: continue
+                val value: Any? = StandardMethodCodec.INSTANCE.decodeEnvelope(response)
+                return when (value) {
+                    null -> JSONObject().put("value", JSONObject.NULL)
+                    is Map<*, *> -> JSONObject(value)
+                    else -> JSONObject().put("value", JSONObject.wrap(value) ?: JSONObject.NULL)
+                }
+            }
             throw ControlError("StorageWait")
         }
     }

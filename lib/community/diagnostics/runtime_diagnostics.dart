@@ -81,6 +81,7 @@ enum ReconfirmationStage {
 
 enum ReconfirmationReason {
   storageBusy('storage_busy'),
+  holdBusy('hold_busy'),
   authFence('auth_fence'),
   statusUnavailable('status_unavailable'),
   sealError('seal_error'),

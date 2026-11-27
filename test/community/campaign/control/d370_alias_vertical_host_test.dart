@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:app_file_storage/app_file_storage.dart'
-    show DatabaseFiles, DatabaseStorage;
+    show
+        DatabaseFiles,
+        DatabaseStorage,
+        PrivateFileHold,
+        PrivateFileHoldBusy,
+        PrivateFiles;
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
@@ -20,8 +25,10 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:provider/provider.dart';
@@ -47,6 +54,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_activation_port.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
@@ -75,6 +83,45 @@ import '../../../support/kakao_owner.dart';
 const _d = '37c8c2a0-2c09-47a2-8fcb-c6206ff02ed8';
 const _member = '12345';
 const _files = MethodChannel('com.fentanest.app_file_storage/files');
+
+class _ResumeLocation extends ReportMapLocationGateway {
+  bool granted = false;
+
+  @override
+  Future<bool> isPermissionGranted() async => granted;
+
+  @override
+  Future<bool> isServiceEnabled() async => true;
+
+  @override
+  Future<Position?> getLastKnownPosition() async => null;
+
+  @override
+  Future<Position> getCurrentPosition() async => Position(
+    latitude: 37.5,
+    longitude: 127.03,
+    timestamp: DateTime.now(),
+    accuracy: 5,
+    altitude: 0,
+    altitudeAccuracy: 0,
+    heading: 0,
+    headingAccuracy: 0,
+    speed: 0,
+    speedAccuracy: 0,
+  );
+}
+
+class _BlankTileProvider extends TileProvider {
+  @override
+  ImageProvider getImage(
+    TileCoordinates coordinates,
+    TileLayer options,
+  ) => MemoryImage(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+    ),
+  );
+}
 
 class _D422ReportProvider extends ReportProvider {
   @override
@@ -325,6 +372,16 @@ void main() {
       null,
       null,
     ),
+    (
+      'D422 S20 competing creation hold through continuation',
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+    ),
     ('D422 L28', true, false, false, null, null, null, null),
     ('D422 L28 interrupted login', true, false, false, null, null, null, null),
     ('get-first live', false, false, false, null, null, null, null),
@@ -387,12 +444,14 @@ void main() {
   ]) {
     final liveContext = flow.startsWith('D422 S20');
     final continueInPlace = flow.endsWith('through continuation');
+    final competingCreation = flow.contains('competing creation hold');
     Future<void> run([WidgetTester? tester]) async {
       final d422 = flow.startsWith('D422')
           ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
           : null;
       final interruptLogin =
-          (liveContext && !continueInPlace) || flow.endsWith('interrupted login');
+          (liveContext && !continueInPlace) ||
+          flow.endsWith('interrupted login');
       final executable = Platform.environment['SR_CONTROL_RECOVERY_HOST']!;
       var host = await ControlV2NativeProcess.start(executable);
       addTearDown(() async {
@@ -523,6 +582,8 @@ void main() {
       FutureOr<void> Function()? afterCreationRelease;
       var lockAttempts = 0;
       var exchangeRefusals = 0;
+      var firstHoldRefusal = Completer<void>();
+      var holdRefusals = 0;
       messenger.setMockMethodCallHandler(_files, (call) async {
         if (call.method == 'holdExclusiveLock') lockAttempts++;
         final r = await host.command({
@@ -534,7 +595,15 @@ void main() {
           if (call.method == 'dbExchange' && code == 'DATABASE_BUSY') {
             exchangeRefusals++;
           }
+          if (call.method == 'holdExclusiveLock' && code == 'HOLD_BUSY') {
+            holdRefusals++;
+            if (!firstHoldRefusal.isCompleted) firstHoldRefusal.complete();
+          }
           throw PlatformException(code: code);
+        }
+        if (call.method == 'verifyExclusiveLock' ||
+            call.method == 'releaseExclusiveLock') {
+          expect(r, {'value': null});
         }
         if (call.method == 'releaseExclusiveLock') {
           await afterCreationRelease?.call();
@@ -781,6 +850,12 @@ void main() {
               ? null
               : (record) async => recorded = record,
         );
+        final peer = OfficialAccountReconfirmation.forAndroidHost(
+          provider: provider,
+          reader: owner,
+          scopeRoot: scope,
+          directOwner: DirectKakaoOwner.instance,
+        );
         final prefs = await SharedPreferences.getInstance();
         await prefs.reload();
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
@@ -798,6 +873,7 @@ void main() {
 
         Future<void> showMap(CommunityGate gate, {required bool card}) async {
           final widget = tester!;
+          final location = _ResumeLocation();
           expect(gate.canEnter, isTrue);
           await widget.pumpWidget(
             MultiProvider(
@@ -811,30 +887,57 @@ void main() {
               child: MaterialApp(
                 theme: AppTheme.light(),
                 home: ReportMapScreen(
-                  payloadLoader: ({
-                    bounds,
-                    required zoom,
-                    year,
-                    required category,
-                    required pinBasis,
-                  }) async => ReportMapPayload.fromJson({}),
+                  locationGateway: location,
+                  tileProvider: _BlankTileProvider(),
+                  payloadLoader:
+                      ({
+                        bounds,
+                        required zoom,
+                        year,
+                        required category,
+                        required pinBasis,
+                      }) async => ReportMapPayload.fromJson({}),
                 ),
               ),
             ),
           );
           await widget.pump();
-          final futureBuilder = widget.widget<FutureBuilder<ReconfirmationCandidate?>>(
-            find.descendant(
-              of: find.byType(SharingReconfirmationCard),
-              matching: find.byType(FutureBuilder<ReconfirmationCandidate?>),
-            ),
-          );
-          await futureBuilder.future;
+          Future<ReconfirmationCandidate?>? mapRead() => widget
+              .widget<FutureBuilder<ReconfirmationCandidate?>>(
+                find.descendant(
+                  of: find.byType(SharingReconfirmationCard),
+                  matching: find.byType(
+                    FutureBuilder<ReconfirmationCandidate?>,
+                  ),
+                ),
+              )
+              .future;
+          final initialRead = mapRead();
+          await initialRead;
           await widget.pump();
           final action = find.text('계정 확인하기');
           final map = find.byKey(const ValueKey('map-community-map-button'));
           expect(action, card ? findsOneWidget : findsNothing);
           expect(map, card ? findsNothing : findsOneWidget);
+          if (card) {
+            expect(find.byType(FlutterMap), findsNothing);
+            final attempts = lockAttempts;
+            widget.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.paused,
+            );
+            location.granted = true;
+            await widget.binding.setSurfaceSize(const Size(640, 480));
+            widget.binding.handleAppLifecycleStateChanged(
+              AppLifecycleState.resumed,
+            );
+            await widget.pump();
+            await widget.pump();
+            expect(find.byType(FlutterMap), findsOneWidget);
+            expect(mapRead(), same(initialRead));
+            expect(lockAttempts, attempts);
+            expect(action, findsOneWidget);
+            await widget.binding.setSurfaceSize(null);
+          }
           await widget.pumpWidget(const SizedBox.shrink());
         }
 
@@ -929,7 +1032,10 @@ void main() {
             candidateIdle.complete();
           };
         }
-        final candidate = await confirmationFlow.candidate();
+        final candidateRead = confirmationFlow.candidate();
+        final duplicateRead = competingCreation ? peer.candidate() : null;
+        final candidate = await candidateRead;
+        if (duplicateRead != null) expect(await duplicateRead, same(candidate));
         await candidateBackground;
         expect(candidate, isNotNull);
         if (continueInPlace) {
@@ -973,11 +1079,56 @@ void main() {
         }
         final personalBeforeConfirm = await LocalDbService.db;
         if (continueInPlace) {
+          if (competingCreation) {
+            // Once the admitted body has begun, even a busy error must
+            // unwind with no second proposal, seal or commit.
+            var entered = 0;
+            duringAliasProposal = () async {
+              entered++;
+              throw const PrivateFileHoldBusy();
+            };
+            expect(
+              (await confirmationFlow.confirm(
+                candidate,
+                current: () => true,
+                chooseMethod: (_) async => KakaoLoginMethod.account,
+              )).outcome,
+              ReconfirmationOutcome.wait,
+            );
+            expect(entered, 1);
+            expect(await store.meta(reconfirmationKey), isNull);
+            expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
+            duringAliasProposal = null;
+
+            final hold = await PrivateFiles.holdExclusiveLock(
+              creationScopeLockFile(slotFile),
+            );
+            var current = true;
+            final cancelled = confirmationFlow.confirm(
+              candidate,
+              current: () => current,
+              chooseMethod: (_) async => KakaoLoginMethod.account,
+            );
+            try {
+              await Future.any([firstHoldRefusal.future, cancelled]);
+              expect(firstHoldRefusal.isCompleted, isTrue);
+              current = false;
+              expect((await cancelled).outcome, ReconfirmationOutcome.changed);
+              expect(holdRefusals, 1);
+              expect(await store.meta(reconfirmationKey), isNull);
+            } finally {
+              await hold.release();
+            }
+            holdRefusals = 0;
+            firstHoldRefusal = Completer<void>();
+          }
           final gate = makeGate();
           CommunityWiring.gate = gate;
-          SharingScope.install(SharingStatusService(
-            serverCheck: () async => SharingServerDecision.allowed,
-          ));
+          SharingScope.install(
+            SharingStatusService(
+              serverCheck: () async => SharingServerDecision.allowed,
+            ),
+          );
           AuthControlWiring.invoker = host.invoke;
           AuthControlSharing.bind(
             service: d422,
@@ -1011,6 +1162,9 @@ void main() {
           };
           d422.statusNotice = notice;
           var locksAtStatus = 0;
+          PrivateFileHold? competingHold;
+          Future<ReconfirmationCandidate?>? deferredCandidate;
+          var deferredCandidateFinished = false;
           final closingCloud = Completer<void>();
           final allowCloudClose = Completer<void>();
           Object? latestSharedId, delayedCloseId;
@@ -1042,6 +1196,16 @@ void main() {
           addTearDown(() => databaseFactory = originalFactory);
           d422.onStatus = () async {
             d422.onStatus = null;
+            if (competingCreation) {
+              competingHold = await PrivateFiles.holdExclusiveLock(
+                creationScopeLockFile(slotFile),
+              );
+              addTearDown(() async => await competingHold?.release());
+              deferredCandidate = peer.candidate().then((candidate) {
+                deferredCandidateFinished = true;
+                return candidate;
+              });
+            }
             locksAtStatus = lockAttempts;
             delayedCloseId = latestSharedId;
             expect(delayedCloseId, isNotNull);
@@ -1053,6 +1217,7 @@ void main() {
             final competingConnection = r['value'];
             expect(competingConnection, isNotNull);
             afterCreationRelease = () async {
+              if (exchangeRefusals == 0) return;
               afterCreationRelease = null;
               expect(exchangeRefusals, 1);
               await host.command({
@@ -1062,6 +1227,18 @@ void main() {
               });
             };
           };
+          var bootstrapReady = false;
+          if (competingCreation) {
+            final previousSink = RuntimeDiagnostics.sink;
+            RuntimeDiagnostics.sink = (line) {
+              if (line.contains('"event":"bootstrap"') &&
+                  line.contains('"code":"BootstrapReady"')) {
+                bootstrapReady = true;
+              }
+              previousSink?.call(line);
+            };
+            addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+          }
           final pendingOutcome = confirmationFlow.confirm(
             candidate,
             current: () => true,
@@ -1085,8 +1262,31 @@ void main() {
           } finally {
             allowCloudClose.complete();
           }
+          if (competingCreation) {
+            await Future.any([firstHoldRefusal.future, pendingOutcome]);
+            expect(firstHoldRefusal.isCompleted, isTrue);
+            final hold = competingHold!;
+            try {
+              // Start timing at the first actual Kotlin refusal, after the
+              // status response and after the read DB has closed.
+              await Future<void>.delayed(const Duration(milliseconds: 3600));
+              await hold.verify();
+              expect(holdRefusals, greaterThan(1));
+              expect(exchangeRefusals, 0);
+              expect(deferredCandidateFinished, isFalse);
+              expect(await store.meta(reconfirmationKey), isNull);
+            } finally {
+              await hold.release();
+              competingHold = null;
+            }
+          }
           final outcome = await pendingOutcome;
           expect(outcome.outcome, ReconfirmationOutcome.saved);
+          if (competingCreation) {
+            expect(deferredCandidate, isNotNull);
+            expect(await deferredCandidate, isNull);
+            expect(bootstrapReady, isTrue);
+          }
           expect(exchangeRefusals, 1);
           expect(jsonDecode((await store.meta('client_notice'))!), notice);
           expect((await store.leaseRow('upload'))?['owner'], uploadOwner);
@@ -1631,7 +1831,13 @@ void main() {
         ? '$flow reaches Ready and uploads on the same store'
         : '$flow keeps the pin and D across a new process';
     const timeout = Timeout(Duration(minutes: 3));
-    if (liveContext && !continueInPlace) {
+    if (competingCreation) {
+      test(
+        'D422 S20 waits for a competing creation hold then reaches Ready and uploads',
+        run,
+        timeout: timeout,
+      );
+    } else if (liveContext && !continueInPlace) {
       testWidgets(name, (tester) async {
         try {
           await tester.runAsync(() => run(tester));

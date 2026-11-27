@@ -122,6 +122,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     with WidgetsBindingObserver {
   final MapController _mapController = MapController();
   final ScrollController _pageScrollController = ScrollController();
+  // Location can arrive on browser return and switch the map out of its empty
+  // layout. Keep the card's candidate read and open route across that move.
+  final _reconfirmationCardKey = GlobalKey();
   ReportMapPayload? _payload;
   int _loadSeq = 0;
   Timer? _viewportTimer;
@@ -1293,6 +1296,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   Widget _buildCommunityEntry(bool compact) => Selector<CommunityGate?, bool>(
     selector: (_, gate) => gate?.canEnter ?? false,
     builder: (context, sharingActive, _) => SharingReconfirmationCard(
+      key: _reconfirmationCardKey,
       fallback: sharingActive
           ? MapCommunityMapButton(
               compact: compact,
