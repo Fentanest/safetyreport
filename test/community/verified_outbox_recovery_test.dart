@@ -16,6 +16,8 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/community/v3/legacy_outbox.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
@@ -170,6 +172,73 @@ void main() {
   );
 
   test(
+    'banner excludes the sealed event and retains live and completed evidence',
+    () async {
+      await seed(count: 4);
+      await store.db.update('source_journal', {'project_namespace': u.kNs});
+      final live = (await store.db.query(
+        'source_journal',
+        where: "event_id='blocked-0'",
+      )).single;
+      await store.db.update(
+        'report_latest',
+        {'event_id': 'stored-3'},
+        where:
+            "source_report_id=(SELECT source_report_id FROM source_journal WHERE event_id='stored-3')",
+      );
+      expect(await gate.pendingUploads(), 3);
+      const ownerId = 'synthetic-owner';
+      final legacy = LegacyOutbox(
+        db: store.db,
+        scope: LegacyScope(
+          owner: ownerId,
+          dataset: dataset,
+          local: live['local_dataset_id'] as String,
+          fingerprint: context['contributor_fingerprint'] as String,
+          binding: {
+            for (final key in [
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+            ])
+              key: context[key],
+          },
+        ),
+        sqlState: (tx, scope) => SqlV3State(tx, scope),
+        current: (_) async => true,
+      );
+      await store.setMeta('v3_activation:$ownerId/$dataset', '{}');
+      await legacy.initialize();
+      final sealed =
+          (await store.db.rawQuery(
+                "SELECT rowid FROM outbox WHERE event_id='blocked-0'",
+              )).single['rowid']
+              as int;
+      expect(await legacy.process(sealed), 'sealed');
+      expect(await gate.pendingUploads(), 2);
+      expect(
+        (await store.db.query(
+          'outbox',
+          where: "event_id='blocked-0'",
+        )).single['state'],
+        'blocked',
+      );
+      // Reuse the physical rowid for a different event. Only its own
+      // disposition can remove the new event from the banner.
+      final newRow = (await store.db.query(
+        'outbox',
+        where: "event_id='blocked-1'",
+      )).single;
+      await store.db.delete(
+        'outbox',
+        where: "event_id IN ('blocked-0','blocked-1')",
+      );
+      await store.db.insert('outbox', {...newRow, 'rowid': sealed});
+      expect(await gate.pendingUploads(), 2);
+    },
+  );
+
+  test(
     '851 blocked latest events recover on verified status and drain with real ACK handling',
     () async {
       await seed(count: 851);
@@ -247,7 +316,8 @@ void main() {
           200,
         );
       });
-      final uploader = CommunityUploader(sharing: AllowedSharing(),
+      final uploader = CommunityUploader(
+        sharing: AllowedSharing(),
         gate: u.FakeGate(),
         tokens: u.FakeTokens(),
         appMode: () async => AppMode.standalone,

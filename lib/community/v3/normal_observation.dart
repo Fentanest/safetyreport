@@ -28,6 +28,14 @@ List<Object?> normalJournalArgs(ShareUploadScope scope) => [
   scope.consentGrantId,
 ];
 
+const _bindingKeys = ['connection_id', 'consent_grant_id', 'writer_epoch'];
+
+bool sameNormalBinding(Map evidence, Map current) => _bindingKeys.every(
+  (key) => current[key] != null && evidence[key] == current[key],
+);
+
+const fineEstimateResendTrigger = 'fine_estimate_resend';
+
 /// Hashes and original observation facts only; raw JSON remains in personal DB.
 class NormalObservation {
   const NormalObservation._({
@@ -40,9 +48,13 @@ class NormalObservation {
     required this.trigger,
     required this.binding,
     required this.rawMetadata,
+    required this.clientObservationSha,
   });
   final String sourceId, eventId, rawSha, supplementSha, capturedAt, trigger;
   final int revision;
+  // The normal wire omits the comparison observation except on explicit
+  // estimate resends, where it is part of what must actually be stored.
+  final String? clientObservationSha;
   final Map<String, Object?> binding;
 
   // The legacy ACK projection contains hashes only. Full observations retain
@@ -66,10 +78,7 @@ class NormalObservation {
         supplementSha is! String) {
       return null;
     }
-    final binding = {
-      for (final key in ['connection_id', 'consent_grant_id', 'writer_epoch'])
-        key: row[key],
-    };
+    final binding = {for (final key in _bindingKeys) key: row[key]};
     final marker = row['raw_compact_type'];
     final fetchedAt = row['raw_fetched_at'], rawSource = row['raw_source'];
     final ({String fetchedAt, String source})? rawMetadata;
@@ -103,6 +112,9 @@ class NormalObservation {
       trigger: trigger,
       binding: binding,
       rawMetadata: rawMetadata,
+      clientObservationSha: trigger == fineEstimateResendTrigger
+          ? row['payload_sha256'] as String?
+          : null,
     );
   }
 }
@@ -132,7 +144,7 @@ const _journalSupplementSha =
 
 const normalObservationColumns =
     '''j.event_id,j.source_report_id,j.source_revision,
-  j.captured_at,j.capture_trigger,j.connection_id,j.consent_grant_id,j.writer_epoch,
+  j.captured_at,j.capture_trigger,j.payload_sha256,j.connection_id,j.consent_grant_id,j.writer_epoch,
   json_type($_journalRaw,'\$.compact') raw_compact_type,
   $_journalRawSha raw_sha256,
   json_extract($_journalRaw,'\$.raw.fetched_at') raw_fetched_at,
@@ -195,11 +207,13 @@ Future<bool> matchesNormalJournalLineage(
   String eventId, {
   int? revision,
   bool requireSavedOrigin = false,
+  Map<String, Object?>? requiredBinding,
 }) async {
   final origin = await db.rawQuery(
     '''SELECT j.source_revision FROM source_journal j WHERE $normalJournalScope
     AND j.event_id=? AND j.source_report_id=? AND j.source_revision<=?
     AND (? IS NULL OR j.source_revision=?)
+    ${requiredBinding == null ? '' : 'AND j.connection_id=? AND j.writer_epoch=?'}
     ${requireSavedOrigin ? "AND j.personal_save_state='saved' AND j.blocked_reason IS NULL AND $_journalRawSha=? AND $_journalSupplementSha=?" : ''}''',
     [
       ...normalJournalArgs(scope),
@@ -208,6 +222,10 @@ Future<bool> matchesNormalJournalLineage(
       observation.revision,
       revision,
       revision,
+      if (requiredBinding != null) ...[
+        requiredBinding['connection_id'],
+        requiredBinding['writer_epoch'],
+      ],
       if (requireSavedOrigin) ...[
         observation.rawSha,
         observation.supplementSha,
@@ -219,7 +237,8 @@ Future<bool> matchesNormalJournalLineage(
     '''SELECT 1 FROM source_journal j WHERE
     $normalJournalScope AND j.source_report_id=? AND j.source_revision>?
     AND j.source_revision<=? AND j.personal_save_state<>'failed'
-    AND ($_journalRawSha IS NOT ? OR $_journalSupplementSha IS NOT ?) LIMIT 1''',
+    AND ($_journalRawSha IS NOT ? OR $_journalSupplementSha IS NOT ?
+    ${requiredBinding == null ? '' : 'OR j.connection_id IS NOT ? OR j.writer_epoch IS NOT ?'}) LIMIT 1''',
     [
       ...normalJournalArgs(scope),
       observation.sourceId,
@@ -227,6 +246,10 @@ Future<bool> matchesNormalJournalLineage(
       observation.revision,
       observation.rawSha,
       observation.supplementSha,
+      if (requiredBinding != null) ...[
+        requiredBinding['connection_id'],
+        requiredBinding['writer_epoch'],
+      ],
     ],
   );
   return rows.isEmpty;
@@ -241,6 +264,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
   required NormalObservation observation,
   bool reuploadRequired = false,
   bool excluded = false,
+  Map<String, Object?>? requiredBinding,
+  int? minimumJournalRevision,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -251,6 +276,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
       event['source_report_id'] != observation.sourceId ||
       (event['raw'] as Map)['sha256'] != observation.rawSha ||
       event['supplement_sha256'] != observation.supplementSha ||
+      !_matchesClientObservation(observation, event) ||
       event['source_revision'] != head?['revision']) {
     return null;
   }
@@ -267,7 +293,23 @@ Future<Map<String, Object?>?> normalCompletionReference({
   }
   final witness = await state.read('observation:$id');
   final journalId = witness?['journal_event_id'];
-  if (journalId is! String) return null;
+  final journalRevision = witness?['journal_revision'];
+  if (journalId is! String ||
+      journalRevision is! int ||
+      (minimumJournalRevision != null &&
+          journalRevision < minimumJournalRevision) ||
+      (requiredBinding != null &&
+          !await matchesNormalJournalLineage(
+            db,
+            scope,
+            observation,
+            journalId,
+            revision: journalRevision,
+            requireSavedOrigin: true,
+            requiredBinding: requiredBinding,
+          ))) {
+    return null;
+  }
   // The old producer's namespace/owner/dataset/local/grant must be evidenced,
   // not filled in from today's status. Exact binding is allowed to be older.
   final journal = await db.rawQuery(
@@ -305,6 +347,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
         original['source_report_id'] != observation.sourceId ||
         (original['raw'] as Map?)?['sha256'] != observation.rawSha ||
         original['supplement_sha256'] != observation.supplementSha ||
+        !_matchesClientObservation(observation, original) ||
         original['source_revision'] != event['source_revision']) {
       return null;
     }
@@ -358,6 +401,21 @@ Future<Map<String, Object?>?> normalCompletionReference({
         recovered['request_id'] != batch['request_id']) {
       return null;
     }
+    if (observation.clientObservationSha != null) {
+      final events = batch['events'];
+      if (events is! List ||
+          events
+                  .whereType<Map>()
+                  .where(
+                    (e) =>
+                        e['event_id'] == id &&
+                        _matchesClientObservation(observation, e),
+                  )
+                  .length !=
+              1) {
+        return null;
+      }
+    }
     binding = compactV3Binding(batch);
     receipt = validatedRecoveredReceipt(batch, recovered, id);
     if (receipt == null) return null;
@@ -367,7 +425,9 @@ Future<Map<String, Object?>?> normalCompletionReference({
     digest = recovered['request_digest'] as String?;
   }
   final content = receipt?['content'];
-  if (binding['consent_grant_id'] != scope.consentGrantId ||
+  if ((requiredBinding != null &&
+          !sameNormalBinding(binding, requiredBinding)) ||
+      binding['consent_grant_id'] != scope.consentGrantId ||
       requestId == null ||
       digest == null ||
       receipt?['_validated'] != true ||
@@ -400,6 +460,10 @@ Future<Map<String, Object?>?> normalCompletionReference({
   };
 }
 
+bool _matchesClientObservation(NormalObservation observation, Map event) =>
+    observation.clientObservationSha == null ||
+    event['client_observation_sha256'] == observation.clientObservationSha;
+
 Future<bool> validateNormalCompletionReference({
   required DatabaseExecutor db,
   required V3State state,
@@ -408,6 +472,8 @@ Future<bool> validateNormalCompletionReference({
   required Map<String, Object?> reference,
   bool reuploadRequired = false,
   bool excluded = false,
+  Map<String, Object?>? requiredBinding,
+  int? minimumJournalRevision,
 }) async {
   final live = await normalCompletionReference(
     db: db,

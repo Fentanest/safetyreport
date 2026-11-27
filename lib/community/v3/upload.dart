@@ -277,7 +277,10 @@ class V3Upload {
         h != null &&
         h['content'] == content &&
         h['binding'] == bindingHash &&
-        h['event'] is Map) {
+        h['event'] is Map &&
+        (rawEvent['client_observation_sha256'] == null ||
+            (h['event'] as Map)['client_observation_sha256'] ==
+                rawEvent['client_observation_sha256'])) {
       if (revisionOverride != null && h['revision'] != revisionOverride) {
         throw StateError('campaign_head_revision_mismatch');
       }
@@ -1707,6 +1710,8 @@ class V3Upload {
           'source_revision': e['source_revision'],
           'raw': {'sha256': (e['raw'] as Map)['sha256']},
           'supplement_sha256': e['supplement_sha256'],
+          if (e['client_observation_sha256'] != null)
+            'client_observation_sha256': e['client_observation_sha256'],
         },
         'request_id': body['request_id'],
         'request_digest': v3HashForRequest(body),

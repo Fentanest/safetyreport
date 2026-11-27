@@ -169,6 +169,8 @@ class NormalSourceFixture {
     String text, {
     bool saved = true,
     Map<String, Object?>? adapterInput,
+    String trigger = 'realtime',
+    bool force = false,
   }) async {
     final sourceId = id(index);
     now = now.add(const Duration(seconds: 3));
@@ -193,7 +195,8 @@ class NormalSourceFixture {
     final result = await capture(
       adapterInput ?? legacy.adapter('처리완료'),
       sourceReportId: sourceId,
-      trigger: 'realtime',
+      trigger: trigger,
+      force: force,
       store: store,
       scope: await UploadScope.read(
         projectNamespace: scope.projectNamespace,

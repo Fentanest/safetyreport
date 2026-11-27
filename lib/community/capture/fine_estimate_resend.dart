@@ -9,15 +9,26 @@
 // capture 실패 등) 커서를 남겨 다음 실행이 이어간다. Client 모드는 PC 서버가 올리므로 호출하지
 // 않는다(ReportProvider 쪽에서 Standalone 일 때만 부른다).
 
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
 
+import '../../services/app_storage_scope.dart';
 import '../../services/community_auth_config.dart';
+import '../../services/community_auth_service.dart';
 import '../../services/fine_estimate.dart' as fine_estimate;
 import '../../services/law_values.dart';
 import '../../services/local_db_service.dart';
 import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
 import '../sharing/sharing_status.dart';
+import '../upload/share_upload_service.dart';
+import '../v3/capability.dart';
+import '../v3/normal_observation.dart';
+import '../v3/normal_personal_commit.dart';
+import '../v3/persistence.dart';
+import '../v3/wire.dart';
+import '../ownership/upload_gate.dart';
 import '../upload_hooks.dart';
 import 'community_capture.dart';
 import 'original_observation_scope.dart';
@@ -28,7 +39,8 @@ import 'original_observation_scope.dart';
 class SharingOriginUnavailable implements Exception {
   const SharingOriginUnavailable();
   @override
-  String toString() => 'SharingOriginUnavailable(local_capture_origin_unavailable)';
+  String toString() =>
+      'SharingOriginUnavailable(local_capture_origin_unavailable)';
 }
 
 /// 재해석할 최신 관측의 개인 저장이 아직 확인되지 않았다(pending/failed). 공유 재전송은
@@ -68,7 +80,7 @@ Future<CaptureResult> _resendCapture(
     adapterInputFromResendRow(row),
     scope: scope,
     sourceReportId: id,
-    trigger: 'fine_estimate_resend',
+    trigger: fineEstimateResendTrigger,
     store: s,
     beforeWrite: (tx) async {
       await SyncOperationAdmission.checkOwnership(executor: tx);
@@ -137,7 +149,8 @@ Future<CaptureResult?> refreshFineEstimateFor(
   final ctx = await s.activeContext();
   // 값 대조는 전송 담당과 같은 helper로 한다. 현재 context 관측이 원본 grant
   // 범위와 값으로 같을 때만 재해석한다.
-  final scopeSame = ctx != null &&
+  final scopeSame =
+      ctx != null &&
       sameGrantObservationScope(
         observation: {
           'local_dataset_id': await s.localDatasetId(),
@@ -194,6 +207,72 @@ Future<CaptureResult?> refreshFineEstimateFor(
   return cap;
 }
 
+Future<bool> _resendUsesV3(
+  CommunityStore store,
+  String dataset,
+  String? sessionOwner,
+) async {
+  if (isStagingBuild ||
+      (sessionOwner != null &&
+          await store.meta('v3_activation:$sessionOwner/$dataset') != null)) {
+    return true;
+  }
+  final status = await store.meta('ingest_status');
+  return resolveV3Activation(
+        isStagingBuild: false,
+        liveStatus: status == null
+            ? null
+            : (jsonDecode(status) as Map).cast<String, Object?>(),
+        bundledAdvertiseV3: kBundledAdvertiseV3,
+      ) ==
+      V3Activation.v3;
+}
+
+Future<bool> _hasCurrentV3ResendReceipt(
+  CommunityStore store,
+  ShareUploadScope scope,
+  Map<String, Object?> binding,
+  String id,
+  OwnershipLocalRules? rules,
+) async {
+  return store.transaction((tx) async {
+    final observation = await readNormalObservation(tx, scope, id);
+    if (observation == null ||
+        observation.trigger != fineEstimateResendTrigger ||
+        observation.clientObservationSha == null ||
+        !sameNormalBinding(observation.binding, binding) ||
+        (await tx.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
+        )).isEmpty) {
+      return false;
+    }
+    final reference = await normalCompletionReference(
+      db: tx,
+      state: SqlV3State.readOnly(
+        tx,
+        v3StateScope(
+          owner: scope.ownerId,
+          dataset: scope.datasetKey,
+          local: scope.localDatasetId,
+        ),
+      ),
+      scope: scope,
+      observation: observation,
+      excluded: rules?.holds(id) ?? false,
+      reuploadRequired: rules?.owed.containsKey(v3SourceKey(id)) ?? false,
+      requiredBinding: binding,
+      minimumJournalRevision: observation.revision,
+    );
+    return reference != null &&
+        await matchesPersonalObservation(
+          await LocalDbService.db,
+          observation,
+          journal: tx,
+          scope: scope,
+        );
+  });
+}
+
 /// 이미 이 (rule_version, parser_version) 로 끝났으면 바로 반환(0). 아니면 ID 오름차순으로
 /// 기존에 한 번이라도 적격 캡처된 신고(`report_latest`)를 훑어 capture() 를 다시 돌린다.
 /// 반환값 = 새 이벤트를 만든(=payload 가 바뀐) 신고 수.
@@ -242,16 +321,46 @@ Future<int> resendFineEstimateIfNeeded({
     'contributor_fingerprint': owner,
     'consent_grant_id': grant,
   };
-  final target = _targetVersion();
+  final ns = projectNamespaceOverride ?? _projectNamespace();
+  final datasetId = await s.localDatasetId();
+  final sessionOwner = await CommunityAuthService.instance.sessionUserId();
+  final v3 = await _resendUsesV3(s, dataset, sessionOwner);
+  if (v3 &&
+      (ctx == null ||
+          sessionOwner == null ||
+          normalContributor(sessionOwner) != owner ||
+          !sameGrantObservationScope(
+            observation: {...ctx, 'local_dataset_id': datasetId},
+            localDatasetId: datasetId,
+            context: expectedContext,
+          ))) {
+    return 0;
+  }
+  final v3Scope = v3
+      ? ShareUploadScope(
+          projectNamespace: ns,
+          ownerId: sessionOwner!,
+          datasetKey: dataset,
+          localDatasetId: datasetId,
+          consentGrantId: grant,
+        )
+      : null;
+  final target =
+      _targetVersion() +
+      (v3Scope == null
+          ? ''
+          : '|v3:${v3Hash([normalObligationScope(v3Scope), ctx!['connection_id'], ctx['writer_epoch']])}');
   if (await s.meta(_metaDoneKey) == target) return 0;
+  final rules = v3Scope == null
+      ? null
+      : await (await OwnershipUploadGate.forStore(s))?.localRules();
 
   // Keep the personal DB file alive while the shared sync lease covers the snapshot.
   return LocalDbService.runBackgroundWork(
     () => SyncOperationAdmission.run(
       () async {
         var resent = 0;
-        final ns = projectNamespaceOverride ?? _projectNamespace();
-        final datasetId = await s.localDatasetId();
+        var uploadWaiting = false;
         final cursorVersion = await s.meta(_metaCursorVersionKey);
         var afterId = cursorVersion == target
             ? (await s.meta(_metaCursorKey) ?? '')
@@ -315,6 +424,10 @@ Future<int> resendFineEstimateIfNeeded({
               }
               try {
                 final live = await s.activeContext();
+                if (v3Scope != null &&
+                    (live == null || !sameNormalBinding(live, ctx!))) {
+                  throw const UploadScopeChanged();
+                }
                 final cap = await _resendCapture(
                   s,
                   id,
@@ -329,6 +442,29 @@ Future<int> resendFineEstimateIfNeeded({
                       : await UploadScope.read(projectNamespace: ns, store: s),
                 );
                 if (cap.eventId != null) resent++;
+                if (v3Scope != null) {
+                  // An unchanged capture can be the already-persisted retry
+                  // from an interrupted scan or an older enqueue-only build.
+                  final latest = await s.db.rawQuery(
+                    'SELECT capture_trigger FROM source_journal j '
+                    'WHERE $normalJournalScope AND j.source_report_id=? '
+                    'ORDER BY j.source_revision DESC LIMIT 1',
+                    [...normalJournalArgs(v3Scope), id],
+                  );
+                  if ((cap.eventId != null ||
+                          latest.firstOrNull?['capture_trigger'] ==
+                              fineEstimateResendTrigger) &&
+                      !await _hasCurrentV3ResendReceipt(
+                        s,
+                        v3Scope,
+                        ctx!,
+                        id,
+                        rules,
+                      )) {
+                    heldFrom ??= afterId;
+                    uploadWaiting = true;
+                  }
+                }
               } catch (_) {
                 // 이 신고에서 멈춘다 — 다음 실행이 같은 커서(이 ID 이전)부터 다시 본다.
                 // 오류는 삼키지 않고 호출자에게 낸다.
@@ -350,10 +486,25 @@ Future<int> resendFineEstimateIfNeeded({
         } else {
           await s.transaction((tx) async {
             await SyncOperationAdmission.checkOwnership(executor: tx);
+            if (v3Scope != null) {
+              final current = await s.activeContext(tx);
+              if (current == null ||
+                  !sameNormalBinding(current, ctx!) ||
+                  !sameGrantObservationScope(
+                    observation: {
+                      ...current,
+                      'local_dataset_id': await s.meta('local_dataset_id', tx),
+                    },
+                    localDatasetId: datasetId,
+                    context: expectedContext,
+                  )) {
+                throw const UploadScopeChanged();
+              }
+            }
             await s.setMeta(_metaDoneKey, target, tx);
           });
         }
-        if (resent > 0) {
+        if (resent > 0 || uploadWaiting) {
           CommunityUploadHooks.wakeUploadNow('fine_estimate_resend');
         }
         return resent;

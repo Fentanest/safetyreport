@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../capture/rebuild_helpers.dart' show mergeNormalRebuildStaging;
 import 'normal_personal_commit.dart';
 import 'package:sqflite/sqflite.dart';
@@ -106,7 +108,10 @@ class NormalCaptureBridge {
         AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
         AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
         AND newer.source_revision>j.source_revision)
-      AND NOT EXISTS(SELECT 1 FROM v3_client_state link WHERE link.scope=? AND link.key=?||j.event_id)
+      AND NOT EXISTS(SELECT 1 FROM v3_client_state link
+        WHERE link.scope=? AND link.key=?||j.event_id
+          AND (j.capture_trigger<>'fine_estimate_resend'
+            OR json_extract(link.value,'\$.client_observation_sha256')=j.payload_sha256))
       ORDER BY r.key IS NOT NULL, j.source_revision $order LIMIT ?''',
       [
         state.scope,
@@ -306,7 +311,13 @@ class NormalCaptureBridge {
             continue;
           }
           final key = '$linkPrefix$eventId';
-          if (await durable.read(key) != null) continue;
+          final oldLink = await durable.read(key);
+          if (oldLink != null &&
+              (observation?.clientObservationSha == null ||
+                  oldLink['client_observation_sha256'] ==
+                      observation!.clientObservationSha)) {
+            continue;
+          }
           if (observation == null ||
               reason != null ||
               !await _samePersonal(tx, observation)) {
@@ -334,6 +345,8 @@ class NormalCaptureBridge {
           final Map<String, Object?> link = {
             ...normalCaptureLinkObservationFields(observation),
             'scope': normalObligationScope(scope),
+            if (observation.clientObservationSha != null)
+              'client_observation_sha256': observation.clientObservationSha,
           };
           if (complete != null) {
             await durable.write(completionKey(observation.sourceId), complete);
@@ -506,7 +519,9 @@ class NormalCaptureBridge {
       if (await state.read(retryKey) != null) {
         await _write((tx) => stateIn(tx).remove(retryKey));
       }
-      return v3ReadyInput(id, snapshot, DateTime.now());
+      if (observation.clientObservationSha == null) {
+        return v3ReadyInput(id, snapshot, DateTime.now());
+      }
     }
     final input = v3ReadyInput(
       id,
@@ -518,10 +533,16 @@ class NormalCaptureBridge {
       'consent_grant_id',
       'writer_epoch',
     ].every((key) => observation.binding[key] == context[key]);
+    final comparison = observation.clientObservationSha == null
+        ? const <String, Object?>{}
+        : await _resendComparison(observation);
     return {
       ...input,
+      ...comparison,
       'metadata': {
-        'collection_purpose': sameBinding ? 'sync' : 'recovery',
+        'collection_purpose': sameBinding && comparison.isEmpty
+            ? 'sync'
+            : 'recovery',
         'freshly_fetched':
             sameBinding &&
             {'realtime', 'rebuild'}.contains(observation.trigger),
@@ -529,6 +550,36 @@ class NormalCaptureBridge {
         'collected_at': (snapshot['raw'] as Map)['fetched_at'],
       },
     };
+  }
+
+  Future<Map<String, Object?>> _resendComparison(
+    NormalObservation observation,
+  ) async {
+    final rows = await queue.db.query(
+      'source_journal',
+      columns: ['payload_json'],
+      where: 'event_id=?',
+      whereArgs: [observation.eventId],
+    );
+    if (rows.isNotEmpty) {
+      try {
+        final payload = jsonDecode(rows.single['payload_json'] as String);
+        if (payload is Map &&
+            v3Hash(payload) == observation.clientObservationSha) {
+          return {
+            'client_observation': payload,
+            'client_observation_sha256': observation.clientObservationSha,
+          };
+        }
+      } on FormatException {
+        // An invalid comparison cannot satisfy the resend.
+      }
+    }
+    throw const V3Failure(
+      'normal_observation_changed',
+      reason: 'resend_comparison_unavailable',
+      retryable: true,
+    );
   }
 
   Future<Map<String, Object?>?> journalEvidence(
@@ -539,6 +590,10 @@ class NormalCaptureBridge {
       scope,
       input['source_report_id'] as String,
     );
+    if (observation?.clientObservationSha !=
+        input['client_observation_sha256']) {
+      throw StateError('unresolved');
+    }
     if (observation == null ||
         observation.rawSha != (input['raw'] as Map)['sha256'] ||
         observation.supplementSha != input['supplement_sha256']) {

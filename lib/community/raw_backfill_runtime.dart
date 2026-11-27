@@ -46,7 +46,10 @@ import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
 import 'upload/share_upload_service.dart';
+import 'ownership/upload_gate.dart';
 import 'v3/normal_observation.dart';
+import 'v3/normal_personal_commit.dart';
+import 'v3/wire.dart' show v3SourceKey;
 import 'v3/persistence.dart';
 
 const _answered = ['수용', '일부수용', '불수용', '답변완료', '기타'];
@@ -1306,32 +1309,6 @@ class RawBackfillRuntimeBackend
     final ids = events.toSet().toList();
     if (ids.isEmpty) return;
     await check();
-    final scope = activeScope!;
-    final owner = await CommunityAuthService.instance.sessionUserId();
-    final normalScope =
-        owner != null &&
-            normalContributor(owner) == scope['contributor_fingerprint'] &&
-            (await store.db.rawQuery(
-              "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
-            )).isNotEmpty
-        ? ShareUploadScope(
-            projectNamespace: namespace,
-            ownerId: owner,
-            datasetKey: scope['dataset_key'] as String,
-            localDatasetId: scope['local_dataset_id'] as String,
-            consentGrantId: scope['consent_grant_id'] as String,
-          )
-        : null;
-    final normalState = normalScope == null
-        ? null
-        : SqlV3State.readOnly(
-            store.db,
-            v3StateScope(
-              owner: normalScope.ownerId,
-              dataset: normalScope.datasetKey,
-              local: normalScope.localDatasetId,
-            ),
-          );
     for (var i = 0; i < ids.length; i += 400) {
       await check();
       final part = ids.sublist(i, math.min(ids.length, i + 400));
@@ -1349,7 +1326,7 @@ class RawBackfillRuntimeBackend
       final journal = {
         for (final r in await store.db.query(
           'source_journal',
-          columns: ['event_id', 'ack_status', 'source_report_id'],
+          columns: ['event_id', 'ack_status'],
           where: 'event_id IN ($marks)',
           whereArgs: part,
         ))
@@ -1366,30 +1343,6 @@ class RawBackfillRuntimeBackend
       };
       for (final e in part) {
         final row = journal[e];
-        if (normalScope != null &&
-            normalState != null &&
-            row != null &&
-            !stored.contains(e)) {
-          // Ordinary sharing uses its own event ID. Only the verified, current
-          // observation for this exact journal event can settle the backfill.
-          final observation = await readNormalObservation(
-            store.db,
-            normalScope,
-            row['source_report_id'] as String,
-          );
-          if (observation != null &&
-              observation.eventId == e &&
-              await normalCompletionReference(
-                    db: store.db,
-                    state: normalState,
-                    scope: normalScope,
-                    observation: observation,
-                  ) !=
-                  null) {
-            _receipts[e] = 'stored';
-            continue;
-          }
-        }
         _receipts[e] = _judgeReceipt(
           stored.contains(e),
           row != null,
@@ -1416,7 +1369,95 @@ class RawBackfillRuntimeBackend
   Future<String> receipt(String id, String event) async {
     await check();
     if (!_receipts.containsKey(event)) await prefetchReceipts([event]);
-    return _receipts.remove(event)!;
+    final legacy = _receipts.remove(event)!;
+    if (legacy == 'stored') return legacy;
+    final stored = await _hasV3Receipt(id, event);
+    await check();
+    return stored ? 'stored' : legacy;
+  }
+
+  Future<bool> _hasV3Receipt(String id, String event) async {
+    final current = activeScope!;
+    final owner = await CommunityAuthService.instance.sessionUserId();
+    if (owner == null ||
+        normalContributor(owner) != current['contributor_fingerprint'] ||
+        (await store.db.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
+        )).isEmpty) {
+      return false;
+    }
+    final share = ShareUploadScope(
+      projectNamespace: namespace,
+      ownerId: owner,
+      datasetKey: current['dataset_key'] as String,
+      localDatasetId: current['local_dataset_id'] as String,
+      consentGrantId: current['consent_grant_id'] as String,
+    );
+    final stateScope = v3StateScope(
+      owner: owner,
+      dataset: share.datasetKey,
+      local: share.localDatasetId,
+    );
+    if (await SqlV3State.readOnly(store.db, stateScope).read('head:$id') == null) {
+      return false;
+    }
+    final loaded = await loadStoredRawSnapshot(id);
+    final snapshot = loaded.snapshot;
+    if (loaded.state != RawSnapshotState.ready || snapshot == null) return false;
+    final rules = await (await OwnershipUploadGate.forStore(store))?.localRules();
+    return store.transaction((tx) async {
+      final observation = await readNormalObservation(tx, share, id);
+      if (observation == null ||
+          !sameNormalBinding(observation.binding, current) ||
+          observation.rawSha != (snapshot['raw'] as Map)['sha256'] ||
+          observation.supplementSha != snapshot['supplement_sha256']) {
+        return false;
+      }
+      int? minimumOrigin;
+      if (observation.eventId != event) {
+        // A superseded 2.7.5 item can follow a newer event only within the
+        // same uninterrupted, saved observation of these exact bytes.
+        final rows = await tx.rawQuery(
+          '''SELECT $normalObservationColumns FROM source_journal j
+            WHERE $normalJournalScope AND j.event_id=? AND j.source_report_id=?
+              AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
+              AND (j.capture_trigger='raw_backfill' OR substr(j.capture_trigger,1,13)='raw_backfill:')''',
+          [...normalJournalArgs(share), event, id],
+        );
+        final queued = rows.isEmpty ? null : NormalObservation.tryRead(rows.single);
+        if (queued == null ||
+            !sameNormalBinding(queued.binding, current) ||
+            !await matchesNormalJournalLineage(
+              tx,
+              share,
+              observation,
+              event,
+              requireSavedOrigin: true,
+              requiredBinding: current,
+            )) {
+          return false;
+        }
+        minimumOrigin = queued.revision;
+      }
+      final state = SqlV3State.readOnly(tx, stateScope);
+      final reference = await normalCompletionReference(
+        db: tx,
+        state: state,
+        scope: share,
+        observation: observation,
+        excluded: rules?.holds(id) ?? false,
+        reuploadRequired: rules?.owed.containsKey(v3SourceKey(id)) ?? false,
+        requiredBinding: current,
+        minimumJournalRevision: minimumOrigin,
+      );
+      return reference != null &&
+          await matchesPersonalObservation(
+            await LocalDbService.db,
+            observation,
+            journal: tx,
+            scope: share,
+          );
+    });
   }
 
   @override
