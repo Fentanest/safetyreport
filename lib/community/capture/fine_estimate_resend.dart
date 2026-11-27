@@ -235,6 +235,7 @@ Future<bool> _hasCurrentV3ResendReceipt(
   String id,
   OwnershipLocalRules? rules,
 ) async {
+  final personal = await LocalDbService.db;
   return store.transaction((tx) async {
     final observation = await readNormalObservation(tx, scope, id);
     if (observation == null ||
@@ -265,7 +266,7 @@ Future<bool> _hasCurrentV3ResendReceipt(
     );
     return reference != null &&
         await matchesPersonalObservation(
-          await LocalDbService.db,
+          personal,
           observation,
           journal: tx,
           scope: scope,

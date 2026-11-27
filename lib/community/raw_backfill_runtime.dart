@@ -1405,6 +1405,7 @@ class RawBackfillRuntimeBackend
     final snapshot = loaded.snapshot;
     if (loaded.state != RawSnapshotState.ready || snapshot == null) return false;
     final rules = await (await OwnershipUploadGate.forStore(store))?.localRules();
+    final personal = await LocalDbService.db;
     return store.transaction((tx) async {
       final observation = await readNormalObservation(tx, share, id);
       if (observation == null ||
@@ -1452,7 +1453,7 @@ class RawBackfillRuntimeBackend
       );
       return reference != null &&
           await matchesPersonalObservation(
-            await LocalDbService.db,
+            personal,
             observation,
             journal: tx,
             scope: share,
