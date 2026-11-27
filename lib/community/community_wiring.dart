@@ -54,17 +54,31 @@ class LiveGateCheck
       gate.canEnter ? gate.lastStatus?.fingerprint : null;
   LiveGateCheck(this.gate);
   final CommunityGate gate;
+  String? _blockedState;
+
+  SharingServerDecision get writerDecision {
+    if (gate.writerSuperseded || gate.writerConnectionBlockCode != null) {
+      return SharingServerDecision.denied;
+    }
+    return gate.writerConnectionDelayed
+        ? SharingServerDecision.unknown
+        : SharingServerDecision.allowed;
+  }
 
   @override
-  Future<bool> requireFresh() async =>
-      (await gate.requireFreshSharing()).canEnter;
+  Future<bool> requireFresh() async {
+    // Some writer and reconfirmation holds exist only in this sharing verdict.
+    final verified = await gate.requireFreshSharing();
+    _blockedState = !verified.canEnter
+        ? verified.state
+        : gate.writerSuperseded
+        ? 'writer_superseded'
+        : gate.writerConnectionBlockCode;
+    return _blockedState == null;
+  }
 
   @override
-  String? get blockedState => gate.writerSuperseded
-      ? 'writer_superseded'
-      : gate.canEnter
-      ? gate.writerConnectionBlockCode
-      : gate.state.state;
+  String? get blockedState => _blockedState;
 
   @override
   void invalidate(String reason) => gate.invalidate(reason);
@@ -238,6 +252,7 @@ class CommunityWiring {
       }
     }
 
+    final liveGateCheck = LiveGateCheck(communityGate);
     void installPump() {
       if (service == null) {
         throw const AuthFenceWait('sharing_status_unavailable');
@@ -245,6 +260,7 @@ class CommunityWiring {
       controller.start(
         () => buildDefaultUploader(gate: gateCheck(), sharing: service),
         sharing: service,
+        writerDecision: () => liveGateCheck.writerDecision,
         buildParticipating: (cap) => buildDefaultUploader(
           gate: gateCheck(),
           sharing: service,
@@ -479,8 +495,13 @@ class CommunityWiring {
     if (await UploadPause.isPaused(store)) {
       return const ManifestResult(ManifestStatus.paused);
     }
-    final access =
-        await (token ?? CommunityAuthService.instance.getAccessToken)();
+    final credential = token == null
+        ? await CommunityAuthService.instance.getAccessTokenResult()
+        : null;
+    if (credential?.status == CommunityTokenStatus.temporarilyUnavailable) {
+      return const ManifestResult(ManifestStatus.network);
+    }
+    final access = token == null ? credential?.accessToken : await token();
     if (access == null || access.isEmpty) {
       return const ManifestResult(ManifestStatus.noToken);
     }

@@ -21,6 +21,7 @@ import 'package:safetyreport/community/campaign/control/control_v2_transport.dar
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -36,6 +37,7 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/wire.dart' show v3HashForRequest;
 import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/community_store.dart'
     show CommunityStore, isoUtc;
@@ -56,6 +58,7 @@ import '../fake_account.dart';
 import '../uploader_test.dart' as legacy;
 import '../upload_panel_test.dart' show pumpPanel;
 import '../ownership/common_status_test.dart' as ownership;
+import '../ownership/support_summary_test.dart' as ownership_support;
 import '../../support/capture_judge.dart';
 
 class _Auth extends StubAuthService {
@@ -78,6 +81,25 @@ class _GateAuth extends _Auth {
   final String fingerprint;
   @override
   Future<String?> sessionFingerprint() async => fingerprint;
+}
+
+class _WakeTimer implements Timer {
+  _WakeTimer(this._wake);
+  final void Function() _wake;
+
+  @override
+  bool isActive = true;
+  @override
+  int tick = 0;
+  @override
+  void cancel() => isActive = false;
+
+  void fire() {
+    expect(isActive, isTrue);
+    isActive = false;
+    tick++;
+    _wake();
+  }
 }
 
 class _BackfillReceiptBackend extends RawBackfillRuntimeBackend {
@@ -154,6 +176,11 @@ void main() {
   var bearer = 'synthetic';
   String? lock;
   String? expectedCollector;
+  late Map<String, Object?> uploadControl;
+  void Function()? recordV3Attempt;
+  var rejectFirstWindow = false;
+  final rejectedSources = <String>{};
+  final rejected = <Map<String, Object?>>[];
   Completer<void>? holdRaw;
   late Completer<void> rawStarted;
   setUp(() async {
@@ -167,6 +194,11 @@ void main() {
     bearer = 'synthetic';
     lock = null;
     expectedCollector = null;
+    uploadControl = ownership.allowedCtl('8');
+    recordV3Attempt = null;
+    rejectFirstWindow = false;
+    rejectedSources.clear();
+    rejected.clear();
     holdRaw = null;
     rawStarted = Completer<void>();
     await f.store.setMeta('db_incarnation', 'db-1');
@@ -223,6 +255,7 @@ void main() {
       expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
       final route = request.url.path.split('/functions/v1/').last;
       routes.add(route);
+      if (route.startsWith('community-ingest-v3')) recordV3Attempt?.call();
       if (route == 'community-ingest-v3') {
         uploadBearers.add(request.headers['Authorization']);
       }
@@ -237,10 +270,40 @@ void main() {
                   as Map)
               .cast<String, Object?>();
       final Map<String, Object?> response;
-      if (route == 'community-account/status') {
-        response = {'account_upload': ownership.allowedCtl('8')};
+      final event = route == 'community-ingest-v3'
+          ? (body['events'] as List).single as Map
+          : null;
+      final sourceId = event?['source_report_id'] as String?;
+      if (rejectFirstWindow &&
+          sourceId != null &&
+          (rejectedSources.length < 20 || rejectedSources.contains(sourceId))) {
+        rejectedSources.add(sourceId);
+        rejected.add(body);
+        response = {
+          'protocol': 3,
+          'request_id': body['request_id'],
+          'request_digest': v3HashForRequest(body),
+          'challenge': null,
+          'dataset_revision': '1',
+          'eligibility_revision': '1',
+          'results': [
+            {
+              'event_id': event!['event_id'],
+              'status': 'rejected',
+              'durable': false,
+              'attested': false,
+              'receipt_id': null,
+              'content': null,
+              'parse_status': 'not_applicable',
+              'publication_status': 'not_applicable',
+              'not_public_reason': null,
+            },
+          ],
+        };
+      } else if (route == 'community-account/status') {
+        response = {'account_upload': uploadControl};
       } else if (route == 'community-ingest-v3/ownership-status') {
-        response = ownership.page();
+        response = ownership.page(account: uploadControl);
       } else {
         response = await f.server.post(
           route,
@@ -782,6 +845,7 @@ void main() {
     },
   );
   List<String> captureStalls() {
+    RuntimeDiagnostics.resetUploadStallsForTest();
     final lines = <String>[];
     RuntimeDiagnostics.sink = lines.add;
     addTearDown(() => RuntimeDiagnostics.sink = null);
@@ -795,6 +859,479 @@ void main() {
             line.contains('"phase":"$phase"') && line.contains('"code":"$code"'),
       ),
       hasLength(1),
+    );
+  }
+
+  test(
+    'normal V3 drains 125 saved reports without growing gaps between passes',
+    () async {
+      const total = 125;
+      final gateAuth = _GateAuth(
+        f.context['contributor_fingerprint'] as String,
+      );
+      auth = gateAuth;
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = gateAuth;
+      CommunityUploader.stagingBranchForTest = true;
+      var monotonic = Duration.zero;
+      final attempts = <Duration>[];
+      recordV3Attempt = () => attempts.add(monotonic);
+      api = V3Http(
+        origin: api.origin,
+        publicKey: api.publicKey,
+        client: client,
+        token: ({rejected}) async => bearer,
+        current: () async => true,
+        normalSendBudget: SpacedSendBudget(
+          minRequestInterval,
+          elapsed: () => monotonic,
+          sleep: (wait) async => monotonic += wait,
+        ),
+      );
+      addTearDown(() {
+        CommunityAuthService.instance = previousAuth;
+        CommunityUploader.stagingBranchForTest = null;
+        CommunityUploader.v3RuntimeUploadForTest = null;
+      });
+      SyncSqlParticipation? participation;
+      CommunityUploader.v3RuntimeUploadForTest =
+          (context, trigger, leaseOwner, runId, runScope) =>
+              runtime(participation: participation).upload(
+                context,
+                '2.7.6',
+                trigger,
+                ownsLease: () =>
+                    f.store.renewLease('upload', leaseOwner, uploadLeaseDuration),
+                leaseOwner: leaseOwner,
+                fixedRunId: runId,
+                fixedRunScope: runScope,
+              );
+      final uploader = CommunityUploader(
+        sharing: f.sharing,
+        gate: legacy.FakeGate(),
+        tokens: legacy.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: api.origin,
+        publishableKey: 'synthetic',
+        clientVersion: '2.7.6',
+        openStore: () async => f.store,
+      );
+      final gaps = <Duration>[];
+      _WakeTimer? timer;
+      final controller = CommunityUploadController(
+        makeTimer: (delay, wake) {
+          gaps.add(delay);
+          return timer = _WakeTimer(wake);
+        },
+      );
+      addTearDown(controller.stop);
+      final logs = captureStalls();
+      final attemptsWithParticipation = <bool>[];
+      await f.store.releaseLease('upload', 'synthetic-lease');
+      controller.start(
+        () async => uploader,
+        sharing: f.sharing,
+        buildParticipating: (permit) async {
+          participation = permit;
+          attemptsWithParticipation.add(permit?.isLive ?? false);
+          return uploader;
+        },
+      );
+      await controller.idle();
+      gaps.clear();
+      attemptsWithParticipation.clear();
+      await f.seed(total);
+      for (var index = 1; index <= total; index++) {
+        await f.observe(index, 'saved before upload');
+      }
+      expect((await uploader.uploadStatus()).pending, total);
+      Future<void> advanceAfter(int expected) async {
+        await controller.idle();
+        expect(f.server.sent.length, expected);
+        expect(units.started, units.ended);
+        expect(await f.store.leaseRow('upload'), isNull);
+        final next = timer;
+        expect(next, isNotNull);
+        timer = null;
+        next!.fire();
+      }
+
+      await SyncOperationAdmission.runPersonal(
+        () async {
+          expectedCollector =
+              (await f.store.leaseRow('personal_sync'))!['owner'] as String;
+          final permit = SyncOperationAdmission.issueSqlParticipation()!;
+          // A detached attempt without the collector's permit is the control.
+          await expectLater(
+            SyncOperationAdmission.runDetached(() => upload(runtime())),
+            throwsA(
+              isA<V3Failure>().having(
+                (error) => error.code, 'code', 'normal_admission_busy',
+              ),
+            ),
+          );
+          expectStall(logs, 'v3Admission', 'normal_admission_busy');
+          logs.clear();
+          RuntimeDiagnostics.resetUploadStallsForTest();
+          expect(f.server.sent, isEmpty);
+          controller.wakeWithParticipation('realtime', participation: permit);
+          await advanceAfter(20);
+          await controller.idle();
+          expect(f.server.sent.length, 40);
+          expect(permit.isLive, isTrue);
+        },
+        null,
+        openStore: () async => f.store,
+      );
+      expectedCollector = null;
+      expect(await f.store.leaseRow('personal_sync'), isNull);
+      for (final expected in [40, 60, 80, 100, 120]) {
+        await advanceAfter(expected);
+      }
+      await controller.idle();
+      expect(f.server.sent.length, total);
+      expect(f.server.originals.length, total);
+      expect(attempts.length, greaterThan(total));
+      for (var index = 1; index < attempts.length; index++) {
+        expect(attempts[index] - attempts[index - 1], minRequestInterval);
+      }
+      final status = await uploader.uploadStatus();
+      expect(status.pending, 0);
+      expect(status.stored, total);
+      expect(controller.scheduledAt, isNull);
+      expect(gaps, List.filled(6, minRequestInterval));
+      expect(attemptsWithParticipation, [true, true, ...List.filled(5, false)]);
+      expect(logs.where((line) => line.contains('normal_admission_busy')), isEmpty);
+    },
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  for (final scenario in [
+    'upload preflight',
+    'controller admission',
+    'controller admission after progress',
+    'rejected ACK window',
+    'V3 admission',
+    'sharing revoked',
+    'official account mismatch',
+    'writer superseded',
+    'ownership hold',
+    'consent absent',
+    'V3 body failure',
+  ]) {
+    final duringPreflight = scenario == 'upload preflight';
+    final afterProgress = scenario == 'controller admission after progress';
+    final rejectedWindow = scenario == 'rejected ACK window';
+    final transient =
+        duringPreflight ||
+        scenario == 'controller admission' ||
+        afterProgress ||
+        scenario == 'V3 admission';
+    test(
+      transient
+          ? 'saved V3 queue resumes after transient gate failure at $scenario'
+          : 'saved V3 queue handles $scenario',
+      () async {
+        const official = 'synthetic-official';
+        f.context['dataset_key'] = datasetKeyForOfficialId(official);
+        f.context['policy_version'] = '2026-09-28.1';
+        f.state = SqlV3State(
+          f.store.db,
+          v3StateScope(
+            owner: NormalSourceFixture.owner,
+            local: NormalSourceFixture.local,
+            dataset: f.context['dataset_key'],
+          ),
+        );
+        await f.state.initialize();
+        await f.bind();
+        FlutterSecureStorage.setMockInitialValues({
+          CommunityGate.connectionStorageKey: jsonEncode(f.context),
+        });
+        final gateAuth = _GateAuth(
+          f.context['contributor_fingerprint'] as String,
+        )..setPhase(CommunityAccountPhase.connected);
+        auth = gateAuth;
+        final originalAuth = CommunityAuthService.instance;
+        CommunityAuthService.instance = gateAuth;
+        CommunityUploader.stagingBranchForTest = true;
+        addTearDown(() {
+          CommunityAuthService.instance = originalAuth;
+          CommunityUploader.stagingBranchForTest = null;
+          CommunityUploader.v3RuntimeUploadForTest = null;
+        });
+        final status = statusJson(fingerprint: gateAuth.fingerprint);
+        status['consent'] = {
+          ...(status['consent'] as Map),
+          'grant_id': f.context['consent_grant_id'],
+        };
+        status['ingest'] = {
+          'contracts': [2, 3],
+          'raw_policy_version': '2026-09-28.1',
+        };
+        status['account_upload'] = ownership.allowedCtl('8');
+        status['connection'] = {
+          'status': 'active',
+          'bound_to_current_session': true,
+          'connection_id': f.context['connection_id'],
+          'writer_epoch': f.context['writer_epoch'],
+        };
+        final account = FakeAccountServer(status: () => status);
+        final config = testAuthConfig();
+        var cacheNow = DateTime.utc(2026, 11, 23);
+        final gate = CommunityGate(
+          checkDataOwner: ownerOk,
+          config: config,
+          auth: gateAuth,
+          store: f.store,
+          projectNamespace: () => legacy.kNs,
+          accountClient: CommunityAccountClient(
+            supabaseUrl: config.supabaseUrl,
+            publishableKey: config.publishableKey,
+            client: account.client,
+            statusReads: StatusReadCache(now: () => cacheNow),
+          ),
+          configStatus: () => 'ok',
+          appMode: () => 'standalone',
+          officialAccountId: () async => official,
+        );
+        addTearDown(gate.dispose);
+        f.sharing = assembleSharingStatus(
+          store: f.store,
+          // Drive this sequence's expiry through expireGate() below. Native
+          // tests separately cover a check that becomes stale inside a unit.
+          requireFreshSharing: afterProgress
+              ? () async => gate.sharingVerdict(
+                  await gate.requireFresh(maxAge: const Duration(hours: 1)),
+                )
+              : gate.requireFreshSharing,
+        );
+        expect((await gate.refreshNow()).canEnter, isTrue);
+        final total = afterProgress ? 45 : (rejectedWindow ? 21 : 1);
+        await f.seed(total);
+        for (var index = 1; index <= total; index++) {
+          expect(
+            (await f.observe(index, 'pending across gate recovery')).eventId,
+            isNotNull,
+          );
+        }
+        rejectFirstWindow = rejectedWindow;
+        await f.store.releaseLease('upload', 'synthetic-lease');
+
+        void expireGate() {
+          cacheNow = cacheNow.add(const Duration(seconds: 31));
+          gate.invalidate('test_transient_gate');
+        }
+
+        CommunityUploader.v3RuntimeUploadForTest =
+            (context, trigger, leaseOwner, runId, runScope) async {
+              if (scenario == 'V3 body failure') {
+                throw const AuthFenceWait('ownership_control_changed');
+              }
+              if (scenario == 'V3 admission' && account.statusCalls == 1) {
+                account.statusFailures = 1;
+                expireGate();
+              }
+              return runtime(
+                sessionScope: {'dataset_key': f.context['dataset_key']},
+              ).upload(
+                context,
+                '2.7.6',
+                trigger,
+                ownsLease: () => f.store.renewLease(
+                  'upload',
+                  leaseOwner,
+                  uploadLeaseDuration,
+                ),
+                leaseOwner: leaseOwner,
+                fixedRunId: runId,
+                fixedRunScope: runScope,
+              );
+            };
+        var preflightCalls = 0;
+        final liveGate = LiveGateCheck(gate);
+        final uploader = CommunityUploader(
+          sharing: f.sharing,
+          gate: liveGate,
+          tokens: legacy.FakeTokens(),
+          appMode: () async {
+            if (preflightCalls++ == 0 && duringPreflight) {
+              account.statusFailures = 1;
+              expireGate();
+            }
+            return AppMode.standalone;
+          },
+          supabaseUrl: api.origin,
+          publishableKey: 'synthetic',
+          clientVersion: '2.7.6',
+          openStore: () async => f.store,
+        );
+        final gaps = <Duration>[];
+        _WakeTimer? timer;
+        final controller = CommunityUploadController(
+          makeTimer: (delay, wake) {
+            gaps.add(delay);
+            return timer = _WakeTimer(wake);
+          },
+        );
+        addTearDown(controller.stop);
+        switch (scenario) {
+          case 'controller admission':
+            account.statusFailures = 1;
+            expireGate();
+          case 'sharing revoked':
+          case 'consent absent':
+            status['consent'] = {
+              'state': scenario == 'sharing revoked' ? 'revoked' : 'none',
+            };
+            expireGate();
+          case 'official account mismatch':
+            status['official_account'] = {
+              'dataset_key': datasetKeyForOfficialId(
+                'another-synthetic-official',
+              ),
+            };
+            expireGate();
+          case 'writer superseded':
+            status['connection'] = {'status': 'superseded'};
+            expireGate();
+          case 'ownership hold':
+            uploadControl = {...ownership_support.blocked(), 'revision': '9'};
+            status['account_upload'] = uploadControl;
+            expireGate();
+        }
+        final logs = captureStalls();
+        controller.start(
+          () async => uploader,
+          sharing: f.sharing,
+          writerDecision: () => liveGate.writerDecision,
+          nextSharingJobDue:
+              transient || rejectedWindow || scenario == 'V3 body failure'
+              ? null
+              : () async => DateTime.now().toUtc(),
+        );
+        await controller.idle();
+        if (rejectedWindow) {
+          expect(f.server.sent, isEmpty);
+          expect(rejected, hasLength(20));
+          expect(rejectedSources, hasLength(20));
+          expect(gaps, [const Duration(seconds: 30)]);
+          final rejectedIds = rejected.map((body) {
+            final event = (body['events'] as List).single as Map;
+            return event['event_id'] as String;
+          });
+          for (final id in rejectedIds) {
+            final tracking = (await f.state.read('tracking:$id'))!;
+            expect(
+              ((tracking['ack'] as Map)['results'] as List).single,
+              containsPair('status', 'rejected'),
+            );
+            expect(await f.state.read('batch:$id'), isNull);
+            expect(await f.state.read('receipt_due:$id'), isNull);
+          }
+          timer!.fire();
+          await controller.idle();
+          expect(f.server.originals, hasLength(1));
+          expect(rejected, hasLength(20));
+          expect(await uploader.nextDueAt(), isNull);
+          expect((await uploader.uploadStatus()).stored, 1);
+          expect(controller.scheduledAt, isNull);
+          controller.stop();
+          controller.start(() async => uploader, sharing: f.sharing);
+          await controller.idle();
+          expect(rejected, hasLength(20));
+          expect(f.server.originals, hasLength(1));
+          expect(controller.scheduledAt, isNull);
+          return;
+        }
+        if (afterProgress) {
+          expect(f.server.sent, hasLength(20));
+          timer!.fire();
+          await controller.idle();
+          expect(f.server.sent, hasLength(40));
+          account.statusFailures = 1;
+          expireGate();
+          timer!.fire();
+          await controller.idle();
+          expect(f.server.sent, hasLength(40));
+          expect(gate.state.state, 'cloud_unavailable');
+          expect(gaps, [
+            minRequestInterval,
+            minRequestInterval,
+            const Duration(seconds: 30),
+          ]);
+          timer!.fire();
+          await controller.idle();
+          expect(f.server.originals, hasLength(total));
+          expect((await uploader.uploadStatus()).pending, 0);
+          expect(controller.scheduledAt, isNull);
+          expectStall(logs, 'nextDue', 'gate_retry_scheduled');
+          return;
+        }
+        expect(f.server.sent.length, 0);
+        if (!transient) {
+          final runs = await f.store.db.query(
+            'upload_runs',
+            columns: ['result', 'error_code'],
+          );
+          switch (scenario) {
+            case 'sharing revoked':
+              // This fixture has verified G1 history. Revocation resets
+              // the previous session and sends the gate back to login.
+              expect(
+                (await gate.refreshNow(silent: true)).state,
+                'kakao_required',
+              );
+            case 'consent absent':
+              expect(gate.state.state, 'consent_required');
+            case 'official account mismatch':
+              expect(gate.state.state, 'official_account_mismatch');
+            case 'writer superseded':
+              expect(gate.writerSuperseded, isTrue);
+            case 'ownership hold':
+              expect(
+                (runs.single['result'], runs.single['error_code']),
+                ('blocked_gate', 'ownership_blocked'),
+              );
+              final hold = await uploader.requestCommunityUpload('recovery');
+              expect(
+                (hold.result, hold.errorCode),
+                ('ownership_blocked', 'ownership_blocked'),
+              );
+              expect(f.server.sent.length, 0);
+            case 'V3 body failure':
+              expect(runs.single['result'], 'failed');
+              expect(runs.single['error_code'], 'AuthFenceWait');
+              expectStall(logs, 'v3Execution', 'ownership_control_changed');
+              expect(controller.scheduledAt, isNotNull);
+              return;
+          }
+          expect(controller.scheduledAt, isNull);
+          return;
+        }
+        expect(preflightCalls, scenario == 'controller admission' ? 0 : 1);
+        if (scenario != 'controller admission') {
+          final attempts = await f.store.db.query(
+            'upload_runs',
+            columns: ['error_code'],
+          );
+          expect(
+            attempts.single['error_code'],
+            duringPreflight ? 'cloud_unavailable' : 'sharing_status_unknown',
+          );
+        } else {
+          expect(gate.state.state, 'cloud_unavailable');
+        }
+        expect(gaps, [const Duration(seconds: 30)]);
+        timer!.fire();
+        await controller.idle();
+        expect(gate.canEnter, isTrue);
+        expect(f.server.sent.length, 1);
+        expect((await uploader.uploadStatus()).pending, 0);
+        expect(controller.scheduledAt, isNull);
+        expectStall(logs, 'nextDue', 'gate_retry_scheduled');
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
   }
 

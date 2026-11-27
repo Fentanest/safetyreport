@@ -156,25 +156,7 @@ SharingStatusService assembleSharingStatus({
       final state = await requireFreshSharing();
       if (state.canEnter) return SharingServerDecision.allowed;
       // 서버가 공유를 거부했음이 분명한 상태만 denied. 일시·확인 중은 unknown.
-      return switch (state.state) {
-        'consent_required' ||
-        'revoke_pending' ||
-        'suspended' ||
-        'kakao_required' ||
-        'kakao_reauth_required' ||
-        'server_consent_required' ||
-        'official_account_mismatch' ||
-        'official_account_taken' ||
-        'official_account_change_required' ||
-        'writer_conflict' ||
-        'writer_superseded' ||
-        'connection_superseded' ||
-        'connection_suspended' ||
-        'db_owner_mismatch' ||
-        'client_account_mismatch' ||
-        'update_required' => SharingServerDecision.denied,
-        _ => SharingServerDecision.unknown,
-      };
+      return sharingDecisionForBlockedGate(state.state);
     },
     priorConsentEvidence: () => sharingConsentEvidence(
       store: store,

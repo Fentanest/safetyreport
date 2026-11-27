@@ -18,6 +18,14 @@ class FakeBackfillSharing extends SharingStatusService {
   LocalCaptureOrigin origin;
 
   @override
+  Future<SharingStatus> check() async => SharingStatus(
+    mayQueryServer: mayQuery,
+    server: active
+        ? SharingServerDecision.allowed
+        : SharingServerDecision.denied,
+  );
+
+  @override
   Future<bool> isSharingActive() async => active;
 
   @override

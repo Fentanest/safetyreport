@@ -10,7 +10,14 @@ import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class _UnavailableCredential extends CommunityAuthService {
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -129,6 +136,29 @@ void main() {
         )).status,
         ManifestStatus.paused,
       );
+    },
+  );
+
+  test(
+    'temporary credential failure remains retryable with no manifest POST',
+    () async {
+      await activate();
+      final previous = CommunityAuthService.instance;
+      CommunityAuthService.instance = _UnavailableCredential();
+      addTearDown(() => CommunityAuthService.instance = previous);
+      var requests = 0;
+      final transport = client((_) async {
+        requests++;
+        return http.Response('', 500);
+      });
+      addTearDown(transport.close);
+      final result = await CommunityWiring.refreshManifest(
+        store,
+        client: transport,
+      );
+      expect(result.status, ManifestStatus.network);
+      expect(result.retryable, isTrue);
+      expect(requests, 0);
     },
   );
 

@@ -176,6 +176,50 @@ abstract interface class SendBudget {
   Future<BudgetReservation?> reserve({bool control = false});
 }
 
+const communityUploadRequestInterval = Duration(milliseconds: 1100);
+
+/// Space actual attempts, including retries, before the publication fence.
+/// A canceled reservation does not advance the clock. A competing reservation
+/// must still pass the interval at synchronous commit.
+class SpacedSendBudget implements SendBudget {
+  SpacedSendBudget(
+    this.interval, {
+    Duration Function()? elapsed,
+    Future<void> Function(Duration)? sleep,
+  }) : _elapsed = elapsed ?? (() => _clock.elapsed),
+       _sleep = sleep ?? Future<void>.delayed;
+
+  static final _clock = Stopwatch()..start();
+  final Duration interval;
+  final Duration Function() _elapsed;
+  final Future<void> Function(Duration) _sleep;
+  Duration? _last;
+
+  Duration _remaining(Duration now) {
+    final last = _last;
+    return last == null ? Duration.zero : interval - (now - last);
+  }
+
+  @override
+  Future<BudgetReservation?> reserve({bool control = false}) async {
+    final wait = _remaining(_elapsed());
+    if (wait > Duration.zero) {
+      // Dart timers have millisecond resolution.
+      await _sleep(Duration(milliseconds: (wait.inMicroseconds + 999) ~/ 1000));
+    }
+    return BudgetReservation._(
+      () {
+        final now = _elapsed();
+        if (_remaining(now) > Duration.zero) return false;
+        _last = now;
+        return true;
+      },
+      () {},
+      control,
+    );
+  }
+}
+
 /// Slice budget: `committed` counts business attempts that reached the raw
 /// sink; outstanding reservations are subtracted from what is available.
 ///

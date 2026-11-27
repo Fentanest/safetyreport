@@ -51,7 +51,7 @@ class NormalCaptureBridge {
       'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(id)}';
 
   Future<void> _active() async {
-    if (!await sharing.isSharingActive()) {
+    if (!await sharing.isSharingActiveForUpload()) {
       throw const V3Failure('sharing_not_allowed', retryable: false);
     }
     if (!await source.current()) {

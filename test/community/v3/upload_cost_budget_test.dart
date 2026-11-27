@@ -54,9 +54,9 @@ class CountingSharing extends SharingStatusService {
   final SharingStatusService inner;
   int checks = 0;
   @override
-  Future<bool> isSharingActive() {
+  Future<SharingStatus> check() {
     checks++;
-    return inner.isSharingActive();
+    return inner.check();
   }
 
   @override

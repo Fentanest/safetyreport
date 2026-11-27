@@ -9,10 +9,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -88,6 +90,7 @@ void main() {
     await gate.refreshNow();
     expect(gate.writerConnectionDelayed, isFalse);
     expect(gate.writerConnectionBlockCode, isNull);
+    expect(LiveGateCheck(gate).writerDecision, SharingServerDecision.allowed);
   });
 
   test('a non-transient connection failure is a block with its code', () async {
@@ -95,6 +98,7 @@ void main() {
     await gate.refreshNow();
     expect(gate.writerConnectionBlockCode, 'official_account_required');
     expect(gate.writerConnectionDelayed, isFalse);
+    expect(LiveGateCheck(gate).writerDecision, SharingServerDecision.denied);
   });
 
   test('a transient connection failure is a delay, not a block', () async {
@@ -104,6 +108,7 @@ void main() {
     );
     await gate.refreshNow();
     expect(gate.writerConnectionDelayed, isTrue, reason: '일시 실패가 실제로 났다');
+    expect(LiveGateCheck(gate).writerDecision, SharingServerDecision.unknown);
     expect(
       gate.writerConnectionBlockCode,
       isNull,

@@ -1,11 +1,13 @@
 import '../manifest_result.dart';
+import '../cloud_availability.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 // 앱 isolate 의 업로드 제어기(UC-1 §2 모바일). PC `community_uploader.start_background` 의 대응.
 //
 // - wake(trigger): 수집 완료·앱 복귀가 부른다. 실행 중이면 "다시 실행" 표시만 남기고(가장 넓은 트리거 하나), 끝난 뒤 한 번 더 돈다
 //   — 표시를 지우는 시점이 실행 시작이라 실행 중에 들어온 새 알림을 잃지 않는다.
 // - 재시도 타이머: 실행이 끝날 때마다 다음 깨울 시각(가장 이른 next_retry_at·cooldown 끝)을 계산해 타이머 하나만 둔다
-//   (행마다 타이머 없음). 인증·동의·게이트 대기는 시각으로 깨우지 않는다(게이트가 다시 통과하면 catchUp·resume 이 깨운다).
+//   (행마다 타이머 없음). 인증·동의 등 확정 거절은 사용자 조치를 기다리고,
+//   일시적으로 판정할 수 없는 게이트는 기존 점증 백오프로 다시 확인한다.
 //   다른 실행이 잡고 있으면 5초, 실패면 60초 뒤, 예산을 다 쓴(more_pending) 실행은 요청 간격 뒤 곧바로 이어서.
 // - 네트워크 복구는 별도 플러그인 없이 cooldown 타이머의 탐색 요청(probing)과 앱 복귀가 맡는다.
 // 백그라운드 isolate(WorkManager)는 이 제어기를 쓰지 않는다 — lease 로 앱 실행과 겹치지 않는다.
@@ -17,17 +19,23 @@ import '../sharing/sharing_status.dart';
 import 'community_uploader.dart';
 
 class CommunityUploadController {
-  CommunityUploadController({DateTime Function()? now, this.onFailure})
-    : _now = now ?? (() => DateTime.now().toUtc());
+  CommunityUploadController({
+    DateTime Function()? now,
+    Timer Function(Duration, void Function())? makeTimer,
+    this.onFailure,
+  }) : _now = now ?? (() => DateTime.now().toUtc()),
+       _makeTimer = makeTimer ?? Timer.new;
 
   static CommunityUploadController instance = CommunityUploadController();
 
   final DateTime Function() _now;
+  final Timer Function(Duration, void Function()) _makeTimer;
   final void Function(Object error, StackTrace stack)? onFailure;
   Future<CommunityUploader> Function()? _build;
   Future<CommunityUploader> Function(SyncSqlParticipation?)?
   _buildParticipating;
   SharingStatusService? _sharing;
+  SharingServerDecision Function()? _writerDecision;
   Future<ManifestResult> Function()? _prepareSharing;
   Future<void> Function()? _recoverSharingJobs;
   Future<DateTime?> Function()? _nextSharingJobDue;
@@ -35,6 +43,7 @@ class CommunityUploadController {
   Timer? _timer;
   bool _running = false;
   String? _pending;
+  int _stopGeneration = 0;
   Future<void>? _loop;
 
   /// Consecutive reschedules whose computed due time was already past (D124 back-off input).
@@ -59,6 +68,7 @@ class CommunityUploadController {
   void start(
     Future<CommunityUploader> Function() build, {
     SharingStatusService? sharing,
+    SharingServerDecision Function()? writerDecision,
     Future<ManifestResult> Function()? prepareSharing,
     Future<void> Function()? recoverSharingJobs,
     Future<DateTime?> Function()? nextSharingJobDue,
@@ -67,6 +77,7 @@ class CommunityUploadController {
   }) {
     _build = build;
     _sharing = sharing;
+    _writerDecision = writerDecision;
     _prepareSharing = prepareSharing;
     _recoverSharingJobs = recoverSharingJobs;
     _nextSharingJobDue = nextSharingJobDue;
@@ -75,17 +86,18 @@ class CommunityUploadController {
   }
 
   void stop() {
+    _stopGeneration++;
     _build = null;
     _sharing = null;
+    _writerDecision = null;
     _prepareSharing = null;
     _recoverSharingJobs = null;
     _nextSharingJobDue = null;
     _buildParticipating = null;
     _pendingParticipation = null;
-    _timer?.cancel();
-    _timer = null;
-    scheduledAt = null;
+    _clearTimer();
     _pending = null;
+    _pastDueStreak = 0;
   }
 
   void wake([String trigger = 'realtime']) {
@@ -119,34 +131,48 @@ class CommunityUploadController {
 
   Future<void> _drainLoop() async {
     _running = true;
-    _timer?.cancel();
-    _timer = null;
-    scheduledAt = null;
-    UploadRunResult? result;
-    CommunityUploader? uploader;
     try {
       while (_pending != null && _build != null) {
+        _clearTimer();
+        UploadRunResult? result;
+        CommunityUploader? uploader;
+        SyncSqlParticipation? participation;
         final trigger = _pending!;
         _pending = null; // 실행 시작 때 지운다 — 실행 중 새 wake 는 다음 반복이 처리
         UploadStallPhase? phase = UploadStallPhase.sharingActive;
         try {
           final sharing = _sharing;
-          if (sharing == null || !await sharing.isSharingActive()) {
+          final stopGeneration = _stopGeneration;
+          final decision = await _checkReadiness();
+          if (stopGeneration != _stopGeneration) continue;
+          if (!identical(sharing, _sharing)) {
+            wake(trigger);
+            continue;
+          }
+          if (decision != SharingServerDecision.allowed) {
             RuntimeDiagnostics.uploadStall(
               phase,
               code: sharing == null
                   ? 'sharing_status_unavailable'
                   : 'sharing_not_allowed',
             );
-            _pending = null;
-            _pendingParticipation = null;
-            return;
+            if (decision == SharingServerDecision.unknown) {
+              if (_pending == null && _build != null) {
+                _scheduleGateRetry(_pendingParticipation);
+                _pendingParticipation = null;
+              }
+            } else {
+              _pendingParticipation = null;
+              _pending = null;
+              _pastDueStreak = 0;
+            }
+            continue;
           }
           if (_build == null) {
             return; // stop/rewire may have happened during permission wait
           }
           phase = UploadStallPhase.preflight;
-          final participation = _pendingParticipation;
+          participation = _pendingParticipation;
           _pendingParticipation = null;
           // Explicitly bound attempts do not silently adopt another owner.
           // CONTROL rejects a permit that seals after this point.
@@ -170,7 +196,9 @@ class CommunityUploadController {
                 phase,
                 code: prepared.jobError,
                 manifestLeaseStage: leaseStage?.name,
-                manifestPagesRead: leaseStage == null ? null : prepared.pagesRead,
+                manifestPagesRead: leaseStage == null
+                    ? null
+                    : prepared.pagesRead,
               );
               result = UploadRunResult(
                 runId: '',
@@ -181,29 +209,60 @@ class CommunityUploadController {
                     ? _now().add(minCooldownDelay).toIso8601String()
                     : null,
               );
-              _pending = null;
-              break;
             }
           }
           if (_build == null) return;
-          phase = null; // CommunityUploader records its own admission failures.
-          result = await uploader.requestCommunityUpload(trigger);
-        } catch (error, stack) {
-          if (phase != null) RuntimeDiagnostics.uploadStall(phase, error: error);
-          final report = onFailure;
-          if (report != null) {
-            report(error, stack);
-          } else {
-            debugPrint('normal_upload_pump_failed:${error.runtimeType}');
+          if (result == null) {
+            phase =
+                null; // CommunityUploader records its own admission failures.
+            result = await uploader.requestCommunityUpload(trigger);
           }
-          result = null;
+        } catch (error, stack) {
+          if (phase != null) {
+            RuntimeDiagnostics.uploadStall(phase, error: error);
+          }
+          _reportFailure(error, stack);
+          if (error is SyncAdmissionDenied &&
+              error.reason == SyncAdmissionReason.ownershipBlocked) {
+            result = const UploadRunResult(
+              runId: '',
+              result: 'ownership_blocked',
+              runIdKeyed: false,
+            );
+          }
+        }
+        if (_pending == null && _build != null) {
+          await _schedule(uploader, result, participation);
         }
       }
     } finally {
       _running = false;
     }
-    if (_build == null || uploader == null) return;
-    await _schedule(uploader, result);
+  }
+
+  Future<SharingServerDecision> _checkReadiness() async {
+    final status = await _sharing?.check();
+    if (status == null || !status.mayQueryServer) {
+      return SharingServerDecision.denied;
+    }
+    final writer = _writerDecision?.call() ?? SharingServerDecision.allowed;
+    if (writer == SharingServerDecision.denied) return writer;
+    return status.isSharingActive ? writer : status.server;
+  }
+
+  void _reportFailure(Object error, StackTrace stack) {
+    final report = onFailure;
+    if (report != null) {
+      report(error, stack);
+    } else {
+      debugPrint('normal_upload_pump_failed:${error.runtimeType}');
+    }
+  }
+
+  void _clearTimer() {
+    _timer?.cancel();
+    _timer = null;
+    scheduledAt = null;
   }
 
   /// Merge a durable job's due into the EXISTING single timer. A null job due
@@ -211,30 +270,73 @@ class CommunityUploadController {
   void requestWakeAt(DateTime? due) {
     if (due == null || _build == null) return;
     if (scheduledAt != null && !due.isBefore(scheduledAt!)) return;
-    _timer?.cancel();
     final delay = due.difference(_now());
+    _armWake(due, delay.isNegative ? Duration.zero : delay, 'recovery');
+  }
+
+  void _armWake(
+    DateTime due,
+    Duration delay,
+    String trigger, {
+    SyncSqlParticipation? participation,
+  }) {
+    _timer?.cancel();
     scheduledAt = due;
-    _timer = Timer(delay.isNegative ? Duration.zero : delay, () {
+    _timer = _makeTimer(delay, () {
       _timer = null;
       scheduledAt = null;
-      wake('recovery');
+      wakeWithParticipation(trigger, participation: participation);
     });
   }
 
   Future<void> _schedule(
-    CommunityUploader uploader,
+    CommunityUploader? uploader,
     UploadRunResult? result,
+    SyncSqlParticipation? participation,
   ) async {
-    final sharing = _sharing;
-    if (sharing == null || !await sharing.isSharingActive()) return;
     final outcome = result?.result;
-    DateTime? due;
-    if (outcome == 'needs_auth' ||
+    // A V3 selection window may finish with more ordinary work already due.
+    // Only repeated attempts without storage progress need D124 back-off.
+    final advanced = result?.madeV3Progress == true;
+    if (advanced) _pastDueStreak = 0;
+    if (_writerDecision?.call() == SharingServerDecision.denied ||
+        outcome == 'needs_auth' ||
         outcome == 'needs_consent' ||
-        outcome == 'blocked_gate' ||
-        outcome == 'writer_superseded') {
-      due = null;
-    } else if (outcome == 'cooldown' && result?.nextAttemptAt != null) {
+        (outcome == 'blocked_gate' && result?.retrySharingGate != true) ||
+        outcome == 'writer_superseded' ||
+        outcome == 'ownership_blocked') {
+      _clearTimer();
+      _pastDueStreak = 0;
+      return;
+    }
+    if (result?.retrySharingGate == true) {
+      _scheduleGateRetry(participation);
+      return;
+    }
+    var dueReadFailed = false;
+    try {
+      final decision = await _checkReadiness();
+      if (_pending != null || _build == null) return;
+      if (decision != SharingServerDecision.allowed) {
+        if (decision == SharingServerDecision.unknown) {
+          _scheduleGateRetry(participation);
+        } else {
+          _clearTimer();
+          _pastDueStreak = 0;
+        }
+        return;
+      }
+    } catch (error, stack) {
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.sharingActive,
+        error: error,
+      );
+      _reportFailure(error, stack);
+      if (_pending == null && _build != null) _scheduleGateRetry(participation);
+      return;
+    }
+    DateTime? due;
+    if (outcome == 'cooldown' && result?.nextAttemptAt != null) {
       due = DateTime.tryParse(result!.nextAttemptAt!);
       // 쿨다운이 이미 지난 시각을 주면 곧바로 다시 돌지 않는다(지연 0 반복 금지, D4).
       final now = _now();
@@ -245,31 +347,46 @@ class CommunityUploadController {
       due = _now().add(minRequestInterval);
     } else {
       try {
-        due = await uploader.nextDueAt();
-      } catch (_) {
-        due = null;
+        due = await uploader?.nextDueAt();
+      } catch (error, stack) {
+        dueReadFailed = true;
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.nextDue,
+          code: 'upload_due_read_failed',
+          error: error,
+        );
+        _reportFailure(error, stack);
       }
       if (outcome == null || outcome == 'failed') {
         final fallback = _now().add(const Duration(seconds: 60));
         if (due == null || due.isBefore(fallback)) due = fallback;
       }
     }
+    final ordinaryDue = due;
     DateTime? jobDue;
     try {
       jobDue = await _nextSharingJobDue?.call();
     } catch (error, stack) {
-      RuntimeDiagnostics.uploadStall(UploadStallPhase.jobRecovery, error: error);
-      final report = onFailure;
-      if (report != null) {
-        report(error, stack);
-      } else {
-        debugPrint('normal_upload_schedule_failed:${error.runtimeType}');
-      }
+      dueReadFailed = true;
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.jobRecovery,
+        error: error,
+      );
+      _reportFailure(error, stack);
     }
     if (jobDue != null && (due == null || jobDue.isBefore(due))) due = jobDue;
-    if (due == null || _build == null || _running) return;
-    var delay = due.difference(_now());
-    if (outcome == 'busy_other_run' || outcome == 'more_pending') {
+    if (dueReadFailed) due ??= _now();
+    if (due == null || _build == null || _pending != null) return;
+    final now = _now();
+    final continueUpload =
+        outcome == 'more_pending' ||
+        (advanced && ordinaryDue != null && !ordinaryDue.isAfter(now));
+    var delay = due.difference(now);
+    if (continueUpload) {
+      delay = minRequestInterval;
+      due = now.add(delay);
+      _pastDueStreak = 0;
+    } else if (outcome == 'busy_other_run') {
       // explicit short re-runs (5 s / the request interval): their own bound, not a stale "due".
       _pastDueStreak = 0;
     } else if (delay <= Duration.zero) {
@@ -277,19 +394,39 @@ class CommunityUploadController {
       // could not act on it (a receipt/retry row the lane cannot clear right now, e.g. partial / waiting). A zero
       // delay re-ran at once, forever. Back off 30 s, 60 s, ... up to 15 min while the due time keeps being past;
       // the streak resets as soon as a due time lies in the future.
-      _pastDueStreak++;
-      final seconds = 30 * (1 << (_pastDueStreak > 6 ? 5 : _pastDueStreak - 1));
-      delay = Duration(seconds: seconds > 900 ? 900 : seconds);
+      delay = _backOff();
       due = _now().add(delay);
     } else {
       _pastDueStreak = 0;
     }
-    scheduledAt = due;
-    _timer?.cancel();
-    _timer = Timer(delay, () {
-      _timer = null;
-      scheduledAt = null;
-      wake(outcome == 'more_pending' ? 'realtime' : 'recovery');
-    });
+    _armWake(
+      due,
+      delay,
+      continueUpload ? 'realtime' : 'recovery',
+      participation: participation,
+    );
+  }
+
+  void _scheduleGateRetry(SyncSqlParticipation? participation) {
+    final now = _now();
+    var due = now.add(_backOff());
+    final cloudDue = CloudAvailability.shared?.nextAttemptAt;
+    if (cloudDue != null && cloudDue.isAfter(due)) due = cloudDue;
+    _armWake(
+      due,
+      due.difference(now),
+      'recovery',
+      participation: participation,
+    );
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.nextDue,
+      code: 'gate_retry_scheduled',
+    );
+  }
+
+  Duration _backOff() {
+    if (_pastDueStreak < 6) _pastDueStreak++;
+    final seconds = 30 * (1 << (_pastDueStreak - 1));
+    return Duration(seconds: seconds > 900 ? 900 : seconds);
   }
 }

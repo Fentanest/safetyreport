@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'sharing_fixture.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
-import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'package:safetyreport/community/auth/auth_commit_fence.dart'
+    show AuthFenceWait;
 import 'package:safetyreport/community/capture/community_capture.dart'
     show CaptureStoreUnavailable;
 import 'package:safetyreport/community/manifest_result.dart';
@@ -16,12 +19,14 @@ import 'package:safetyreport/community/upload/upload_controller.dart';
 class _Fake implements CommunityUploader {
   _Fake(this.result, this.due, this.onRun);
   final String result;
-  final DateTime Function() due;
+  final DateTime? Function() due;
   final void Function() onRun;
   int runs = 0;
+  final triggers = <String>[];
   @override
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
     runs++;
+    triggers.add(trigger);
     onRun();
     return UploadRunResult(runId: 'r$runs', result: result);
   }
@@ -33,8 +38,112 @@ class _Fake implements CommunityUploader {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _PendingSharing extends AllowedSharing {
+  Completer<SharingStatus>? pending;
+
+  @override
+  Future<SharingStatus> check() => pending?.future ?? super.check();
+}
+
 void main() {
   final base = DateTime.utc(2026, 11, 5, 0, 0);
+  setUp(RuntimeDiagnostics.resetUploadStallsForTest);
+
+  for (final stopBeforeReplacing in [false, true]) {
+    test(
+      'rewiring preserves the manual trigger unless the pump was stopped ($stopBeforeReplacing)',
+      () async {
+        final uploader = _Fake('sent', () => null, () {});
+        final controller = CommunityUploadController();
+        addTearDown(controller.stop);
+        final oldSharing = _PendingSharing();
+        controller.start(() async => uploader, sharing: oldSharing);
+        await controller.idle();
+        uploader.triggers.clear();
+        final pending = oldSharing.pending = Completer<SharingStatus>();
+        controller.wake('manual');
+        if (stopBeforeReplacing) controller.stop();
+        controller.start(() async => uploader, sharing: AllowedSharing());
+        pending.complete(
+          const SharingStatus(
+            mayQueryServer: true,
+            server: SharingServerDecision.denied,
+          ),
+        );
+        await controller.idle();
+        expect(uploader.triggers, [
+          stopBeforeReplacing ? 'recovery' : 'manual',
+        ]);
+      },
+    );
+  }
+
+  test(
+    'a delayed writer rechecks with back-off until the connection is ready',
+    () {
+      fakeAsync((fa) {
+        final uploader = _Fake('sent', () => null, () {});
+        final controller = CommunityUploadController(
+          now: () => base.add(fa.elapsed),
+        );
+        var writer = SharingServerDecision.unknown;
+        controller.start(
+          () async => uploader,
+          sharing: AllowedSharing(),
+          writerDecision: () => writer,
+        );
+        fa.flushMicrotasks();
+        expect(uploader.runs, 0);
+        expect(controller.scheduledAt, base.add(const Duration(seconds: 30)));
+        fa.elapse(const Duration(seconds: 30));
+        expect(uploader.runs, 0);
+        expect(controller.scheduledAt, base.add(const Duration(seconds: 90)));
+        writer = SharingServerDecision.allowed;
+        fa.elapse(const Duration(seconds: 60));
+        expect(uploader.runs, 1);
+        expect(controller.scheduledAt, isNull);
+        controller.stop();
+      });
+    },
+  );
+
+  for (final jobDueFailed in [false, true]) {
+    test(
+      'recovers a ${jobDueFailed ? 'sharing job' : 'normal queue'} due read failure',
+      () {
+        fakeAsync((fa) {
+          var failures = 0;
+          final errors = <Object>[];
+          final failure = StateError('synthetic unavailable due');
+          final uploader = _Fake('sent', () {
+            if (!jobDueFailed && failures++ == 0) throw failure;
+            return null;
+          }, () {});
+          final controller = CommunityUploadController(
+            now: () => base.add(fa.elapsed),
+            onFailure: (error, _) => errors.add(error),
+          );
+          controller.start(
+            () async => uploader,
+            sharing: AllowedSharing(),
+            nextSharingJobDue: jobDueFailed
+                ? () async {
+                    if (failures++ == 0) throw failure;
+                    return null;
+                  }
+                : null,
+          );
+          fa.flushMicrotasks();
+          expect(errors, [failure]);
+          expect(controller.scheduledAt, base.add(const Duration(seconds: 30)));
+          fa.elapse(const Duration(seconds: 30));
+          expect(uploader.runs, 2);
+          expect(controller.scheduledAt, isNull);
+          controller.stop();
+        });
+      },
+    );
+  }
 
   test('reports each blocked pump phase before upload with bounded repetition', () {
     final lines = <String>[];

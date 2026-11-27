@@ -118,6 +118,7 @@ class V3Http
     required this.current,
     this.sendGate,
     this.sendBudget,
+    this.normalSendBudget,
     this.ownershipGate,
     this.statusReads,
     this.responseTimeout = const Duration(seconds: 30),
@@ -128,6 +129,7 @@ class V3Http
   /// here and is consumed only when it reaches the raw sink.
   final StatusReadCache? statusReads;
   final SendBudget? sendBudget;
+  final SendBudget? normalSendBudget;
   final _stampByRequest = <String, String>{};
   bool _pinsEvicted = false;
   final String origin, publicKey;
@@ -409,7 +411,12 @@ class V3Http
       fenceKey: gate?.dbNamespace,
       budget:
           sendBudget ??
-          (sendGate == null ? null : LegacySendGateBudget(sendGate!)),
+          (sendGate == null ? null : LegacySendGateBudget(sendGate!)) ??
+          (Zone.current[_normalCloudRole] == true &&
+                  (route == 'community-ingest-v3' ||
+                      route.startsWith('community-ingest-v3/'))
+              ? normalSendBudget
+              : null),
     );
     String? rejected;
     for (var attempt = 0; attempt < 2; attempt++) {
