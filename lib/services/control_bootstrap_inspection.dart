@@ -591,8 +591,9 @@ Future<
   })
 >
 _inspectPersonalDatabase(
-  Future<void> Function(Future<void> Function()) closeQuietly,
-) async {
+  Future<void> Function(Future<void> Function()) closeQuietly, {
+  Future<Database> Function(String) open = _openReadOnly,
+}) async {
   var personalDb = _unreadable;
   var personalOwner = _unreadable;
   var personalPending = _unreadable;
@@ -620,7 +621,7 @@ _inspectPersonalDatabase(
         });
         Database? pdb;
         try {
-          pdb = await _openReadOnly(personalPath);
+          pdb = await open(personalPath);
           // 이후 await 사이에도 유효한 열린 핸들. 클로저 밖 직선 코드에서는
           // non-null 지역 변수로 고정한다(promotion 유지용).
           final personalDbOpen = pdb;
@@ -850,16 +851,68 @@ Future<BootstrapItem> _inspectPersonalExchange() async {
   return fileExchange;
 }
 
-/// Reads personal DB and exchange evidence while shared DB opens are fenced.
-Future<TransferRead> inspectTransferPersonalChange() async {
+/// Reads the personal account-change and exchange evidence. A live restart
+/// offer reads SQLite on a checked private copy to keep the original untouched.
+Future<TransferRead> inspectTransferPersonalChange({
+  bool snapshot = false,
+}) async {
+  Directory? scratch;
   var closeFailed = false;
+  Future<Database> openSnapshot(String path) async {
+    final directory = scratch = await DatabaseFiles.temporary('db-snapshot-');
+    final copy = '${directory.path}/personal.db';
+
+    Future<Map<String, (String, String?)>> inventory() async {
+      final facts = <String, (String, String?)>{};
+      for (final suffix in ['', '-wal', '-shm', '-journal']) {
+        final file = File('$path$suffix');
+        final type = await FileSystemEntity.type(file.path, followLinks: false);
+        if (type == FileSystemEntityType.notFound) continue;
+        if (type != FileSystemEntityType.file) {
+          throw const DatabaseStorageBusy();
+        }
+        facts[suffix] = (
+          await DatabaseFiles.identity(file),
+          suffix == '-shm' ? null : await DatabaseFiles.hash(file),
+        );
+      }
+      return facts;
+    }
+
+    final before = await inventory();
+    if (!before.containsKey('')) throw const DatabaseStorageBusy();
+    for (final MapEntry(key: suffix, value: (_, sha)) in before.entries) {
+      // SQLite reconstructs the shared-memory index from the private WAL.
+      if (sha == null) continue;
+      final target = File('$copy$suffix');
+      await DatabaseFiles.copy(File('$path$suffix'), target);
+      if (await DatabaseFiles.hash(target) != sha) {
+        throw const DatabaseStorageBusy();
+      }
+    }
+    final after = await inventory();
+    if (before.length != after.length ||
+        before.entries.any((entry) => after[entry.key] != entry.value)) {
+      throw const DatabaseStorageBusy();
+    }
+    // Opening the private copy may replay its rollback journal or create WAL.
+    return openAppDatabase(copy, singleInstance: false);
+  }
+
   final personal = await _inspectPersonalDatabase((close) async {
     try {
       await close();
     } catch (_) {
       closeFailed = true;
     }
-  });
+  }, open: snapshot ? openSnapshot : _openReadOnly);
+  if (scratch case final dir?) {
+    try {
+      await DatabaseFiles.remove(dir, recursive: true);
+    } catch (_) {
+      return TransferRead.unreadable;
+    }
+  }
   final items = [
     personal.personalPending,
     personal.personalPhase,

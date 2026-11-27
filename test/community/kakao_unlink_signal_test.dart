@@ -6,6 +6,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:safetyreport/services/sharing_restart_judge.dart'
+    show RestartUnlinkCheck;
+
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -113,12 +116,14 @@ class _Signal {
   final requests = <http.Request>[];
   Future<http.Response> Function(http.Request) answer = (_) async =>
       _json(200, {'protocol': 1, 'unlinked': false});
+
   /// 신호 함수 요청이면 답하고, 아니면 null(계정 서버 가짜로 넘긴다).
   Future<http.Response>? handle(http.Request req) {
     if (!req.url.path.endsWith('/${KakaoUnlinkSignal.route}')) return null;
     requests.add(req);
     return answer(req);
   }
+
   static http.Response _json(int status, Object body) =>
       http.Response.bytes(utf8.encode(jsonEncode(body)), status);
   void reply(int status, Object body) =>
@@ -200,11 +205,14 @@ void main() {
     launcher: (_) async => true,
   );
 
-  CommunityGate newGate({FlutterSecureStorage? secureStorage}) {
+  CommunityGate newGate({
+    FlutterSecureStorage? secureStorage,
+    bool storeAvailable = true,
+  }) {
     final gate = CommunityGate(
       config: testAuthConfig(),
       auth: auth,
-      store: store,
+      store: storeAvailable ? store : null,
       secureStorage: secureStorage,
       accountClient: CommunityAccountClient(
         supabaseUrl: testAuthConfig().supabaseUrl,
@@ -254,21 +262,19 @@ void main() {
     return raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
   }
 
-  Future<void> seedConnection({
-    String? namespace,
-    String secret = _secret,
-  }) => storage.write(
-    key: _connectionKey,
-    value: jsonEncode({
-      'v': 1,
-      'connection_id': 'connection-1',
-      'connection_secret': secret,
-      'dataset_key': 'dataset-1',
-      'project_namespace':
-          namespace ?? projectNamespace(testAuthConfig().supabaseUrl),
-      'writer_epoch': 1,
-    }),
-  );
+  Future<void> seedConnection({String? namespace, String secret = _secret}) =>
+      storage.write(
+        key: _connectionKey,
+        value: jsonEncode({
+          'v': 1,
+          'connection_id': 'connection-1',
+          'connection_secret': secret,
+          'dataset_key': 'dataset-1',
+          'project_namespace':
+              namespace ?? projectNamespace(testAuthConfig().supabaseUrl),
+          'writer_epoch': 1,
+        }),
+      );
 
   Map<String, Object?> tokens(String access) => {
     'access_token': access,
@@ -484,10 +490,7 @@ void main() {
       expect((f.kind, f.detail), ('internalError', 'proof'));
       f = await fault(throwing(StateError('unused')).kakaoUnlinkCheck());
       expect((f.kind, f.detail), ('internalError', 'proof'));
-      expect(
-        f.toString(),
-        isNot(anyOf(contains(_secret), contains(_oldUser))),
-      );
+      expect(f.toString(), isNot(anyOf(contains(_secret), contains(_oldUser))));
     });
 
     test('an internal failure is recorded apart from "no answer": sharing and '
@@ -561,51 +564,55 @@ void main() {
       expect(
         await store.meta(CommunityGate.kakaoUnlinkRetryAtKey),
         isNull,
-        reason: 'the app-made refusal during the server wait is not this '
+        reason:
+            'the app-made refusal during the server wait is not this '
             "function's own wait",
       );
       await expectSharingOff(gate);
     });
 
     for (final status in [429, 503]) {
-      test('the signal function\'s own $status + Retry-After: asking waits that '
-          'long, other community requests are not put on hold', () async {
-        final gate = await sharingPhone();
-        signal.answer = (_) async => http.Response(
-          '{"error":{"code":"rate_limited"}}',
-          status,
-          headers: {'retry-after': '600'},
-        );
-        await refuseOldToken();
-        await quiesce(gate, rounds: 3);
-        expect(signal.requests.length, 1, reason: 'Retry-After is followed');
-        expect(
-          await CloudAvailability.shared!.coolingDown(),
-          isFalse,
-          reason: 'uploads and status reads are not paused by this limit',
-        );
-        // 값으로: 그 직후의 상태 확인 요청이 실제로 서버에 닿는다(대기 거절이 아니다).
-        final statusBefore = server.statusCalls;
-        await server.accountClient().status(accessToken: 'any');
-        expect(server.statusCalls, statusBefore + 1);
-        expect(await CloudAvailability.shared!.consecutiveFailures(), 0);
-        expect((await probe())!['stage'], 'ask');
-        await expectSharingKept();
+      test(
+        'the signal function\'s own $status + Retry-After: asking waits that '
+        'long, other community requests are not put on hold',
+        () async {
+          final gate = await sharingPhone();
+          signal.answer = (_) async => http.Response(
+            '{"error":{"code":"rate_limited"}}',
+            status,
+            headers: {'retry-after': '600'},
+          );
+          await refuseOldToken();
+          await quiesce(gate, rounds: 3);
+          expect(signal.requests.length, 1, reason: 'Retry-After is followed');
+          expect(
+            await CloudAvailability.shared!.coolingDown(),
+            isFalse,
+            reason: 'uploads and status reads are not paused by this limit',
+          );
+          // 값으로: 그 직후의 상태 확인 요청이 실제로 서버에 닿는다(대기 거절이 아니다).
+          final statusBefore = server.statusCalls;
+          await server.accountClient().status(accessToken: 'any');
+          expect(server.statusCalls, statusBefore + 1);
+          expect(await CloudAvailability.shared!.consecutiveFailures(), 0);
+          expect((await probe())!['stage'], 'ask');
+          await expectSharingKept();
 
-        // 대기는 받은 때부터 600초다(시험이 걸린 시간만큼 여유를 둔다).
-        gate.kakaoUnlinkNow = () =>
-            DateTime.now().add(const Duration(seconds: 300));
-        await quiesce(gate, rounds: 2);
-        expect(signal.requests.length, 1);
-        expect(gate.kakaoUnlinkHeldBy, 'retryWait');
+          // 대기는 받은 때부터 600초다(시험이 걸린 시간만큼 여유를 둔다).
+          gate.kakaoUnlinkNow = () =>
+              DateTime.now().add(const Duration(seconds: 300));
+          await quiesce(gate, rounds: 2);
+          expect(signal.requests.length, 1);
+          expect(gate.kakaoUnlinkHeldBy, 'retryWait');
 
-        signal.yes();
-        gate.kakaoUnlinkNow = () =>
-            DateTime.now().add(const Duration(seconds: 601));
-        await quiesce(gate);
-        expect(signal.requests.length, 2);
-        await expectSharingOff(gate);
-      });
+          signal.yes();
+          gate.kakaoUnlinkNow = () =>
+              DateTime.now().add(const Duration(seconds: 601));
+          await quiesce(gate);
+          expect(signal.requests.length, 2);
+          await expectSharingOff(gate);
+        },
+      );
     }
   });
 
@@ -691,6 +698,23 @@ void main() {
       },
     );
   });
+
+  test(
+    'restart checks unlink while the sharing store is unavailable',
+    () async {
+      await refuseOldToken();
+      final gate = newGate(storeAvailable: false);
+      signal.yes();
+
+      expect(
+        await gate.checkKakaoUnlinkForSharingRestart(),
+        RestartUnlinkCheck.unlinked,
+      );
+      expect(signal.requests, hasLength(1));
+      expect((await probe())?['stage'], 'confirmed');
+      expect(await LocalDbService.dbOwner(), _member);
+    },
+  );
 
   group('asking', () {
     test('yes is applied to the asked session: sharing off, asked once, '
@@ -1144,35 +1168,38 @@ void main() {
       },
     );
 
-    test('a damaged secret or user id is not sent; a good value is asked', () async {
-      expect(_secret.length, 43);
-      await seedConnection(secret: '${_secret}x');
-      final gate = newGate();
-      signal.yes();
-      await quiesce(gate, rounds: 2);
-      expect(signal.requests, isEmpty);
+    test(
+      'a damaged secret or user id is not sent; a good value is asked',
+      () async {
+        expect(_secret.length, 43);
+        await seedConnection(secret: '${_secret}x');
+        final gate = newGate();
+        signal.yes();
+        await quiesce(gate, rounds: 2);
+        expect(signal.requests, isEmpty);
 
-      await seedConnection();
-      await storage.write(
-        key: CommunityAuthService.sessionKey,
-        value: jsonEncode(_session(user: 'not-a-uuid', reauth: true)),
-      );
-      await auth.load();
-      await quiesce(gate, rounds: 2);
-      expect(signal.requests, isEmpty);
-      expect((await savedSession())!['state'], 'reauth_required');
-      expect(await storage.read(key: _connectionKey), isNotNull);
+        await seedConnection();
+        await storage.write(
+          key: CommunityAuthService.sessionKey,
+          value: jsonEncode(_session(user: 'not-a-uuid', reauth: true)),
+        );
+        await auth.load();
+        await quiesce(gate, rounds: 2);
+        expect(signal.requests, isEmpty);
+        expect((await savedSession())!['state'], 'reauth_required');
+        expect(await storage.read(key: _connectionKey), isNotNull);
 
-      // 닫아 두지 않는다: 값이 맞으면 바로 묻는다.
-      await storage.write(
-        key: CommunityAuthService.sessionKey,
-        value: jsonEncode(_session(reauth: true)),
-      );
-      await auth.load();
-      await quiesce(gate);
-      expect(signal.requests.length, 1);
-      expect(await savedSession(), isNull);
-    });
+        // 닫아 두지 않는다: 값이 맞으면 바로 묻는다.
+        await storage.write(
+          key: CommunityAuthService.sessionKey,
+          value: jsonEncode(_session(reauth: true)),
+        );
+        await auth.load();
+        await quiesce(gate);
+        expect(signal.requests.length, 1);
+        expect(await savedSession(), isNull);
+      },
+    );
 
     test(
       'no answer: asked again on the next check, nothing turned off',

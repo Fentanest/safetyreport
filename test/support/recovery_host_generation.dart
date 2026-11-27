@@ -101,13 +101,17 @@ final class RecoveryHostGeneration {
     }();
   }
 
+  Future<int> get exitCode => _process.exitCode;
+
+  bool kill() => _process.kill(ProcessSignal.sigkill);
+
   /// Ends this generation (stdin closed → orderly exit). The directory is kept for the next generation.
-  Future<void> close() async {
+  Future<void> close({int expectedExitCode = 0}) async {
     await _tail;
     await _process.stdin.close();
     final exit = await _process.exitCode;
     await _lines.cancel();
     await _errors;
-    if (exit != 0) throw StateError('native_host_failed_$exit');
+    if (exit != expectedExitCode) throw StateError('native_host_failed_$exit');
   }
 }

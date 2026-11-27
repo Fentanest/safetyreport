@@ -15,7 +15,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:app_file_storage/app_file_storage.dart' show DatabaseFiles;
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseFiles, DatabaseStorage;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
@@ -81,7 +82,7 @@ abstract final class CreationScopeRoots {
     if (hit != null) return hit;
     final family = await resolveWith(
       fetch: () => _channel.invokeMethod<String>('dbNoBackupRoot', {}),
-      isAndroid: Platform.isAndroid,
+      isAndroid: DatabaseStorage.platform.coordinated,
       isIOS: Platform.isIOS,
     );
     _cached = family;

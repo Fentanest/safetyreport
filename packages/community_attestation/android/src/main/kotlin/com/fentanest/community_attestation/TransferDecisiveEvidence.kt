@@ -19,7 +19,10 @@ class TransferDecisiveEvidence : TransferDecisiveReader {
         val source = RecoveryReadStorage(context)
         val root = RecoveryReadStorage.Root.NO_BACKUP
         val control = readStatus(TransferRead.UNREADABLE to TransferLedger.UNREADABLE) {
-            source.sqlite(root, "campaign_control_v1.db") { copy ->
+            source.sqlite(
+                root, "campaign_control_v1.db",
+                onSidecarOnly = { controlFamily(source, true) to TransferLedger.UNREADABLE },
+            ) { copy ->
                 controlFamily(source, copy != null) to ledgerState(copy)
             }
         }

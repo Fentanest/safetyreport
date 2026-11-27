@@ -7,16 +7,16 @@
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseStorage, TransferChannel;
 import 'package:flutter/foundation.dart';
-import 'package:path/path.dart' as p;
-import 'package:sqflite/sqflite.dart' show getDatabasesPath, Database;
 
 import '../services/control_bootstrap_inspection.dart';
 import '../services/sharing_restart_facts.dart';
 import '../services/sharing_restart_judge.dart';
 import '../services/sharing_restart_native.dart';
 import '../services/sharing_restart_request.dart';
-import '../services/sqlite_connection.dart';
+import '../services/transfer_family.g.dart';
 import '../services/transfer_intake.dart';
 import '../services/runner_legacy_transfer_evidence.dart';
 import '../services/transfer_intake_runner.dart';
@@ -24,7 +24,7 @@ import 'community_store.dart' show communityStoreFileName;
 import 'diagnostics/runtime_diagnostics.dart';
 import 'sharing_restart_state.dart';
 
-/// 카카오 연결 끊김 확인(D298). 이 브랜치에는 아직 그 확인이 없어 주입으로 받는다(보고서 열린 항목).
+/// 카카오 연결 끊김 확인(D298).
 typedef RestartUnlinkProbe = Future<RestartUnlinkCheck> Function();
 
 final class SharingRestartService {
@@ -54,7 +54,7 @@ final class SharingRestartService {
   final SharingRestartNative _native;
   final SharingRestartRequestStore _requests;
   final Future<SharingRestartFacts> Function()? _readFactsOverride;
-  final RestartUnlinkProbe? unlinkProbe;
+  RestartUnlinkProbe? unlinkProbe;
   final String Function()? _newId;
   final int Function() _nowSec;
   final bool _android;
@@ -128,6 +128,10 @@ final class SharingRestartService {
     final native = await _native.eligibility();
     var facts = await _readFacts();
     var offer = judgeRestartOffer(native, facts);
+    if (offer is RestartOffered && _readFactsOverride == null) {
+      facts = _withUnlink(facts, await _probeUnlink());
+      offer = judgeRestartOffer(native, facts);
+    }
     // 총괄 결정 2: 끊김 확인이 "알 수 없음"이면 한 번 더 확인한다(그래도 모르면 그대로 제안).
     if (offer is RestartOffered && facts.unlink == RestartUnlinkCheck.unknown) {
       facts = _withUnlink(facts, await _probeUnlink());
@@ -162,6 +166,7 @@ final class SharingRestartService {
   Future<void>? _confirming;
 
   Future<void> _confirm() async {
+    await _evaluating;
     final offered = _offered;
     if (offered == null) return;
     try {
@@ -216,31 +221,51 @@ final class SharingRestartService {
   Future<SharingRestartFacts> _readFacts() async {
     final override = _readFactsOverride;
     if (override != null) return override();
-    final path = p.join(await getDatabasesPath(), communityStoreFileName);
-    TransferRead personal;
+    final decision =
+        _startupDecision() ??
+        const TransferUnresolved('startup evidence unavailable');
+    final personal = await inspectTransferPersonalChange(snapshot: true);
+    final TransferEvidence? evidence;
     try {
-      personal = personalChangeFrom(
-        await inspectControlBootstrapSources(communityPath: path),
+      // The OWNER reader verifies the source family and opens a private
+      // snapshot. Even a read-only SQLite open of the original can create WAL.
+      evidence = TransferEvidence.fromWire(
+        await DatabaseStorage.channel.invokeMethod<Object?>(
+          TransferChannel.evidence,
+          TransferChannel.arguments(TransferChannel.evidence, {
+            'sharedFiles': transferSharedFiles,
+          }),
+        ),
+        expectedSharedFiles: transferSharedFiles,
+        sharedPrefsKeys: TransferRead.unreadable,
       );
     } catch (_) {
-      personal = TransferRead.unreadable;
+      return _unreadableFacts(decision, personal);
     }
-    final community = await readLiveCommunityFacts(path);
-    final decision = _startupDecision();
-    return SharingRestartFacts(
+    if (evidence == null) return _unreadableFacts(decision, personal);
+    return restartFactsAtStart(
       android: _android,
-      transferBlock: decision == null
-          ? SharingRestartRefusal.transferUnresolved
-          : transferBlockFrom(decision),
+      evidence: evidence,
+      decision: decision,
       personalChange: personal,
-      communityFile: community.file,
-      dbIncarnation: community.dbIncarnation,
-      authorityDbUuid: community.authority,
-      deletionPending: community.deletion,
-      officialScopePending: community.official,
-      unlink: await _probeUnlink(),
+      communityFileKey: 'databases/$communityStoreFileName',
     );
   }
+
+  SharingRestartFacts _unreadableFacts(
+    TransferDecision decision,
+    TransferRead personal,
+  ) => SharingRestartFacts(
+    android: _android,
+    transferBlock: transferBlockFrom(decision),
+    personalChange: personal,
+    communityFile: TransferRead.unreadable,
+    dbIncarnation: const RestartFactValue.unreadable(),
+    authorityDbUuid: const RestartFactValue.unreadable(),
+    deletionPending: TransferRead.unreadable,
+    officialScopePending: TransferRead.unreadable,
+    unlink: RestartUnlinkCheck.notChecked,
+  );
 
   static String _uuidV4() {
     final r = Random.secure();
@@ -250,100 +275,5 @@ final class SharingRestartService {
     final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
     return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
         '${h.substring(16, 20)}-${h.substring(20)}';
-  }
-}
-
-/// 살아 있는 프로세스에서 community.db를 읽기 전용으로 읽은 사실(같은 해석기: authorityFromRows·
-/// deletionPendingFromMeta). 열기·질의 실패는 모두 unreadable.
-@visibleForTesting
-Future<
-  ({
-    TransferRead file,
-    RestartFactValue dbIncarnation,
-    RestartFactValue authority,
-    TransferRead deletion,
-    TransferRead official,
-  })
->
-readLiveCommunityFacts(String path) async {
-  const unreadable = (
-    file: TransferRead.unreadable,
-    dbIncarnation: RestartFactValue.unreadable(),
-    authority: RestartFactValue.unreadable(),
-    deletion: TransferRead.unreadable,
-    official: TransferRead.unreadable,
-  );
-  final bool exists;
-  try {
-    exists = await File(path).exists();
-  } catch (_) {
-    return unreadable;
-  }
-  if (!exists) {
-    return (
-      file: TransferRead.absent,
-      dbIncarnation: const RestartFactValue.absent(),
-      authority: const RestartFactValue.absent(),
-      deletion: TransferRead.absent,
-      official: TransferRead.absent,
-    );
-  }
-  final Database db;
-  try {
-    db = await openAppDatabase(path, readOnly: true, singleInstance: false);
-  } catch (_) {
-    return unreadable;
-  }
-  try {
-    final inc = await db.query(
-      'meta',
-      columns: ['value'],
-      where: 'key=?',
-      whereArgs: ['db_incarnation'],
-    );
-    final RestartFactValue dbIncarnation;
-    if (inc.isEmpty) {
-      dbIncarnation = const RestartFactValue.absent();
-    } else if (inc.length == 1 &&
-        inc.single['value'] is String &&
-        (inc.single['value'] as String).isNotEmpty) {
-      dbIncarnation = RestartFactValue.present(inc.single['value'] as String);
-    } else {
-      dbIncarnation = const RestartFactValue.unreadable();
-    }
-    final table = (await db.rawQuery(
-      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_authority'",
-    )).isNotEmpty;
-    final rows = table
-        ? await db.query('auth_authority', where: 'id=1')
-        : const <Map<String, Object?>>[];
-    final deletion = await db.rawQuery(
-      "SELECT key, value FROM meta WHERE substr(key,1,17)='deletion_pending:'",
-    );
-    // A close failure is not "read": the facts are kept only after a clean close.
-    await db.close();
-    final facts = communityFactsFromRows(
-      TransferCommunityRows.present(
-        authorityTable: table,
-        authority: rows,
-        deletionPending: deletion,
-      ),
-    );
-    return (
-      file: TransferRead.present,
-      dbIncarnation: dbIncarnation,
-      authority: facts.authorityDbUuid,
-      deletion: facts.deletionPending,
-      official: facts.officialScopePending,
-    );
-  } catch (_) {
-    if (db.isOpen) {
-      try {
-        await db.close();
-      } catch (_) {
-        // Already unreadable; the close failure does not change the answer.
-      }
-    }
-    return unreadable;
   }
 }

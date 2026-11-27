@@ -7,7 +7,6 @@
 // 읽지 못한 사실은 `unreadable`이다(없음이 아니다). 원시 행은 진단·로그에 남기지 않는다.
 import '../community/auth/auth_commit_fence.dart';
 import '../community/sharing_restart_state.dart';
-import 'control_bootstrap_inspection.dart';
 import 'sharing_restart_judge.dart';
 import 'transfer_intake.dart';
 
@@ -33,18 +32,6 @@ TransferRead officialScopePendingFrom(AuthAuthoritySnapshot? authority) =>
         authority.transitionKind == AuthTransitionKind.officialScope.name
     ? TransferRead.present
     : TransferRead.absent;
-
-/// 개인 계정 변경 진행·개인 DB 교환 흔적(D1 독립 확인과 같은 항목).
-TransferRead personalChangeFrom(OwnerBootstrapInspection i) {
-  final items = [i.personalPending, i.personalPhase, i.fileExchange];
-  if (items.any((x) => x.state == BootstrapItemState.present)) {
-    return TransferRead.present;
-  }
-  if (items.any((x) => x.state != BootstrapItemState.absent)) {
-    return TransferRead.unreadable;
-  }
-  return TransferRead.absent;
-}
 
 /// community 행 묶음 → (authority dbUuid, 공식 계정 변경 pending, 삭제 대기).
 ({

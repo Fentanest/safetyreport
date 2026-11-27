@@ -25,6 +25,8 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../../../services/control_bootstrap_inspection.dart';
+import '../../../services/file_storage.dart'
+    show ControlStorageScope, DatabaseStorageBusy;
 import '../../../services/sqlite_connection.dart';
 import '../../campaign/control/control_recovery_approval.dart';
 import '../../campaign/control/control_recovery_types.dart';
@@ -248,7 +250,19 @@ final class ControlRecoverySource {
       return await RecoverySourceIoScope.run<
         Object
       >(checkId, _communityPath, () async {
-        final verified = await _readSource(latest);
+        final reads = ControlStorageScope.create();
+        final _Verified verified;
+        try {
+          verified = await reads.run(() => _readSource(latest));
+        } finally {
+          // The sqflite facade can mark a handle closed after its transport
+          // reports a failed close. Require the storage manager's raw ACK.
+          try {
+            await reads.closeRelated();
+          } on DatabaseStorageBusy {
+            throw const _Refusal('source_close_failed');
+          }
+        }
         final program = expected ?? verified.program;
         if (expected != null &&
             controlV2Canonical(expected.toWire()) !=

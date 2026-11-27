@@ -208,6 +208,18 @@ class TransferDecisiveEvidenceTest {
             assertEquals(TransferLedger.UNREADABLE,r.ledger)
         }
     }
+    @Test fun controlSidecarsWithoutMainArePresentWithUnreadableLedger() {
+        World().use {
+            val sidecar = File(it.root, "campaign_control_v1.db-wal")
+            val bytes = byteArrayOf(11, 12, 13)
+            sidecar.writeBytes(bytes)
+            val evidence = it.read()
+            assertEquals(TransferRead.PRESENT, evidence.nativeControlFamily)
+            assertEquals(TransferLedger.UNREADABLE, evidence.ledger)
+            assertFalse(File(it.root, "campaign_control_v1.db").exists())
+            assertArrayEquals(bytes, sidecar.readBytes())
+        }
+    }
     @Test fun symlinkedControlDbRejectsEvidence() {
         World().use {
             val target=File(it.root,"real.db");target.writeBytes(ByteArray(32))

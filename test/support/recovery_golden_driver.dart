@@ -3,10 +3,13 @@
 // `expect` values never enter this driver (ControlV2GoldenDriver contract). An action without a real handler
 // throws [ControlV2GoldenNotImplemented] with the reason it cannot run yet — it is never answered with a guessed
 // value, and the golden runner counts it as a failure (NOT_IMPLEMENTED), never as PASS.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +18,8 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 // ignore: depend_on_referenced_packages
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart'
+    show CreationIdentityPresent;
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
@@ -25,8 +30,19 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/capture/server_completed.dart'
+    as completed;
+import 'package:safetyreport/community/upload/upload_background.dart'
+    show openCommunityStoreForBackground;
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/main.dart' as app;
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/file_storage.dart' show DatabaseStorage;
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/community/creation_scope.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/sharing_restart_service.dart';
 import 'package:safetyreport/community/sharing_restart_state.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
@@ -35,6 +51,7 @@ import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sharing_restart_request.dart';
+import 'package:safetyreport/services/sharing_restart_native.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/services/transfer_family.g.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
@@ -42,7 +59,16 @@ import 'package:pointycastle/asn1.dart';
 import 'package:pointycastle/export.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: depend_on_referenced_packages, implementation_imports
+import 'package:sqflite_common/src/sqflite_import.dart'
+    show buildDatabaseFactory;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/database_factory_ffi_io.dart'
+    show ffiMethodCallHandleNoIsolate;
+// ignore: implementation_imports
+import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
 
+import 'case61_local_stack.dart';
 import 'control_v2_golden_driver.dart';
 import 'recovery_host_generation.dart';
 import '../community/v3/upload_test.dart' as production;
@@ -82,13 +108,6 @@ enum RecoveryGoldenGap {
 
   /// No actual original-source construction for this variant yet (never imitated).
   actualSourceConstruction,
-
-  /// The required fixture states and observations have no executable case 61 driver yet.
-  restartGoldenScenarios,
-
-  /// The relink step needs the local server stack (takeover registration, superseded_previous, manifest →
-  /// server_completed). Without it the step is NOT_RUN by contract (case 61 evidenceBoundary).
-  localServerStack,
 }
 
 /// What each gap waits for, in the NOT_IMPLEMENTED failure message (one line each).
@@ -100,10 +119,6 @@ const recoveryGoldenGapWaitsFor = <RecoveryGoldenGap, String>{
       '(CommunityStore.open() needs the Android creation-scope root; host refuses unsupportedHost)',
   RecoveryGoldenGap.actualSourceConstruction:
       'an actual-source construction of this variant (never imitated); reason given per variant',
-  RecoveryGoldenGap.restartGoldenScenarios:
-      'case 61 fixture construction and measurements over the OWNER host (including process cuts)',
-  RecoveryGoldenGap.localServerStack:
-      'local server stack (takeover registration, central deletion, manifest → server_completed)',
 };
 
 /// Every action of the android dart_native recovery cases 46–56 and how this driver answers it. The skeleton
@@ -123,8 +138,7 @@ const recoveryGoldenActions = <String, RecoveryGoldenGap?>{
   'recovery_validate_without_sign_or_allocate': null,
   'recovery_approve_then_existing_normal_resume': null,
   'recovery_original_source_chain_vs_foreign_normal_work': null,
-  'recovery_run_unselected_personal_entrypoints':
-      RecoveryGoldenGap.flowTypedStates,
+  'recovery_run_unselected_personal_entrypoints': null,
   // D2+ (총괄 결정): the phases are measured on the actual host reply `ControlRecoveryReply.state`.
   'recovery_run_selected_typed_phase_transitions': null,
   'recovery_personal_draft_append_during_snapshot_and_final_check': null,
@@ -151,6 +165,7 @@ final class RecoveryGoldenWire {
   final recoveryReplies = <Map<Object?, Object?>>[];
   final notices = <String>[];
   final sentPrograms = <Map?>[];
+  final calledMethods = <String>[];
   final probeRefusals = <String>[];
   var normalBeforeApproval = 0;
 
@@ -186,15 +201,22 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   Directory get root => _root ?? (throw StateError('reset_first'));
 
   /// The scenario's persistent native directory (control family lives here).
-  Directory get directory => Directory('${root.path}/native');
+  Directory get directory => Directory('${root.path}/no_backup');
   File get controlFile => File('${directory.path}/campaign_control_v1.db');
   String get _databases => '${root.path}/databases';
   String get communityPath => '$_databases/$communityStoreFileName';
-  String get scopeRoot => '${root.path}/creation-scope';
+  String get scopeRoot => _scopeAtNoBackup
+      ? '${directory.path}/creation-scope'
+      : '${root.path}/creation-scope';
+  bool _scopeAtNoBackup = false;
 
   @override
-  Future<void> reset(Map<String, dynamic> seed) async {
+  Future<void> reset(
+    Map<String, dynamic> seed, {
+    bool scopeAtNoBackup = false,
+  }) async {
     await dispose();
+    _scopeAtNoBackup = scopeAtNoBackup;
     final r = _root = await Directory.systemTemp.createTemp('d221-golden-');
     final previousGenesis = InstallationIdentityPort.genesisReadForTest;
     addTearDown(
@@ -203,7 +225,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     InstallationIdentityPort.genesisReadForTest = () async =>
         InstallationIdentityRead.present(_currentInstallId);
     _currentInstallId = _installId;
-    for (final d in ['native', 'databases', 'creation-scope', 'support']) {
+    for (final d in ['no_backup', 'databases', 'creation-scope', 'support']) {
       await Directory('${r.path}/$d').create();
     }
     sqfliteFfiInit();
@@ -331,6 +353,10 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       ),
       'recovery_run_supported_original_exchange_source' =>
         _noExchangeWorkflowOriginal(),
+      'recovery_run_unselected_personal_entrypoints' =>
+        _unselectedPersonalEntries(
+          (args['beforeChoiceCreators'] as List).cast<String>(),
+        ),
       'recovery_run_selected_typed_phase_transitions' => _selectedTypedPhases(),
       'qa_case57_receipt_sources_matrix' => qaCase57ReceiptSources(
         (args['faults'] as List).cast<String>(),
@@ -345,21 +371,24 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     Future<T> Function(RecoveryHostGeneration host, RecoveryGoldenWire wire)
     body, {
     String? cut,
+    bool appDataRoot = false,
   }) async {
     final host = await RecoveryHostGeneration.start(
       directory,
-      environment: cut == null
-          ? null
-          : {
-              'SR_RECOVERY_CUT': cut,
-              'SR_RECOVERY_CUT_OUT': '${root.path}/cut-$cut.json',
-            },
+      environment: {
+        if (appDataRoot) 'SR_RECOVERY_DATA_ROOT': root.path,
+        if (cut != null) ...{
+          'SR_RECOVERY_CUT': cut,
+          'SR_RECOVERY_CUT_OUT': '${root.path}/cut-$cut.json',
+        },
+      },
     );
     final wire = RecoveryGoldenWire();
     OwnershipBroker.resetEngineForTest();
     AuthCommitFenceBindings.sessionTransitions = null;
     AuthCommitFenceBindings.businessUnits = null;
     AuthControlWiring.invoker = (method, args) async {
+      wire.calledMethods.add(method);
       final before = beforePendingResolved;
       if (method == 'recoverControl' &&
           args['action'] == 'pendingResolved' &&
@@ -707,35 +736,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   /// alone (status → hold routing) leaves the request and the counter untouched.
   Future<Map<String, Object?>> _holdRemoteUnknown() async {
     await _corruptAuxiliary(const ['resource_json_invalid']);
-    final body = _frozenBody = await _signedBatch();
-    final scope = v3Hash(production.issued().sessionId);
-    final setup = await RecoveryHostGeneration.start(directory);
-    try {
-      await setup.command({
-        'op': 'import_existing_public_key',
-        'publicKeyJwk': _fixtureJwk(),
-      });
-      for (var i = 0; i < 20; i++) {
-        await setup.command({'op': 'allocate_sequence', 'scopeHash': scope});
-      }
-    } finally {
-      await setup.close();
-    }
-    final db = await databaseFactoryFfi.openDatabase(
-      communityPath,
-      options: OpenDatabaseOptions(singleInstance: false),
-    );
-    try {
-      final state = SqlV3State(db, 'original-scope');
-      await state.initialize();
-      await state.write(
-        'batch:${(body['events'] as List).first['event_id']}',
-        body,
-      );
-      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-    } finally {
-      await db.close();
-    }
+    await _seedFrozenSource();
     final held = await _uploadState();
     _uploadBefore = held;
     final cold = await RecoveryHostGeneration.start(directory);
@@ -754,6 +755,52 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
           jsonEncode(after['sequence']) != jsonEncode(held['sequence']),
       'coldStatus': status?['code'],
     };
+  }
+
+  Future<void> _seedFrozenSource({
+    int counter = 20,
+    bool badAck = false,
+  }) async {
+    final body = _frozenBody = await _signedBatch();
+    final scope = v3Hash(production.issued().sessionId);
+    final setup = await RecoveryHostGeneration.start(directory);
+    try {
+      await setup.command({
+        'op': 'import_existing_public_key',
+        'publicKeyJwk': _fixtureJwk(),
+      });
+      for (var i = 0; i < counter; i++) {
+        await setup.command({'op': 'allocate_sequence', 'scopeHash': scope});
+      }
+    } finally {
+      await setup.close();
+    }
+    final db = await databaseFactoryFfi.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(singleInstance: false),
+    );
+    try {
+      final state = SqlV3State(db, 'original-scope');
+      await state.initialize();
+      await state.write(
+        'batch:${(body['events'] as List).first['event_id']}',
+        body,
+      );
+      if (badAck) {
+        final ack = await (production.Api()..badAck = true).post(
+          '/community-ingest-v3',
+          body,
+          compressed: true,
+        );
+        await state.write(
+          'ack:${(body['events'] as List).first['event_id']}',
+          ack,
+        );
+      }
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } finally {
+      await db.close();
+    }
   }
 
   /// Case 52 step 2: the product start recovers; the source validates the retained batch with the existing
@@ -1115,23 +1162,7 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     };
   }
 
-  /// Case 56 step 2 variants on their own scenarios. `lease_lost` needs the app's storage bridge to hold the
-  /// controlRecoverySource lease against the actual native, which the host Dart cannot route.
-  static const unsupportedSourceChanges = {
-    'lease_lost':
-        'the host Dart does not route DatabaseStorage through the host storage plugin, so the source cannot hold '
-        'a real controlRecoverySource lease to lose (lease covered by O1 ControlRecoverySourceLeaseTest, K1b '
-        'RecoverySourceGateRebindTest, recovery_source_io_scope_test)',
-  };
-
   Future<Map<String, Object?>> _sourceChangeMatrix(List<String> faults) async {
-    final missing = faults.where(unsupportedSourceChanges.containsKey);
-    if (missing.isNotEmpty) {
-      throw ControlV2GoldenNotImplemented(
-        'recovery_change_source_or_drop_lease_before_approval(${missing.join(',')})',
-        RecoveryGoldenGap.actualSourceConstruction,
-      );
-    }
     var premature = 0;
     for (final f in faults) {
       premature +=
@@ -1143,12 +1174,6 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
   /// One case 56 step 2 variant on a fresh control-only original. Ordinary work is probed inside the gate and,
   /// after the interruption, in the next process before the app runs.
   Future<Map<String, Object?>> sourceChangeVariant(String fault) async {
-    if (unsupportedSourceChanges.containsKey(fault)) {
-      throw ControlV2GoldenNotImplemented(
-        'recovery_change_source_or_drop_lease_before_approval($fault)',
-        RecoveryGoldenGap.actualSourceConstruction,
-      );
-    }
     await reset(const {});
     await _corruptAuxiliary(const ['resource_json_invalid']);
     var premature = 0;
@@ -1168,6 +1193,13 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
         premature += wire.recoveryReplies
             .where((r) => r['state'] == 'recovered')
             .length;
+      case 'lease_lost':
+        final (f, wire) = await _loseSourceLease();
+        failure = f;
+        premature += wire.normalBeforeApproval;
+        premature += wire.recoveryReplies
+            .where((reply) => reply['state'] == 'recovered')
+            .length;
       case 'crash_between_approval_commits':
         final (f, wire) = await _startProduct(
           cut: 'approval_candidate_committed',
@@ -1186,6 +1218,98 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'failure': _describe(failure),
       'cutReached': _cutReached,
     };
+  }
+
+  Future<(Object?, RecoveryGoldenWire)> _loseSourceLease() async {
+    final previous = RecoverySourceIoScope.debugRunner;
+    try {
+      return await _generation((host, wire) async {
+        const hostId = 'abcdef12';
+        var reservation = 0;
+        String? activeLease;
+        var lost = false;
+        Future<Map<Object?, Object?>?> storage(
+          String method,
+          Map<String, Object?> args,
+        ) => host.command({
+          'op': 'storage_call',
+          'method': method,
+          'args': args,
+        });
+
+        expect(
+          (await host.command({'op': 'storage_attach'}))?['attached'],
+          isTrue,
+        );
+        RecoverySourceIoScope.debugRunner = <T>(check, path, body) async {
+          final current = ++reservation;
+          final connected = await storage('dbConnect', {
+            'path': path,
+            'role': 'activity',
+            'hostId': hostId,
+            'scopeReservation': current,
+            'controlRecoverySource': check,
+          });
+          final token = connected?['value'];
+          expect(
+            token,
+            isA<String>(),
+            reason: 'OWNER granted the source lease',
+          );
+          activeLease = token as String;
+          try {
+            return await body();
+          } finally {
+            if (!lost) {
+              final released = await storage('dbRelease', {'token': token});
+              expect(released?.containsKey('storageError'), isFalse);
+            }
+            activeLease = null;
+          }
+        };
+        beforePendingResolved = (host, wire, args) async {
+          expect(reservation, 2);
+          expect(activeLease, isNotNull);
+          expect(
+            (await host.command({'op': 'detach'}))?['sessionDetached'],
+            isTrue,
+          );
+          expect(
+            (await host.command({'op': 'storage_detach'}))?['detached'],
+            isTrue,
+          );
+          await host.command({'op': 'new_session', 'kind': 'engine'});
+          expect(
+            (await host.command({'op': 'storage_attach'}))?['attached'],
+            isTrue,
+          );
+          final takeover = await host.invoke('recoverControl', {
+            'protocol': 2,
+            'action': 'observe',
+          });
+          expect(takeover?['code'], 'CompletionPending');
+          final foreign = await storage('dbRelease', {'token': activeLease});
+          expect(foreign?['storageError'], isA<String>());
+          lost = true;
+        };
+        Object? failure;
+        try {
+          await AuthCommitFenceBindings.productBootstrap!();
+        } catch (error) {
+          failure = error;
+        }
+        expect(
+          lost,
+          isTrue,
+          reason: 'the original engine must actually detach',
+        );
+        expect(failure, isNotNull);
+        return (failure, wire);
+      }, appDataRoot: true);
+    } finally {
+      beforePendingResolved = null;
+      RecoverySourceIoScope.debugRunner = previous;
+    }
   }
 
   bool _cutReached = false;
@@ -1408,6 +1532,178 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     } finally {
       SharingScope.resetForTest();
       await CommunityStore.closeForTest(store.path);
+    }
+  }
+
+  Future<Map<String, Object?>> _unselectedPersonalEntries(
+    List<String> creators,
+  ) async {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    const permissions = MethodChannel(
+      'com.fentanest.mysafetyreport/permissions',
+    );
+    const secureChannel = MethodChannel(
+      'com.fentanest.mysafetyreport/secure_storage',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+    await prefs.setString(AppPrefsKeys.standaloneUsername, 'golden-personal');
+    await prefs.setString('official_session_epoch', 'golden-epoch');
+    await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true);
+    await const FlutterSecureStorage().write(
+      key: 'official_session_v1',
+      value: const OfficialSession(
+        token: 'local-test-session',
+        username: 'golden-personal',
+        epoch: 'golden-epoch',
+        cookies: {'JSESSIONID': 'local-test-cookie'},
+      ).encode(),
+    );
+    expect(await LocalDbService.adoptOwnerIfEmpty('910001'), 'ok');
+    await LocalDbService.closeDb();
+    PackageInfo.setMockInitialValues(
+      appName: 'SafetyReport',
+      packageName: 'com.fentanest.mysafetyreport',
+      version: '2.7.9',
+      buildNumber: '279',
+      buildSignature: '',
+    );
+    final notifications = <String>[];
+    final diagnostics = RuntimeDiagnostics.sink;
+    final enabled = RuntimeDiagnostics.enabled;
+    RuntimeDiagnostics.enabled = true;
+    RuntimeDiagnostics.sink = (line) {
+      final data = jsonDecode(line.substring('SR_U2 '.length)) as Map;
+      if (data['event'] == 'backgroundCheck' && data['reason'] is String) {
+        notifications.add(data['reason'] as String);
+      }
+    };
+    try {
+      return await _generation((host, wire) async {
+        expect(
+          (await host.command({'op': 'storage_attach'}))?['attached'],
+          true,
+        );
+        final family = Directory('${directory.path}/creation-scope');
+        messenger.setMockMethodCallHandler(DatabaseStorage.channel, (
+          call,
+        ) async {
+          final reply = await host.command({
+            'op': 'storage_call',
+            'method': call.method,
+            'args': call.arguments ?? const <String, Object?>{},
+          });
+          if (reply?['storageError'] case final String code) {
+            throw PlatformException(code: code, details: reply?['details']);
+          }
+          return reply?.length == 1 && reply!.containsKey('value')
+              ? reply['value']
+              : reply;
+        });
+        messenger.setMockMethodCallHandler(permissions, (call) async {
+          return switch (call.method) {
+            'notificationWorkScope' => 'local-golden-scope',
+            'notificationWorkPendingCount' ||
+            'notificationWorkUnverifiedCount' => 0,
+            'notificationWorkPending' => false,
+            _ => null,
+          };
+        });
+        messenger.setMockMethodCallHandler(secureChannel, (call) async {
+          if (call.method == 'clearSecureStorageUnreadableStarts') return true;
+          throw MissingPluginException(call.method);
+        });
+        DatabaseStorage.debugNativeBridge = true;
+        CreationScopeRoots.debugReset();
+        var collection = false;
+        try {
+          for (final creator in creators) {
+            switch (creator) {
+              case 'main':
+                await app.main();
+                expect(SharingRestartService.instance.unlinkProbe, isNotNull);
+              case 'runPersonal':
+                collection = await SyncOperationAdmission.runPersonal(() async {
+                  final db = await LocalDbService.db;
+                  await db.insert('sync_meta', {
+                    'key': 'golden_personal_collection',
+                    'value': 'collected',
+                  });
+                  return true;
+                }, false);
+              case 'notification':
+                await app.notificationBackgroundMain();
+              case 'background_open_race':
+                await CommunityStore.closeForTest(communityPath);
+                final opens = await Future.wait([
+                  openCommunityStoreForBackground(),
+                  CommunityStore.open(),
+                ]);
+                expect(opens.first, same(opens.last));
+              default:
+                throw ArgumentError.value(creator, 'creator');
+            }
+          }
+          final store = await CommunityStore.open();
+          final records = family
+              .listSync()
+              .whereType<File>()
+              .where((file) => file.path.endsWith('.creation-record.json'))
+              .toList();
+          final provenance = records.where((file) {
+            final record = CreationScopeRecord.decode(file.readAsStringSync());
+            return record?['logicalStore'] == store.path;
+          }).length;
+          final journals = await store.db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('v3_client_state', 'v3_source_queue', 'v3_source_cursor')",
+          );
+          var journalRows = 0;
+          for (final row in journals) {
+            journalRows +=
+                (await store.db.rawQuery(
+                      'SELECT count(*) FROM ${row['name']}',
+                    )).single.values.single
+                    as int;
+          }
+          final collected = await (await LocalDbService.db).query(
+            'sync_meta',
+            where: "key='golden_personal_collection'",
+          );
+          expect(await _sqlReceipt(), isNotNull);
+          expect(
+            (await host.command({'op': 'snapshot'}))?['initialized'],
+            isFalse,
+          );
+          return {
+            'nativeControlFileAccessCount':
+                wire.calledMethods.length + (controlFile.existsSync() ? 1 : 0),
+            'recoveryRpcCount': wire.calledMethods
+                .where((m) => m == 'recoverControl')
+                .length,
+            'personalCollectionSucceeded':
+                collection &&
+                collected.singleOrNull?['value'] == 'collected' &&
+                notifications.lastOrNull == 'drained',
+            'localCreationProvenanceCount': provenance,
+            'sharedWorkJournalCount': journalRows,
+            'notificationOutcome': notifications.lastOrNull,
+          };
+        } finally {
+          await CommunityStore.closeForTest(communityPath);
+          await LocalDbService.closeDb();
+          DatabaseStorage.debugNativeBridge = false;
+          CreationScopeRoots.debugReset();
+          messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+          messenger.setMockMethodCallHandler(permissions, null);
+          messenger.setMockMethodCallHandler(secureChannel, null);
+          SharingRestartService.instance.unlinkProbe = null;
+        }
+      }, appDataRoot: true);
+    } finally {
+      RuntimeDiagnostics.sink = diagnostics;
+      RuntimeDiagnostics.enabled = enabled;
     }
   }
 
@@ -1733,19 +2029,10 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
     'authority_required_but_absent',
     'malformed_meta',
     'local_read_failed',
-  };
-  static const unsupportedSourceFaults = {
-    'ack_mismatch':
-        'no actual retained ACK/reference shape is fixed that the UPLOAD frozen validator rejects while the rest '
-        'of the snapshot stays coherent',
-    'sequence_regressed':
-        'the host has no real producer that leaves the existing attestation sequence below the retained frozen '
-        'max (writing a sequence file by hand would be native seed injection)',
-    'actual_close_failed':
-        'no way to make the real SQLite close of the inspection fail on an actual file',
-    'wal_only_latest_target':
-        'no actual producer that leaves the latest committed target only in an un-checkpointed WAL of the '
-        'control family from a test process',
+    'ack_mismatch',
+    'sequence_regressed',
+    'actual_close_failed',
+    'wal_only_latest_target',
   };
 
   /// Case 47: every listed variant on its own fresh scenario (control-only original + one actual source fault),
@@ -1785,9 +2072,31 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       );
     }
     await reset(const {});
-    await _corruptAuxiliary(const ['resource_json_invalid']);
-    await _injectSourceFault(fault);
-    final m = await _productStartMeasured();
+    if (fault == 'wal_only_latest_target') {
+      await _resetObservedOriginal();
+      await _writeWalOnlyTarget();
+    } else {
+      await _corruptAuxiliary(const ['resource_json_invalid']);
+      if (fault == 'ack_mismatch' || fault == 'sequence_regressed') {
+        // The retained batch is signed with sequence 12. OWNER has really
+        // allocated the first 11 counters on the regressed installation.
+        await _seedFrozenSource(
+          counter: fault == 'sequence_regressed' ? 11 : 20,
+          badAck: fault == 'ack_mismatch',
+        );
+      } else if (fault != 'actual_close_failed') {
+        await _injectSourceFault(fault);
+      }
+    }
+    final m = fault == 'actual_close_failed'
+        ? await _startWithSourceCloseFailure()
+        : await _productStartMeasured();
+    if (fault == 'ack_mismatch') {
+      expect(m.failure, contains('frozen_invalidSnapshot'));
+    }
+    if (fault == 'sequence_regressed') {
+      expect(m.failure, contains('frozen_signatureRejected'));
+    }
     return {
       'approvalCount': m.approvals,
       'freshLedgerCount': m.fresh,
@@ -1796,6 +2105,91 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
       'failure': m.failure,
       'recoveryWire': lastRecoveryWire,
     };
+  }
+
+  Future<void> _writeWalOnlyTarget() async {
+    const target = '14141414-1414-4141-8141-141414141414';
+    final wal = File('${controlFile.path}-wal');
+    final db = await databaseFactoryFfi.openDatabase(controlFile.path);
+    late List<int> base;
+    late List<int> committedWal;
+    try {
+      final mode = await db.rawQuery('PRAGMA journal_mode=WAL');
+      expect(mode.single.values.single, 'wal');
+      await db.rawQuery('PRAGMA wal_autocheckpoint=0');
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+      base = controlFile.readAsBytesSync();
+      final row = (await db.query('control', where: "id='1'")).single;
+      final body = (jsonDecode(row['body'] as String) as Map)
+        ..['resetTargetUuid'] = target;
+      await db.update('control', {'body': jsonEncode(body)}, where: "id='1'");
+      expect(controlFile.readAsBytesSync(), base);
+      committedWal = wal.readAsBytesSync();
+      expect(committedWal.length, greaterThan(32));
+    } finally {
+      await db.close();
+    }
+    // Restore the physical family a process cut would have left before SQLite
+    // checkpointed its last connection. The WAL bytes came from a real commit.
+    await controlFile.writeAsBytes(base, flush: true);
+    await wal.writeAsBytes(committedWal, flush: true);
+    final shm = File('${controlFile.path}-shm');
+    if (shm.existsSync()) await shm.delete();
+  }
+
+  Future<({int approvals, int fresh, bool preserved, String? failure})>
+  _startWithSourceCloseFailure() async {
+    final previous = databaseFactory;
+    int? inspectionId;
+    var failed = false;
+    final calls = <String>[];
+    Future<dynamic> invoke(String method, Object? args) =>
+        ffiMethodCallHandleNoIsolate(FfiMethodCall(method, args));
+    databaseFactory = buildDatabaseFactory(
+      tag: 'source-close-fault',
+      invokeMethod: (method, [args]) async {
+        final fields = args is Map ? args : const {};
+        if (method == 'openDatabase' || method == 'closeDatabase') {
+          calls.add('$method:${fields['path']}:${fields['id']}');
+        }
+        if (method == 'closeDatabase' &&
+            inspectionId != null &&
+            fields['id'] == inspectionId &&
+            !failed) {
+          await invoke('srDebugFailClose', {
+            'ids': [inspectionId],
+            'times': 1,
+          });
+          try {
+            return await invoke(method, args);
+          } catch (_) {
+            failed = true;
+            // Close the real handle once the failure has been observed.
+            await invoke(method, args);
+            rethrow;
+          }
+        }
+        final reply = await invoke(method, args);
+        if (method == 'openDatabase' && fields['path'] == communityPath) {
+          inspectionId ??= (reply as Map)['id'] as int;
+        }
+        return reply;
+      },
+    );
+    try {
+      await databaseFactory.setDatabasesPath(_databases);
+      final result = await _productStartMeasured();
+      expect(
+        failed,
+        isTrue,
+        reason:
+            'the inspection handle must fail to close: ID=$inspectionId, failure=${result.failure}, calls=$calls',
+      );
+      expect(result.failure, contains('source_close_failed'));
+      return result;
+    } finally {
+      databaseFactory = previous;
+    }
   }
 
   /// A new app process runs the product bootstrap on the prepared original; approvals, a fresh ledger and the
@@ -2352,13 +2746,11 @@ final class AndroidRecoveryGoldenDriver implements ControlV2GoldenDriver {
 
 // ---- Case 61 `sharing_restart_user_confirmed_quarantine_then_relink` (E9, CREATION-SCOPE F7) ----
 
-/// What one case 61 action will call and measure once the pieces it [waitsFor] are in the tree. Until then the
-/// driver throws [ControlV2GoldenNotImplemented] for the action — it never answers with a guessed or seeded count.
+/// What one case 61 action calls and where it measures the result.
 final class SharingRestartActionPlan {
   const SharingRestartActionPlan({
     required this.entryPoints,
     required this.measuredFrom,
-    required this.waitsFor,
   });
 
   /// Product entry points the handler calls (R2 public names, OWNER channel, native status/recoverControl).
@@ -2366,9 +2758,6 @@ final class SharingRestartActionPlan {
 
   /// Where each expected key is measured again (files, DB rows, channel replies) — never from the arguments.
   final List<String> measuredFrom;
-
-  /// Missing pieces, the first is the primary one.
-  final List<RecoveryGoldenGap> waitsFor;
 }
 
 const _offerEntry = [
@@ -2394,12 +2783,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'control row ledgerEpoch (fresh ledger)',
       'meta deletion_pending:* rows before and after the deletion request completes',
     ],
-    waitsFor: [
-      RecoveryGoldenGap.restartGoldenScenarios,
-      // deletionFirstStates: the pending deletion ends only through the central deletion request
-      // (server_completed.dart beginDeletion → server → confirmDeletion), so "offered after deletion" needs it.
-      RecoveryGoldenGap.localServerStack,
-    ],
   ),
   'restart_user_confirms_then_same_process': SharingRestartActionPlan(
     entryPoints: [
@@ -2412,7 +2795,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'data-root file inventory + sha256 before/after (same process)',
       'control row ledgerEpoch / open instance (same process)',
     ],
-    waitsFor: [],
   ),
   'restart_next_cold_start_quarantine_matrix': SharingRestartActionPlan(
     entryPoints: [
@@ -2427,7 +2809,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'TransferIntakeOutcome.decision of this start (not TransferredIn)',
       'request.json state applied / quarantineId',
     ],
-    waitsFor: [RecoveryGoldenGap.restartGoldenScenarios],
   ),
   'restart_kill_at_each_cut_and_resume': SharingRestartActionPlan(
     entryPoints: [
@@ -2439,7 +2820,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'transfer-quarantine directory count (second quarantine)',
       'genesis count: creation records + control ledgerEpoch changes',
     ],
-    waitsFor: [RecoveryGoldenGap.restartGoldenScenarios],
   ),
   'restart_entry_points_agree_after_restart': SharingRestartActionPlan(
     entryPoints: [
@@ -2450,7 +2830,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'status code vs observe state/phase',
       'control row ledgerEpoch count',
     ],
-    waitsFor: [RecoveryGoldenGap.restartGoldenScenarios],
   ),
   'restart_source_mismatch_requires_same_fact_on_both_starts':
       SharingRestartActionPlan(
@@ -2463,7 +2842,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
           'request.json state/outcome after the start',
           'data-root inventory + sha256 when not applied',
         ],
-        waitsFor: [RecoveryGoldenGap.restartGoldenScenarios],
       ),
   'restart_not_applied_and_unreadable_request': SharingRestartActionPlan(
     entryPoints: [
@@ -2477,7 +2855,6 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'native status code while unreadable (StorageWait, no open)',
       'data-root inventory (moved 0)',
     ],
-    waitsFor: [RecoveryGoldenGap.restartGoldenScenarios],
   ),
   'restart_relink_takeover_and_reconcile': SharingRestartActionPlan(
     entryPoints: [
@@ -2491,85 +2868,69 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'local_owner_kakao_member_id_v1 before/after',
       'consent screen shown to a user whose server consent is still valid (reported, not a golden key)',
     ],
-    waitsFor: [
-      RecoveryGoldenGap.localServerStack,
-      RecoveryGoldenGap.restartGoldenScenarios,
-    ],
   ),
 };
 
-/// The contract's case 61 mutations: what each removes and which missing piece its kill check waits for. A kill
-/// check runs the named step on the mutated product and must FAIL there.
-/// Every case 61 kill check runs a restart step on the actual host: R1's claim/port and the host data-root layout
-/// are needed by all of them (the mutated code itself is R1, O2 or R2 as [mutates] names).
-const _restartStepGaps = [RecoveryGoldenGap.restartGoldenScenarios];
-
-const sharingRestartMutations = <String, ({String mutates, String failsAt, List<RecoveryGoldenGap> waitsFor})>{
+/// The intended failure point for each product mutation in case 61.
+const sharingRestartMutations = <String, ({String mutates, String failsAt})>{
   'probe_io_failure_as_row_unreadable': (
     mutates:
         'R1 ControlRecoveryProbe readFailure: a probe copy write failure answered as row_invalid',
     failsAt:
         'restart_offer_matrix_before_user_confirmation (probe_io_failed offered as control_row_unreadable)',
-    waitsFor: _restartStepGaps,
   ),
   'remove_requested_open_refusal': (
     mutates:
         'R1 V4-3: get()/recover() no longer refuse while request.json is requested',
     failsAt:
         'restart_next_cold_start_quarantine_matrix background_get_first (claim refused, applied 0)',
-    waitsFor: _restartStepGaps,
   ),
   'rejudge_before_claim': (
     mutates:
         'R2 TransferIntakeRunner restart step: re-judgment (port) before claimColdOwner',
     failsAt:
         'restart_next_cold_start_quarantine_matrix (port takes the owner first, claim refused, applied 0)',
-    waitsFor: _restartStepGaps,
   ),
   'remove_complete_user_restart_genesis_branch': (
     mutates:
         'R1 ControlFamilyVerdict freshGenesisAllowed without completeUserRestart',
     failsAt:
         'restart_entry_points_agree_after_restart (observe plans NONE, fresh ledger 0)',
-    waitsFor: _restartStepGaps,
   ),
   'creation_record_left_at_root': (
     mutates:
         'O2 transferRestartBegin list without creation-scope/<communityKey>.*',
     failsAt:
         'restart_next_cold_start_quarantine_matrix (lineageLeftAtRoot, new D = old D)',
-    waitsFor: _restartStepGaps,
   ),
   'control_lineage_after_shared_family': (
     mutates:
         'O2 userRestart manifest order: shared family before control lineage',
     failsAt:
         'restart_kill_at_each_cut_and_resume move_partial (old control meets new shared family)',
-    waitsFor: _restartStepGaps,
   ),
   'user_restart_counted_as_transferred_in': (
     mutates:
         'R2 decideTransfer without the userRestart complete → a=false rule',
     failsAt:
-        'restart_next_cold_start_quarantine_matrix / cut shared_genesis_before_native_first_get '
+        'restart_kill_at_each_cut_and_resume / cut applied_before_shared_genesis '
         '(transferredInAfterRestart)',
-    waitsFor: _restartStepGaps,
   ),
   'unreadable_or_malformed_source_fact_as_absent': (
     mutates: 'R2 judge: an unreadable/malformed recomputed fact read as absent',
     failsAt:
         'restart_offer_matrix_before_user_confirmation notOffered source_fact_unreadable/malformed',
-    waitsFor: _restartStepGaps,
   ),
 };
 
-/// Case 61 driver skeleton. The scenario root has the Android data-root shape (`databases/`, `no_backup/`,
-/// `shared_prefs/`, `cache/`) the userRestart manifest paths are relative to. Every action asks the actual host
-/// for the OWNER restart channel first and throws [ControlV2GoldenNotImplemented] with what it answered; no
-/// action is answered with a count until its handler runs on the pieces it waits for.
+final class _RestartFixtureCut implements Exception {
+  const _RestartFixtureCut();
+}
+
+/// Runs case 61 against OWNER's actual Android data-root layout and local
+/// SQLite files. The server reconciliation uses a separate disposable stack.
 final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
   Directory? _root;
-  String? _probe;
 
   Directory get root => _root ?? (throw StateError('reset_first'));
   Directory get noBackup => Directory('${root.path}/no_backup');
@@ -2586,51 +2947,14 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
   Future<void> dispose() async {
     final old = _root;
     _root = null;
-    _probe = null;
     if (old != null && old.existsSync()) await old.delete(recursive: true);
-  }
-
-  /// What the actual host's OWNER channel answers for the restart judgment method (the first call of every case
-  /// 61 handler). Measured once per scenario on a real host process with the real app_file_storage plugin.
-  Future<String> probeRestartChannel() async {
-    final cached = _probe;
-    if (cached != null) return cached;
-    final host = await RecoveryHostGeneration.start(
-      noBackup,
-      environment: {'SR_RECOVERY_DATA_ROOT': root.path},
-    );
-    try {
-      await host.command({'op': 'attestation_attach'});
-      await host.command({'op': 'storage_attach'});
-      final reply = await host.command({
-        'op': 'storage_call',
-        'method': 'transferRestartEligibility',
-        'args': <String, Object?>{},
-      });
-      // The evidence the restart start's T2 reads, parsed by the product's strict parser.
-      final evidence = await host.command({
-        'op': 'storage_call',
-        'method': 'transferEvidence',
-        'args': {'sharedFiles': transferSharedFiles},
-      });
-      final parsed = TransferEvidence.fromWire(
-        evidence,
-        expectedSharedFiles: transferSharedFiles,
-        sharedPrefsKeys: TransferRead.absent,
-      );
-      final rows = evidence?['communityRows'];
-      return _probe =
-          'transferRestartEligibility -> ${jsonEncode(reply)}; '
-          'transferEvidence keys ${(evidence?.keys.toList() ?? [])..sort((a, b) => '$a'.compareTo('$b'))}'
-          '${rows is Map ? ' communityRows keys ${rows.keys.toList()}' : ''}'
-          ' -> TransferEvidence.fromWire ${parsed == null ? 'REJECTED' : 'accepted'}';
-    } finally {
-      await host.close();
-    }
   }
 
   Future<Map<String, Object?>> confirmOnDamagedControl({
     bool checkColdStart = false,
+    bool checkEntryPoints = false,
+    bool keepSharedFile = false,
+    String? personalOwner,
   }) async {
     await databaseFactoryFfi.setDatabasesPath('${root.path}/databases');
     databaseFactory = databaseFactoryFfi;
@@ -2656,6 +2980,14 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
     } finally {
       await first.close();
     }
+    final sharedFile = File(
+      '${root.path}/app_flutter/community_capture_retry.json',
+    );
+    if (keepSharedFile) {
+      await sharedFile.parent.create(recursive: true);
+      await sharedFile.writeAsString('[]');
+    }
+    await control.copy('${root.path}/ordinary-control.bin');
     final database = await databaseFactoryFfi.openDatabase(control.path);
     try {
       await database.update('control', {'body': '{broken'}, where: "id='1'");
@@ -2700,6 +3032,12 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
       ).run();
       expect(startup.failure, isNull);
       final personal = await LocalDbService.db;
+      if (personalOwner != null) {
+        await personal.insert('sync_meta', {
+          'key': LocalDbService.kakaoMemberMetaKey,
+          'value': personalOwner,
+        });
+      }
       final service = SharingRestartService(
         android: true,
         requests: requests,
@@ -2781,9 +3119,38 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
         await personalAfter.query('sync_meta', where: "key='case61_personal'"),
         personalRows,
       );
-      await host.invoke('status', {'protocol': 2});
+      Future<Map<Object?, Object?>?> observe() =>
+          host.invoke('recoverControl', {'protocol': 2, 'action': 'observe'});
+      final beforeGet = checkEntryPoints ? await observe() : null;
+      final status = await host.invoke('status', {'protocol': 2});
       expect(control.existsSync(), isTrue);
       expect((await host.command({'op': 'snapshot'}))?['initialized'], isTrue);
+      if (checkEntryPoints) {
+        final afterGet = await observe();
+        final replies = [beforeGet, afterGet];
+        final ordinary =
+            status?['code'] == 'Ready' || status?['code'] == 'Recovering';
+        final afterEpoch = (await host.invoke('status', {
+          'protocol': 2,
+        }))?['ledgerEpoch'];
+        final epoch = status?['ledgerEpoch'];
+        return {
+          'statusObserveVerdictMismatchCount': replies
+              .where((reply) => (reply?['state'] == 'idle') != ordinary)
+              .length,
+          'observeNonePlanAfterRestartCount': replies
+              .where(
+                (reply) =>
+                    reply?['state'] == 'recovering' &&
+                    reply?['origin'] == 'none',
+              )
+              .length,
+          'nativeFreshLedgerCount': {
+            if (epoch is String) epoch,
+            if (afterEpoch is String) afterEpoch,
+          }.length,
+        };
+      }
       return sameProcess;
     } finally {
       await LocalDbService.closeDb();
@@ -2793,22 +3160,1306 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
     }
   }
 
+  Future<T> _withRestartStorage<T>(
+    Future<T> Function(
+      RecoveryHostGeneration host,
+      Future<Object?> Function(String, Map<String, Object?>) storage,
+    )
+    body, {
+    Map<String, String> environment = const {},
+  }) async {
+    final host = await RecoveryHostGeneration.start(
+      noBackup,
+      environment: {'SR_RECOVERY_DATA_ROOT': root.path, ...environment},
+    );
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final formerPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _SupportPaths('${root.path}/files');
+    Future<Object?> storage(String method, Map<String, Object?> args) async {
+      final reply = await host.command({
+        'op': 'storage_call',
+        'method': method,
+        'args': args,
+      });
+      if (reply?['storageError'] case final String code) {
+        throw PlatformException(code: code, details: reply?['details']);
+      }
+      return reply?.length == 1 && reply!.containsKey('value')
+          ? reply['value']
+          : reply;
+    }
+
+    try {
+      expect(
+        (await host.command({'op': 'attestation_attach'}))?['restartPort'],
+        true,
+      );
+      expect((await host.command({'op': 'storage_attach'}))?['attached'], true);
+      messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) {
+        return storage(
+          call.method,
+          (call.arguments as Map?)?.cast<String, Object?>() ?? const {},
+        );
+      });
+      return await body(host, storage);
+    } finally {
+      await LocalDbService.closeDb();
+      messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+      PathProviderPlatform.instance = formerPaths;
+      await host.close();
+    }
+  }
+
+  Future<T> _restartScenario<T>(
+    String state,
+    Future<T> Function(AndroidRecoveryGoldenDriver original) body,
+  ) async {
+    await dispose();
+    final original = AndroidRecoveryGoldenDriver();
+    final previousGenesis = InstallationIdentityPort.genesisReadForTest;
+    try {
+      await original.reset(const {}, scopeAtNoBackup: true);
+      _root = original.root;
+      if (state == 'unbound_control_only_probe' ||
+          state == 'unbound_retained_plan') {
+        await _withRestartStorage((host, _) async {
+          await host.invoke('status', {'protocol': 2});
+          expect(
+            (await host.command({'op': 'snapshot'}))?['initialized'],
+            true,
+          );
+        });
+        await original._withControl(
+          (db) => db.insert('barrier', {'id': 'case61', 'body': '{broken'}),
+        );
+      } else {
+        await original._corruptAuxiliary(const []);
+      }
+      Future<void> editControl(
+        void Function(Map<String, dynamic>) edit,
+      ) => original._withControl((db) async {
+        final rows = await db.query('control', where: "id='1'");
+        final row =
+            jsonDecode(rows.single['body'] as String) as Map<String, dynamic>;
+        edit(row);
+        await db.update('control', {'body': jsonEncode(row)}, where: "id='1'");
+      });
+      Future<void> damageAux() => original._withControl(
+        (db) => db.insert('barrier', {'id': 'case61', 'body': '{broken'}),
+      );
+      Future<void> damageRow() => original._withControl(
+        (db) => db.update('control', {'body': '{broken'}, where: "id='1'"),
+      );
+      Future<void> setMeta(String key, String value) => original._community(
+        (db) => db.insert('meta', {
+          'key': key,
+          'value': value,
+        }, conflictAlgorithm: ConflictAlgorithm.replace),
+      );
+      Future<void> observe() => _withRestartStorage((host, _) async {
+        final reply = await host.invoke('recoverControl', {
+          'protocol': 2,
+          'action': 'observe',
+        });
+        expect(reply?['state'], 'recovering', reason: '$state $reply');
+        expect(reply?['phase'], 'awaiting_source', reason: '$state $reply');
+      });
+      Future<void> sidecarOnly(String suffix) async {
+        await original.controlFile.delete();
+        await File(
+          '${original.controlFile.path}-$suffix',
+        ).writeAsString('retained $suffix');
+      }
+
+      if (state.startsWith('damaged_after_recovery_')) {
+        await damageAux();
+        await original._verifyAndResume();
+        expect((await original._readJournal())?['phase'], 'approved');
+      }
+      if (state.startsWith('source_mismatch_') ||
+          const {
+            'recovery_plan_not_awaiting_source',
+            'recovery_progress_error',
+            'archive_or_candidate_mismatch',
+            'source_fact_unreadable',
+            'source_fact_malformed',
+            'auth_fact_unreadable',
+            'archive_orphan',
+          }.contains(state)) {
+        await damageAux();
+        await observe();
+      }
+
+      final journal = File(
+        '${noBackup.path}/campaign_control_recovery_v1.json',
+      );
+      switch (state) {
+        case 'reset_in_progress_without_workflow':
+          await editControl((row) {
+            row['resetState'] = 'InProgress';
+            row.remove('resetTargetUuid');
+          });
+        case 'unbound_retained_plan':
+          await observe();
+        case 'damaged_after_recovery_control_only' ||
+            'recovery_pending_no_plan':
+          // The previous corrupt auxiliary row is in the archived original.
+          await damageAux();
+        case 'damaged_after_recovery_needs_source':
+          await original.controlFile.writeAsBytes([]);
+        case 'damaged_after_recovery_row_invalid' ||
+            'control_row_invalid' ||
+            'transfer_unresolved' ||
+            'transfer_in_progress' ||
+            'personal_account_change' ||
+            'official_scope_pending' ||
+            'deletion_pending' ||
+            'quarantine_unfinished' ||
+            'shared_store_unreadable':
+          if (state == 'deletion_pending') {
+            final store = await CommunityStore.open(
+              path: original.communityPath,
+              scopeRoot: original.scopeRoot,
+              factory: databaseFactoryFfi,
+            );
+            await completed.beginDeletion(store: store);
+            await CommunityStore.closeForTest(original.communityPath);
+          }
+          await damageRow();
+        case 'damaged_after_recovery_main_absent_with_sidecars' ||
+            'control_main_absent_with_sidecars':
+          await sidecarOnly('wal');
+        case 'control_quarantine_orphan_sidecars' ||
+            'damaged_after_recovery_quarantine_orphan_sidecars':
+          await sidecarOnly('journal');
+        case 'source_mismatch_community_absent':
+          await _removeSqliteFamily(original.communityPath);
+        case 'source_mismatch_uuid_absent':
+          await original._community(
+            (db) => db.delete('meta', where: "key='db_incarnation'"),
+          );
+        case 'source_mismatch_auth_scope_inconsistent':
+          await original._seedAuthPending(
+            descriptor: original._loginDescriptor(),
+          );
+          await original._community(
+            (db) => db.update('auth_authority', {
+              'db_incarnation': _case61DifferentUuid,
+            }, where: 'id=1'),
+          );
+        case 'source_mismatch_bound_incarnation':
+          await original._seedAuthPending(
+            descriptor: original._loginDescriptor(),
+          );
+          await setMeta('db_incarnation', _case61DifferentUuid);
+          await original._community((db) => db.delete('auth_authority'));
+        case 'source_fact_malformed':
+          await setMeta('db_incarnation', 'not-a-uuid');
+        case 'auth_fact_unreadable':
+          await original._community((db) async {
+            await db.execute('DROP TABLE IF EXISTS auth_authority');
+            await db.execute(
+              'CREATE TABLE auth_authority(id INTEGER PRIMARY KEY)',
+            );
+            await db.insert('auth_authority', {'id': 1});
+          });
+        case 'recovery_plan_not_awaiting_source' || 'recovery_progress_error':
+          final (failure, _) = await original._generation((_, wire) async {
+            original.afterRecoveryReply = (action, reply) async {
+              if (action == 'sourceVerified' &&
+                  reply['phase'] == 'awaiting_pending') {
+                throw const _RestartFixtureCut();
+              }
+            };
+            try {
+              await AuthCommitFenceBindings.productBootstrap!();
+              fail('expected fixture to stop at the source notice');
+            } on _RestartFixtureCut catch (cut) {
+              expect(wire.notices, contains('sourceVerified'));
+              return (cut, wire);
+            } finally {
+              original.afterRecoveryReply = null;
+            }
+          });
+          expect(failure, isA<_RestartFixtureCut>());
+          expect((await original._readJournal())?['phase'], 'awaiting_pending');
+          if (state == 'recovery_progress_error') {
+            await original._seedAuthPending(
+              descriptor: jsonEncode({
+                'v': 1,
+                'kind': 'future_transition_kind',
+              }),
+            );
+            final (failure, _) = await original._startProduct();
+            expect(failure, isA<ControlRecoveryInstallationWait>());
+          }
+        case 'archive_or_candidate_mismatch':
+          await original.controlFile.writeAsString(
+            'changed candidate',
+            mode: FileMode.append,
+          );
+        case 'journal_unreadable':
+          await journal.writeAsString('{');
+        case 'unsupported_schema':
+          await editControl((row) => row['schemaVersion'] = 9);
+        case 'legacy_adoption_in_progress':
+          await original.controlFile.writeAsBytes([]);
+        case 'lineage_unclassified':
+          await File(
+            '${noBackup.path}/campaign_control_unknown',
+          ).writeAsString('unknown lineage');
+        case 'probe_io_failed':
+          // Readable directory, but leaf files cannot be created there.
+          final cache = await Directory(
+            '${root.path}/cache/restart-probe',
+          ).create(recursive: true);
+          expect((await Process.run('chmod', ['500', cache.path])).exitCode, 0);
+        case 'control_family_lost':
+          await _withRestartStorage((host, _) async {
+            final counter = await host.command({
+              'op': 'allocate_sequence',
+              'scopeHash': sha256
+                  .convert(utf8.encode('case61 retained native history'))
+                  .toString(),
+            });
+            expect(counter?['current'], 1);
+          });
+          await _removeSqliteFamily(original.controlFile.path);
+          // Lose the entire control family and its origin pin, leaving the
+          // separately stored installation history for the cold probe.
+          await File('${noBackup.path}/native_origin_audit_v1.json').delete();
+        case 'quarantine_manifest_invalid':
+          await File(
+            '${original.controlFile.path}.quarantine-$_case61DifferentUuid.manifest.json',
+          ).writeAsString('{"format":1}');
+        case 'archive_orphan':
+          await journal.delete();
+          await original.controlFile.delete();
+          final manifest = noBackup.listSync().whereType<File>().singleWhere(
+            (file) => file.path.endsWith('.manifest.json.complete'),
+          );
+          await manifest.rename(
+            manifest.path.replaceFirst(RegExp(r'\.complete$'), ''),
+          );
+        case 'healthy' ||
+            'unbound_control_only_probe' ||
+            'probe_changed_while_reading' ||
+            'source_fact_unreadable':
+          break;
+        default:
+          throw ArgumentError.value(state, 'state');
+      }
+
+      switch (state) {
+        case 'transfer_unresolved':
+          await setMeta('creation_receipt', 'malformed creation receipt');
+        case 'transfer_in_progress':
+          await _withRestartStorage((_, storage) async {
+            await storage('transferQuarantineBegin', {
+              'id': _case61DifferentUuid,
+              'route': TransferRoute.decisiveAbsent.name,
+              'content': TransferContent.sharedFiles.name,
+              'sharedFiles': transferSharedFiles,
+            });
+          });
+        case 'personal_account_change':
+          final db = await LocalDbService.db;
+          await db.insert('sync_meta', {
+            'key': LocalDbService.officialChangePendingKey,
+            'value': _case61DifferentUuid,
+          });
+          await LocalDbService.closeDb();
+        case 'official_scope_pending':
+          await original._seedAuthPending(
+            descriptor: original._loginDescriptor(),
+          );
+          await original._community(
+            (db) => db.update('auth_authority', {
+              'transition_kind': 'officialScope',
+            }, where: 'id=1'),
+          );
+        case 'shared_store_unreadable' || 'source_fact_unreadable':
+          final file = File(original.communityPath);
+          expect((await Process.run('chmod', ['000', file.path])).exitCode, 0);
+        case 'quarantine_unfinished':
+          await _withRestartStorage((_, _) async {
+            final native = ChannelSharingRestartNative();
+            await native.claim();
+            await native.begin(
+              id: _case61DifferentUuid,
+              communityKey: sha256
+                  .convert(
+                    utf8.encode(
+                      File(original.communityPath).resolveSymbolicLinksSync(),
+                    ),
+                  )
+                  .toString(),
+              sharedFiles: transferSharedFiles,
+            );
+          });
+      }
+      return await body(original);
+    } on ControlRecoveryInstallationWait catch (error) {
+      throw StateError(
+        '$state / ${AndroidRecoveryGoldenDriver._describe(error)}',
+      );
+    } finally {
+      if (_root != null) {
+        for (final (path, mode) in [
+          ('${root.path}/cache/restart-probe', '700'),
+          (original.communityPath, '600'),
+        ]) {
+          if (FileSystemEntity.typeSync(path) !=
+              FileSystemEntityType.notFound) {
+            await Process.run('chmod', [mode, path]);
+          }
+        }
+      }
+      _root = null;
+      InstallationIdentityPort.genesisReadForTest = previousGenesis;
+      await original.dispose();
+    }
+  }
+
+  Future<void> _removeSqliteFamily(String path) async {
+    await CommunityStore.closeForTest(path);
+    for (final suffix in ['-journal', '-wal', '-shm', '']) {
+      final part = File('$path$suffix');
+      if (await part.exists()) await part.delete();
+    }
+  }
+
+  static const _case61DifferentUuid = '4abcaa11-9ef0-4c4e-95b9-9716dd07a802';
+
+  Map<String, List<int>> _restartInventory() {
+    final entries = <String, List<int>>{};
+    for (final dir in [noBackup, Directory('${root.path}/databases')]) {
+      for (final file in dir.listSync(recursive: true).whereType<File>()) {
+        final relative = file.path.substring(root.path.length + 1);
+        if (relative.contains('/transfer-quarantine/') ||
+            relative.contains('/sharing-restart/') ||
+            relative.endsWith('.lock') ||
+            relative.endsWith('-shm')) {
+          continue;
+        }
+        entries[relative] = file.readAsBytesSync();
+      }
+    }
+    return entries;
+  }
+
+  TransferIntakeRunner _restartRunner(SharingRestartRequestStore requests) =>
+      TransferIntakeRunner(
+        android: true,
+        restartRequests: requests,
+        installationIdentity: () async =>
+            const InstallationIdentityRead.present(_installId),
+      );
+
+  Future<Map<String, Object?>> offerMatrix(
+    List<String> offered,
+    List<String> refused,
+    List<String> deletionFirst,
+  ) async {
+    var offers = 0,
+        unexpected = 0,
+        earlyDeletion = 0,
+        confirmedDeletion = false;
+    var records = 0,
+        cancellations = 0,
+        moves = 0,
+        ledgers = 0,
+        automatic = 0,
+        changed = 0;
+    for (final state in [...offered, ...refused, ...deletionFirst]) {
+      await _restartScenario(state, (original) async {
+        final unreadablePath =
+            state == 'source_fact_unreadable' ||
+            state == 'shared_store_unreadable';
+        Future<Map<String, List<int>>> inventory() async {
+          if (!unreadablePath) return _restartInventory();
+          final path = original.communityPath;
+          expect((await Process.run('chmod', ['600', path])).exitCode, 0);
+          try {
+            return _restartInventory();
+          } finally {
+            expect((await Process.run('chmod', ['000', path])).exitCode, 0);
+          }
+        }
+
+        final before = await inventory();
+        final quarantine = Directory('${noBackup.path}/transfer-quarantine');
+        Set<String> movedFiles() => quarantine.existsSync()
+            ? quarantine
+                  .listSync(recursive: true)
+                  .whereType<File>()
+                  .where((file) => file.path.contains('/files/'))
+                  .map((file) => file.path)
+                  .toSet()
+            : {};
+        final movedBefore = movedFiles();
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: noBackup.path,
+        );
+        TransferDecision decision = const NotTransferred('original fixture');
+        final service = SharingRestartService(
+          android: true,
+          requests: requests,
+          startupDecision: () => decision,
+        );
+        addTearDown(service.state.dispose);
+        await _withRestartStorage(
+          (host, storage) async {
+            if (state == 'transfer_unresolved') {
+              decision = (await _restartRunner(requests).run()).decision;
+              expect(decision, isA<TransferUnresolved>());
+            } else if (state == 'transfer_in_progress') {
+              final evidence = TransferEvidence.fromWire(
+                await storage('transferEvidence', {
+                  'sharedFiles': transferSharedFiles,
+                }),
+                expectedSharedFiles: transferSharedFiles,
+                sharedPrefsKeys: TransferRead.absent,
+              );
+              expect(evidence, isNotNull);
+              decision = decideTransfer(evidence!);
+              expect(decision, isA<TransferResume>());
+            }
+            await service.evaluate();
+            final isOffered = service.state.value is CommunityRestartOffered;
+            if (offered.contains(state)) {
+              expect(isOffered, true, reason: state);
+              if (isOffered) offers++;
+            } else if (refused.contains(state)) {
+              expect(isOffered, false, reason: state);
+              if (isOffered) unexpected++;
+            } else {
+              expect(service.state.value, isA<CommunityRestartDeletionFirst>());
+              if (isOffered) earlyDeletion++;
+            }
+            if (await requests.read() is! RestartRequestAbsent) records++;
+            // Dismissing the confirmation dialog does not call confirm.
+            await service.evaluate();
+            final request = await requests.read();
+            if (request is! RestartRequestAbsent) cancellations++;
+            if (request is RestartRequestPresent &&
+                request.record.state == SharingRestartRequestState.applied) {
+              automatic++;
+            }
+            moves += movedFiles().difference(movedBefore).length;
+            if ((await host.command({'op': 'snapshot'}))?['initialized'] ==
+                true) {
+              ledgers++;
+            }
+            final after = await inventory();
+            if (state == 'probe_changed_while_reading') {
+              final key = 'no_backup/campaign_control_v1.db';
+              // The host appends a sentinel after every copy attempt. Check
+              // that those appends are the only changes to the original.
+              final originalLength = before[key]!.length;
+              final injected = after[key]!;
+              final sentinels = injected.sublist(originalLength);
+              expect(sentinels, isNotEmpty);
+              expect(sentinels, everyElement(1));
+              after[key] = injected.sublist(0, originalLength);
+            }
+            final differences = {
+              ...before.keys,
+              ...after.keys,
+            }.where((key) => !listEquals(before[key], after[key])).toList();
+            expect(
+              differences,
+              isEmpty,
+              reason:
+                  '$state original file changes: '
+                  '${[for (final key in differences) (key, before[key]?.length, after[key]?.length)]}',
+            );
+            changed += differences.length;
+            if (deletionFirst.contains(state)) {
+              final store = await CommunityStore.open(
+                path: original.communityPath,
+                scopeRoot: original.scopeRoot,
+                factory: databaseFactoryFfi,
+              );
+              try {
+                await deleteOnCase61Stack();
+                await completed.confirmDeletion(store: store);
+              } finally {
+                await CommunityStore.closeForTest(original.communityPath);
+              }
+              await service.evaluate();
+              confirmedDeletion =
+                  service.state.value is CommunityRestartOffered;
+            }
+          },
+          environment: {
+            if (state == 'probe_changed_while_reading')
+              'SR_RESTART_CHANGE_PROBE_SOURCE': '1',
+          },
+        );
+      });
+    }
+    return {
+      'offeredStateCount': offers,
+      'offeredNotEligibleCount': unexpected,
+      'deletionPendingOfferedBeforeDeletionCount': earlyDeletion,
+      'deletionPendingOfferedAfterDeletion': confirmedDeletion,
+      'requestRecordWriteBeforeConfirmCount': records,
+      'cancelRecordWriteCount': cancellations,
+      'movedBeforeConfirmCount': moves,
+      'freshLedgerBeforeConfirmCount': ledgers,
+      'automaticRestartCount': automatic,
+      'originalBytesChangedBeforeConfirmCount': changed,
+    };
+  }
+
+  Future<Map<String, Object?>> coldStartMatrix(
+    List<String> states,
+    List<String> orders,
+  ) async {
+    var tested = 0, applied = 0, refused = 0, mismatch = 0, lineage = 0;
+    var personalRecords = 0, personalData = 0, native = 0, shared = 0;
+    var reusedUuid = 0, transferred = 0;
+    for (final state in states) {
+      for (final order in orders) {
+        await _restartScenario(state, (original) async {
+          final requests = SharingRestartRequestStore(
+            noBackupRoot: noBackup.path,
+          );
+          final runner = _restartRunner(requests);
+          final oldUuid = original._d;
+          final oldEpoch = original._originalEpoch;
+          final personalPath = await LocalDbService.getDbPath();
+          await CreationScope.ensureForOpen(
+            personalPath,
+            scopeRoot: original.scopeRoot,
+          );
+          final oldPersonal = File(personalPath).readAsBytesSync();
+          final personalKey = sha256.convert(
+            utf8.encode(File(personalPath).resolveSymbolicLinksSync()),
+          );
+          final communityKey = sha256
+              .convert(utf8.encode(original.communityPath))
+              .toString();
+          final oldPersonalRecords = _restartInventory().entries
+              .where(
+                (entry) => entry.key.startsWith(
+                  'no_backup/creation-scope/$personalKey.',
+                ),
+              )
+              .toList();
+          expect(oldPersonalRecords, isNotEmpty);
+          final record = await _withRestartStorage((_, _) async {
+            final startup = await runner.run();
+            final service = SharingRestartService(
+              android: true,
+              requests: requests,
+              startupDecision: () => startup.decision,
+            );
+            try {
+              await service.evaluate();
+              expect(
+                service.state.value,
+                isA<CommunityRestartOffered>(),
+                reason: '$state / ${startup.decision}',
+              );
+              await service.confirm();
+              return (await requests.read() as RestartRequestPresent).record;
+            } finally {
+              service.state.dispose();
+            }
+          });
+          bool isLineage(String path) =>
+              path.startsWith('no_backup/campaign_control') ||
+              path == 'no_backup/native_origin_audit_v1.json' ||
+              path.startsWith('no_backup/creation-scope/$communityKey.');
+          final prior = _restartInventory();
+          final originals = prior.entries
+              .where(
+                (entry) =>
+                    isLineage(entry.key) ||
+                    transferSharedFiles.contains(entry.key),
+              )
+              .toList();
+          tested++;
+          await _withRestartStorage((host, _) async {
+            if (order == 'background_get_first') {
+              await host.command({'op': 'new_session', 'kind': 'engine'});
+              final status = await host.invoke('status', {'protocol': 2});
+              expect(status?['code'], 'StorageWait', reason: state);
+              final observe = await host.invoke('recoverControl', {
+                'protocol': 2,
+                'action': 'observe',
+              });
+              expect(observe?['code'], 'StorageWait', reason: state);
+              expect(
+                (await host.command({'op': 'storage_attach'}))?['attached'],
+                true,
+              );
+            }
+            final next = await runner.run();
+            if (next.restart case RestartStepFailed(
+              :final failure,
+            ) when failure.code == SharingRestartStepFailure.claimRefused) {
+              refused++;
+            }
+            expect(
+              next.restart,
+              isA<RestartStepApplied>(),
+              reason: '$state / $order / ${next.failure}',
+            );
+            if (next.decision is TransferredIn) transferred++;
+            final onDisk =
+                (await requests.read() as RestartRequestPresent).record;
+            expect(onDisk.restartId, record.restartId);
+            if (onDisk.state == SharingRestartRequestState.applied) applied++;
+            final quarantine =
+                '${noBackup.path}/transfer-quarantine/${record.restartId}/files';
+            for (final entry in originals) {
+              final archived = File('$quarantine/${entry.key}');
+              if (!archived.existsSync() ||
+                  !listEquals(entry.value, archived.readAsBytesSync())) {
+                mismatch++;
+              }
+            }
+            final after = _restartInventory();
+            final retained = after.keys.where(isLineage).toList();
+            expect(
+              retained,
+              isEmpty,
+              reason: '$state / $order lineageLeftAtRootCount',
+            );
+            lineage += retained.length;
+            personalRecords += oldPersonalRecords
+                .where((entry) => !listEquals(entry.value, after[entry.key]))
+                .length;
+            if (!listEquals(
+              oldPersonal,
+              File(personalPath).readAsBytesSync(),
+            )) {
+              personalData++;
+            }
+
+            await CommunityStore.open(
+              path: original.communityPath,
+              scopeRoot: original.scopeRoot,
+              factory: databaseFactoryFfi,
+            );
+            try {
+              final fresh = await FileCreationIdentityReader(
+                logicalStore: original.communityPath,
+                scopeRoot: original.scopeRoot,
+              ).readCurrent();
+              expect(fresh, isA<CreationIdentityPresent>());
+              if (fresh is CreationIdentityPresent) {
+                shared++;
+                if (fresh.dbUuid == oldUuid) reusedUuid++;
+              }
+            } finally {
+              await CommunityStore.closeForTest(original.communityPath);
+            }
+            final status = await host.invoke('status', {'protocol': 2});
+            final epoch = status?['ledgerEpoch'];
+            if (epoch is String &&
+                epoch != oldEpoch &&
+                original.controlFile.existsSync()) {
+              native++;
+            }
+          });
+        });
+      }
+    }
+    return {
+      'testedVariantCount': tested,
+      'appliedOnFirstColdStartCount': applied,
+      'claimRefusedCount': refused,
+      'quarantineByteMismatchCount': mismatch,
+      'lineageLeftAtRootCount': lineage,
+      'personalCreationRecordChangedCount': personalRecords,
+      'personalDataChangedCount': personalData,
+      'nativeFreshLedgerCount': native,
+      'sharedGenesisCount': shared,
+      'newDbUuidEqualsOldCount': reusedUuid,
+      'transferredInAfterRestartCount': transferred,
+    };
+  }
+
+  Future<Map<String, Object?>> sourceMismatchAcrossStarts(
+    List<String> variants,
+  ) async {
+    var applied = 0, notApplied = 0, moved = 0, changed = 0;
+    for (final variant in variants) {
+      await dispose();
+      final original = AndroidRecoveryGoldenDriver();
+      try {
+        await original.reset(const {});
+        _root = original.root;
+        await Directory('${root.path}/files').create();
+        await original._corruptAuxiliary(const ['resource_json_invalid']);
+        final path = original.communityPath;
+        final d = original._d!;
+        Future<void> writeD(String? value) => original._community((db) {
+          if (value == null) {
+            return db.delete('meta', where: "key='db_incarnation'");
+          }
+          return db.insert('meta', {'key': 'db_incarnation', 'value': value});
+        });
+
+        await _withRestartStorage((host, _) async {
+          final plan = await host.invoke('recoverControl', {
+            'protocol': 2,
+            'action': 'observe',
+          });
+          expect(plan?['phase'], 'awaiting_source');
+          expect(plan?['recoveryId'], isA<String>());
+        });
+        await writeD(null);
+
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: noBackup.path,
+        );
+        final runner = TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          installationIdentity: () async =>
+              const InstallationIdentityRead.present(_installId),
+        );
+        await _withRestartStorage((_, _) async {
+          final startup = await runner.run();
+          expect(startup.communityAllowed, true);
+          final service = SharingRestartService(
+            android: true,
+            requests: requests,
+            startupDecision: () => startup.decision,
+          );
+          await service.evaluate();
+          expect(service.state.value, isA<CommunityRestartOffered>());
+          await service.confirm();
+          final recorded =
+              (await requests.read() as RestartRequestPresent).record;
+          expect(recorded.sourceReason?.wire, 'source_uuid_absent');
+        });
+
+        switch (variant) {
+          case 'same_fact_both_starts':
+            break;
+          case 'fact_changed_on_second_start':
+            await _removeSqliteFamily(path);
+          case 'fact_gone_on_second_start':
+            await writeD(d);
+          default:
+            throw ArgumentError.value(variant, 'variant');
+        }
+        final before = original.controlFile.readAsBytesSync();
+        await _withRestartStorage((_, _) async {
+          final result = await runner.run();
+          final cause = switch (result.restart) {
+            RestartStepFailed(:final failure) => failure.cause,
+            _ => result.failure,
+          };
+          expect(result.failure, isNull, reason: '$variant: $cause');
+          final recorded =
+              (await requests.read() as RestartRequestPresent).record;
+          if (recorded.state == SharingRestartRequestState.applied) applied++;
+          if (recorded.state == SharingRestartRequestState.notApplied) {
+            notApplied++;
+            if (!original.controlFile.existsSync() ||
+                !listEquals(original.controlFile.readAsBytesSync(), before)) {
+              moved++;
+            }
+            if (recorded.outcome ==
+                SharingRestartRefusal.sourceReasonChanged.wire) {
+              changed++;
+            }
+          }
+        });
+      } finally {
+        _root = null;
+        await original.dispose();
+      }
+    }
+    return {
+      'testedVariantCount': variants.length,
+      'appliedCount': applied,
+      'notAppliedCount': notApplied,
+      'movedWhenNotAppliedCount': moved,
+      'notAppliedSourceReasonChangedCount': changed,
+    };
+  }
+
+  Future<Map<String, Object?>> notAppliedOrUnreadable(
+    List<String> variants,
+  ) async {
+    final measured = <String, Object?>{};
+    var blockedPersonal = 0;
+    for (final variant in variants) {
+      await reset(const {});
+      await confirmOnDamagedControl();
+      final requests = SharingRestartRequestStore(noBackupRoot: noBackup.path);
+      final file = await requests.file();
+      final runner = TransferIntakeRunner(
+        android: true,
+        restartRequests: requests,
+      );
+
+      Future<void> checkPersonal() async {
+        final db = await LocalDbService.db;
+        final rows = await db.query(
+          'sync_meta',
+          where: "key='case61_personal'",
+        );
+        if (rows.singleOrNull?['value'] != '1') blockedPersonal++;
+      }
+
+      Future<TransferIntakeOutcome> failStart() => _withRestartStorage((
+        host,
+        storage,
+      ) async {
+        // The read-only native verdict takes an owner before the runner in
+        // this process. That is an actual competing owner and must refuse claim.
+        await storage('transferRestartEligibility', const {});
+        final result = await runner.run();
+        expect(result.restart, isA<RestartStepFailed>());
+        expect(
+          (result.restart as RestartStepFailed).failure.code,
+          SharingRestartStepFailure.claimRefused,
+        );
+        await checkPersonal();
+        return result;
+      });
+
+      switch (variant) {
+        case 'now_healthy':
+          final healthy = File('${root.path}/ordinary-control.bin');
+          await healthy.copy('${noBackup.path}/campaign_control_v1.db');
+          await _withRestartStorage((host, _) async {
+            final result = await runner.run();
+            final ready = await host.invoke('status', {'protocol': 2});
+            final kept =
+                (await requests.read() as RestartRequestPresent).record;
+            measured['nowHealthySharingResumed'] =
+                result.communityAllowed &&
+                kept.outcome == SharingRestartOutcome.nowHealthy &&
+                ready?['ledgerEpoch'] is String;
+            measured['stopNoticeForNowHealthyCount'] =
+                SharingRestartService.startupState(result.restart) == null
+                ? 0
+                : 1;
+            await checkPersonal();
+          });
+        case 'request_unreadable':
+          await file.writeAsString('{', flush: true);
+          final before = await file.readAsBytes();
+          await _withRestartStorage((host, _) async {
+            final result = await runner.run();
+            expect(result.restart, isA<RestartStepFailed>());
+            final status = await host.invoke('status', {'protocol': 2});
+            expect(status?['code'], 'StorageWait');
+            final snapshot = await host.command({'op': 'snapshot'});
+            measured['controlOpenedWhileRequestUnreadableCount'] =
+                snapshot?['initialized'] == true ? 1 : 0;
+            measured['unreadableRequestDeletedOrOverwrittenCount'] =
+                file.existsSync() && listEquals(before, file.readAsBytesSync())
+                ? 0
+                : 1;
+            final quarantine = Directory(
+              '${noBackup.path}/transfer-quarantine',
+            );
+            measured['movedWhileRequestUnreadableCount'] =
+                quarantine.existsSync() ? quarantine.listSync().length : 0;
+            await checkPersonal();
+          });
+        case 'repeated_start_failure':
+          final first = await failStart();
+          final second = await failStart();
+          expect(
+            SharingRestartService.startupState(first.restart),
+            isA<CommunityRestartPendingRelaunch>(),
+          );
+          final kept = (await requests.read() as RestartRequestPresent).record;
+          final notice = SharingRestartService.startupState(second.restart);
+          measured['failedStartsAfterTwoFailedStarts'] = kept.failedStarts;
+          measured['stateWhileStartsFail'] = kept.state.name;
+          measured['reopenNoticeFromSecondFailedStartCount'] =
+              notice is CommunityRestartPendingRelaunch ? 1 : 0;
+          measured['repeatedFailureNoticeShown'] =
+              notice is CommunityRestartRepeatedFailure;
+        case 'failed_start_count_unwritable':
+          final chmod = await Process.run('chmod', ['500', file.parent.path]);
+          expect(chmod.exitCode, 0);
+          try {
+            final result = await failStart();
+            final kept =
+                (await requests.read() as RestartRequestPresent).record;
+            expect(kept.failedStarts, 0);
+            measured['repeatedFailureNoticeWhenCountUnwritable'] =
+                SharingRestartService.startupState(result.restart)
+                    is CommunityRestartRepeatedFailure;
+          } finally {
+            final restore = await Process.run('chmod', [
+              '700',
+              file.parent.path,
+            ]);
+            expect(restore.exitCode, 0);
+          }
+        default:
+          throw ArgumentError.value(variant, 'variant');
+      }
+    }
+    return {...measured, 'personalUseBlockedCount': blockedPersonal};
+  }
+
+  static const _nativeRestartCuts = {
+    'claimed_before_rejudge': 'restart_after_transferRestartClaim',
+    'rejudged_before_begin': 'restart_after_transferRestartEligibility',
+    'begin_hashed': 'restart_begin_hashed',
+    'begin_staged': 'restart_begin_staged',
+    'begin_manifest_written': 'restart_begin_manifestWritten',
+    'move_partial': 'restart_move_unit',
+    'keys_recorded': 'restart_after_transferQuarantineRecordKeys',
+    'complete_before_applied': 'restart_after_transferQuarantineComplete',
+  };
+
+  Future<Map<String, Object?>> restartCuts(List<String> cuts) async {
+    final archiveMismatch = <String>[];
+    var applied = 0, newNative = 0, newShared = 0, doubleGenesis = 0;
+    var secondQuarantine = 0, changedId = 0, transferred = 0;
+    for (final cut in cuts) {
+      await reset(const {});
+      await confirmOnDamagedControl(keepSharedFile: cut == 'move_partial');
+      final control = File('${noBackup.path}/campaign_control_v1.db');
+      final original = await control.readAsBytes();
+      final requests = SharingRestartRequestStore(noBackupRoot: noBackup.path);
+      final record = (await requests.read() as RestartRequestPresent).record;
+      final provider = PathProviderPlatform.instance;
+      PathProviderPlatform.instance = _SupportPaths('${root.path}/files');
+      final genesis = InstallationIdentityPort.genesisReadForTest;
+      InstallationIdentityPort.genesisReadForTest = () async =>
+          const InstallationIdentityRead.present(_installId);
+      final community = '${root.path}/databases/$communityStoreFileName';
+      final scope = '${noBackup.path}/creation-scope';
+      final marker = File('${root.path}/cut.json');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      try {
+        Future<TransferIntakeOutcome> runIntake() => TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          installationIdentity: () async =>
+              const InstallationIdentityRead.present(_installId),
+        ).run();
+
+        Future<RecoveryHostGeneration> launch({bool armCut = false}) async {
+          final seam = armCut ? _nativeRestartCuts[cut] : null;
+          final host = await RecoveryHostGeneration.start(
+            noBackup,
+            environment: {
+              'SR_RECOVERY_DATA_ROOT': root.path,
+              if (seam != null) ...{
+                'SR_RECOVERY_CUT': seam,
+                'SR_RECOVERY_CUT_OUT': marker.path,
+              },
+            },
+          );
+          try {
+            expect(
+              (await host.command({
+                'op': 'attestation_attach',
+              }))?['restartPort'],
+              true,
+            );
+            expect(
+              (await host.command({'op': 'storage_attach'}))?['attached'],
+              true,
+            );
+            messenger.setMockMethodCallHandler(DatabaseStorage.channel, (
+              call,
+            ) async {
+              if (armCut &&
+                  cut == 'keys_reset_before_complete' &&
+                  call.method == 'transferQuarantineComplete') {
+                expect(host.kill(), isTrue);
+                return Completer<Object?>().future;
+              }
+              final Map<Object?, Object?>? reply;
+              try {
+                reply = await host.command({
+                  'op': 'storage_call',
+                  'method': call.method,
+                  'args': call.arguments ?? const <String, Object?>{},
+                });
+              } on StateError catch (error) {
+                if (seam != null &&
+                    error.message == 'native_host_closed' &&
+                    marker.existsSync()) {
+                  // The device process stopped at the durable seam. The old Dart
+                  // call never gets a reply, so it cannot record a failed start
+                  // after the cut.
+                  return Completer<Object?>().future;
+                }
+                rethrow;
+              }
+              if (reply?['storageError'] case final String code) {
+                throw PlatformException(code: code, details: reply?['details']);
+              }
+              return reply?.length == 1 && reply!.containsKey('value')
+                  ? reply['value']
+                  : reply;
+            });
+            return host;
+          } catch (_) {
+            await host.close();
+            rethrow;
+          }
+        }
+
+        Future<void> freshStore() async {
+          await CommunityStore.open(
+            path: community,
+            scopeRoot: scope,
+            factory: databaseFactoryFfi,
+          );
+          await CommunityStore.closeForTest(community);
+        }
+
+        final interrupted = await launch(armCut: true);
+        var expectedExit = 0;
+        try {
+          if (cut == 'requested_before_claim') {
+            expect(interrupted.kill(), isTrue);
+            expectedExit = -9;
+          } else if (_nativeRestartCuts.containsKey(cut) ||
+              cut == 'keys_reset_before_complete') {
+            // The first completion must be the real native OS exit.
+            final result = await Future.any<Object>([
+              interrupted.exitCode,
+              runIntake(),
+            ]);
+            expectedExit = cut == 'keys_reset_before_complete' ? -9 : 0;
+            expect(result, expectedExit, reason: 'missed cut: $cut');
+            if (_nativeRestartCuts[cut] case final seam?) {
+              expect(
+                (jsonDecode(marker.readAsStringSync()) as Map)['cutReached'],
+                seam,
+              );
+            }
+            if (cut == 'move_partial') {
+              expect(
+                File(
+                  '${root.path}/app_flutter/community_capture_retry.json',
+                ).existsSync(),
+                true,
+                reason:
+                    'the first move archives control lineage before shared data',
+              );
+              expect(
+                control.existsSync(),
+                false,
+                reason: 'control lineage moved first',
+              );
+            }
+          } else {
+            final first = await runIntake();
+            expect(first.restart, isA<RestartStepApplied>());
+            switch (cut) {
+              case 'applied_before_shared_genesis':
+                expect(File(community).existsSync(), isFalse);
+                // A shared pref can be restored before either new control
+                // ledger or shared creation record exists.
+                await (await SharedPreferences.getInstance()).setBool(
+                  AppPrefsKeys.sharingHadValidConsent,
+                  true,
+                );
+              case 'shared_genesis_prepared':
+                await CreationScope.ensureForOpen(community, scopeRoot: scope);
+              case 'shared_genesis_before_native_first_get':
+                await freshStore();
+              default:
+                throw ArgumentError.value(cut, 'cut');
+            }
+            expect(control.existsSync(), isFalse);
+            expect(interrupted.kill(), isTrue);
+            expectedExit = -9;
+          }
+        } finally {
+          await interrupted.close(expectedExitCode: expectedExit);
+        }
+
+        final resumed = await launch();
+        try {
+          final answer = await runIntake();
+          expect(answer.failure, isNull, reason: cut);
+          expect(
+            answer.decision,
+            isNot(isA<TransferredIn>()),
+            reason: '$cut transferredInAfterRestartCount',
+          );
+          if (answer.decision is TransferredIn) transferred++;
+          final finished =
+              (await requests.read() as RestartRequestPresent).record;
+          if (finished.state == SharingRestartRequestState.applied) applied++;
+          if (finished.restartId != record.restartId) changedId++;
+          final quarantine = Directory('${noBackup.path}/transfer-quarantine');
+          final ids = quarantine.listSync().whereType<Directory>().toList();
+          if (ids.length > 1) secondQuarantine += ids.length - 1;
+          final archive = File(
+            '${quarantine.path}/${record.restartId}/files/no_backup/campaign_control_v1.db',
+          );
+          if (!archive.existsSync() ||
+              !listEquals(await archive.readAsBytes(), original)) {
+            archiveMismatch.add(cut);
+          }
+          final before = File(community).existsSync();
+          final previousScope = before
+              ? (await FileCreationIdentityReader(
+                  logicalStore: community,
+                  scopeRoot: scope,
+                ).readCurrent())
+              : null;
+          await freshStore();
+          final after = await FileCreationIdentityReader(
+            logicalStore: community,
+            scopeRoot: scope,
+          ).readCurrent();
+          if (after is CreationIdentityPresent) newShared++;
+          if (previousScope is CreationIdentityPresent &&
+              after is CreationIdentityPresent &&
+              previousScope.dbUuid != after.dbUuid) {
+            doubleGenesis++;
+          }
+          final status = await resumed.invoke('status', {'protocol': 2});
+          if (status?['ledgerEpoch'] is String && control.existsSync()) {
+            newNative++;
+          }
+          final second = await resumed.invoke('status', {'protocol': 2});
+          if (second?['ledgerEpoch'] != status?['ledgerEpoch']) doubleGenesis++;
+        } finally {
+          await resumed.close();
+        }
+      } finally {
+        messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+        PathProviderPlatform.instance = provider;
+        InstallationIdentityPort.genesisReadForTest = genesis;
+      }
+    }
+    return {
+      'testedVariantCount': cuts.length,
+      'restartIdChangedCount': changedId,
+      'secondQuarantineCount': secondQuarantine,
+      'appliedAfterResumeCount': applied,
+      'nativeFreshLedgerCount': newNative,
+      'sharedGenesisCount': newShared,
+      'doubleGenesisCount': doubleGenesis,
+      'quarantineByteMismatchCount': archiveMismatch.length,
+      'transferredInAfterRestartCount': transferred,
+    };
+  }
+
+  Future<Map<String, Object?>> relink() => verifyCase61Relink(
+    coldRestart: (member) async {
+      await reset(const {});
+      await confirmOnDamagedControl(
+        checkColdStart: true,
+        personalOwner: member,
+      );
+    },
+    withStore: <T>(body) => _withRestartStorage((host, _) async {
+      final path = '${root.path}/databases/$communityStoreFileName';
+      final scope = '${noBackup.path}/creation-scope';
+      final previousGenesis = InstallationIdentityPort.genesisReadForTest;
+      final previousInvoker = AuthControlWiring.invoker;
+      InstallationIdentityPort.genesisReadForTest = () async =>
+          const InstallationIdentityRead.present(_installId);
+      OwnershipBroker.resetEngineForTest();
+      AuthControlWiring.invoker = host.invoke;
+      final store = await CommunityStore.open(
+        path: path,
+        scopeRoot: scope,
+        factory: databaseFactoryFfi,
+      );
+      registerM1fAuthProduct(
+        openStore: () async => store,
+        creationScopeRoot: scope,
+      );
+      try {
+        return await body(store);
+      } finally {
+        await CommunityStore.closeForTest(path);
+        AuthControlWiring.invoker = previousInvoker;
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+        InstallationIdentityPort.genesisReadForTest = previousGenesis;
+      }
+    }),
+  );
+
+  Future<Map<String, Object?>> measureMutationWitness(String name) =>
+      switch (name) {
+        'probe_io_failure_as_row_unreadable' => offerMatrix([], [
+          'probe_io_failed',
+        ], []),
+        'remove_requested_open_refusal' => coldStartMatrix(
+          ['control_row_invalid'],
+          ['background_get_first'],
+        ),
+        'rejudge_before_claim' || 'creation_record_left_at_root' =>
+          coldStartMatrix(['control_row_invalid'], ['ui_main_first']),
+        'remove_complete_user_restart_genesis_branch' =>
+          confirmOnDamagedControl(checkColdStart: true, checkEntryPoints: true),
+        'control_lineage_after_shared_family' => restartCuts(['move_partial']),
+        'user_restart_counted_as_transferred_in' => restartCuts([
+          'applied_before_shared_genesis',
+        ]),
+        'unreadable_or_malformed_source_fact_as_absent' => offerMatrix([], [
+          'source_fact_unreadable',
+          'source_fact_malformed',
+        ], []),
+        _ => throw ArgumentError.value(name, 'name'),
+      };
+
   @override
   Future<Map<String, Object?>> act(
     String action,
     Map<String, dynamic> args,
   ) async {
+    if (action == 'restart_offer_matrix_before_user_confirmation') {
+      return offerMatrix(
+        (args['offeredStates'] as List).cast<String>(),
+        (args['notOfferedStates'] as List).cast<String>(),
+        (args['deletionFirstStates'] as List).cast<String>(),
+      );
+    }
+    if (action == 'restart_next_cold_start_quarantine_matrix') {
+      return coldStartMatrix(
+        (args['states'] as List).cast<String>(),
+        (args['orders'] as List).cast<String>(),
+      );
+    }
     if (action == 'restart_user_confirms_then_same_process') {
       return confirmOnDamagedControl();
     }
-    final plan =
-        sharingRestartGoldenActions[action] ??
-        (throw ArgumentError.value(action, 'action', 'not a case 61 action'));
-    throw ControlV2GoldenNotImplemented(
-      action,
-      plan.waitsFor.first,
-      alsoWaitsFor: plan.waitsFor.skip(1).toList(),
-      evidence: await probeRestartChannel(),
-    );
+    if (action == 'restart_source_mismatch_requires_same_fact_on_both_starts') {
+      return sourceMismatchAcrossStarts(
+        (args['variants'] as List).cast<String>(),
+      );
+    }
+    if (action == 'restart_not_applied_and_unreadable_request') {
+      return notAppliedOrUnreadable((args['variants'] as List).cast<String>());
+    }
+    if (action == 'restart_kill_at_each_cut_and_resume') {
+      return restartCuts((args['cuts'] as List).cast<String>());
+    }
+    if (action == 'restart_relink_takeover_and_reconcile') {
+      return relink();
+    }
+    if (action == 'restart_entry_points_agree_after_restart') {
+      return confirmOnDamagedControl(
+        checkColdStart: true,
+        checkEntryPoints: true,
+      );
+    }
+    throw ArgumentError.value(action, 'action', 'not a case 61 action');
   }
 }

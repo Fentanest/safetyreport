@@ -519,6 +519,7 @@ class RecoveryReadStorage(private val context: Context) {
         base: String,
         retryChanged: Boolean = false,
         afterCopy: (() -> Unit)? = null,
+        onSidecarOnly: (() -> T)? = null,
         read: (SqliteCopy?) -> T,
     ): T {
         if (components(base).size != 1) unsafe()
@@ -526,7 +527,7 @@ class RecoveryReadStorage(private val context: Context) {
         val attempts = if (retryChanged) 3 else 1
         repeat(attempts) { attempt ->
             try {
-                return snapshot(root, base, afterCopy, read)
+                return snapshot(root, base, afterCopy, onSidecarOnly, read)
             } catch (error: RecoverySourceFailure) {
                 if (error.kind != RecoverySourceFailure.Kind.changedFamily || attempt == attempts - 1) throw error
                 Thread.sleep(15L * (attempt + 1))
@@ -535,7 +536,10 @@ class RecoveryReadStorage(private val context: Context) {
         error("unreachable")
     }
 
-    private fun <T> snapshot(root: Root, base: String, afterCopy: (() -> Unit)?, read: (SqliteCopy?) -> T): T {
+    private fun <T> snapshot(
+        root: Root, base: String, afterCopy: (() -> Unit)?,
+        onSidecarOnly: (() -> T)?, read: (SqliteCopy?) -> T,
+    ): T {
         val suffixes = listOf("", "-wal", "-shm", "-journal")
         val pid = if (androidVm) android.os.Process.myPid().toLong() else JvmSourceDirectory.pid()
         val temp = File(cache, "recovery-read-$pid-${UUID.randomUUID()}")
@@ -559,15 +563,17 @@ class RecoveryReadStorage(private val context: Context) {
             return size to digest.digest().toList()
         }
         var created = false
+        var sidecarOnly = false
         var failure: Throwable? = null
         try {
             val copy = inDirectory<SqliteCopy?>(root, "", null, databaseName = base) { dir ->
                 val before = inventory(dir)
                 val primary = before.getValue("")
-                if (primary == null && before.values.any { it != null }) changed()
                 if (primary?.size == 0L && listOf("-wal", "-journal").any { (before[it]?.size ?: 0L) > 0L }) changed()
                 if (primary == null) {
                     if (inventory(dir) != before) changed()
+                    sidecarOnly = before.values.any { it != null }
+                    if (sidecarOnly && onSidecarOnly == null) changed()
                     return@inDirectory null
                 }
                 if (!temp.mkdir()) throw IOException("source scratch unavailable")
@@ -602,7 +608,9 @@ class RecoveryReadStorage(private val context: Context) {
                     },
                 )
             }
-            return read(copy)
+            // A stable sidecar-only inventory can prove presence, but there
+            // are no main-file bytes to give SQLite or treat as an empty DB.
+            return if (sidecarOnly) checkNotNull(onSidecarOnly).invoke() else read(copy)
         } catch (error: Throwable) {
             failure = error
             throw error

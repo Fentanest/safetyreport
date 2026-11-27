@@ -64,6 +64,14 @@ class ControlRecoveryNativeHostFixture {
                     ?: super.getDatabasePath(name)
         }
         installStorageHostIo();ShadowApplication.setProcessName(context.packageName)
+        if (System.getenv("SR_RESTART_CHANGE_PROBE_SOURCE") == "1") {
+            require(dataRoot != null)
+            ControlRecoveryIo.processCutForTest = { step ->
+                if (step == "probe_after_copy") {
+                    File(directory, "campaign_control_v1.db").appendBytes(byteArrayOf(1))
+                }
+            }
+        }
         if (System.getenv("SR_RECOVERY_RENAME_DENIED") == "1") {
             NativeStorage.publishSyscallsForTest = object : com.fentanest.app_file_storage.PublishSyscalls by HostPublishSyscalls {
                 override fun rename(stage: String, target: String) {

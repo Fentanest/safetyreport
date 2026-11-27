@@ -13,6 +13,7 @@
 // FAILS (it is never skipped or counted as a pass). Case 61 is in dart_sharing_restart_golden_test.dart.
 import 'dart:io';
 
+import 'package:flutter/widgets.dart' show SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -70,7 +71,7 @@ void main() {
 
   for (final s in recovery) {
     final id = s['caseId'] as int;
-    test('case$id ${s['name']}', () async {
+    Future<void> runCase() async {
       if (notRun()) return;
       final driver = AndroidRecoveryGoldenDriver();
       addTearDown(driver.dispose);
@@ -88,7 +89,18 @@ void main() {
         }
         expectGolden(actual, step['expect'] as Map, 'case$id $action');
       }
-    }, timeout: const Timeout(Duration(minutes: 20)));
+    }
+
+    final name = 'case$id ${s['name']}';
+    const timeout = Timeout(Duration(minutes: 20));
+    if (id == 54) {
+      testWidgets(name, (tester) async {
+        await tester.runAsync(runCase);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }, timeout: timeout);
+    } else {
+      test(name, runCase, timeout: timeout);
+    }
   }
 
   // Case 54 step 2 on its own scenario: the case test above stops at step 1 (NOT_IMPLEMENTED, app-entry
@@ -212,15 +224,7 @@ void main() {
       if (notRun()) return;
       final driver = AndroidRecoveryGoldenDriver();
       addTearDown(driver.dispose);
-      final Map<String, Object?> actual;
-      try {
-        actual = await driver.sourceFaultVariant(fault);
-      } on ControlV2GoldenNotImplemented catch (gap) {
-        fail(
-          '$gap — '
-          '${AndroidRecoveryGoldenDriver.unsupportedSourceFaults[fault]}',
-        );
-      }
+      final actual = await driver.sourceFaultVariant(fault);
       final want = Map.of(matrix['expect'] as Map)
         ..remove('testedVariantCount');
       expectGolden(actual, want, 'case47 $fault');
@@ -236,15 +240,7 @@ void main() {
       if (notRun()) return;
       final driver = AndroidRecoveryGoldenDriver();
       addTearDown(driver.dispose);
-      final Map<String, Object?> actual;
-      try {
-        actual = await driver.sourceChangeVariant(fault);
-      } on ControlV2GoldenNotImplemented catch (gap) {
-        fail(
-          '$gap — '
-          '${AndroidRecoveryGoldenDriver.unsupportedSourceChanges[fault]}',
-        );
-      }
+      final actual = await driver.sourceChangeVariant(fault);
       expectGolden(actual, change['expect'] as Map, 'case56 $fault');
       if (fault == 'crash_between_approval_commits') {
         expect(

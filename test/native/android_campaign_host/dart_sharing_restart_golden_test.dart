@@ -1,10 +1,5 @@
-// D274 D2+ (E9, CREATION-SCOPE F7): the android `dart_native` golden case 61
-// `sharing_restart_user_confirmed_quarantine_then_relink` on the actual recovery host and, for the relink step,
-// the local server stack. Same runner shape as dart_recovery_golden_test.dart (one test per case, expected values
-// read from golden-transitions.json and compared here, the driver never sees them), with one difference the D274
-// brief requires: a step that cannot run yet is NOT skipped — the driver's ControlV2GoldenNotImplemented
-// propagates and the test FAILS as NOT_IMPLEMENTED (with what the actual host answered). Without the host the
-// runtime tests report NOT_RUN. The contract-coverage tests (action/mutation tables) run everywhere.
+// Case 61 exercises the Android OWNER host and a disposable local server.
+// Expected values stay in the runner and are compared with measured results.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -71,29 +66,32 @@ void main() {
     }
   });
 
-  test('case61 ${case61['name']}', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    await driver.reset((case61['seed'] as Map).cast<String, dynamic>());
+  group('case61 ${case61['name']}', () {
+    // Each contract step constructs its own original filesystem condition.
+    // Give that step its own root and teardown, including on assertion failure.
     for (final step in steps) {
       final action = step['action'] as String;
-      // NOT_IMPLEMENTED propagates: this test fails until the step has an actual executor.
-      final actual = await driver.act(
-        action,
-        (step['args'] as Map).cast<String, dynamic>(),
-      );
-      // ignore: avoid_print
-      if (trace) print('MEASURED case61 $action: $actual');
-      for (final e in (step['expect'] as Map).entries) {
-        expect(
-          actual[e.key],
-          e.value,
-          reason: 'case61 $action / ${e.key} (actual=$actual)',
+      test(action, () async {
+        if (notRun()) return;
+        final driver = AndroidSharingRestartGoldenDriver();
+        addTearDown(driver.dispose);
+        await driver.reset((case61['seed'] as Map).cast<String, dynamic>());
+        final actual = await driver.act(
+          action,
+          (step['args'] as Map).cast<String, dynamic>(),
         );
-      }
+        // ignore: avoid_print
+        if (trace) print('MEASURED case61 $action: $actual');
+        for (final e in (step['expect'] as Map).entries) {
+          expect(
+            actual[e.key],
+            e.value,
+            reason: 'case61 $action / ${e.key} (actual=$actual)',
+          );
+        }
+      }, timeout: const Timeout(Duration(minutes: 20)));
     }
-  }, timeout: const Timeout(Duration(minutes: 30)));
+  });
 
   test('case61 confirmation does not move data in the same process', () async {
     if (notRun()) return;
@@ -120,16 +118,128 @@ void main() {
     await driver.confirmOnDamagedControl(checkColdStart: true);
   }, timeout: const Timeout(Duration(minutes: 5)));
 
-  // Kill checks (design §5.3 D2+ "수리를 빼면 실패하는 시험"): each mutation must make its named step FAIL. They need
-  // the mutated R1/O2 code and the case 61 handlers; until then each is a NOT_IMPLEMENTED failure, never a pass.
-  for (final MapEntry(key: name, value: m) in sharingRestartMutations.entries) {
-    test('case61 mutation $name is killed', () async {
+  test('case61 status and observe agree after a confirmed restart', () async {
+    if (notRun()) return;
+    final driver = AndroidSharingRestartGoldenDriver();
+    addTearDown(driver.dispose);
+    await driver.reset(const {});
+    final step = steps.singleWhere(
+      (step) => step['action'] == 'restart_entry_points_agree_after_restart',
+    );
+    final actual = await driver.act(
+      step['action'] as String,
+      (step['args'] as Map).cast<String, dynamic>(),
+    );
+    for (final entry in (step['expect'] as Map).entries) {
+      expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
+    }
+  }, timeout: const Timeout(Duration(minutes: 5)));
+
+  test('case61 durable restart cuts resume the same request', () async {
+    if (notRun()) return;
+    final driver = AndroidSharingRestartGoldenDriver();
+    addTearDown(driver.dispose);
+    final step = steps.singleWhere(
+      (step) => step['action'] == 'restart_kill_at_each_cut_and_resume',
+    );
+    final actual = await driver.act(
+      step['action'] as String,
+      (step['args'] as Map).cast<String, dynamic>(),
+    );
+    for (final entry in (step['expect'] as Map).entries) {
+      expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
+    }
+  }, timeout: const Timeout(Duration(minutes: 20)));
+
+  test(
+    'case61 reports non-applied and unreadable requests from the host',
+    () async {
       if (notRun()) return;
-      throw ControlV2GoldenNotImplemented(
-        'case61 mutation $name (${m.mutates}; must fail at ${m.failsAt})',
-        m.waitsFor.first,
-        alsoWaitsFor: m.waitsFor.skip(1).toList(),
+      final driver = AndroidSharingRestartGoldenDriver();
+      addTearDown(driver.dispose);
+      final step = steps.singleWhere(
+        (step) =>
+            step['action'] == 'restart_not_applied_and_unreadable_request',
       );
-    });
+      final actual = await driver.act(
+        step['action'] as String,
+        (step['args'] as Map).cast<String, dynamic>(),
+      );
+      for (final entry in (step['expect'] as Map).entries) {
+        expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  test(
+    'case61 recomputes the same source mismatch on the next start',
+    () async {
+      if (notRun()) return;
+      final driver = AndroidSharingRestartGoldenDriver();
+      addTearDown(driver.dispose);
+      final step = steps.singleWhere(
+        (step) =>
+            step['action'] ==
+            'restart_source_mismatch_requires_same_fact_on_both_starts',
+      );
+      final actual = await driver.act(
+        step['action'] as String,
+        (step['args'] as Map).cast<String, dynamic>(),
+      );
+      for (final entry in (step['expect'] as Map).entries) {
+        expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
+
+  test('case61 relinks and reconciles on the disposable local stack', () async {
+    if (notRun()) return;
+    final driver = AndroidSharingRestartGoldenDriver();
+    addTearDown(driver.dispose);
+    final step = steps.singleWhere(
+      (step) => step['action'] == 'restart_relink_takeover_and_reconcile',
+    );
+    final result = await driver.act(
+      step['action'] as String,
+      (step['args'] as Map).cast<String, dynamic>(),
+    );
+    for (final entry in (step['expect'] as Map).entries) {
+      expect(result[entry.key], entry.value, reason: '${entry.key}: $result');
+    }
+  }, timeout: const Timeout(Duration(minutes: 6)));
+
+  // The isolated mutation runner executes these same assertions against each
+  // mutated product. Compilation or unrelated failures do not count as kills.
+  const observations = {
+    'probe_io_failure_as_row_unreadable': ('offeredNotEligibleCount', 0),
+    'remove_requested_open_refusal': ('appliedOnFirstColdStartCount', 1),
+    'rejudge_before_claim': ('claimRefusedCount', 0),
+    'remove_complete_user_restart_genesis_branch': (
+      'nativeFreshLedgerCount',
+      1,
+    ),
+    'creation_record_left_at_root': ('lineageLeftAtRootCount', 0),
+    'control_lineage_after_shared_family': ('appliedAfterResumeCount', 1),
+    'user_restart_counted_as_transferred_in': (
+      'transferredInAfterRestartCount',
+      0,
+    ),
+    'unreadable_or_malformed_source_fact_as_absent': (
+      'offeredNotEligibleCount',
+      0,
+    ),
+  };
+  for (final name in sharingRestartMutations.keys) {
+    test('case61 mutation witness $name', () async {
+      if (notRun()) return;
+      final driver = AndroidSharingRestartGoldenDriver();
+      addTearDown(driver.dispose);
+      await driver.reset(const {});
+      final result = await driver.measureMutationWitness(name);
+      final (key, expected) = observations[name]!;
+      expect(result[key], expected, reason: '$name $result');
+    }, timeout: const Timeout(Duration(minutes: 6)));
   }
 }

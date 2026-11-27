@@ -57,6 +57,7 @@ import 'services/db_optimize_state.dart';
 import 'services/permission_service.dart';
 import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
+import 'community/sharing_restart_service.dart';
 import 'community/community_assembly.dart';
 import 'community/gate/community_gate.dart';
 import 'community/sharing/sharing_assembly.dart';
@@ -212,6 +213,8 @@ Future<void> _mainWithoutWorkLog() async {
       savedMode: reportProvider.appMode,
     ),
   );
+  SharingRestartService.instance.unlinkProbe =
+      gate.checkKakaoUnlinkForSharingRestart;
   FirstRunMode.choice.addListener(gate.onAppModeChanged);
   await AppVersion.load();
   // 필수 버전 판정(6절)은 저장값으로 시작한다 — 재시작해도 잠금이 유지되고, 정상 status 에서만 풀린다.
