@@ -534,6 +534,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
               p.appMode,
               p.isConfigured,
               p.isStandaloneDemo,
+              p.accountConfigEpoch,
               p.baseUrl,
               p.apiKey,
             ),
@@ -597,6 +598,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 공유하지 않고 쓴다: 다시 불러오기는 개인 기능이라 공유와 무관하게
       // 안내·실행 경로를 거친다. 공유 쪽 동작은 여기서 시작하지 않는다.
       return UnsharedRebuildFlow(
+        key: ValueKey(provider.accountConfigEpoch),
         localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
@@ -934,20 +936,13 @@ class UnsharedRebuildFlow extends StatefulWidget {
 }
 
 class _UnsharedRebuildFlowState extends State<UnsharedRebuildFlow> {
-  bool _rebuildDone = false;
-
   @override
-  Widget build(BuildContext context) {
-    if (_rebuildDone) return const MainNavigationScreen();
-    return StandaloneRebuildGate(
-      prepare: widget.prepare,
-      runner: widget.runner,
-      localOwnerIdentity: widget.localOwnerIdentity,
-      onDone: () {
-        if (mounted) setState(() => _rebuildDone = true);
-      },
-    );
-  }
+  Widget build(BuildContext context) => StandaloneRebuildGate(
+    prepare: widget.prepare,
+    runner: widget.runner,
+    localOwnerIdentity: widget.localOwnerIdentity,
+    home: const MainNavigationScreen(),
+  );
 }
 
 /// 설정 완료 사용자 흐름: Client 서비스 시작 → 초기화(필요 시) → 메인.
@@ -1003,22 +998,21 @@ class _PostGateFlowState extends State<_PostGateFlow> {
     if (!_modeDone) {
       return _ModeSupplement(onDone: () => setState(() => _modeDone = true));
     }
-    if (!_rebuildDone) {
-      final provider = context.read<ReportProvider>();
-      if (provider.appMode == AppMode.server) {
-        return ClientRebuildPreCheck(
-          serverBaseUrl: provider.baseUrl,
-          serverApiKey: provider.apiKey,
-          onDone: () async {
-            setState(() => _rebuildDone = true);
-          },
-        );
-      }
+    final provider = context.read<ReportProvider>();
+    if (provider.appMode == AppMode.standalone) {
       return StandaloneRebuildGate(
-        onDone: () {
-          if (mounted) setState(() => _rebuildDone = true);
-        },
+        key: ValueKey(provider.accountConfigEpoch),
         localOwnerIdentity: widget.localOwnerIdentity,
+        home: const MainNavigationScreen(),
+      );
+    }
+    if (!_rebuildDone) {
+      return ClientRebuildPreCheck(
+        serverBaseUrl: provider.baseUrl,
+        serverApiKey: provider.apiKey,
+        onDone: () async {
+          setState(() => _rebuildDone = true);
+        },
       );
     }
     return const MainNavigationScreen();
@@ -1246,15 +1240,19 @@ Future<String> standaloneRebuildScope(
 class StandaloneRebuildGate extends StatefulWidget {
   const StandaloneRebuildGate({
     super.key,
-    required this.onDone,
+    this.onDone,
+    this.home,
     this.prepare,
     this.runner,
     this.cleanup,
     this.exitApp,
     this.lockRetryDelay = const Duration(seconds: 2),
     this.localOwnerIdentity,
-  });
-  final VoidCallback onDone;
+  }) : assert(onDone != null || home != null);
+  final VoidCallback? onDone;
+
+  /// 진입 뒤에도 복원 완료를 받기 위해 유지하는 메인 화면.
+  final Widget? home;
 
   /// 다른 계정 DB로 막혔을 때 여는 설정 화면의 주인 확인자. 비우면 제품 확인자.
   final LocalOwnerIdentity? localOwnerIdentity;
@@ -1278,12 +1276,24 @@ class StandaloneRebuildGate extends StatefulWidget {
   State<StandaloneRebuildGate> createState() => _StandaloneRebuildGateState();
 }
 
+class _RebuildDecision {
+  _RebuildDecision(this.provider)
+    : accountEpoch = provider?.accountConfigEpoch,
+      account = provider?.standaloneUsername,
+      restoreRevision = LocalDbService.backupRestoreRevision.value;
+
+  final ReportProvider? provider;
+  final int? accountEpoch;
+  final String? account;
+  final int restoreRevision;
+}
+
 class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   Future<CommunityRebuild?>? _future;
+  _RebuildDecision? _decision;
 
-  /// 건너뛰기(onDone)는 한 번만, 화면이 살아 있을 때만 부른다(SQ-B13). build 는 여러 번 돌 수 있다.
-  bool _skipScheduled = false;
   bool _confirming = false;
+  bool _homeEntered = false;
 
   StandaloneRebuildRunner get _runner =>
       widget.runner ?? StandaloneRebuildRunner.instance;
@@ -1291,8 +1301,65 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   @override
   void initState() {
     super.initState();
-    // 오류는 FutureBuilder 가 보인다. 화면이 붙기 전에 끝나도 처리되지 않은 오류로 올리지 않는다.
-    _future = _decide()..ignore();
+    _startDecision();
+    LocalDbService.backupRestoreRevision.addListener(_checkRestoredBackup);
+  }
+
+  @override
+  void dispose() {
+    LocalDbService.backupRestoreRevision.removeListener(_checkRestoredBackup);
+    super.dispose();
+  }
+
+  void _checkRestoredBackup() {
+    // 이전 자료의 대기 카드와 자동 재시도 예약을 해제한다.
+    _runner.clear();
+    setState(_startDecision);
+  }
+
+  void _startDecision() {
+    final previous = _future;
+    final decision = _RebuildDecision(context.read<ReportProvider?>());
+    _decision = decision;
+    _confirming = false;
+    // 오류는 FutureBuilder가 표시한다.
+    _future = _resolveDecision(decision, previous)..ignore();
+  }
+
+  bool _isCurrent(_RebuildDecision decision) =>
+      mounted &&
+      identical(_decision, decision) &&
+      decision.provider?.accountConfigEpoch == decision.accountEpoch &&
+      decision.provider?.standaloneUsername == decision.account &&
+      LocalDbService.backupRestoreRevision.value == decision.restoreRevision;
+
+  Future<CommunityRebuild?> _resolveDecision(
+    _RebuildDecision decision,
+    Future<CommunityRebuild?>? previous,
+  ) async {
+    // 이전 판정이 사용 중인 객체를 정리한 뒤 최신 판정을 시작한다.
+    await previous?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
+    if (!_isCurrent(decision)) return null;
+    final rebuild = await _decide(decision);
+    if (LocalDbService.fileOperationInProgress) {
+      await LocalDbService.waitForFileOperation();
+    }
+    // 안내 생략은 판정 완료 시점에 적용한다. 빌드에서 별도 콜백을 예약하지 않는다.
+    if (rebuild == null) {
+      _done(decision);
+      return null;
+    }
+    return _isCurrent(decision) ? rebuild : null;
+  }
+
+  void _done(_RebuildDecision decision) {
+    if (!_isCurrent(decision)) return;
+    setState(() {
+      _decision = null;
+      _future = null;
+      if (widget.home != null) _homeEntered = true;
+    });
+    widget.onDone?.call();
   }
 
   /// 판정 실패 종류(화면 문구·버튼). 실패하지 않았으면 의미 없다.
@@ -1301,9 +1368,9 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
 
   /// [_decideOnce] 를 부르되, 저장공간 부족이면 앱 캐시를 정리하고, DB 잠금이면 잠시 기다린 뒤 한 번 더 판정한다
   /// (2026-10-17 제보: 판정 실패 화면에서 막혔고 캐시 삭제 뒤 정상). 실패는 로그로 남긴다 — 예전에는 버려서 원인을 알 수 없었다.
-  Future<CommunityRebuild?> _decide() async {
+  Future<CommunityRebuild?> _decide(_RebuildDecision decision) async {
     try {
-      return await _decideOnce();
+      return await _decideOnce(decision);
     } on ForeignDatabaseException {
       rethrow;
     } catch (e, st) {
@@ -1317,7 +1384,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
           dbPath: LocalDbService.getDbPath,
         ),
       );
-      if (!mounted) rethrow;
+      if (!_isCurrent(decision)) rethrow;
       if (kind == DbFailureKind.other) {
         _failureKind = kind;
         rethrow;
@@ -1327,14 +1394,15 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       } else {
         await Future<void>.delayed(widget.lockRetryDelay);
       }
-      if (!mounted) rethrow;
+      if (!_isCurrent(decision)) rethrow;
       try {
-        return await _decideOnce();
+        return await _decideOnce(decision);
       } on ForeignDatabaseException {
         rethrow;
       } catch (e2, st2) {
-        _failureKind = classifyDbFailure(e2);
-        debugPrint('[rebuild-gate] retry failed ($_failureKind): $e2\n$st2');
+        final kind = classifyDbFailure(e2);
+        if (_isCurrent(decision)) _failureKind = kind;
+        debugPrint('[rebuild-gate] retry failed ($kind): $e2\n$st2');
         unawaited(
           DbFailureDiagnostics.record(
             e2,
@@ -1359,12 +1427,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     } catch (_) {}
   }
 
-  Future<void> _retry() async {
+  Future<void> _retry(_RebuildDecision decision) async {
+    if (!_isCurrent(decision)) return;
     if (_failureKind == DbFailureKind.storageFull) await _cleanup();
-    if (!mounted) return;
-    setState(() {
-      _future = _decide()..ignore();
-    });
+    if (!_isCurrent(decision)) return;
+    setState(_startDecision);
   }
 
   Future<void> _exit() async {
@@ -1386,10 +1453,12 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   }
 
   /// 안내가 필요하면 그 객체를, 아니면 null(이미 확인한 사용자는 여기서 백그라운드 재개를 요청한다).
-  Future<CommunityRebuild?> _decideOnce() async {
+  Future<CommunityRebuild?> _decideOnce(_RebuildDecision decision) async {
     final injected = widget.prepare;
-    final rebuild = injected != null ? await injected() : await _prepare();
-    if (rebuild == null) return null;
+    final rebuild = injected != null
+        ? await injected()
+        : await _prepare(decision);
+    if (rebuild == null || !_isCurrent(decision)) return null;
     if (injected != null) _runner.adopt(rebuild);
     bool acknowledged;
     try {
@@ -1397,12 +1466,20 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     } catch (_) {
       acknowledged = false; // 확인 기록을 읽지 못하면 안내를 다시 보인다(안전한 쪽).
     }
+    if (!_isCurrent(decision)) return null;
     if (!acknowledged) return rebuild;
-    _runner.resumeIfDue();
+    // 앱 진입 때만 이미 확인한 작업을 이어 간다. 복원은 자동 실행하지 않는다.
+    if (!_homeEntered) {
+      await LocalDbService.runBackgroundWork(() async {
+        if (_isCurrent(decision) && identical(_runner.current, rebuild)) {
+          _runner.resumeIfDue();
+        }
+      });
+    }
     return null;
   }
 
-  Future<CommunityRebuild?> _prepare() async {
+  Future<CommunityRebuild?> _prepare(_RebuildDecision decision) async {
     final provider = context.read<ReportProvider>();
     final gate = context.read<CommunityGate>();
     if (!rebuildAppliesOnDevice(provider)) {
@@ -1411,83 +1488,126 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     }
     await LocalDbService.requireAccountChangeComplete();
     final store = await CommunityStore.open();
+    final afterRestore = _homeEntered;
     final scope = await standaloneRebuildScope(store, provider);
-    final rebuild = _runner.attach(
-      scope,
-      () => standaloneRebuild(
-        store,
-        provider,
-        gateFresh: () async => (await gate.requireFresh()).canEnter,
-      ),
+    if (LocalDbService.fileOperationInProgress) {
+      await LocalDbService.waitForFileOperation();
+    }
+    if (!_isCurrent(decision)) return null;
+    CommunityRebuild create() => standaloneRebuild(
+      store,
+      provider,
+      gateFresh: () async => (await gate.requireFresh()).canEnter,
     );
-    await rebuild.refresh();
-    if (!await rebuild.required()) {
-      _runner.clear();
-      return null;
-    }
-    return rebuild;
-  }
-
-  Future<void> _confirm(CommunityRebuild rebuild) async {
-    if (_confirming) return;
-    setState(() => _confirming = true);
+    // 최신 백업을 검사하는 동안 대시보드에 대기 카드가 잠깐 생기지 않게 한다.
+    final rebuild = afterRestore ? create() : _runner.attach(scope, create);
     try {
-      await rebuild.acknowledgeGuide();
-    } catch (_) {
-      // 기록하지 못하면 다음 실행 때 안내를 한 번 더 보일 뿐이다. 진행은 그대로 시작한다.
+      await rebuild.refresh();
+      final required = await rebuild.required();
+      if (LocalDbService.fileOperationInProgress) {
+        await LocalDbService.waitForFileOperation();
+      }
+      if (!_isCurrent(decision)) return null;
+      if (!required) {
+        _runner.clear();
+        return null;
+      }
+      return afterRestore ? _runner.attach(scope, () => rebuild) : rebuild;
+    } finally {
+      if (afterRestore && !identical(_runner.current, rebuild)) {
+        rebuild.dispose();
+      }
     }
-    _runner.runInBackground();
-    if (mounted) widget.onDone();
   }
 
-  void _skipOnce() {
-    if (_skipScheduled) return;
-    _skipScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.onDone();
+  Future<void> _confirm(
+    CommunityRebuild rebuild,
+    _RebuildDecision decision,
+  ) async {
+    if (_confirming ||
+        !_isCurrent(decision) ||
+        !identical(_runner.current, rebuild)) {
+      return;
+    }
+    if (LocalDbService.fileOperationInProgress) {
+      showSrSnack(context, '자료를 바꾸는 중이에요. 끝나면 다시 눌러 주세요.');
+      return;
+    }
+    setState(() => _confirming = true);
+    // 안내 확인과 실행 시작은 같은 자료에서 한다. 이 사이에는 파일 교체가 기다린다.
+    await LocalDbService.runBackgroundWork(() async {
+      try {
+        await rebuild.acknowledgeGuide();
+      } catch (_) {
+        // 기록하지 못하면 다음 실행 때 안내를 한 번 더 보일 뿐이다. 진행은 그대로 시작한다.
+      }
+      if (!_isCurrent(decision) || !identical(_runner.current, rebuild)) return;
+      _runner.runInBackground();
+      _done(decision);
     });
   }
 
   @override
   Widget build(BuildContext context) {
+    final decision = _decision;
     return FutureBuilder<CommunityRebuild?>(
       future: _future,
       builder: (context, snap) {
-        if (snap.connectionState != ConnectionState.done) {
-          return const StartupLoadingScreen();
-        }
-        if (snap.error is ForeignDatabaseException) {
-          return SetupScreen(
-            initialMode: AppMode.standalone,
-            initialNotice: snap.error.toString(),
-            accountRecovery: true,
-            localOwnerIdentity: widget.localOwnerIdentity,
-          );
-        }
-        if (snap.hasError) {
-          return RebuildPrepareFailureScreen(
-            kind: _failureKind,
-            detail: describeDbFailure(snap.error),
-            cause: plainDbFailureCause(snap.error),
-            exiting: _exiting,
-            onRetry: _retry,
-            onEnter: widget.onDone,
-            onExit: _exit,
-          );
-        }
-        final rebuild = snap.data;
-        if (rebuild == null) {
-          _skipOnce();
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        return StandaloneRebuildGuideScreen(
-          legacyReset: rebuild.legacyReset,
-          busy: _confirming,
-          onConfirm: () => _confirm(rebuild),
+        final panel = _panel(snap, decision);
+        if (!_homeEntered) return panel!;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            HeroMode(
+              enabled: panel == null,
+              child: Visibility(
+                visible: panel == null,
+                maintainState: true,
+                child: widget.home!,
+              ),
+            ),
+            ?panel,
+          ],
         );
       },
+    );
+  }
+
+  Widget? _panel(
+    AsyncSnapshot<CommunityRebuild?> snap,
+    _RebuildDecision? decision,
+  ) {
+    if (decision == null) {
+      return _homeEntered ? null : const StartupLoadingScreen();
+    }
+    if (snap.connectionState != ConnectionState.done) {
+      return _homeEntered ? null : const StartupLoadingScreen();
+    }
+    if (snap.error is ForeignDatabaseException) {
+      return SetupScreen(
+        initialMode: AppMode.standalone,
+        initialNotice: snap.error.toString(),
+        accountRecovery: true,
+        localOwnerIdentity: widget.localOwnerIdentity,
+      );
+    }
+    if (snap.hasError) {
+      return RebuildPrepareFailureScreen(
+        kind: _failureKind,
+        detail: describeDbFailure(snap.error),
+        cause: plainDbFailureCause(snap.error),
+        exiting: _exiting,
+        onRetry: () => _retry(decision),
+        onEnter: () => _done(decision),
+        onExit: _exit,
+      );
+    }
+    final rebuild = snap.data;
+    if (rebuild == null) return _homeEntered ? null : const StartupLoadingScreen();
+    return StandaloneRebuildGuideScreen(
+      legacyReset: rebuild.legacyReset,
+      busy: _confirming,
+      onConfirm: () => _confirm(rebuild, decision),
     );
   }
 }

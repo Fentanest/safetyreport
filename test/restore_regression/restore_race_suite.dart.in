@@ -1,0 +1,700 @@
+// Staged as a Dart test only inside the instrumented source copy.
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
+import 'package:safetyreport/main.dart';
+import 'package:safetyreport/restore_race_probe.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+
+import '../support/auth_protocol_adapter.dart';
+import '../support/kakao_owner.dart';
+import '../support/restore_widget_fixture.dart';
+import '../support/scope_reader_fake.dart';
+
+final class _TraceRunner extends StandaloneRebuildRunner {
+  final attachments = <String>[];
+  final launches = <String>[];
+  int clears = 0;
+
+  @override
+  CommunityRebuild attach(String scope, CommunityRebuild Function() create) {
+    attachments.add(scope);
+    return super.attach(scope, create);
+  }
+
+  @override
+  void clear() {
+    clears++;
+    super.clear();
+  }
+
+  @override
+  void runInBackground({String confirmedBy = 'user', bool userAction = true}) {
+    launches.add(confirmedBy);
+    super.runInBackground(confirmedBy: confirmedBy, userAction: userAction);
+  }
+}
+
+final class _Pause {
+  final arrived = Completer<void>();
+  final released = Completer<void>();
+  Future<void> wait() async {
+    if (!arrived.isCompleted) arrived.complete();
+    await released.future;
+  }
+
+  void release() {
+    if (!released.isCompleted) released.complete();
+  }
+}
+
+Future<void> _startRestore(RestoreWidgetFixture<_TraceRunner> f) async {
+  await f.openRestoreDialog();
+  await f.confirmFileAction('복원 시작');
+}
+
+Future<void> _firstRestore(RestoreWidgetFixture<_TraceRunner> f) async {
+  // Exercise the valid idle-optimizer window. A running optimizer is already
+  // covered by the file-operation guard; it would refuse the second command.
+  DbOptimize.startAllowed = () => false;
+  await f.openSettings();
+  await f.openRestoreDialog();
+  await f.finishRestore(success: true);
+  expect(f.provider.refreshes, 1);
+}
+
+Future<void> _nextBackup(RestoreWidgetFixture<_TraceRunner> f) async {
+  await f.openRestoreDialog();
+  await f.confirmFileAction('복원 시작');
+  await waitForRestoreWidget(f.tester, () {
+    final failure = find.textContaining('DB를 복원하지 못했어요');
+    if (failure.evaluate().isNotEmpty) {
+      fail(
+        'Second restore was rejected: ${f.tester.widget<Text>(failure.first).data}',
+      );
+    }
+    return f.provider.refreshes == 2;
+  }, 'second restore finished');
+}
+
+Future<void> _undo(RestoreWidgetFixture<_TraceRunner> f) async {
+  await f.tapSettings('직전 DB 로 되돌리기');
+  await waitForRestoreWidget(
+    f.tester,
+    () => find
+        .widgetWithText(FilledButton, '되돌리기')
+        .hitTestable()
+        .evaluate()
+        .isNotEmpty,
+    'undo dialog ready',
+  );
+  await f.confirmFileAction('되돌리기');
+  await waitForRestoreWidget(
+    f.tester,
+    () => f.provider.refreshes == 2,
+    'undo finished',
+  );
+  expect(find.textContaining('되돌리지 못했어요'), findsNothing);
+}
+
+Future<String> _scope(RestoreWidgetFixture<_TraceRunner> f) => f.completeIo(
+  () => standaloneRebuildScope(f.store, f.provider),
+  'scope read',
+);
+
+Future<bool> _acknowledged(RestoreWidgetFixture<_TraceRunner> f) =>
+    f.completeIo(
+      () => standaloneRebuild(f.store, f.provider).guideAcknowledged(),
+      'live acknowledgment read',
+    );
+
+void _noLaunch(RestoreWidgetFixture<_TraceRunner> f) {
+  f.noRequest();
+  expect(f.runner.launches, isEmpty);
+}
+
+void main() {
+  installRestoreWidgetFixture();
+
+  tearDown(() {
+    RestoreRaceProbe.decision = null;
+    RestoreRaceProbe.exchange = null;
+    RestoreRaceProbe.afterRotation = null;
+    RestoreRaceProbe.acknowledgment = null;
+    RestoreRaceProbe.decisionError = null;
+    RestoreRaceProbe.decisionReady = null;
+    RestoreRaceProbe.accountScopeReader = null;
+  });
+  const limit = Timeout(Duration(minutes: 2));
+
+  for (final undo in [false, true]) {
+    testWidgets(
+      undo
+          ? 'undo suppresses first decision'
+          : 'second restore suppresses first decision',
+      timeout: limit,
+      (tester) async {
+        final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+        await f.launch(backupVersion: 17);
+        final held = _Pause();
+        final decisions = <(String, bool)>[];
+        try {
+          final before = await _scope(f);
+          RestoreRaceProbe.decision = (scope, required) async {
+            decisions.add((scope, required));
+            if (decisions.length == 1) await held.wait();
+          };
+          await _firstRestore(f);
+          await waitForRestoreWidget(
+            tester,
+            () => held.arrived.isCompleted,
+            'first decision holds',
+          );
+          final old = await _scope(f);
+          final oldRevision = LocalDbService.backupRestoreRevision.value;
+          expect(decisions, [(old, true)]);
+          expect(old, isNot(before));
+          expect(f.runner.attachments.where((scope) => scope == old), isEmpty);
+
+          if (undo) {
+            await _undo(f);
+          } else {
+            await _nextBackup(f);
+          }
+          final current = await _scope(f);
+          expect(current, isNot(old));
+          expect(LocalDbService.backupRestoreRevision.value, oldRevision + 1);
+          expect(decisions, [
+            (old, true),
+          ], reason: 'second check waits for first');
+          await f.closeSettings();
+          held.release();
+          await waitForRestoreWidget(
+            tester,
+            () =>
+                decisions.length == 2 &&
+                (undo
+                    ? restoreHome.evaluate().isNotEmpty &&
+                        f.runner.current == null
+                    : restoreGuide.evaluate().isNotEmpty),
+            'latest result used by the home',
+          );
+          debugPrint(
+            'RACE ${undo ? 'undo' : 'second restore'} '
+            'read-old=${decisions.first.$2} read-new=${decisions.last.$2} '
+            'attach-old=${f.runner.attachments.contains(old)} '
+            'attach-new=${f.runner.attachments.contains(current)}',
+          );
+          expect(decisions, [(old, true), (current, !undo)]);
+          expect(f.runner.attachments.where((scope) => scope == old), isEmpty);
+          expect(
+            f.runner.attachments.where((scope) => scope == current),
+            hasLength(undo ? 0 : 1),
+          );
+          expect(restoreGuide, undo ? findsNothing : findsOneWidget);
+          if (undo) expect(restoreHome, findsOneWidget);
+          _noLaunch(f);
+        } finally {
+          held.release();
+          await f.close();
+        }
+      },
+    );
+  }
+
+  testWidgets(
+    'startup no-guide decision cannot enter home after a newer restore',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final oldResult = _Pause();
+      final newResult = _Pause();
+      try {
+        RestoreRaceProbe.decisionReady = (needsGuide) =>
+            (needsGuide ? newResult : oldResult).wait();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await f.mount();
+        await waitForRestoreWidget(
+          tester,
+          () => oldResult.arrived.isCompleted,
+          'first no-guide result ready',
+        );
+        expect(restoreHome, findsNothing);
+
+        final revision = LocalDbService.backupRestoreRevision.value;
+        await f.completeIo(() async {
+          final path = f.picker.path!;
+          await LocalDbService.replaceFromBackup(
+            path,
+            ticket: await freshTicketForTest(
+              path,
+              purpose: ImportPurpose.backupRestore,
+            ),
+          );
+        }, 'new backup committed before first result is applied');
+        expect(LocalDbService.backupRestoreRevision.value, revision + 1);
+        oldResult.release();
+        await waitForRestoreWidget(
+          tester,
+          () => newResult.arrived.isCompleted,
+          'new guide result ready',
+        );
+        expect(restoreHome, findsNothing);
+        _noLaunch(f);
+
+        newResult.release();
+        await waitForRestoreWidget(
+          tester,
+          () => restoreGuide.evaluate().isNotEmpty,
+          'new guide shown',
+        );
+        expect(restoreHome, findsNothing);
+        expect(await _acknowledged(f), isFalse);
+        _noLaunch(f);
+      } finally {
+        oldResult.release();
+        newResult.release();
+        await f.close();
+      }
+    },
+  );
+
+  testWidgets('old confirmation is blocked until the new guide', timeout: limit, (
+    tester,
+  ) async {
+    final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+    await f.launch(backupVersion: 17);
+    final exchange = _Pause();
+    var acknowledgmentWrites = 0;
+    try {
+      await _firstRestore(f);
+      final old = await _scope(f);
+      await waitForRestoreWidget(
+        tester,
+        () => f.runner.attachments.contains(old),
+        'first guide behind settings',
+      );
+
+      RestoreRaceProbe.exchange = exchange.wait;
+      await _startRestore(f);
+      await waitForRestoreWidget(
+        tester,
+        () => exchange.arrived.isCompleted,
+        'second restore before publication',
+      );
+      await f.closeSettings();
+      await waitForRestoreWidget(
+        tester,
+        () => restoreConfirm.hitTestable().evaluate().isNotEmpty,
+        'old confirmation visible',
+      );
+      RestoreRaceProbe.acknowledgment = () => acknowledgmentWrites++;
+      await tester.tap(restoreConfirm);
+      await settleRestoreWidgets(tester);
+      expect(acknowledgmentWrites, 0);
+      expect(await _acknowledged(f), isFalse);
+      _noLaunch(f);
+      exchange.release();
+      await waitForRestoreWidget(
+        tester,
+        () => f.runner.attachments.length >= 3,
+        'new rebuild attached',
+      );
+      final current = await _scope(f);
+      expect(current, isNot(old));
+      expect(f.runner.attachments.last, current);
+      await waitForRestoreWidget(
+        tester,
+        () =>
+            restoreConfirm.hitTestable().evaluate().isNotEmpty &&
+            tester.widget<FilledButton>(restoreConfirm).onPressed != null,
+        'new confirmation ready',
+      );
+      expect(await _acknowledged(f), isFalse);
+      RestoreRaceProbe.acknowledgment = null;
+      await settleRestoreWidgets(tester);
+      debugPrint(
+        'RACE confirm old-ack-writes=$acknowledgmentWrites new-ack=${await _acknowledged(f)} '
+        'old/new attaches=true/true guide=${restoreGuide.evaluate().isNotEmpty} '
+        'launches=${f.runner.launches.length} list=${f.listCalls}',
+      );
+      expect(restoreGuide, findsOneWidget);
+      expect(await _acknowledged(f), isFalse);
+      _noLaunch(f);
+    } finally {
+      exchange.release();
+      await f.close();
+    }
+  });
+
+  testWidgets(
+    'old guide cannot acknowledge an exchange that has only rotated',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final exchange = _Pause();
+      try {
+        await _firstRestore(f);
+        final old = await _scope(f);
+        await waitForRestoreWidget(
+          tester,
+          () => f.runner.attachments.contains(old),
+          'old guide prepared',
+        );
+        final revision = LocalDbService.backupRestoreRevision.value;
+        RestoreRaceProbe.afterRotation = exchange.wait;
+        await _startRestore(f);
+        await waitForRestoreWidget(
+          tester,
+          () => exchange.arrived.isCompleted,
+          'real rotation committed, file publication paused',
+        );
+        final current = await _scope(f);
+        expect(current, isNot(old));
+        expect(LocalDbService.backupRestoreRevision.value, revision);
+        await f.closeSettings();
+        await waitForRestoreWidget(
+          tester,
+          () => restoreConfirm.hitTestable().evaluate().isNotEmpty,
+          'old guide is reachable by normal Settings back',
+        );
+        await tester.tap(restoreConfirm);
+        await settleRestoreWidgets(tester);
+        final ackWhilePublishing = await _acknowledged(f);
+        final startsWhilePublishing = f.runner.launches.length;
+        exchange.release();
+        await waitForRestoreWidget(
+          tester,
+          () =>
+              LocalDbService.backupRestoreRevision.value == revision + 1 &&
+              f.runner.attachments.contains(current),
+          'new decision after publication',
+        );
+        await settleRestoreWidgets(tester);
+        final newAck = await _acknowledged(f);
+        debugPrint(
+          'RACE during publication scope-rotated=true signal-pending=true '
+          'new-ack-before-commit=$ackWhilePublishing launches-before-commit=$startsWhilePublishing '
+          'new-ack-after=$newAck guide=${restoreGuide.evaluate().isNotEmpty} list=${f.listCalls}',
+        );
+        expect(ackWhilePublishing, isFalse);
+        expect(newAck, isFalse);
+        _noLaunch(f);
+        expect(restoreGuide, findsOneWidget);
+      } finally {
+        exchange.release();
+        await f.close();
+      }
+    },
+  );
+
+  testWidgets(
+    'tap on the previous rendered guide after publication is stale',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final exchange = _Pause();
+      final nextDecision = _Pause();
+      try {
+        await _firstRestore(f);
+        final old = await _scope(f);
+        await waitForRestoreWidget(
+          tester,
+          () => f.runner.attachments.contains(old),
+          'first guide prepared',
+        );
+        final revision = LocalDbService.backupRestoreRevision.value;
+        RestoreRaceProbe.exchange = exchange.wait;
+        await _startRestore(f);
+        await waitForRestoreWidget(
+          tester,
+          () => exchange.arrived.isCompleted,
+          'second restore in progress',
+        );
+        await f.closeSettings();
+        await waitForRestoreWidget(
+          tester,
+          () => restoreConfirm.hitTestable().evaluate().isNotEmpty,
+          'old guide visible',
+        );
+        final oldButton = tester.widget<FilledButton>(restoreConfirm);
+        RestoreRaceProbe.decision = (scope, _) async {
+          if (scope != old) await nextDecision.wait();
+        };
+        exchange.release();
+        // Flush actual SQLite completion and microtasks without drawing a frame.
+        // The last rendered hit region still belongs to the previous guide.
+        for (var i = 0; i < 600 && !nextDecision.arrived.isCompleted; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.idle();
+        }
+        expect(nextDecision.arrived.isCompleted, isTrue);
+        expect(LocalDbService.backupRestoreRevision.value, revision + 1);
+        expect(tester.widget<FilledButton>(restoreConfirm), same(oldButton));
+        await tester.tap(restoreConfirm);
+        await tester.idle();
+        await settleRestoreWidgets(tester);
+        final launches = f.runner.launches.length;
+        nextDecision.release();
+        await waitForRestoreWidget(
+          tester,
+          () =>
+              f.runner.attachments.any(
+                (scope) => scope != old && scope == f.runner.attachments.last,
+              ) &&
+              f.runner.attachments.length > 2,
+          'replacement result attached',
+        );
+        await settleRestoreWidgets(tester);
+        final ack = await _acknowledged(f);
+        debugPrint(
+          'RACE old-rendered-tap previous-widget=true revision-advanced=true '
+          'launches=$launches new-ack=$ack guide=${restoreGuide.evaluate().isNotEmpty} list=${f.listCalls}',
+        );
+        expect(launches, 0);
+        expect(ack, isFalse);
+        expect(restoreGuide, findsOneWidget);
+        _noLaunch(f);
+      } finally {
+        exchange.release();
+        nextDecision.release();
+        await f.close();
+      }
+    },
+  );
+
+  testWidgets(
+    'disposed restore decision has no effect on the next home',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final held = _Pause();
+      final errors = <Object>[];
+      try {
+        RestoreRaceProbe.decisionError = errors.add;
+        var decisions = 0;
+        RestoreRaceProbe.decision = (_, _) async {
+          if (++decisions == 1) await held.wait();
+        };
+        await _firstRestore(f);
+        await waitForRestoreWidget(
+          tester,
+          () => held.arrived.isCompleted,
+          'restore read before dispose',
+        );
+        final oldScope = await _scope(f);
+        final oldGate = tester.state(
+          find.byType(StandaloneRebuildGate, skipOffstage: false),
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+        expect(oldGate.mounted, isFalse);
+        // New widget lifecycle, same synthetic storage. Original Settings is gone.
+        await f.mount();
+        await waitForRestoreWidget(
+          tester,
+          () => restoreGuide.evaluate().isNotEmpty,
+          'new screen guide',
+        );
+        final before = List<String>.of(f.runner.attachments);
+        final latest = f.runner.current;
+        expect(before.last, oldScope);
+        held.release();
+        await settleRestoreWidgets(tester);
+        debugPrint(
+          'RACE dispose queries=$decisions stale-errors=${errors.map((e) => e.runtimeType).toList()} '
+          'runner-same=${identical(latest, f.runner.current)}',
+        );
+        expect(f.runner.attachments, before);
+        expect(f.runner.current, same(latest));
+        expect(restoreGuide, findsOneWidget);
+        expect(errors, isEmpty);
+        _noLaunch(f);
+      } finally {
+        held.release();
+        await f.close();
+      }
+    },
+  );
+
+  testWidgets(
+    'account activation suppresses an older restore decision',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final held = _Pause();
+      final decisions = <(String, bool)>[];
+      final previousDir = LocalDbService.accountBackupDirectory;
+      final previousPublisher = LocalDbService.accountBackupPublisher;
+      LocalDbService.accountBackupDirectory = () => Directory(f.root);
+      LocalDbService.accountBackupPublisher = (_) async => true;
+      try {
+        RestoreRaceProbe.decision = (scope, required) async {
+          decisions.add((scope, required));
+          if (decisions.length == 1) await held.wait();
+        };
+        await _firstRestore(f);
+        await f.closeSettings();
+        await waitForRestoreWidget(
+          tester,
+          () => held.arrived.isCompleted,
+          'old account read',
+        );
+        final old = await _scope(f);
+        final epoch = f.provider.accountConfigEpoch;
+        final rev = LocalDbService.backupRestoreRevision.value;
+        expect(decisions, [(old, true)]);
+        final gateAtStart = tester.state(find.byType(StandaloneRebuildGate));
+        bool? mountedOnActivation;
+        void releaseDuringActivation() {
+          if (f.provider.accountConfigEpoch != epoch) {
+            mountedOnActivation ??= gateAtStart.mounted;
+            held.release();
+          }
+        }
+
+        // Only account activation needs the transition protocol fixture.
+        // Let Settings finish restoring through its usual unshared flow first.
+        installAuthProtocolAdapter();
+        RestoreRaceProbe.accountScopeReader = fakeScopeReader();
+        f.provider.addListener(releaseDuringActivation);
+        try {
+          await f.completeIo(
+            () => f.provider.setStandaloneConfig(
+              'fixture-other-account',
+              phoneNumber: '',
+              confirmAccountReset: () async => true,
+            ),
+            'product account activation',
+          );
+        } finally {
+          f.provider.removeListener(releaseDuringActivation);
+        }
+        expect(
+          mountedOnActivation,
+          isTrue,
+          reason: 'old screen still mounted at the activation signal',
+        );
+        expect(f.provider.standaloneUsername, 'fixture-other-account');
+        expect(f.provider.accountConfigEpoch, epoch + 1);
+        expect(LocalDbService.backupRestoreRevision.value, rev);
+        final current = await _scope(f);
+        expect(current, isNot(old));
+        held.release();
+        await settleRestoreWidgets(tester, frames: 100);
+        debugPrint(
+          'RACE account epoch-changed=true revision-unchanged=true same-gate-at-signal=true '
+          'old-attached=${f.runner.attachments.contains(old)} '
+          'new-read=${decisions.any((d) => d.$1 == current)} '
+          'new-attached=${f.runner.attachments.contains(current)} guide=${restoreGuide.evaluate().isNotEmpty}',
+        );
+        expect(f.runner.attachments.where((scope) => scope == old), isEmpty);
+        expect(
+          decisions.where((decision) => decision.$1 == current),
+          hasLength(1),
+        );
+        final needsGuide = await f.required();
+        expect(restoreGuide, needsGuide ? findsOneWidget : findsNothing);
+        expect(
+          f.runner.attachments.where((scope) => scope == current),
+          hasLength(1),
+        );
+        expect(f.runner.current != null, needsGuide);
+        _noLaunch(f);
+      } finally {
+        held.release();
+        await f.close();
+        clearAuthProtocolAdapter();
+        LocalDbService.accountBackupDirectory = previousDir;
+        LocalDbService.accountBackupPublisher = previousPublisher;
+      }
+    },
+  );
+
+  testWidgets(
+    'hidden home excludes hit testing, focus and semantics',
+    timeout: limit,
+    (tester) async {
+      final f = RestoreWidgetFixture(tester, runner: _TraceRunner());
+      await f.launch(backupVersion: 17);
+      final semantics = tester.ensureSemantics();
+      final focus = FocusNode();
+      const key = Key('home-focus-probe');
+      var taps = 0;
+      try {
+        DbOptimize.startAllowed = () => false;
+        await f.mount(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.bottomRight,
+              child: FilledButton(
+                key: key,
+                focusNode: focus,
+                onPressed: () => taps++,
+                child: const Text('synthetic home action'),
+              ),
+            ),
+          ),
+        );
+        final visible = find.byKey(key);
+        await waitForRestoreWidget(
+          tester,
+          () => visible.hitTestable().evaluate().isNotEmpty,
+          'home control exposed',
+        );
+        final point = tester.getCenter(visible);
+        expect(find.bySemanticsLabel('synthetic home action'), findsOneWidget);
+        focus.requestFocus();
+        await tester.pump();
+        expect(focus.hasFocus, isTrue);
+        await tester.tapAt(point);
+        expect(taps, 1);
+
+        await f.completeIo(() async {
+          final path = f.picker.path!;
+          await LocalDbService.replaceFromBackup(
+            path,
+            ticket: await freshTicketForTest(
+              path,
+              purpose: ImportPurpose.backupRestore,
+            ),
+          );
+        }, 'backup through storage from narrow accessibility harness');
+        await waitForRestoreWidget(
+          tester,
+          () => restoreGuide.evaluate().isNotEmpty,
+          'guide covers home',
+        );
+        expect(find.byKey(key, skipOffstage: false), findsOneWidget);
+        expect(visible.hitTestable(), findsNothing);
+        expect(find.bySemanticsLabel('synthetic home action'), findsNothing);
+        focus.requestFocus();
+        await tester.pump();
+        expect(focus.hasFocus, isFalse);
+        expect(focus.canRequestFocus, isFalse);
+        await tester.tapAt(point);
+        expect(taps, 1);
+        debugPrint(
+          'RACE hidden home retained=true pointer=false focus=false semantics=false',
+        );
+        _noLaunch(f);
+      } finally {
+        await f.close();
+        focus.dispose();
+        semantics.dispose();
+      }
+    },
+  );
+}

@@ -42,7 +42,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate' show SendPort;
 
-import 'package:flutter/foundation.dart' show visibleForTesting, mapEquals;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, visibleForTesting, mapEquals;
 import 'package:path/path.dart';
 import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -253,6 +254,12 @@ class LocalDbService {
 
   static bool get hasBackgroundWork => _backgroundWork > 0;
 
+  /// 데이터셋과 개인 DB가 교체되는 동안에는 예전 자료의 안내를 확인할 수 없다.
+  static bool get fileOperationInProgress => _fileOp != null;
+
+  /// Wait for the current exchange to publish its outcome before using a DB decision.
+  static Future<void> waitForFileOperation() => _waitForFileOp();
+
   /// 연결을 닫으려고 기다리는 중. 백그라운드 작업은 다음 확인 지점에서 멈춘다(지오코딩은 대기 상태로 넘김).
   static bool get closeRequested => _closeRequested;
 
@@ -283,6 +290,7 @@ class LocalDbService {
     bool recoverOwnerChange = true,
     bool waitForDrain = true,
     String? path,
+    void Function()? afterSuccessfulRelease,
   }) async {
     if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
       throw const OwnerChangeRejected(OwnerChangeFailure.busy);
@@ -293,10 +301,11 @@ class LocalDbService {
     }
     final op = Completer<void>();
     if (refuseIfBusy) _fileOp = op;
+    var succeeded = false;
     try {
       await _closeDb(hold: op);
       final target = path ?? await getDbPath();
-      return await DatabaseStorage.withExchange(
+      final result = await DatabaseStorage.withExchange(
         target,
         () => runZoned(() async {
           try {
@@ -308,9 +317,13 @@ class LocalDbService {
         }, zoneValues: {_fileOpZoneKey: true}),
         waitForDrain: waitForDrain,
       );
+      succeeded = true;
+      return result;
     } finally {
       if (identical(_fileOp, op)) _fileOp = null;
       op.complete();
+      // The asynchronous completer resumes waiters after the notification.
+      if (succeeded) afterSuccessfulRelease?.call();
     }
   }
 
@@ -5688,6 +5701,12 @@ class LocalDbService {
     }
   }
 
+  /// 앱 백업 복원·되돌리기를 완료한 횟수. 새 DB와 다시 불러오기 면제 표시가
+  /// 준비되고 파일 잠금이 풀린 뒤 알린다.
+  static ValueListenable<int> get backupRestoreRevision =>
+      _backupRestoreRevision;
+  static final _backupRestoreRevision = ValueNotifier(0);
+
   /// DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 부르는 훅(성공·실패 공통 종료).
   /// 새 DB 의 최적화 메타를 재판단한다. `ReportProvider` 가 Standalone 일 때
   /// 최적화를 다시 판단하는 함수로 등록한다(main 시작 때 1회). 없으면 아무 것도 안 한다.
@@ -5736,8 +5755,8 @@ class LocalDbService {
           purpose: purpose,
           scopeRoot: scopeRoot,
         ),
+        afterSuccessfulRelease: () => _backupRestoreRevision.value++,
       );
-      return;
     } finally {
       // 파일 잠금이 풀린 뒤 — 성공·실패 공통 종료에서 새 DB 의 최적화를 재판단한다.
       _notifyDatabaseReplaced();
