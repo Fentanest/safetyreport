@@ -70,6 +70,18 @@ def preflight():
     if problems := disk_shortages(paths):
         print("SafetyReport disk check: attempting aged mobile scratch cleanup", flush=True)
         user = pwd.getpwuid(os.getuid()).pw_name
+        # The runner hook can block before checkout. Use the installed copy
+        # to recover abandoned workflow scratch before the second disk check.
+        workflow_scratch = Path(__file__).with_name("workflow_scratch.py")
+        if workflow_scratch.is_file():
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-I", str(workflow_scratch), "sweep"], timeout=120,
+                )
+                if result.returncode:
+                    print(f"SafetyReport workflow scratch cleanup exited {result.returncode}", flush=True)
+            except subprocess.TimeoutExpired:
+                print("SafetyReport workflow scratch cleanup exceeded 120 seconds", flush=True)
         try:
             result = subprocess.run(
                 ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-I", CLEANER,

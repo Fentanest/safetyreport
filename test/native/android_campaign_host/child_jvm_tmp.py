@@ -5,18 +5,19 @@ folders under java.io.tmpdir and removes them only from a JVM shutdown hook (org
 Runtime.halt and SIGKILL skip shutdown hooks, so every child that the tests halt or kill used to leave them in the
 system temp folder for good (CI runner 235 filled its disk with them).
 
-Each child therefore gets a new folder under `<checkout>/.agent-runs/child-jvm-tmp/`, and the parent removes it when
-the child has ended - normally, by failure, or by being killed. Nothing here looks at or removes anything else. If the
-parent itself is killed, its folder stays inside the checkout: `.agent-runs/` is git-ignored, and the CI checkout
-(actions/checkout, clean: true) runs `git clean -ffdx` before the next job. The Kotlin twin is ChildJvmTmp.kt.
+Each child gets a new folder under the CI job scratch or `<checkout>/.agent-runs/child-jvm-tmp/`. The parent removes
+it when the child ends. CI can reclaim its job scratch even if the parent itself is killed. The Kotlin twin is
+ChildJvmTmp.kt.
 """
 import contextlib
+import os
 from pathlib import Path
 import shutil
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[3]
-OWNER = ROOT / '.agent-runs/child-jvm-tmp'
+SCRATCH = os.environ.get('SR_CI_SCRATCH')
+OWNER = Path(SCRATCH) / 'child-jvm-tmp' if SCRATCH else ROOT / '.agent-runs/child-jvm-tmp'
 
 
 @contextlib.contextmanager

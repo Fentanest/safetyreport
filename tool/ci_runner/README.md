@@ -8,7 +8,7 @@ Ubuntu 24.04의 235와 Ubuntu 26.04의 234에 같은 스크립트를 설치한�
 
 ```sh
 sudo install -d -m 0755 /usr/local/libexec/safetyreport-ci /var/lib/safetyreport-ci
-sudo install -m 0644 clean_tmp.py check_disk.py /usr/local/libexec/safetyreport-ci/
+sudo install -m 0644 clean_tmp.py check_disk.py workflow_scratch.py /usr/local/libexec/safetyreport-ci/
 sudo install -m 0755 job_started.sh /usr/local/libexec/safetyreport-ci/
 sudo install -m 0644 safetyreport-ci-cleanup@.service safetyreport-ci-cleanup@.timer /etc/systemd/system/
 for dir in tmp gradle pub; do
@@ -65,6 +65,16 @@ better0101 ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/safetyrep
 ```
 
 `systemctl daemon-reload` 후 대상 모바일 서비스만 재시작한다. 러너가 idle 상태에서 재시작하고 GitHub에서 online 및 라벨을 확인한다. 실제 workflow 로그의 **Set up runner**에서 `SafetyReport disk check` 및 `SafetyReport cache check` 행을 확인한다. 시작 훅의 실패는 job 실패로 기록된다.
+
+## 워크플로 job별 임시 디렉터리
+
+234·235의 verify, 분산 lane, dev APK, alpha·production AAB job은 checkout 직후 `<runner work>/sr-ci-scratch/job-…`를 만든다. GitHub가 job 경계마다 비우는 `RUNNER_TEMP`와 같은 상위 디렉터리에 두므로 중단 잔재에는 다음 job의 보호 검사를 적용할 수 있다. 모바일 러너마다 전용 작업 디렉터리를 유지한다.
+
+Flutter·Dart·셸은 `TMPDIR`, SQLite는 `SQLITE_TMPDIR`, JVM은 `JAVA_TOOL_OPTIONS`의 `java.io.tmpdir`를 사용한다. Gradle은 필요할 때 그 실행에서만 쓰는 daemon을 띄우고, Kotlin 컴파일은 Gradle 프로세스에서 실행한다. 자식 JVM을 의도적으로 종료하는 시험은 job 디렉터리 아래에 전용 하위 폴더를 만들고 자식이 종료되면 정리한다.
+
+다음 job은 boot ID, worker PID와 시작 시각을 대조해 끝난 job의 잔재를 찾는다. 러너 계정에서 볼 수 있는 열린 파일, 메모리 매핑, 작업 경로, 실행 파일, 소켓 및 환경·명령줄의 참조를 확인한다. 해당 worker의 세션에 검사 권한이 없는 프로세스가 있으면 삭제를 보류한다. 최종 단계는 `always()`로 실행하며 현재 job 디렉터리의 정리량과 가용 바이트·inode를 기록한다. 정리 오류는 단계 로그에 표시하고 원래 job 결과를 보존한다.
+
+디스크가 부족할 때 checkout 전 D383 훅에서도 같은 잔재를 회수하려면 `check_disk.py`와 `workflow_scratch.py`를 위 설치 경로에 함께 갱신한다. 호스트가 기존 훅만 쓰는 동안에도 YAML 단계는 실행된다. 기존 훅이 checkout 전에 job을 막으면 YAML까지 진입할 수 없다.
 
 ## 용량 기준과 캐시 유지
 

@@ -9,18 +9,20 @@ import java.nio.file.SimpleFileVisitor
 import java.nio.file.attribute.BasicFileAttributes
 
 /**
- * A child JVM's own java.io.tmpdir, inside a folder of this checkout, removed by the parent after the child ends.
+ * A child JVM's own java.io.tmpdir, removed by the parent after the child ends.
  *
  * Robolectric (NATIVE SQLite) unpacks its native runtime (about 200 MB, `robolectric-nativeruntime*`) and a few other
  * folders under java.io.tmpdir and removes them only from a JVM shutdown hook (org.robolectric.util.TempDirectory).
- * Runtime.halt and SIGKILL skip shutdown hooks, so every child the tests halt or kill used to leave them in the
- * system temp folder for good. Each child gets a new folder under `<checkout>/.agent-runs/child-jvm-tmp/`; the parent
- * removes it when the child has ended. Nothing here looks at or removes anything else. If the parent itself is killed,
- * its folder stays inside the checkout (`.agent-runs/` is git-ignored; the CI checkout runs `git clean -ffdx`).
+ * Runtime.halt and SIGKILL skip shutdown hooks. Each child gets a new folder under the CI job scratch or
+ * `<checkout>/.agent-runs/child-jvm-tmp/`. CI can reclaim its job scratch even if the parent itself is killed.
  * The Python twin is test/native/android_campaign_host/child_jvm_tmp.py.
  */
 internal object ChildJvmTmp {
-    fun owner(checkout:File)=File(checkout,".agent-runs/child-jvm-tmp")
+    fun owner(checkout:File):File {
+        val scratch = System.getenv("SR_CI_SCRATCH")
+        return if (scratch.isNullOrEmpty()) File(checkout, ".agent-runs/child-jvm-tmp")
+        else File(scratch, "child-jvm-tmp")
+    }
 
     fun javaTmpdirArg(folder:File)="-Djava.io.tmpdir=${folder.path}"
 
