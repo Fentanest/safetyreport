@@ -1,5 +1,6 @@
 import '../../services/db_failure.dart';
 import '../capture/original_observation_scope.dart';
+import '../capture/latest_uploads.dart' show legacyTerminalOutboxExclusion;
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart';
 import '../upload/share_upload_service.dart';
@@ -626,11 +627,15 @@ class CommunityRebuild extends ChangeNotifier {
     await _readCounts();
     if (RebuildStates.terminalOk.contains(state)) {
       try {
-        final pending = await _store.db.rawQuery(
-          "SELECT COUNT(*) n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id "
-          "WHERE j.rebuild_run_id=? AND o.state IN ('pending','in_flight','retry_wait','auth_required')",
-          [_job!['run_id']],
-        );
+        final pending = await _store.transaction((tx) async {
+          final unsettled = await legacyTerminalOutboxExclusion(tx);
+          return tx.rawQuery(
+            "SELECT COUNT(*) n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id "
+            "WHERE j.rebuild_run_id=? AND o.state IN ('pending','in_flight','retry_wait','auth_required')"
+            '$unsettled',
+            [_job!['run_id']],
+          );
+        });
         pendingUploads = pending.single['n'] as int;
       } catch (_) {
         pendingUploads = null;

@@ -664,10 +664,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (ctx['dataset_key'] == null || ctx['consent_grant_id'] == null) {
         return 0;
       }
+      final unsettled = await legacyTerminalOutboxExclusion(tx);
       final rows = await tx.rawQuery(
         'SELECT COUNT(*) AS n$latestUploadFrom'
         ' AND j.ack_status IS NULL'
-        " AND o.state IN ('pending','retry_wait','in_flight','auth_required','blocked','dead_letter')",
+        " AND o.state IN ('pending','retry_wait','in_flight','auth_required','blocked','dead_letter')"
+        '$unsettled',
         [
           await store.meta('local_dataset_id', tx),
           _projectNamespaceOverride?.call() ??

@@ -1,3 +1,5 @@
+import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
+import '../optlink_sharing_fake.dart';
 import 'package:safetyreport/community/capture/community_capture.dart'
     show personalCaptureCommitKey;
 import 'package:safetyreport/community/capture/raw_ingest.dart'
@@ -175,6 +177,7 @@ void main() {
   final uploadBearers = <String?>[];
   var bearer = 'synthetic';
   String? lock;
+  var rejectEstimate = false;
   String? expectedCollector;
   late Map<String, Object?> uploadControl;
   void Function()? recordV3Attempt;
@@ -193,6 +196,7 @@ void main() {
     uploadBearers.clear();
     bearer = 'synthetic';
     lock = null;
+    rejectEstimate = false;
     expectedCollector = null;
     uploadControl = ownership.allowedCtl('8');
     recordV3Attempt = null;
@@ -311,6 +315,21 @@ void main() {
           compressed: route == 'community-ingest-v3',
         );
       }
+      if (rejectEstimate &&
+          route == 'community-ingest-v3' &&
+          ((body['events'] as List).single as Map).containsKey(
+            'client_observation',
+          )) {
+        final result = ((response['results'] as List).single as Map)
+            .cast<String, Object?>();
+        result.addAll({
+          'status': 'rejected',
+          'durable': false,
+          'receipt_id': null,
+          'content': null,
+          'error': {'code': 'schema_invalid'},
+        });
+      }
       if (route == 'community-ingest-v3' && holdRaw != null) {
         if (!rawStarted.isCompleted) rawStarted.complete();
         await holdRaw!.future;
@@ -420,6 +439,208 @@ void main() {
       'writer_epoch': 8,
     };
     await f.bind();
+  }
+
+  void useFixtureAccount() {
+    final previous = CommunityAuthService.instance;
+    CommunityAuthService.instance = auth;
+    addTearDown(() => CommunityAuthService.instance = previous);
+  }
+
+  test(
+    'legacy backfill follows a newer same-binding V3 store of the same original',
+    () async {
+      useFixtureAccount();
+      await f.seed(2);
+      final queued = await f.observe(
+        1,
+        'current',
+        trigger: 'raw_backfill:legacy-run',
+      );
+      // Another report and enqueue alone cannot settle the old item.
+      await f.observe(2, 'current');
+      final backend = _BackfillReceiptBackend(f);
+      await backend.scope();
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'pending');
+      await f.observe(1, 'current', force: true);
+      await upload(runtime());
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'stored');
+      expect(await backend.receipt(f.id(2), queued.eventId!), 'pending');
+      expect(await f.store.meta('raw_receipt:${queued.eventId}'), isNull);
+    },
+  );
+
+  test(
+    'legacy backfill refuses a stored receipt from a different binding',
+    () async {
+      useFixtureAccount();
+      await f.seed(1);
+      final queued = await f.observe(
+        1,
+        'current',
+        trigger: 'raw_backfill:legacy-run',
+      );
+      await takeOver();
+      await f.observe(1, 'current', force: true);
+      final outcome = await recoveryUpload();
+      expect(outcome['acked'], 1);
+      final backend = _BackfillReceiptBackend(f);
+      await backend.scope();
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'pending');
+    },
+  );
+
+  test(
+    'legacy backfill refuses an older receipt and a return to older bytes',
+    () async {
+      useFixtureAccount();
+      await f.seed(1);
+      await f.observe(1, 'A');
+      await upload(runtime());
+      final queued = await f.observe(
+        1,
+        'A',
+        trigger: 'raw_backfill:legacy-run',
+        force: true,
+      );
+      await f.observe(1, 'A', force: true);
+      final backend = _BackfillReceiptBackend(f);
+      await backend.scope();
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'pending');
+
+      await f.observe(1, 'B');
+      await f.observe(1, 'A');
+      await upload(runtime());
+      expect(f.server.sent, hasLength(2));
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'pending');
+    },
+  );
+
+  test(
+    'current backfill awaits the receipt for the raw bytes still in personal DB',
+    () async {
+      useFixtureAccount();
+      await f.seed(1);
+      final queued = await f.observe(
+        1,
+        'A',
+        trigger: 'raw_backfill:current-run',
+      );
+      await upload(runtime());
+      final backend = _BackfillReceiptBackend(f);
+      await backend.scope();
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'stored');
+      await f.personal.rawUpdate(
+        'UPDATE report_detail_raw SET raw_sha256=?,raw_zlib=?,raw_size=? WHERE ID=?',
+        [
+          for (final key in ['raw_sha256', 'raw_zlib', 'raw_size'])
+            f.rawRow(f.id(1), 'B')[key],
+          f.id(1),
+        ],
+      );
+      expect(await backend.receipt(f.id(1), queued.eventId!), 'pending');
+    },
+  );
+
+  for (final rejected in [false, true]) {
+    test(
+      'fine estimate requires the current comparison and rejects false completion (rejected=$rejected)',
+      () async {
+        useFixtureAccount();
+        final id = f.id(1);
+        await f.seed(1);
+        await f.personal.update(
+          'reports',
+          {
+            '신고명': '장애인구역 불법주차',
+            'entry_value': '불법주정차신고-장애인 전용구역 불법주차',
+            '범칙금_과태료': '과태료',
+            '차량번호': '12가3456',
+          },
+          where: 'ID=?',
+          whereArgs: [id],
+        );
+        final input = {
+          ...legacy.adapter('수용'),
+          'penalty_amount': '과태료',
+          'entry_value': '',
+          'ssnpc_cd': null,
+          'ssnpc_type': null,
+          'report_name': '',
+        };
+        await f.observe(1, 'same government response', adapterInput: input);
+        await upload(runtime());
+        expect(f.server.sent, hasLength(1));
+
+        final sharing = FakeBackfillSharing(
+          active: true,
+          mayQuery: true,
+          origin: originFor(
+            grant: f.scope.consentGrantId,
+            owner: NormalSourceFixture.owner,
+            contributor: f.context['contributor_fingerprint'] as String,
+            dataset: f.scope.datasetKey,
+            local: f.scope.localDatasetId,
+            dbIncarnation: 'db-1',
+          ),
+        );
+        Future<int> resend() => resendFineEstimateIfNeeded(
+          store: f.store,
+          projectNamespaceOverride: f.scope.projectNamespace,
+          sharing: sharing,
+        );
+        expect(await resend(), 1);
+        expect(await f.store.meta('fine_estimate_resend_done'), isNull);
+        expect(
+          await resend(),
+          0,
+          reason: 'retry uses the existing resend event',
+        );
+        expect(await f.store.meta('fine_estimate_resend_done'), isNull);
+
+        final resent = (await f.store.db.query(
+          'source_journal',
+          where: "capture_trigger='fine_estimate_resend'",
+        )).single;
+        // An older build could link to a same-raw head without storing its
+        // updated comparison. The saved link must be reopened after upgrade.
+        await f.state.write('${f.bridge.linkPrefix}${resent['event_id']}', {
+          'completion_key': f.bridge.completionKey(id),
+        });
+        rejectEstimate = rejected;
+        f.server.receiptState = 'parse_pending';
+        final outcome = await upload(runtime());
+        expect(outcome['acked'], rejected ? 0 : 1);
+        expect(f.server.sent, hasLength(2));
+        final original = (f.server.sent.first['events'] as List).single as Map;
+        final event = (f.server.sent.last['events'] as List).single as Map;
+        expect(event['raw'], original['raw']);
+        expect(event['supplement_sha256'], original['supplement_sha256']);
+        expect(
+          event['source_revision'],
+          greaterThan(original['source_revision'] as int),
+        );
+        final comparison = event['client_observation'] as Map;
+        expect(comparison['fine_estimate'], isA<Map>());
+        expect((comparison['amount'] as Map)['confirmed_won'], isNull);
+        expect(await resend(), 0);
+        expect(await f.store.meta('fine_estimate_resend_done'), isNull);
+
+        if (rejected) return;
+        // A receipt poll may finish later. The next scan consumes that proof
+        // without generating a third event.
+        f.server.receiptState = 'published';
+        final eventId = event['event_id'] as String;
+        await f.state.write('receipt_due:$eventId', {'ms': 0});
+        await upload(runtime());
+        expect(f.server.sent, hasLength(2));
+        expect(await resend(), 0);
+        expect(
+          await f.store.meta('fine_estimate_resend_done'),
+          contains('|v3:'),
+        );
+      },
+    );
   }
 
   test(
