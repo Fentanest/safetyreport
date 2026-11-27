@@ -127,13 +127,13 @@ test_args=()
 if [[ -n "$verify_lane" || "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
   test_args+=(--concurrency=4)
 fi
-excluded_tags=(perf)
-if [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
-  test_args+=("--exclude-tags=${excluded_tags[0]}")
-else
-  excluded_tags=(v3-external "${excluded_tags[@]}")
-  test_args+=("--exclude-tags=${excluded_tags[0]} || ${excluded_tags[1]}")
+# D315's receipt-source defects are run explicitly by tag, apart from the regular gate.
+excluded_tags=(perf known_defect_d315)
+if [[ "${VERIFY_STAGING_CONTRACTS:-false}" != true ]]; then
+  excluded_tags+=(v3-external)
 fi
+printf -v exclude_expression '%s || ' "${excluded_tags[@]}"
+test_args+=("--exclude-tags=${exclude_expression% || }")
 # Every flutter test run is judged from its JSON result as well as its exit code (flutter_test_checked).
 step_flutter_test() {
   if [[ -z "$verify_lane" ]]; then

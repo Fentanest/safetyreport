@@ -2,7 +2,7 @@
 //
 // 해석기는 하나다: auth authority는 `AuthCommitFence.authorityFromRows`, 삭제 대기는 [deletionPendingFromMeta],
 // 개인 계정 변경은 D1 독립 확인과 같은 규칙(`control_recovery_source.dart:402-410`). 다음 시작의 재판정은 fence 안이라
-// community.db를 열 수 없으므로 community 행은 evidence v2 `communityRows`(native 임시 사본에서 읽은 원시 행)에서,
+// community.db를 열 수 없으므로 community 행은 evidence v3 `communityRows`(native 임시 사본에서 읽은 원시 행)에서,
 // 개인 쪽 사실은 개인 DB·파일 목록 판독(`inspectControlBootstrapSources`의 개인 항목, community fence와 무관)에서 읽는다.
 // 읽지 못한 사실은 `unreadable`이다(없음이 아니다). 원시 행은 진단·로그에 남기지 않는다.
 import '../community/auth/auth_commit_fence.dart';

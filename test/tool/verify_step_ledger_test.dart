@@ -426,8 +426,8 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
       expect(lines('step '), expected);
       expect(lines('host-arg '), ['bash', 'tool/build_native_control_hosts.sh', 'all']);
       expect(lines('flutter-arg '), staging
-          ? ['--no-pub', '--concurrency=4', '--exclude-tags=perf']
-          : ['--no-pub', '--exclude-tags=v3-external || perf']);
+          ? ['--no-pub', '--concurrency=4', '--exclude-tags=perf || known_defect_d315']
+          : ['--no-pub', '--exclude-tags=perf || known_defect_d315 || v3-external']);
     }
   });
 

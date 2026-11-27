@@ -104,16 +104,21 @@ final class SharingRestartService {
       _evaluating ??= _evaluate().whenComplete(() => _evaluating = null);
 
   Future<void> _evaluate() async {
+    loadStartup();
     final current = state.value;
     if (current is CommunityRestartPendingRelaunch ||
-        current is CommunityRestartRequestUnreadable) {
+        current is CommunityRestartRequestUnreadable ||
+        current is CommunityRestartRepeatedFailure ||
+        current is CommunityRestartNotApplied) {
       return;
     }
     final pending = await _requests.read();
     switch (pending) {
       case RestartRequestPresent(:final record)
           when record.state == SharingRestartRequestState.requested:
-        state.value = const CommunityRestartPendingRelaunch();
+        state.value = record.failedStarts >= 2
+            ? const CommunityRestartRepeatedFailure()
+            : const CommunityRestartPendingRelaunch();
         return;
       case RestartRequestUnreadable():
         state.value = const CommunityRestartRequestUnreadable();

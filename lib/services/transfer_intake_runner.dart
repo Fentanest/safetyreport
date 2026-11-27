@@ -152,7 +152,8 @@ class TransferIntakeRunner {
        _restartRequests = restartRequests ?? SharingRestartRequestStore(),
        _restartNative =
            restartNative ?? ChannelSharingRestartNative(channel: channel),
-       _readPersonalChange = readPersonalChange ?? inspectTransferPersonalChange,
+       _readPersonalChange =
+           readPersonalChange ?? inspectTransferPersonalChange,
        _communityKey = communityKey ?? _defaultCommunityKey,
        _installationIdentity =
            installationIdentity ?? InstallationIdentityPort.inspectExisting,
@@ -282,7 +283,9 @@ class TransferIntakeRunner {
         restart: restart,
       );
     }
-    final outcome = (await _decideAndQuarantine(failures))._withRestart(restart);
+    final outcome = (await _decideAndQuarantine(
+      failures,
+    ))._withRestart(restart);
     if (!outcome.communityAllowed) return outcome;
     try {
       await _transfer(TransferChannel.releaseCommunityFence);
@@ -423,7 +426,9 @@ class TransferIntakeRunner {
     return RestartStepFailed(failure, failedStarts: next.failedStarts);
   }
 
-  Future<TransferIntakeOutcome> _decideAndQuarantine(Set<TransferFailure> failures) async {
+  Future<TransferIntakeOutcome> _decideAndQuarantine(
+    Set<TransferFailure> failures,
+  ) async {
     final SharedPreferences prefs;
     final TransferRead keysRead;
     try {

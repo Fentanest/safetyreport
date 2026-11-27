@@ -539,7 +539,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
     return TransferredIn(
       TransferRoute.cRowNeverBound,
       TransferContent.sharedFiles,
-        e.personalAccountChange,
+      e.personalAccountChange,
     );
   }
   if (a == null || b == null) {

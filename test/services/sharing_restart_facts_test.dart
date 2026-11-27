@@ -212,7 +212,7 @@ void main() {
             }),
             expectedSharedFiles: const ['databases/community.db'],
             sharedPrefsKeys: TransferRead.absent,
-              ),
+          ),
           isNull,
           reason: '$bad',
         );
@@ -229,7 +229,7 @@ void main() {
           ),
           expectedSharedFiles: const ['databases/community.db'],
           sharedPrefsKeys: TransferRead.absent,
-          );
+        );
     const absentRows = {
       'state': 'absent',
       'authorityTable': null,
@@ -399,7 +399,7 @@ Map<String, Object?> _wire(
   'creationReceipt': rows['state'] == 'absent'
       ? {'state': 'absent', 'rows': null}
       : {'state': 'present', 'rows': <Object?>[]},
-    'quarantine': {'state': 'none', 'id': null, 'phase': null},
+  'quarantine': {'state': 'none', 'id': null, 'phase': null},
   'sharedDbIncarnation': incarnation,
   'userRestart': {'state': 'none', 'id': null},
   'communityRows': rows,

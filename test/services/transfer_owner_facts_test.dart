@@ -319,7 +319,9 @@ void main() {
       'creationReceipt': sharedDb
           ? {
               'state': 'present',
-              'rows': [for (final r in receipts) {'t': 'text', 'v': r}],
+              'rows': [
+                for (final r in receipts) {'t': 'text', 'v': r},
+              ],
             }
           : {'state': 'absent', 'rows': null},
       'quarantine': {'state': 'none', 'id': null, 'phase': null},

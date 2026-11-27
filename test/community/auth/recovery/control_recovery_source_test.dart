@@ -181,6 +181,10 @@ void main() {
       'value': '910001',
     });
     await LocalDbService.closeDb();
+    final previousGenesis = InstallationIdentityPort.genesisReadForTest;
+    addTearDown(() => InstallationIdentityPort.genesisReadForTest = previousGenesis);
+    InstallationIdentityPort.genesisReadForTest =
+        () async => const InstallationIdentityRead.present(_install);
     communityPath = '${dir.path}/community.db';
     await CommunityStore.open(
       path: communityPath,
@@ -999,7 +1003,7 @@ void main() {
           sequence: 12,
           runId: 'synthetic-run',
           version: '2.7.6',
-          trigger: 'sync',
+          trigger: 'manual',
         ),
         (bytes) async {
           final sig = signer.generateSignature(bytes) as ECSignature;

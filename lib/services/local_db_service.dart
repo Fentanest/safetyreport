@@ -1124,6 +1124,8 @@ class LocalDbService {
         '자료 주인으로 확인한 카카오 계정으로 로그인해 주세요.',
       );
     }
+    // Sweep copies before any destructive step. A failed sweep leaves both stores intact.
+    await sweepTransferTempCopies();
     await _rotateCommunityDataset(reason, scopeRoot: scopeRoot);
     final d = await db;
     final cleared = await d.transaction(

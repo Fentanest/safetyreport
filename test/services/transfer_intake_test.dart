@@ -414,7 +414,6 @@ void main() {
       w,
       expectedSharedFiles: files,
       sharedPrefsKeys: TransferRead.absent,
-
     );
 
     test('a complete reply parses into the same decision as CS25', () {

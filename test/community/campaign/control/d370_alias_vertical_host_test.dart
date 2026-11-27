@@ -71,6 +71,7 @@ import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages, implementation_imports
 import 'package:sqflite_common/src/mixin/factory.dart';
@@ -652,7 +653,10 @@ void main() {
       });
       DatabaseStorage.debugNativeBridge = true;
       Future<void> startupF6() async {
-        final f6 = await TransferIntakeRunner(android: true).run();
+        final f6 = await TransferIntakeRunner(
+          android: true,
+          restartRequests: SharingRestartRequestStore(noBackupRoot: noBackup),
+        ).run();
         expect(f6.failure, isNull);
         expect(f6.decision, isA<NotTransferred>());
         MainProcessTransferEvidence.record(f6);

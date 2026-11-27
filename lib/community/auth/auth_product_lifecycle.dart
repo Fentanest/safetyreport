@@ -129,14 +129,14 @@ class AuthProductLifecycle {
     }
   }
 
-  static Future<ExternalAuthSession?> Function()? _startupSession;
+  static final _startupSessionKey = Object();
 
   /// D221 (RECOVERY-PLAN v2 §1.2-5, Sol §5.1): the session reader of the [start] that is installing now. Only
   /// the control-only recovery continuation reads it, to finish the ORIGINAL auth pending inside the recovery
   /// gate exactly as [ControllerSessionTransitions.recoverAtStartup] would after installation. Null when the
   /// installation was not entered through [start] (no reader is invented).
   static Future<ExternalAuthSession?> Function()? get recoverySessionReader =>
-      _startupSession;
+      Zone.current[_startupSessionKey] as Future<ExternalAuthSession?> Function()?;
 
   static Future<AuthStartupRecovery> start({
     required Future<ExternalAuthSession?> Function() readSession,
@@ -144,10 +144,8 @@ class AuthProductLifecycle {
     Future<void> Function(AuthTransitionTarget, ReconfirmationExecution)?
       prepareReconfirmedLogin,
   }) async {
-    final previous = _startupSession;
-    _startupSession = readSession;
     try {
-      await ensureInstalled();
+      await runZoned(ensureInstalled, zoneValues: {_startupSessionKey: readSession});
     } on AuthFenceWait {
       rethrow;
     } catch (_) {
@@ -156,8 +154,6 @@ class AuthProductLifecycle {
       // interrupting the app's load join or changing credentials. Direct
       // ensureInstalled/business calls retain their original failure semantics.
       throw const AuthStorageWait();
-    } finally {
-      if (identical(_startupSession, readSession)) _startupSession = previous;
     }
     final producer = transitions ?? AuthCommitFenceBindings.sessionTransitions;
     if (producer is ControllerSessionTransitions) {

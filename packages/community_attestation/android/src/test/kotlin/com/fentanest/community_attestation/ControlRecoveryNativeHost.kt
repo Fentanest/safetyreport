@@ -302,8 +302,19 @@ class ControlRecoveryNativeHostFixture {
         fun invoke(method:String,args:JSONObject):JSONObject=invokeOn("com.fentanest.mysafetyreport/campaign_control_v2",method,args)
         /** Storage replies are scalars/strings; wrap them so the JSON-lines host can print them. */
         fun invokeStorage(method:String,args:JSONObject):JSONObject {
-            return try {invokeOn("com.fentanest.app_file_storage/files",method,args)}
-            catch(e:FlutterException) {obj("storageError" to e.code)}
+            val arguments = if (method == "transferQuarantineRecordKeys" && args.opt("keys") is org.json.JSONArray) {
+                val bytes = args.getJSONArray("keys")
+                val typed = ByteArray(bytes.length()) { index ->
+                    val value = bytes.get(index)
+                    require(value is Int && value in 0..255) { "invalid byte in keys" }
+                    value.toByte()
+                }
+                args.keys().asSequence().associateWith { if (it == "keys") typed else codec(args.get(it)) }
+            } else {
+                args
+            }
+            return try {invokeOn("com.fentanest.app_file_storage/files",method,arguments)}
+            catch(e:FlutterException) {obj("storageError" to e.code, "details" to e.details)}
         }
         /** Deferred replies (awaitBootstrapAvailability): send now, collect later without blocking the host. */
         val asyncReplies=java.util.concurrent.ConcurrentHashMap<Int,ByteBuffer>()
@@ -329,7 +340,7 @@ class ControlRecoveryNativeHostFixture {
             if(asyncReplies[id]==null)return obj("timeout" to true)
             return asyncResult(id)
         }
-        fun invokeOn(name:String,method:String,args:JSONObject):JSONObject {
+        fun invokeOn(name:String,method:String,args:Any?):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
             handlers.getValue(name).onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
             val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
