@@ -1,6 +1,7 @@
 package com.fentanest.app_file_storage
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -8,6 +9,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.SECONDS
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest=Config.NONE,application=Application::class,sdk=[24,28,29,33,35])
@@ -34,6 +38,65 @@ class DatabaseBridgeTest {
         try { call("dbValidateFile",mapOf("path" to db.path));fail() } catch (_: Exception) {}
         try { call("dbValidateFile",mapOf("path" to File(db.parentFile,"community.db").path,"token" to exchange));fail() } catch (_: IllegalArgumentException) {}
         call("dbRelease",mapOf("token" to exchange));call("dbRelease",mapOf("token" to drain))
+    }
+
+    @Test fun sqliteCloseWaitsForInFlightQueryGuardBeforeReleasingConnection() {
+        val app = RuntimeEnvironment.getApplication()
+        val db = app.getDatabasePath("standalone_reports.db")
+        db.parentFile!!.mkdirs()
+        val owner = "engine-close-race"
+        fun call(method: String, args: Map<String, Any>) = DatabaseBridge.call(app, method, args, owner)
+        fun release(token: String) = call("dbRelease", mapOf("token" to token))
+
+        DatabaseBridge.attach(owner)
+        val connection = call("dbConnect", mapOf("path" to db.path)) as String
+        val sqlite = SQLiteDatabase.openOrCreateDatabase(db, null)
+        val queryFinished = CountDownLatch(1)
+        val deliverResult = CountDownLatch(1)
+        val worker = Executors.newSingleThreadExecutor()
+        val query = worker.submit<Int> {
+            val write = call("dbWrite", mapOf("token" to connection)) as String
+            try {
+                val value = sqlite.rawQuery("SELECT 42", null).use {
+                    assertTrue(it.moveToFirst())
+                    it.getInt(0)
+                }
+                queryFinished.countDown()
+                check(deliverResult.await(10, SECONDS))
+                value
+            } finally {
+                release(write)
+            }
+        }
+        try {
+            assertTrue(queryFinished.await(10, SECONDS))
+            sqlite.close()
+            val held = DatabaseBridge.holders(owner)
+            assertEquals(1, held["write_self"])
+            assertEquals(1, held["connection_self"])
+
+            deliverResult.countDown()
+            assertEquals(42, query.get(10, SECONDS))
+            release(connection)
+            release(connection) // Retrying a lost release acknowledgment is idempotent.
+            assertThrows(IllegalStateException::class.java) {
+                call("dbWrite", mapOf("token" to connection))
+            }
+            val drain = call("dbDrain", mapOf("path" to db.path)) as String
+            try {
+                val exchange = call("dbExchange", mapOf("token" to drain)) as String
+                release(exchange)
+            } finally {
+                release(drain)
+            }
+        } finally {
+            deliverResult.countDown()
+            worker.shutdown()
+            assertTrue(worker.awaitTermination(10, SECONDS))
+            if (sqlite.isOpen) sqlite.close()
+            release(connection)
+            assertEquals(0, DatabaseBridge.detach(owner))
+        }
     }
     /** 2026-11-08 fold: the main FlutterEngine was destroyed while its Dart side had the personal DB open.
      * Detach is not a SQLite close ACK (the FFI helper isolate can still hold the handle and a transaction),

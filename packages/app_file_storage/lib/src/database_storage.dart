@@ -237,6 +237,10 @@ class _Handle {
   final ControlStorageScope? controlOwner;
   bool rawCloseAcknowledged = false, controlClosing = false;
   final Set<Future<void>> activeControlCalls = {};
+  final Set<Future<void>> activeCalls = {};
+  final Set<_Token> pendingWriteReleases = {};
+  bool closing = false;
+  Future<dynamic>? close;
   Object? rawCloseResult;
   final _Token connection;
   _Token? transaction;
@@ -244,6 +248,17 @@ class _Handle {
 
   /// B2-3: native record of a handle opened inside an exchange scope (no lease of its own).
   String? borrowRecord;
+
+  // A control scope owns its close acknowledgment and retries it explicitly.
+  bool get canRetryRelease =>
+      controlOwner == null &&
+      (Platform.isAndroid || DatabaseStorage.debugNativeBridge);
+
+  Future<void> releaseWrite(_Token guard) async {
+    pendingWriteReleases.add(guard);
+    await guard.close();
+    pendingWriteReleases.remove(guard);
+  }
 }
 
 // iOS guard RPCs are asynchronous. Closing waits for accepted SQL to reach
@@ -566,6 +581,22 @@ class DatabaseStorage {
       await active.token.check();
       return body();
     }
+    if (Platform.isAndroid || debugNativeBridge) {
+      // sqflite forgets a closed database even if its transport reported a
+      // release error. Resume only exact handles with a raw close ACK.
+      for (final entry in _handles.entries.toList()) {
+        for (final item in entry.value.entries.toList()) {
+          final h = item.value;
+          if (h.connection.family == r.family &&
+              h.canRetryRelease &&
+              h.rawCloseAcknowledged &&
+              h.close == null &&
+              identical(entry.value[item.key], h)) {
+            await _invoke(entry.key, 'closeDatabase', {'id': item.key});
+          }
+        }
+      }
+    }
     final drain = DatabaseStorage._native
         ? _Token(
             r.family,
@@ -594,6 +625,9 @@ class DatabaseStorage {
             );
             break;
           } on DatabaseStorageBusy {
+            // Reclaim may await another claim or run adopted-exchange
+            // recovery. Lock-holding callers must release their locks before
+            // running it (or using a draining exchange).
             if (!waitForDrain) rethrow;
             // Live engines get databaseDrain and close; a destroyed engine's
             // handle can only be closed by its own helper (reclaim, once).
@@ -1044,7 +1078,15 @@ class DatabaseStorage {
       if (db is SqfliteDatabase) {
         final h = _handles[port]?[db.id];
         if (h?.connection.borrowed case final scope?) {
-          scope.handles[(port, db.id!)] = db.close;
+          final id = db.id!;
+          scope.handles[(port, id)] = () async {
+            await db.close();
+            if (h!.canRetryRelease &&
+                h.rawCloseAcknowledged &&
+                identical(_handles[port]?[id], h)) {
+              await _invoke(port, 'closeDatabase', {'id': id});
+            }
+          };
         }
       }
       return db;
@@ -1320,31 +1362,90 @@ class DatabaseStorage {
     final id = args['id'];
     final h = map[id];
     if (h == null) return port.invokeMethod<dynamic>(method, arguments);
-    // Closing is always allowed: refusing it because the lease is no longer
-    // valid would keep the SQLite handle and its lease for the rest of the
-    // process, and every later open would stay Busy.
-    if (method != 'closeDatabase') await h.connection.check();
+    final darwin = Platform.isIOS && !debugNativeBridge;
     if (method == 'closeDatabase') {
-      if (!h.rawCloseAcknowledged) {
-        h.rawCloseResult = await port.invokeMethod<dynamic>(method, arguments);
-        h.rawCloseAcknowledged = true;
+      // Darwin already gates preparation and joins helper cleanup in its
+      // transport wrapper. Other transports use this handle's own barrier.
+      if (darwin) return _closeHandle(backend, port, map, id, h, arguments);
+      if (h.close case final pending?) return pending;
+      h.closing = true;
+      final closing = Future.microtask(
+        () => _closeHandle(backend, port, map, id, h, arguments),
+      );
+      h.close = closing;
+      try {
+        return await closing;
+      } finally {
+        h.close = null;
       }
-      final result = h.rawCloseResult;
-      final afterClose =
-          Zone.current[_darwinClosed] as Future<void> Function()?;
-      if (afterClose != null) await afterClose();
+    }
+    if (h.closing) throw const DatabaseStorageBusy();
+    final done = darwin ? null : Completer<void>();
+    if (done != null) h.activeCalls.add(done.future);
+    try {
+      return await _invokeHandleSql(port, method, arguments, args, h);
+    } finally {
+      if (done != null) {
+        h.activeCalls.remove(done.future);
+        done.complete();
+      }
+    }
+  }
+
+  static Future<dynamic> _closeHandle(
+    DatabaseFactory backend,
+    SqfliteInvokeHandler port,
+    Map<Object, _Handle> map,
+    Object? id,
+    _Handle h,
+    Object? arguments,
+  ) async {
+    if (!h.rawCloseAcknowledged) {
+      h.rawCloseResult = await port.invokeMethod<dynamic>(
+        'closeDatabase',
+        arguments,
+      );
+      h.rawCloseAcknowledged = true;
+    }
+    final afterClose = Zone.current[_darwinClosed] as Future<void> Function()?;
+    if (afterClose != null) await afterClose();
+    if (h.activeCalls.isNotEmpty) await Future.wait(h.activeCalls.toList());
+    Future<void> release() async {
+      for (final guard in h.pendingWriteReleases.toList()) {
+        await h.releaseWrite(guard);
+      }
       await h.transaction?.close();
       for (final g in h.cursors.values) {
         await g.close();
       }
-      h.connection.borrowed?.handles.remove((backend, id));
       await h.connection.close();
       if (h.borrowRecord != null) {
         await _call('dbRelease', {'token': h.borrowRecord});
       }
-      map.remove(id);
-      return result;
     }
+
+    try {
+      await release();
+    } on PlatformException {
+      if (!h.canRetryRelease) rethrow;
+      // dbRelease is idempotent, including when native acted but the reply
+      // was lost. Keep the ACK and tokens for the next exchange if it fails again.
+      await release();
+    }
+    h.connection.borrowed?.handles.remove((backend, id));
+    map.remove(id);
+    return h.rawCloseResult;
+  }
+
+  static Future<dynamic> _invokeHandleSql(
+    SqfliteInvokeHandler port,
+    String method,
+    Object? arguments,
+    Map<String, Object?> args,
+    _Handle h,
+  ) async {
+    await h.connection.check();
+    if (h.closing) throw const DatabaseStorageBusy();
     final sql = (args['sql'] as String? ?? '').trimLeft().toUpperCase();
     final begin = RegExp(r'^BEGIN\b').hasMatch(sql),
         end = RegExp(r'^(COMMIT|ROLLBACK|END)\b').hasMatch(sql);
@@ -1353,11 +1454,13 @@ class DatabaseStorage {
     final guard = existing ?? await _write(h.connection);
     var retained = existing != null;
     try {
+      if (h.closing) throw const DatabaseStorageBusy();
       final result = await _invokeSql(
         port,
         method,
         arguments,
         h.connection.family,
+        canRetry: () => !h.closing,
         // Only a call that provably did nothing (Reviewer(sol) b21-c97b3db0 P1): one statement — a lone
         // BEGIN, or a single autocommit statement, which SQLite rolls back whole when it fails. A call
         // with several statements may have committed its first ones before the lock; it goes back to the
@@ -1386,7 +1489,7 @@ class DatabaseStorage {
         // An unfinished cursor keeps its statement (and the file) open after a
         // plain close; reclaim cancels it by id first, or stays fail-closed.
         await _tag(guard, 'cursor', {
-          'sqliteId': id,
+          'sqliteId': args['id'],
           'cursorId': result['cursorId'],
         });
       }
@@ -1394,11 +1497,12 @@ class DatabaseStorage {
           (args['cancel'] == true ||
               result == null ||
               (result is Map && result['cursorId'] == null))) {
-        await h.cursors.remove(cursorId)?.close();
+        final cursor = h.cursors.remove(cursorId);
+        if (cursor != null) await h.releaseWrite(cursor);
       }
       return result;
     } finally {
-      if (!retained) await guard.close();
+      if (!retained) await h.releaseWrite(guard);
     }
   }
 }
@@ -1475,6 +1579,7 @@ Future<dynamic> _invokeSql(
   Object? arguments,
   String family, {
   required bool retryable,
+  required bool Function() canRetry,
 }) async {
   try {
     final pending = port.invokeMethod<dynamic>(method, arguments);
@@ -1484,8 +1589,9 @@ Future<dynamic> _invokeSql(
     // Only a statement that did nothing before it hit the lock is retried, once: an autocommit
     // single statement or the BEGIN of a transaction. Inside a transaction or a batch the error goes
     // back to the caller (the transaction rolls back) — a retry there could repeat earlier writes.
-    if (!retryable || !_isLocked(e)) rethrow;
+    if (!retryable || !_isLocked(e) || !canRetry()) rethrow;
     if (!await DatabaseStorage._reclaim(family)) rethrow;
+    if (!canRetry()) rethrow;
     return port.invokeMethod<dynamic>(method, arguments);
   }
 }
