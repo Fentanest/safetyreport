@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -110,6 +111,12 @@ void main() {
         requireFreshSharing: () async => gate.state,
         store: store,
       ).check()).server;
+
+  Future<void> waitForStatus(FakeAccountServer server) async {
+    while (server.statusCalls == 0) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+  }
 
   for (final code in ['official_account_taken', 'official_account_mismatch']) {
     test(
@@ -230,19 +237,76 @@ void main() {
       server.statusDelay = delayed.future;
       final gate = gateFor(server);
       final refresh = gate.refreshNow();
-      while (server.statusCalls == 0) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
+      await waitForStatus(server);
       await AccessEvidence(
         store,
         prefs,
       ).reject('writer:official_account_mismatch');
       delayed.complete();
-      await refresh;
+      final result = await refresh;
+      expect(result.state, 'official_account_mismatch');
+      expect(result.accessRejectionSource, 'writer:official_account_mismatch');
       await Future<void>.delayed(const Duration(milliseconds: 100));
       expect(gate.state.state, 'official_account_mismatch');
       expect(gate.canEnter, isFalse);
       expect(server.count('/connections'), 0);
+      expect(await store.activeContext(), isNull);
+      expect(await store.meta('ingest_status'), isNull);
     },
   );
+
+  for (final fence in ['receipt only', 'legacy denial', 'receipt and denial']) {
+    test('status cannot reopen sharing after a $fence arrives', () async {
+      final delayed = Completer<void>();
+      final server = FakeAccountServer()..statusDelay = delayed.future;
+      final gate = gateFor(server);
+      final refresh = gate.refreshNow();
+      await waitForStatus(server);
+
+      final receipt = fence == 'legacy denial'
+          ? null
+          : jsonEncode({
+              'v': 1,
+              'change_id': 'synthetic-change',
+              'target_digest': 'synthetic-target',
+              'remote_disposition': 'pending',
+              'remote_scopes': [
+                {'unresolved': true},
+              ],
+              'external_stamp': 'synthetic-external',
+              'fenced_sql_stamp': 'synthetic-sql',
+            });
+      if (receipt != null) {
+        await store.setMeta(sharedScopeChangeRecordKey, receipt);
+      }
+      final rejection = switch (fence) {
+        'legacy denial' => 'official_account_change_required',
+        'receipt and denial' => 'writer:official_account_mismatch',
+        _ => null,
+      };
+      if (rejection != null) {
+        await AccessEvidence(store, prefs).reject(rejection);
+      }
+      delayed.complete();
+
+      final result = await refresh;
+      expect(result.state, 'verification_required');
+      expect(result.canEnter, isFalse);
+      expect(result.accessRejectionSource, isNull);
+      expect((await gate.refreshNow()).state, 'verification_required');
+      expect(gate.canEnter, isFalse);
+      expect(server.statusCalls, 1);
+      expect(server.count('/connections'), 0);
+      expect(await store.activeContext(), isNull);
+      expect(await store.meta('ingest_status'), isNull);
+      expect(await store.meta(sharedScopeChangeRecordKey), receipt);
+      expect(await AccessEvidence(store, prefs).rejection(), rejection);
+      await gate.persistForBackground();
+      await prefs.reload();
+      final cache = AccessEvidence.decode(
+        prefs.getString(CommunityGate.gateCacheKey),
+      );
+      expect(cache?['state'], 'verification_required');
+    });
+  }
 }

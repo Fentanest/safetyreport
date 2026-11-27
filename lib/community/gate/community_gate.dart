@@ -178,7 +178,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           // 저장된 거절 원문(출처 접두사 포함)은 한 경계에서만 게이트 상태 이름으로 바꾼다
           // (gateStateForAccessRejection). 원문을 그대로 상태로 쓰면 정확한 이름을 비교하는
           // 계정 복구 화면·공유 판정을 놓친다.
-          final next = pendingReset != null
+          var next = pendingReset != null
               ? const GateState(state: 'revoke_pending', canEnter: false)
               : rejected != null
               ? gateStateForAccessRejection(rejected)
@@ -189,6 +189,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           // Preserve the actionable owner/quarantine reasons already shown by
           // this gate; the cross-isolate signal only tightens permission.
           if (_state.state != next.state || _state.canEnter) {
+            if (pendingReset == null &&
+                await _reconfirmationPending(currentStore)) {
+              next = const GateState(
+                state: 'verification_required',
+                canEnter: false,
+              );
+            }
+            if (_disposed || generation != _authGen) return;
             _apply(next);
           }
           _checked = true;
@@ -2202,10 +2210,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _checking = true;
         _notifyIfChanged();
       }
-      GateState holdSharing() {
+      GateState holdSharing({String? rejection}) {
         _assertCurrent(authGen, checkedMode);
+        _localAllowed = false;
         _invalidated = true;
-        _apply(const GateState(state: 'verification_required', canEnter: false));
+        _apply(
+          rejection == null
+              ? const GateState(state: 'verification_required', canEnter: false)
+              : gateStateForAccessRejection(rejection),
+        );
+        _checked = true;
         _notifyIfChanged();
         return _state;
       }
@@ -2343,12 +2357,27 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return holdSharing();
       }
       Future<void> checkAdmission(DatabaseExecutor db) async {
-        if (workAdmission != null && !await workAdmission.current(db)) {
-          holdSharing();
+        if (workAdmission == null) return;
+        final check = await workAdmission.checkForeground(db);
+        if (!check.current) {
+          holdSharing(rejection: check.rejection);
           throw _GateScopeChanged();
         }
       }
       final accessAttempt = await evidence?.begin();
+      Future<void> checkAccessAttempt() async {
+        final stale =
+            accessAttempt != null &&
+            !await evidence!.attemptCurrent(accessAttempt);
+        if (currentStore != null) await checkAdmission(currentStore.db);
+        _assertCurrent(authGen, checkedMode);
+        if (stale) {
+          final rejection = await evidence.rejection();
+          final sharingHeld = await _reconfirmationPending(currentStore);
+          holdSharing(rejection: sharingHeld ? null : rejection);
+          throw _GateScopeChanged();
+        }
+      }
       lastCompleted = GateRefreshCheckpoint.localEvidence;
       final liveConnectionProof = currentStore != null &&
           await retainedReconfirmation(currentStore) != null;
@@ -2385,6 +2414,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
       } on CommunityAccountError catch (e) {
         _assertCurrent(authGen, checkedMode);
+        if (currentStore != null) await checkAdmission(currentStore.db);
         if (e.serviceUnavailable) {
           final syntheticCooldown = e.code == 'cloud_cooldown';
           if (!syntheticCooldown &&
@@ -2467,23 +2497,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
-      if (currentStore != null) await checkAdmission(currentStore.db);
-      if (accessAttempt != null &&
-          !await evidence!.attemptCurrent(accessAttempt)) {
-        _localAllowed = false;
-        final rejected = await evidence.rejection();
-        _apply(
-          rejected != null
-              ? gateStateForAccessRejection(rejected)
-              : const GateState(
-                  state: 'verification_required',
-                  canEnter: false,
-                ),
-        );
-        _checked = true;
-        _notifyIfChanged();
-        return _state;
-      }
+      await checkAccessAttempt();
       // A 200 whose identity block is missing or not a boolean is "cannot verify" (G3), never a
       // reason to reset or to open.
       final rawGate = status.raw['gate'];
@@ -2702,6 +2716,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           return _state;
         }
         lastCompleted = GateRefreshCheckpoint.owner;
+        await checkAccessAttempt();
         // 연결만 일시 실패하면 자료는 계속 쓴다.
         final blocked = await _ensureWriterConnection(
           status,
@@ -2721,10 +2736,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             await _blockDataOwner(currentOwner);
             return _state;
           }
-          if (accessAttempt != null &&
-              !await evidence!.attemptCurrent(accessAttempt)) {
-            return _state;
-          }
+          await checkAccessAttempt();
           recoveredOutbox = await _activateContext(
             status,
             authGen,
@@ -2777,10 +2789,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       lastCompleted = GateRefreshCheckpoint.context;
       _localAllowed = false;
-      if (accessAttempt != null &&
-          !await evidence!.attemptCurrent(accessAttempt)) {
-        return _state;
-      }
+      await checkAccessAttempt();
       if (currentStore != null && account != null && member != null) {
         final official = isWriter ? await _officialAccountId?.call() : null;
         await ConsentHistory(currentStore).markG1(

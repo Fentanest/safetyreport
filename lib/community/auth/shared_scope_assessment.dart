@@ -140,8 +140,9 @@ bool _privateOfficialReceipt(Map<String, Object?> record) {
 /// The receipt remains after successful D422 recovery, so its presence alone
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
-  const SharingWorkAdmission._(this._stamp);
+  const SharingWorkAdmission._(this._stamp, this._requiresReconfirmedAccess);
   final Map<String, Object?> _stamp;
+  final bool _requiresReconfirmedAccess;
 
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
     for (final row in await db.query(
@@ -157,10 +158,27 @@ final class SharingWorkAdmission {
       row['key'] as String: row['value'],
   };
 
-  Future<bool> current(DatabaseExecutor db) async {
+  bool _matches(Map<String, Object?> next) =>
+      next.length == _stamp.length &&
+      next.entries.every((e) => _stamp[e.key] == e.value);
+
+  Future<bool> current(DatabaseExecutor db) async => _matches(await _read(db));
+
+  /// A stale admission always stops work. A denial may supply the UI reason
+  /// when the sharing records are unchanged and it does not invalidate a
+  /// required reconfirmation (which requires the absence of a denial).
+  Future<({bool current, String? rejection})> checkForeground(
+    DatabaseExecutor db,
+  ) async {
     final next = await _read(db);
-    return next.length == _stamp.length &&
-        next.entries.every((e) => _stamp[e.key] == e.value);
+    if (_matches(next)) return (current: true, rejection: null);
+    final denial = next['access_explicit_denial_v1'] as String?;
+    final sharingHeld =
+        next[sharedScopeChangeRecordKey] != _stamp[sharedScopeChangeRecordKey] ||
+        next[reconfirmationKey] != _stamp[reconfirmationKey] ||
+        denial == 'official_account_change_required' ||
+        _requiresReconfirmedAccess;
+    return (current: false, rejection: sharingHeld ? null : denial);
   }
 
   static Future<SharingWorkAdmission?> read(
@@ -174,10 +192,12 @@ final class SharingWorkAdmission {
       return null;
     }
     final raw = stamp[sharedScopeChangeRecordKey] as String?;
+    var requiresReconfirmedAccess = false;
     if (raw != null) {
       try {
         final change = _readSharedChangeRecord(raw)!;
-        if (!_privateOfficialReceipt(change)) {
+        requiresReconfirmedAccess = !_privateOfficialReceipt(change);
+        if (requiresReconfirmedAccess) {
           final record = await retainedReconfirmation(store);
           if (record == null ||
               !await hasReconfirmedAccess(
@@ -194,7 +214,7 @@ final class SharingWorkAdmission {
         return null;
       }
     }
-    return SharingWorkAdmission._(stamp);
+    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess);
   }
 }
 
