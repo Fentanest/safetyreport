@@ -10,6 +10,8 @@ import 'package:safetyreport/community/rebuild/rebuild_coordinator.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/community/v3/legacy_outbox.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -198,6 +200,61 @@ void main() {
       'updated_at': '2026-01-01T00:00:00Z',
     });
   }
+
+  test('completed rebuild count excludes a terminal legacy event', () async {
+    await abandoned(state: RebuildStates.completed);
+    const owner = 'synthetic-legacy-owner';
+    const dataset = 'synthetic-legacy-dataset';
+    const fingerprint = 'synthetic-legacy-fingerprint';
+    const binding = {
+      'connection_id': 'synthetic-connection',
+      'consent_grant_id': 'synthetic-grant',
+      'writer_epoch': 1,
+    };
+    await store.setContext({
+      ...binding,
+      'dataset_key': dataset,
+      'contributor_fingerprint': fingerprint,
+    });
+    final scope = await UploadScope.read(projectNamespace: 'fixture', store: store);
+    for (final id in ['sealed-old', 'still-pending']) {
+      final captured = await capture(
+        {'processing_status': '수용'},
+        sourceReportId: id,
+        trigger: 'rebuild',
+        rebuildRunId: 'old-run',
+        store: store,
+        scope: scope,
+      );
+      await markPersonalSave(captured.eventId, true, store: store);
+    }
+    final rebuild = makeRebuild();
+    await rebuild.load();
+    expect(rebuild.pendingUploads, 2);
+
+    await store.setMeta('v3_activation:$owner/$dataset', '{}');
+    final legacy = LegacyOutbox(
+      db: store.db,
+      sqlState: (tx, scope) => SqlV3State(tx, scope),
+      scope: LegacyScope(
+        owner: owner,
+        dataset: dataset,
+        local: await store.localDatasetId(),
+        fingerprint: fingerprint,
+        binding: binding,
+      ),
+      current: (_) async => true,
+    );
+    await legacy.initialize();
+    final row = (await store.db.rawQuery(
+      'SELECT o.rowid FROM outbox o JOIN source_journal j ON j.event_id=o.event_id WHERE j.source_report_id=?',
+      ['sealed-old'],
+    )).single;
+    expect(await legacy.process(row['rowid'] as int), 'sealed');
+    await rebuild.load();
+    expect(rebuild.pendingUploads, 1);
+    expect(await store.db.query('outbox'), hasLength(2));
+  });
 
   for (final phase in [
     'running',

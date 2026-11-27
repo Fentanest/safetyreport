@@ -1,3 +1,5 @@
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+
 // Shared report-level scope for the panel and connection-delay notice.
 // Keep history as evidence; count only the latest saved, eligible report.
 const latestUploadFrom =
@@ -7,3 +9,19 @@ const latestUploadFrom =
     ' AND j.source_report_id=l.source_report_id AND j.project_namespace=?'
     ' AND j.dataset_key IS ? AND j.contributor_fingerprint IS ?'
     " AND j.consent_grant_id IS ? AND j.eligible=1 AND j.personal_save_state='saved'";
+
+/// SQL suffix for legacy outbox counts using the `o` alias.
+/// A handoff can retain a terminal row, and SQLite can reuse its physical ID.
+Future<String> legacyTerminalOutboxExclusion(DatabaseExecutor db) async {
+  final table = await db.rawQuery(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_outbox_disposition'",
+  );
+  if (table.isEmpty) return '';
+  const event =
+      "json_extract(CASE WHEN json_valid(d.value) "
+      "THEN d.value END,'\$.descriptor.event_id')";
+  return " AND o.event_id NOT IN (SELECT $event "
+      "FROM legacy_outbox_disposition d "
+      "WHERE d.decision IN ('sealed','closed_stored','closed_unsent') "
+      "AND $event IS NOT NULL)";
+}
