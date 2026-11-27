@@ -49,6 +49,7 @@ final class ReconfirmationSqlSnapshot {
     required this.digest,
     required this.legacyDigest,
     required this.previousDigest,
+    required this.previousNoticeDigest,
     required this.approval,
     required this.denialReason,
     this.loginTransitionPending = false,
@@ -57,7 +58,7 @@ final class ReconfirmationSqlSnapshot {
   final ReconfirmationBinding binding;
   final Map<String, Object?> original, subject;
   final String digest, denialReason;
-  final String? approval, legacyDigest, previousDigest;
+  final String? approval, legacyDigest, previousDigest, previousNoticeDigest;
   final bool loginTransitionPending;
 }
 
@@ -100,7 +101,11 @@ Object _reconfirmationConsentEvidence(String raw) {
   ];
 }
 
-bool _reconfirmationNoticeTelemetry(String key, String raw) {
+bool _reconfirmationNoticeTelemetry(
+  String key,
+  String raw, {
+  String? appVersion,
+}) {
   if (key != 'client_notice' && key != 'client_notice_shown') return false;
   try {
     final value = jsonDecode(raw);
@@ -116,13 +121,23 @@ bool _reconfirmationNoticeTelemetry(String key, String raw) {
       );
     }
     const keys = {'level', 'message', 'min_version', 'url', 'deadline'};
-    return value.keys.every(keys.contains) &&
-        const {'info', 'warning'}.contains(value['level']) &&
-        ClientNotice.valid(value) &&
-        ['min_version', 'url'].every(
+    if (!value.keys.every(keys.contains) ||
+        !ClientNotice.valid(value) ||
+        !['min_version', 'url'].every(
           (key) =>
               (value[key] as Map).keys.every(const {'pc', 'mobile'}.contains),
-        );
+        )) {
+      return false;
+    }
+    return value['level'] != 'required' ||
+        (appVersion != null &&
+            (compareAppVersions(
+                      appVersion,
+                      (value['min_version'] as Map)['mobile'],
+                    ) ??
+                    -1) >=
+                0 &&
+            !ClientNotice.applies(value, appVersion));
   } on FormatException {
     return false;
   }
@@ -915,6 +930,15 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       journal,
       leases,
     ]);
+    Map<String, Object> noticeProjection(String? version) => {
+      for (final entry in operationalMeta.entries)
+        if (!_reconfirmationNoticeTelemetry(
+          entry.key,
+          baselineMeta[entry.key]!,
+          appVersion: version,
+        ))
+          entry.key: entry.value,
+    };
     return ReconfirmationSqlSnapshot._(
       binding: (
         owner: login.owner,
@@ -945,15 +969,11 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         'source_generation': rawSource,
         'journal': reconfirmationDigest('journal', row),
       },
-      digest: digest({
-        for (final entry in operationalMeta.entries)
-          if (!_reconfirmationNoticeTelemetry(
-            entry.key,
-            baselineMeta[entry.key]!,
-          ))
-            entry.key: entry.value,
-      }, operationalLeases),
-      // Both older projections remain available for exact sealed comparisons.
+      digest: digest(noticeProjection(AppVersion.value), operationalLeases),
+      // Older projections remain available for exact sealed comparisons.
+      previousNoticeDigest: meta.containsKey(reconfirmationKey)
+          ? digest(noticeProjection(null), operationalLeases)
+          : null,
       previousDigest: meta.containsKey(reconfirmationKey)
           ? digest(operationalMeta, operationalLeases)
           : null,

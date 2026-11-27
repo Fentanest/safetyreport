@@ -281,6 +281,7 @@ class LocalDbService {
     Future<T> Function() body, {
     bool refuseIfBusy = false,
     bool recoverOwnerChange = true,
+    bool waitForDrain = true,
     String? path,
   }) async {
     if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
@@ -305,6 +306,7 @@ class LocalDbService {
             await closeDb();
           }
         }, zoneValues: {_fileOpZoneKey: true}),
+        waitForDrain: waitForDrain,
       );
     } finally {
       if (identical(_fileOp, op)) _fileOp = null;
@@ -317,10 +319,11 @@ class LocalDbService {
   /// active local job or a pending open must be allowed to finish and retry.
   static Future<T> withStorageExchange<T>(
     String path,
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    bool waitForDrain = true,
+  }) async {
     if (await DatabaseStorage.isExclusive(path)) {
-      return DatabaseStorage.withExchange(path, body);
+      return DatabaseStorage.withExchange(path, body, waitForDrain: waitForDrain);
     }
     final target = (await DatabaseStorage.resolve(path)).family;
     // Host copies can run in a plain isolate. Personal families still take
@@ -332,7 +335,7 @@ class LocalDbService {
     if (!personal) {
       if (opened == null ||
           target != (await DatabaseStorage.resolve(opened.path)).family) {
-        return DatabaseStorage.withExchange(path, body);
+        return DatabaseStorage.withExchange(path, body, waitForDrain: waitForDrain);
       }
     }
     if (_fileOp != null ||
@@ -343,7 +346,12 @@ class LocalDbService {
         Zone.current[_backgroundZoneKey] == true) {
       throw const DatabaseStorageBusy();
     }
-    return _withFileExclusive(body, path: path, recoverOwnerChange: false);
+    return _withFileExclusive(
+      body,
+      path: path,
+      recoverOwnerChange: false,
+      waitForDrain: waitForDrain,
+    );
   }
 
   @visibleForTesting

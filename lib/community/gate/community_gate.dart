@@ -2104,6 +2104,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final store = _storeSlot;
     return store == null
         ? const ReconfirmationResult(ReconfirmationOutcome.wait)
+            .report(ReconfirmationStage.continuePreparation)
         : CommunityWiring.resumeReconfirmation(store: store, auth: _auth, record: record);
   }
 

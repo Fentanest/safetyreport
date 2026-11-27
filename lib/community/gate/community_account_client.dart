@@ -1,4 +1,5 @@
 import 'status_read_cache.dart';
+import '../client_notice.dart';
 import '../../services/server_error_message.dart';
 import '../ownership/common_status.dart';
 import '../ownership/support_summary.dart';
@@ -687,7 +688,7 @@ class CommunityAccountStatus {
         ownerFingerprint is String && ownerFingerprint.isNotEmpty &&
         fingerprint == ownerFingerprint &&
         officialDatasetKey == dataset &&
-        conn['dataset_key'] == dataset &&
+        (!conn.containsKey('dataset_key') || conn['dataset_key'] == dataset) &&
         conn['writer_epoch'] == writerEpoch;
   }
 

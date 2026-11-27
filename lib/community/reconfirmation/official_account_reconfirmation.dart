@@ -32,6 +32,7 @@ import '../cloud_availability.dart';
 import '../community_store.dart';
 import '../creation_activation_port.dart' show creationScopeLockFile;
 import '../creation_scope_record.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/community_account_client.dart';
 import '../gate/gate_state.dart' show communityGateFreshMaxAge;
 import '../installation_identity_port.dart';
@@ -56,6 +57,43 @@ final class ReconfirmationResult {
 
   final ReconfirmationOutcome outcome;
   final DateTime? retryAt;
+
+  ReconfirmationResult report(ReconfirmationStage stage, {Object? error}) {
+    if (outcome == ReconfirmationOutcome.saved ||
+        outcome == ReconfirmationOutcome.cancelled) {
+      return this;
+    }
+    final reason = switch (error) {
+      DatabaseStorageBusy() ||
+      PrivateFileHoldBusy() => ReconfirmationReason.storageBusy,
+      AuthFenceWait() => ReconfirmationReason.authFence,
+      ReconfirmationStatusRejected(
+        reason: ReconfirmationStatusFailure.unavailable,
+      ) =>
+        ReconfirmationReason.statusUnavailable,
+      _ => switch (outcome) {
+        ReconfirmationOutcome.account => ReconfirmationReason.account,
+        ReconfirmationOutcome.pending => ReconfirmationReason.pending,
+        ReconfirmationOutcome.changed => ReconfirmationReason.changed,
+        ReconfirmationOutcome.device => ReconfirmationReason.device,
+        ReconfirmationOutcome.consent => ReconfirmationReason.consent,
+        ReconfirmationOutcome.evidence => ReconfirmationReason.evidence,
+        _ => switch (stage) {
+          ReconfirmationStage.confirmStatus ||
+          ReconfirmationStage.refreshStatus =>
+            ReconfirmationReason.statusUnavailable,
+          ReconfirmationStage.confirmSeal => ReconfirmationReason.sealError,
+          ReconfirmationStage.confirmContinue ||
+          ReconfirmationStage.continuePreparation ||
+          ReconfirmationStage.continueSharing =>
+            ReconfirmationReason.continueWait,
+          _ => ReconfirmationReason.wait,
+        },
+      },
+    };
+    RuntimeDiagnostics.reconfirmation(stage, reason);
+    return this;
+  }
 
   static ReconfirmationResult fromFailure(Object error) {
     final outcome = switch (error) {
@@ -199,62 +237,79 @@ final class OfficialAccountReconfirmation {
         provider.standaloneUsername.trim().isEmpty) {
       return null;
     }
+    final epoch = provider.accountConfigEpoch;
+    final user = provider.standaloneUsername;
+    final credentials = StandaloneAuthService.credentialGeneration;
+    final auth = CommunityAuthService.configuredProvider;
+    final authEpoch = auth?.accountIdentityRevision;
+    bool live() =>
+        _standalone &&
+        provider.accountConfigEpoch == epoch &&
+        provider.standaloneUsername == user &&
+        StandaloneAuthService.credentialGeneration == credentials &&
+        identical(CommunityAuthService.configuredProvider, auth) &&
+        auth?.accountIdentityRevision == authEpoch;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
-      final personal = await CreationScopeRecord.canonicalizeOwnerDb(
-        _reader.personalDbPath ?? await LocalDbService.getDbPath(),
-      );
-      final shared = await CreationScopeRecord.canonicalizeOwnerDb(
-        p.join(await getDatabasesPath(), communityStoreFileName),
-      );
-      if (!await _sharing(personal, shared).mayQueryServer()) return null;
-      final retained = await readRetainedReconfirmation(shared);
-      if (retained != null) {
-        final scope = await ReconfirmationExecution.open(
-          shared: shared,
-          record: retained,
-          reader: _reader,
-          scopeRoot: _scopeRoot,
-        );
-        final local = await scope.validate(
-          allowActive: true,
-          requireFresh: false,
-        );
-        if (local.username != provider.standaloneUsername || !_standalone) {
-          return null;
-        }
-        return ReconfirmationCandidate._(
-          local: local,
-          personal: personal,
-          shared: shared,
-          filesDigest: retained.subject['files'] as String,
-          installation: retained.subject['installation'] as String,
-          nativePin: retained.subject['native_pin'] as String,
-          sharedIdentity: scope.sharedIdentity,
-          providerEpoch: provider.accountConfigEpoch,
-        );
-      }
-      // Check eligibility before taking an exchange hold. A normal phone
-      // never needs to drain its personal handle for this card.
-      final observed = await _observe(personal, shared);
-      return await _protected(personal, shared, (hold, alias) async {
-        final checked = await _observe(personal, shared, alias: alias);
-        await hold.verify();
-        if (!observed._same(checked)) return null;
-        final existing = checked.local.sql.approval;
-        if (existing != null) {
-          final record = ReconfirmationRecord.parse(existing);
-          if (!_matchesRecord(record, checked) || !await record.verify()) {
-            return null;
-          }
-        }
-        return checked;
-      });
+      final found = await _retryStorage(live, _readCandidate);
+      return live() ? found : null;
     } catch (_) {
       // A failed local observation supplies no basis to offer confirmation.
       return null;
     }
+  }
+
+  Future<ReconfirmationCandidate?> _readCandidate() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final personal = await CreationScopeRecord.canonicalizeOwnerDb(
+      _reader.personalDbPath ?? await LocalDbService.getDbPath(),
+    );
+    final shared = await CreationScopeRecord.canonicalizeOwnerDb(
+      p.join(await getDatabasesPath(), communityStoreFileName),
+    );
+    if (!await _sharing(personal, shared).mayQueryServer()) return null;
+    final retained = await readRetainedReconfirmation(shared);
+    if (retained != null) {
+      final scope = await ReconfirmationExecution.open(
+        shared: shared,
+        record: retained,
+        reader: _reader,
+        scopeRoot: _scopeRoot,
+      );
+      final local = await scope.validate(
+        allowActive: true,
+        requireFresh: false,
+      );
+      if (local.username != provider.standaloneUsername || !_standalone) {
+        return null;
+      }
+      return ReconfirmationCandidate._(
+        local: local,
+        personal: personal,
+        shared: shared,
+        filesDigest: retained.subject['files'] as String,
+        installation: retained.subject['installation'] as String,
+        nativePin: retained.subject['native_pin'] as String,
+        sharedIdentity: scope.sharedIdentity,
+        providerEpoch: provider.accountConfigEpoch,
+      );
+    }
+    // Check eligibility before taking an exchange hold. A normal phone
+    // never needs to drain its personal handle for this card.
+    final observed = await _observe(personal, shared);
+    return await _protected(personal, shared, (hold, alias) async {
+      final checked = await _observe(personal, shared, alias: alias);
+      await hold.verify();
+      if (!observed._same(checked)) return null;
+      final existing = checked.local.sql.approval;
+      if (existing != null) {
+        final record = ReconfirmationRecord.parse(existing);
+        if (!_matchesRecord(record, checked) || !await record.verify()) {
+          return null;
+        }
+      }
+      return checked;
+    });
   }
 
   bool _matchesRecord(ReconfirmationRecord record, ReconfirmationCandidate c) =>
@@ -268,6 +323,7 @@ final class OfficialAccountReconfirmation {
         sql: c.local.sql.digest,
         legacySql: c.local.sql.legacyDigest,
         previousSql: c.local.sql.previousDigest,
+        previousNoticeSql: c.local.sql.previousNoticeDigest,
         legacyExternal: c.local.legacyExternalDigest,
       );
 
@@ -369,6 +425,7 @@ final class OfficialAccountReconfirmation {
     String shared,
     Future<T> Function(PrivateFileHold, D370AliasProposal) body, {
     bool exclusiveShared = false,
+    void Function()? beforeProtected,
   }) async {
     final record = await CreationScopeRecord.fileFor(
       shared,
@@ -382,6 +439,7 @@ final class OfficialAccountReconfirmation {
       return await AuthSessionWriterLatch().run(
         () => LocalDbService.withStorageExchange(personal, () async {
           Future<T> readProtected() async {
+            beforeProtected?.call();
             final alias = await OwnershipBroker.engine
                 .controlTransport()
                 .proposeD370Alias(p.basename(personal));
@@ -395,7 +453,11 @@ final class OfficialAccountReconfirmation {
           }
 
           if (exclusiveShared) {
-            return CommunityStore.withFileExchange(shared, readProtected);
+            return CommunityStore.withFileExchange(
+              shared,
+              readProtected,
+              waitForDrain: false,
+            );
           }
           final family = await openAppDatabase(
             shared,
@@ -407,10 +469,38 @@ final class OfficialAccountReconfirmation {
           } finally {
             await family.close();
           }
-        }),
+        }, waitForDrain: false),
       );
     } finally {
       await hold.release();
+    }
+  }
+
+  // Retry outside the creation lock, auth latch and DB exchange. The body may
+  // already have changed prefs or committed SQL, so only retry admission.
+  Future<T> _retryStorage<T>(
+    FutureOr<bool> Function() current,
+    Future<T> Function() attempt, {
+    bool Function()? entered,
+  }) async {
+    const budget = Duration(milliseconds: 2500);
+    final clock = Stopwatch()..start();
+    var delay = const Duration(milliseconds: 50);
+    while (true) {
+      if (!await current()) throw const AuthFenceWait('reconfirmation_changed');
+      try {
+        return await attempt();
+      } on DatabaseStorageBusy {
+        if (entered?.call() == true) rethrow;
+        if (!await current()) {
+          throw const AuthFenceWait('reconfirmation_changed');
+        }
+        if (clock.elapsed + delay >= budget) rethrow;
+      }
+      await Future<void>.delayed(delay);
+      if (delay.inMilliseconds < 150) {
+        delay += const Duration(milliseconds: 50);
+      }
     }
   }
 
@@ -433,7 +523,8 @@ final class OfficialAccountReconfirmation {
         identical(auth, CommunityAuthService.configuredProvider) &&
         authEpoch == auth?.accountIdentityRevision;
     const changed = ReconfirmationResult(ReconfirmationOutcome.changed);
-    if (auth == null || !live()) return changed;
+    var stage = ReconfirmationStage.confirmLocal;
+    if (auth == null || !live()) return changed.report(stage);
     try {
       final existing = await readRetainedReconfirmation(candidate.shared);
       if (existing != null) {
@@ -444,16 +535,21 @@ final class OfficialAccountReconfirmation {
           scopeRoot: _scopeRoot,
         );
         await scope.validate(allowActive: true, requireFresh: false);
-        return live() ? await _continue(existing) : changed;
+        stage = ReconfirmationStage.confirmContinue;
+        return (live() ? await _continue(existing) : changed).report(stage);
       }
       final initial = await _observe(candidate.personal, candidate.shared);
-      if (!live() || !candidate._same(initial)) return changed;
+      if (!live() || !candidate._same(initial)) return changed.report(stage);
+      stage = ReconfirmationStage.confirmOfficial;
       final official = await StandaloneAuthService.nativeCredentials();
       if (official == null || official.username != initial.local.username) {
-        return const ReconfirmationResult(ReconfirmationOutcome.account);
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.account,
+        ).report(stage);
       }
       await StandaloneApiService.verifyCurrentOfficialAccount(official);
-      if (!live()) return changed;
+      if (!live()) return changed.report(stage);
+      stage = ReconfirmationStage.confirmKakao;
       final direct = await _directOwner.authenticateCandidate(
         chooseMethod: chooseMethod,
         current: live,
@@ -465,14 +561,19 @@ final class OfficialAccountReconfirmation {
       }
       if (direct.credential.memberId != initial.local.login.member ||
           !await direct.isCurrent()) {
-        return const ReconfirmationResult(ReconfirmationOutcome.account);
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.account,
+        ).report(stage);
       }
       await StandaloneAuthService.checkNativeScope(official);
       final beforeStatus = await _observe(candidate.personal, candidate.shared);
-      if (!candidate._same(beforeStatus) || !live()) return changed;
+      if (!candidate._same(beforeStatus) || !live()) {
+        return changed.report(stage);
+      }
 
       // No SQL transaction or personal/creation hold spans either HTTP call.
       // A short Cloud admission/settlement uses its own SQL transaction.
+      stage = ReconfirmationStage.confirmStatus;
       final permitted = await _withCloud(candidate, auth, (onActual) async {
         return auth.readReconfirmationStatus(
           login: beforeStatus.local.login,
@@ -490,117 +591,133 @@ final class OfficialAccountReconfirmation {
             expiresAt: permitted.expiresAt,
             now: DateTime.now(),
           );
-      if (!fresh()) return changed;
-      final ReconfirmationRecord record = await _protected(
-        candidate.personal,
-        candidate.shared,
-        (hold, alias) async {
-          var observed = await _observe(
-            candidate.personal,
-            candidate.shared,
-            alias: alias,
-          );
-          if (!fresh() ||
-              !candidate._same(observed) ||
-              !await permitted.sessionCurrent()) {
-            throw const AuthFenceWait('reconfirmation_changed');
-          }
-          final status = permitted.status;
-          if (status.serverTime.isBefore(
-                status.receivedAt.subtract(communityGateFreshMaxAge),
-              ) ||
-              status.serverTime.isAfter(
-                status.receivedAt.add(communityGateFreshMaxAge),
-              )) {
-            throw const ReconfirmationStatusRejected(
-              ReconfirmationStatusFailure.unavailable,
-            );
-          }
-          // Persist only the user's explicit choice, after both accounts and
-          // the existing writer have been confirmed. Pin that one prefs
-          // change before sealing and reject any unrelated concurrent change.
-          final beforeSelection = observed;
-          if (!beforeSelection.local.sharingSelected) {
-            await _sharing(
-              candidate.personal,
-              candidate.shared,
-            ).markSharingSelected();
-            observed = await _observe(
+      stage = ReconfirmationStage.confirmExchange;
+      var entered = false;
+      final record = await _retryStorage(
+        () async => fresh() && await permitted.sessionCurrent() && fresh(),
+        () => _protected(
+          candidate.personal,
+          candidate.shared,
+          (hold, alias) async {
+            stage = ReconfirmationStage.confirmEvidence;
+            var observed = await _observe(
               candidate.personal,
               candidate.shared,
               alias: alias,
             );
-            if (!observed.local.sharingSelected ||
-                !beforeSelection._same(observed, selected: true) ||
-                !fresh() ||
+            if (!fresh() ||
+                !candidate._same(observed) ||
                 !await permitted.sessionCurrent()) {
               throw const AuthFenceWait('reconfirmation_changed');
             }
-          }
-          final original = Map<String, Object?>.of(observed.local.sql.original)
-            ..remove('history');
-          final approved = await ReconfirmationRecord.seal({
-            'v': 1,
-            'purpose': reconfirmationKey,
-            'confirmation_id': confirmation,
-            'action': 'keep_current_connection',
-            'confirmed_at': confirmedAt.toIso8601String(),
-            'original': original,
-            'subject': {
-              ...observed.local.sql.subject,
-              'installation': observed.installation,
-              'native_pin': observed.nativePin,
-              'files': observed.filesDigest,
-              'personal': reconfirmationDigest('personal', [
-                observed.local.personalIdentity,
-                observed.local.externalDigest,
-              ]),
-              'login': observed.local.loginDigest,
-            },
-            'baseline': {
-              'external': observed.local.externalDigest,
-              'sql': observed.local.sql.digest,
-              'denial_reason': observed.local.sql.denialReason,
-            },
-            'server': {
-              'origin': reconfirmationDigest('origin', status.origin),
-              'connection': reconfirmationDigest(
-                'connection',
-                status.connection,
-              ),
-              'permissions': status.digest,
-              'server_time': status.serverTime.toIso8601String(),
-              'received_at': status.receivedAt.toIso8601String(),
-              'session': observed.local.loginDigest,
-            },
-          });
-          await hold.verify();
-          if (!await approved.verify() ||
-              !await permitted.sessionCurrent() ||
-              !fresh()) {
-            throw const AuthFenceWait('reconfirmation_changed');
-          }
-          await _commit(observed, approved, fresh);
-          final after = await _observe(
-            candidate.personal,
-            candidate.shared,
-            alias: alias,
-          );
-          if (!observed._same(after) ||
-              after.local.sql.approval != approved.encoded ||
-              !await permitted.sessionCurrent() ||
-              !fresh()) {
-            throw const AuthFenceWait('reconfirmation_changed');
-          }
-          await hold.verify();
-          return approved;
-        },
-        exclusiveShared: true,
+            final status = permitted.status;
+            if (status.serverTime.isBefore(
+                  status.receivedAt.subtract(communityGateFreshMaxAge),
+                ) ||
+                status.serverTime.isAfter(
+                  status.receivedAt.add(communityGateFreshMaxAge),
+                )) {
+              throw const ReconfirmationStatusRejected(
+                ReconfirmationStatusFailure.unavailable,
+              );
+            }
+            // Persist only the user's explicit choice, after both accounts and
+            // the existing writer have been confirmed. Pin that one prefs
+            // change before sealing and reject any unrelated concurrent change.
+            final beforeSelection = observed;
+            if (!beforeSelection.local.sharingSelected) {
+              await _sharing(
+                candidate.personal,
+                candidate.shared,
+              ).markSharingSelected();
+              observed = await _observe(
+                candidate.personal,
+                candidate.shared,
+                alias: alias,
+              );
+              if (!observed.local.sharingSelected ||
+                  !beforeSelection._same(observed, selected: true) ||
+                  !fresh() ||
+                  !await permitted.sessionCurrent()) {
+                throw const AuthFenceWait('reconfirmation_changed');
+              }
+            }
+            final original = Map<String, Object?>.of(
+              observed.local.sql.original,
+            )..remove('history');
+            stage = ReconfirmationStage.confirmSeal;
+            final approved = await ReconfirmationRecord.seal({
+              'v': 1,
+              'purpose': reconfirmationKey,
+              'confirmation_id': confirmation,
+              'action': 'keep_current_connection',
+              'confirmed_at': confirmedAt.toIso8601String(),
+              'original': original,
+              'subject': {
+                ...observed.local.sql.subject,
+                'installation': observed.installation,
+                'native_pin': observed.nativePin,
+                'files': observed.filesDigest,
+                'personal': reconfirmationDigest('personal', [
+                  observed.local.personalIdentity,
+                  observed.local.externalDigest,
+                ]),
+                'login': observed.local.loginDigest,
+              },
+              'baseline': {
+                'external': observed.local.externalDigest,
+                'sql': observed.local.sql.digest,
+                'denial_reason': observed.local.sql.denialReason,
+              },
+              'server': {
+                'origin': reconfirmationDigest('origin', status.origin),
+                'connection': reconfirmationDigest(
+                  'connection',
+                  status.connection,
+                ),
+                'permissions': status.digest,
+                'server_time': status.serverTime.toIso8601String(),
+                'received_at': status.receivedAt.toIso8601String(),
+                'session': observed.local.loginDigest,
+              },
+            });
+            await hold.verify();
+            if (!await approved.verify() ||
+                !await permitted.sessionCurrent() ||
+                !fresh()) {
+              throw const AuthFenceWait('reconfirmation_changed');
+            }
+            stage = ReconfirmationStage.confirmCommit;
+            await _commit(observed, approved, fresh);
+            final after = await _observe(
+              candidate.personal,
+              candidate.shared,
+              alias: alias,
+            );
+            if (!observed._same(after) ||
+                after.local.sql.approval != approved.encoded ||
+                !await permitted.sessionCurrent() ||
+                !fresh()) {
+              throw const AuthFenceWait('reconfirmation_changed');
+            }
+            await hold.verify();
+            return approved;
+          },
+          exclusiveShared: true,
+          beforeProtected: () {
+            entered = true;
+            if (!fresh()) throw const AuthFenceWait('reconfirmation_changed');
+          },
+        ),
+        entered: () => entered,
       );
-      return live() ? await _continue(record) : changed;
+      stage = ReconfirmationStage.confirmContinue;
+      return (live() ? await _continue(record) : changed).report(stage);
     } catch (error) {
       if (isOfficialIosFailure(error)) rethrow;
-      return ReconfirmationResult.fromFailure(error);
+      return ReconfirmationResult.fromFailure(
+        error,
+      ).report(stage, error: error);
     }
   }
 
@@ -639,6 +756,8 @@ final class OfficialAccountReconfirmation {
       auth.config.supabaseUrl,
     );
     final actual = <Future<void>>[];
+    var pending = 0;
+    var completed = false;
     try {
       final deadline = await cloud.deadline();
       if (deadline != null && deadline.isAfter(DateTime.now())) {
@@ -649,14 +768,24 @@ final class OfficialAccountReconfirmation {
               deadline.difference(DateTime.now()).inMilliseconds / 1000,
         );
       }
-      return await CloudAvailability.withExistingReadControl(
+      final result = await CloudAvailability.withExistingReadControl(
         cloud,
-        () => body(
-          (request) => actual.add(
-            request.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
-          ),
-        ),
+        () => body((request) {
+          pending++;
+          actual.add(
+            request.then<void>(
+              (_) {
+                pending--;
+              },
+              onError: (Object _, StackTrace _) {
+                pending--;
+              },
+            ),
+          );
+        }),
       );
+      completed = true;
+      return result;
     } finally {
       // Close after actual transport settlement, including a late response
       // to a request whose timed view already failed.
@@ -668,7 +797,11 @@ final class OfficialAccountReconfirmation {
 
       // The regular completion already settled. Keep only timed-out requests
       // alive long enough to relinquish their exact probe lease.
-      unawaited(close().catchError((Object _) {}));
+      if (!completed && pending != 0) {
+        unawaited(close().catchError((Object _) {}));
+      } else {
+        await close();
+      }
     }
   }
 

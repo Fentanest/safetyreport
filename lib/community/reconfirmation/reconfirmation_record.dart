@@ -247,6 +247,7 @@ final class ReconfirmationRecord {
     required String sql,
     String? legacySql,
     String? previousSql,
+    String? previousNoticeSql,
     String? legacyExternal,
   }) =>
       subject['login'] == login &&
@@ -254,6 +255,7 @@ final class ReconfirmationRecord {
           (fields['baseline'] as Map)['external'] == legacyExternal) &&
       ((fields['baseline'] as Map)['sql'] == sql ||
           (fields['baseline'] as Map)['sql'] == previousSql ||
+          (fields['baseline'] as Map)['sql'] == previousNoticeSql ||
           (fields['baseline'] as Map)['sql'] == legacySql);
 
   bool matchesFiles({

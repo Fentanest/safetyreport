@@ -10,6 +10,7 @@ import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/capture/raw_ingest.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -96,6 +97,7 @@ class D422HostFixture {
   );
   bool otherDevice = false;
   Future<void> Function()? onStatus;
+  Map<String, Object?>? statusNotice;
   final requests = <String>[];
   late final MockClient client = MockClient((request) async {
     final path = request.url.path;
@@ -141,7 +143,7 @@ class D422HostFixture {
           'status': otherDevice ? 'superseded' : 'active',
           'writer_epoch': 5,
           'bound_to_current_session': true,
-          'dataset_key': dataset,
+          'last_accepted_revision': 2468,
           'source_app': 'safetyreport-mobile',
           'source_mode': 'standalone',
         },
@@ -154,8 +156,17 @@ class D422HostFixture {
           'consent_epoch': 1,
         },
         'server_time': DateTime.now().toUtc().toIso8601String(),
+        if (statusNotice != null) ...{
+          'client_notice': statusNotice,
+          'client_requirement': {
+            'min_version': {'pc': null, 'mobile': '2.7.0'},
+            'url': {'pc': null, 'mobile': playStoreUrl},
+            'message': 'Fixture requirement',
+            'enforce_from': '2026-11-26T15:35:03.331Z',
+          },
+        },
         'ingest': {
-          'contracts': [3],
+          'contracts': [2, 3],
           'paused': false,
         },
         'account_upload': {
@@ -174,6 +185,7 @@ class D422HostFixture {
         },
       }),
       200,
+      headers: const {'content-type': 'application/json; charset=utf-8'},
     );
   });
   List<int> key = List<int>.generate(32, (i) => i);

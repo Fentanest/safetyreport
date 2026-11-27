@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -55,6 +56,7 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/app_version.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
@@ -62,6 +64,8 @@ import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+// ignore: depend_on_referenced_packages, implementation_imports
+import 'package:sqflite_common/src/mixin/factory.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../../support/control_v2_native_process.dart';
@@ -516,14 +520,24 @@ void main() {
       });
       FlutterSecureStorage.setMockInitialValues({});
       await host.command({'op': 'storage_attach'});
+      FutureOr<void> Function()? afterCreationRelease;
+      var lockAttempts = 0;
+      var exchangeRefusals = 0;
       messenger.setMockMethodCallHandler(_files, (call) async {
+        if (call.method == 'holdExclusiveLock') lockAttempts++;
         final r = await host.command({
           'op': 'storage_call',
           'method': call.method,
           'args': call.arguments ?? <String, Object?>{},
         });
         if (r['storageError'] case final String code) {
+          if (call.method == 'dbExchange' && code == 'DATABASE_BUSY') {
+            exchangeRefusals++;
+          }
           throw PlatformException(code: code);
+        }
+        if (call.method == 'releaseExclusiveLock') {
+          await afterCreationRelease?.call();
         }
         return r.containsKey('value') ? r['value'] : r;
       });
@@ -904,7 +918,19 @@ void main() {
             await store.setMeta('manifest_scope', '${d422.dataset}:5');
           };
         }
+        final candidateIdle = Completer<void>();
+        Future<void>? candidateBackground;
+        if (continueInPlace) {
+          candidateBackground = LocalDbService.runBackgroundWork(
+            () => candidateIdle.future,
+          );
+          afterCreationRelease = () {
+            afterCreationRelease = null;
+            candidateIdle.complete();
+          };
+        }
         final candidate = await confirmationFlow.candidate();
+        await candidateBackground;
         expect(candidate, isNotNull);
         if (continueInPlace) {
           expect(duringAliasProposal, isNull);
@@ -970,7 +996,73 @@ void main() {
             AuthControlSharing.unbind();
           });
           final gateDb = store.db;
-          final outcome = await confirmationFlow.confirm(
+          final previousVersionProvider = ClientNotice.versionProvider;
+          final previousVersion = AppVersion.value;
+          ClientNotice.versionProvider = () async => '2.7.8';
+          AppVersion.value = '2.7.8';
+          addTearDown(() {
+            ClientNotice.versionProvider = previousVersionProvider;
+            AppVersion.value = previousVersion;
+            ClientNotice.current.value = null;
+          });
+          final notice = {
+            ...ClientNotice.fallback,
+            'min_version': {'pc': '3.6.0', 'mobile': '2.7.0'},
+          };
+          d422.statusNotice = notice;
+          var locksAtStatus = 0;
+          final closingCloud = Completer<void>();
+          final allowCloudClose = Completer<void>();
+          Object? latestSharedId, delayedCloseId;
+          final originalFactory = databaseFactory;
+          final transport = originalFactory as SqfliteInvokeHandler;
+          databaseFactory = buildDatabaseFactory(
+            invokeMethod: (method, [arguments]) async {
+              final args = arguments as Map?;
+              if (method == 'closeDatabase' &&
+                  delayedCloseId != null &&
+                  args?['id'] == delayedCloseId) {
+                delayedCloseId = null;
+                closingCloud.complete();
+                await allowCloudClose.future;
+              }
+              final result = await transport.invokeMethod<Object?>(
+                method,
+                arguments,
+              );
+              if (method == 'openDatabase' && args?['path'] == path) {
+                latestSharedId = (result as Map)['id'];
+              }
+              return result;
+            },
+          );
+          await databaseFactory.setDatabasesPath(
+            await originalFactory.getDatabasesPath(),
+          );
+          addTearDown(() => databaseFactory = originalFactory);
+          d422.onStatus = () async {
+            d422.onStatus = null;
+            locksAtStatus = lockAttempts;
+            delayedCloseId = latestSharedId;
+            expect(delayedCloseId, isNotNull);
+            final r = await host.command({
+              'op': 'storage_call',
+              'method': 'dbConnect',
+              'args': {'path': personalPath},
+            });
+            final competingConnection = r['value'];
+            expect(competingConnection, isNotNull);
+            afterCreationRelease = () async {
+              afterCreationRelease = null;
+              expect(exchangeRefusals, 1);
+              await host.command({
+                'op': 'storage_call',
+                'method': 'dbRelease',
+                'args': {'token': competingConnection},
+              });
+            };
+          };
+          final pendingOutcome = confirmationFlow.confirm(
             candidate,
             current: () => true,
             chooseMethod: (_) async {
@@ -980,11 +1072,23 @@ void main() {
               );
               await store.setMeta('progress_report.result', '{"status":"ok"}');
               await refreshG1(3);
-              await ClientNotice.save(store, null);
+              await ClientNotice.save(store, notice);
+              expect(ClientNotice.current.value, isNull);
               return KakaoLoginMethod.account;
             },
           );
+          await Future.any([closingCloud.future, pendingOutcome]);
+          expect(closingCloud.isCompleted, isTrue);
+          try {
+            await Future<void>.delayed(const Duration(milliseconds: 150));
+            expect(lockAttempts, locksAtStatus);
+          } finally {
+            allowCloudClose.complete();
+          }
+          final outcome = await pendingOutcome;
           expect(outcome.outcome, ReconfirmationOutcome.saved);
+          expect(exchangeRefusals, 1);
+          expect(jsonDecode((await store.meta('client_notice'))!), notice);
           expect((await store.leaseRow('upload'))?['owner'], uploadOwner);
           await store.releaseLease('upload', uploadOwner);
           expect(personalBeforeConfirm.isOpen, isFalse);

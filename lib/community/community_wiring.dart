@@ -96,8 +96,9 @@ class CommunityWiring {
     CommunityStore store, CommunityAuthService auth, ReconfirmationRecord record,
   ) async {
     final currentGate = gate;
+    var stage = ReconfirmationStage.continuePreparation;
     if (currentGate == null || sharingStatus == null) {
-      return const ReconfirmationResult(ReconfirmationOutcome.wait);
+      return const ReconfirmationResult(ReconfirmationOutcome.wait).report(stage);
     }
     bool current() => identical(gate, currentGate) && currentGate.appMode == 'standalone';
     try {
@@ -115,12 +116,18 @@ class CommunityWiring {
           await scope.readFresh(auth, local, isCurrent: () async => current());
           await auth.recheckReconfirmedPreparation(scope);
         }
-        if (!current()) return const ReconfirmationResult(ReconfirmationOutcome.changed);
+        if (!current()) {
+          return const ReconfirmationResult(ReconfirmationOutcome.changed)
+              .report(stage);
+        }
         final result = await scope.run(() => currentGate.refreshReconfirmedWriter(scope));
-        if (result.outcome != ReconfirmationOutcome.saved) return result;
+        if (result.outcome != ReconfirmationOutcome.saved) {
+          return result.report(stage);
+        }
       }
+      stage = ReconfirmationStage.continueSharing;
       if (!current() || await sharingStatus?.isSharingActive() != true) {
-        return const ReconfirmationResult(ReconfirmationOutcome.wait);
+        return const ReconfirmationResult(ReconfirmationOutcome.wait).report(stage);
       }
       if (record.confirmationId != _wokenConfirmation) {
         _wokenConfirmation = record.confirmationId;
@@ -130,7 +137,7 @@ class CommunityWiring {
       }
       return const ReconfirmationResult(ReconfirmationOutcome.saved);
     } catch (error) {
-      return ReconfirmationResult.fromFailure(error);
+      return ReconfirmationResult.fromFailure(error).report(stage, error: error);
     }
   }
 

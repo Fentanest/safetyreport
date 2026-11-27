@@ -198,8 +198,9 @@ class CommunityStore {
   /// writes on newly opened handles still go through the native coordinator.
   static Future<T> withFileExchange<T>(
     String path,
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    bool waitForDrain = true,
+  }) async {
     final key = (await DatabaseStorage.resolve(path)).path;
     if (_exchanges.containsKey(key) ||
         (_open.containsKey(key) && !_connections.containsKey(key))) {
@@ -208,7 +209,11 @@ class CommunityStore {
     final barrier = _exchanges[key] = Completer<void>();
     try {
       await _connections[key]?.suspend();
-      return await DatabaseStorage.withExchange(path, body);
+      return await DatabaseStorage.withExchange(
+        path,
+        body,
+        waitForDrain: waitForDrain,
+      );
     } finally {
       _exchanges.remove(key);
       barrier.complete();

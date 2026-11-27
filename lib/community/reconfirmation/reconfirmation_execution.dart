@@ -165,6 +165,7 @@ final class ReconfirmationExecution {
           sql: snapshot.sql.digest,
           legacySql: snapshot.sql.legacyDigest,
           previousSql: snapshot.sql.previousDigest,
+          previousNoticeSql: snapshot.sql.previousNoticeDigest,
           legacyExternal: snapshot.legacyExternalDigest,
         ) ||
         (requireFresh && !fresh)) {

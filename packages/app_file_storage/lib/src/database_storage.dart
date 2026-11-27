@@ -542,16 +542,23 @@ class DatabaseStorage {
     );
   }
 
-  static Future<T> withExchange<T>(String path, Future<T> Function() body) {
+  /// Set [waitForDrain] to false when the caller holds locks that a draining
+  /// participant may need. The caller can then retry after releasing them.
+  static Future<T> withExchange<T>(
+    String path,
+    Future<T> Function() body, {
+    bool waitForDrain = true,
+  }) {
     final scope = ControlStorageScope._current;
-    Future<T> start() => _withExchange(path, body);
+    Future<T> start() => _withExchange(path, body, waitForDrain: waitForDrain);
     return scope == null ? start() : scope._observe(start);
   }
 
   static Future<T> _withExchange<T>(
     String path,
-    Future<T> Function() body,
-  ) async {
+    Future<T> Function() body, {
+    required bool waitForDrain,
+  }) async {
     _listen();
     final r = await resolve(path);
     if (r.family.isEmpty) return body();
@@ -560,7 +567,13 @@ class DatabaseStorage {
       return body();
     }
     final drain = DatabaseStorage._native
-        ? _Token(r.family, await _drainAndroid(r.family), 'drain')
+        ? _Token(
+            r.family,
+            waitForDrain
+                ? await _drainAndroid(r.family)
+                : await _call('dbDrain', {'path': r.family}),
+            'drain',
+          )
         : _Token(
             r.family,
             DatabaseStorage.platform.acquire(r.family, 0, false),
@@ -581,6 +594,7 @@ class DatabaseStorage {
             );
             break;
           } on DatabaseStorageBusy {
+            if (!waitForDrain) rethrow;
             // Live engines get databaseDrain and close; a destroyed engine's
             // handle can only be closed by its own helper (reclaim, once).
             if (!reclaimTried) {

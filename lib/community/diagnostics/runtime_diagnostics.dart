@@ -58,6 +58,43 @@ enum RuntimeDiagEvent {
   backgroundCheck,
   shareStart,
   uploadStall,
+  reconfirmation,
+}
+
+enum ReconfirmationStage {
+  confirmLocal,
+  confirmOfficial,
+  confirmKakao,
+  confirmStatus,
+  confirmExchange,
+  confirmEvidence,
+  confirmSeal,
+  confirmCommit,
+  confirmContinue,
+  continuePreparation,
+  continueSharing,
+  refreshScope,
+  refreshStatus,
+  refreshWriter,
+  refreshAccess,
+}
+
+enum ReconfirmationReason {
+  storageBusy('storage_busy'),
+  authFence('auth_fence'),
+  statusUnavailable('status_unavailable'),
+  sealError('seal_error'),
+  continueWait('continue_wait'),
+  account('account'),
+  pending('pending'),
+  changed('changed'),
+  device('device'),
+  consent('consent'),
+  evidence('evidence'),
+  wait('wait');
+
+  const ReconfirmationReason(this.code);
+  final String code;
 }
 
 enum RuntimeDiagStage {
@@ -124,6 +161,22 @@ enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
 /// Use `logcat ... | grep -F 'SR_U2 '`; no debug/release feature gate is applied.
 class RuntimeDiagnostics {
   static const tag = 'SR_U2';
+  static final _reconfirmationCodes = {
+    for (final reason in ReconfirmationReason.values) reason.code,
+  };
+  static final _reconfirmationPhases = {
+    for (final phase in ReconfirmationStage.values) phase.name,
+  };
+
+  static void reconfirmation(
+    ReconfirmationStage phase,
+    ReconfirmationReason reason,
+  ) => emit(
+    RuntimeDiagEvent.reconfirmation,
+    RuntimeDiagStage.result,
+    phase: phase.name,
+    code: reason.code,
+  );
   static bool enabled = true;
 
   /// Optional synchronous observer for tests. Never awaited; failures are inert.
@@ -588,8 +641,10 @@ class RuntimeDiagnostics {
     final reason = _stallCodes.contains(code)
         ? code!
         : _closedErrorCode(error) ?? (error == null ? 'blocked' : 'unexpected');
-    final stage = const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage)
-        ? manifestLeaseStage : null;
+    final stage =
+        const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage)
+        ? manifestLeaseStage
+        : null;
     final key = (phase, stage == null ? reason : '$reason/$stage');
     final now = _stallClock.elapsedMilliseconds;
     final last = _lastStall[key];
@@ -669,7 +724,8 @@ class RuntimeDiagnostics {
             const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage))
           'manifest_lease_stage': manifestLeaseStage!,
         if (event == RuntimeDiagEvent.uploadStall &&
-            manifestPagesRead != null && manifestPagesRead >= 0)
+            manifestPagesRead != null &&
+            manifestPagesRead >= 0)
           'manifest_pages_read': manifestPagesRead,
         'pid': pid,
         'source': _source,
@@ -699,21 +755,17 @@ class RuntimeDiagnostics {
         value('trigger', callerTag['trigger'] as String, _triggers);
         count('run', callerTag['run'] as int);
       }
-      value(
-        'code',
-        code,
-        event == RuntimeDiagEvent.uploadStall
-            ? _stallCodes
-            : isIosApp
-            ? {..._codes, 'native_Unsupported'}
-            : _codes,
-      );
+      value('code', code, switch (event) {
+        RuntimeDiagEvent.reconfirmation => _reconfirmationCodes,
+        RuntimeDiagEvent.uploadStall => _stallCodes,
+        _ => isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
+      });
       value('target', target, _codes);
-      value(
-        'phase',
-        phase,
-        event == RuntimeDiagEvent.uploadStall ? _stallPhases : _codes,
-      );
+      value('phase', phase, switch (event) {
+        RuntimeDiagEvent.reconfirmation => _reconfirmationPhases,
+        RuntimeDiagEvent.uploadStall => _stallPhases,
+        _ => _codes,
+      });
       value('unit', unit, _units);
       value('method', method, _methods);
       ref('op', operation);

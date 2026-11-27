@@ -16,24 +16,27 @@ import '../../support/kakao_owner.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/update_requirement.dart';
 
 const _binding = (
   owner: '550e8400-e29b-41d4-a716-446655440000',
   dataset: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
   connection: '2ae9cc75-a4eb-41f1-a7ec-cc5ed80d88c8',
   grant: 'e6e2fbb3-04ae-49b3-8ab0-1be4b4738152',
-  epoch: 5,
+  epoch: 316,
   sourceApp: 'safetyreport-mobile',
   sourceMode: 'standalone',
-  policy: '2026-09-26.1',
+  policy: '2026-10-21.1',
   policyHash:
       'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
 );
 
 Map<String, Object?> _response() => {
   'protocol': 1,
-  'gate': {'kakao': true, 'consent': true, 'can_enter': true},
+  'gate': <String, Object?>{'kakao': true, 'consent': true, 'can_enter': true},
   'account': {
     'fingerprint': normalContributor(_binding.owner),
     'display_name': 'fixture',
@@ -64,7 +67,7 @@ Map<String, Object?> _response() => {
     'source_mode': _binding.sourceMode,
   },
   'server_time': DateTime.now().toUtc().toIso8601String(),
-  'ingest': {
+  'ingest': <String, Object?>{
     'contracts': [2, 3],
     'paused': false,
   },
@@ -80,6 +83,44 @@ Map<String, Object?> _response() => {
     'can_upload_batch': {'allowed': false, 'code': 'upload_session_required'},
   },
 };
+
+Map<String, Object?> _productionStatus() {
+  final raw = _response();
+  (raw['gate'] as Map)['reasons'] = [];
+  (raw['account'] as Map)['eligibility_revision'] = '20511';
+  (raw['consent'] as Map)['granted_at'] = '2026-10-21T12:05:23.33524+00:00';
+  (raw['official_account'] as Map)['bound_at'] = '2026-10-21T12:05:23Z';
+  (raw['connection'] as Map)
+    ..remove('dataset_key')
+    ..['last_accepted_revision'] = 2468;
+  raw['ingest'] = {
+    ...raw['ingest'] as Map,
+    'raw_policy_version': _binding.policy,
+    'pause_message': null,
+    'resume_at': null,
+  };
+  raw['upload_allowed'] = {
+    ...raw['upload_allowed'] as Map,
+    'can_rebind': {'code': 'allowed', 'allowed': true},
+    'can_register_connection': {'code': 'allowed', 'allowed': true},
+  };
+  raw['ownership_block_version'] = 1;
+  raw['client_notice'] = {
+    'level': 'required',
+    'message': 'Fixture notice',
+    'min_version': {'pc': '3.6.0', 'mobile': '2.7.0'},
+    'url': {'pc': 'https://fixture.example/pc', 'mobile': playStoreUrl},
+    'deadline': null,
+  };
+  raw['client_requirement'] = {
+    'min_version': {'pc': null, 'mobile': '2.7.0'},
+    'url': {'pc': null, 'mobile': playStoreUrl},
+    'message': 'Fixture requirement',
+    'enforce_from': '2026-11-26T15:35:03.331Z',
+  };
+  raw['server_time'] = '2026-11-27T00:52:17.450Z';
+  return raw;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -110,6 +151,65 @@ void main() {
     CommunityAccountClient.versionForTest = '2.7.8';
   });
   tearDown(() => CommunityAccountClient.versionForTest = null);
+
+  test('206 production status confirms the existing writer on 2.7.8', () async {
+    final raw = _productionStatus();
+    final omitted = await read(() async => http.Response(jsonEncode(raw), 200));
+    expect(omitted.accountStatus.raw['client_notice'], raw['client_notice']);
+    expect(omitted.accountStatus.officialDatasetKey, _binding.dataset);
+    expect(omitted.accountStatus.connection?['writer_epoch'], 316);
+    expect(omitted.serverTime, DateTime.utc(2026, 11, 27, 0, 52, 17, 450));
+    (raw['connection'] as Map)['connection_id'] = _binding.connection;
+    final explicit = await read(
+      () async => http.Response(jsonEncode(raw), 200),
+    );
+    expect(explicit.digest, omitted.digest);
+    expect(requests, hasLength(2));
+  });
+
+  test('applicable required notice still refuses reconfirmation', () async {
+    final raw = _productionStatus();
+    ((raw['client_notice'] as Map)['min_version'] as Map)['mobile'] = '3.0.0';
+    await expectLater(
+      read(() async => http.Response(jsonEncode(raw), 200)),
+      throwsA(isA<ReconfirmationStatusRejected>()),
+    );
+  });
+
+  test('reconfirmation diagnostic only records fixed failure codes', () {
+    final lines = <String>[];
+    final original = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = original);
+    const error = AuthFenceWait('unsanitized context');
+    ReconfirmationResult.fromFailure(
+      error,
+    ).report(ReconfirmationStage.confirmExchange, error: error);
+    const ReconfirmationResult(
+      ReconfirmationOutcome.saved,
+    ).report(ReconfirmationStage.confirmCommit);
+    const ReconfirmationResult(
+      ReconfirmationOutcome.cancelled,
+    ).report(ReconfirmationStage.confirmKakao);
+    final line = lines.single;
+    final record = jsonDecode(line.substring('SR_U2 '.length)) as Map;
+    expect(record['event'], 'reconfirmation');
+    expect(record['phase'], 'confirmExchange');
+    expect(record['code'], 'auth_fence');
+    expect(
+      record.keys,
+      unorderedEquals([
+        'v',
+        'pid',
+        'source',
+        'seq',
+        'event',
+        'stage',
+        'phase',
+        'code',
+      ]),
+    );
+  });
 
   test(
     'omitted or explicit matching ID requires a separate actual scoped request',
@@ -149,7 +249,7 @@ void main() {
         supabaseUrl: 'https://fixture.example',
         publishableKey: 'fixture',
         client: MockClient(
-          (_) async => http.Response(jsonEncode(_response()), 200),
+          (_) async => http.Response(jsonEncode(_productionStatus()), 200),
         ),
       );
       bool matches(CommunityAccountStatus response, {String? dataset}) =>
@@ -187,6 +287,10 @@ void main() {
     'other account': (r) => (r['account'] as Map)['fingerprint'] = 'other',
     'different dataset': (r) =>
         (r['official_account'] as Map)['dataset_key'] = 'other',
+    'conflicting connection dataset': (r) =>
+        (r['connection'] as Map)['dataset_key'] = 'other',
+    'null connection dataset': (r) =>
+        (r['connection'] as Map)['dataset_key'] = null,
     'different writer epoch': (r) =>
         (r['connection'] as Map)['writer_epoch'] = 4,
     'different source': (r) =>

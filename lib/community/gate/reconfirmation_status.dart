@@ -139,7 +139,8 @@ final class ReconfirmationStatusReader {
             connection['connection_id'] != binding.connection) ||
         connection['status'] != 'active' ||
         connection['bound_to_current_session'] != true ||
-        connection['dataset_key'] != binding.dataset ||
+        (connection.containsKey('dataset_key') &&
+            connection['dataset_key'] != binding.dataset) ||
         connection['writer_epoch'] is! int ||
         connection['writer_epoch'] != binding.epoch ||
         connection['source_app'] != binding.sourceApp ||
@@ -178,12 +179,15 @@ final class ReconfirmationStatusReader {
                 }.contains(batch['code']))) {
       reject(unavailable);
     }
-    final upgrade = UpdateRequirement.decide(
-      raw,
-      await CommunityAccountClient._appVersion() ?? '',
-    );
+    final version = await CommunityAccountClient._appVersion();
+    final upgrade = UpdateRequirement.decide(raw, version ?? '');
+    final notice = raw['client_notice'];
     if (upgrade?.locked == true ||
-        (raw.containsKey('client_requirement') && upgrade == null)) {
+        (raw.containsKey('client_requirement') && upgrade == null) ||
+        (notice is Map<String, Object?> &&
+            notice['level'] == 'required' &&
+            ClientNotice.valid(notice) &&
+            ClientNotice.applies(notice, version))) {
       reject(unavailable);
     }
     final time = raw['server_time'];
