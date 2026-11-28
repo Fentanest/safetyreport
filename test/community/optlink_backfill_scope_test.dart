@@ -1031,9 +1031,7 @@ void main() {
         'sr_optlink_retry_',
       );
       addTearDown(() {
-        try {
-          if (retryDir.existsSync()) retryDir.deleteSync(recursive: true);
-        } catch (_) {}
+        if (retryDir.existsSync()) retryDir.deleteSync(recursive: true);
       });
       SyncEngine.retryFileForTest = File(
         '${retryDir.path}/community_capture_retry.json',
