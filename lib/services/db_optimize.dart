@@ -337,6 +337,12 @@ class DbOptimize {
   static Directory? rawFileDirForTest;
 
   @visibleForTesting
+  static DateTime Function()? nowForTest;
+
+  @visibleForTesting
+  static Timer Function(Duration, void Function())? timerFactoryForTest;
+
+  @visibleForTesting
   static void resetForTest() {
     DbOptimizeState.resetForTest();
     _running = null;
@@ -347,6 +353,8 @@ class DbOptimize {
     _restArmed = false;
     _retryTimer?.cancel();
     _retryTimer = null;
+    nowForTest = null;
+    timerFactoryForTest = null;
     startAllowed = null;
     _lastIsSyncing = null;
     _lastRebuildPending = null;
@@ -2240,7 +2248,8 @@ class DbOptimize {
     if (holds is! List || holds.isEmpty) return null;
     final due = parseNextRetryAt(meta['next_retry_at']);
     if (due == null) return null;
-    return due.isAfter((now ?? DateTime.now()).toUtc()) ? due : null;
+    final checkedAt = now ?? nowForTest?.call() ?? DateTime.now();
+    return due.isAfter(checkedAt.toUtc()) ? due : null;
   }
 
   static Timer? _retryTimer;
@@ -2278,7 +2287,7 @@ class DbOptimize {
   }) {
     _retryTimer?.cancel();
     final delay =
-        due.difference(DateTime.now().toUtc()) +
+        due.difference((nowForTest?.call() ?? DateTime.now()).toUtc()) +
         const Duration(milliseconds: 500);
     void fire() {
       if (_stopRequested || !_startAllowedNow) return;
@@ -2300,7 +2309,8 @@ class DbOptimize {
       );
     }
 
-    _retryTimer = Timer(delay.isNegative ? Duration.zero : delay, () {
+    final createTimer = timerFactoryForTest ?? Timer.new;
+    _retryTimer = createTimer(delay.isNegative ? Duration.zero : delay, () {
       _retryTimer = null;
       fire();
     });

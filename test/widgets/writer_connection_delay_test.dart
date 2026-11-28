@@ -24,6 +24,28 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../community/fake_account.dart';
 
+class _ForegroundTimer implements Timer {
+  _ForegroundTimer(this._callback);
+
+  final void Function() _callback;
+
+  @override
+  bool isActive = true;
+
+  @override
+  int tick = 0;
+
+  @override
+  void cancel() => isActive = false;
+
+  void fire() {
+    expect(isActive, isTrue);
+    isActive = false;
+    tick++;
+    _callback();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dir;
@@ -229,32 +251,26 @@ void main() {
   test(
     'cooldown schedules recovery and automatically reconnects without polling',
     () async {
-      final jitterSeconds = 300 * (1 + (Random(42).nextDouble() * 2 - 1) * .2);
-      now = DateTime.now().subtract(
-        Duration(milliseconds: (jitterSeconds * 1000).ceil() - 1000),
-      );
+      var clockOffset = Duration.zero;
       CloudAvailability.shared!.dispose();
       CloudAvailability.shared = CloudAvailability(
         store,
         testAuthConfig().supabaseUrl,
-        now: () => now,
+        now: () => DateTime.now().add(clockOffset),
         random: Random(42),
       );
       var attempts = 0;
       final server = FakeAccountServer();
       addTearDown(server.client.close);
-      final connected = Completer<void>();
       final transport = MockClient((request) async {
         if (request.url.path.endsWith('/connections') && ++attempts == 1) {
           return http.Response('{"error":{"code":"server_error"}}', 503);
         }
-        final response = await server.client.post(
+        return server.client.post(
           request.url,
           headers: request.headers,
           body: request.body,
         );
-        if (request.url.path.endsWith('/connections')) connected.complete();
-        return response;
       });
       addTearDown(transport.close);
       final gate = activeGate = CommunityGate(
@@ -272,15 +288,33 @@ void main() {
         deviceLabel: () => 'fixture',
         platformName: () => 'android',
       );
-      await gate.refreshNow();
-      expect(gate.writerConnectionDelayed, isTrue);
-      expect(recoveryCalls, hasLength(1));
-      // A premature direct retry must preserve the already scheduled foreground timer.
-      await gate.retryCloud();
-      expect(attempts, 1);
-      now = now.add(const Duration(hours: 1));
-      await connected.future.timeout(const Duration(seconds: 5));
-      await gate.refreshNow(); // joins the timer's in-flight refresh
+      final retries = <_ForegroundTimer>[];
+      await runZoned(
+        () async {
+          await gate.refreshNow();
+          expect(gate.writerConnectionDelayed, isTrue);
+          expect(recoveryCalls, hasLength(1));
+          final retry = retries.single;
+          await gate.retryCloud();
+          expect(attempts, 1);
+          expect(retries, [retry]);
+          expect(retry.isActive, isTrue);
+
+          clockOffset = const Duration(hours: 1);
+          retry.fire();
+          await gate.idleForTest();
+        },
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (duration < const Duration(seconds: 100)) {
+              return parent.createTimer(zone, duration, callback);
+            }
+            final retry = _ForegroundTimer(callback);
+            retries.add(retry);
+            return retry;
+          },
+        ),
+      );
       expect(attempts, 2);
       expect(gate.writerConnectionDelayed, isFalse);
       expect(gate.canEnter, isTrue);

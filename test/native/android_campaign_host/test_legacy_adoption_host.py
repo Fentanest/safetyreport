@@ -5,13 +5,17 @@ legacy plan, and the empty-file route completes sourceVerified/pendingResolved
 with typed notices through approval. No expected values are accepted from the
 product: digests are recomputed here from the frozen canonical JSON rules.
 """
+from contextlib import ExitStack
 import hashlib
 import json
+import os
 import sqlite3
 import subprocess
-import sys
 import tempfile
+import time
 from pathlib import Path
+
+from child_jvm_tmp import child_jvm_tmp, java_tmpdir_arg
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -22,21 +26,74 @@ def canonical(value):
 
 class Host:
     def __init__(self, directory):
-        self.p = subprocess.Popen(
-            [str(ROOT / ".agent-runs/control-recovery-host/campaign-recovery-host"), directory],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        env = dict(os.environ)
+        with ExitStack() as resources:
+            jvm_arg = java_tmpdir_arg(resources.enter_context(child_jvm_tmp()))
+            env["JAVA_TOOL_OPTIONS"] = f'{env.get("JAVA_TOOL_OPTIONS", "")} "{jvm_arg}"'.strip()
+            self.errors = resources.enter_context(tempfile.TemporaryFile())
+            self.p = subprocess.Popen(
+                [str(ROOT / ".agent-runs/control-recovery-host/campaign-recovery-host"), directory],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, text=True, env=env,
+            )
+            self.resources = resources.pop_all()
+        self.closed = False
+        self.stderr_offset = 0
+        self.last_call = "startup"
+        self.elapsed_ms = 0
+
+    def diagnostic(self, reply=None):
+        fd = self.errors.fileno()
+        size = os.fstat(fd).st_size
+        stderr = os.pread(fd, 5000, max(0, size - 5000)).decode(errors="replace")
+        return (f"{self.last_call} elapsedMs={self.elapsed_ms} reply={reply!r}"
+                f" exit={self.p.poll()}\nstderr tail:\n{stderr}")
+
     def send(self, value):
         assert "expect" not in value
-        self.p.stdin.write(json.dumps(value) + "\n"); self.p.stdin.flush()
-        line = self.p.stdout.readline(); assert line, "native owner host exited"
-        return json.loads(line)
+        self.last_call = value["method"]
+        started = time.monotonic()
+        try:
+            self.p.stdin.write(json.dumps(value) + "\n")
+            self.p.stdin.flush()
+            line = self.p.stdout.readline()
+        except OSError as e:
+            self.elapsed_ms = int((time.monotonic() - started) * 1000)
+            raise AssertionError(self.diagnostic()) from e
+        self.elapsed_ms = int((time.monotonic() - started) * 1000)
+        assert line, self.diagnostic()
+        try:
+            reply = json.loads(line)
+        except json.JSONDecodeError as e:
+            raise AssertionError(self.diagnostic(line)) from e
+        fd = self.errors.fileno()
+        size = os.fstat(fd).st_size
+        # pread leaves the file position used by the JVM's writes alone.
+        recent = os.pread(fd, size - self.stderr_offset, self.stderr_offset)
+        self.stderr_offset += len(recent)
+        assert "harnessError" not in reply and b"HOST_REPLY_TIMEOUT" not in recent, self.diagnostic(reply)
+        return reply
+
     def observe(self):
         return self.send(dict(method="recoverControl", args=dict(protocol=2, action="observe")))
+
     def close(self):
-        if self.p.poll() is None:
-            self.p.stdin.close(); code = self.p.wait(timeout=30)
-            if code: raise AssertionError(self.p.stderr.read()[-5000:])
-        self.p.stdout.close(); self.p.stderr.close()
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            try:
+                self.p.stdin.close()
+            except BrokenPipeError:
+                pass
+            code = self.p.wait(timeout=30)
+            assert code == 0, self.diagnostic()
+        except subprocess.TimeoutExpired as e:
+            self.p.kill()
+            self.p.wait()
+            raise AssertionError(self.diagnostic()) from e
+        finally:
+            self.p.stdout.close()
+            self.resources.close()
 
 
 READ_KEYS = ["canonicalUuid", "personalAccountChangePhase", "personalAccountChangePending",
@@ -92,10 +149,9 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
      tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh2, \
      tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as d244, \
      tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as empty:
-    hosts = []
-    try:
+    with ExitStack() as hosts:
         # K: fresh observe-first is idle with the original intake, and stays identical.
-        a = Host(fresh); hosts.append(a)
+        a = Host(fresh); hosts.callback(a.close)
         first = a.observe()
         assert first["state"] == "idle", first
         assert all(v == "absent" for v in first["nativeIntake"]["reads"].values()), first
@@ -107,7 +163,7 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         assert canonical(again["nativeIntake"]) == canonical(first["nativeIntake"]), (again, first)
         a.close()
         # K: fresh status-first is also unblocked with the same intake.
-        b = Host(fresh2); hosts.append(b)
+        b = Host(fresh2); hosts.callback(b.close)
         created = b.send(dict(method="status", args=dict(protocol=2)))
         assert "ledgerEpoch" in created, created
         after = b.observe()
@@ -118,7 +174,7 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         # K1 (a): the first open mints the fingerprint, then ordinary use waits for
         # adoption. The gateway must status-first (mint), then observe.
         seed_d244(str(Path(d244) / "campaign_control_v1.db"))
-        c = Host(d244); hosts.append(c)
+        c = Host(d244); hosts.callback(c.close)
         held = c.send(dict(method="status", args=dict(protocol=2)))
         assert held.get("code") == "BootstrapRequired", held
         seen = c.observe()
@@ -137,7 +193,7 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         c.close()
         # K2: empty file completes the typed port; originals are preserved, then a fresh ledger opens.
         (Path(empty) / "campaign_control_v1.db").write_text("")
-        e = Host(empty); hosts.append(e)
+        e = Host(empty); hosts.callback(e.close)
         early = e.send(dict(method="status", args=dict(protocol=2)))
         assert early.get("code") == "BootstrapRequired", early
         seen = e.observe()
@@ -154,15 +210,12 @@ with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
         assert "ledgerEpoch" in late, late
         e.close()
         # Crash reentry: a new process observes the approved recovery, then the ordinary ledger opens.
-        f = Host(empty); hosts.append(f)
+        f = Host(empty); hosts.callback(f.close)
         cold = f.observe()
         assert cold["state"] == "recovered" and cold["phase"] == "approved", cold
         assert cold["origin"] == "legacy_empty_exception_D228", cold
         assert canonical(cold["nativeIntake"]) == canonical(resolved["nativeIntake"]), (cold, resolved)
         opened = f.send(dict(method="status", args=dict(protocol=2)))
-        assert "ledgerEpoch" in opened, opened
+        assert "ledgerEpoch" in opened, f.diagnostic(opened)
         f.close()
         print("PASS legacy adoption host: fresh both orders idle with identical intake; D244 keep-row adoption; empty-file typed port to approval with preservation; crash reentry stays recovered")
-    finally:
-        for h in hosts:
-            h.close()

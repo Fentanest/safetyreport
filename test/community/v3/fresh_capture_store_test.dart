@@ -389,21 +389,19 @@ void main() {
         'complete': 0,
       });
       final cursors = <String>[];
-      final seen = <String>{};
+      var reachedTail = false;
       for (var run = 0; run < 10; run++) {
         final drain = await collect();
         cursors.add(
           (await store.db.query('v3_source_cursor')).single['after_id']
               as String,
         );
-        seen.addAll(drain.inputs.map((i) => i['source_report_id'] as String));
         await queue.acknowledge(drain.deliveredIds);
+        reachedTail = drain.inputs.any((input) => input['source_report_id'] == id(41));
+        if (reachedTail) break;
       }
-      // v2.7.5 fixed point: ten runs all end at 0020, never reaching 0041.
-      // The repeatable reset transition, rather than ten samples alone, explains starvation.
-      // ignore: avoid_print
-      print('T1 cursor trace=$cursors source41=${seen.contains(id(41))}');
-      expect(seen, contains(id(41)));
+      // The old reset loop ends every pass at 0020 without reaching 0041.
+      expect(reachedTail, isTrue, reason: 'cursor trace: $cursors');
     },
   );
 

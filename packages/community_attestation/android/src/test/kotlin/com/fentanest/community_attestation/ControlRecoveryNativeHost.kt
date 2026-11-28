@@ -248,7 +248,13 @@ class ControlRecoveryNativeHostFixture {
                     }
                 }catch(error:Exception) {
                     val cause=if(error is java.util.concurrent.ExecutionException)error.cause ?: error else error
-                    if(cause is FlutterException)(cause.details as? Map<*,*>)?.let {JSONObject(it)} ?: controlV2ErrorEnvelope(cause.code,lifecycle)
+                    if (cause is HostReplyTimeoutException) obj(
+                        "harnessError" to "HostReplyTimeout",
+                        "channel" to cause.channel,
+                        "method" to cause.method,
+                        "elapsedMs" to cause.elapsedMs,
+                    )
+                    else if(cause is FlutterException)(cause.details as? Map<*,*>)?.let {JSONObject(it)} ?: controlV2ErrorEnvelope(cause.code,lifecycle)
                     else controlV2ErrorEnvelope((cause as? ControlError)?.code ?: "Fault",lifecycle)
                 }
                 wire.println(response.toString());wire.flush()
@@ -299,6 +305,12 @@ class ControlRecoveryNativeHostFixture {
         var storage:com.fentanest.app_file_storage.AppFileStoragePlugin?=null
         var storageBinding:io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding?=null
     }
+    private class HostReplyTimeoutException(
+        val channel: String,
+        val method: String,
+        val elapsedMs: Long,
+    ) : RuntimeException()
+
     private class Messenger(private val capture:(JSONObject,(JSONObject?)->Unit)->Unit):BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
         override fun send(channel:String,message:ByteBuffer?){throw AssertionError("outbound")}
@@ -351,7 +363,8 @@ class ControlRecoveryNativeHostFixture {
         fun invokeOn(name:String,method:String,args:Any?):JSONObject {
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip();val responses=LinkedBlockingQueue<ByteBuffer>()
             handlers.getValue(name).onMessage(encoded){reply ->reply!!.flip();responses.add(reply)}
-            val until=System.nanoTime()+TimeUnit.SECONDS.toNanos(20)
+            val started = System.nanoTime()
+            val until = started + TimeUnit.SECONDS.toNanos(20)
             while (System.nanoTime() < until) {
                 shadowOf(Looper.getMainLooper()).idle()
                 val response = responses.poll(5, TimeUnit.MILLISECONDS) ?: continue
@@ -362,10 +375,10 @@ class ControlRecoveryNativeHostFixture {
                     else -> JSONObject().put("value", JSONObject.wrap(value) ?: JSONObject.NULL)
                 }
             }
-            // Harness budget, not a product answer: say so on stderr so a slow-but-correct product call is never
-            // mistaken for the product's own StorageWait (K2 diagnosis of the high-load golden/cut failures).
-            System.err.println("HOST_REPLY_TIMEOUT channel=$name method=$method");System.err.flush()
-            throw ControlError("StorageWait")
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started)
+            System.err.println("HOST_REPLY_TIMEOUT channel=$name method=$method elapsedMs=$elapsedMs")
+            System.err.flush()
+            throw HostReplyTimeoutException(name, method, elapsedMs)
         }
     }
 }

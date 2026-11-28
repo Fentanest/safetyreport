@@ -1703,7 +1703,7 @@ void main() {
         store: f.store,
         requireFreshSharing: () => expired
             ? gate.requireFresh(maxAge: Duration.zero)
-            : gate.requireFresh(),
+            : gate.requireFresh(maxAge: const Duration(hours: 1)),
       );
       AuthControlSharing.bind(
         service: f.sharing,
@@ -1861,7 +1861,7 @@ void main() {
             expireDuringUpload = false;
             gate.invalidate('fixture_status_expired');
           }
-          return gate.requireFresh();
+          return gate.requireFresh(maxAge: const Duration(hours: 1));
         },
       );
       AuthControlSharing.bind(
@@ -1919,8 +1919,8 @@ void main() {
       expect(account.statusCalls, before);
       expect(f.server.sent, hasLength(1));
       final refreshed = await Future.wait([
-        gate.requireFresh(),
-        gate.requireFresh(),
+        gate.requireFresh(maxAge: const Duration(hours: 1)),
+        gate.requireFresh(maxAge: const Duration(hours: 1)),
       ]);
       expect(refreshed.every((status) => status.canEnter), true);
       bearer = 'synthetic-refreshed';
