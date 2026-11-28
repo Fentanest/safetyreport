@@ -201,9 +201,18 @@ final class _Actual {
       'pinAfterAck': afterAck == null ? null : lane(afterAck!)['pendingCancel'],
       'calls': calls,
     };
-    await File(
+    final factsFile = File(
       '${Directory.systemTemp.path}/control44-actual-$scenario-facts.json',
-    ).writeAsString(jsonEncode(facts));
+    );
+    // 기본 실행에서는 TMPDIR에 남기지 않는다. 명시 요청 때만 남긴다(이슈 94).
+    if (Platform.environment['KEEP_CONTROL44_FACTS'] != '1') {
+      addTearDown(() {
+        try {
+          if (factsFile.existsSync()) factsFile.deleteSync();
+        } catch (_) {}
+      });
+    }
+    await factsFile.writeAsString(jsonEncode(facts));
     expect(disposed.complete, true, reason: disposed.reason);
     expect(bodies, 0);
     expect(await local.store.db.query('cancel_body'), isEmpty);

@@ -1025,8 +1025,18 @@ void main() {
     void armSession() {
       SyncEngine.openCommunityStoreForTest = () async => store;
       SyncEngine.projectNamespaceForTest = 'test-ns';
+      // 재시도 파일 형제 `.events-v1` 폴더까지 시험 전용 임시 폴더 안에 두어
+      // TMPDIR 바로 아래에 `sr-optlink-retry-*` 잔여를 남기지 않는다.
+      final retryDir = Directory.systemTemp.createTempSync(
+        'sr_optlink_retry_',
+      );
+      addTearDown(() {
+        try {
+          if (retryDir.existsSync()) retryDir.deleteSync(recursive: true);
+        } catch (_) {}
+      });
       SyncEngine.retryFileForTest = File(
-        '${Directory.systemTemp.path}/sr-optlink-retry-${DateTime.now().microsecondsSinceEpoch}.json',
+        '${retryDir.path}/community_capture_retry.json',
       );
     }
 
