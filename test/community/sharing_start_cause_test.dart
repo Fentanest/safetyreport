@@ -1,0 +1,495 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/campaign/control/creation_activation.dart';
+import 'package:safetyreport/community/capture/reconnect_outbox.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/screens/sharing_setup_screen.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/auth_protocol_adapter.dart';
+import 'fake_account.dart';
+
+const _baseline = bool.fromEnvironment('SHARE_START_BASELINE');
+const _official = 'fixture-official';
+const _owner = '550e8400-e29b-41d4-a716-446655440000';
+const _member = '910001';
+const _login = 'fixture-login';
+const _oldConnection = 'fixture-old-connection';
+const _firstShareKey = 'sharing_first_job_confirmation_v1';
+const _failure = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+const _newDialog = '이 휴대폰으로 공유를 옮길까요?';
+const _oldDialog = '다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?';
+
+Future<void> _until(WidgetTester tester, bool Function() done) async {
+  for (var attempt = 0; attempt < 200; attempt++) {
+    await tester.pump();
+    if (done()) return;
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+  }
+  fail(
+    'Visible text: ${tester.widgetList<Text>(find.byType(Text)).map((text) => text.data).join(' / ')}',
+  );
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfiNoIsolate;
+
+  const storage = FlutterSecureStorage();
+  late Directory directory;
+  late CommunityStore store;
+  late CommunityAuthService auth;
+  late CommunityGate gate;
+  late FakeAccountServer server;
+  late List<Map<String, dynamic>> diagnostics;
+  late int startCalls;
+
+  setUp(() async {
+    directory = await Directory.systemTemp.createTemp('sharing-start-cause-');
+    await databaseFactory.setDatabasesPath(directory.path);
+    store = await CommunityStore.open(scopeRoot: '${directory.path}/scope');
+    await store.setMeta('local_dataset_id', 'fixture-dataset');
+    await store.setMeta('db_incarnation', 'fixture-incarnation');
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: _official,
+      AppPrefsKeys.sharingSelected: true,
+    });
+    FlutterSecureStorage.setMockInitialValues({});
+    auth = CommunityAuthService(
+      config: testAuthConfig(),
+      client: MockClient((_) async => fail('unexpected auth request')),
+    );
+    diagnostics = [];
+    startCalls = 0;
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = (line) {
+      diagnostics.add(
+        jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+            as Map<String, dynamic>,
+      );
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    SharingScope.install(SharingStatusService(store: store));
+  });
+
+  tearDown(() async {
+    gate.dispose();
+    await gate.idleForTest();
+    server.client.close();
+    SharingScope.resetForTest();
+    await CommunityStore.closeForTest(store.path);
+    await directory.delete(recursive: true);
+  });
+
+  Future<void> prepare({required String? login, String? connection}) async {
+    await storage.write(
+      key: CommunityAuthService.sessionKey,
+      value: jsonEncode({
+        'v': 1,
+        'state': 'active',
+        'access_token': 'fixture-access',
+        'refresh_token': 'fixture-refresh',
+        'expires_at':
+            DateTime.now()
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch ~/
+            1000,
+        'user_id': _owner,
+        'kakao_id': _member,
+        'connected_at': '2026-10-21T01:00:00Z',
+        'login_instance': ?login,
+      }),
+    );
+    final fingerprint = (await auth.sessionFingerprint())!;
+    if (connection != null) {
+      await storage.write(
+        key: CommunityGate.connectionStorageKey,
+        value: jsonEncode({
+          'v': 1,
+          'connection_id': _oldConnection,
+          'connection_secret': 'fixture-secret',
+          'dataset_key': datasetKeyForOfficialId(_official),
+          'writer_epoch': 3,
+        }),
+      );
+    }
+    server = FakeAccountServer(
+      status: () =>
+          statusJson(fingerprint: fingerprint)
+            ..['connection'] = connection == null
+                ? null
+                : {
+                    'status': connection,
+                    if (connection == 'active') ...{
+                      'bound_to_current_session': true,
+                      'connection_id': _oldConnection,
+                      'writer_epoch': 3,
+                    },
+                  },
+    )..conflictUnlessTakeover = true;
+    await auth.load();
+    gate = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => _official,
+      checkDataOwner: ownerOk,
+      deviceLabel: () => 'fixture-phone',
+    );
+  }
+
+  final confirm = find.byKey(const Key('sharingRecoveryConfirm'));
+  final transfer = find.text(_baseline ? _oldDialog : _newDialog);
+
+  Future<void> open(WidgetTester tester, {bool interactive = false}) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SharingSetupScreen(
+          auth: auth,
+          gate: gate,
+          store: store,
+          officialUsername: _official,
+          dbOwner: () async => _member,
+          proofBuilder: (_) async => fail('existing consent needs no proof'),
+          starter: (_, {required reason}) async {
+            startCalls++;
+            return null;
+          },
+        ),
+      ),
+    );
+    if (interactive) {
+      final intro = find.text('공유 설정 계속하기');
+      await _until(tester, () => intro.evaluate().isNotEmpty);
+      await tester.ensureVisible(intro);
+      await tester.tap(intro);
+    }
+    await _until(tester, () => confirm.evaluate().isNotEmpty);
+    await tester.ensureVisible(confirm);
+    await tester.pump();
+  }
+
+  void expectBlockedWriter(String code) {
+    expect(
+      (
+        gate.canEnter,
+        gate.writerConnectionDelayed,
+        gate.writerConnectionBlockCode,
+        gate.writerSuperseded,
+        gate.hasConfirmedCaptureWriter,
+        gate.notice,
+      ),
+      (true, false, code, true, false, null),
+    );
+  }
+
+  Iterable<Map<String, dynamic>> events(String event, {String? stage}) =>
+      diagnostics.where(
+        (entry) =>
+            entry['event'] == event &&
+            (stage == null || entry['stage'] == stage),
+      );
+
+  for (final overlapping in [false, true]) {
+    testWidgets(
+      overlapping
+          ? 'S20: a queued ordinary refresh consumes explicit start and hides transfer'
+          : 'S20: a superseded connection with another active writer offers transfer without overlap',
+      (tester) async {
+        installAuthProtocolAdapter();
+        addTearDown(clearAuthProtocolAdapter);
+        await prepare(login: _login, connection: 'superseded');
+        expect(auth.state.value.phase, CommunityAccountPhase.connected);
+        await open(tester);
+        final beforeStart = server.statusCalls;
+        if (overlapping) {
+          final releaseStatus = Completer<void>();
+          server.statusDelay = releaseStatus.future;
+          final ordinary = gate.refreshNow();
+          await _until(tester, () => server.statusCalls == beforeStart + 1);
+          bool? queuedRead;
+          final queued = gate.refreshAfterChange().then((read) {
+            queuedRead = read;
+          });
+          try {
+            await tester.tap(confirm);
+            if (!_baseline) {
+              String? intent;
+              var reading = false;
+              await _until(tester, () {
+                if (intent != null) return true;
+                if (!reading) {
+                  reading = true;
+                  unawaited(
+                    store.meta(_firstShareKey).then((value) {
+                      intent = value;
+                      reading = false;
+                    }),
+                  );
+                }
+                return false;
+              });
+            }
+            await tester.pump();
+          } finally {
+            releaseStatus.complete();
+          }
+          await _until(tester, () => queuedRead != null);
+          await Future.wait([ordinary, queued]);
+          expect(queuedRead, isTrue);
+        } else {
+          await tester.tap(confirm);
+        }
+
+        final hitsSilentFailure = overlapping && !_baseline;
+        await _until(
+          tester,
+          () => (hitsSilentFailure ? find.text(_failure) : transfer)
+              .evaluate()
+              .isNotEmpty,
+        );
+        expect(gate.lastStatus?.connection?['status'], 'superseded');
+        expect(gate.lastStatus?.consentGrantId, 'grant-1');
+        expect(server.count('/consent'), 0);
+        expect(startCalls, 0);
+        expect(events('shareStart'), isEmpty);
+        if (hitsSilentFailure || _baseline) {
+          expectBlockedWriter('connection_superseded');
+          expect(gate.writerConflict, isNull);
+          expect(server.registerTakeovers, isEmpty);
+          expect(server.statusCalls - beforeStart, overlapping ? 2 : 1);
+        } else {
+          expectBlockedWriter('writer_conflict');
+          expect(gate.writerConflict, isNotNull);
+          expect(server.registerTakeovers, [false]);
+        }
+        if (hitsSilentFailure) {
+          expect(transfer, findsNothing);
+          await tester.tap(confirm);
+          await _until(tester, () => transfer.evaluate().isNotEmpty);
+          expect(server.registerTakeovers, [false]);
+          expect(gate.writerConflict, isNotNull);
+        }
+        await tester.tap(find.text('취소'));
+        await tester.pumpAndSettle();
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final malformedIntent in [false, true]) {
+    testWidgets(
+      malformedIntent
+          ? 'S20 active writer: malformed reconnect intent is reported as superseded'
+          : 'S20 active writer: SQLite context activation failure is reported as superseded',
+      (tester) async {
+        installAuthProtocolAdapter();
+        addTearDown(clearAuthProtocolAdapter);
+        await prepare(login: _login, connection: 'active');
+        await prepareReconnectOutbox(
+          store,
+          fingerprint: await auth.sessionFingerprint(),
+          consentGrantId: 'grant-1',
+          stored: {
+            'dataset_key': datasetKeyForOfficialId(_official),
+            'connection_id': _oldConnection,
+          },
+          current: () {},
+        );
+        final validIntent = await store.meta(reconnectOutboxKey);
+        expect(validIntent, isNotNull);
+        // A marker for the current connection can survive a healthy refresh.
+        await tester.runAsync(gate.refreshNow);
+        expect(gate.writerSuperseded, isFalse);
+        expect(await store.activeContext(), isNotNull);
+        expect(await store.meta(reconnectOutboxKey), validIntent);
+
+        if (malformedIntent) {
+          await store.setMeta(reconnectOutboxKey, '{');
+          await expectLater(
+            recoverReconnectedOutbox(
+              store,
+              projectNamespace: 'fixture-namespace',
+              current: () {},
+            ),
+            throwsFormatException,
+          );
+        } else {
+          // Fail the real INSERT in setContext, leaving reads and deactivation usable.
+          await store.db.execute('''
+CREATE TRIGGER fixture_activation_fault BEFORE INSERT ON context
+WHEN NEW.state = 'active'
+BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
+''');
+          await expectLater(
+            store.setContext({}),
+            throwsA(isA<DatabaseException>()),
+          );
+        }
+
+        await tester.runAsync(gate.refreshNow);
+        expect(gate.writerSuperseded, isTrue);
+        await open(tester);
+        final beforeStart = server.statusCalls;
+        for (var attempt = 1; attempt <= 2; attempt++) {
+          await tester.tap(confirm);
+          final result = _baseline ? transfer : find.text(_failure);
+          await _until(tester, () => result.evaluate().isNotEmpty);
+          expect(gate.lastStatus?.connection?['status'], 'active');
+          expect(
+            gate.lastStatus?.connection?['bound_to_current_session'],
+            true,
+          );
+          final statusRequest = server.requests.lastWhere(
+            (request) => request.url.path.endsWith('/status'),
+          );
+          expect(jsonDecode(statusRequest.body), {
+            'protocol': 1,
+            'connection_id': _oldConnection,
+          });
+          expect(gate.writerConflict, isNull);
+          expect(
+            (
+              gate.canEnter,
+              gate.writerConnectionDelayed,
+              gate.writerConnectionBlockCode,
+              gate.writerSuperseded,
+              gate.hasConfirmedCaptureWriter,
+              gate.notice,
+            ),
+            (true, true, null, true, false, null),
+          );
+          final sharing = assembleSharingStatus(
+            requireFreshSharing: gate.requireFreshSharing,
+            store: store,
+          );
+          expect((await sharing.check()).server, SharingServerDecision.denied);
+          expect(
+            (await store.context())?['inactive_reason'],
+            'writer:reconnect_failed',
+          );
+          final prefs = await SharedPreferences.getInstance();
+          expect(
+            prefs.getBool(UserActionNotifier.prefsWriterSuperseded),
+            isTrue,
+          );
+          expect(
+            await store.meta(reconnectOutboxKey),
+            malformedIntent ? '{' : validIntent,
+          );
+          expect(server.statusCalls - beforeStart, attempt);
+          expect(server.count('/connections-rebind'), 0);
+          expect(server.count('/consent'), 0);
+          expect(server.registerTakeovers, isEmpty);
+          expect(startCalls, 0);
+          expect(events('shareStart'), isEmpty);
+          if (_baseline) {
+            await tester.tap(find.text('취소'));
+            await tester.pumpAndSettle();
+          } else {
+            expect(transfer, findsNothing);
+          }
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+
+  for (final login in [null, _login]) {
+    testWidgets(
+      login == null
+          ? 'K20: failed auth installation leaves an otherwise usable legacy session without a login instance'
+          : 'K20 control: the same auth installation failure with a login instance reaches the gate',
+      (tester) async {
+        const reason = 'legacy_read_malformed';
+        const installCode = 'bootstrap_$reason';
+        AuthCommitFenceBindings.productBootstrap = () async {
+          // Inject the failure after the native/legacy-adoption boundary.
+          // The product lifecycle, session reader and screen remain real.
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.bootstrap,
+            RuntimeDiagStage.error,
+            code: reason,
+            error: const CreationActivationRefused(reason),
+          );
+          throw const AuthFenceWait(installCode);
+        };
+        addTearDown(() => AuthCommitFenceBindings.productBootstrap = null);
+        await prepare(login: login);
+        expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+        expect(events('bootstrap', stage: 'error').single['code'], reason);
+        expect(events('authInstall', stage: 'error').single['code'], 'other');
+        expect(
+          events('authRecovery', stage: 'observed').single['code'],
+          'other',
+        );
+        expect(
+          events('authRecovery', stage: 'observed').single['code_ref'],
+          events('authInstall', stage: 'error').single['code_ref'],
+        );
+        final session = (await auth.externalAuthSession())!;
+        expect(
+          (session.usable, session.ownerId, session.loginInstance),
+          (true, _owner, login),
+        );
+        expect(await auth.sessionUserId(), _owner);
+        expect(await auth.workLogIdentity(), isNotNull);
+        await open(tester, interactive: true);
+        expect(auth.state.value.phase, CommunityAccountPhase.connected);
+        final shouldFailBeforeGate = login == null && !_baseline;
+        final statusCalls = server.statusCalls;
+        await tester.tap(confirm);
+        await _until(
+          tester,
+          () =>
+              (shouldFailBeforeGate
+                      ? find.text('$_failure (sharing_scope_changed)')
+                      : transfer)
+                  .evaluate()
+                  .isNotEmpty,
+        );
+        expect(server.count('/consent'), 0);
+        expect(startCalls, 0);
+        if (shouldFailBeforeGate) {
+          final error = events('shareStart', stage: 'error').single;
+          expect(
+            (error['code'], error['phase']),
+            ('sharing_scope_changed', 'share_start_gate'),
+          );
+          expect(server.statusCalls, statusCalls);
+          expect(server.registerTakeovers, isEmpty);
+          expect(transfer, findsNothing);
+        } else {
+          expect(server.statusCalls, statusCalls + 1);
+          expect(server.registerTakeovers, [false]);
+          expect(gate.writerConflict, isNotNull);
+          await tester.tap(find.text('취소'));
+          await tester.pumpAndSettle();
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+  }
+}
