@@ -32,7 +32,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import '../auth/auth_commit_fence.dart'
-    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
+    show AuthCommitFence, AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -2199,7 +2199,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     String? retryWriterScope,
     bool startSharing = false,
-  }) {
+  }) async {
+    AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) return pending;
 
@@ -2232,6 +2233,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     bool startSharing = false,
   }) async {
+    AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) {
       try {
