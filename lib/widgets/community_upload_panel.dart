@@ -78,6 +78,11 @@ class CommunityPanelData {
     this.controlUntil,
     this.controlReason,
     this.lastRequest,
+    this.isV3 = false,
+    this.normalUploadRunning = false,
+    this.normalNextRetryAt,
+    this.receiptCheckAt,
+    this.receiptWaitingCount = 0,
   });
 
   final bool clientMode;
@@ -114,15 +119,86 @@ class CommunityPanelData {
   final String? controlUntil;
   final String? controlReason;
   final String? lastRequest;
+
+  /// 일반 전송(자동·수동 보내기)이 V3 경로인지. 백엔드 연결 전에는 기본값(false).
+  final bool isV3;
+
+  /// 자동·일반 전송이 지금 실제로 진행 중인지.
+  final bool normalUploadRunning;
+
+  /// 일반 전송의 실제 다음 보내기 예정 시각(UTC ISO). 없으면 확정 정지 또는 무예정.
+  final String? normalNextRetryAt;
+
+  /// 이미 보낸 신고의 저장 확인 예정 시각(UTC ISO).
+  final String? receiptCheckAt;
+
+  /// 이미 보낸 신고 중 저장 확인을 기다리는 건수.
+  final int receiptWaitingCount;
+}
+
+/// 화면 숨김·위젯 해제로 진행 중 조회를 끝내기 전에 멈췄다. 호스트가 조용히 무시한다.
+class PanelLoadCancelled implements Exception {
+  const PanelLoadCancelled();
+}
+
+/// 일반 전송이 확정 정지된 결과(다시 시도 예정이 없으면 멈춤으로 본다).
+const _definiteStopResults = {
+  'needs_consent',
+  'consent_required',
+  'writer_superseded',
+  'ownership_blocked',
+  'blocked_gate',
+  'offline',
+  'failed',
+};
+
+/// 잠시 뒤 다시 시도하는 일시 대기 결과.
+const _transientResults = {
+  'busy_other_run',
+  'cooldown',
+  'deferred',
+  'not_due',
+  'more_pending',
+};
+
+/// 기록된 최근 활동 시각(못 보낸 첫 신고·마지막 완료·마지막 저장 확인) 중 가장 최근.
+DateTime? _latestPanelActivity(CommunityPanelData data) {
+  DateTime? latest;
+  for (final raw in [
+    data.oldestUnsentAt,
+    data.lastFinishedAt,
+    data.lastCentralAckAt,
+  ]) {
+    if (raw == null) continue;
+    final parsed = DateTime.tryParse(raw)?.toUtc();
+    if (parsed == null) continue;
+    if (latest == null || parsed.isAfter(latest)) latest = parsed;
+  }
+  return latest;
+}
+
+/// 오래 멈춤: 보낼 신고가 있는데 활성 전송이 아니고 확정 정지·일시 대기가 아니며,
+/// 기록된 최근 활동이 15분 이상 없다.
+bool _panelStalled(CommunityPanelData data, DateTime nowUtc) {
+  if (data.pending <= 0 || data.normalNextRetryAt != null) return false;
+  if (data.controlState == 'cooling_down') return false;
+  if (_definiteStopResults.contains(data.lastResult)) return false;
+  if (_transientResults.contains(data.lastResult)) return false;
+  final latest = _latestPanelActivity(data);
+  if (latest == null) return false;
+  return nowUtc.difference(latest) >= const Duration(minutes: 15);
 }
 
 /// 패널 데이터 로드 (게이트 불필요 — 로컬 개수만 읽는다).
 Future<CommunityPanelData> loadCommunityPanelData({
   CommunityServerUploadClient? serverClient,
   SharingStatusService? sharing,
+  bool Function()? isCancelled,
 }) async {
+  bool cancelled() => isCancelled?.call() ?? false;
   try {
     final prefs = await SharedPreferences.getInstance();
+    if (cancelled()) throw const PanelLoadCancelled();
     await prefs.reload();
     final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
     if (mode != AppMode.standalone) {
@@ -138,7 +214,9 @@ Future<CommunityPanelData> loadCommunityPanelData({
       gate: CommunityWiring.gateCheck(),
       sharing: sharing,
     );
+    if (cancelled()) throw const PanelLoadCancelled();
     final status = await uploader.uploadStatus();
+    if (cancelled()) throw const PanelLoadCancelled();
     return CommunityPanelData(
       clientMode: false,
       rawBackfill: await RawBackfillRuntime.status(),
@@ -167,6 +245,8 @@ Future<CommunityPanelData> loadCommunityPanelData({
       controlReason: status.controlReason,
       lastRequest: status.lastRequest,
     );
+  } on PanelLoadCancelled {
+    rethrow;
   } catch (e) {
     return CommunityPanelData(clientMode: false, error: '$e');
   }
@@ -294,6 +374,7 @@ class CommunityUploadPanelHost extends StatefulWidget {
     this.serverClient,
     required this.sharing,
     this.loader = loadCommunityPanelData,
+    this.cancellableLoader,
     this.recover,
     this.restart,
   });
@@ -312,16 +393,37 @@ class CommunityUploadPanelHost extends StatefulWidget {
   })
   loader;
 
+  /// 취소 토큰을 받는 조회. 백엔드 연결·위젯 시험에서 진행 중 조회 취소를 직접
+  /// 전달·검증한다. 비우면 기존 [loader]를 쓴다(호환 유지).
+  final Future<CommunityPanelData> Function({
+    CommunityServerUploadClient? serverClient,
+    bool Function()? isCancelled,
+  })?
+  cancellableLoader;
+
   @override
   State<CommunityUploadPanelHost> createState() =>
       _CommunityUploadPanelHostState();
 }
 
-class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
+class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
+    with WidgetsBindingObserver {
   CommunityPanelData? _data;
   var _running = false;
   String? _notice;
   Timer? _refresh;
+
+  /// 단일 진행 조회: true면 조회가 실행 중이다. 실행 중 온 요청은 [_reloadQueued]에 둔다.
+  var _loading = false;
+  var _reloadQueued = false;
+
+  /// 조회 식별자. 숨김·해제로 취소된 조회는 [_cancelledLoads]에 남아 뒤늦게 돌아와도
+  /// setState·타이머 재예약을 하지 않는다.
+  var _loadSeq = 0;
+  final _cancelledLoads = <int>{};
+
+  /// 화면이 보이는지. 숨김(TickerMode 끔·백그라운드) 동안에는 자동 갱신을 돌리지 않는다.
+  var _visible = true;
 
   SharingRestartService get _restart =>
       widget.restart ?? SharingRestartService.instance;
@@ -329,6 +431,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _restart.loadStartup();
     RawBackfillRuntime.changed.addListener(_onBackfillChanged);
     _reload();
@@ -336,24 +439,114 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     RawBackfillRuntime.changed.removeListener(_onBackfillChanged);
     _refresh?.cancel();
+    _refresh = null;
+    if (_loading) _cancelledLoads.add(_loadSeq);
+    _reloadQueued = false;
     super.dispose();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final visible = TickerMode.valuesOf(context).enabled;
+    if (visible == _visible) return;
+    if (visible) {
+      _visible = true;
+      _requestReload();
+    } else {
+      _hide();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        // 이미 읽은 내용은 지우지 않고 유지한 채 새 상태를 요청한다.
+        _visible = true;
+        _requestReload();
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+        _hide();
+      case AppLifecycleState.inactive:
+      case AppLifecycleState.detached:
+        break;
+    }
+  }
+
+  /// 화면이 가려졌다: 예약 타이머를 멈추고 진행 중 조회에 취소 표시를 남긴다.
+  void _hide() {
+    _visible = false;
+    _refresh?.cancel();
+    _refresh = null;
+    if (_loading) _cancelledLoads.add(_loadSeq);
+    _reloadQueued = false;
   }
 
   /// A marker change reloads the card (event based); there is no fixed-rate polling.
   void _onBackfillChanged() {
+    if (_loading) {
+      // 조회가 실행 중이면 겹쳐 시작하지 않고 끝나면 딱 1번만 다시 조회한다.
+      _reloadQueued = true;
+      return;
+    }
     if (_refresh?.isActive ?? false) return;
     _refresh = Timer(const Duration(seconds: 1), () => unawaited(_reload()));
   }
 
-  /// Only while something is in progress does the card re-read by itself, every 10 seconds
-  /// (the Client card asks the PC, so it never polls).
-  bool _inProgress(CommunityPanelData data) {
-    if (data.clientMode || data.error != null) return false;
+  void _requestReload() {
+    if (!mounted || !_visible) return;
+    if (_loading) {
+      _reloadQueued = true;
+      return;
+    }
+    unawaited(_reload());
+  }
+
+  /// 자동 재조회 간격. 활성 전송·원문 보충 활성 상태는 10초, 일시 대기는 예정까지
+  /// 남은 시간(최소 10초·최대 60초, 예정 없으면 30초), 오래 멈춤은 재조회 안 함.
+  Duration? _nextRefreshDelay(CommunityPanelData data) {
+    if (data.clientMode || data.error != null) return null;
+    if (_running || data.normalUploadRunning) {
+      return const Duration(seconds: 10);
+    }
     const active = {'listing', 'filling', 'uploading', 'waiting_optimize'};
-    return _running || data.pending > 0 ||
-        active.contains(data.rawBackfill?['state']);
+    if (active.contains(data.rawBackfill?['state'])) {
+      return const Duration(seconds: 10);
+    }
+    if (data.pending > 0) {
+      if (data.normalNextRetryAt == null &&
+          _definiteStopResults.contains(data.lastResult)) {
+        return null;
+      }
+      if (_panelStalled(data, DateTime.now().toUtc())) return null;
+      if (data.controlState == 'cooling_down' ||
+          data.normalNextRetryAt != null ||
+          _transientResults.contains(data.lastResult)) {
+        final nowUtc = DateTime.now().toUtc();
+        DateTime? target;
+        for (final raw in [data.controlUntil, data.normalNextRetryAt]) {
+          if (raw == null) continue;
+          final parsed = DateTime.tryParse(raw)?.toUtc();
+          if (parsed == null || !parsed.isAfter(nowUtc)) continue;
+          if (target == null || parsed.isBefore(target)) target = parsed;
+        }
+        if (target == null) return const Duration(seconds: 30);
+        final wait = target.difference(nowUtc);
+        if (wait <= const Duration(seconds: 10)) {
+          return const Duration(seconds: 10);
+        }
+        if (wait >= const Duration(seconds: 60)) {
+          return const Duration(seconds: 60);
+        }
+        return wait;
+      }
+      return const Duration(seconds: 10);
+    }
+    return null;
   }
 
   /// 지금 판정. 처음엔 위젯 값, 앱 안 회복 뒤에는 설치된 값을 다시 읽는다.
@@ -461,19 +654,61 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
     }
   }
 
+  Future<CommunityPanelData> _loadData({
+    required bool Function() isCancelled,
+  }) {
+    final cancellable = widget.cancellableLoader;
+    if (cancellable != null) {
+      return cancellable(
+        serverClient: widget.serverClient,
+        isCancelled: isCancelled,
+      );
+    }
+    if (widget.loader == loadCommunityPanelData) {
+      return loadCommunityPanelData(
+        serverClient: widget.serverClient,
+        sharing: _serviceForUploader,
+        isCancelled: isCancelled,
+      );
+    }
+    return widget.loader(serverClient: widget.serverClient);
+  }
+
   Future<void> _reload() async {
-    final data = await (widget.loader == loadCommunityPanelData
-        ? loadCommunityPanelData(
-            serverClient: widget.serverClient,
-            sharing: _serviceForUploader,
-          )
-        : widget.loader(serverClient: widget.serverClient));
-    if (!mounted) return;
-    setState(() => _data = data);
-    _refresh?.cancel();
-    _refresh = _inProgress(data)
-        ? Timer(const Duration(seconds: 10), () => unawaited(_reload()))
-        : null;
+    if (_loading) {
+      _reloadQueued = true;
+      return;
+    }
+    _loading = true;
+    final seq = ++_loadSeq;
+    bool cancelled() => _cancelledLoads.contains(seq) || !mounted;
+    try {
+      final data = await _loadData(isCancelled: cancelled);
+      // 취소됐거나 화면이 가려진 채 돌아온 조회는 버린다.
+      if (cancelled() || !_visible) return;
+      if (!mounted) return;
+      setState(() => _data = data);
+      _refresh?.cancel();
+      final delay = _nextRefreshDelay(data);
+      _refresh = delay == null
+          ? null
+          : Timer(delay, () => unawaited(_reload()));
+    } on PanelLoadCancelled {
+      // 숨김·해제로 멈춘 조회는 조용히 버린다.
+      return;
+    } catch (_) {
+      if (cancelled()) return;
+      rethrow;
+    } finally {
+      _cancelledLoads.remove(seq);
+      _loading = false;
+      if (_reloadQueued) {
+        _reloadQueued = false;
+        if (mounted && _visible) {
+          await _reload();
+        }
+      }
+    }
   }
 
   Future<void> _uploadNow() async {
@@ -503,7 +738,34 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   @override
   Widget build(BuildContext context) {
     final data = _data;
-    if (data == null) return const SizedBox.shrink();
+    if (data == null) {
+      // 첫 조회가 끝나기 전에도 카드 틀을 먼저 그려 화면·접근성에서 사라지지 않게 한다.
+      return Semantics(
+        label: '공유 상태',
+        child: Card(
+          margin: EdgeInsets.zero,
+          child: ExpansionTile(
+            initiallyExpanded: true,
+            leading: const Icon(Icons.cloud_upload_outlined),
+            title: const Text('공유 상태'),
+            subtitle: const Text('공유 상태를 확인하고 있어요'),
+            children: [
+              Semantics(
+                liveRegion: true,
+                label: '공유 상세 상태',
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: Text(
+                    '공유 상태를 확인하고 있어요',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     return Column(
       children: [
         if (!data.clientMode) const DeletionRetryNoticeHost(),
@@ -597,6 +859,7 @@ class CommunityUploadPanel extends StatelessWidget {
     this.sharingEnabled = false,
     this.isBatteryIgnored,
     this.requestBatteryIgnore,
+    this.now,
   });
 
   final CommunityPanelData data;
@@ -608,6 +871,9 @@ class CommunityUploadPanel extends StatelessWidget {
 
   /// 호스트가 전달하는 공유 판정 서비스의 설치 여부.
   final bool sharingEnabled;
+
+  /// 시험 주입용 현재 시각. 비우면 지금(UTC)을 쓴다.
+  final DateTime Function()? now;
 
   /// 시험 주입용 배터리 제외 확인·요청. 비우면 안내 위젯이 제품 경로
   /// ([PermissionService])를 쓴다.
@@ -725,20 +991,47 @@ class CommunityUploadPanel extends StatelessWidget {
 
   int get _needsCheck => data.blocked + data.deadLetter + data.quarantined;
 
+  DateTime get _nowUtc => (now?.call() ?? DateTime.now().toUtc()).toUtc();
+
   String _summaryTitle() => data.clientMode ? '공유(서버)' : '공유 상태';
 
   String _summarySubtitle({required bool syncing}) {
     if (data.error != null) return '공유 상태를 불러오지 못했어요';
     if (!data.countsAreReports) {
-      return running ? '신고를 보내고 있어요' : '공유할 신고는 보낼 때 확인해요';
+      return (running || data.normalUploadRunning)
+          ? '신고를 보내고 있어요'
+          : '공유할 신고는 보낼 때 확인해요';
     }
-    if (data.authRequired > 0) return '카카오 계정 로그인이 필요해요';
-    if (_needsCheck > 0 || data.unreadSources > 0) return '확인이 필요한 신고가 있어요';
-    if (data.controlState == 'cooling_down') return '서버가 잠시 요청을 받지 못해 기다려요';
-    if (running) return '신고를 보내고 있어요';
+    if (data.authRequired > 0 ||
+        (data.pending > 0 &&
+            !running &&
+            !data.normalUploadRunning &&
+            (data.lastResult == 'needs_auth' ||
+                data.lastResult == 'auth_required'))) {
+      return '카카오 계정 로그인이 필요해요';
+    }
+    if (_needsCheck > 0 || data.unreadSources > 0) {
+      return '확인이 필요한 신고가 있어요';
+    }
+    if (data.controlState == 'cooling_down') {
+      return '서버가 잠시 요청을 받지 못해 기다려요';
+    }
+    // 일반 전송이 진행 중이면 원문 보충이 멈춤·대기여도 전송 중을 먼저 보인다.
+    if (running || data.normalUploadRunning) return '신고를 보내고 있어요';
+    if (data.pending > 0 &&
+        data.normalNextRetryAt == null &&
+        _definiteStopResults.contains(data.lastResult)) {
+      return runMessage(data.lastResult!);
+    }
+    if (data.pending > 0 &&
+        data.normalNextRetryAt == null &&
+        _panelStalled(data, _nowUtc)) {
+      return '신고 보내기가 멈춰 있어요';
+    }
+    if (data.pending > 0) return '보내기 대기 ${data.pending}건';
+    // 보낼 신고가 없을 때만 원문 보충 상태를 보인다.
     final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
     if (progress.isNotEmpty) return progress;
-    if (data.pending > 0) return '보내기 대기 ${data.pending}건';
     return '보내기 대기 없음';
   }
 
@@ -759,10 +1052,41 @@ class CommunityUploadPanel extends StatelessWidget {
           '마지막 저장 확인: ${kstLabel(data.lastCentralAckAt)} (한국 시간)',
       ];
     }
+    final uploading = running || data.normalUploadRunning;
+    final lines = <String>[];
+    if (uploading) lines.add('신고를 보내고 있어요');
+    lines.add('보내기 대기 ${data.pending}건');
+    if (data.pending > 0 &&
+        data.normalNextRetryAt == null &&
+        _definiteStopResults.contains(data.lastResult)) {
+      lines.add(runMessage(data.lastResult!));
+    } else if (data.pending > 0 &&
+        data.normalNextRetryAt == null &&
+        _panelStalled(data, _nowUtc)) {
+      lines.add('신고 보내기가 오래 멈춰 있어요. 지금 공유를 눌러 다시 시도해 주세요.');
+    }
+    if (data.isV3) {
+      // V3에서는 일반 전송 예정과 저장 확인 예정을 구분하고, 예전 '다음 시도'와 섞지 않는다.
+      if (data.normalNextRetryAt != null) {
+        lines.add('다음 보내기 예정: ${kstLabel(data.normalNextRetryAt)} (한국 시간)');
+      }
+      if (data.receiptCheckAt != null) {
+        lines.add(
+          '이미 보낸 신고 저장 확인 예정: ${kstLabel(data.receiptCheckAt)} (한국 시간)',
+        );
+      }
+    } else {
+      if (data.nextRetryAt != null) {
+        lines.add('다음 시도: ${kstLabel(data.nextRetryAt)} (한국 시간)');
+      }
+    }
     final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
+    if (progress.isNotEmpty) {
+      // 일반 전송이 있거나 대기 건이 있으면 원문 보충과 구분해 표시한다.
+      lines.add(uploading || data.pending > 0 ? '이전 신고 내용 확인: $progress' : progress);
+    }
     return [
-      '보내기 대기 ${data.pending}건',
-      if (progress.isNotEmpty) progress,
+      ...lines,
       if (data.storageUnconfirmed > 0) '저장 여부 확인 필요 ${data.storageUnconfirmed}건',
       if (_needsCheck > data.storageUnconfirmed)
         '확인이 필요한 신고 ${_needsCheck - data.storageUnconfirmed}건',
@@ -771,8 +1095,6 @@ class CommunityUploadPanel extends StatelessWidget {
       if (data.authRequired > 0) '로그인이 필요한 신고 ${data.authRequired}건',
       if (data.controlState == 'cooling_down' && data.controlUntil != null)
         '다시 보내는 때: ${kstLabel(data.controlUntil)} (한국 시간)',
-      if (data.nextRetryAt != null)
-        '다음 시도: ${kstLabel(data.nextRetryAt)} (한국 시간)',
       if (data.lastCentralAckAt != null)
         '마지막 저장 확인: ${kstLabel(data.lastCentralAckAt)} (한국 시간)',
     ];
