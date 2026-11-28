@@ -3,8 +3,9 @@ part of 'legacy_adoption_intake.dart';
 enum ReconfirmationLocalFailure { account, pending, evidence }
 
 final class ReconfirmationLocalRejected implements Exception {
-  const ReconfirmationLocalRejected(this.reason);
+  const ReconfirmationLocalRejected(this.reason, [this.diagnostic]);
   final ReconfirmationLocalFailure reason;
+  final ReconfirmationReason? diagnostic;
 }
 
 final class ReconfirmationLocalSnapshot {
@@ -165,7 +166,8 @@ Object _reconfirmationIngestEvidence(String raw) {
 
 Never _noReconfirmation([
   ReconfirmationLocalFailure reason = ReconfirmationLocalFailure.evidence,
-]) => throw ReconfirmationLocalRejected(reason);
+  ReconfirmationReason? diagnostic,
+]) => throw ReconfirmationLocalRejected(reason, diagnostic);
 
 /// External creation slot tied to this approval's immutable D370 owner digest.
 final class ReconfirmationProgress {
@@ -182,18 +184,22 @@ final class ReconfirmationProgress {
     String shared, {
     String? scopeRoot,
   }) async {
+    Never invalidRecord() => _noReconfirmation(
+      ReconfirmationLocalFailure.evidence,
+      ReconfirmationReason.creationRecord,
+    );
     final read = await creationRecordRead(shared, scopeRoot: scopeRoot);
     if (read is CreationRecordAbsent) {
       return ReconfirmationProgress._(approved, null);
     }
-    if (read is! CreationRecordPresent) _noReconfirmation();
+    if (read is! CreationRecordPresent) invalidRecord();
     final record = read.record;
     final raw = record['intakeEvidence'];
     if (raw is! String ||
         record['logicalStore'] != shared ||
         record['installationId'] != approved.subject['installation'] ||
         record['creator'] != 'legacy-adoption') {
-      _noReconfirmation();
+      invalidRecord();
     }
     final envelope = decodeD370OwnerEnvelope(jsonDecode(raw));
     final owner = envelope['owner'] as Map;
@@ -202,7 +208,7 @@ final class ReconfirmationProgress {
         owner['incarnation'] != approved.subject['db_incarnation'] ||
         envelope['operationId'] != record['creationOperationId'] ||
         envelope['dbUuid'] != record['dbUuid']) {
-      _noReconfirmation();
+      invalidRecord();
     }
     if (const {'ACTIVATING', 'ACTIVATED'}.contains(record['phase'])) {
       final binding = NeverBoundLedgerBinding.fromRecordValue(
@@ -210,20 +216,24 @@ final class ReconfirmationProgress {
       );
       if (binding.creationOperationId != record['creationOperationId'] ||
           binding.dbUuid != record['dbUuid']) {
-        _noReconfirmation();
+        invalidRecord();
       }
     }
     return ReconfirmationProgress._(approved, record);
   }
 
   void checkCreationSql(Map<String, String> meta) {
+    Never invalidReceipt() => _noReconfirmation(
+      ReconfirmationLocalFailure.evidence,
+      ReconfirmationReason.creationReceipt,
+    );
     final raw = meta['creation_receipt'];
     final initial = record.subject['db_incarnation'];
     final found = meta['db_incarnation'];
     if (raw == null) {
       if (found != initial ||
           (creation != null && creation!['phase'] != 'PREPARED')) {
-        _noReconfirmation();
+        invalidReceipt();
       }
       return;
     }
@@ -243,7 +253,7 @@ final class ReconfirmationProgress {
         !(receipt.phase == 'PREPARED' && !activated ||
             receipt.phase == 'activated' &&
                 (activated || slot['phase'] == 'ACTIVATING'))) {
-      _noReconfirmation();
+      invalidReceipt();
     }
     meta.remove('creation_receipt');
     if (initial == null) {
@@ -590,7 +600,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
           table != 'android_metadata' &&
           !knownCommunityTablesForIntake.contains(table),
     )) {
-      _noReconfirmation();
+      _noReconfirmation(
+        ReconfirmationLocalFailure.evidence,
+        ReconfirmationReason.recoveryHistory,
+      );
     }
     final leaseRows = await readLegacyProducerLeases(db);
     final inventory = await readLegacyProducerRows(
@@ -618,7 +631,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               s == RecoveryIntakeReadStatus.malformed ||
               s == RecoveryIntakeReadStatus.unreadable,
         )) {
-      _noReconfirmation();
+      _noReconfirmation(
+        ReconfirmationLocalFailure.evidence,
+        ReconfirmationReason.recoveryHistory,
+      );
     }
     // Personal sync and account change use the same lease. Never capture an
     // active writer as the baseline of a new approval. Expired rows remain
@@ -766,7 +782,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final receiptKey = receipts.singleOrNull;
     if (receiptKey == null ||
         !validLegacyOfficialChangeReceipt(receiptKey, meta[receiptKey])) {
-      _noReconfirmation();
+      _noReconfirmation(
+        ReconfirmationLocalFailure.evidence,
+        ReconfirmationReason.retainedReceipt,
+      );
     }
     final receipt = jsonDecode(meta[receiptKey]!) as Map;
     final effects = receipt['effects'] as List;
@@ -885,7 +904,11 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       GROUP BY local_dataset_id, project_namespace, contributor_fingerprint,
                dataset_key, connection_id, consent_grant_id, writer_epoch
     ''');
-    if (journal.length != 1) _noReconfirmation();
+    Never invalidJournal() => _noReconfirmation(
+      ReconfirmationLocalFailure.evidence,
+      ReconfirmationReason.journal,
+    );
+    if (journal.length != 1) invalidJournal();
     final row = journal.single;
     if (row['local_dataset_id'] != local ||
         row['project_namespace'] != login.project ||
@@ -894,7 +917,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         row['connection_id'] != connection ||
         row['consent_grant_id'] != grant ||
         row['writer_epoch'] != epoch) {
-      _noReconfirmation();
+      invalidJournal();
     }
     final guard = progress == null || (login.tag != null && pendingTag == null)
         ? null

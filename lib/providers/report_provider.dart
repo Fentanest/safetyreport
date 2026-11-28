@@ -1229,11 +1229,9 @@ class ReportProvider with ChangeNotifier {
     try {
       sharingActive = await SharingScope.isSharingActive();
     } catch (error) {
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.error,
-        code: 'sharing_status_unknown',
-        error: error,
+      RuntimeDiagnostics.sharingStatusFailure(
+        error,
+        SharingStatusCheck.startSharingWork,
       );
       return;
     }

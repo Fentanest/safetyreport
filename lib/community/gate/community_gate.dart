@@ -2266,6 +2266,32 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         : CommunityWiring.resumeReconfirmation(store: store, auth: _auth, record: record);
   }
 
+  /// Continue the original approval before creating a new sharing intent.
+  /// A missing or damaged approval never opens the ordinary writer gate.
+  Future<ReconfirmationResult?> continuePendingReconfirmation() async {
+    final store = _storeSlot;
+    final generation = _authGen;
+    bool current() =>
+        !_disposed &&
+        isStandalone &&
+        identical(store, _storeSlot) &&
+        generation == _authGen;
+    if (store == null || !current()) return null;
+    const stage = ReconfirmationStage.continuePreparation;
+    try {
+      if (!await _reconfirmationPending(store)) return null;
+      final record = await retainedReconfirmation(store);
+      if (!current()) {
+        return const ReconfirmationResult(ReconfirmationOutcome.changed).report(stage);
+      }
+      return record == null
+          ? const ReconfirmationResult(ReconfirmationOutcome.pending).report(stage)
+          : await continueReconfirmation(record);
+    } on FormatException catch (error) {
+      return ReconfirmationResult.fromFailure(error).report(stage, error: error);
+    }
+  }
+
   Future<bool> _reconfirmationPending(CommunityStore? store) async {
     if (_disposed || store == null || !isStandalone) return false;
     return await SharingWorkAdmission.read(store, foreground: true) == null;

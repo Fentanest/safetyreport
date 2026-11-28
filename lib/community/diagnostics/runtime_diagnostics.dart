@@ -6,7 +6,7 @@ import 'dart:async';
 import '../../services/app_platform_capabilities.dart';
 
 import 'dart:convert';
-import 'dart:io' show HttpException, SocketException, pid;
+import 'dart:io' show FileSystemException, HttpException, SocketException, pid;
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
@@ -18,7 +18,8 @@ import 'package:sqflite/sqflite.dart' show DatabaseException;
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
 import '../creation_scope_record.dart' show CreationScopeException;
 import '../attestation/handshake.dart' show AttestationExchangeFailure;
-import '../auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../auth/auth_commit_fence.dart'
+    show AuthFenceWait, AuthFreshSharingRequired, AuthStorageWait;
 import '../campaign/control/control_channel.dart' show ControlError;
 import '../campaign/control/control_v2_transport.dart'
     show ControlV2NativeError, ControlV2Wait;
@@ -64,6 +65,26 @@ enum RuntimeDiagEvent {
   reconfirmation,
 }
 
+enum SharingStatusCheck {
+  startSharingWork,
+  notificationWork,
+  serverCheck,
+}
+
+enum LegacyRecoveryHistoryInput {
+  leaseName,
+  leaseValue,
+  authRefreshLease,
+  challengeQueue,
+  statusTimestamp,
+  authGeneration,
+  migrationTable,
+  communityMeta,
+  communityTable,
+  secureInventory,
+  ownerUnverified,
+}
+
 enum ReconfirmationStage {
   confirmLocal,
   confirmOfficial,
@@ -102,6 +123,11 @@ enum ReconfirmationReason {
   device('device'),
   consent('consent'),
   evidence('evidence'),
+  creationRecord('evidence_creation_record'),
+  creationReceipt('evidence_creation_receipt'),
+  recoveryHistory('evidence_recovery_history'),
+  retainedReceipt('evidence_retained_receipt'),
+  journal('evidence_journal'),
   wait('wait');
 
   const ReconfirmationReason(this.code);
@@ -548,6 +574,17 @@ class RuntimeDiagnostics {
     'community_recovery_failed',
     'sharing_recovery_blocked',
     'sharing_status_unknown',
+    'startSharingWork',
+    'notificationWork',
+    'serverCheck',
+    'sharing_status_fresh_check',
+    'sharing_status_auth_storage',
+    'sharing_status_auth_fence',
+    'sharing_status_storage_busy',
+    'sharing_status_file',
+    'legacy_recovery_history_malformed',
+    'share_start_gate_decision',
+    'share_start_writer_proof',
     'share_start_session',
     'share_start_proof',
     'share_start_consent',
@@ -730,7 +767,46 @@ class RuntimeDiagnostics {
     'sharedAccessEvidence',
     'exchangeHistory',
     'recoveryHistory',
+    'leaseName',
+    'leaseValue',
+    'authRefreshLease',
+    'challengeQueue',
+    'statusTimestamp',
+    'authGeneration',
+    'migrationTable',
+    'communityMeta',
+    'communityTable',
+    'secureInventory',
+    'ownerUnverified',
   };
+
+  static void sharingStatusFailure(Object error, SharingStatusCheck check) {
+    final target = switch (error) {
+      AuthFreshSharingRequired() => 'sharing_status_fresh_check',
+      AuthStorageWait() => 'sharing_status_auth_storage',
+      AuthFenceWait() => 'sharing_status_auth_fence',
+      DatabaseStorageBusy() => 'sharing_status_storage_busy',
+      FileSystemException() => 'sharing_status_file',
+      _ => null,
+    };
+    emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'sharing_status_unknown',
+      phase: check.name,
+      target: target,
+      error: error,
+    );
+  }
+
+  static void legacyRecoveryHistoryMalformed(LegacyRecoveryHistoryInput input) =>
+      emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.error,
+        code: 'legacy_recovery_history_malformed',
+        target: 'legacy_input_owner',
+        phase: input.name,
+      );
 
   /// Codes shared by the setup notice and its sanitized diagnostic.
   static String? knownShareStartCode(String? code) =>

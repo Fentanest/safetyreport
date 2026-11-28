@@ -8,6 +8,7 @@ import '../../backfill_progress.dart' show ProgressStates;
 import '../../sharing/sharing_status.dart';
 import '../../v3/normal_observation.dart' show normalObservationColumns;
 import '../../v3/wire.dart' show v3Hash;
+import '../../diagnostics/runtime_diagnostics.dart' show LegacyRecoveryHistoryInput;
 import 'control_recovery_types.dart';
 
 import '../../reconfirmation/reconfirmation_record.dart';
@@ -209,6 +210,7 @@ LegacyProducerInventory classifyLegacyProducerRows({
   required bool Function(String) knownLease,
   RecoveryIntakeReadStatus challengeRecovery = _absent,
   RecoveryIntakeReadStatus challengePending = _absent,
+  void Function(LegacyRecoveryHistoryInput)? onMalformedRecovery,
 }) {
   var journal = _absent;
   var access = _absent;
@@ -227,9 +229,16 @@ LegacyProducerInventory classifyLegacyProducerRows({
     final job = _job.firstMatch(key);
     final kind = _writerKind(key);
     if (kind != null) {
+      final valid = _validWriterMeta(key, value, meta);
+      if (!valid && kind == _WriterKind.neutral) {
+        onMalformedRecovery?.call(LegacyRecoveryHistoryInput.statusTimestamp);
+      }
+      if (!valid && kind == _WriterKind.recovery) {
+        onMalformedRecovery?.call(LegacyRecoveryHistoryInput.authGeneration);
+      }
       addWriter(
         kind,
-        !_validWriterMeta(key, value, meta)
+        !valid
             ? _malformed
             : kind == _WriterKind.neutral
             ? _absent
@@ -286,6 +295,7 @@ LegacyProducerInventory classifyLegacyProducerRows({
                         _collected(source, value, collectedSql[key]),
             );
     } else if (!knownMeta(key)) {
+      onMalformedRecovery?.call(LegacyRecoveryHistoryInput.communityMeta);
       residual = _malformed;
     }
   }
@@ -293,13 +303,16 @@ LegacyProducerInventory classifyLegacyProducerRows({
     final name = row['name'];
     final owner = row['owner'];
     if (name is! String) {
+      onMalformedRecovery?.call(LegacyRecoveryHistoryInput.leaseName);
       residual = _malformed;
       continue;
     }
     if (name == 'auth_refresh') {
+      final valid = validLegacyAuthRefreshLease(row);
+      if (!valid) onMalformedRecovery?.call(LegacyRecoveryHistoryInput.authRefreshLease);
       addWriter(
         _WriterKind.recovery,
-        validLegacyAuthRefreshLease(row) ? _present : _malformed,
+        valid ? _present : _malformed,
       );
       continue;
     }
@@ -309,7 +322,10 @@ LegacyProducerInventory classifyLegacyProducerRows({
     if (!probe &&
         !fullSync &&
         !const {'raw_backfill', 'revoke', 'v3-attestation'}.contains(name)) {
-      if (!knownLease(name)) residual = _malformed;
+      if (!knownLease(name)) {
+        onMalformedRecovery?.call(LegacyRecoveryHistoryInput.leaseName);
+        residual = _malformed;
+      }
       continue;
     }
     final processOwner = owner is String ? _leaseOwner.firstMatch(owner) : null;
@@ -322,10 +338,9 @@ LegacyProducerInventory classifyLegacyProducerRows({
         _matches(_uuid, owner) ||
             (probe && processOwner != null && _matches(_uuid, processOwner[3])),
     };
-    recovery = _merge(
-      recovery,
-      validOwner && validCaptureOriginUtc(row['until']),
-    );
+    final valid = validOwner && validCaptureOriginUtc(row['until']);
+    if (!valid) onMalformedRecovery?.call(LegacyRecoveryHistoryInput.leaseValue);
+    recovery = _merge(recovery, valid);
   }
   return (
     sharedJournal: journal,
@@ -352,6 +367,7 @@ Future<LegacyProducerInventory> readLegacyProducerRows(
   required bool Function(String) knownMeta,
   required List<Map<String, Object?>>? leases,
   required bool Function(String) knownLease,
+  void Function(LegacyRecoveryHistoryInput)? onMalformedRecovery,
 }) async {
   final collectedSql = <String, Map<String, Object?>?>{};
   final failedReads = <String>{};
@@ -372,6 +388,9 @@ Future<LegacyProducerInventory> readLegacyProducerRows(
     }
   }
   final challenge = await _readLegacyChallenges(db, tables);
+  if (challenge.recovery == _malformed) {
+    onMalformedRecovery?.call(LegacyRecoveryHistoryInput.challengeQueue);
+  }
   return classifyLegacyProducerRows(
     meta: meta,
     knownMeta: knownMeta,
@@ -381,6 +400,7 @@ Future<LegacyProducerInventory> readLegacyProducerRows(
     challengeRecovery: challenge.recovery,
     challengePending: challenge.pending,
     knownLease: knownLease,
+    onMalformedRecovery: onMalformedRecovery,
   );
 }
 

@@ -176,11 +176,9 @@ Future<void> runNotificationBackground() async {
       try {
         sharingSelected = await SharingScope.mayQueryServer();
       } catch (error) {
-        RuntimeDiagnostics.emit(
-          RuntimeDiagEvent.channel,
-          RuntimeDiagStage.error,
-          code: 'sharing_status_unknown',
-          error: error,
+        RuntimeDiagnostics.sharingStatusFailure(
+          error,
+          SharingStatusCheck.notificationWork,
         );
         sharingSelected = false;
       }

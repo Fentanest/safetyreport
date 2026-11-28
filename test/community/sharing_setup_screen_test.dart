@@ -15,6 +15,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
@@ -104,6 +105,9 @@ class _FakeGate extends CommunityGate {
     }
     return refreshAfterChange();
   }
+
+  @override
+  Future<ReconfirmationResult?> continuePendingReconfirmation() async => null;
 
   @override
   void startPolling() {}

@@ -8,6 +8,7 @@ import '../../services/app_prefs_keys.dart';
 import '../auth/auth_commit_fence.dart'
     show AuthFenceWait, AuthFreshSharingRequired;
 import '../community_store.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 
 /// 서버(206)가 공유를 허용한 상태인가. 실제 판정은 UPLOAD·CONTROL 갈래가 넣는다.
 ///
@@ -453,7 +454,8 @@ class SharingStatusService implements LocalCaptureJudge {
       return SharingStatus(mayQueryServer: true, server: decision);
     } on AuthFreshSharingRequired {
       rethrow;
-    } catch (_) {
+    } catch (error) {
+      RuntimeDiagnostics.sharingStatusFailure(error, SharingStatusCheck.serverCheck);
       return const SharingStatus(
         mayQueryServer: true,
         server: SharingServerDecision.unknown,

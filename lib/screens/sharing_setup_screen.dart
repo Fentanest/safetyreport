@@ -164,6 +164,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   OfficialAccountReconfirmation? _reconfirmation;
   ReconfirmationCandidate? _reconfirmationCandidate;
+  ReconfirmationResult? _pendingReconfirmation;
   bool _readingReconfirmation = true;
 
   Future<void> _readReconfirmation() async {
@@ -776,6 +777,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     String? code, {
     String message = _startFailed,
     Object? error,
+    String? target,
   }) {
     final safeCode =
         RuntimeDiagnostics.knownShareStartCode(code) ??
@@ -785,6 +787,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       RuntimeDiagStage.error,
       phase: stage,
       code: safeCode,
+      target: target,
       error: error,
     );
     if (mounted && flow == _flowId) {
@@ -1050,6 +1053,23 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
+      final pending = widget.openNormalSharing
+          ? null
+          : await gate.continuePendingReconfirmation();
+      if (pending != null && pending.outcome != ReconfirmationOutcome.saved) {
+        final candidate = pending.outcome == ReconfirmationOutcome.pending
+            ? await _reconfirmation?.candidate()
+            : null;
+        if (!mounted || flow != _flowId) return;
+        setState(() {
+          _reconfirmationCandidate = candidate;
+          _pendingReconfirmation = candidate == null ? pending : null;
+        });
+        return;
+      }
+      if (pending != null && (!await _bindingCurrent() || flow != _flowId)) {
+        throw const AuthFenceWait('share_start_binding_changed');
+      }
       await rememberStart();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
       await gate.refreshForSharingStart();
@@ -1082,6 +1102,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           stage,
           _shareGateFailureCode(gate, atStartGate: true),
           message: gate.notice ?? _startFailed,
+          target: 'share_start_gate_decision',
         );
         return;
       }
@@ -1098,6 +1119,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             stage,
             _shareGateFailureCode(gate, atStartGate: true) ?? 'verification_required',
             message: gate.notice ?? _startFailed,
+            target: 'share_start_writer_proof',
           );
           return;
         }
@@ -1312,24 +1334,28 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   @override
   Widget build(BuildContext context) {
     final recovery = _reconfirmationCandidate;
-    if (_readingReconfirmation || recovery != null) {
+    final pendingReconfirmation = _pendingReconfirmation;
+    if (_readingReconfirmation || recovery != null || pendingReconfirmation != null) {
       return Scaffold(
         appBar: AppBar(title: const Text('지도에 자료 공유하기')),
         body: SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: recovery == null
+            child: recovery == null && pendingReconfirmation == null
                 ? const LinearProgressIndicator()
                 : SharingReconfirmationView(
-                    maskedUsername: recovery.maskedUsername,
-                    confirm: (current) => _reconfirmation!.confirm(
-                      recovery,
-                      current: current,
-                      chooseMethod: (talk) => current()
-                          ? localOwnerInteraction(context).chooseMethod(talk)
-                          : Future.value(),
-                    ),
-                    reload: () async {
+                    maskedUsername: recovery?.maskedUsername ?? '',
+                    initialResult: pendingReconfirmation,
+                    confirm: (current) => recovery == null
+                        ? _retryPendingReconfirmation()
+                        : _reconfirmation!.confirm(
+                            recovery,
+                            current: current,
+                            chooseMethod: (talk) => current()
+                                ? localOwnerInteraction(context).chooseMethod(talk)
+                                : Future.value(),
+                          ),
+                    reload: recovery == null ? null : () async {
                       final next = await _reconfirmation!.candidate();
                       if (!mounted || next == null) return false;
                       setState(() => _reconfirmationCandidate = next);
@@ -1418,6 +1444,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ),
       ),
     );
+  }
+
+  Future<ReconfirmationResult> _retryPendingReconfirmation() async {
+    final result = await _gate.continuePendingReconfirmation();
+    if (mounted && (result == null || result.outcome == ReconfirmationOutcome.saved)) {
+      setState(() => _pendingReconfirmation = null);
+    }
+    return result ?? const ReconfirmationResult(ReconfirmationOutcome.saved);
   }
 
   Widget _buildIntro() {

@@ -119,6 +119,7 @@ class SharingReconfirmationView extends StatefulWidget {
     required this.openSharing,
     required this.openSupport,
     this.reload,
+    this.initialResult,
 
     this.openOfficialLogin,
   });
@@ -127,6 +128,7 @@ class SharingReconfirmationView extends StatefulWidget {
   final Future<ReconfirmationResult> Function(bool Function() current) confirm;
   final VoidCallback openSharing, openSupport;
   final Future<bool> Function()? reload;
+  final ReconfirmationResult? initialResult;
   final VoidCallback? openOfficialLogin;
 
   @override
@@ -135,7 +137,7 @@ class SharingReconfirmationView extends StatefulWidget {
 }
 
 class _SharingReconfirmationViewState extends State<SharingReconfirmationView> {
-  ReconfirmationResult? _result;
+  late ReconfirmationResult? _result = widget.initialResult;
   bool _busy = false;
   bool _left = false;
   Timer? _countdown;
@@ -212,7 +214,9 @@ class _SharingReconfirmationViewState extends State<SharingReconfirmationView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            '이 계정으로 지도 공유를 계속할까요?',
+            widget.initialResult == null
+                ? '이 계정으로 지도 공유를 계속할까요?'
+                : '지도 공유 연결 확인',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),

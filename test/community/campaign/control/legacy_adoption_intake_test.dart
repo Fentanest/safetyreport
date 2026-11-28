@@ -21,6 +21,7 @@ import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -286,13 +287,29 @@ void main() {
       '197 rows participate in verified owner adoption, its stored reads and recheck',
       () async {
         final path = await with197ProducerRows();
+        final previousSink = RuntimeDiagnostics.sink;
+        final lines = <String>[];
+        RuntimeDiagnostics.sink = lines.add;
+        addTearDown(() => RuntimeDiagnostics.sink = previousSink);
         final unverified = await android(path);
         expect(unverified.sameAndroidOwner, isFalse);
         expect(unverified.adoptionReads, unverified.reads);
         expect(judge(unverified), malformed('recoveryHistory'));
+        Map diagnostics(String line) =>
+            jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map;
+        final unverifiedReason = lines.map(diagnostics).singleWhere(
+          (entry) => entry['code'] == 'legacy_recovery_history_malformed' &&
+              entry['phase'] == 'ownerUnverified',
+        );
+        expect(unverifiedReason['phase'], 'ownerUnverified');
+        expect(lines.join(), isNot(contains('raw-backfill:')));
 
         await markSameOwner();
+        lines.clear();
         final verified = await android(path);
+        expect(lines.map(diagnostics).where(
+          (entry) => entry['code'] == 'legacy_recovery_history_malformed',
+        ), isEmpty);
         expect(verified.sameAndroidOwner, isTrue);
         expect(
           verified.reads['recoveryHistory'],

@@ -67,6 +67,7 @@ import '../../sharing/sharing_status.dart' show LocalCaptureOrigin;
 import '../../v3/normal_observation.dart' show normalContributor;
 import '../../capture/capture_retry_store.dart';
 import '../../gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../../diagnostics/runtime_diagnostics.dart';
 import 'control_recovery_types.dart';
 import 'control_v2_codec.dart';
 import 'legacy_adoption.dart';
@@ -423,12 +424,32 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             RecoveryIntakeReadStatus.unreadable;
       }
     }
+    final sameOwnerReads = sameAndroidOwner == true
+        ? buildReads(includeProducers: true, forD370: approved != null)
+        : null;
+    final adoptionReads = approved == null ? sameOwnerReads ?? reads : reads;
+    if (adoptionReads['recoveryHistory'] == RecoveryIntakeReadStatus.malformed) {
+      if (sameOwnerReads == null &&
+          community.leases == RecoveryIntakeReadStatus.malformed &&
+          producer.recoveryHistory == RecoveryIntakeReadStatus.present &&
+          producer.unclassified == RecoveryIntakeReadStatus.absent) {
+        RuntimeDiagnostics.legacyRecoveryHistoryMalformed(
+          LegacyRecoveryHistoryInput.ownerUnverified,
+        );
+      }
+      for (final source in community.malformedRecovery) {
+        RuntimeDiagnostics.legacyRecoveryHistoryMalformed(source);
+      }
+      if (secure.unknownSecure == RecoveryIntakeReadStatus.malformed) {
+        RuntimeDiagnostics.legacyRecoveryHistoryMalformed(
+          LegacyRecoveryHistoryInput.secureInventory,
+        );
+      }
+    }
     return OwnerLegacyIntake(
       reads: reads,
       sameAndroidOwner: sameAndroidOwner,
-      sameOwnerReads: sameAndroidOwner == true
-          ? buildReads(includeProducers: true, forD370: approved != null)
-          : null,
+      sameOwnerReads: sameOwnerReads,
       ownerEvidence: ownerEvidence,
       reconfirmationOnly: approved != null,
       producerInventory: community.producerInventory,
@@ -736,6 +757,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     // sql.shared_leases.
     final leaseRows = await readLegacyProducerLeases(db);
     final leases = await _readLeases(db, leaseRows);
+    final malformedRecovery = <LegacyRecoveryHistoryInput>{};
     final producerInventory = await readLegacyProducerRows(
       db,
       meta: {...meta, for (final key in badMetaValues) key: null},
@@ -743,6 +765,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       tables: tables,
       knownMeta: _knownAdoptionMeta,
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+      onMalformedRecovery: malformedRecovery.add,
     );
 
     // sql.retired_campaign(lazy 5표).
@@ -759,6 +782,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     recoveryTables.add(await _v3Remaining(db));
     if (tables.any(legacyMigrationStagingTables.contains)) {
       recoveryTables.add(RecoveryIntakeReadStatus.malformed);
+      malformedRecovery.add(LegacyRecoveryHistoryInput.migrationTable);
     }
 
     // inventory.unclassified: 알려지지 않은 표·meta 키는 reject.
@@ -778,6 +802,12 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         (unknownTables.isNotEmpty || unknownMeta.isNotEmpty || badMetaKeys)
         ? RecoveryIntakeReadStatus.malformed
         : RecoveryIntakeReadStatus.absent;
+    if (unknownTables.isNotEmpty) {
+      malformedRecovery.add(LegacyRecoveryHistoryInput.communityTable);
+    }
+    if (unknownMeta.isNotEmpty || badMetaKeys) {
+      malformedRecovery.add(LegacyRecoveryHistoryInput.communityMeta);
+    }
 
     // sql.auth_authority / auth_transition_preparation: 표 없으면 virgin absent.
     RecoveryIntakeReadStatus authority = RecoveryIntakeReadStatus.absent;
@@ -837,6 +867,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       leases: leases,
       recoveryTables: recoveryTables,
       unclassified: unclassified,
+      malformedRecovery: malformedRecovery,
     );
   }
 
@@ -1830,6 +1861,7 @@ final class _Community {
     required this.leases,
     required this.recoveryTables,
     required this.unclassified,
+    required this.malformedRecovery,
   });
 
   const _Community.unreadable()
@@ -1850,7 +1882,8 @@ final class _Community {
       datasetExchange = RecoveryIntakeReadStatus.unreadable,
       leases = RecoveryIntakeReadStatus.unreadable,
       recoveryTables = const [RecoveryIntakeReadStatus.unreadable],
-      unclassified = RecoveryIntakeReadStatus.unreadable;
+      unclassified = RecoveryIntakeReadStatus.unreadable,
+      malformedRecovery = const {};
 
   final String? identity;
   final LegacyProducerInventory producerInventory;
@@ -1870,6 +1903,7 @@ final class _Community {
   final RecoveryIntakeReadStatus leases;
   final List<RecoveryIntakeReadStatus> recoveryTables;
   final RecoveryIntakeReadStatus unclassified;
+  final Set<LegacyRecoveryHistoryInput> malformedRecovery;
 }
 
 final class _Personal {

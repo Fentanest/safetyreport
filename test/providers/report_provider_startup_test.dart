@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/main.dart' show StartupLoadingScreen;
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/db_failure.dart';
@@ -17,6 +20,35 @@ void main() {
     DbFailureDiagnostics.sinkForTest = null;
     ReportProvider.startupDatabasePending.value = false;
   });
+
+  test(
+    'startup logs a sharing evidence read failure without its contents',
+    () async {
+      const canary = '/fixture/private-proof';
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      final provider = ReportProvider();
+      RuntimeDiagnostics.sink = lines.add;
+      SharingScope.install(
+        SharingStatusService(
+          priorConsentEvidence: () async => throw const FormatException(canary),
+        ),
+      );
+      addTearDown(() {
+        provider.dispose();
+        RuntimeDiagnostics.sink = previousSink;
+        SharingScope.resetForTest();
+      });
+      await provider.startSharingWork();
+      final record =
+          jsonDecode(lines.single.substring(RuntimeDiagnostics.tag.length + 1))
+              as Map;
+      expect(record['code'], 'sharing_status_unknown');
+      expect(record['phase'], 'startSharingWork');
+      expect(record['error'], 'format');
+      expect(lines.single, isNot(contains(canary)));
+    },
+  );
 
   for (final fail in [false, true]) {
     testWidgets('startup beyond 30s retains one open, settled fail=$fail', (

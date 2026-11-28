@@ -13,6 +13,7 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -440,6 +441,53 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
     );
   }
 
+  testWidgets(
+    'a retained reconfirmation failure goes to the recovery screen before writing a start intent',
+    (tester) async {
+      installAuthProtocolAdapter();
+      addTearDown(clearAuthProtocolAdapter);
+      await prepare(login: _login, connection: 'active');
+      await store.setMeta(reconfirmationFenceKey, '{}');
+      const damagedRecord = '{';
+      await store.setMeta(reconfirmationKey, damagedRecord);
+      await store.setMeta(
+        'access_explicit_denial_v1',
+        'official_account_change_required',
+      );
+      final held = gate.refreshNow();
+      await _until(tester, () => gate.isChecked);
+      expect((await held).state, 'verification_required');
+      expect(server.statusCalls, 0);
+
+      await open(tester);
+      final beforeStart = server.statusCalls;
+      await tester.tap(confirm);
+      await _until(
+        tester,
+        () => find.text('지도 공유 연결 확인').evaluate().isNotEmpty,
+      );
+      expect(find.text('이 휴대폰의 이전 연결을 확인할 수 없어 공유를 멈췄어요.'), findsOneWidget);
+      expect(find.text('문의하기'), findsOneWidget);
+      expect(confirm, findsNothing);
+      expect(await store.meta(_firstShareKey), isNull);
+      expect(await store.meta(reconfirmationKey), damagedRecord);
+      expect(
+        await store.meta('access_explicit_denial_v1'),
+        'official_account_change_required',
+      );
+      expect(server.statusCalls, beforeStart);
+      expect(server.registerTakeovers, isEmpty);
+      expect(startCalls, 0);
+      expect(
+        events(
+          'reconfirmation',
+        ).map((record) => (record['code'], record['phase'])),
+        contains(('evidence', 'continuePreparation')),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('missing writer confirmation after recheck is diagnosed', (
     tester,
   ) async {
@@ -465,6 +513,10 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
     expect(
       events('shareStart', stage: 'error').single['code'],
       'verification_required',
+    );
+    expect(
+      events('shareStart', stage: 'error').single['target'],
+      'share_start_writer_proof',
     );
     expect(startCalls, 0);
     await tester.pumpWidget(const SizedBox.shrink());
