@@ -1961,7 +1961,7 @@ void main() {
   for (final (method, phase, fails) in [
     ('nextSequence', UploadStep.attestationSequence, false),
     ('sign', UploadStep.attestationSign, true),
-    ('http', UploadStep.post, false),
+    ('http', UploadStep.request, false),
     ('sharing', UploadStep.sharingCheck, false),
   ]) {
     test('SR_U2 pairs the held ${phase.name} upload step', () async {

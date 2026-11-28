@@ -292,20 +292,20 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#67573efb13ae",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#9c5284b86152",
     "disposition": "no_official_transport",
-    "reason": "커뮤니티 원본 전송의 V3Failure/FormatException 처리. 정부 조회와 다른 transport.",
+    "reason": "커뮤니티 원본 전송의 요청 크기와 응답 형식·크기 오류만 해당 요청 상태에 기록하고 나머지 FormatException은 전파한다. 공식 iOS 연결 오류는 이 타입에 속하지 않는다.",
     "owner": "V3Upload._run",
-    "testFile": "test/community/upload/v3_sticky_activation_test.dart",
-    "test": "[3] → 실패 → [1] → []: legacy 무접촉, 적재 그대로, 활성화 유지"
+    "testFile": "test/community/v3/normal_http_resume_contract_test.dart",
+    "test": "an invalid ingest response keeps the exact request pending"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#67573efb13ae",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#9c5284b86152",
     "disposition": "no_official_transport",
-    "reason": "커뮤니티 원본 전송의 V3Failure/FormatException 처리. 정부 조회와 다른 transport.",
+    "reason": "커뮤니티 V3 전송의 소유권과 세션 실패, 확정 거절을 각 요청의 근거에 따라 처리하고 나머지 V3Failure는 전파한다. 공식 iOS 연결 오류는 이 타입에 속하지 않는다.",
     "owner": "V3Upload._run",
-    "testFile": "test/community/upload/v3_sticky_activation_test.dart",
-    "test": "[3] → 실패 → [1] → []: legacy 무접촉, 적재 그대로, 활성화 유지"
+    "testFile": "test/community/v3/normal_http_resume_contract_test.dart",
+    "test": "a definitive schema rejection reopens with its original evidence"
   },
   {
     "id": "lib/main.dart#_MainNavigationScreenState._retryHeldReports#reach-catch#0#4f70a1791970",

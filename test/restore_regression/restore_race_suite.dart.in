@@ -571,14 +571,17 @@ void main() {
         RestoreRaceProbe.accountScopeReader = fakeScopeReader();
         f.provider.addListener(releaseDuringActivation);
         try {
-          await f.completeIo(
-            () => f.provider.setStandaloneConfig(
+          // Let SQLite and filesystem continuations run between widget frames.
+          // The provider listener still releases the old decision at activation.
+          late Future<void> activation;
+          await tester.runAsync(() async {
+            activation = f.provider.setStandaloneConfig(
               'fixture-other-account',
               phoneNumber: '',
               confirmAccountReset: () async => true,
-            ),
-            'product account activation',
-          );
+            )..ignore();
+          });
+          await f.completeIo(() => activation, 'product account activation');
         } finally {
           f.provider.removeListener(releaseDuringActivation);
         }

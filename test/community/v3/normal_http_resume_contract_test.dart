@@ -266,6 +266,27 @@ void main() {
         status,
       );
 
+  test('an invalid ingest response keeps the exact request pending', () async {
+    writeResponse = (body) {
+      final event = (body['events'] as List).single as Map;
+      return event['source_report_id'] == 'invalid-response'
+          ? http.Response('invalid JSON', 200)
+          : null;
+    };
+
+    final result = await run([f.input('invalid-response'), f.input('valid')]);
+    final request = wire.first;
+    final event = (request['events'] as List).single as Map;
+    final id = event['event_id'] as String;
+    expect(result['waiting'], 1);
+    expect(result['acked'], 1);
+    expect(await state.read('protocol_wait:$id'), {
+      'code': 'response_invalid',
+      'request_id': request['request_id'],
+    });
+    expect(await state.read('batch:$id'), request);
+  });
+
   test(
     'a definitive schema rejection reopens with its original evidence',
     () async {

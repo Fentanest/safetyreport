@@ -199,7 +199,7 @@ enum UploadStep {
   classifyBatch,
   recordAttempt,
   ingestAttempt,
-  post,
+  request,
   saveAck,
   rememberAck,
   quarantine,

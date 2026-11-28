@@ -1678,7 +1678,7 @@ class V3Upload {
           }
           requireV3WireUploadTrigger(rawBody['trigger']);
           Future<Map<String, Object?>> submit() => step(
-            UploadStep.post,
+            UploadStep.request,
             () => api.post('community-ingest-v3', rawBody, compressed: true),
           );
           final Map<String, Object?> received;
