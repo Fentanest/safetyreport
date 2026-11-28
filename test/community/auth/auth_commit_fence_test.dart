@@ -4,6 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../fake_account.dart';
 import 'auth_fence_fixture.dart';
 
 void main() {
@@ -423,6 +429,64 @@ void main() {
       expect(f.native.end, 1);
     },
   );
+  test('gate refresh inside auth SQL rejects through its Future', () async {
+    SharedPreferences.setMockInitialValues({});
+    setUpSecureStorage();
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer();
+    final gate = CommunityGate(
+      config: testAuthConfig(),
+      auth: auth,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      officialAccountId: () async => 'test-user',
+      checkDataOwner: ownerOk,
+      deviceLabel: () => 'test phone',
+    );
+    addTearDown(gate.dispose);
+    var ran = false;
+
+    await AuthExecutionContext.run(f.native, (e) async {
+      final ticket = await f.ticket(e);
+      await f.fence.withAuthWrite(
+        ticket: ticket,
+        action: (tx, _) async {
+          Future<T> unexpectedWrite<T>(Future<T> Function(Transaction) body) {
+            fail('refresh must leave before using the operation writer');
+          }
+
+          await CloudAvailability.withWriteExecutor(unexpectedWrite, () async {
+            final forAwait = gate.refreshNow();
+            await expectLater(
+              forAwait,
+              throwsA(waitCode('external_io_inside_auth_sql')),
+            );
+            final caught = await gate.refreshNow().then<Object>(
+              (verdict) => verdict,
+            ).catchError((Object error) => error);
+            expect(caught, waitCode('external_io_inside_auth_sql'));
+            final independent = AuthExecutionContext.runOutsideUnit(() async {
+              ran = true;
+            });
+            await expectLater(
+              independent,
+              throwsA(waitCode('external_io_inside_auth_sql')),
+            );
+          });
+          await expectLater(
+            gate.refreshAfterChange(),
+            throwsA(waitCode('external_io_inside_auth_sql')),
+          );
+          expect(server.requests, isEmpty);
+        },
+      );
+    });
+    expect(ran, isFalse);
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    expect(server.statusCalls, 1);
+  });
+
   test(
     'A17 same sync zone reuse only; lease and workgen both checked',
     () async {

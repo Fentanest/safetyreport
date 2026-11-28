@@ -2,6 +2,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/services/work_log.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
@@ -25,6 +27,9 @@ void main() {
   });
   tearDown(() {
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);
+    WorkLog.resetDiagnosticsForTest();
+    WorkLog.enabledForTest = null;
+    SharingScope.resetForTest();
   });
   test(
     'iOS cancellation remains explicit and scheduled cleanup callers handle it',
@@ -144,6 +149,55 @@ void main() {
       }
     },
   );
+  test('headless status proof schedules diagnostics before releasing sharing', () async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.secureStorageV11Initialized: true,
+      AppPrefsKeys.sharingSelected: true,
+    });
+    WorkLog.enabledForTest = true;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(WorkLog.channel, (call) async {
+      calls.add(call);
+      return switch (call.method) {
+        'workLogBegin' => {
+          'execution_id': '11111111-1111-4111-8111-111111111111:1',
+          'wire_run_id': '22222222-2222-4222-8222-222222222222',
+          'correlation_run_id': null,
+          'stream_epoch': '33333333-3333-4333-8333-333333333333',
+          'start_seq': 1,
+        },
+        'scheduleWork' => {'registered': true},
+        _ => null,
+      };
+    });
+    final store = await fixture.openStore();
+    addTearDown(() => fixture.closeStore(store));
+    var probes = 0;
+    final result = await SharingScope.duringBackgroundRun(
+      () => WorkLog.track(
+        WorkCategory.schedule,
+        WorkStage.schedule,
+        () => runCommunityStatusTask(
+          openStore: () async => store,
+          verifyGate: (_, _) async {
+            probes++;
+            return HeadlessGate.ok;
+          },
+          wakeUpload: () async {},
+        ),
+      ),
+    );
+    expect(result, 'executed');
+    expect(probes, 1);
+    expect(SharingScope.service, isNull);
+    expect(WorkLog.diagnosticsScheduling.value.reason, 'diagnostics_scheduled');
+    expect(
+      calls.where((c) => c.method == 'scheduleWork').map((c) => c.arguments['unique']),
+      contains(diagnosticsTaskName),
+    );
+  });
+
   test('unselected phone skips the status probe without any gate check', () async {
     // 연동 선택·과거 동의·세션 없음: 206 요청 0.
     final store = await fixture.openStore();

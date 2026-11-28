@@ -1,9 +1,6 @@
 // "동의는 했는데 막혔던" 사용자의 안내 1회·확인 뒤 시작 (FLOW).
 //
-// 확인은 영속 의도로 남는다(`sharing_recovery_confirmed_v1`). 확인 뒤 앱이
-// 죽어도 다음 시작 때 이어서 시작한다(job 유실 0). 시작된 grant를 기록하면
-// (`sharing_recovery_grant_v1`) 다시 만들지 않는다(중복 0 — 전송 쪽도 같은
-// grant의 작업을 되풀이하지 않는다).
+// 작업 재개는 계정·동의·자료 범위와 현재 연결을 대조할 수 있는 확인 기록만 쓴다.
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/community_auth_config.dart';
@@ -12,18 +9,33 @@ import '../../services/local_db_service.dart';
 import '../community_store.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/community_gate.dart';
+import 'first_share_confirmation.dart';
 import 'sharing_assembly.dart';
 
 /// "동의는 했는데 막혔던" 사용자의 안내 1회·확인 뒤 시작.
-/// 확인은 영속 의도로 남는다(`sharing_recovery_confirmed_v1`). 확인 뒤 앱이
-/// 죽어도 다음 시작 때 이어서 시작한다(job 유실 0). 시작된 grant를 기록하면
-/// (`sharing_recovery_grant_v1`) 다시 만들지 않는다(중복 0 — 전송 쪽도 같은
-/// grant의 작업을 되풀이하지 않는다).
+/// 확인한 범위의 첫 전체 확인을 복구한다. 작업의 중복 방지는 전송 작업 저장소가 맡는다.
 class SharingRecovery {
   SharingRecovery._();
 
   static const confirmedKey = 'sharing_recovery_confirmed_v1';
   static const grantKey = 'sharing_recovery_grant_v1';
+
+  static Future<void> recoverFirstJob({
+    required CommunityGate gate,
+    required CommunityStore store,
+    required ShareUploadService uploads,
+    required bool Function() current,
+  }) async {
+    final pending = await FirstShareConfirmation.read(store);
+    if (pending == null || !current()) return;
+    final scope = await gate.recoverFirstShare(store, pending);
+    if (scope == null || !current()) return;
+    final progress = await uploads.startOrResume(
+      scope,
+      reason: ShareUploadStartReason.recoverConfirmedStart,
+    );
+    if (progress != null) await pending.forget(store);
+  }
 
   /// 안내를 보여줄 조건: 개인 사용 가능 + 과거 동의 증거 + 아직 확인·시작 없음.
   /// 이미 공유 중이어도(서버 허용) 첫 전체 확인이 끝나지 않았으면 보여준다.
@@ -92,7 +104,7 @@ class SharingRecovery {
     }
   }
 
-  /// 확인 버튼: 영속 의도를 먼저 남기고 서버 재확인 → grant로 공유 시작.
+  /// 확인 버튼: 서버에서 동의와 연결을 확인하고 그 범위로 공유를 시작한다.
   static Future<SharingRecoveryOutcome> confirm({
     required CommunityGate gate,
     required CommunityStore store,
@@ -136,12 +148,17 @@ class SharingRecovery {
       localDatasetId: localDatasetId,
     );
     if (scope == null) return SharingRecoveryOutcome.failed;
+    FirstShareConfirmation? pending;
     try {
       if (recordConsent != null) {
         await recordConsent(scope);
-      } else if (await gate.recordConfirmedCaptureOrigin(store, scope) ==
-          CaptureOriginRecordResult.refused) {
-        return SharingRecoveryOutcome.failed;
+      } else {
+        pending = await gate.rememberFirstShareFromStatus(store, scope);
+        final verified = pending == null
+            ? await gate.recordConfirmedCaptureOrigin(store, scope) !=
+                CaptureOriginRecordResult.refused
+            : await gate.recoverFirstShare(store, pending) == scope;
+        if (!verified) return SharingRecoveryOutcome.failed;
       }
     } catch (_) {
       return SharingRecoveryOutcome.failed;
@@ -153,6 +170,7 @@ class SharingRecovery {
       reason: ShareUploadStartReason.existingConsentRecoveryConfirmed,
     );
     if (progress == null) return SharingRecoveryOutcome.failed;
+    if (pending != null) await pending.forget(store);
     await prefs.setString(grantKey, grantId);
     return SharingRecoveryOutcome.started;
   }
@@ -184,25 +202,26 @@ class SharingRecovery {
     CommunityStore? store,
     required String officialUsername,
     ShareUploadStarter? starter,
-    Future<String?> Function()? sessionFingerprint,
-    Future<String?> Function()? sessionOwnerId,
   }) async {
     try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
-      if (prefs.getBool(confirmedKey) != true) return;
-      if (prefs.getString(grantKey) != null) return;
-      if ((starter ?? SharingStarter.starter) == null) return;
-      final outcome = await confirm(
-        gate: gate,
-        store: store ?? await CommunityStore.open(),
-        officialUsername: officialUsername,
-        starter: starter,
-        sessionFingerprint: sessionFingerprint,
-        sessionOwnerId: sessionOwnerId,
+      final effectiveStarter = starter ?? SharingStarter.starter;
+      if (effectiveStarter == null) return;
+      final resolvedStore = store ?? await CommunityStore.open();
+      final pending = await FirstShareConfirmation.read(resolvedStore);
+      if (pending == null) return;
+      final scope = await gate.recoverFirstShare(resolvedStore, pending);
+      if (scope == null ||
+          scope.datasetKey != datasetKeyForOfficialId(officialUsername)) {
+        return;
+      }
+      final progress = await effectiveStarter(
+        scope,
+        reason: ShareUploadStartReason.recoverConfirmedStart,
       );
-      if (outcome == SharingRecoveryOutcome.needsConsent) {
-        // 동의가 사라졌다. 확인 표시는 남기고 사용자가 공유 설정에서 다시 동의한다.
+      if (progress != null) {
+        await pending.forget(resolvedStore);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(grantKey, scope.consentGrantId);
       }
     } catch (_) {
       // 다음 기회에 다시 시도한다. 개인 사용은 계속된다.

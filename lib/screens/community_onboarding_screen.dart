@@ -345,7 +345,6 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
           ),
         );
       }
-      // 이 기기에서 동의했다 — 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다(2026-09-28).
       // 서버가 저장을 받아들였다. 이 뒤로는 동의를 다시 요구하지 않고, 저장 뒤의 상태를 새로 읽어 확인한다.
       // 이 휴대폰의 기록이 실패해도 저장 실패로 알리지 않는다 — 실패는 따로 알리고 다시 확인 때 다시 남긴다.
       if (mounted) {
@@ -357,7 +356,6 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
       }
       final recorded = await _recordLocal(gate);
       if (mounted) setState(() => _localRecordFailed = !recorded);
-      gate.claimForThisDevice();
       // 읽기 때 게이트가 기록을 한 번 더 시도한다. 아직 못 남겼으면 게이트는 열리지 않는다.
       final read = await gate.refreshAfterChange();
       if (!mounted) return;

@@ -89,9 +89,6 @@ class _FakeGate extends CommunityGate {
   Future<void> recordConsentAccepted() async {}
 
   @override
-  void claimForThisDevice() {}
-
-  @override
   void startPolling() {}
 }
 
@@ -342,30 +339,18 @@ void main() {
       expect(starts, isEmpty);
     });
 
-    test('crash after confirm retries without duplicating the job', () async {
+    test('an unscoped legacy confirmation cannot recreate a job', () async {
       gate.enter = true;
-      // 확인은 됐는데 grant 기록 전에 죽었다.
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(SharingRecovery.confirmedKey, true);
-      jobs['grant-1'] = _progress(
-        ShareUploadScope(
-          projectNamespace: 'ns',
-          ownerId: 'user-uuid-1',
-          datasetKey: 'd',
-          localDatasetId: 'local',
-          consentGrantId: 'grant-1',
-        ),
-      );
       await SharingRecovery.retryIfConfirmed(
         gate: gate,
         store: store,
         officialUsername: 'user1',
-        sessionFingerprint: () async => 'fp-32hex',
-        sessionOwnerId: () async => 'user-uuid-1',
       );
-      expect(starts, hasLength(1));
-      expect(prefs.getString(SharingRecovery.grantKey), 'grant-1');
-      expect(jobs, hasLength(1));
+      expect(starts, isEmpty);
+      expect(prefs.getString(SharingRecovery.grantKey), isNull);
+      expect(jobs, isEmpty);
     });
 
     test('retry does nothing without confirmation', () async {
@@ -373,8 +358,6 @@ void main() {
         gate: gate,
         store: store,
         officialUsername: 'user1',
-        sessionFingerprint: () async => 'fp-32hex',
-        sessionOwnerId: () async => 'user-uuid-1',
       );
       expect(starts, isEmpty);
     });

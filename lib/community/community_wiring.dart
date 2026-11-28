@@ -12,6 +12,7 @@ import 'auth/auth_commit_fence.dart' show AuthFenceWait;
 import 'auth/sharing_job_writes.dart';
 import 'campaign/control/ownership.dart';
 import 'sharing/sharing_assembly.dart';
+import 'sharing/sharing_recovery.dart';
 import 'consent_catchup.dart';
 import 'auth/auth_control_sharing.dart';
 import 'manifest_result.dart';
@@ -231,6 +232,8 @@ class CommunityWiring {
       );
     }
 
+    Future<void>? recoveringFirstJob;
+
     Future<void> recoverJobs() async {
       if (service == null || !await service.isSharingActive()) return;
       final uploads = jobs();
@@ -244,6 +247,23 @@ class CommunityWiring {
           uploads: uploads,
         ).startOrResume(scope, reason: ShareUploadStartReason.recoverPending);
       } else if (uploads is PersistentShareUploadService) {
+        final pending = recoveringFirstJob;
+        if (pending != null) {
+          await pending;
+        } else {
+          recoveringFirstJob = SharingRecovery.recoverFirstJob(
+            gate: communityGate,
+            store: store,
+            uploads: uploads,
+            current: () => identical(gate, communityGate) &&
+                identical(SharingScope.service, service),
+          );
+          try {
+            await recoveringFirstJob;
+          } finally {
+            recoveringFirstJob = null;
+          }
+        }
         await uploads.recoverDueCurrent();
       } else if (recoverPendingSharing != null) {
         await recoverPendingSharing();
@@ -291,6 +311,7 @@ class CommunityWiring {
       );
       SharingStarter.install(
         starter: (scope, {required reason}) async {
+          await recoveringFirstJob;
           if (!await service.isSharingActive()) {
             throw const AuthFenceWait('sharing_not_allowed');
           }

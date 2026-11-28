@@ -5,6 +5,7 @@ import '../community_wiring.dart';
 import '../reconfirmation/official_account_reconfirmation.dart';
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
+import '../sharing/first_share_confirmation.dart';
 import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
 import '../../services/app_storage_scope.dart';
@@ -32,7 +33,7 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import '../auth/auth_commit_fence.dart'
-    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
+    show AuthCommitFence, AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
@@ -338,13 +339,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? _settledSessionStamp;
   Future<void>? _reauthGateUpdate;
 
-  /// 이 기기에서 카카오 로그인·공유 동의를 방금 마쳤다(2026-09-28): 업로드 연결이 다른 기기에 있으면 이 기기로 가져온다.
-  /// 앱 시작·주기 확인만으로는 세우지 않는다(기기끼리 서로 뺏지 않게). PC `community_gate._claim_requested` 와 같은 규칙.
-  bool _claimRequested = false;
-
-  /// 공유 동의를 이 기기에서 저장한 직후 부른다(다음 확인에서 업로드 연결을 이 기기로).
-  void claimForThisDevice() => _claimRequested = true;
-
   /// 카카오 로그인이 확정되면(다른 상태 → connected) 곧바로 다시 확인한다. 예전엔 5분 poll·앱 복귀 때까지 기다려,
   /// 이미 동의한 계정도 필수 설정 화면에 머물렀다(2026-09-27). 로그아웃·만료도 즉시 반영한다.
   bool _disposed = false;
@@ -453,14 +447,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _settledAuthPhase = phase;
     _settledSessionStamp = stamp;
     if (sameSession) return;
-    if (authState.claimDeviceOnConnect == false) _claimRequested = false;
     // 이 기기에서 카카오 로그인을 직접 마쳤다(브라우저·교환·계정 확인 단계를 거쳐 연결됨) — 앱 시작 때 세션 복원과 구분한다.
     if (phase == CommunityAccountPhase.connected &&
         authState.claimDeviceOnConnect != false &&
         (was == CommunityAccountPhase.awaitingBrowser ||
             was == CommunityAccountPhase.exchanging ||
             was == CommunityAccountPhase.confirmRequired)) {
-      _claimRequested = true;
       // 설정 단계 보고(4-2): 카카오 로그인 끝.
       unawaited(
         SetupProgressReporter.report(stage: 'kakao_ok', mode: setupMode),
@@ -1521,7 +1513,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get reconnectPreparationFailed => _reconnectPreparationError != null;
   static const reconnectPreparationMessage =
       '다시 연결할 준비를 마치지 못했어요. 신고는 그대로 있어요. 잠시 뒤 다시 눌러 주세요.';
-  int? _resumeClaimGeneration;
+  int? _resumeWriterGeneration;
 
   Future<void> _loadWriterSuperseded() async {
     final currentStore = _storeSlot;
@@ -1796,6 +1788,82 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       consent: consent,
       flowCurrent: flowCurrent,
     );
+  }
+
+  Future<FirstShareConfirmation?> rememberFirstShareFromStatus(
+    CommunityStore store,
+    ShareUploadScope scope,
+  ) async {
+    final status = _lastStatus;
+    final generation = _authGen;
+    final mode = appMode;
+    if (!identical(store, _storeSlot) ||
+        !canEnter ||
+        status?.consentGrantId != scope.consentGrantId) {
+      return null;
+    }
+    final session = await _auth.externalAuthSession();
+    final official = await _officialAccountId?.call();
+    final login = session?.loginInstance;
+    if (session?.usable != true ||
+        session?.ownerId != scope.ownerId ||
+        login == null ||
+        official == null ||
+        datasetKeyForOfficialId(official) != scope.datasetKey ||
+        scope.projectNamespace !=
+            (_projectNamespaceOverride?.call() ??
+                projectNamespace(_config.supabaseUrl))) {
+      return null;
+    }
+    final proof = _captureOriginConfirmation;
+    final connection = proof?.binding.context['connection_id'];
+    final epoch = proof?.binding.context['writer_epoch'];
+    return FirstShareConfirmation.remember(
+      store,
+      scope,
+      login: login,
+      writer: connection is String && epoch is int
+          ? (connection: connection, epoch: epoch)
+          : null,
+      current: () =>
+          !_disposed &&
+          generation == _authGen &&
+          mode == appMode &&
+          identical(status, _lastStatus),
+    );
+  }
+
+  /// A restored start may use only the current session's confirmed writer.
+  Future<ShareUploadScope?> recoverFirstShare(
+    CommunityStore store,
+    FirstShareConfirmation pending,
+  ) async {
+    if (!identical(store, _storeSlot)) return null;
+    final session = await _auth.externalAuthSession();
+    if (session?.usable != true || session?.loginInstance != pending.login) {
+      return null;
+    }
+    if (!(await requireFreshSharing()).canEnter) return null;
+    if (!hasConfirmedCaptureWriter && !await refreshAfterChange()) return null;
+    final proof = _captureOriginConfirmation;
+    final grant = _lastStatus?.consentGrantId;
+    if (proof == null || grant == null || !canEnter) return null;
+    final binding = proof.binding;
+    final scope = ShareUploadScope(
+      projectNamespace: binding.namespace,
+      ownerId: proof.owner,
+      datasetKey: binding.dataset,
+      localDatasetId: binding.local,
+      consentGrantId: grant,
+    );
+    if (!pending.matches(scope, binding.login, binding.database)) return null;
+    final result = await recordLocalCaptureOrigin(
+      store: store,
+      confirmation: proof,
+      grantId: grant,
+      firstShare: pending,
+    );
+    return result == CaptureOriginRecordResult.refused ? null : scope;
   }
 
   Future<GateState> requireFresh({
@@ -2207,12 +2275,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState> _startRefresh({
     bool silent = false,
     String? retryWriterScope,
-  }) {
+    bool startSharing = false,
+  }) async {
+    AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) return pending;
 
-    Future<GateState> refresh() =>
-        _refresh(silent: silent, retryWriterScope: retryWriterScope);
+    Future<GateState> refresh() => _refresh(
+      silent: silent,
+      retryWriterScope: retryWriterScope,
+      startSharing: startSharing,
+    );
     // A normal V3 write checks the gate before opening SQL. A fresh account
     // check owns its status/probe work independently of that upload's unit.
     final started = CloudAvailability.operationWriteExecutor == null
@@ -2227,9 +2300,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 시작했을 수 있어 그 결과에 합류하지 않고, 끝나길 기다린 뒤 새로 읽는다. 서버가 지시한 대기 중이면
   /// 읽지 않는다. 돌려주는 값: 저장 뒤에 시작한 읽기가 실제로 서버 응답을 받았는가.
   Future<bool> refreshAfterChange() => _refreshAfterPending();
+
+  /// The user is starting sharing and can confirm a registration conflict.
+  Future<bool> refreshForSharingStart() =>
+      _refreshAfterPending(startSharing: true);
   /// 진행 중인 확인에 합류하지 않고, 그 확인이 끝난 뒤 새 확인을 한다. 앞 확인의 결과·오류는
   /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
-  Future<bool> _refreshAfterPending({bool silent = false}) async {
+  Future<bool> _refreshAfterPending({
+    bool silent = false,
+    bool startSharing = false,
+  }) async {
+    AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) {
       try {
@@ -2237,7 +2318,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    await refreshNow(silent: silent);
+    if (startSharing) {
+      await _startRefresh(silent: silent, startSharing: true);
+    } else {
+      await refreshNow(silent: silent);
+    }
     return _statusReadCount > before;
   }
 
@@ -2246,6 +2331,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState> _refresh({
     bool silent = false,
     String? retryWriterScope,
+    bool startSharing = false,
   }) async {
     if (_disposed) return _state;
     _captureOriginConfirmation = null;
@@ -2804,6 +2890,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           authGen,
           checkedMode,
           retryWriterScope: retryWriterScope,
+          startSharing: startSharing,
         );
         _writerConnectionFailure = blocked;
         lastCompleted = GateRefreshCheckpoint.writer;
@@ -2994,12 +3081,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           } catch (_) {}
         }
       }
-      if (_resumeClaimGeneration == authGen &&
+      if (_resumeWriterGeneration == authGen &&
           _writerConnectionFailure == null &&
           !_writerSuperseded &&
           canEnter) {
-        _resumeClaimGeneration = null;
-        _resumeClaimAfterCheck(authGen, checkedMode);
+        _resumeWriterGeneration = null;
+        _resumeWriterAfterCheck(authGen, checkedMode);
       }
       return _state;
     } on _GateScopeChanged {
@@ -3647,6 +3734,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode, {
     required String? retryWriterScope,
+    bool startSharing = false,
     ReconfirmationStatus? reconfirmed,
   }) async {
     final currentStore = _storeSlot;
@@ -3684,7 +3772,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (reconfirmed != null) {
       // A recovery response is scoped to this existing writer. No registration,
       // claim, or rebind fallback is reachable when it stops matching.
-      _claimRequested = false;
       return stored?['connection_id'] == reconfirmed.connection &&
           stored?['dataset_key'] == datasetKey &&
           stored?['writer_epoch'] == status.connection?['writer_epoch'] &&
@@ -3692,11 +3779,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           ? null
           : const _WriterConnectionFailure('writer_conflict');
     }
-    final retry = scope == retryWriterScope;
+    final retry = startSharing || scope == retryWriterScope;
     final block = await _isWriterRegistrationBlocked(scope);
     _assertCurrent(generation, mode);
-    final claim = _claimRequested && !retry && !block;
-    _claimRequested = false;
     // status 는 저장 연결 id 로 요청했고, 그 연결이 이 사용자 것일 때만 connection 을 채운다(계약).
     final conn = (stored != null && stored['dataset_key'] == datasetKey)
         ? status.connection
@@ -3724,7 +3809,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
       } else if (conn != null &&
           (conn['status'] == 'suspended' ||
-              (conn['status'] == 'superseded' && !claim))) {
+              (conn['status'] == 'superseded' && !startSharing))) {
         _setWriterSuperseded(conn['status'] == 'superseded');
         return _WriterConnectionFailure('connection_${conn['status']}');
       } else {
@@ -3747,8 +3832,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           return failure;
         }
         // 저장 연결 없음·다른 공식 계정·다른 사용자(status 가 null 로 숨김)·폐기됨 → 새 등록.
-        // 방금 이 기기에서 로그인·동의했으면 다른 기기의 연결을 가져온다(takeover). 계정 정지(suspended)는 가져오지 않는다.
-        final reconnecting = claim && conn?['status'] == 'superseded';
+        // Only explicit confirmation can replace another active writer.
+        final reconnecting = conn?['status'] == 'superseded';
         if (reconnecting) {
           _setWriterSuperseded(true);
           if (!await _prepareWriterReconnect(
@@ -3765,7 +3850,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         final registered = await _registerFresh(
           token,
           datasetKey,
-          takeover: claim,
+          takeover: false,
           generation: generation,
           mode: mode,
         );
@@ -3775,7 +3860,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           await _rememberWriterRegistrationBlock(scope, generation, mode);
           return failure;
         }
-        if (reconnecting) _resumeClaimGeneration = generation;
+        if (reconnecting ||
+            (!startSharing &&
+                currentStore != null &&
+                await currentStore.meta(firstShareConfirmationKey) != null)) {
+          _resumeWriterGeneration = generation;
+        }
       }
     } on CommunityAccountError catch (e) {
       _assertCurrent(generation, mode);
@@ -3789,7 +3879,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (block) {
       await _clearWriterRegistrationBlock(generation, mode);
       _assertCurrent(generation, mode);
-      if (!_takingOver) _resumeClaimGeneration = generation;
+      if (!_takingOver) _resumeWriterGeneration = generation;
     }
     if (lastAccepted != null && lastAccepted > 0) {
       try {
@@ -3994,7 +4084,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  void _resumeClaimAfterCheck(int generation, String mode) {
+  void _resumeWriterAfterCheck(int generation, String mode) {
     final checked = _inFlight;
     unawaited(() async {
       try {

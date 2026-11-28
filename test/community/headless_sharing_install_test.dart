@@ -99,6 +99,20 @@ void main() {
     expect(SharingScope.service, isNull);
   });
 
+  test('an inconclusive headless verdict leaves the scope uninstalled', () async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+    final store = await openStore();
+    addTearDown(() => CommunityStore.closeForTest('${dir.path}/community.db'));
+    final outcome = await installSharingScopeForBackground(
+      store: store,
+      requireFreshSharing: () async =>
+          const GateState(state: 'cloud_unavailable', canEnter: false),
+    );
+    expect(outcome, HeadlessSharingOutcome.failed);
+    expect(SharingScope.service, isNull);
+  });
+
   test('installed service reports unknown, not denied, on server failure', () async {
     // D225: 모름과 비활성은 다르다. 서버 장애 뒤에도 check()는 unknown이다.
     final prefs = await SharedPreferences.getInstance();

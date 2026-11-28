@@ -206,7 +206,7 @@ class AuthExecutionContext {
       Zone.current[_zone] as AuthExecutionContext?;
 
   /// Starts independent application work without inheriting a native unit.
-  static Future<T> runOutsideUnit<T>(Future<T> Function() body) {
+  static Future<T> runOutsideUnit<T>(Future<T> Function() body) async {
     AuthCommitFence.requireOutsideSql();
     return runZoned(body, zoneValues: {_zone: null});
   }

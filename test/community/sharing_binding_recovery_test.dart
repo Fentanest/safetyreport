@@ -434,7 +434,8 @@ void main() {
 
       await _tap(tester, find.byType(CheckboxListTile));
       await _tap(tester, find.text('최종 동의하고 공유 시작'));
-      await _until(tester, find.text('이 기기로 전환'));
+      final transferDialogTitle = find.text('이 휴대폰으로 공유를 옮길까요?');
+      await _until(tester, transferDialogTitle);
       expect(server.registerTakeovers, [false]);
       expect(starts, isEmpty);
       await _tap(tester, find.text('취소'));
@@ -447,10 +448,14 @@ void main() {
       expect(server.registerTakeovers, [false]);
       expect(gate.writerConflict, isNotNull);
       await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
-      await _tap(tester, find.text('이 기기로 전환'));
+      await _until(tester, transferDialogTitle);
+      // 자동 확인의 등록은 막힌 채, 사용자가 다시 공유를 시작할 때만 일반 등록으로 확인한다.
+      expect(server.registerTakeovers, [false, false]);
+      expect(starts, isEmpty);
+      await _tap(tester, find.text('옮기기'));
       await _until(tester, find.text('공유하고 있어요.'));
       expect(server.count('/consent'), 1);
-      expect(server.registerTakeovers, [false, true]);
+      expect(server.registerTakeovers, [false, false, true]);
       expect(starts.length, 1);
       expect(await auth.sessionKakaoId(), _b);
       await unmount(tester);

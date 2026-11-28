@@ -2,6 +2,7 @@ import '../../services/sync_engine.dart';
 import '../../services/sync_operation_admission.dart';
 import '../capture/local_capture_draft.dart';
 import '../community_store.dart';
+import '../sharing/first_share_confirmation.dart';
 import '../sharing/sharing_status.dart';
 import '../v3/persistence.dart' show V3WriteExecutor;
 import 'persistent_share_upload_service.dart';
@@ -28,7 +29,13 @@ PersistentShareUploadService buildDefaultShareUploadService({
   bool backgroundWorker = false,
   DateTime Function()? now,
 }) {
-  final jobs = ShareFullSyncJobs(db: store.db, write: jobWrite, now: now);
+  final jobs = ShareFullSyncJobs(
+    db: store.db,
+    write: jobWrite,
+    now: now,
+    verifyRecoveredStart: (scope, tx) =>
+        FirstShareConfirmation.mayCreateJob(store, tx, scope),
+  );
   Future<ShareUploadScope?> currentScope() async {
     final draft = await LocalCaptureDraft.beforeFetch(
       sharing: sharing,

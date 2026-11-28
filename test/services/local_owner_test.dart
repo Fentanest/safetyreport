@@ -5,11 +5,13 @@
 import '../support/kakao_owner.dart';
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
@@ -334,6 +336,158 @@ void main() {
       final message = (result as LocalOwnerFailure).message;
       expect(message, isNot(contains('kakao123')));
       expect(message, isNot(contains('abc')));
+    });
+
+    test('synthetic SDK failures record closed step and code only', () async {
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+
+      Map<String, Object?> lastOwnerError() {
+        final records = lines
+            .where((line) => line.startsWith('${RuntimeDiagnostics.tag} '))
+            .map(
+              (line) =>
+                  jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+                      as Map<String, Object?>,
+            );
+        return records.lastWhere(
+          (record) =>
+              record['event'] == 'owner' && record['stage'] == 'error',
+        );
+      }
+
+      // 1) SDK 로그인 실패: 통신 끊김.
+      var owner = DirectKakaoOwner(
+        backend: _FakeBackend(
+          memberId: 910007,
+          loginError: const SocketException('canary-login-down'),
+        ),
+        nativeAppKey: 'k',
+      );
+      var result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
+      expect(
+        result,
+        isA<LocalOwnerFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          LocalOwnerFailureKind.network,
+        ),
+      );
+      var record = lastOwnerError();
+      expect(record['phase'], 'login');
+      expect(record['code'], 'fetch_failed_retryable');
+      expect(lines.join(), isNot(contains('canary-login-down')));
+      expect(lines.join(), isNot(contains('910007')));
+
+      // 2) SDK 로그인 실패: 인가 콜백 설정 오류.
+      owner = DirectKakaoOwner(
+        backend: _FakeBackend(
+          loginError: kakao.KakaoAuthException(
+            kakao.AuthErrorCause.invalidClient,
+            null,
+          ),
+        ),
+        nativeAppKey: 'k',
+      );
+      result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
+      expect(
+        result,
+        isA<LocalOwnerFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          LocalOwnerFailureKind.notConfigured,
+        ),
+      );
+      record = lastOwnerError();
+      expect(record['phase'], 'login');
+      expect(record['code'], 'local_owner_not_configured');
+
+      // 3) 로그인 방식 선택 콜백 실패.
+      owner = DirectKakaoOwner(
+        backend: _FakeBackend(memberId: 910007),
+        nativeAppKey: 'k',
+      );
+      result = await owner.verify(
+        interaction: (
+          chooseMethod: (_) async => throw Exception('canary-choice-boom'),
+          confirm: acceptTestOwner.confirm,
+        ),
+        current: () => true,
+      );
+      expect(
+        result,
+        isA<LocalOwnerFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          LocalOwnerFailureKind.unknown,
+        ),
+      );
+      record = lastOwnerError();
+      expect(record['phase'], 'reauth');
+      expect(record['code'], 'unknown');
+      expect(lines.join(), isNot(contains('canary-choice-boom')));
+      expect(lines.join(), isNot(contains('910007')));
+
+      // 4) 주인 조회 실패: 번호 조회 호출 오류.
+      owner = DirectKakaoOwner(
+        backend: _FakeBackend(
+          memberId: 910007,
+          meError: const HttpException('canary-me-down'),
+        ),
+        nativeAppKey: 'k',
+      );
+      result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
+      expect(
+        result,
+        isA<LocalOwnerFailure>().having(
+          (failure) => failure.kind,
+          'kind',
+          LocalOwnerFailureKind.network,
+        ),
+      );
+      record = lastOwnerError();
+      expect(record['phase'], 'local_check_failed');
+      expect(record['code'], 'fetch_failed_retryable');
+      expect(lines.join(), isNot(contains('canary-me-down')));
+      expect(lines.join(), isNot(contains('910007')));
+
+      // 5) 주인 조회 실패: 잘못된 번호 형식.
+      owner = DirectKakaoOwner(
+        backend: _FakeBackend(memberId: 0),
+        nativeAppKey: 'k',
+      );
+      result = await owner.verify(
+        interaction: acceptTestOwner,
+        current: () => true,
+      );
+      expect(result, isA<LocalOwnerFailure>());
+      record = lastOwnerError();
+      expect(record['phase'], 'local_check_failed');
+      expect(record['code'], 'unknown');
+
+      // 6) 사용자 취소는 실패가 아니라 기록하지 않는다.
+      final before = lines.length;
+      owner = DirectKakaoOwner(
+        backend: _FakeBackend(
+          loginError: PlatformException(code: 'CANCELED'),
+        ),
+        nativeAppKey: 'k',
+      );
+      expect(
+        await owner.verify(interaction: acceptTestOwner, current: () => true),
+        isA<LocalOwnerCancelled>(),
+      );
+      expect(lines.length, before);
     });
   });
 

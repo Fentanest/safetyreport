@@ -20,6 +20,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
 import '../community/reconfirmation/official_account_reconfirmation.dart';
+import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
@@ -805,13 +806,21 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
-  Future<bool> _confirmWriterTransfer(CommunityGate gate, int flow) async {
+  Future<bool> _confirmWriterTransfer(
+    CommunityGate gate,
+    int flow, {
+    required Future<void> Function() rememberStart,
+  }) async {
     final generation = gate.generation;
     if (!await _bindingCurrent() || !mounted || flow != _flowId) return false;
     final selected = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        content: const Text('다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?'),
+        title: const Text('이 휴대폰으로 공유를 옮길까요?'),
+        content: const Text(
+          '지금 다른 휴대폰에서 신고 내용을 공유하고 있어요. '
+          '옮기면 그 휴대폰의 공유는 멈추고, 이 휴대폰에서 이어서 보내요.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog, false),
@@ -819,7 +828,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('이 기기로 전환'),
+            child: const Text('옮기기'),
           ),
         ],
       ),
@@ -828,6 +837,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       await gate.declineWriterTransfer(generation);
       return false;
     }
+    if (!await _bindingCurrent() ||
+        generation != gate.generation ||
+        !mounted ||
+        flow != _flowId) {
+      return false;
+    }
+    await rememberStart();
     if (!await _bindingCurrent() ||
         generation != gate.generation ||
         !mounted ||
@@ -875,6 +891,33 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
     CaptureConsentAttempt? consentAttempt;
     CommunityConsentResult? consentReply;
+    CommunityStore? startStore;
+    FirstShareConfirmation? confirmedStart;
+    Future<void> rememberStart() async {
+      if (widget.recordConsent != null) return;
+      final grant = existing?.consentGrantId ?? consentReply?.grantId;
+      final identity = await _auth.externalAuthSession();
+      final login = identity?.loginInstance;
+      final scope = grant == null ? null : await _buildScope(grant);
+      if (scope == null ||
+          identity?.usable != true ||
+          identity?.ownerId != scope.ownerId ||
+          login == null) {
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      if (!await _bindingCurrent() || flow != _flowId) {
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      final generation = gate.generation;
+      final store = startStore ??= widget.store ?? await CommunityStore.open();
+      confirmedStart = await FirstShareConfirmation.remember(
+        store,
+        scope,
+        login: login,
+        consent: consentReply?.created == true ? consentAttempt : null,
+        current: () => mounted && flow == _flowId && gate.generation == generation,
+      );
+    }
     var stage = 'share_start_session';
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
@@ -988,8 +1031,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
+      await rememberStart();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
-      await gate.refreshAfterChange();
+      await gate.refreshForSharingStart();
       if (!mounted || flow != _flowId) return;
       if (mounted) {
         setState(() => _localRecordFailed = gate.consentRecordOutstanding);
@@ -1002,8 +1046,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (confirmedConsent != null && _hasVerifiedConsent(confirmedConsent)) {
         setState(() => _existingConsent = confirmedConsent);
       }
-      if (gate.writerConflict != null || gate.writerSuperseded) {
-        if (!await _confirmWriterTransfer(gate, flow)) return;
+      if (gate.writerConflict != null) {
+        // The refused ordinary registration grants no permission to move
+        // sharing even if the other phone stops while the dialog is open.
+        if (confirmedStart != null) await confirmedStart!.forget(startStore!);
+        confirmedStart = null;
+        if (!await _confirmWriterTransfer(gate, flow, rememberStart: rememberStart)) {
+          return;
+        }
       }
       if (!await _bindingCurrent() || flow != _flowId) return;
       if (!gate.canEnter || gate.writerConnectionDelayed ||
@@ -1090,6 +1140,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _showStartFailure(flow, stage, 'share_job_not_started');
         return;
       }
+      if (confirmedStart != null) await confirmedStart!.forget(startStore!);
       if (existing != null) {
         final prefs = await SharedPreferences.getInstance();
         if (!mounted || flow != _flowId) return;

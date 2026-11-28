@@ -30,10 +30,13 @@ class ShareFullSyncJobs {
   ShareFullSyncJobs({
     required this.db,
     required this.write,
+    this.verifyRecoveredStart,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
   final DatabaseExecutor db;
   final V3WriteExecutor write;
+  final Future<bool> Function(ShareUploadScope, DatabaseExecutor)?
+      verifyRecoveredStart;
   final DateTime Function() now;
   static const leaseDuration = Duration(minutes: 5);
   static const retryDelay = Duration(seconds: 5);
@@ -76,11 +79,16 @@ class ShareFullSyncJobs {
     ShareUploadScope scope,
     ShareUploadStartReason reason,
   ) => write((tx) async {
+    if (reason == ShareUploadStartReason.recoverConfirmedStart &&
+        await verifyRecoveredStart?.call(scope, tx) != true) {
+      return null;
+    }
     final existing = await read(scope, tx);
     if (existing == null) {
       if (!{
         ShareUploadStartReason.consentGranted,
         ShareUploadStartReason.existingConsentRecoveryConfirmed,
+        ShareUploadStartReason.recoverConfirmedStart,
         ShareUploadStartReason.existingConsentAfterUpdate,
       }.contains(reason)) {
         return null;

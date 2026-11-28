@@ -46,6 +46,28 @@ class _FakeGate extends CommunityGate {
   bool failRecord = false;
   bool outstanding = false;
   GateState? decision;
+  bool otherPhoneSharing = false;
+  bool thisPhoneSharing = false;
+  int registrations = 0;
+  bool _conflict = false;
+
+  @override
+  WriterConflict? get writerConflict => _conflict
+      ? const WriterConflict(
+          deviceLabel: 'other phone', platform: 'android',
+          sourceApp: 'safetyreport-mobile', createdAt: '',
+        )
+      : null;
+
+  @override
+  Future<bool> requestTakeover() async {
+    expect(otherPhoneSharing, isTrue);
+    registrations++;
+    thisPhoneSharing = true;
+    otherPhoneSharing = false;
+    _conflict = false;
+    return true;
+  }
 
   @override
   GateState get state => decision ?? super.state;
@@ -73,7 +95,15 @@ class _FakeGate extends CommunityGate {
   bool get consentRecordOutstanding => outstanding;
 
   @override
-  void claimForThisDevice() {}
+  Future<bool> refreshForSharingStart() async {
+    if (otherPhoneSharing) {
+      _conflict = true;
+    } else if (!thisPhoneSharing) {
+      registrations++;
+      thisPhoneSharing = true;
+    }
+    return refreshAfterChange();
+  }
 
   @override
   void startPolling() {}
@@ -393,6 +423,35 @@ void main() {
     expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
     await tester.pumpWidget(Container());
   });
+
+  for (final scenario in ['move', 'cancel', 'no writer', 'this phone']) {
+    testWidgets('existing consent: $scenario', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      server.statusFn = statusJson;
+      gate.otherPhoneSharing = scenario == 'move' || scenario == 'cancel';
+      gate.thisPhoneSharing = scenario == 'this phone';
+
+      await tester.pumpWidget(app());
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
+      await _settle(tester);
+      final dialog = find.text('이 휴대폰으로 공유를 옮길까요?');
+      if (gate.otherPhoneSharing) {
+        expect(dialog, findsOneWidget);
+        expect(gate.registrations, 0);
+        expect(starts, isEmpty);
+        await tester.tap(find.text(scenario == 'move' ? '옮기기' : '취소'));
+        await _settle(tester);
+      }
+      expect(dialog, findsNothing);
+      final cancelled = scenario == 'cancel';
+      expect(gate.otherPhoneSharing, cancelled);
+      expect(gate.thisPhoneSharing, !cancelled);
+      expect(gate.registrations, cancelled || scenario == 'this phone' ? 0 : 1);
+      expect(starts, hasLength(cancelled ? 0 : 1));
+      await tester.pumpWidget(Container());
+    });
+  }
 
   testWidgets('consent works through the gate account client fallback', (
     tester,

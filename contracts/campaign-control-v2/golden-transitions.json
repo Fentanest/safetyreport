@@ -4341,9 +4341,9 @@
           "action": "restart_relink_takeover_and_reconcile",
           "args": {},
           "expect": {
-            "firstRegistrationTakeover": true,
+            "firstRegistrationTakeover": false,
             "supersededPrevious": true,
-            "writerConflictShownCount": 0,
+            "writerConflictShownCount": 1,
             "firstUploadAcceptedWithSameKeyFingerprint": true,
             "serverCompletedFromManifest": true,
             "sameReportNewServerRowCount": 0,
