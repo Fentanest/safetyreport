@@ -9,6 +9,7 @@ import '../community/gate/community_gate.dart';
 import '../providers/report_provider.dart';
 import 'package:provider/provider.dart';
 import 'ownership_upload_card.dart';
+import 'battery_optimization_guide.dart';
 import '../community/deletion_retry.dart' show deletionUploadStoppedText;
 import 'deletion_retry_notice.dart';
 import 'sharing_restart_notice.dart';
@@ -517,6 +518,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
           notice: _notice,
           onUploadNow: _uploadNow,
           onRetryRaw: () => unawaited(_retryRaw()),
+          sharingEnabled: _sharing is UploadPanelSharingReady,
         ),
       ],
     );
@@ -586,6 +588,9 @@ class CommunityUploadPanel extends StatelessWidget {
     this.onUploadNow,
     this.onReshare,
     this.onRetryRaw,
+    this.sharingEnabled = true,
+    this.isBatteryIgnored,
+    this.requestBatteryIgnore,
   });
 
   final CommunityPanelData data;
@@ -594,6 +599,15 @@ class CommunityUploadPanel extends StatelessWidget {
   final VoidCallback? onUploadNow;
   final VoidCallback? onReshare;
   final VoidCallback? onRetryRaw;
+
+  /// 공유가 켜져 있는가. 호스트가 판정 서비스 설치 여부로 넘긴다.
+  /// 배터리 최적화 제외 안내의 표시 조건에 쓴다.
+  final bool sharingEnabled;
+
+  /// 시험 주입용 배터리 제외 확인·요청. 비우면 안내 위젯이 제품 경로
+  /// ([PermissionService])를 쓴다.
+  final Future<bool> Function()? isBatteryIgnored;
+  final Future<void> Function()? requestBatteryIgnore;
 
   @override
   Widget build(BuildContext context) {
@@ -658,6 +672,13 @@ class CommunityUploadPanel extends StatelessWidget {
                             context,
                           ).textTheme.bodySmall?.copyWith(color: cs.primary),
                         ),
+                      ),
+                    if (!data.clientMode)
+                      BatteryOptimizationGuide(
+                        sharingEnabled: sharingEnabled,
+                        pending: data.pending,
+                        isIgnored: isBatteryIgnored,
+                        requestIgnore: requestBatteryIgnore,
                       ),
                     if (const {
                       'holds',
