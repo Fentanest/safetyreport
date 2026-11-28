@@ -2318,7 +2318,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    await _startRefresh(silent: silent, startSharing: startSharing);
+    if (startSharing) {
+      await _startRefresh(silent: silent, startSharing: true);
+    } else {
+      await refreshNow(silent: silent);
+    }
     return _statusReadCount > before;
   }
 

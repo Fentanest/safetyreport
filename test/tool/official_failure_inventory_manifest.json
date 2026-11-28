@@ -772,7 +772,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#ee578a56e11f",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#d8a5f9a4000d",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -780,7 +780,7 @@
     "test": "scope change prevents POST"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#ee578a56e11f",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#d8a5f9a4000d",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
