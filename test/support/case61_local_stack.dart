@@ -252,13 +252,15 @@ Future<Map<String, Object?>> verifyCase61Relink({
             token: () async => token,
           )).isOk;
       try {
-        gate.claimForThisDevice();
-        final answer = await gate.refreshNow();
+        await gate.refreshForSharingStart();
+        expect(gate.writerConflict, isNotNull);
+        expect(await gate.requestTakeover(), isTrue);
+        final answer = gate.state;
         final context = await store.activeContext();
         expect(answer.canEnter, true, reason: answer.state);
         expect(context, isNotNull);
-        expect(requests.registrations, hasLength(1));
-        final registration = requests.registrations.single;
+        expect(requests.registrations.map((r) => r['takeover']), [false, true]);
+        final registration = requests.registrations.last;
         // The active writer context becomes available after the gate refresh.
         // This is the same manifest check that precedes collection on a new writer.
         final refreshed = await CommunityWiring.refreshManifest(
@@ -283,7 +285,7 @@ Future<Map<String, Object?>> verifyCase61Relink({
         final reply = registration['reply'] as Map;
         final data = reply['connection'] as Map? ?? reply;
         return {
-          'firstRegistrationTakeover': registration['takeover'] == true,
+          'firstRegistrationTakeover': requests.registrations.first['takeover'] == true,
           'supersededPrevious': data['superseded_previous'] == true,
           'writerConflictShownCount': conflicts.length,
           'firstUploadAcceptedWithSameKeyFingerprint':

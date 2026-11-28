@@ -89,9 +89,6 @@ class _FakeGate extends CommunityGate {
   Future<void> recordConsentAccepted() async {}
 
   @override
-  void claimForThisDevice() {}
-
-  @override
   void startPolling() {}
 }
 

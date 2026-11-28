@@ -2860,7 +2860,7 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
   ),
   'restart_relink_takeover_and_reconcile': SharingRestartActionPlan(
     entryPoints: [
-      'community gate login + claimForThisDevice → _registerFresh(takeover)',
+      'community gate registration conflict → explicit writer transfer',
       'manifest → server_completed',
       'first upload of an already uploaded report',
     ],

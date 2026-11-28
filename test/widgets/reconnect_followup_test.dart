@@ -189,7 +189,7 @@ void main() {
   }
 
   test(
-    'confirmed Kakao login claims superseded writer, atomically reissues blocked report and uploads it',
+    'explicit transfer after Kakao login reissues and uploads the blocked report',
     () async {
       // This test exercises the pre-v3 blocked outbox, in either compiled flavor.
       CommunityUploader.stagingBranchForTest = false;
@@ -239,6 +239,8 @@ void main() {
       CommunityUploadHooks.wakeUpload = controller.wake;
       auth.confirmFixtureLogin();
       await gate.refreshNow();
+      expect(server.registerTakeovers, isEmpty);
+      expect(await gate.requestTakeover(), isTrue);
       await resumed.future.timeout(const Duration(seconds: 3));
       await controller.idle();
       expect(server.registerTakeovers, [true]);
@@ -274,14 +276,13 @@ void main() {
   });
 
   test(
-    'claim registration refusal leaves old blocked journal and queue unchanged',
+    'transfer registration refusal leaves old blocked journal and queue unchanged',
     () async {
       await blockedReport();
       final before = await store.db.query('source_journal');
       final boxes = await store.db.query('outbox');
       server.registerThrows = {'code': 'writer_conflict'};
-      gate.claimForThisDevice();
-      await gate.refreshNow();
+      expect(await gate.requestTakeover(), isFalse);
       expect(await store.db.query('source_journal'), before);
       expect(await store.db.query('outbox'), boxes);
       expect(await store.meta(reconnectOutboxKey), isNotNull);
@@ -289,7 +290,7 @@ void main() {
     },
   );
 
-  for (final path in ['button', 'login']) {
+  for (final path in ['button', 'sharing start']) {
     for (final failure in ['fingerprint', 'grant', 'write']) {
       test(
         '$path: missing $failure preparation blocks registration with a safe log and visible state',
@@ -310,8 +311,7 @@ void main() {
           if (path == 'button') {
             expect(await gate.requestTakeover(), isFalse);
           } else {
-            auth.confirmFixtureLogin();
-            await gate.refreshNow();
+            await gate.refreshForSharingStart();
           }
           expect(gate.reconnectPreparationFailed, isTrue);
           expect(server.registerTakeovers, isEmpty);

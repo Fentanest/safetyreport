@@ -811,7 +811,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final selected = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
-        content: const Text('다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 이어서 공유할까요?'),
+        title: const Text('이 휴대폰으로 공유를 옮길까요?'),
+        content: const Text(
+          '지금 다른 휴대폰에서 신고 내용을 공유하고 있어요. '
+          '옮기면 그 휴대폰의 공유는 멈추고, 이 휴대폰에서 이어서 보내요.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog, false),
@@ -819,7 +823,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(dialog, true),
-            child: const Text('이 기기로 전환'),
+            child: const Text('옮기기'),
           ),
         ],
       ),
@@ -989,7 +993,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
       stage = 'share_start_gate';
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
-      await gate.refreshAfterChange();
+      await gate.refreshForSharingStart();
       if (!mounted || flow != _flowId) return;
       if (mounted) {
         setState(() => _localRecordFailed = gate.consentRecordOutstanding);
@@ -1002,7 +1006,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (confirmedConsent != null && _hasVerifiedConsent(confirmedConsent)) {
         setState(() => _existingConsent = confirmedConsent);
       }
-      if (gate.writerConflict != null || gate.writerSuperseded) {
+      if (gate.writerConflict != null) {
         if (!await _confirmWriterTransfer(gate, flow)) return;
       }
       if (!await _bindingCurrent() || flow != _flowId) return;

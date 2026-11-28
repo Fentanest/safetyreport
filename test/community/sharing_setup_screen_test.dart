@@ -73,7 +73,7 @@ class _FakeGate extends CommunityGate {
   bool get consentRecordOutstanding => outstanding;
 
   @override
-  void claimForThisDevice() {}
+  Future<bool> refreshForSharingStart() => refreshAfterChange();
 
   @override
   void startPolling() {}
@@ -188,15 +188,16 @@ void main() {
     bool useAccountClient = true,
     CommunityAuthService? authOverride,
     DirectKakaoOwner? localOwner,
+    CommunityGate? realGate,
   }) {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<ReportProvider>.value(value: provider),
-        ChangeNotifierProvider<CommunityGate>.value(value: gate),
+        ChangeNotifierProvider<CommunityGate>.value(value: realGate ?? gate),
       ],
       child: MaterialApp(
         home: SharingSetupScreen(
-          gate: gate,
+          gate: realGate ?? gate,
           auth: authOverride ?? auth,
           localOwner: localOwner,
           accountClient: useAccountClient ? server.accountClient() : null,
@@ -393,6 +394,87 @@ void main() {
     expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
     await tester.pumpWidget(Container());
   });
+
+  for (final scenario in ['move', 'cancel', 'no writer', 'this phone']) {
+    testWidgets('existing consent: $scenario', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      server.conflictUnlessTakeover = scenario == 'move' || scenario == 'cancel';
+      final connectedHere = scenario == 'this phone';
+      server.statusFn = () => statusJson()
+        ..['connection'] = connectedHere || server.registerTakeovers.contains(true)
+            ? {
+                'connection_id': 'conn-1',
+                'status': 'active',
+                'bound_to_current_session': true,
+                'writer_epoch': 3,
+              }
+            : null;
+      final realGate = CommunityGate(
+        config: testAuthConfig(),
+        auth: auth,
+        accountClient: server.accountClient(),
+        store: store,
+        checkDataOwner: ownerOk,
+        deviceLabel: () => 'test phone',
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'user1',
+      );
+      addTearDown(realGate.dispose);
+      if (connectedHere) {
+        await const FlutterSecureStorage().write(
+          key: CommunityGate.connectionStorageKey,
+          value: jsonEncode({
+            'connection_id': 'conn-1',
+            'connection_secret': 'fixture-secret',
+            'dataset_key': datasetKeyForOfficialId('user1'),
+            'writer_epoch': 3,
+          }),
+        );
+      }
+
+      Future<void> settleRealIo() async {
+        // The route uses fake frames. The real gate's SQLite worker runs on
+        // another isolate, so let its replies reach the route between pumps.
+        for (var i = 0; i < 50; i++) {
+          await tester.runAsync(() => Future<void>.delayed(
+            const Duration(milliseconds: 10),
+          ));
+          await tester.pump(const Duration(milliseconds: 50));
+        }
+      }
+
+      await tester.pumpWidget(app(realGate: realGate));
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
+      await settleRealIo();
+      final dialog = find.text('이 휴대폰으로 공유를 옮길까요?');
+      if (server.conflictUnlessTakeover) {
+        expect(dialog, findsOneWidget);
+        expect(server.registerTakeovers, [false]);
+        expect(await const FlutterSecureStorage().read(
+          key: CommunityGate.connectionStorageKey,
+        ), isNull);
+        expect(starts, isEmpty);
+        await tester.tap(find.text(scenario == 'move' ? '옮기기' : '취소'));
+        await settleRealIo();
+      }
+      expect(dialog, findsNothing);
+      expect(server.registerTakeovers, switch (scenario) {
+        'move' => [false, true],
+        'this phone' => <bool>[],
+        _ => [false],
+      });
+      expect(starts, hasLength(scenario == 'cancel' ? 0 : 1));
+      if (scenario == 'cancel') {
+        expect(await const FlutterSecureStorage().read(
+          key: CommunityGate.connectionStorageKey,
+        ), isNull);
+        expect(server.conflictUnlessTakeover, isTrue);
+      }
+      await tester.pumpWidget(Container());
+    });
+  }
 
   testWidgets('consent works through the gate account client fallback', (
     tester,
