@@ -23,7 +23,7 @@
 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
 
 - 모드 대응: Codex `full-access`는 예전 `--dangerously-bypass-approvals-and-sandbox`, Claude `bypassPermissions`와 antigravity `full-access`는 `--dangerously-skip-permissions`, OpenCode `build`는 `--auto`와 같은 취지다.
-- 총괄은 사용자가 Paseo 앱에서 Claude로 직접 띄운다. 대리 총괄(Astra) 규정은 D338로 없앴다. Neon이 한도에 걸리면 다른 모델로 대신 띄우지 않고 총괄이 그 묶음의 Neon 몫을 직접 이어받는다(D437).
+- 총괄은 사용자가 Paseo 앱에서 Claude로 직접 띄운다. Claude 총괄이 없을 때(사용량 소진 등) 대리(임시) 총괄은 Neon이다(D454, D338의 「대리 총괄 없음」과 예전 Astra 대리 총괄을 대체). 대리 총괄 Neon은 묶음 Neon과 다른 세션(제목 `neon-deputy`)으로 띄우고, 첫 지시에 「대리 총괄」 역할과 `HANDOFF.md` 경로를 적는다. Claude 총괄이 돌아오면 `HANDOFF.md`로 인계받는다. 묶음 Neon이 한도에 걸리면 다른 모델로 대신 띄우지 않고 총괄(또는 대리 총괄)이 그 묶음의 Neon 몫을 직접 이어받는다(D437).
 - Sonnet(`claude/claude-sonnet-5-5`)은 D437로 표에서 뺐다. 검수는 지시한 Neon이 한다.
 - `claude-fable-5-2`는 Paseo 내장 목록에 없어 `~/.paseo/config.json`의 `additionalModels`로 넣어 둔 모델이다(2026-11-10). 화면의 「Fable 5」는 `claude-fable-5`다. 세션이 실제로 어떤 모델인지는 자기소개가 아니라 `get_agent_status`의 model 값으로 확인한다.
 - 권한 모드와 아래 「최대 허용」 범위를 따른다. 작업서 금지는 아래 남기는 금지와 PROJECT_RULES §3 제품 금지(VERSION·서명·키스토어·실서버 데이터·태그/릴리즈·실계정 변경·골든 자동 갱신)만 둔다. §3의 사후 파일 검사는 그대로 한다.
