@@ -370,6 +370,7 @@ run_step last true
         File('tool/verify_refactoring.sh').readAsStringSync());
     fixture('tool/flutter-version', '0.0.0\n');
     fixture('tool/verify_java_runtime.py', '');
+    fixture('tool/verify_preflight.py', '');
     fixture('android/local.properties', 'sdk.dir=/fixture\n');
     fixture('android/gradlew', '');
     fixture('android/gradle/wrapper/gradle-wrapper.jar', '');

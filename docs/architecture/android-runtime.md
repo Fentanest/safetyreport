@@ -382,6 +382,19 @@ class ChangeType {
   `~/development/flutter-<버전>/bin/flutter` 중 고정 버전을 찾고, 없으면 실패한다(전역 SDK 는 바꾸지 않는다). CI 는 저장소 변수 `FLUTTER_BIN` 으로 지정 가능.
 - **AGP 9.1.0 · Gradle 9.3.1 · KGP 2.4.0 · JDK 17+**(Flutter 3.47.5 앱 템플릿 조합, Flutter 3.47 지원 상한 AGP 9.2). 앱은 kotlin-android 를
   적용하지 않고 `kotlin { compilerOptions { jvmTarget = JVM_17 } }` 를 쓴다.
+- **출시 AAB와 APK는 OpenJDK 17로 빌드한다.** [정식 출시](../../.github/workflows/production.yml#L208-L266)와
+  [alpha](../../.github/workflows/build-apk.yml#L285-L292)는 `build_android_release.sh`를 실행하고,
+  [dev APK](../../.github/workflows/build-dev-apk.yml#L40-L46)는 `build_test_apk.sh --release`를 실행한다.
+  두 스크립트는 [ensure_java_available](../../build_android_common.sh#L25-L58)을 호출한다.
+  빌드 잡은 235에 배정되고, 234·235 모바일 러너 서비스의 기본 `JAVA_HOME`은 OpenJDK 17이다.
+- **사전 검사는 Temurin 21로 실행한다.** [verify](../../.github/workflows/verify.yml#L56-L64)와
+  [verify-lane](../../.github/workflows/verify-lane.yml#L32-L40)의 `actions/setup-java@v5`가
+  JDK를 선택하고 `tool/verify_java_runtime.py --ci`가 정확히 JDK 21인지 확인한다.
+  [로컬 사전 검사](../../tool/verify_refactoring.sh#L25-L38)는 SDK 36 Robolectric 호스트 시험에 필요한
+  JDK 21 이상을 요구한다. Gradle의 Java·Kotlin 바이트코드 출력 대상은 JVM 17이다.
+- **D384**에 따라 JDK 17을 보관하고 출시 빌드와 사전 검사에 각각 17과 21을 사용한다.
+  다음 논의에서는 분리 유지와 서명된 AAB 호환성 검증 후 단일화를 비교한다. 각 경우 실제 선택된 JDK,
+  서명 AAB 빌드·R8·Google Play 호환성, 사전 검사 호환성, 234·235 러너의 설정·캐시 영향을 확인한다.
 - `android/gradle.properties` 의 `android.newDsl=false`·`android.builtInKotlin=false` 는 Flutter 공식 임시 opt-out 이다. 근거·제거 조건은 그 파일 주석
   (KGP 를 적용하는 플러그인 7개, 최신판도 4개가 아직 적용). AGP 10 에서 opt-out 이 없어진다.
 - `android/build.gradle.kts` 는 file_picker 11.0.2 에만 kotlin-android 를 붙인다(그 플러그인은 AGP 9 이면 built-in Kotlin 을 가정해 KGP 를 빼는데,
