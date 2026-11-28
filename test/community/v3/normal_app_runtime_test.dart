@@ -8,6 +8,7 @@ import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'dart:async';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
@@ -185,6 +186,9 @@ void main() {
   final rejectedSources = <String>{};
   final rejected = <Map<String, Object?>>[];
   Completer<void>? holdRaw;
+  String? heldAttestationMethod;
+  late Completer<void> attestationCalled;
+  late Completer<void> releaseAttestation;
   late Completer<void> rawStarted;
   setUp(() async {
     f = NormalSourceFixture();
@@ -204,6 +208,9 @@ void main() {
     rejectedSources.clear();
     rejected.clear();
     holdRaw = null;
+    heldAttestationMethod = null;
+    attestationCalled = Completer<void>();
+    releaseAttestation = Completer<void>();
     rawStarted = Completer<void>();
     await f.store.setMeta('db_incarnation', 'db-1');
     await f.store.db.execute(AuthCommitFence.schema);
@@ -238,6 +245,10 @@ void main() {
         ) async {
           expect(AuthExecutionContext.current, isNotNull);
           expect(units.port.open, 0);
+          if (call.method == heldAttestationMethod) {
+            attestationCalled.complete();
+            await releaseAttestation.future;
+          }
           if (call.method == 'nextSequence') return ++sequence;
           if (call.method == 'sign') {
             return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
@@ -1895,6 +1906,79 @@ void main() {
         : false,
     timeout: const Timeout(Duration(minutes: 3)),
   );
+
+  for (final (method, phase, fails) in [
+    ('nextSequence', UploadStep.attestationSequence, false),
+    ('sign', UploadStep.attestationSign, true),
+    ('http', UploadStep.post, false),
+    ('sharing', UploadStep.sharingCheck, false),
+  ]) {
+    test('SR_U2 pairs the held ${phase.name} upload step', () async {
+      await f.seed(2);
+      await f.observe(1, 'synthetic report one');
+      await f.observe(2, 'synthetic report two');
+      final lines = captureStalls();
+      final heldResponse = switch (method) {
+        'http' => rawStarted,
+        _ => attestationCalled,
+      };
+      switch (method) {
+        case 'http':
+          holdRaw = releaseAttestation;
+        case 'sharing':
+          f.sharing = SharingStatusService(serverCheck: () async {
+            if (!heldResponse.isCompleted) heldResponse.complete();
+            await releaseAttestation.future;
+            return SharingServerDecision.allowed;
+          });
+        default:
+          heldAttestationMethod = method;
+      }
+      final work = upload(runtime());
+      final result = fails
+          ? expectLater(work, throwsA(isA<PlatformException>()))
+          : work.then((value) => expect(value['acked'], 2));
+      Iterable<Map<String, Object?>> steps() => lines
+          .map((line) => (jsonDecode(line.substring(6)) as Map)
+              .cast<String, Object?>())
+          .where((row) => row['event'] == 'uploadStep');
+      try {
+        await heldResponse.future;
+        final pending = <int, String>{};
+        for (final row in steps()) {
+          final call = row['call'] as int;
+          if (row['stage'] == 'start') {
+            pending[call] = row['phase'] as String;
+          } else {
+            pending.remove(call);
+          }
+        }
+        expect(pending.values.last, phase.name);
+      } finally {
+        heldAttestationMethod = null;
+        if (fails) {
+          releaseAttestation.completeError(
+            PlatformException(code: 'synthetic_private_value'),
+          );
+        } else {
+          releaseAttestation.complete();
+        }
+        await result;
+      }
+      final pair = steps().where((row) => row['phase'] == phase.name).toList();
+      expect(pair.map((row) => row['stage']), ['start', fails ? 'error' : 'result']);
+      expect(pair.first['call'], pair.last['call']);
+      final allowedPhases = UploadStep.values.map((value) => value.name).toSet();
+      for (final row in steps()) {
+        expect(allowedPhases, contains(row['phase']));
+        expect(row.keys, everyElement(isIn([
+          'v', 'pid', 'source', 'seq', 'event', 'stage', 'phase', 'call',
+          'caller', 'trigger', 'run',
+        ])));
+      }
+      expect(steps().map(jsonEncode).join(), isNot(contains('synthetic_private_value')));
+    });
+  }
 
   test('an independent attempt reports V3 admission busy before HTTP', () async {
     final lines = captureStalls();

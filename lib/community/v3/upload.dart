@@ -14,6 +14,7 @@ import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../attestation/session_contract.dart';
 import '../attestation/upload_session_cache.dart';
 import '../community_store.dart' show newUuidV4;
+import '../diagnostics/runtime_diagnostics.dart';
 import 'client.dart';
 import 'persistence.dart';
 import 'wire.dart';
@@ -1510,9 +1511,10 @@ class V3Upload {
     for (final event in events.values) {
       if (used.add(event['event_id'] as String)) ordered.add(event);
     }
+    final step = RuntimeDiagnostics.uploadStep;
     nextEvent:
     for (final e in ordered) {
-      await _fenceWithPermit();
+      await step(UploadStep.permit, _fenceWithPermit);
       final id = e['event_id'] as String;
       if (heldOrigins.contains(id)) continue;
       // I10e common boundary: every producer (batch, renewal, fresh) reaches
@@ -1521,13 +1523,21 @@ class V3Upload {
         result['waiting'] = result['waiting']! + 1;
         continue;
       }
-      if (await v3IsInactive(state, id)) continue;
-      final trackingAtSend = await state.read('tracking:$id');
+      if (await step(UploadStep.inactive, () => v3IsInactive(state, id))) {
+        continue;
+      }
+      final trackingAtSend = await step(
+        UploadStep.readTracking,
+        () => state.read('tracking:$id'),
+      );
       if (v3ServerSupersededTrackingCandidate(trackingAtSend)) {
-        if (await validatedV3ServerSuperseded(
-              state,
-              id,
-              tracking: trackingAtSend,
+        if (await step(
+              UploadStep.validateSuperseded,
+              () => validatedV3ServerSuperseded(
+                state,
+                id,
+                tracking: trackingAtSend,
+              ),
             ) ==
             null) {
           result['waiting'] = result['waiting']! + 1;
@@ -1535,7 +1545,7 @@ class V3Upload {
         continue;
       }
       var ack =
-          await state.read('ack:$id') ??
+          await step(UploadStep.readAck, () => state.read('ack:$id')) ??
           trackingAtSend?['ack'] as Map<String, Object?>?;
       var settledWithFreshAck = false;
       var renewEnvelope = renewRejectedSession;
@@ -1546,11 +1556,14 @@ class V3Upload {
               (result['ownership_excluded_local'] ?? 0) + 1;
           continue nextEvent;
         }
-        if (!await networkAllowed()) {
+        if (!await step(UploadStep.networkAllowed, networkAllowed)) {
           result['waiting'] = result['waiting']! + 1;
           continue nextEvent;
         }
-        var body = await state.read('batch:$id');
+        var body = await step(
+          UploadStep.readBatch,
+          () => state.read('batch:$id'),
+        );
         var freshBatchInstalled = false;
         var firstPossible = false;
         String? attemptToken;
@@ -1559,10 +1572,13 @@ class V3Upload {
             // D90: no session/sequence/signature before an applied complete
             // snapshot supplies the revision; the stored state stays as is.
             final renewal = renewalOrigins[id];
-            final stored = await state.read('renewal:$id');
+            final stored = await step(
+              UploadStep.readRenewal,
+              () => state.read('renewal:$id'),
+            );
             if (v3Hash(stored) != v3Hash(renewal)) continue nextEvent;
             final origin = renewal?['body'] as Map<String, Object?>?;
-            final pin = await _signingPin();
+            final pin = await step(UploadStep.signingPin, _signingPin);
             final acr = pin?.acr;
             if (pin == null || acr == null) {
               if (v3IsOwnershipRenewal(renewal)) continue nextEvent;
@@ -1574,126 +1590,165 @@ class V3Upload {
             if (renewal != null &&
                 v3IsOwnershipRenewal(renewal) &&
                 (origin == null ||
-                    !await _canPrepareOwnershipRenewal(
-                      id,
-                      origin,
-                      renewal,
-                      binding,
-                      pin: pin,
+                    !await step(
+                      UploadStep.ownershipRenewal,
+                      () => _canPrepareOwnershipRenewal(
+                        id,
+                        origin,
+                        renewal,
+                        binding,
+                        pin: pin,
+                      ),
                     ))) {
               continue nextEvent;
             }
-            issued ??= await session();
+            final IssuedUploadSession uploadSession =
+                issued ??
+                await step<IssuedUploadSession>(UploadStep.session, session);
+            issued = uploadSession;
             if (binding != null &&
                 binding.keys.any(
-                  (k) => issued!.scope.fields[k] != binding[k],
+                  (k) => uploadSession.scope.fields[k] != binding[k],
                 )) {
               throw const V3Failure('context_mismatch', retryable: false);
             }
-            final signed = await signV3Batch(
-              v3Envelope(
-                session: issued,
-                events: [e],
-                sequence: await sequence(issued.sessionId),
-                runId: origin?['run_id'] as String? ?? await runId(),
-                version: version,
-              trigger: v3InternalWakeTrigger(origin?['trigger']) ?? trigger,
-                purpose: origin?['purpose'] as String? ?? purpose,
-                accountControlRevision: acr,
-                campaignGeneration: origin == null
-                    ? campaignGeneration
-                    : origin['campaign_generation'],
-                manifestVersion: origin == null
-                    ? manifestVersion
-                    : origin['manifest_version'] as String?,
-              ),
-              sign,
+            final nextSequence = await step(
+              UploadStep.sequence,
+              () => sequence(uploadSession.sessionId),
             );
-            body = signed.body;
-            final canonical = body;
-            body = await _installBatch(id, canonical, renewal);
+            final String envelopeRun =
+                origin?['run_id'] as String? ??
+                await step<String>(UploadStep.runId, runId);
+            final signed = await step(
+              UploadStep.sign,
+              () => signV3Batch(
+                v3Envelope(
+                  session: uploadSession,
+                  events: [e],
+                  sequence: nextSequence,
+                  runId: envelopeRun,
+                  version: version,
+                  trigger: v3InternalWakeTrigger(origin?['trigger']) ?? trigger,
+                  purpose: origin?['purpose'] as String? ?? purpose,
+                  accountControlRevision: acr,
+                  campaignGeneration: origin == null
+                      ? campaignGeneration
+                      : origin['campaign_generation'],
+                  manifestVersion: origin == null
+                      ? manifestVersion
+                      : origin['manifest_version'] as String?,
+                ),
+                sign,
+              ),
+            );
+            final canonical = signed.body;
+            body = canonical;
+            body = await step<Map<String, Object?>?>(
+              UploadStep.installBatch,
+              () => _installBatch(id, canonical, renewal),
+            );
             if (body == null) continue nextEvent;
             freshBatchInstalled =
-                renewal == null && body['request_id'] == canonical['request_id'];
+                renewal == null &&
+                body['request_id'] == canonical['request_id'];
             final a0 = api as Object;
             if (a0 is OwnershipRulesV3Api &&
                 body['request_id'] == canonical['request_id']) {
               a0.notePreparation(body['request_id'] as String, pin.stamp);
             }
           }
+          final rawBody = body;
           // Reclassify immediately before HTTP; never send an unvalidated cache.
-          final decision = await _decide(
-            id,
-            body,
-            null,
-            datasetKey,
-            binding,
-            accountId,
+          final decision = await step(
+            UploadStep.classifyBatch,
+            () => _decide(id, rawBody, null, datasetKey, binding, accountId),
           );
           if (decision.kind != 'resend') continue nextEvent;
-          await fence();
-          if (body['purpose'] == 'campaign' ||
-              body['campaign_generation'] != null ||
-              body['manifest_version'] != null) {
+          await step(UploadStep.freshness, fence);
+          if (rawBody['purpose'] == 'campaign' ||
+              rawBody['campaign_generation'] != null ||
+              rawBody['manifest_version'] != null) {
             result['waiting'] = result['waiting']! + 1;
             continue nextEvent;
           }
-          requireV3WireUploadTrigger(body['trigger']);
-          final rawBody = body;
-          Future<Map<String, Object?>> submit() =>
-              api.post('community-ingest-v3', rawBody, compressed: true);
+          requireV3WireUploadTrigger(rawBody['trigger']);
+          Future<Map<String, Object?>> submit() => step(
+            UploadStep.post,
+            () => api.post('community-ingest-v3', rawBody, compressed: true),
+          );
           final Map<String, Object?> received;
           if (transport == null) {
-            final attempt = await _recordWriteAttempt(id, rawBody);
+            final attempt = await step(
+              UploadStep.recordAttempt,
+              () => _recordWriteAttempt(id, rawBody),
+            );
             firstPossible = attempt.first;
             attemptToken = attempt.token;
             received = await submit();
           } else {
-            received = await transport.withIngestAttempt(rawBody, () async {
-              final attempt = await _recordWriteAttempt(id, rawBody);
-              firstPossible = attemptToken == null && attempt.first;
-              attemptToken = attempt.token;
-            }, submit);
+            received = await step(
+              UploadStep.ingestAttempt,
+              () => transport.withIngestAttempt(rawBody, () async {
+                final attempt = await step(
+                  UploadStep.recordAttempt,
+                  () => _recordWriteAttempt(id, rawBody),
+                );
+                firstPossible = attemptToken == null && attempt.first;
+                attemptToken = attempt.token;
+              }, submit),
+            );
           }
           ack = received;
           try {
-            validateV3Ack(received, body, v3HashForRequest(body));
+            validateV3Ack(received, rawBody, v3HashForRequest(rawBody));
           } on FormatException catch (error) {
             if (error.message == 'ack_unknown') {
-              final saved = await _transition(
-                id,
-                body,
-                null,
-                (tx) => tx.write('ack:$id', received),
+              final saved = await step(
+                UploadStep.saveAck,
+                () => _transition(
+                  id,
+                  rawBody,
+                  null,
+                  (tx) => tx.write('ack:$id', received),
+                ),
               );
               if (!saved) {
-                await _rememberLateAck(
-                  id,
-                  received,
-                  body: body,
-                  verified: false,
-                  unknownProtocol: true,
+                await step(
+                  UploadStep.rememberAck,
+                  () => _rememberLateAck(
+                    id,
+                    received,
+                    body: rawBody,
+                    verified: false,
+                    unknownProtocol: true,
+                  ),
                 );
               }
               result['waiting'] = result['waiting']! + 1;
             } else {
-              final moved = await _quarantine(
-                id,
-                body,
-                received,
-                'ack_batch_mismatch',
-                settleEvent,
-                expectedAck: null,
-                freshAck: true,
+              final moved = await step(
+                UploadStep.quarantine,
+                () => _quarantine(
+                  id,
+                  rawBody,
+                  received,
+                  'ack_batch_mismatch',
+                  settleEvent,
+                  expectedAck: null,
+                  freshAck: true,
+                ),
               );
               if (moved) {
                 result['quarantined'] = result['quarantined']! + 1;
               } else {
-                await _rememberLateAck(
-                  id,
-                  received,
-                  body: body,
-                  verified: false,
+                await step(
+                  UploadStep.rememberAck,
+                  () => _rememberLateAck(
+                    id,
+                    received,
+                    body: rawBody,
+                    verified: false,
+                  ),
                 );
               }
             }
@@ -1702,13 +1757,16 @@ class V3Upload {
           final written = freshBatchInstalled && firstPossible
               ? <V3QueueObservation>{}
               : null;
-          if (!await _finalize(
-            id,
-            body,
-            received,
-            (tx, event, id, kind, reference) =>
-                settleEvent(tx, event, id, kind, reference, written: written),
-            freshAck: true,
+          if (!await step(
+            UploadStep.finalizeAck,
+            () => _finalize(
+              id,
+              rawBody,
+              received,
+              (tx, event, id, kind, reference) =>
+                  settleEvent(tx, event, id, kind, reference, written: written),
+              freshAck: true,
+            ),
           )) {
             continue nextEvent;
           }
@@ -1741,9 +1799,12 @@ class V3Upload {
           result['sent'] = result['sent']! + 1;
         } on FormatException catch (error) {
           if (['raw_too_large', 'envelope_too_large'].contains(error.message)) {
-            await fence();
-            await _fenced(
-              () => state.write('blocked:$id', {'code': error.message}),
+            await step(UploadStep.freshness, fence);
+            await step(
+              UploadStep.recordLocalFailure,
+              () => _fenced(
+                () => state.write('blocked:$id', {'code': error.message}),
+              ),
             );
             result['blocked'] = result['blocked']! + 1;
             continue nextEvent;
@@ -1752,39 +1813,49 @@ class V3Upload {
             'response_invalid',
             'response_too_large',
           ].contains(error.message)) {
-            await fence();
-            await _fenced(
-              () => state.write('protocol_wait:$id', {
-                'code': error.message,
-                'request_id': body?['request_id'],
-              }),
+            await step(UploadStep.freshness, fence);
+            await step(
+              UploadStep.recordLocalFailure,
+              () => _fenced(
+                () => state.write('protocol_wait:$id', {
+                  'code': error.message,
+                  'request_id': body?['request_id'],
+                }),
+              ),
             );
             result['waiting'] = result['waiting']! + 1;
             continue nextEvent;
           }
           rethrow;
         } on V3Failure catch (error) {
-          if (body != null &&
+          final rejectedBody = body;
+          if (rejectedBody != null &&
               error is V3PreSubmitFailure &&
               error.code == 'ownership_fence_unavailable' &&
               firstPossible &&
               attemptToken != null) {
-            await _resetUnsubmitted(id, body, attemptToken!);
+            await step(
+              UploadStep.resetUnsubmitted,
+              () => _resetUnsubmitted(id, rejectedBody, attemptToken!),
+            );
           }
           // A 403 is not a durable per-event decision. Keep the exact pending
           // body/event/content for rediscovery; no quarantine or new UUID.
-          if (body != null &&
+          if (rejectedBody != null &&
               const {
                 'ownership_blocked',
                 'ownership_refresh_required',
                 'ownership_rebuild_required',
               }.contains(error.code)) {
-            final decision = await _holdOwnershipRequest(
-              id,
-              body,
-              error,
-              firstPossible: firstPossible,
-              attemptToken: attemptToken,
+            final decision = await step(
+              UploadStep.holdOwnership,
+              () => _holdOwnershipRequest(
+                id,
+                rejectedBody,
+                error,
+                firstPossible: firstPossible,
+                attemptToken: attemptToken,
+              ),
             );
             if (decision == 'held') {
               unconfirmed.add(id);
@@ -1800,14 +1871,17 @@ class V3Upload {
           }
           if (error.queueHold) rethrow;
           final transition = _failureTransition(error);
-          if (transition == 'renew' && body != null) {
+          if (transition == 'renew' && rejectedBody != null) {
             // Preserve event/origin and exact rejected request for audit. Only
             // definitive session errors permit a new envelope next time.
-            final renewal = {'body': body, 'code': error.code};
-            final moved = await _transition(id, body, null, (tx) async {
-              await tx.write('renewal:$id', renewal);
-              await tx.remove('batch:$id');
-            });
+            final renewal = {'body': rejectedBody, 'code': error.code};
+            final moved = await step(
+              UploadStep.saveRenewal,
+              () => _transition(id, rejectedBody, null, (tx) async {
+                await tx.write('renewal:$id', renewal);
+                await tx.remove('batch:$id');
+              }),
+            );
             if (uploadSessionRejected(
               error.code,
               status: error.httpStatus,
@@ -1816,20 +1890,25 @@ class V3Upload {
               if (moved && renewEnvelope) {
                 renewEnvelope = false;
                 renewalOrigins[id] = renewal;
-                if (issued?.sessionId == body['session_id']) issued = null;
+                if (issued?.sessionId == rejectedBody['session_id']) {
+                  issued = null;
+                }
                 ack = null;
-                await _fenceWithPermit();
+                await step(UploadStep.permit, _fenceWithPermit);
                 continue;
               }
               onEnvelopeRenewalExhausted();
             }
-          } else if (transition == 'quarantine' && body != null) {
-            final moved = await _quarantine(
-              id,
-              body,
-              null,
-              'definitive_reject_${error.code}',
-              settleEvent,
+          } else if (transition == 'quarantine' && rejectedBody != null) {
+            final moved = await step(
+              UploadStep.quarantine,
+              () => _quarantine(
+                id,
+                rejectedBody,
+                null,
+                'definitive_reject_${error.code}',
+                settleEvent,
+              ),
             );
             if (moved) {
               result['quarantined'] = result['quarantined']! + 1;
@@ -1841,13 +1920,21 @@ class V3Upload {
           rethrow;
         }
       }
-      if (await state.read('tracking:$id') == null) {
+      if (await step(
+            UploadStep.readTracking,
+            () => state.read('tracking:$id'),
+          ) ==
+          null) {
         result['waiting'] = result['waiting']! + 1;
         continue;
       }
       final row = (ack['results'] as List).single as Map;
       if (v3SupersededWithoutReceipt(row)) {
-        if (await validatedV3ServerSuperseded(state, id) == null) {
+        if (await step(
+              UploadStep.validateSuperseded,
+              () => validatedV3ServerSuperseded(state, id),
+            ) ==
+            null) {
           result['waiting'] = result['waiting']! + 1;
         }
         continue;
@@ -1864,43 +1951,61 @@ class V3Upload {
       result['acked'] = result['acked']! + 1;
       if (settledWithFreshAck) continue;
       // The same identity can enter a new queue UUID after a caller restart.
-      final tracking = await state.read('tracking:$id');
+      final tracking = await step(
+        UploadStep.readTracking,
+        () => state.read('tracking:$id'),
+      );
       if (tracking != null) {
-        await fence();
-        await _fenced(
-          () => v3Atomic(
-            state,
-            (tx) => settleEvent(tx, e, id, 'delivered', 'tracking:$id'),
+        await step(UploadStep.freshness, fence);
+        await step(
+          UploadStep.settle,
+          () => _fenced(
+            () => v3Atomic(
+              state,
+              (tx) => settleEvent(tx, e, id, 'delivered', 'tracking:$id'),
+            ),
           ),
         );
       }
     }
     for (final pending in deferredBinding) {
-      if (await networkAllowed()) {
-        await recoverBinding(pending.id, pending.body, pending.event);
+      if (await step(UploadStep.networkAllowed, networkAllowed)) {
+        await step(
+          UploadStep.recoverBinding,
+          () => recoverBinding(pending.id, pending.body, pending.event),
+        );
       } else {
         result['waiting'] = result['waiting']! + 1;
       }
     }
-    await fence();
+    await step(UploadStep.freshness, fence);
     // Snapshot enumeration avoids N per-row DB reads on each campaign slice.
     // Tracking + due are sufficient with inputs=[], no mutable head required.
-    await _repairReceiptWork();
-    if (await networkAllowed()) {
-      await _pollDueReceipts(
-        result,
-        datasetKey,
-        pollStoredReceipts: pollStoredReceipts,
-        freshIds: events.keys.toSet(),
-        eventAllowed: eventAllowed,
+    await step(UploadStep.repairReceipts, _repairReceiptWork);
+    if (await step(UploadStep.networkAllowed, networkAllowed)) {
+      await step(
+        UploadStep.pollReceipts,
+        () => _pollDueReceipts(
+          result,
+          datasetKey,
+          pollStoredReceipts: pollStoredReceipts,
+          freshIds: events.keys.toSet(),
+          eventAllowed: eventAllowed,
+        ),
       );
-      if (await _probeHeldReceipt(unconfirmed, datasetKey, binding, trigger)) {
+      if (await step(
+        UploadStep.probeHeldReceipt,
+        () => _probeHeldReceipt(unconfirmed, datasetKey, binding, trigger),
+      )) {
         result['ownership_unconfirmed'] = unconfirmed.length;
       }
     }
     for (final item in observations) {
       if (settled.contains(item.itemId)) continue;
-      final row = await loadSettlement(item);
+      final row = await step(
+        UploadStep.loadSettlement,
+        () => loadSettlement(item),
+      );
       if (row != null) {
         settled.add(item.itemId);
         result.settlements.add(V3Settlement.fromJson(row));
@@ -1908,8 +2013,11 @@ class V3Upload {
         result.unsettled[item.itemId] = 'waiting';
       }
     }
-    if (!await networkAllowed() &&
-        (await state.entries('receipt_due:')).isNotEmpty) {
+    if (!await step(UploadStep.networkAllowed, networkAllowed) &&
+        (await step(
+          UploadStep.receiptWork,
+          () => state.entries('receipt_due:'),
+        )).isNotEmpty) {
       result['waiting'] = result['waiting']! + 1;
     }
     return result;

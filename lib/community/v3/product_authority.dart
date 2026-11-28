@@ -93,7 +93,10 @@ class NormalProductAuthority {
     Future<T> Function() sql,
   ) async {
     try {
-      return await participation.runSql(sql);
+      return await RuntimeDiagnostics.uploadStep(
+        UploadStep.authoritySql,
+        () => participation.runSql(sql),
+      );
     } catch (error) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.sqlParticipation, error: error);
       rethrow;
@@ -116,7 +119,10 @@ class NormalProductAuthority {
     }
     final bool active;
     try {
-      active = await isSharingActive();
+      active = await RuntimeDiagnostics.uploadStep(
+        UploadStep.sharingCheck,
+        isSharingActive,
+      );
     } catch (error) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.sharingActive, error: error);
       rethrow;
@@ -237,11 +243,17 @@ class NormalProductAuthority {
           throw _admissionBusy();
         }
       }
-      await FenceFacts.window(
-        store.db,
-        () => _operation.requireCurrent(fence, ticket, store.db),
+      await RuntimeDiagnostics.uploadStep(
+        UploadStep.authorityCurrent,
+        () => FenceFacts.window(
+          store.db,
+          () => _operation.requireCurrent(fence, ticket, store.db),
+        ),
       );
-      if (!await _isSharingActive()) {
+      if (!await RuntimeDiagnostics.uploadStep(
+        UploadStep.sharingCheck,
+        _isSharingActive,
+      )) {
         throw const V3Failure('sharing_not_allowed', retryable: false);
       }
       Future<_Result<T>> write() async {
@@ -338,11 +350,17 @@ class NormalProductAuthority {
           throw _admissionBusy();
         }
       }
-      await FenceFacts.window(
-        store.db,
-        () => _operation.requireCurrent(fence, ticket, store.db),
+      await RuntimeDiagnostics.uploadStep(
+        UploadStep.authorityCurrent,
+        () => FenceFacts.window(
+          store.db,
+          () => _operation.requireCurrent(fence, ticket, store.db),
+        ),
       );
-      if (!await _isSharingActive()) {
+      if (!await RuntimeDiagnostics.uploadStep(
+        UploadStep.sharingCheck,
+        _isSharingActive,
+      )) {
         throw const V3Failure('sharing_not_allowed', retryable: false);
       }
       Future<T> read0() {
