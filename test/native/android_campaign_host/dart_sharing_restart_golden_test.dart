@@ -52,6 +52,31 @@ void main() {
     }
   });
 
+  test(
+    'case61 evidence boundary marks server deletion halves NOT_RUN without the local stack',
+    () async {
+      final boundary = case61['evidenceBoundary'] as String;
+      expect(boundary, contains('restart_relink_takeover_and_reconcile'));
+      expect(
+        boundary,
+        contains('restart_offer_matrix_before_user_confirmation'),
+      );
+      expect(boundary, contains('NOT_RUN'));
+      expect(boundary, contains('sr-case61-integ-local'));
+      expect(boundary, contains('confirmDeletion'));
+      final missing = Directory(
+        '${Directory.systemTemp.path}/case61-missing-stack-${DateTime.now().microsecondsSinceEpoch}',
+      );
+      expect(missing.existsSync(), isFalse);
+      await expectLater(
+        deleteOnCase61Stack(stackDir: missing.path),
+        throwsStateError,
+        reason:
+            'server deletion without the local stack must fail instead of passing quietly',
+      );
+    },
+  );
+
   test('case61 mutation table is exactly the contract kill list', () {
     expect(
       sharingRestartMutations.keys.toSet(),
@@ -99,6 +124,86 @@ void main() {
         }
       }, timeout: const Timeout(Duration(minutes: 20)));
     }
+
+    test(
+      'restart_offer_matrix_before_user_confirmation server deletion on local stack',
+      () async {
+        if (notRun()) return;
+        if (!case61LocalStackAvailable()) {
+          markTestSkipped(
+            'NOT_RUN: SR_CASE61_STACK must point to the disposable sr-case61-integ-local Supabase stack',
+          );
+          return;
+        }
+        final offerStep =
+            (steps.cast<Map>()).singleWhere(
+              (s) =>
+                  s['action'] ==
+                  'restart_offer_matrix_before_user_confirmation',
+            );
+        final deletionFirst =
+            ((offerStep['args'] as Map)['deletionFirstStates'] as List)
+                .cast<String>();
+        final driver = AndroidSharingRestartGoldenDriver();
+        addTearDown(driver.dispose);
+        await driver.reset((case61['seed'] as Map).cast<String, dynamic>());
+        final actual = await driver.offerMatrix(
+          const [],
+          const [],
+          deletionFirst,
+          includeServerDeletion: true,
+        );
+        final serverDeletionId = actual['serverDeletionId'];
+        expect(serverDeletionId, isA<String>());
+        expect(serverDeletionId as String, isNotEmpty);
+        final expected = (offerStep['expect'] as Map).cast<String, dynamic>();
+        for (final key in [
+          'deletionPendingOfferedBeforeDeletionCount',
+          'deletionPendingOfferedAfterDeletion',
+          'requestRecordWriteBeforeConfirmCount',
+          'cancelRecordWriteCount',
+          'movedBeforeConfirmCount',
+          'freshLedgerBeforeConfirmCount',
+          'automaticRestartCount',
+          'originalBytesChangedBeforeConfirmCount',
+        ]) {
+          expect(
+            actual[key],
+            expected[key],
+            reason:
+                'case61 restart_offer_matrix_before_user_confirmation server deletion / $key (actual=$actual)',
+          );
+        }
+      },
+      timeout: const Timeout(Duration(minutes: 20)),
+    );
+
+    test(
+      'case61 offerMatrix with includeServerDeletion fails loudly without local stack',
+      () async {
+        if (notRun()) return;
+        final missing = Directory(
+          '${Directory.systemTemp.path}/case61-missing-stack-${DateTime.now().microsecondsSinceEpoch}',
+        );
+        expect(missing.existsSync(), isFalse);
+        final driver = AndroidSharingRestartGoldenDriver();
+        addTearDown(driver.dispose);
+        await driver.reset(const {});
+        await expectLater(
+          driver.offerMatrix(
+            const [],
+            const [],
+            const ['deletion_pending'],
+            includeServerDeletion: true,
+            case61StackDir: missing.path,
+          ),
+          throwsStateError,
+          reason:
+              'server deletion without the local stack must fail instead of passing quietly',
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 20)),
+    );
   });
 
   // The isolated mutation runner executes these same assertions against each

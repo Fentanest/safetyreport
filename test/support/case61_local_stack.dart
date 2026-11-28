@@ -22,10 +22,12 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _origin = 'http://127.0.0.1:57721';
 
-bool case61LocalStackAvailable() {
-  final workdir =
-      Platform.environment['SR_CASE61_STACK'] ?? '.agent-runs/case61-server';
-  final config = File('$workdir/supabase/config.toml');
+bool case61LocalStackAvailable({String? workdir}) {
+  final dir =
+      workdir ??
+      Platform.environment['SR_CASE61_STACK'] ??
+      '.agent-runs/case61-server';
+  final config = File('$dir/supabase/config.toml');
   if (!config.existsSync()) return false;
   final contents = config.readAsStringSync();
   return contents.contains('project_id = "sr-case61-integ-local"') &&
@@ -65,10 +67,17 @@ final class _LocalRequests extends http.BaseClient {
   void close() => _http.close();
 }
 
-Future<Object?> _localFixture(Map<String, Object?> input) async {
-  final tool = await Process.start('node', [
-    'test/native/android_campaign_host/case61_local_stack.mjs',
-  ]);
+Future<Object?> _localFixture(
+  Map<String, Object?> input, {
+  String? stackDir,
+}) async {
+  final tool = await Process.start(
+    'node',
+    ['test/native/android_campaign_host/case61_local_stack.mjs'],
+    environment: stackDir == null
+        ? null
+        : {'SR_CASE61_STACK': stackDir},
+  );
   final stdout = tool.stdout.transform(utf8.decoder).join();
   final stderr = tool.stderr.transform(utf8.decoder).join();
   tool.stdin.writeln(jsonEncode(input));
@@ -91,8 +100,11 @@ Future<Object?> _localFixture(Map<String, Object?> input) async {
   return jsonDecode(await stdout);
 }
 
-Future<void> deleteOnCase61Stack() async {
-  final fixture = await _localFixture({'op': 'prepare'}) as Map;
+Future<String> deleteOnCase61Stack({String? stackDir}) async {
+  final fixture = await _localFixture(
+    {'op': 'prepare'},
+    stackDir: stackDir,
+  ) as Map;
   final token = (fixture['session'] as Map)['access_token'] as String;
   final formerOverrides = HttpOverrides.current;
   HttpOverrides.global = null;
@@ -104,10 +116,14 @@ Future<void> deleteOnCase61Stack() async {
       client: client,
     ).deleteContributions(accessToken: token);
     expect(result.deletionId, isNotEmpty);
+    return result.deletionId;
   } finally {
     client.close();
     HttpOverrides.global = formerOverrides;
-    await _localFixture({'op': 'remove', 'uid': fixture['uid']});
+    await _localFixture(
+      {'op': 'remove', 'uid': fixture['uid']},
+      stackDir: stackDir,
+    );
   }
 }
 

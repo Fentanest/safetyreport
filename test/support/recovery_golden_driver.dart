@@ -2781,7 +2781,9 @@ const sharingRestartGoldenActions = <String, SharingRestartActionPlan>{
       'sharing-restart/request.json presence and bytes before confirmation and after cancel',
       'control family/journal/pin/creation record sha256 before and after (moved/original bytes)',
       'control row ledgerEpoch (fresh ledger)',
-      'meta deletion_pending:* rows before and after the deletion request completes',
+      'meta deletion_pending:* rows before and after the local deletion request completes',
+      'local confirmDeletion measurement only (completed.confirmDeletion then evaluate turns deletion_pending into offered)',
+      'server deletion half on the disposable local stack only (deleteContributions and deletionId), reported as a separate NOT_RUN test without the stack',
     ],
   ),
   'restart_user_confirms_then_same_process': SharingRestartActionPlan(
@@ -3560,12 +3562,15 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
   Future<Map<String, Object?>> offerMatrix(
     List<String> offered,
     List<String> refused,
-    List<String> deletionFirst,
-  ) async {
+    List<String> deletionFirst, {
+    bool includeServerDeletion = false,
+    String? case61StackDir,
+  }) async {
     var offers = 0,
         unexpected = 0,
         earlyDeletion = 0,
         confirmedDeletion = false;
+    String? serverDeletionId;
     var records = 0,
         cancellations = 0,
         moves = 0,
@@ -3683,8 +3688,10 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
                 factory: databaseFactoryFfi,
               );
               try {
-                if (case61LocalStackAvailable()) {
-                  await deleteOnCase61Stack();
+                if (includeServerDeletion) {
+                  serverDeletionId = await deleteOnCase61Stack(
+                    stackDir: case61StackDir,
+                  );
                 }
                 await completed.confirmDeletion(store: store);
               } finally {
@@ -3713,6 +3720,7 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
       'freshLedgerBeforeConfirmCount': ledgers,
       'automaticRestartCount': automatic,
       'originalBytesChangedBeforeConfirmCount': changed,
+      if (includeServerDeletion) 'serverDeletionId': serverDeletionId,
     };
   }
 
