@@ -1586,6 +1586,11 @@ ORDER BY rl.source_report_id
         if (unconfirmed > 0) counts['ownership_unconfirmed'] = unconfirmed;
         if (superseded > 0) counts['superseded'] = superseded;
         counts['blocked'] = outcome['blocked']!;
+        final schemaRejected = outcome['schema_rejected'] ?? 0;
+        if (schemaRejected > 0) {
+          counts['quarantined'] = schemaRejected;
+          state.errorCode = 'schema_invalid';
+        }
         counts['receipt_waiting'] = outcome['waiting']!;
         counts['published'] = outcome['published']!;
         counts['not_public'] = outcome['not_public']!;

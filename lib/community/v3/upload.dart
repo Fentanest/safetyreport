@@ -1512,11 +1512,16 @@ class V3Upload {
       if (used.add(event['event_id'] as String)) ordered.add(event);
     }
     final step = RuntimeDiagnostics.uploadStep;
+    final rejectedSources = <Object?>{};
     nextEvent:
     for (final e in ordered) {
       await step(UploadStep.permit, _fenceWithPermit);
       final id = e['event_id'] as String;
       if (heldOrigins.contains(id)) continue;
+      if (rejectedSources.contains(e['source_report_id'])) {
+        result['waiting'] = result['waiting']! + 1;
+        continue;
+      }
       // I10e common boundary: every producer (batch, renewal, fresh) reaches
       // this check before session supply, request/sequence allocation or sign.
       if (!eventAllowed(id)) {
@@ -1870,6 +1875,35 @@ class V3Upload {
             continue nextEvent;
           }
           if (error.queueHold) rethrow;
+          // A pre-storage refusal proves the outcome of this submission only.
+          // If an earlier submission could have reached the sink, preserve
+          // the unresolved request and the original queue-wide hold.
+          if (error is V3ServerFailure &&
+              error.definitiveSchemaRejection &&
+              error.firstSubmission &&
+              firstPossible &&
+              attemptToken != null &&
+              rejectedBody != null &&
+              error.requestId == rejectedBody['request_id'] &&
+              error.requestDigest == v3HashForRequest(rejectedBody)) {
+            final moved = await step(
+              UploadStep.quarantine,
+              () => _quarantine(
+                id,
+                rejectedBody,
+                null,
+                'definitive_reject_schema_invalid',
+                settleEvent,
+                rejectedAttempt: attemptToken,
+              ),
+            );
+            if (!moved) rethrow;
+            rejectedSources.add(e['source_report_id']);
+            result['quarantined'] = result['quarantined']! + 1;
+            result['blocked'] = result['blocked']! + 1;
+            result['schema_rejected'] = (result['schema_rejected'] ?? 0) + 1;
+            continue nextEvent;
+          }
           final transition = _failureTransition(error);
           if (transition == 'renew' && rejectedBody != null) {
             // Preserve event/origin and exact rejected request for audit. Only
@@ -2529,9 +2563,23 @@ class V3Upload {
     settle, {
     Map<String, Object?>? expectedAck,
     bool freshAck = false,
+    String? rejectedAttempt,
   }) async {
     final e = _singleEvent(body);
     return _transition(id, body, freshAck ? expectedAck : ack, (tx) async {
+      if (rejectedAttempt != null) {
+        final identity = v3WriteIdentity(id, body);
+        final attempt = await tx.read('$v3WriteAttempt$id');
+        if (identity == null ||
+            !v3SameWrite(attempt, identity) ||
+            attempt?['phase'] != 'possible' ||
+            attempt?['attempt_id'] != rejectedAttempt ||
+            await _winningSendEvidence(tx, id) ||
+            await tx.read('$v3OwnershipUnconfirmed$id') != null ||
+            await tx.read('qbatch:$id') != null) {
+          throw const V3StorageWait();
+        }
+      }
       final observation = await tx.read('observation:$id');
       await quarantineEntry(
         tx,

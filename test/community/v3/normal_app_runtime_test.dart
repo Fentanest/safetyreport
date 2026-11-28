@@ -8,7 +8,6 @@ import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'dart:async';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
-import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
@@ -183,6 +182,9 @@ void main() {
   late Map<String, Object?> uploadControl;
   void Function()? recordV3Attempt;
   var rejectFirstWindow = false;
+  var rejectFirstSchema = false;
+  String? schemaRejectedSource;
+  final schemaRejectedRequests = <Map<String, Object?>>[];
   final rejectedSources = <String>{};
   final rejected = <Map<String, Object?>>[];
   Completer<void>? holdRaw;
@@ -205,6 +207,9 @@ void main() {
     uploadControl = ownership.allowedCtl('8');
     recordV3Attempt = null;
     rejectFirstWindow = false;
+    rejectFirstSchema = false;
+    schemaRejectedSource = null;
+    schemaRejectedRequests.clear();
     rejectedSources.clear();
     rejected.clear();
     holdRaw = null;
@@ -289,6 +294,16 @@ void main() {
           ? (body['events'] as List).single as Map
           : null;
       final sourceId = event?['source_report_id'] as String?;
+      if (sourceId != null && rejectFirstSchema) {
+        schemaRejectedSource ??= sourceId;
+      }
+      if (sourceId != null && sourceId == schemaRejectedSource) {
+        schemaRejectedRequests.add(body);
+        return http.Response(
+          jsonEncode({'error': {'code': 'schema_invalid', 'retryable': false}}),
+          422,
+        );
+      }
       if (rejectFirstWindow &&
           sourceId != null &&
           (rejectedSources.length < 20 || rejectedSources.contains(sourceId))) {
@@ -1243,6 +1258,7 @@ void main() {
     'controller admission',
     'controller admission after progress',
     'rejected ACK window',
+    'definitive 422 across upload windows',
     'V3 admission',
     'sharing revoked',
     'official account mismatch',
@@ -1254,6 +1270,7 @@ void main() {
     final duringPreflight = scenario == 'upload preflight';
     final afterProgress = scenario == 'controller admission after progress';
     final rejectedWindow = scenario == 'rejected ACK window';
+    final schemaRejected = scenario == 'definitive 422 across upload windows';
     final transient =
         duringPreflight ||
         scenario == 'controller admission' ||
@@ -1339,7 +1356,9 @@ void main() {
               : gate.requireFreshSharing,
         );
         expect((await gate.refreshNow()).canEnter, isTrue);
-        final total = afterProgress ? 45 : (rejectedWindow ? 21 : 1);
+        final total = afterProgress
+            ? 45
+            : (rejectedWindow || schemaRejected ? 21 : 1);
         await f.seed(total);
         for (var index = 1; index <= total; index++) {
           expect(
@@ -1348,6 +1367,7 @@ void main() {
           );
         }
         rejectFirstWindow = rejectedWindow;
+        rejectFirstSchema = schemaRejected;
         await f.store.releaseLease('upload', 'synthetic-lease');
 
         void expireGate() {
@@ -1438,11 +1458,42 @@ void main() {
           sharing: f.sharing,
           writerDecision: () => liveGate.writerDecision,
           nextSharingJobDue:
-              transient || rejectedWindow || scenario == 'V3 body failure'
+              transient ||
+                  rejectedWindow ||
+                  schemaRejected ||
+                  scenario == 'V3 body failure'
               ? null
               : () async => DateTime.now().toUtc(),
         );
         await controller.idle();
+        if (schemaRejected) {
+          expect(schemaRejectedRequests, hasLength(1));
+          expect(f.server.sent, hasLength(19));
+          final original = schemaRejectedRequests.single;
+          final event = (original['events'] as List).single as Map;
+          final id = event['event_id'] as String;
+          expect(await f.state.read('batch:$id'), original);
+          expect(await f.state.read('qbatch:$id'), original);
+          expect(
+            (await f.state.read('quarantined:$id'))?['reason'],
+            'definitive_reject_schema_invalid',
+          );
+          expect(await f.state.read('tracking:$id'), isNull);
+          expect(await f.state.read('receipt_due:$id'), isNull);
+          expect(gaps, [minRequestInterval]);
+          timer!.fire();
+          await controller.idle();
+          expect(f.server.originals, hasLength(total - 1));
+          expect(schemaRejectedRequests, hasLength(1));
+          expect(await uploader.nextDueAt(), isNull);
+          expect(controller.scheduledAt, isNull);
+          controller.stop();
+          controller.start(() async => uploader, sharing: f.sharing);
+          await controller.idle();
+          expect(schemaRejectedRequests, hasLength(1));
+          expect(f.server.sent, hasLength(total - 1));
+          return;
+        }
         if (rejectedWindow) {
           expect(f.server.sent, isEmpty);
           expect(rejected, hasLength(20));

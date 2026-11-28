@@ -54,6 +54,7 @@ void main() {
   late List<Map<String, Object?>> wire;
   bool valid = true, cancelAfterSend = false, rejectOnce = false, mixed = false;
   void Function(Map row)? reviseAck;
+  http.Response? Function(Map<String, Object?> body)? writeResponse;
   Future<void> Function()? duringToken;
   late SliceSendBudget budget;
   int sequences = 0, forcedBearerRefreshes = 0;
@@ -86,6 +87,7 @@ void main() {
     valid = true;
     cancelAfterSend = rejectOnce = mixed = false;
     reviseAck = null;
+    writeResponse = null;
     duringToken = null;
     sequences = forcedBearerRefreshes = 0;
     first401Code = 'needs_auth';
@@ -152,6 +154,8 @@ void main() {
         return http.Response(jsonEncode({'error': {'code': first401Code}}), 401);
       }
       final receipts = request.url.path.endsWith('/receipts');
+      final synthetic = receipts ? null : writeResponse?.call(body);
+      if (synthetic != null) return synthetic;
       final result = await server.post(
         receipts ? 'community-ingest-v3/receipts' : 'community-ingest-v3',
         body,
@@ -252,6 +256,106 @@ void main() {
     expect(wire.length - before, lessThanOrEqualTo(maxTotal));
     expect(budget.committed + budget.controlCommitted, wire.length - before);
     expect(budget.outstanding, 0);
+  }
+
+  http.Response refusal(int status, String code, {bool? retryable = false}) =>
+      http.Response(
+        jsonEncode({
+          'error': {'code': code, 'retryable': ?retryable},
+        }),
+        status,
+      );
+
+  test(
+    'a definitive schema rejection reopens with its original evidence',
+    () async {
+      final inputs = [
+        f.input('reject'),
+        f.input('store-1'),
+        f.input('store-2'),
+      ];
+      Map<String, Object?>? rejected;
+      writeResponse = (body) {
+        final event = (body['events'] as List).single as Map;
+        if (event['source_report_id'] != 'reject') return null;
+        rejected = body;
+        return refusal(422, 'schema_invalid');
+      };
+      await seedQueue(inputs);
+      await reopen();
+      await queued(maxTotal: 10);
+      final body = rejected!;
+      final id = ((body['events'] as List).single as Map)['event_id'] as String;
+      expect(server.sent, hasLength(2));
+      expect(await queue.pending(limit: 20), isEmpty);
+      expect(await state.read('batch:$id'), body);
+      expect(await state.read('qbatch:$id'), body);
+      expect(await state.read('tracking:$id'), isNull);
+      expect(await v3NextDue(state, now: now), isNull);
+      await reopen();
+      final count = wire.length;
+      await queued(maxTotal: 10);
+      expect(wire, hasLength(count));
+      expect(await state.read('qbatch:$id'), body);
+    },
+  );
+
+  test(
+    'a schema rejection holds later revisions of that source for this pass',
+    () async {
+      final original = f.input('same');
+      final newer = f.input('same', 21);
+      final unrelated = f.input('unrelated');
+      writeResponse = (body) {
+        final event = (body['events'] as List).single as Map;
+        return event['source_report_id'] == 'same' &&
+                event['source_revision'] == 1
+            ? refusal(422, 'schema_invalid')
+            : null;
+      };
+      final result = await run([original, newer, unrelated], maxTotal: 10);
+      expect(result['schema_rejected'], 1);
+      expect(result['waiting'], 1);
+      expect(result['acked'], 1);
+      final posts = wire.where((body) => body['events'] is List);
+      expect(
+        posts.map((body) {
+          final event = (body['events'] as List).single as Map;
+          return (event['source_report_id'], event['source_revision']);
+        }),
+        [('same', 1), ('unrelated', 1)],
+      );
+    },
+  );
+
+  for (final (status, code, retryable, priorAttempt) in [
+    (422, 'schema_invalid', false, true),
+    (422, 'schema_invalid', null, false),
+    (422, 'client_account_mismatch', false, false),
+  ]) {
+    test(
+      'keeps the queue held for $code with retryable=$retryable and priorAttempt=$priorAttempt',
+      () async {
+        final original = f.input('first');
+        if (priorAttempt) {
+          writeResponse = (_) =>
+              refusal(503, 'service_unavailable', retryable: true);
+          await expectLater(run([original]), throwsA(isA<V3ServerFailure>()));
+          await reopen();
+          now = now.add(const Duration(hours: 1));
+          wire.clear();
+        }
+        writeResponse = (_) => refusal(status, code, retryable: retryable);
+        await expectLater(
+          run([original, f.input('second')]),
+          throwsA(isA<V3ServerFailure>()),
+        );
+        expect(wire, hasLength(1));
+        expect(server.sent, isEmpty);
+        expect(await state.entries('quarantined:'), isEmpty);
+        expect(await state.entries('batch:'), hasLength(1));
+      },
+    );
   }
 
   Future<void> observeSettlementWrites() async {
