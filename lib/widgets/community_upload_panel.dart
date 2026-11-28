@@ -594,7 +594,7 @@ class CommunityUploadPanel extends StatelessWidget {
     this.onUploadNow,
     this.onReshare,
     this.onRetryRaw,
-    this.sharingEnabled = true,
+    this.sharingEnabled = false,
     this.isBatteryIgnored,
     this.requestBatteryIgnore,
   });
@@ -606,8 +606,7 @@ class CommunityUploadPanel extends StatelessWidget {
   final VoidCallback? onReshare;
   final VoidCallback? onRetryRaw;
 
-  /// 공유가 켜져 있는가. 호스트가 판정 서비스 설치 여부로 넘긴다.
-  /// 배터리 최적화 제외 안내의 표시 조건에 쓴다.
+  /// 호스트가 전달하는 공유 판정 서비스의 설치 여부.
   final bool sharingEnabled;
 
   /// 시험 주입용 배터리 제외 확인·요청. 비우면 안내 위젯이 제품 경로

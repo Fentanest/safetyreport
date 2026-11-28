@@ -6,7 +6,7 @@ import 'package:safetyreport/widgets/community_upload_panel.dart';
 
 Widget _panel({
   required int pending,
-  bool sharingEnabled = true,
+  required bool sharingEnabled,
   Future<bool> Function()? isIgnored,
   Future<void> Function()? requestIgnore,
 }) => MaterialApp(
@@ -44,7 +44,7 @@ void main() {
 
   testWidgets('제외 꺼짐·공유 켜짐·대기 있음 → 안내 보임', (tester) async {
     await tester.pumpWidget(
-      _panel(pending: 2, isIgnored: () async => false),
+      _panel(pending: 2, sharingEnabled: true, isIgnored: () async => false),
     );
     await _openCard(tester);
     expect(find.text(_guide), findsOneWidget);
@@ -54,7 +54,7 @@ void main() {
 
   testWidgets('제외 켜짐 → 안 보임', (tester) async {
     await tester.pumpWidget(
-      _panel(pending: 2, isIgnored: () async => true),
+      _panel(pending: 2, sharingEnabled: true, isIgnored: () async => true),
     );
     await _openCard(tester);
     expect(find.text(_guide), findsNothing);
@@ -69,7 +69,7 @@ void main() {
     expect(find.text(_guide), findsNothing);
 
     await tester.pumpWidget(
-      _panel(pending: 0, isIgnored: () async => false),
+      _panel(pending: 0, sharingEnabled: true, isIgnored: () async => false),
     );
     await _openCard(tester);
     expect(find.text(_guide), findsNothing);
@@ -78,7 +78,7 @@ void main() {
   testWidgets('iOS → 안 보임', (tester) async {
     PermissionService.platformOverrideForTest = TargetPlatform.iOS;
     await tester.pumpWidget(
-      _panel(pending: 2, isIgnored: () async => false),
+      _panel(pending: 2, sharingEnabled: true, isIgnored: () async => false),
     );
     await _openCard(tester);
     expect(find.text(_guide), findsNothing);
@@ -95,6 +95,7 @@ void main() {
     await tester.pumpWidget(
       _panel(
         pending: 2,
+        sharingEnabled: true,
         isIgnored: isIgnored,
         requestIgnore: () async => requests++,
       ),
@@ -110,7 +111,7 @@ void main() {
 
   testWidgets('[나중에] → 한 줄로 바뀜', (tester) async {
     await tester.pumpWidget(
-      _panel(pending: 2, isIgnored: () async => false),
+      _panel(pending: 2, sharingEnabled: true, isIgnored: () async => false),
     );
     await _openCard(tester);
     expect(find.text(_guide), findsOneWidget);
