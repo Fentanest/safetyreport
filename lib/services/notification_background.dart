@@ -49,6 +49,7 @@ Future<void> runNotificationBackground() async {
   var outcome = 'bootstrap_failed';
   final startedAt = DateTime.now();
   int? pendingBefore, pendingAfter;
+  SharingStatusService? installedSharing;
   try {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -89,7 +90,7 @@ Future<void> runNotificationBackground() async {
       // 공유 상태 조립(백그라운드 단일 입구). 미연동이면 설치 없이 끝난다(206 요청 0).
       // 판정 실패·서버 장애는 비활성으로 추정하지 않는다 — 개인 수집은 아래에서
       // 무관하게 돌고, 공유 확인은 그 뒤 별도 단계가 다시 본다.
-      await installSharingScopeForBackground(
+      final sharingOutcome = await installSharingScopeForBackground(
         store: store,
         requireFreshSharing: () =>
             _headlessSharingState(store, prefs, checkNativeScope),
@@ -97,6 +98,10 @@ Future<void> runNotificationBackground() async {
         sessionFingerprint: () =>
             CommunityAuthService.instance.sessionFingerprint(),
       );
+      if (sharingOutcome == HeadlessSharingOutcome.installedActive ||
+          sharingOutcome == HeadlessSharingOutcome.installedInactive) {
+        installedSharing = SharingScope.service;
+      }
       // 개인 알림은 개인 접근으로 본다(공식 계정·로컬 주인·DB 범위, 206 요청 0).
       // 서버 동의·세션·철회는 공유만 막고 같은 공식 계정 확인은 계속한다.
       final personal = await checkPersonalAccess(
@@ -364,6 +369,7 @@ Future<void> runNotificationBackground() async {
       pendingBefore: pendingBefore,
       pendingAfter: pendingAfter,
     );
+    if (installedSharing != null) SharingScope.release(installedSharing);
     await finishWorkerAfterDbClose(
       () => _channel.invokeMethod<void>('notificationWorkFinish', {
         'success': success,

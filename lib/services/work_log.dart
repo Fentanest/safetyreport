@@ -184,7 +184,7 @@ class WorkLog {
 
   static const _schedulingZone = #sharingDiagnosticsScheduling;
   static bool _watchingAuth = false;
-  static SharingStatusService? _diagnosticsBinding;
+  static WeakReference<SharingStatusService>? _scheduledFor;
   static bool _periodicInstalled = false;
   static bool _hadReservations = false;
   // D204: the sharing status check (community-status-check-v3) is a sharing worker. It is reserved only after the
@@ -207,7 +207,7 @@ class WorkLog {
       _watchingAuth = true;
       CommunityAuthService.instance.state.addListener(wake);
     }
-    if (_diagnosticsBinding == null) {
+    if (SharingScope.service == null) {
       _diagnosticsStatus(DiagnosticsSchedulingState.unbound, 'sharing_unbound');
     }
   }
@@ -216,8 +216,6 @@ class WorkLog {
     if (!identical(SharingScope.service, service)) {
       throw StateError('sharing_scope_not_installed');
     }
-    if (!identical(_diagnosticsBinding, service)) _periodicInstalled = false;
-    _diagnosticsBinding = service;
     return _queueDiagnosticsSchedule();
   }
 
@@ -257,15 +255,18 @@ class WorkLog {
       );
       return;
     }
-    final service = _diagnosticsBinding;
-    if (service == null || !identical(SharingScope.service, service)) {
+    final service = SharingScope.service;
+    if (service == null) {
       _diagnosticsStatus(DiagnosticsSchedulingState.unbound, 'sharing_unbound');
       return;
     }
+    if (!identical(_scheduledFor?.target, service)) {
+      _scheduledFor = WeakReference(service);
+      _periodicInstalled = false;
+    }
     try {
       final status = await service.check();
-      if (!identical(_diagnosticsBinding, service) ||
-          !identical(SharingScope.service, service)) {
+      if (!identical(SharingScope.service, service)) {
         _diagnosticsStatus(
           DiagnosticsSchedulingState.unbound,
           'sharing_scope_changed',
@@ -320,8 +321,7 @@ class WorkLog {
         await NativeWorkScheduler.ensureStatusCheck();
         _statusCheckInstalled = true;
         _statusCheckCleared = false;
-        if (!identical(_diagnosticsBinding, service) ||
-            !identical(SharingScope.service, service)) {
+        if (!identical(SharingScope.service, service)) {
           _diagnosticsStatus(
             DiagnosticsSchedulingState.unbound,
             'sharing_scope_changed',
@@ -336,8 +336,7 @@ class WorkLog {
           frequency: diagnosticsInterval,
         );
         _hadReservations = true;
-        if (!identical(_diagnosticsBinding, service) ||
-            !identical(SharingScope.service, service)) {
+        if (!identical(SharingScope.service, service)) {
           _diagnosticsStatus(
             DiagnosticsSchedulingState.unbound,
             'sharing_scope_changed',
@@ -392,7 +391,7 @@ class WorkLog {
   static void resetDiagnosticsForTest() {
     if (_watchingAuth) CommunityAuthService.instance.state.removeListener(wake);
     _watchingAuth = false;
-    _diagnosticsBinding = null;
+    _scheduledFor = null;
     _periodicInstalled = _hadReservations = false;
     _statusCheckInstalled = _statusCheckCleared = false;
     _scheduleTail = Future.value();

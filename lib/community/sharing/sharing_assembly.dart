@@ -357,6 +357,9 @@ Future<HeadlessSharingOutcome> installSharingScopeForBackground({
   } catch (_) {
     return HeadlessSharingOutcome.failed;
   }
+  if (!verdict.canEnter && !_headlessDeniedStates.contains(verdict.state)) {
+    return HeadlessSharingOutcome.failed;
+  }
   // 3. 실제 service 설치. 첫 확인은 판정값을 그대로 쓴다.
   var first = true;
   await installSharingScope(
@@ -371,11 +374,9 @@ Future<HeadlessSharingOutcome> installSharingScopeForBackground({
     dbOwner: dbOwner,
     sessionFingerprint: sessionFingerprint,
   );
-  if (verdict.canEnter) return HeadlessSharingOutcome.installedActive;
-  if (_headlessDeniedStates.contains(verdict.state)) {
-    return HeadlessSharingOutcome.installedInactive;
-  }
-  return HeadlessSharingOutcome.failed;
+  return verdict.canEnter
+      ? HeadlessSharingOutcome.installedActive
+      : HeadlessSharingOutcome.installedInactive;
 }
 
 /// 조립된 공유 상태(앱 전역). 설치 전 읽으면 실패로 닫는다(null을 성공으로 보지 않음).
@@ -388,6 +389,21 @@ class SharingScope {
   }
 
   static SharingStatusService? get service => _service;
+
+  static void release(SharingStatusService expected) {
+    if (identical(_service, expected)) _service = null;
+  }
+
+  /// The native engine owns at most one headless invocation at a time. Keep
+  /// its service through work-log finish, then release it before closing DBs.
+  static Future<T> duringBackgroundRun<T>(Future<T> Function() run) async {
+    final previous = _service;
+    try {
+      return await run();
+    } finally {
+      _service = previous;
+    }
+  }
 
   /// 서버를 물어도 되는가(미선택 폰의 206 요청 차단문).
   static Future<bool> mayQueryServer() async =>

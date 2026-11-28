@@ -149,19 +149,21 @@ Future<DispatchResult> dispatchCampaignWake(
 Future<String> dispatchFixedBackgroundTask(String task) =>
     isRetiredCommunityWork(task)
     ? Future.value('feature_retired')
-    : task == diagnosticsTaskName
-    ? WorkLog.duringDelivery(() => _dispatchFixedBackgroundTask(task))
-    : WorkLog.track(
-        WorkCategory.schedule,
-        WorkStage.schedule,
-        () => _dispatchFixedBackgroundTask(task),
-        result: (value) => value == 'executed'
-            ? WorkResult.completed
-            : value == 'not_eligible'
-            ? WorkResult.notEligible
-            : value == 'bootstrap_failed'
-            ? WorkResult.bootstrapFailed
-            : WorkResult.deferred,
+    : SharingScope.duringBackgroundRun(
+        () => task == diagnosticsTaskName
+            ? WorkLog.duringDelivery(() => _dispatchFixedBackgroundTask(task))
+            : WorkLog.track(
+                WorkCategory.schedule,
+                WorkStage.schedule,
+                () => _dispatchFixedBackgroundTask(task),
+                result: (value) => value == 'executed'
+                    ? WorkResult.completed
+                    : value == 'not_eligible'
+                    ? WorkResult.notEligible
+                    : value == 'bootstrap_failed'
+                    ? WorkResult.bootstrapFailed
+                    : WorkResult.deferred,
+              ),
       );
 
 Future<String> _dispatchFixedBackgroundTask(String task) async {
@@ -184,23 +186,28 @@ Future<String> _dispatchFixedBackgroundTask(String task) async {
   await AppVersion.load();
   if (!await SecureStorageMigration.isDone()) return 'bootstrap_required';
   if (task == diagnosticsTaskName) {
-    // 연동을 선택하지 않은 폰은 진단 전송을 시작하지 않는다(206 요청 0).
-    // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
-    final bool mayQuery;
-    try {
-      mayQuery = await mayQuerySharingBackground();
-    } catch (_) {
-      return 'deferred';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode)) !=
+            AppMode.standalone ||
+        prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
+      return 'not_eligible';
     }
-    if (!mayQuery) return 'not_eligible';
-    // CONTROL dispatch에 설치된 공유 service를 넘긴다. worker isolate에
-    // 조립이 없으면 이번에는 보내지 않고 다음 기회에 본다(미배선은 미완료).
-    final sharing = SharingScope.service;
-    if (sharing == null) return 'deferred';
-    return await dispatchSharedDiagnostics(
-      sharing: sharing,
-      deliver: DiagnosticsDelivery.runForApp,
-    );
+    final store = await openCommunityStoreForBackground();
+    if (store == null) return 'deferred';
+    final outcome = await _installBackgroundSharing(store, prefs);
+    switch (outcome) {
+      case HeadlessSharingOutcome.notSelected:
+      case HeadlessSharingOutcome.installedInactive:
+        return 'not_eligible';
+      case HeadlessSharingOutcome.failed:
+        return 'deferred';
+      case HeadlessSharingOutcome.installedActive:
+        return dispatchSharedDiagnostics(
+          sharing: SharingScope.service!,
+          deliver: DiagnosticsDelivery.runForApp,
+        );
+    }
   }
   if (task == communityStatusTaskName) return await runCommunityStatusTask();
   if (task == CommunityReset.retryTask) {
@@ -285,9 +292,11 @@ Future<String> runCommunityStatusTask({
       'last_status_work_at',
       DateTime.now().toUtc().toIso8601String(),
     );
-    if (gate != HeadlessGate.ok || !await admission.current(store.db)) {
-      return 'deferred';
+    if (!await admission.current(store.db)) return 'deferred';
+    if (gate == HeadlessGate.ok || gate == HeadlessGate.blocked) {
+      await _ensureBackgroundSharing(store, prefs, verified: gate);
     }
+    if (gate != HeadlessGate.ok) return 'deferred';
     if (wakeUpload != null) {
       await wakeUpload();
     } else {
@@ -361,6 +370,9 @@ Future<bool> runCommunityUploadTask(
                 backgroundPrecheckSharing(store: store),
           ));
   if (!await admission.current(store.db)) return true;
+  if (gate == HeadlessGate.ok || gate == HeadlessGate.blocked) {
+    await _ensureBackgroundSharing(store, prefs, verified: gate);
+  }
   final backgroundCache = CacheGateCheck(
     store: store,
     background: true,
@@ -472,15 +484,17 @@ Future<bool> runCommunityUploadTask(
 /// (설치 2단계의 서버 판정은 로컬 사전 확인 뒤 [refreshGateHeadless] 본문이 한다.)
 Future<SharingStatusService?> _ensureBackgroundSharing(
   CommunityStore store,
-  SharedPreferences prefs,
-) async {
+  SharedPreferences prefs, {
+  HeadlessGate? verified,
+}) async {
   final installed = SharingScope.service;
   if (installed != null) return installed;
   // 설치 함수는 판정 실패·서버 장애를 typed outcome(failed)으로 돌려준다. 그 밖의
   // 예기치 못한 예외는 null(다음 기회)로 바꾸지 않고 위로 올린다.
-  final outcome = await installSharingScopeForBackground(
-    store: store,
-    requireFreshSharing: () => _backgroundGateState(store, prefs),
+  final outcome = await _installBackgroundSharing(
+    store,
+    prefs,
+    verified: verified,
   );
   switch (outcome) {
     case HeadlessSharingOutcome.installedActive:
@@ -490,6 +504,24 @@ Future<SharingStatusService?> _ensureBackgroundSharing(
     case HeadlessSharingOutcome.failed:
       return null;
   }
+}
+
+Future<HeadlessSharingOutcome> _installBackgroundSharing(
+  CommunityStore store,
+  SharedPreferences prefs, {
+  HeadlessGate? verified,
+}) {
+  var initialVerdict = verified;
+  return installSharingScopeForBackground(
+    store: store,
+    requireFreshSharing: () async {
+      final observation = initialVerdict;
+      initialVerdict = null;
+      return observation == null
+          ? _backgroundGateState(store, prefs)
+          : _backgroundSharingVerdict(observation);
+    },
+  );
 }
 
 /// 설치 2단계에서 쓰는 headless 판정 → gate 모양. 서버를 물어도 될 때만
@@ -503,7 +535,10 @@ Future<GateState> _backgroundGateState(
     prefs: prefs,
     sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
   );
-  return switch (headless) {
+  return _backgroundSharingVerdict(headless);
+}
+
+GateState _backgroundSharingVerdict(HeadlessGate headless) => switch (headless) {
     HeadlessGate.ok => const GateState(state: 'ok', canEnter: true),
     HeadlessGate.blocked => const GateState(
       state: 'consent_required',
@@ -518,7 +553,6 @@ Future<GateState> _backgroundGateState(
       canEnter: false,
     ),
   };
-}
 
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은
 /// 규칙을 ReportProvider 없이(아이디는 SharedPreferences 에서) 계산한다.
