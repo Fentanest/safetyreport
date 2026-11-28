@@ -15,6 +15,7 @@ import 'package:app_file_storage/app_file_storage.dart' show DatabaseStorage;
 
 import '../../auth/bootstrap_first_bind.dart';
 import '../../creation_scope_record.dart';
+import '../../diagnostics/runtime_diagnostics.dart';
 import 'control_recovery_types.dart';
 import 'creation_activation.dart';
 import 'control_v2_codec.dart';
@@ -215,6 +216,16 @@ Future<String> adoptLegacyStore({
     );
   }
   if (judgment is! LegacyAdoptionAccepted) {
+    if (judgment is LegacyAdoptionRejected &&
+        judgment.status == RecoveryIntakeReadStatus.malformed) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.error,
+        code: 'legacy_adoption_input_malformed',
+        target: 'legacy_input_${judgment.input.name}',
+        phase: judgment.source,
+      );
+    }
     throw CreationActivationRefused(legacyAdoptionRefusalReason(judgment));
   }
   final d = await recorder.recordAdoption(

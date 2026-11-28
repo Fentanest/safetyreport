@@ -2210,7 +2210,7 @@
     "test": "a failed retry is shown and recorded by its code"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._checkBinding#catch#0#b206664b92d7",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._checkBinding#catch#0#bfff38a0e2a1",
     "disposition": "reviewed_owner",
     "reason": "최초 주인 변경 확인에서 공식 iOS 실패의 정해진 안내를 표시한다. 다른 예외는 호출자로 돌려보낸다.",
     "owner": "_SharingSetupScreenState._checkBinding",

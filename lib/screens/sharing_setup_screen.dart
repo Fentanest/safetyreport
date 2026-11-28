@@ -488,6 +488,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _approveBinding(scope, candidate, session);
         if (binding.state == CommunityBindingState.mine &&
             candidate == null && _gate.canEnter &&
+            !_gate.writerConnectionDelayed &&
             _gate.writerConnectionBlockCode == null && !_gate.writerSuperseded) {
           await _enterProgress();
         } else {
@@ -751,18 +752,22 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   static const _startFailed = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
 
-  String? _shareGateFailureCode(CommunityGate gate) {
+  String? _shareGateFailureCode(CommunityGate gate, {bool atStartGate = false}) {
     final state = gate.state;
-    if (!state.canEnter) {
+    if (!(atStartGate ? gate.canEnter : state.canEnter)) {
       for (final reason in state.reasons) {
         final code = RuntimeDiagnostics.knownShareStartCode(reason);
         if (code != null) return code;
       }
       return RuntimeDiagnostics.knownShareStartCode(state.state);
     }
-    return RuntimeDiagnostics.knownShareStartCode(
-      gate.writerConnectionBlockCode,
-    );
+    final blocked = gate.writerConnectionBlockCode;
+    final code = atStartGate
+        ? gate.writerConnectionFailureCode ??
+            blocked ??
+            (gate.writerSuperseded ? 'writer_superseded' : null)
+        : blocked;
+    return RuntimeDiagnostics.knownShareStartCode(code);
   }
 
   void _showStartFailure(
@@ -896,27 +901,41 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     Future<void> rememberStart() async {
       if (widget.recordConsent != null) return;
       final grant = existing?.consentGrantId ?? consentReply?.grantId;
+      if (grant == null || grant.isEmpty) {
+        throw const AuthFenceWait('share_start_consent_missing');
+      }
       final identity = await _auth.externalAuthSession();
       final login = identity?.loginInstance;
-      final scope = grant == null ? null : await _buildScope(grant);
-      if (scope == null ||
-          identity?.usable != true ||
-          identity?.ownerId != scope.ownerId ||
-          login == null) {
-        throw const AuthFenceWait('sharing_scope_changed');
+      final scope = await _buildScope(grant);
+      if (scope == null) {
+        throw const AuthFenceWait('share_start_scope_missing');
+      }
+      if (identity?.usable != true) {
+        throw const AuthFenceWait('share_start_session_unusable');
+      }
+      if (identity?.ownerId != scope.ownerId) {
+        throw const AuthFenceWait('share_start_owner_mismatch');
+      }
+      if (login == null || login.isEmpty) {
+        throw const AuthFenceWait('share_start_login_instance_missing');
       }
       if (!await _bindingCurrent() || flow != _flowId) {
-        throw const AuthFenceWait('sharing_scope_changed');
+        throw const AuthFenceWait('share_start_binding_changed');
       }
       final generation = gate.generation;
       final store = startStore ??= widget.store ?? await CommunityStore.open();
-      confirmedStart = await FirstShareConfirmation.remember(
-        store,
-        scope,
-        login: login,
-        consent: consentReply?.created == true ? consentAttempt : null,
-        current: () => mounted && flow == _flowId && gate.generation == generation,
-      );
+      try {
+        confirmedStart = await FirstShareConfirmation.remember(
+          store,
+          scope,
+          login: login,
+          consent: consentReply?.created == true ? consentAttempt : null,
+          current: () => mounted && flow == _flowId && gate.generation == generation,
+        );
+      } on AuthFenceWait catch (error) {
+        if (error.code != 'sharing_scope_changed') rethrow;
+        throw const AuthFenceWait('share_start_binding_changed');
+      }
     }
     var stage = 'share_start_session';
     try {
@@ -1058,7 +1077,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (!await _bindingCurrent() || flow != _flowId) return;
       if (!gate.canEnter || gate.writerConnectionDelayed ||
           gate.writerConnectionBlockCode != null || gate.writerSuperseded) {
-        setState(() => _error = gate.notice ?? _startFailed);
+        _showStartFailure(
+          flow,
+          stage,
+          _shareGateFailureCode(gate, atStartGate: true),
+          message: gate.notice ?? _startFailed,
+        );
         return;
       }
       // Register/rebind can succeed after status was read. Get a status
@@ -1069,7 +1093,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         if (!confirmed || !gate.hasConfirmedCaptureWriter || !gate.canEnter ||
             gate.writerConnectionDelayed || gate.writerConnectionBlockCode != null ||
             gate.writerSuperseded) {
-          setState(() => _error = gate.notice ?? _startFailed);
+          _showStartFailure(
+            flow,
+            stage,
+            _shareGateFailureCode(gate, atStartGate: true) ?? 'verification_required',
+            message: gate.notice ?? _startFailed,
+          );
           return;
         }
       }

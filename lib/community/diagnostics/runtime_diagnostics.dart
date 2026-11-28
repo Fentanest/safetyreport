@@ -523,6 +523,10 @@ class RuntimeDiagnostics {
     'legacy_trace_present',
     'legacy_read_unreadable',
     'legacy_read_malformed',
+    'legacy_adoption_input_malformed',
+    'legacy_input_native',
+    'legacy_input_owner',
+    'legacy_input_quarantine',
     'legacy_native_intake_unavailable',
     'legacy_recovery_out_of_phase',
     // D221 control-only recovery routing and refusals (closed set; the detailed refusal reason stays in the
@@ -551,6 +555,12 @@ class RuntimeDiagnostics {
     'share_start_scope',
     'share_start_job',
     'share_start_unexpected',
+    'share_start_consent_missing',
+    'share_start_scope_missing',
+    'share_start_session_unusable',
+    'share_start_owner_mismatch',
+    'share_start_login_instance_missing',
+    'share_start_binding_changed',
     'share_job_not_started',
     'sharing_not_allowed',
     'sharing_status_unavailable',
@@ -559,6 +569,7 @@ class RuntimeDiagnostics {
     'sharing_job_admission_unavailable',
     'sharing_job_lock_order',
     'config_invalid',
+    'cloud_unavailable',
     'kakao_required',
     'kakao_reauth_required',
     'session_unreadable',
@@ -579,9 +590,12 @@ class RuntimeDiagnostics {
     'db_owner_mismatch',
     'client_account_mismatch',
     'writer_conflict',
+    'writer_superseded',
     'connection_superseded',
     'connection_suspended',
     'reconnect_preparation_failed',
+    'reconnect_failed',
+    'activation_failed',
     'update_required',
     'needs_foreground',
     'policy_missing',
@@ -657,6 +671,67 @@ class RuntimeDiagnostics {
     'unused_close_unconfirmed',
   };
 
+  // AuthControlBootstrap returns a fixed outcome or a closed refusal reason.
+  // Only the installation/recovery events can serialize it with this prefix.
+  static final _authStartupCodes = {
+    ..._codes,
+    for (final reason in const {
+      'bootstrap_no_grant',
+      'bootstrap_observed',
+      'bootstrap_failed',
+      'Recovering',
+      'Busy',
+      'Stale',
+      'StorageWait',
+      'InvalidTransition',
+      'legacy_transferred',
+      'legacy_transfer_unresolved',
+      'legacy_quarantine_in_progress',
+      'legacy_trace_present',
+      'legacy_read_unreadable',
+      'legacy_read_malformed',
+      'legacy_native_intake_unavailable',
+      'legacy_recovery_out_of_phase',
+      'legacy_recovery_control_only',
+      'creation_absent',
+      'creation_unreadable',
+      'creation_malformed',
+      'creation_foreign',
+      'creation_binding_mismatch',
+      'creation_db_mismatch',
+      'creation_not_published',
+      'creation_operation_changed',
+      'creation_lock_busy',
+      'creation_lock_changed',
+      'creation_released',
+      'activation_binding_changed',
+      'activation_order_unknown',
+      'activation_unconfirmed',
+      'sql_activation_unconfirmed',
+      'native_already_bound',
+      'native_bound_other_db',
+    })
+      'bootstrap_$reason',
+  };
+
+  static const _bootstrapPhases = {
+    ..._codes,
+    'nativeValidControlRow',
+    'creatorReceipt',
+    'activationTrace',
+    'currentGenerationTrace',
+    'canonicalUuid',
+    'personalAccountChangePhase',
+    'personalAccountChangePending',
+    'sharedJournal',
+    'sharedReceipt',
+    'sharedContext',
+    'sharedAuthAuthority',
+    'sharedAccessEvidence',
+    'exchangeHistory',
+    'recoveryHistory',
+  };
+
   /// Codes shared by the setup notice and its sanitized diagnostic.
   static String? knownShareStartCode(String? code) =>
       _codes.contains(code) ? code : null;
@@ -671,7 +746,6 @@ class RuntimeDiagnostics {
     'busy_other_run',
     'deletion_cleanup_pending',
     'gate_not_fresh',
-    'cloud_unavailable',
     'gate_retry_scheduled',
     'upload_due_read_failed',
     'ownership_blocked',
@@ -975,10 +1049,13 @@ class RuntimeDiagnostics {
       value('code', code, switch (event) {
         RuntimeDiagEvent.reconfirmation => _reconfirmationCodes,
         RuntimeDiagEvent.uploadStall => _stallCodes,
+        RuntimeDiagEvent.authInstall || RuntimeDiagEvent.authRecovery =>
+          isIosApp ? {..._authStartupCodes, 'native_Unsupported'} : _authStartupCodes,
         _ => isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
       });
       value('target', target, _codes);
       value('phase', phase, switch (event) {
+        RuntimeDiagEvent.bootstrap => _bootstrapPhases,
         RuntimeDiagEvent.reconfirmation => _reconfirmationPhases,
         RuntimeDiagEvent.uploadStall => _stallPhases,
         RuntimeDiagEvent.uploadStep => _uploadStepPhases,
@@ -1085,6 +1162,11 @@ class RuntimeDiagnostics {
     'gate_adopt',
     'gate_refresh',
     'gate_deactivate',
+    'activation_context_write',
+    'activation_context_read',
+    'activation_reconnect_read',
+    'activation_reconnect_replay',
+    'activation_verified_outbox',
     'publish_deferred',
   };
   static const _localDbMethods = {

@@ -1600,6 +1600,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   String? get manifestError => _manifestError;
 
   _WriterConnectionFailure? _writerConnectionFailure;
+  String? get writerConnectionFailureCode => _writerConnectionFailure?.code;
+
   bool get writerConnectionDelayed =>
       _writerConnectionFailure?.transient == true;
 
@@ -2302,14 +2304,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<bool> refreshAfterChange() => _refreshAfterPending();
 
   /// The user is starting sharing and can confirm a registration conflict.
-  Future<bool> refreshForSharingStart() =>
-      _refreshAfterPending(startSharing: true);
+  Future<bool> refreshForSharingStart() async {
+    AuthCommitFence.requireOutsideSql();
+    // A waiter for the same flight can have started another ordinary check.
+    // Keep waiting until this request can start its own check synchronously.
+    var pending = _inFlight;
+    while (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+      pending = _inFlight;
+    }
+    final before = _statusReadCount;
+    await _startRefresh(startSharing: true);
+    return _statusReadCount > before;
+  }
+
   /// 진행 중인 확인에 합류하지 않고, 그 확인이 끝난 뒤 새 확인을 한다. 앞 확인의 결과·오류는
   /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
-  Future<bool> _refreshAfterPending({
-    bool silent = false,
-    bool startSharing = false,
-  }) async {
+  Future<bool> _refreshAfterPending({bool silent = false}) async {
     AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) {
@@ -2318,11 +2331,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    if (startSharing) {
-      await _startRefresh(silent: silent, startSharing: true);
-    } else {
-      await refreshNow(silent: silent);
-    }
+    await refreshNow(silent: silent);
     return _statusReadCount > before;
   }
 
@@ -2907,6 +2916,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             status,
             authGen,
             checkedMode,
+            observedConnection: storedConnection,
             verifyRecoverySql: checkAdmission,
           );
         } else {
@@ -3632,6 +3642,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     CommunityAccountStatus status,
     int generation,
     String mode, {
+    Map<String, Object?>? observedConnection,
     ReconfirmationStatus? reconfirmed,
     Future<void> Function(Transaction)? verifyRecoverySql,
   }) async {
@@ -3641,6 +3652,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     var recovered = 0;
     final stored = await _readStoredConnection();
     _assertCurrent(generation, mode);
+    final observedId = observedConnection?['connection_id'];
+    final reported = status.connection;
+    final reportedId = reported?['connection_id'];
+    final confirmedActive =
+        observedId is String &&
+        observedId.isNotEmpty &&
+        reported?['status'] == 'active' &&
+        (reportedId == null || reportedId == observedId) &&
+        stored?['connection_id'] == observedId &&
+        stored?['dataset_key'] == observedConnection?['dataset_key'];
+    var step = 'activation_context_write';
     try {
       await store.transaction((tx) async {
         _assertCurrent(generation, mode);
@@ -3664,16 +3686,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }, executor: tx);
       });
       if (reconfirmed != null) return 0;
+      step = 'activation_context_read';
       final active = await store.activeContext();
       if (active != null) {
+        step = 'activation_reconnect_read';
         await recoverReconnectedOutbox(
           store,
           projectNamespace:
               _projectNamespaceOverride?.call() ??
               projectNamespace(_config.supabaseUrl),
           current: () => _assertCurrent(generation, mode),
+          onReplay: () => step = 'activation_reconnect_replay',
         );
         _assertCurrent(generation, mode);
+        step = 'activation_verified_outbox';
         final account = await _auth.sessionFingerprint();
         _assertCurrent(generation, mode);
         // This path is reached only after gate/consent and local owner checks.
@@ -3708,9 +3734,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // 경로에서는 job을 만들지 않고, 재동의·복구는 각자의 진입에서 시작한다.
     } on _GateScopeChanged {
       rethrow;
-    } catch (_) {
+    } catch (error) {
       if (reconfirmed != null) rethrow;
-      if (await store.meta(reconnectOutboxKey) != null) {
+      RuntimeDiagnostics.localDb(step, error);
+      _assertCurrent(generation, mode);
+      if (confirmedActive) {
+        _writerConnectionFailure = const _WriterConnectionFailure(
+          'activation_failed',
+          transient: true,
+        );
+        await _deactivate('writer:activation_failed');
+        _assertCurrent(generation, mode);
+        await _clearConfirmedWriterSuperseded(generation, mode);
+      } else if (await store.meta(reconnectOutboxKey) != null) {
+        _assertCurrent(generation, mode);
         _writerConnectionFailure = const _WriterConnectionFailure(
           'reconnect_failed',
           transient: true,

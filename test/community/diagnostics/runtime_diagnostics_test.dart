@@ -333,6 +333,20 @@ void main() {
     },
   );
 
+  test('auth startup reports only known prefixed bootstrap refusals', () {
+    const privateCode = 'bootstrap_/data/private';
+    for (final event in [RuntimeDiagEvent.authInstall, RuntimeDiagEvent.authRecovery]) {
+      RuntimeDiagnostics.emit(event, RuntimeDiagStage.error,
+        code: 'bootstrap_legacy_read_malformed');
+      RuntimeDiagnostics.emit(event, RuntimeDiagStage.error, code: privateCode);
+    }
+    expect(lines.map((line) => record(line)['code']), [
+      'bootstrap_legacy_read_malformed', 'other',
+      'bootstrap_legacy_read_malformed', 'other',
+    ]);
+    expect(lines.join(), isNot(contains(privateCode)));
+  });
+
   test(
     'D124 caller tags: caller/trigger/run on every line inside a scope, run numbers per caller',
     () async {

@@ -1,10 +1,13 @@
 // CREATION-SCOPE §5 adoption gateway ordering (D228/D244/D246, D265). Ports are recording fakes here: the actual
 // OWNER/F6/native implementations and the host vertical cases live in their own lanes' tests.
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import '../../../support/control_v2_test_native.dart';
 
 const _store = '/data/user/0/app/databases/community.db';
@@ -199,6 +202,36 @@ void main() {
       'legacy_read_unreadable',
     );
   });
+
+  for (final (input, field) in [
+    ('native', 'activationTrace'),
+    ('owner', 'recoveryHistory'),
+  ]) {
+    test('malformed $input intake identifies the field without values', () async {
+      final previousSink = RuntimeDiagnostics.sink;
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final status = await _status();
+      await refused(
+        () => adopt(
+          status: status,
+          native: input == 'native' ? _Native(log, {field: 'malformed'}) : null,
+          owner: input == 'owner'
+              ? _Owner(log, over: {field: RecoveryIntakeReadStatus.malformed})
+              : null,
+        ),
+        'legacy_read_malformed',
+      );
+      final record = jsonDecode(lines.single.substring(RuntimeDiagnostics.tag.length + 1)) as Map;
+      expect(record['event'], 'bootstrap');
+      expect(record['stage'], 'error');
+      expect(record['code'], 'legacy_adoption_input_malformed');
+      expect(record['target'], 'legacy_input_$input');
+      expect(record['phase'], field);
+      expect(lines.single, isNot(contains(_store)));
+    });
+  }
 
   test('transferred-in files: legacy_transferred, nothing recorded', () async {
     final status = await _status();

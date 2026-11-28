@@ -66,11 +66,13 @@ Future<void> recoverReconnectedOutbox(
   CommunityStore store, {
   required void Function() current,
   required String projectNamespace,
+  void Function()? onReplay,
 }) async {
   await _recoverOutbox(
     store,
     current: current,
     projectNamespace: projectNamespace,
+    onReplay: onReplay,
   );
 }
 
@@ -96,6 +98,7 @@ Future<int> _recoverOutbox(
   required void Function() current,
   required String projectNamespace,
   Map<String, Object?>? verifiedContext,
+  void Function()? onReplay,
 }) async {
   final automatic = verifiedContext != null;
   if (!automatic && await store.meta(reconnectOutboxKey) == null) return 0;
@@ -150,6 +153,7 @@ Future<int> _recoverOutbox(
         return 0;
       }
     }
+    onReplay?.call();
     final activations = await tx.rawQuery(
       "SELECT key,value FROM meta WHERE substr(key,1,14)='v3_activation:'",
     );

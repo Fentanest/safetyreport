@@ -190,9 +190,12 @@ final class LegacyAdoptionNotApplicable extends LegacyAdoptionJudgment {
   final LegacyAdoptionBlock block;
 }
 
-/// Not a D228 input. [source]/[status] use the closed diagnostic enums.
+enum LegacyAdoptionInput { native, owner, quarantine }
+
+/// The input, field and read status that caused a refusal.
 final class LegacyAdoptionRejected extends LegacyAdoptionJudgment {
-  const LegacyAdoptionRejected._(this.source, this.status);
+  const LegacyAdoptionRejected._(this.input, this.source, this.status);
+  final LegacyAdoptionInput input;
   final String source;
   final RecoveryIntakeReadStatus status;
 }
@@ -211,6 +214,7 @@ LegacyAdoptionJudgment judgeD370AliasAdoption({
       controlV2Canonical(evidence.original.toWire()) !=
           controlV2Canonical(original.toWire())) {
     return const LegacyAdoptionRejected._(
+      LegacyAdoptionInput.owner,
       'personalOwner',
       RecoveryIntakeReadStatus.malformed,
     );
@@ -264,13 +268,20 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
   ]) {
     for (final entry in reads.entries) {
       if (entry.value == status) {
-        return LegacyAdoptionRejected._(entry.key, status);
+        return LegacyAdoptionRejected._(
+          native.reads.containsKey(entry.key)
+              ? LegacyAdoptionInput.native
+              : LegacyAdoptionInput.owner,
+          entry.key,
+          status,
+        );
       }
     }
   }
   final sameAndroidOwner = owner.sameAndroidOwner;
   if (sameAndroidOwner == false) {
     return const LegacyAdoptionRejected._(
+      LegacyAdoptionInput.owner,
       'personalOwner', RecoveryIntakeReadStatus.present,
     );
   }
@@ -284,7 +295,13 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
       continue;
     }
     if (entry.value == RecoveryIntakeReadStatus.present) {
-      return LegacyAdoptionRejected._(entry.key, entry.value);
+      return LegacyAdoptionRejected._(
+        native.reads.containsKey(entry.key)
+            ? LegacyAdoptionInput.native
+            : LegacyAdoptionInput.owner,
+        entry.key,
+        entry.value,
+      );
     }
   }
   final incarnation = owner.incarnation;
@@ -303,6 +320,7 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
       case RecoveryIntakeReadStatus.unreadable:
       case RecoveryIntakeReadStatus.malformed:
         return LegacyAdoptionRejected._(
+          LegacyAdoptionInput.quarantine,
           'canonicalUuid',
           manifests.incarnationsRead,
         );
@@ -310,6 +328,7 @@ LegacyAdoptionJudgment judgeLegacyAdoption({
       case RecoveryIntakeReadStatus.absent:
         if (manifests.incarnations.contains(incarnation)) {
           return const LegacyAdoptionRejected._(
+            LegacyAdoptionInput.quarantine,
             'canonicalUuid',
             RecoveryIntakeReadStatus.present,
           );
