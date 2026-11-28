@@ -13,6 +13,7 @@ Future<String?> readV3LastStorageConfirmation(
   required String? owner,
   required String local,
   required Map<String, Object?> context,
+  void Function()? checkCancelled,
 }) async {
   if (owner == null ||
       normalContributor(owner) != context['contributor_fingerprint'] ||
@@ -21,6 +22,7 @@ Future<String?> readV3LastStorageConfirmation(
       )).isEmpty) {
     return null;
   }
+  checkCancelled?.call();
   final rows = await db.rawQuery(
     r'''SELECT MAX(json_extract(record, '$.finalized_at_ms')) AS confirmed
     FROM (

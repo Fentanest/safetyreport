@@ -1,8 +1,59 @@
-import 'wire.dart' show v3SourceKey;
 import 'package:sqflite/sqflite.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
+import 'ownership_pending.dart' show v3OwnershipUnconfirmed;
 import 'persistence.dart';
+import 'wire.dart' show v3SourceKey;
+
+class NormalUploadBacklogCancelled implements Exception {
+  const NormalUploadBacklogCancelled();
+}
+
+// The second read has up to 11 keys per source plus two bindings.
+const _chunkSize = 40;
+
+class _BacklogState implements V3State {
+  _BacklogState(this._live);
+
+  final SqlV3State _live;
+  final _loaded = <String, Map<String, Object?>?>{};
+
+  Future<void> load(Set<String> keys) async {
+    if (keys.isEmpty) return;
+    final slots = List.filled(keys.length, '?').join(',');
+    final rows = await _live.db.rawQuery(
+      'SELECT key,rowid row_id,CASE WHEN length(CAST(value AS BLOB))<=? THEN value END value,'
+      'length(CAST(value AS BLOB)) bytes FROM v3_client_state WHERE scope=? AND key IN ($slots)',
+      [3 * 1024 * 1024, _live.scope, ...keys],
+    );
+    // A queried key without a physical row must not trigger a point lookup.
+    for (final key in keys) {
+      _loaded[key] = null;
+    }
+    for (final row in rows) {
+      _loaded[row['key'] as String] = decodeV3StateValueReadOnly(
+        row['value'],
+        bytes: row['bytes'] as int,
+        rowId: row['row_id'] as int,
+      );
+    }
+  }
+
+  @override
+  Future<Map<String, Object?>?> read(String key) async =>
+      _loaded.containsKey(key) ? _loaded[key] : _live.read(key);
+
+  @override
+  Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
+      _live.entries(prefix);
+
+  @override
+  Future<void> write(String key, Map<String, Object?> value) =>
+      _live.write(key, value);
+
+  @override
+  Future<void> remove(String key) => _live.remove(key);
+}
 
 class NormalUploadBacklog {
   const NormalUploadBacklog({
@@ -20,8 +71,8 @@ class NormalUploadBacklog {
   int get pending => owed - completed - blocked - unconfirmed;
 }
 
-/// Durable source obligations, not counts from the most recent HTTP run. A
-/// read error propagates. Only compact hashes/IDs leave SQL in bounded pages.
+/// Durable source obligations. Journal pages project hashes and IDs, and state
+/// evidence is loaded per chunk without a read transaction. Read errors propagate.
 /// Without a current authenticated owner, completion cannot be inferred.
 Future<NormalUploadBacklog> readNormalUploadBacklog({
   required DatabaseExecutor db,
@@ -30,7 +81,15 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
   required Map<String, Object?> context,
   String? owner,
   String? collectedJobKey,
+  bool Function()? isCancelled,
 }) async {
+  void checkCancelled() {
+    if (isCancelled?.call() == true) {
+      throw const NormalUploadBacklogCancelled();
+    }
+  }
+
+  checkCancelled();
   final stateScope = owner == null
       ? null
       : v3StateScope(
@@ -43,7 +102,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       (await db.rawQuery(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
       )).isNotEmpty;
-  final state = hasState ? SqlV3State.readOnly(db, stateScope) : null;
+  final liveState = hasState ? SqlV3State.readOnly(db, stateScope) : null;
   final scope = owner == null
       ? null
       : ShareUploadScope(
@@ -61,7 +120,12 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       awaiting = 0,
       unconfirmed = 0;
   String? oldest;
+  final obligationScope = scope == null ? null : normalObligationScope(scope);
+  String completionKey(String source) =>
+      'completion_ref:$obligationScope:${v3SourceKey(source)}';
+
   while (true) {
+    checkCancelled();
     final rows = await db.rawQuery(
       '''SELECT $normalObservationColumns,j.personal_save_state,j.blocked_reason
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
@@ -90,72 +154,116 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         after,
       ],
     );
+    checkCancelled();
     if (rows.isEmpty) break;
     after = rows.last['source_report_id'] as String;
-    for (final row in rows) {
-      owed++;
-      if (row['personal_save_state'] != 'saved') {
-        awaiting++;
-        continue;
-      }
-      if (row['blocked_reason'] != null) {
-        blocked++;
-        continue;
-      }
-      final captured = row['captured_at'] as String;
-      var complete = false;
-      final observation = NormalObservation.tryRead(row);
-      if (state != null && scope != null && observation != null) {
-        final reference = await normalCompletionReference(
-          db: db,
-          state: state,
-          scope: scope,
-          observation: observation,
-        );
-        complete = reference != null;
-        if (reference != null) {
-          final stored = await state.read(reference['receipt_key'] as String);
-          final receipt =
-              reference['receipt_key'].toString().startsWith(
-                'binding_recovery:',
-              )
-              ? (stored?['receipt'])
-              : stored;
-          if (receipt is Map && receipt['state'] == 'published') published++;
+    for (var offset = 0; offset < rows.length; offset += _chunkSize) {
+      checkCancelled();
+      final chunk = rows.skip(offset).take(_chunkSize);
+      final sources = [
+        for (final row in chunk)
+          if (row['personal_save_state'] == 'saved' &&
+              row['blocked_reason'] == null)
+            row['source_report_id'] as String,
+      ];
+      _BacklogState? state;
+      NormalBacklogLineage? lineage;
+      if (scope != null && liveState != null && sources.isNotEmpty) {
+        state = _BacklogState(liveState);
+        await state.load({
+          for (final source in sources) ...{
+            'head:$source',
+            'rev:$source',
+            completionKey(source),
+          },
+        });
+        checkCancelled();
+        final eventIds = <String>{};
+        for (final source in sources) {
+          final event = (await state.read('head:$source'))?['event'];
+          final id = event is Map ? event['event_id'] : null;
+          if (id is String) eventIds.add(id);
         }
+        await state.load({
+          for (final id in eventIds) ...{
+            'quarantined:$id',
+            'superseded:$id',
+            'repair:$id',
+            'blocked:$id',
+            'observation:$id',
+            'tracking:$id',
+            'receipt:$id',
+            'binding_recovery:$id',
+            'batch:$id',
+            '$v3OwnershipUnconfirmed$id',
+            'renewal:$id',
+          },
+        });
+        checkCancelled();
+        lineage = await NormalBacklogLineage.read(db, scope, sources);
+        checkCancelled();
       }
-      if (!complete && state != null && scope != null) {
-        final pointer = await state.read(
-          'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(row['source_report_id'] as String)}',
-        );
-        if ((pointer != null &&
-                pointer['journal_event_id'] == row['event_id'] &&
-                pointer['journal_revision'] == row['source_revision'] &&
-                pointer['raw_sha256'] == row['raw_sha256'] &&
-                pointer['supplement_sha256'] == row['supplement_sha256']) ||
-            (observation != null &&
-                (await normalSupersededEventForObservation(
-                          state,
-                          scope,
-                          observation,
-                        ) !=
-                        null ||
-                    await normalOwnershipHoldForObservation(
-                          state,
-                          scope,
-                          observation,
-                        ) !=
-                        null))) {
-          // The exact current observation once referenced evidence which can
-          // no longer be validated. Keep K and expose confirmation required;
-          // an obsolete pointer for a newer observation is just ordinary K.
-          unconfirmed++;
+      for (final row in chunk) {
+        owed++;
+        if (row['personal_save_state'] != 'saved') {
+          awaiting++;
+          continue;
         }
-      }
-      if (complete) {
-        completed++;
-      } else if (oldest == null || captured.compareTo(oldest) < 0) {
-        oldest = captured;
+        if (row['blocked_reason'] != null) {
+          blocked++;
+          continue;
+        }
+        final captured = row['captured_at'] as String;
+        var complete = false;
+        final observation = NormalObservation.tryRead(row);
+        if (state != null && lineage != null && observation != null) {
+          final reference = await lineage.completionReference(
+            state,
+            observation,
+          );
+          complete = reference != null;
+          if (reference != null) {
+            final key = reference['receipt_key'] as String;
+            final stored = await state.read(key);
+            final receipt = key.startsWith('binding_recovery:')
+                ? (stored?['receipt'])
+                : stored;
+            if (receipt is Map && receipt['state'] == 'published') published++;
+          }
+        }
+        if (!complete && state != null && scope != null) {
+          final pointer = await state.read(
+            completionKey(row['source_report_id'] as String),
+          );
+          if ((pointer != null &&
+                  pointer['journal_event_id'] == row['event_id'] &&
+                  pointer['journal_revision'] == row['source_revision'] &&
+                  pointer['raw_sha256'] == row['raw_sha256'] &&
+                  pointer['supplement_sha256'] == row['supplement_sha256']) ||
+              (observation != null &&
+                  (await normalSupersededEventForObservation(
+                            state,
+                            scope,
+                            observation,
+                          ) !=
+                          null ||
+                      await normalOwnershipHoldForObservation(
+                            state,
+                            scope,
+                            observation,
+                          ) !=
+                          null))) {
+            // The exact current observation once referenced evidence which can
+            // no longer be validated. Keep K and expose confirmation required;
+            // an obsolete pointer for a newer observation is just ordinary K.
+            unconfirmed++;
+          }
+        }
+        if (complete) {
+          completed++;
+        } else if (oldest == null || captured.compareTo(oldest) < 0) {
+          oldest = captured;
+        }
       }
     }
   }

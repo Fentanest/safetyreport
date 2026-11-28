@@ -354,6 +354,110 @@ Future<Map<String, Object?>?> normalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
+}) => _normalCompletionReference(
+  db: db,
+  state: state,
+  scope: scope,
+  observation: observation,
+  reuploadRequired: reuploadRequired,
+  excluded: excluded,
+  requiredBinding: requiredBinding,
+  minimumJournalRevision: minimumJournalRevision,
+);
+
+/// Compact journal evidence for one backlog chunk. The display read has no
+/// write authority and shares the completion validator with the live path.
+class NormalBacklogLineage {
+  NormalBacklogLineage._(this._db, this._scope, this._bySource);
+
+  final DatabaseExecutor _db;
+  final ShareUploadScope _scope;
+  final Map<String, Map<String, Map<String, Object?>>> _bySource;
+
+  static Future<NormalBacklogLineage> read(
+    DatabaseExecutor db,
+    ShareUploadScope scope,
+    List<String> sources,
+  ) async {
+    final slots = List.filled(sources.length, '?').join(',');
+    final rows = await db.rawQuery(
+      '''SELECT j.source_report_id,j.event_id,j.source_revision,
+      j.personal_save_state,j.blocked_reason,$_journalRawSha raw_sha256,
+      $_journalSupplementSha supplement_sha256,j.connection_id,j.writer_epoch
+      FROM source_journal j WHERE $normalJournalScope
+      AND j.source_report_id IN ($slots)''',
+      [...normalJournalArgs(scope), ...sources],
+    );
+    final bySource = <String, Map<String, Map<String, Object?>>>{};
+    for (final row in rows) {
+      final source = row['source_report_id'] as String;
+      (bySource[source] ??= {})[row['event_id'] as String] = row;
+    }
+    return NormalBacklogLineage._(db, scope, bySource);
+  }
+
+  Future<Map<String, Object?>?> completionReference(
+    V3State state,
+    NormalObservation observation,
+  ) => _normalCompletionReference(
+    db: _db,
+    state: state,
+    scope: _scope,
+    observation: observation,
+    backlogLineage: this,
+  );
+
+  bool _hasSavedOrigin(
+    NormalObservation observation,
+    String eventId,
+    int revision,
+  ) {
+    final row = _bySource[observation.sourceId]?[eventId];
+    return row != null &&
+        row['source_revision'] == revision &&
+        row['personal_save_state'] == 'saved' &&
+        row['blocked_reason'] == null &&
+        _sameHashes(row, observation);
+  }
+
+  bool _matches(
+    NormalObservation observation,
+    String eventId,
+    int revision,
+  ) {
+    final rows = _bySource[observation.sourceId];
+    if (rows == null ||
+        rows[eventId]?['source_revision'] != revision ||
+        revision > observation.revision) {
+      return false;
+    }
+    return !rows.values.any((row) {
+      final next = row['source_revision'] as int;
+      return next > revision &&
+          next <= observation.revision &&
+          row['personal_save_state'] != 'failed' &&
+          !_sameHashes(row, observation);
+    });
+  }
+
+  static bool _sameHashes(
+    Map<String, Object?> row,
+    NormalObservation observation,
+  ) =>
+      row['raw_sha256'] == observation.rawSha &&
+      row['supplement_sha256'] == observation.supplementSha;
+}
+
+Future<Map<String, Object?>?> _normalCompletionReference({
+  required DatabaseExecutor db,
+  required V3State state,
+  required ShareUploadScope scope,
+  required NormalObservation observation,
+  bool reuploadRequired = false,
+  bool excluded = false,
+  Map<String, Object?>? requiredBinding,
+  int? minimumJournalRevision,
+  NormalBacklogLineage? backlogLineage,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -376,7 +480,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
   if (await v3IsInactive(state, id) ||
       await state.read('repair:$id') != null ||
       await state.read('blocked:$id') != null ||
-      await normalLineageChanged(db, state, scope, observation, id)) {
+      (backlogLineage == null &&
+          await normalLineageChanged(db, state, scope, observation, id))) {
     return null;
   }
   final witness = await state.read('observation:$id');
@@ -384,6 +489,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
   final journalRevision = witness?['journal_revision'];
   if (journalId is! String ||
       journalRevision is! int ||
+      (backlogLineage != null &&
+          !backlogLineage._matches(observation, journalId, journalRevision)) ||
       (minimumJournalRevision != null &&
           journalRevision < minimumJournalRevision) ||
       (requiredBinding != null &&
@@ -400,22 +507,24 @@ Future<Map<String, Object?>?> normalCompletionReference({
   }
   // The old producer's namespace/owner/dataset/local/grant must be evidenced,
   // not filled in from today's status. Exact binding is allowed to be older.
-  final journal = await db.rawQuery(
-    '''SELECT j.event_id FROM source_journal j WHERE
+  final hasSavedOrigin = backlogLineage != null
+      ? backlogLineage._hasSavedOrigin(observation, journalId, journalRevision)
+      : (await db.rawQuery(
+          '''SELECT j.event_id FROM source_journal j WHERE
     $normalJournalScope AND j.event_id=? AND j.source_revision=?
     AND j.source_report_id=? AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
     AND $_journalRawSha=?
     AND $_journalSupplementSha=?''',
-    [
-      ...normalJournalArgs(scope),
-      journalId,
-      witness?['journal_revision'],
-      observation.sourceId,
-      observation.rawSha,
-      observation.supplementSha,
-    ],
-  );
-  if (journal.isEmpty) return null;
+          [
+            ...normalJournalArgs(scope),
+            journalId,
+            journalRevision,
+            observation.sourceId,
+            observation.rawSha,
+            observation.supplementSha,
+          ],
+        )).isNotEmpty;
+  if (!hasSavedOrigin) return null;
   Map<String, Object?>? receipt;
   String originKey, receiptKey;
   Map<String, Object?> binding;
