@@ -16,6 +16,8 @@ import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -327,6 +329,36 @@ CREATE TABLE source_journal (
         .setMockMethodCallHandler(reconfirmationChannel, null);
     await db.close();
     await directory.delete(recursive: true);
+  });
+
+  test('first share confirmation is recognized without granting reconfirmation', () async {
+    await meta('db_incarnation', _install);
+    final before = await read();
+    final store = CommunityStore.attached(db);
+    final confirmation = await FirstShareConfirmation.remember(
+      store,
+      ShareUploadScope(
+        projectNamespace: _project,
+        ownerId: _owner,
+        datasetKey: _dataset,
+        localDatasetId: _local,
+        consentGrantId: _grant,
+      ),
+      login: _session,
+      current: () => true,
+    );
+    final after = await read();
+    expect(after.sql.approval, isNull);
+    expect(after.sql.digest, isNot(before.sql.digest));
+    expect((await FirstShareConfirmation.read(store))?.id, confirmation.id);
+    expect(
+      (await reader.read(shared)).reads['sharedAccessEvidence'],
+      RecoveryIntakeReadStatus.present,
+    );
+    await meta(firstShareConfirmationKey, '{');
+    await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>().having(
+      (error) => error.reason, 'reason', ReconfirmationLocalFailure.evidence,
+    )));
   });
 
   test(

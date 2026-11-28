@@ -15,6 +15,7 @@ import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/community_wiring.dart';
@@ -1580,9 +1581,45 @@ void main() {
         d422.onStatus = null;
         await store.setMeta('access_denial_revision_v1', '10');
 
+        String? firstShare;
+        if (liveContext) {
+          final start = await FirstShareConfirmation.remember(
+            store,
+            ShareUploadScope(
+              projectNamespace: d422.namespace,
+              ownerId: D422HostFixture.owner,
+              datasetKey: d422.dataset,
+              localDatasetId: await store.localDatasetId(),
+              consentGrantId: D422HostFixture.grant,
+            ),
+            login: login!.loginInstance!,
+            current: () => true,
+          );
+          firstShare = await store.meta(firstShareConfirmationKey);
+          final saved = jsonDecode(firstShare!) as Map;
+          for (final changed in [
+            {'scope': 'a' * 64},
+            {'new_consent': true},
+            {'revocation': start.revocation + 1},
+            {'connection': D422HostFixture.connection, 'epoch': 5},
+          ]) {
+            await store.setMeta(
+              firstShareConfirmationKey,
+              jsonEncode({...saved, ...changed}),
+            );
+            await expectLater(
+              gate.refreshReconfirmedWriter(resumed),
+              throwsA(isA<AuthFenceWait>().having(
+                (error) => error.code, 'code', 'reconfirmation_changed',
+              )),
+            );
+          }
+          await store.setMeta(firstShareConfirmationKey, firstShare);
+        }
         final result = await gate.refreshReconfirmedWriter(resumed);
         expect(result.outcome, ReconfirmationOutcome.saved);
         expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+        expect(await store.meta(firstShareConfirmationKey), firstShare);
         if (liveContext) {
           expect(await confirmationFlow.candidate(), isNull);
           await showMap(gate, card: false);

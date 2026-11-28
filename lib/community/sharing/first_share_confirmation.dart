@@ -10,6 +10,7 @@ import 'sharing_assembly.dart'
     show CaptureConsentAttempt, readStoredRevocationRevision;
 
 const firstShareConfirmationKey = 'sharing_first_job_confirmation_v1';
+final _scopeHash = RegExp(r'^[0-9a-f]{64}$');
 
 /// Local intent recorded by the final sharing button. It grants no permission
 /// to register a writer, replace another phone, or upload.
@@ -23,13 +24,17 @@ final class FirstShareConfirmation {
   String get database => _value['database'] as String;
   int get revocation => _value['revocation'] as int;
   bool get newConsent => _value['new_consent'] == true;
+  bool get hasWriter => _value['connection'] != null;
 
   static Future<FirstShareConfirmation?> read(
     CommunityStore store, [
     DatabaseExecutor? executor,
   ]) async {
     final raw = await store.meta(firstShareConfirmationKey, executor);
-    if (raw == null) return null;
+    return raw == null ? null : parse(raw);
+  }
+
+  static FirstShareConfirmation parse(String raw) {
     final decoded = jsonDecode(raw);
     if (decoded is! Map<String, Object?> ||
         [
@@ -38,11 +43,17 @@ final class FirstShareConfirmation {
           'database',
           'login',
         ].any((k) => decoded[k] is! String || (decoded[k] as String).isEmpty) ||
+        !_scopeHash.hasMatch(decoded['scope'] as String) ||
         decoded['revocation'] is! int ||
+        (decoded['revocation'] as int) < 0 ||
         decoded['new_consent'] is! bool ||
-        (decoded['connection'] == null) != (decoded['epoch'] == null) ||
-        (decoded['connection'] != null &&
-            (decoded['connection'] is! String || decoded['epoch'] is! int))) {
+        (decoded.containsKey('connection')
+            ? decoded.length != 8 ||
+                decoded['connection'] is! String ||
+                (decoded['connection'] as String).isEmpty ||
+                decoded['epoch'] is! int ||
+                (decoded['epoch'] as int) <= 0
+            : decoded.length != 6)) {
       throw const FormatException('invalid_first_share_confirmation');
     }
     return FirstShareConfirmation._(decoded);

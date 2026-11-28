@@ -962,9 +962,36 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
             !ownFirstBindLease(row))
           row,
     ];
+    // Older sharing starts could save an intent while this approval was still
+    // waiting. An intent for the original consent and this exact login is not
+    // a change to the approved connection. Keep the row and all of its guards.
+    final firstShareRaw = baselineMeta[firstShareConfirmationKey];
+    var savedStartForSameScope = false;
+    final tag = login.tag;
+    if (firstShareRaw != null && progress?.activated == true &&
+        database != null && tag != null && pendingTag == null) {
+      // The inventory above already rejects malformed confirmation rows.
+      final start = FirstShareConfirmation.parse(firstShareRaw);
+      savedStartForSameScope =
+          !start.hasWriter &&
+          !start.newConsent &&
+          start.matches(
+            ShareUploadScope(
+              projectNamespace: login.project,
+              ownerId: login.owner,
+              datasetKey: dataset,
+              localDatasetId: local as String,
+              consentGrantId: grant as String,
+            ),
+            tag,
+            database,
+          ) &&
+          start.revocation == await readStoredRevocationRevision(db);
+    }
     final operationalMeta = {
       for (final entry in baselineMeta.entries)
-        if (!_reconfirmationOperationalMeta.contains(entry.key))
+        if (!_reconfirmationOperationalMeta.contains(entry.key) &&
+            !(entry.key == firstShareConfirmationKey && savedStartForSameScope))
           entry.key: entry.key == 'ingest_status'
               ? _reconfirmationIngestEvidence(entry.value)
               : entry.value,

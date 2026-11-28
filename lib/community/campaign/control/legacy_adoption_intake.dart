@@ -63,7 +63,10 @@ import '../../community_store.dart' show CommunityCreationReceipt, CommunityStor
 import '../../gate/community_account_client.dart' show ReconfirmationBinding;
 import '../../reconfirmation/reconfirmation_record.dart';
 import '../../auth/shared_scope_types.dart' show SharedSessionKind;
+import '../../sharing/first_share_confirmation.dart';
+import '../../sharing/sharing_assembly.dart' show readStoredRevocationRevision;
 import '../../sharing/sharing_status.dart' show LocalCaptureOrigin;
+import '../../upload/share_upload_service.dart' show ShareUploadScope;
 import '../../v3/normal_observation.dart' show normalContributor;
 import '../../capture/capture_retry_store.dart';
 import '../../gate/gate_state.dart' show datasetKeyForOfficialId;

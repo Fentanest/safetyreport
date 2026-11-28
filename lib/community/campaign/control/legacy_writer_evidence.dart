@@ -39,7 +39,9 @@ _WriterKind? _writerKind(String key) => switch (key) {
   reconfirmationKey => _WriterKind.receipt,
   'capture_preparation_failure_v1' ||
   'community_auth_transition_pending' => _WriterKind.pending,
-  'kakao_unlink_asked' || 'kakao_unlink_retry_at' => _WriterKind.access,
+  firstShareConfirmationKey ||
+  'kakao_unlink_asked' ||
+  'kakao_unlink_retry_at' => _WriterKind.access,
   'community_auth_generation' => _WriterKind.recovery,
   _
       when key.startsWith('v3_activation:') ||
@@ -347,6 +349,14 @@ bool _validOldCatchup(String key, Object? raw, Map<String, Object?> meta) {
 
 bool _validWriterMeta(String key, Object? raw, Map<String, Object?> meta) {
   switch (key) {
+    case firstShareConfirmationKey:
+      if (raw is! String) return false;
+      try {
+        final confirmation = FirstShareConfirmation.parse(raw);
+        return _matches(_uuid, confirmation.id);
+      } on FormatException {
+        return false;
+      }
     case 'last_status_work_at':
       return validCaptureOriginUtc(raw) &&
           DateTime.parse(raw as String).toIso8601String() == raw;

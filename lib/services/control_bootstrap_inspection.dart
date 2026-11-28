@@ -28,6 +28,7 @@ import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
 import '../community/community_store.dart';
 import '../community/campaign/control/legacy_producer_inventory.dart';
+import '../community/sharing/first_share_confirmation.dart' show firstShareConfirmationKey;
 import '../community/creation_scope_record.dart';
 import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
@@ -141,6 +142,7 @@ const _knownCommunityMetaKeys = {
   'source_generation',
   'official_account_change_shared_scope_v1',
   'official_account_change_reconfirmation_v1',
+  firstShareConfirmationKey,
   'creation_receipt',
   'control_creation_v1',
   'legacy_db_instance',

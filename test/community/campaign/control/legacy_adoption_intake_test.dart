@@ -396,6 +396,36 @@ void main() {
           scopeRoot: recoveryRoot.path,
         );
 
+    test('pending multi-scope account change retains the ordinary intake refusal', () async {
+      final path = await original();
+      await markSameOwner();
+      final legacy = (jsonDecode(
+        File('test/fixtures/legacy_adoption_197_239_producers.json').readAsStringSync(),
+      ) as Map)['239']['meta'] as Map;
+      await writeMeta(path, {
+        for (final key in [
+          'raw_backfill_pace',
+          'raw_backfill_progress_call',
+          'raw_backfill_unstick',
+          'sharing_capture_origin_v1',
+        ])
+          key: legacy[key],
+        'official_account_change_shared_scope_v1': {
+          'v': 1,
+          'remote_disposition': 'pending',
+          'remote_scopes': [
+            {'owner': newUuidV4(), 'context': {}, 'history': [], 'namespace': 'fixture-1'},
+            {'owner': newUuidV4(), 'context': {}, 'history': [], 'namespace': 'fixture-2'},
+          ],
+        },
+      });
+      final result = await android(path);
+      expect(result.sameAndroidOwner, isFalse);
+      expect(result.adoptionReads['personalAccountChangePending'], RecoveryIntakeReadStatus.present);
+      expect(result.producerInventory.unclassified, RecoveryIntakeReadStatus.absent);
+      expect(judge(result), malformed('recoveryHistory'));
+    });
+
     test('writer history is positive in ordinary intake and eligible for the same owner', () async {
       final path = await original();
       await markSameOwner();

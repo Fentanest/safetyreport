@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../backfill_progress.dart' show ProgressStates;
 import '../../sharing/sharing_status.dart';
+import '../../sharing/first_share_confirmation.dart';
 import '../../v3/normal_observation.dart' show normalObservationColumns;
 import '../../v3/wire.dart' show v3Hash;
 import '../../diagnostics/runtime_diagnostics.dart' show LegacyRecoveryHistoryInput;
