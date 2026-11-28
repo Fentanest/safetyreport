@@ -22,6 +22,16 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _origin = 'http://127.0.0.1:57721';
 
+bool case61LocalStackAvailable() {
+  final workdir =
+      Platform.environment['SR_CASE61_STACK'] ?? '.agent-runs/case61-server';
+  final config = File('$workdir/supabase/config.toml');
+  if (!config.existsSync()) return false;
+  final contents = config.readAsStringSync();
+  return contents.contains('project_id = "sr-case61-integ-local"') &&
+      contents.contains('[api]\nenabled = true\nport = 57721');
+}
+
 /// Keep all requests on the disposable stack and record the actual register
 /// request and response used by the product gate.
 final class _LocalRequests extends http.BaseClient {

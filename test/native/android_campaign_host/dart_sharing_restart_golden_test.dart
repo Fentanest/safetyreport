@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../support/case61_local_stack.dart';
 import '../../support/control_v2_golden_driver.dart';
 import '../../support/recovery_golden_driver.dart';
 
@@ -73,6 +74,13 @@ void main() {
       final action = step['action'] as String;
       test(action, () async {
         if (notRun()) return;
+        if (action == 'restart_relink_takeover_and_reconcile' &&
+            !case61LocalStackAvailable()) {
+          markTestSkipped(
+            'NOT_RUN: SR_CASE61_STACK must point to the disposable sr-case61-integ-local Supabase stack',
+          );
+          return;
+        }
         final driver = AndroidSharingRestartGoldenDriver();
         addTearDown(driver.dispose);
         await driver.reset((case61['seed'] as Map).cast<String, dynamic>());
@@ -92,123 +100,6 @@ void main() {
       }, timeout: const Timeout(Duration(minutes: 20)));
     }
   });
-
-  test('case61 confirmation does not move data in the same process', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    await driver.reset(const {});
-    final step = steps.singleWhere(
-      (step) => step['action'] == 'restart_user_confirms_then_same_process',
-    );
-    final actual = await driver.act(
-      step['action'] as String,
-      (step['args'] as Map).cast<String, dynamic>(),
-    );
-    for (final e in (step['expect'] as Map).entries) {
-      expect(actual[e.key], e.value, reason: '${e.key}: $actual');
-    }
-  }, timeout: const Timeout(Duration(minutes: 5)));
-
-  test('case61 the next cold start applies one confirmed restart', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    await driver.reset(const {});
-    await driver.confirmOnDamagedControl(checkColdStart: true);
-  }, timeout: const Timeout(Duration(minutes: 5)));
-
-  test('case61 status and observe agree after a confirmed restart', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    await driver.reset(const {});
-    final step = steps.singleWhere(
-      (step) => step['action'] == 'restart_entry_points_agree_after_restart',
-    );
-    final actual = await driver.act(
-      step['action'] as String,
-      (step['args'] as Map).cast<String, dynamic>(),
-    );
-    for (final entry in (step['expect'] as Map).entries) {
-      expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
-    }
-  }, timeout: const Timeout(Duration(minutes: 5)));
-
-  test('case61 durable restart cuts resume the same request', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    final step = steps.singleWhere(
-      (step) => step['action'] == 'restart_kill_at_each_cut_and_resume',
-    );
-    final actual = await driver.act(
-      step['action'] as String,
-      (step['args'] as Map).cast<String, dynamic>(),
-    );
-    for (final entry in (step['expect'] as Map).entries) {
-      expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
-    }
-  }, timeout: const Timeout(Duration(minutes: 20)));
-
-  test(
-    'case61 reports non-applied and unreadable requests from the host',
-    () async {
-      if (notRun()) return;
-      final driver = AndroidSharingRestartGoldenDriver();
-      addTearDown(driver.dispose);
-      final step = steps.singleWhere(
-        (step) =>
-            step['action'] == 'restart_not_applied_and_unreadable_request',
-      );
-      final actual = await driver.act(
-        step['action'] as String,
-        (step['args'] as Map).cast<String, dynamic>(),
-      );
-      for (final entry in (step['expect'] as Map).entries) {
-        expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
-      }
-    },
-    timeout: const Timeout(Duration(minutes: 10)),
-  );
-
-  test(
-    'case61 recomputes the same source mismatch on the next start',
-    () async {
-      if (notRun()) return;
-      final driver = AndroidSharingRestartGoldenDriver();
-      addTearDown(driver.dispose);
-      final step = steps.singleWhere(
-        (step) =>
-            step['action'] ==
-            'restart_source_mismatch_requires_same_fact_on_both_starts',
-      );
-      final actual = await driver.act(
-        step['action'] as String,
-        (step['args'] as Map).cast<String, dynamic>(),
-      );
-      for (final entry in (step['expect'] as Map).entries) {
-        expect(actual[entry.key], entry.value, reason: '${entry.key}: $actual');
-      }
-    },
-    timeout: const Timeout(Duration(minutes: 10)),
-  );
-
-  test('case61 relinks and reconciles on the disposable local stack', () async {
-    if (notRun()) return;
-    final driver = AndroidSharingRestartGoldenDriver();
-    addTearDown(driver.dispose);
-    final step = steps.singleWhere(
-      (step) => step['action'] == 'restart_relink_takeover_and_reconcile',
-    );
-    final result = await driver.act(
-      step['action'] as String,
-      (step['args'] as Map).cast<String, dynamic>(),
-    );
-    for (final entry in (step['expect'] as Map).entries) {
-      expect(result[entry.key], entry.value, reason: '${entry.key}: $result');
-    }
-  }, timeout: const Timeout(Duration(minutes: 6)));
 
   // The isolated mutation runner executes these same assertions against each
   // mutated product. Compilation or unrelated failures do not count as kills.

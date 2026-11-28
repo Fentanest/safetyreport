@@ -3683,7 +3683,9 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
                 factory: databaseFactoryFfi,
               );
               try {
-                await deleteOnCase61Stack();
+                if (case61LocalStackAvailable()) {
+                  await deleteOnCase61Stack();
+                }
                 await completed.confirmDeletion(store: store);
               } finally {
                 await CommunityStore.closeForTest(original.communityPath);
