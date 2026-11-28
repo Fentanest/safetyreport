@@ -449,12 +449,13 @@ void main() {
       expect(gate.writerConflict, isNotNull);
       await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
       await _until(tester, transferDialogTitle);
-      expect(server.registerTakeovers, isNot(contains(true)));
+      // 자동 확인의 등록은 막힌 채, 사용자가 다시 공유를 시작할 때만 일반 등록으로 확인한다.
+      expect(server.registerTakeovers, [false, false]);
       expect(starts, isEmpty);
       await _tap(tester, find.text('옮기기'));
       await _until(tester, find.text('공유하고 있어요.'));
       expect(server.count('/consent'), 1);
-      expect(server.registerTakeovers, [false, true]);
+      expect(server.registerTakeovers, [false, false, true]);
       expect(starts.length, 1);
       expect(await auth.sessionKakaoId(), _b);
       await unmount(tester);
