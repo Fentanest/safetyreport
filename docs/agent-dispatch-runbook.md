@@ -40,7 +40,7 @@
 2. **기동.** `create_agent(title="sol-<작업>", provider="codex/gpt-6.2-sol", settings={modeId:"full-access", thinkingOptionId:"high"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
 3. **대기.** `notifyOnFinish` 알림(완료·오류·권한 요청)을 받고, 아래 「완료 감시·알람」의 백그라운드 감시도 함께 건다. 필요할 때 `get_agent_status`·`get_agent_activity`로 상태와 마지막 응답을 본다. 셸에서는 `paseo ls -a -g`·`paseo inspect <id>`·`paseo logs <id>`를 쓸 수 있다.
 4. **후속.** 같은 작업의 후속 지시는 같은 `agentId`에 `send_agent_prompt`로 보내 세션을 잇는다. 다른 작업·다른 worktree는 새 에이전트로 띄운다.
-5. **정리.** 결과를 회수해 보고한 뒤 **자기가 만든 에이전트만** 바로 `archive_agent`로 정리한다. 다른 에이전트·작업 공간·Paseo daemon은 건드리지 않는다.
+5. **정리.** 결과를 회수해 보고한 뒤 **자기가 만든 에이전트만** 바로 `archive_agent`로 정리한다. 이어서 그 일에 쓴 작업 공간을 `archive_workspace`로 정리해 사이드바에서 뺀다(D451). 응답의 `archivedAgentIds`가 비어 있거나 정리한 에이전트뿐인지, `removedDirectory`가 `false`인지 본다. 작업 공간 정리는 폴더를 지우지 않으므로 worktree는 합쳐졌고 남길 파일이 없음을 확인한 뒤 `git worktree remove`로 따로 지운다. 아직 쓰는 에이전트가 있는 작업 공간(총괄·결정 담당처럼 홈 폴더를 함께 쓰는 것 포함)과 남이 만든 작업 공간은 정리하지 않는다. 다른 에이전트·Paseo daemon은 건드리지 않는다.
 
 - 기동 확인: `get_agent_status`의 provider·model·cwd가 표와 worktree에 맞는지 본다. Codex는 `~/.codex/sessions/<날짜>/` rollout의 turn_context로 model·cwd·sandbox를 더 확인할 수 있다.
 - 완료 판정: `idle`과 완료 알림은 입력 대기일 뿐이다. 결과 파일·diff·사후 파일 검사로 완료를 판정한다(§5). Gemini(agy)는 내부 백그라운드 작업이 남아 있어도 idle로 보일 수 있다. 응답이 늦다고 같은 프롬프트를 바로 다시 보내지 말고 상태부터 본다.
@@ -58,7 +58,7 @@
 3. 발주서를 쓴다: 할 일, base SHA, 맡는 파일·기능, 그 묶음이 쓸 공용 자원(공용 파일·시험 기기·206 접근), 보고서 경로(`status/neon-<작업>.md`), 원인 수리 원칙, 임시 파일 삭제, artifact 1일 보관. 큰 기능이나 `!계획!` 요청이면 "지시안을 먼저 보고하고 Astra 검토를 기다린다"를 적는다.
 4. `create_agent(title="neon-<작업>", provider="antigravity/gemini-4-neon-high", settings={modeId:"full-access"}, workspaceId=<id>, initialPrompt="발주서 <경로> 를 읽고 수행하라…", notifyOnFinish=true)`. `agentId`를 `.team/ledger.md`에 적고 감시를 건다.
 5. 감시 대상에는 Neon과, Neon이 보고서에 적은 하위 작업자 agentId를 모두 넣는다. 바로잡을 일(Neon이 못 하는 일, 다른 SHA의 CI, 표와 다른 모델, 덮는 수리)이 보이면 Neon에게 지시한다. Neon이 끊기거나 멈췄을 때만 구현자에게 직접 지시하고 Neon에게도 알린다.
-6. Neon 보고를 받으면 통합하기 바로 전에 직접 감사한다(D446): 검수 결과가 있는지, 레포마다 같은 SHA의 CI가 통과했는지(D447) 확인하고, 실제 diff를 읽어 원인 설명이 코드와 맞는지, 바뀐 파일이 맡긴 범위 안인지, 덮거나 우회한 수리가 없는지 본다. 문제가 있으면 통합하지 않고 Neon에게 되돌려 보낸다. 통과하면 묶음 브랜치를 통합하고 Neon과 묶음 worktree를 정리한 뒤 ledger에 적는다.
+6. Neon 보고를 받으면 통합하기 바로 전에 직접 감사한다(D446): 검수 결과가 있는지, 레포마다 같은 SHA의 CI가 통과했는지(D447) 확인하고, 실제 diff를 읽어 원인 설명이 코드와 맞는지, 바뀐 파일이 맡긴 범위 안인지, 덮거나 우회한 수리가 없는지 본다. 문제가 있으면 통합하지 않고 Neon에게 되돌려 보낸다. 통과하면 묶음 브랜치를 통합하고 Neon을 archive한 뒤 묶음 작업 공간을 `archive_workspace`로 정리하고(D451) 묶음 worktree를 지운 다음 ledger에 적는다.
 
 **Neon**
 1. 수리면 원인을 코드·로그·실측에서 찾고(파일:줄), 기능이면 고칠 곳의 코드를 파악한다.
@@ -68,7 +68,7 @@
 5. 같은 오류를 구현자가 5회 고쳐도 안 되면 Neon이 한 번 직접 고치고 Opus가 검수한다. 그래도 안 되면 멈추고 총괄에게 보고한다. 총괄이 Astra에게 넘긴다.
 6. 기기 시험이 필요하면 `neon-device`에게 빌드와 SHA, 설치 방법, 점검할 부분, 통과 기준을 보낸다.
 7. 묶음 브랜치를 CI용으로 원격에 올리고(D439), CI를 직접 실행한다(D447). CI는 push만으로는 돌지 않는다. 모바일 `gh workflow run verify.yml --ref <묶음 브랜치> -f distributed_verify=true`, map `gh workflow run product-check.yml --ref <묶음 브랜치>`, auth `gh workflow run check.yml --ref <묶음 브랜치>`. 검사 워크플로가 없는 레포(ops-console 등)는 고정 커밋에서 `npm ci && npm test` 같은 그 레포의 시험 명령을 돌린다. 여러 레포를 건드렸으면 레포마다 돌린다. 결과는 그 실행의 커밋 SHA가 올린 SHA와 같은지 먼저 보고, 레포별 실행 번호와 SHA를 보고서에 적는다. 통과한 CI가 없는 SHA는 통합을 요청하지 않는다.
-8. 하위 작업자를 archive하고 그 worktree와 임시 파일을 지운 뒤, 보고서를 마무리하고 총괄에게 알린다.
+8. 하위 작업자를 archive하고 그 작업 공간을 `archive_workspace`로 정리한 뒤(D451), worktree와 임시 파일을 지우고 보고서를 마무리해 총괄에게 알린다.
 
 **기기 전용 Neon(`neon-device`)**
 - 총괄이 띄운다. 시험 기기는 이 세션만 조작한다. 받은 요청을 순서대로 시험하고 결과(화면·로그·통과 여부)를 요청한 Neon과 총괄에게 보고한다. 한도에 걸리면 총괄이 `opus-device`(Opus)를 띄워 같은 일을 맡긴다.
