@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 
@@ -187,6 +188,42 @@ void main() {
       },
     );
 
+    testWidgets('upload controller changes refresh once without overlap', (
+      tester,
+    ) async {
+      var calls = 0;
+      await _pumpHost(
+        tester,
+        loader: ({serverClient}) async {
+          calls++;
+          return const CommunityPanelData(clientMode: false);
+        },
+      );
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      CommunityUploadController.instance.stop();
+      CommunityUploadController.instance.stop();
+      await tester.pump();
+      // 겹침 없이 한 번만 예약된다.
+      expect(calls, 1);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+    });
+
+    test(
+      'a cancelled panel load throws instead of returning error data',
+      () async {
+        await expectLater(
+          loadCommunityPanelData(isCancelled: () => true),
+          throwsA(isA<PanelLoadCancelled>()),
+        );
+      },
+    );
+
     testWidgets('a hidden host cancels its in-flight load', (tester) async {
       final gate = Completer<CommunityPanelData>();
       bool Function()? seenCancel;
@@ -208,6 +245,28 @@ void main() {
       expect(seenCancel!(), isTrue);
       // 숨겨도 카드 틀은 남는다.
       expect(find.text('공유 상태를 확인하고 있어요'), findsWidgets);
+    });
+
+    testWidgets('a hidden host ignores backfill signals', (tester) async {
+      var calls = 0;
+      await _pumpHost(
+        tester,
+        loader: ({serverClient}) async {
+          calls++;
+          return const CommunityPanelData(clientMode: false);
+        },
+        wrap: (child) => TickerMode(enabled: false, child: child),
+      );
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      RawBackfillRuntime.changed.value++;
+      await tester.pump();
+      RawBackfillRuntime.changed.value++;
+      await tester.pump();
+      // 옛 코드는 숨김 중에도 1초 뒤 조회를 시작했다.
+      await tester.pump(const Duration(seconds: 2));
+      await tester.pumpAndSettle();
+      expect(calls, 1);
     });
 
     testWidgets('disposing the host cancels its in-flight load', (
@@ -450,13 +509,12 @@ void main() {
             .subtract(const Duration(minutes: 30))
             .toIso8601String(),
       );
-      await _pumpHost(
-        tester,
-        loader: ({serverClient}) async {
-          calls++;
-          return data;
-        },
-      );
+      Future<CommunityPanelData> load({
+        CommunityServerUploadClient? serverClient,
+      }) async {
+        calls++;
+        return data;
+      }
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -479,13 +537,7 @@ void main() {
       );
 
       calls = 0;
-      await _pumpHost(
-        tester,
-        loader: ({serverClient}) async {
-          calls++;
-          return data;
-        },
-      );
+      await _pumpHost(tester, loader: load);
       await tester.pumpAndSettle();
       expect(calls, 1);
       await tester.pump(const Duration(seconds: 30));

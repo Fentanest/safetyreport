@@ -17,6 +17,9 @@ import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
+import '../community/v3/normal_backlog.dart' show NormalUploadBacklogCancelled;
+import '../community/upload/upload_controller.dart'
+    show CommunityUploadController;
 import '../services/standalone_auto_sync_service.dart';
 import '../services/sync_engine.dart';
 // 지도 탭 공유 업로드 패널 (plan-final §8.4).
@@ -215,7 +218,12 @@ Future<CommunityPanelData> loadCommunityPanelData({
       sharing: sharing,
     );
     if (cancelled()) throw const PanelLoadCancelled();
-    final status = await uploader.uploadStatus();
+    final UploadStatus status;
+    try {
+      status = await uploader.uploadStatus(isCancelled: isCancelled);
+    } on NormalUploadBacklogCancelled {
+      throw const PanelLoadCancelled();
+    }
     if (cancelled()) throw const PanelLoadCancelled();
     return CommunityPanelData(
       clientMode: false,
@@ -244,6 +252,11 @@ Future<CommunityPanelData> loadCommunityPanelData({
       controlUntil: status.controlUntil,
       controlReason: status.controlReason,
       lastRequest: status.lastRequest,
+      isV3: status.isV3,
+      normalUploadRunning: status.normalUploadRunning,
+      normalNextRetryAt: status.normalNextRetryAt,
+      receiptCheckAt: status.receiptCheckAt,
+      receiptWaitingCount: status.receiptWaitingCount,
     );
   } on PanelLoadCancelled {
     rethrow;
@@ -434,6 +447,9 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     WidgetsBinding.instance.addObserver(this);
     _restart.loadStartup();
     RawBackfillRuntime.changed.addListener(_onBackfillChanged);
+    CommunityUploadController.instance.stateChanges.addListener(
+      _onUploadStateChanged,
+    );
     _reload();
   }
 
@@ -441,6 +457,9 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     RawBackfillRuntime.changed.removeListener(_onBackfillChanged);
+    CommunityUploadController.instance.stateChanges.removeListener(
+      _onUploadStateChanged,
+    );
     _refresh?.cancel();
     _refresh = null;
     if (_loading) _cancelledLoads.add(_loadSeq);
@@ -488,6 +507,17 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
 
   /// A marker change reloads the card (event based); there is no fixed-rate polling.
   void _onBackfillChanged() {
+    if (!mounted || !_visible) return;
+    _noteExternalChange();
+  }
+
+  /// 업로드 제어기 상태가 바뀌면 겹침 없이 갱신한다. 숨김 중에는 조회하지 않는다.
+  void _onUploadStateChanged() {
+    if (!mounted || !_visible) return;
+    _noteExternalChange();
+  }
+
+  void _noteExternalChange() {
     if (_loading) {
       // 조회가 실행 중이면 겹쳐 시작하지 않고 끝나면 딱 1번만 다시 조회한다.
       _reloadQueued = true;
@@ -675,6 +705,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   }
 
   Future<void> _reload() async {
+    if (!mounted || !_visible) return;
     if (_loading) {
       _reloadQueued = true;
       return;
@@ -744,6 +775,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
         label: '공유 상태',
         child: Card(
           margin: EdgeInsets.zero,
+          color: Theme.of(context).colorScheme.surfaceContainerLow,
           child: ExpansionTile(
             initiallyExpanded: true,
             leading: const Icon(Icons.cloud_upload_outlined),
