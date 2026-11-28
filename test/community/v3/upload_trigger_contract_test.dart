@@ -75,8 +75,113 @@ void main() {
     for (final reason in {...allowed, ...reasons}) {
       expect(allowed, contains(envelope(reason)['trigger']), reason: reason);
     }
+    for (final reason in reasons) {
+      expect(
+        v3IsKnownWakeReason(reason),
+        isTrue,
+        reason: 'wake call-site literal $reason must be a known wake reason',
+      );
+    }
     expect(envelope('fine_estimate_resend')['trigger'], 'recovery');
     expect(envelope('rebuild:run-123-0')['trigger'], 'rebuild');
+  });
+
+  test(
+    'wake reasons held in variables reach the contract through the real entry',
+    () async {
+      // The literal scan above cannot see wake(trigger) variable forwarding,
+      // so a new reason through a variable used to pass the suite and fail at
+      // runtime. Every valid reason below travels in a variable through the
+      // same v3WireUploadTrigger -> v3Envelope path V3Upload.run uses.
+      const runId = 'run-123-0';
+      final wakeReasons = <String>[
+        ...allowed,
+        'fine_estimate_resend',
+        'rebuild:$runId',
+      ];
+      for (final reason in wakeReasons) {
+        final String trigger = reason;
+        expect(v3IsKnownWakeReason(trigger), isTrue, reason: trigger);
+        expect(
+          allowed,
+          contains(envelope(trigger)['trigger']),
+          reason: 'variable trigger $trigger',
+        );
+      }
+      V3Upload worker(fixture.Api api, fixture.Memory state) => V3Upload(
+        api: api,
+        state: state,
+        session: () async => fixture.issued(),
+        sequence: (_) async => 1,
+        sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+        current: () async => true,
+        runId: () async => runId,
+      );
+      for (final entry in {
+        'fine_estimate_resend': 'recovery',
+        'rebuild:$runId': 'rebuild',
+        'raw_backfill': 'raw_backfill',
+      }.entries) {
+        final String trigger = entry.key;
+        final api = fixture.Api(), state = fixture.Memory();
+        await worker(api, state).run(
+          inputs: [fixture.input('variable-trigger')],
+          version: '2.7.6',
+          trigger: trigger,
+          datasetKey: 'a' * 64,
+        );
+        expect(api.sent, hasLength(1), reason: 'variable trigger $trigger');
+        expect(
+          api.sent.single['trigger'],
+          entry.value,
+          reason: 'variable trigger $trigger',
+        );
+        expect(allowed, contains(api.sent.single['trigger']));
+      }
+    },
+  );
+
+  test('an invalid wake reason in a variable fails before any envelope', () async {
+    // Counterpart of the unknown-literal test: the reason arrives in a
+    // variable, as real wake(trigger) forwarding does.
+    final String trigger = 'unknown_wake';
+    expect(v3IsKnownWakeReason(trigger), isFalse);
+    expect(
+      () => envelope(trigger),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          'upload_trigger_invalid',
+        ),
+      ),
+    );
+    final api = fixture.Api(), state = fixture.Memory();
+    final worker = V3Upload(
+      api: api,
+      state: state,
+      session: () async => fixture.issued(),
+      sequence: (_) async => 1,
+      sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
+      current: () async => true,
+      runId: () async => 'new-run',
+    );
+    await expectLater(
+      worker.run(
+        inputs: [fixture.input('invalid-trigger')],
+        version: '2.7.6',
+        trigger: trigger,
+        datasetKey: 'a' * 64,
+      ),
+      throwsA(
+        isA<FormatException>().having(
+          (error) => error.message,
+          'message',
+          'upload_trigger_invalid',
+        ),
+      ),
+    );
+    expect(api.sent, isEmpty, reason: 'rejected before any HTTP');
   });
 
   test('an unknown wake reason fails before making an envelope', () {

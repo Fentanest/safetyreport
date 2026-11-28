@@ -65,7 +65,10 @@ String? v3InternalWakeTrigger(Object? reason) {
   return null;
 }
 
-const _uploadTriggers = {
+/// Server contract triggers for community-ingest-v3 envelopes.
+/// Single definition of every trigger the server accepts; wake reasons must
+/// map into this set through [v3WireUploadTrigger] before anything is sent.
+const v3UploadTriggers = {
   'realtime',
   'manual',
   'midnight',
@@ -75,14 +78,21 @@ const _uploadTriggers = {
   'raw_backfill',
 };
 
+/// Every wake reason the app may pass (including through a variable) that
+/// maps to a server contract trigger: a wire trigger itself, or an internal
+/// wake reason ([v3InternalWakeTrigger]) such as a `rebuild:` run id.
+bool v3IsKnownWakeReason(String reason) =>
+    v3InternalWakeTrigger(reason) != null ||
+    v3UploadTriggers.contains(reason);
+
 String v3WireUploadTrigger(String reason) =>
     v3InternalWakeTrigger(reason) ??
-    (_uploadTriggers.contains(reason)
+    (v3UploadTriggers.contains(reason)
         ? reason
         : throw const InvalidV3UploadTrigger());
 
 void requireV3WireUploadTrigger(Object? trigger) {
-  if (!_uploadTriggers.contains(trigger)) throw const InvalidV3UploadTrigger();
+  if (!v3UploadTriggers.contains(trigger)) throw const InvalidV3UploadTrigger();
 }
 
 /// Campaign envelopes include the generation and manifest. Normal uploads use
