@@ -684,10 +684,13 @@ class CommunityUploader {
   static int _stopwatchMs() => _clock.elapsedMilliseconds;
 
   // 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다(다른 isolate 는 lease 가 막는다).
-  static Future<UploadRunResult>? _active;
+  static ({
+    Future<UploadRunResult> result,
+    int sequence,
+    String trigger,
+    UploadProgress progress,
+  })? _active;
   static int _runSeq = 0; // 이 isolate 에서 시작한 실행 수(합류 판단용)
-  static int _activeSeq = 0;
-  static String? _activeTrigger;
 
   DateTime _now() => _nowFn().toUtc();
 
@@ -716,7 +719,10 @@ class CommunityUploader {
   Future<UploadRunResult> _requestWhileSharing(String trigger) async {
     final SharingStatus status;
     try {
-      status = await sharing.check();
+      status = await RuntimeDiagnostics.uploadStep(
+        UploadStep.sharingCheck,
+        sharing.check,
+      );
     } catch (error, trace) {
       RuntimeDiagnostics.failureLocation(
         RuntimeDiagFailureStage.uploadPreflight,
@@ -767,30 +773,49 @@ class CommunityUploader {
   static final Map<String, int> _waitingEnqueue = {};
 
   Future<UploadRunResult> _requestCommunityUpload(
-    String requested,
+    String trigger,
     int arrived,
   ) async {
-    var trigger = requested;
     while (true) {
       final active = _active;
       if (active == null) break;
-      final activeSeq = _activeSeq;
-      final activeTrigger = _activeTrigger;
-      final joined = await active;
+      RuntimeDiagnostics.uploadJoined(UploadJoin.uploader, active.progress);
+      final joined = await active.result;
       // enqueue 가 필요한 호출은 **내가 도착한 뒤 시작한** 실행의 결과만 자기 것으로 쓴다(자정 key 를 앞선 실행의 결과로 끝내지 않게).
       // manual/midnight/recovery 는 그 실행도 enqueue 해야 하고, reshare 는 이미 outbox 에 넣었으므로 뒤에 시작한 어느 실행이든 된다.
       // 앞선 실행이면 다시 돌아 새 실행을 시작하거나 뒤에 시작한 실행에 합류한다 — 재귀·무한 대기 없음(PC 와 같음).
       if (!_rerunTriggers.contains(trigger)) return joined;
-      if (activeSeq > arrived &&
-          (trigger == 'reshare' || _enqueueTriggers.contains(activeTrigger))) {
+      if (active.sequence > arrived &&
+          (trigger == 'reshare' || _enqueueTriggers.contains(active.trigger))) {
         return joined;
       }
     }
-    trigger = effectiveTrigger(trigger);
+    final effective = effectiveTrigger(trigger);
     final done = Completer<UploadRunResult>();
-    _active = done.future;
-    _activeSeq = ++_runSeq;
-    _activeTrigger = trigger;
+    final progress =
+        RuntimeDiagnostics.currentUploadProgress ?? UploadProgress();
+    _active = (
+      result: done.future,
+      sequence: ++_runSeq,
+      trigger: effective,
+      progress: progress,
+    );
+    done.complete(
+      RuntimeDiagnostics.withUploadProgress(progress, () async {
+        try {
+          return await _runOwned(effective);
+        } finally {
+          // The owner body has unwound and awaited resource cleanup before
+          // handing off. Its age never authorizes a replacement.
+          _active = null;
+        }
+      }),
+    );
+    return done.future;
+  }
+
+  Future<UploadRunResult> _runOwned(String trigger) async {
+    final step = RuntimeDiagnostics.uploadStep;
     // D26수정: work_log run_id는 실행마다 고유 id다. keyed 재사용은 native
     // recover가 과거 terminal로 active를 지워 interrupted를 소실시키므로 N1에서
     // 쓰지 않는다(native 변경 없음). W3 join은 work_log에 대해 unknown을
@@ -807,11 +832,14 @@ class CommunityUploader {
     // path finishes first wins, double release is harmless.
     CommunityStore? leasedStore;
     try {
-      final earlyStore = await _openStore();
-      final acquired = await earlyStore.acquireLease(
-        'upload',
-        leaseOwner,
-        isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
+      final earlyStore = await step(UploadStep.uploaderLease, _openStore);
+      final acquired = await step(
+        UploadStep.uploaderLease,
+        () => earlyStore.acquireLease(
+          'upload',
+          leaseOwner,
+          isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
+        ),
       );
       if (!acquired) {
         RuntimeDiagnostics.uploadStall(
@@ -831,30 +859,46 @@ class CommunityUploader {
         bool? resolvedKeyed;
         try {
           final workLog = UploadWorkLog();
-          result = await workLog.run<UploadRunResult>(
-            () => _runUpload(runId, trigger, leaseOwner,
+          result = await step(
+            UploadStep.uploaderRun,
+            () => workLog.run<UploadRunResult>(
+              () => _runUpload(
+                runId,
+                trigger,
+                leaseOwner,
                 workLog: workLog,
                 onResolved: (id, keyed) {
                   resolvedRunId = id;
                   resolvedKeyed = keyed;
-                }),
-            result: (r) => r.result == 'failed'
-                ? WorkResult.failed
-                : ['sent', 'no_pending', 'server_superseded'].contains(r.result)
-                ? WorkResult.completed
-                : WorkResult.deferred,
-            counts: (r) => WorkCounts(
-              attempted: r.counts.entries.where((entry) => entry.key != 'ownership_unconfirmed')
-                  .fold(0, (a, entry) => a + entry.value),
-              succeeded:
-                  (r.counts['accepted'] ?? 0) +
-                  (r.counts['stored'] ?? 0) +
-                  (r.counts['duplicate'] ?? 0),
-              failed: (r.counts['rejected'] ?? 0),
+                },
+              ),
+              result: (r) => r.result == 'failed'
+                  ? WorkResult.failed
+                  : [
+                      'sent',
+                      'no_pending',
+                      'server_superseded',
+                    ].contains(r.result)
+                  ? WorkResult.completed
+                  : WorkResult.deferred,
+              counts: (r) => WorkCounts(
+                attempted: r.counts.entries
+                    .where((entry) => entry.key != 'ownership_unconfirmed')
+                    .fold(0, (a, entry) => a + entry.value),
+                succeeded:
+                    (r.counts['accepted'] ?? 0) +
+                    (r.counts['stored'] ?? 0) +
+                    (r.counts['duplicate'] ?? 0),
+                failed: (r.counts['rejected'] ?? 0),
+              ),
             ),
           );
         } catch (e, trace) {
-          RuntimeDiagnostics.failureLocation(RuntimeDiagFailureStage.upload, e, trace);
+          RuntimeDiagnostics.failureLocation(
+            RuntimeDiagFailureStage.upload,
+            e,
+            trace,
+          );
           result = UploadRunResult(
             runId: resolvedRunId,
             result: 'failed',
@@ -863,7 +907,11 @@ class CommunityUploader {
           );
           try {
             await _recordRun(
-                await _openStore(), trigger, isoUtc(_now()), result);
+              await _openStore(),
+              trigger,
+              isoUtc(_now()),
+              result,
+            );
           } catch (_) {}
         }
       }
@@ -881,14 +929,24 @@ class CommunityUploader {
         runIdKeyed: false,
       );
     } finally {
-      if (leasedStore != null) {
+      final store = leasedStore;
+      if (store != null) {
         try {
-          await leasedStore.releaseLease('upload', leaseOwner);
-        } catch (_) {}
+          await step(
+            UploadStep.uploaderRelease,
+            () => store.releaseLease('upload', leaseOwner),
+          );
+        } catch (error, trace) {
+          // The work has already settled. Report release failure and leave
+          // the persisted lease to govern admission of the next request.
+          RuntimeDiagnostics.failureLocation(
+            RuntimeDiagFailureStage.upload,
+            error,
+            trace,
+          );
+        }
       }
     }
-    _active = null;
-    done.complete(result);
     return result;
   }
 
@@ -1528,6 +1586,11 @@ ORDER BY rl.source_report_id
         if (unconfirmed > 0) counts['ownership_unconfirmed'] = unconfirmed;
         if (superseded > 0) counts['superseded'] = superseded;
         counts['blocked'] = outcome['blocked']!;
+        final schemaRejected = outcome['schema_rejected'] ?? 0;
+        if (schemaRejected > 0) {
+          counts['quarantined'] = schemaRejected;
+          state.errorCode = 'schema_invalid';
+        }
         counts['receipt_waiting'] = outcome['waiting']!;
         counts['published'] = outcome['published']!;
         counts['not_public'] = outcome['not_public']!;

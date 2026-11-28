@@ -23,6 +23,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/models/app_mode.dart';
 
 class FakeGate implements CommunityGateCheck {
@@ -134,6 +135,76 @@ void main() {
       tokens = FakeTokens();
     });
     tearDown(() async => closeStore(store));
+
+    test('controller and manual upload join until the owner returns its lease', () async {
+      final captured = await capture(
+        {...adapter('수용'), 'report_number': 'SPP-2609-8000001'},
+        scope: await UploadScope.read(projectNamespace: kNs, store: store),
+        sourceReportId: 'R1',
+        trigger: 'realtime',
+        store: store,
+      );
+      final id = captured.eventId!;
+      await markPersonalSave(id, true, store: store);
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      final joined = Completer<void>();
+      final joins = <String, Map<String, Object?>>{};
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.sink = (line) {
+        final row = (jsonDecode(line.substring(6)) as Map)
+            .cast<String, Object?>();
+        if (row['event'] != 'uploadJoin') return;
+        joins[row['join'] as String] = row;
+        if (joins.length == 2 && !joined.isCompleted) joined.complete();
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+      var posts = 0;
+      final uploader = makeUploader(
+        store: store,
+        gate: gate,
+        tokens: tokens,
+        httpClient: MockClient((_) async {
+          if (++posts == 1) entered.complete();
+          await release.future;
+          return http.Response(
+            jsonEncode({
+              'protocol': 1,
+              'request_id': 'held-request',
+              'results': [ackFor(id, 'accepted')],
+            }),
+            200,
+          );
+        }),
+      );
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      controller.start(() async => uploader, sharing: AllowedSharing());
+      await entered.future;
+      final lease = await store.leaseRow('upload');
+      expect(lease, isNotNull);
+      controller.wake('realtime');
+      final manual = uploader.requestCommunityUpload('manual');
+      try {
+        await joined.future;
+        for (final join in joins.values) {
+          expect(join['pending_phase'], 'uploaderRun');
+          expect(join['last_completed'], 'uploaderLease');
+        }
+        expect(posts, 1);
+        expect(await store.leaseRow('upload'), lease);
+      } finally {
+        release.complete();
+        await manual;
+        await controller.idle();
+      }
+      expect((await manual).result, 'no_pending');
+      expect(posts, 1);
+      expect(await store.leaseRow('upload'), isNull);
+      final row = (await store.db.query('source_journal')).single;
+      expect(row['receipt_id'], kReceipt);
+      expect(await store.db.query('outbox'), isEmpty);
+    });
 
     test('B01: capture 뒤 realtime 업로드 → accepted 삭제·투영 저장', () async {
       final c = await capture(

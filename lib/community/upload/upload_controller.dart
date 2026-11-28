@@ -41,7 +41,7 @@ class CommunityUploadController {
   Future<DateTime?> Function()? _nextSharingJobDue;
   SyncSqlParticipation? _pendingParticipation;
   Timer? _timer;
-  bool _running = false;
+  UploadProgress? _activeProgress;
   String? _pending;
   int _stopGeneration = 0;
   Future<void>? _loop;
@@ -116,8 +116,16 @@ class CommunityUploadController {
     if (current == null || (_rank[trigger] ?? 0) > (_rank[current] ?? 0)) {
       _pending = trigger;
     }
-    if (_running) return;
-    _loop = SyncOperationAdmission.runDetached(_drainLoop);
+    final active = _activeProgress;
+    if (active != null) {
+      RuntimeDiagnostics.uploadJoined(UploadJoin.controller, active);
+      return;
+    }
+    final progress = UploadProgress();
+    _activeProgress = progress;
+    _loop = SyncOperationAdmission.runDetached(
+      () => RuntimeDiagnostics.withUploadProgress(progress, _drainLoop),
+    );
   }
 
   /// 테스트용: 진행 중 루프가 끝날 때까지 기다린다.
@@ -130,7 +138,7 @@ class CommunityUploadController {
   }
 
   Future<void> _drainLoop() async {
-    _running = true;
+    final step = RuntimeDiagnostics.uploadStep;
     try {
       while (_pending != null && _build != null) {
         _clearTimer();
@@ -140,9 +148,9 @@ class CommunityUploadController {
         final trigger = _pending!;
         _pending = null; // 실행 시작 때 지운다 — 실행 중 새 wake 는 다음 반복이 처리
         UploadStallPhase? phase = UploadStallPhase.sharingActive;
+        final stopGeneration = _stopGeneration;
         try {
           final sharing = _sharing;
-          final stopGeneration = _stopGeneration;
           final decision = await _checkReadiness();
           if (stopGeneration != _stopGeneration) continue;
           if (!identical(sharing, _sharing)) {
@@ -172,24 +180,38 @@ class CommunityUploadController {
             return; // stop/rewire may have happened during permission wait
           }
           phase = UploadStallPhase.preflight;
-          participation = _pendingParticipation;
+          final queuedParticipation = _pendingParticipation;
           _pendingParticipation = null;
+          // A queued wake can outlive the collector that issued its permit.
+          // Re-enter through normal admission when that permit has ended.
+          if (queuedParticipation?.isLive == true) {
+            participation = queuedParticipation;
+          }
           // Explicitly bound attempts do not silently adopt another owner.
           // CONTROL rejects a permit that seals after this point.
           final buildParticipating = _buildParticipating;
           if (participation != null && buildParticipating == null) {
             throw StateError('participating_uploader_factory_required');
           }
-          uploader = buildParticipating == null
-              ? await _build!()
-              : await buildParticipating(participation);
+          final built = await step<CommunityUploader>(
+            UploadStep.controllerBuild,
+            buildParticipating == null
+                ? _build!
+                : () => buildParticipating(participation),
+          );
+          uploader = built;
+          if (stopGeneration != _stopGeneration) continue;
           phase = UploadStallPhase.jobRecovery;
-          await _recoverSharingJobs
-              ?.call(); // must return without awaiting Government collection
+          final recover = _recoverSharingJobs;
+          if (recover != null) {
+            // Must return without awaiting Government collection.
+            await step(UploadStep.controllerRecovery, recover);
+          }
+          if (stopGeneration != _stopGeneration) continue;
           phase = UploadStallPhase.manifest;
           final prepare = _prepareSharing;
           if (prepare != null) {
-            final prepared = await prepare();
+            final prepared = await step(UploadStep.controllerManifest, prepare);
             if (!prepared.isOk) {
               final leaseStage = prepared.leaseStage;
               RuntimeDiagnostics.uploadStall(
@@ -211,11 +233,15 @@ class CommunityUploadController {
               );
             }
           }
+          if (stopGeneration != _stopGeneration) continue;
           if (_build == null) return;
           if (result == null) {
             phase =
                 null; // CommunityUploader records its own admission failures.
-            result = await uploader.requestCommunityUpload(trigger);
+            result = await step(
+              UploadStep.controllerUpload,
+              () => built.requestCommunityUpload(trigger),
+            );
           }
         } catch (error, stack) {
           if (phase != null) {
@@ -231,17 +257,28 @@ class CommunityUploadController {
             );
           }
         }
-        if (_pending == null && _build != null) {
-          await _schedule(uploader, result, participation);
+        if (stopGeneration == _stopGeneration &&
+            _pending == null &&
+            _build != null) {
+          await step(
+            UploadStep.controllerNextDue,
+            () => _schedule(uploader, result, participation),
+          );
         }
       }
     } finally {
-      _running = false;
+      _activeProgress = null;
     }
   }
 
   Future<SharingServerDecision> _checkReadiness() async {
-    final status = await _sharing?.check();
+    final sharing = _sharing;
+    final status = sharing == null
+        ? null
+        : await RuntimeDiagnostics.uploadStep(
+            UploadStep.sharingCheck,
+            sharing.check,
+          );
     if (status == null || !status.mayQueryServer) {
       return SharingServerDecision.denied;
     }

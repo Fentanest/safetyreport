@@ -195,7 +195,11 @@ String uploadRunMessage(UploadRunResult result) {
   if (result.errorCode == 'deletion_cleanup_pending') {
     return deletionUploadStoppedText;
   }
-  var text = runMessage(result.result);
+  final schemaPartial =
+      result.result == 'partial' && result.errorCode == 'schema_invalid';
+  var text = schemaPartial
+      ? '일부 신고의 자료 형식을 확인하지 못했어요.'
+      : runMessage(result.result);
   final superseded = result.counts['superseded'] ?? 0;
   if (superseded > 0 && result.result != 'server_superseded') {
     text += ' · 더 최신 자료가 있어 $superseded건을 건너뛰었어요';
@@ -207,7 +211,8 @@ String uploadRunMessage(UploadRunResult result) {
   if (result.result == 'cooldown' && result.nextAttemptAt != null) {
     text += ' (${kstLabel(result.nextAttemptAt)}까지)';
   }
-  if (result.errorCode != null &&
+  if (!schemaPartial &&
+      result.errorCode != null &&
       result.result != 'sent' &&
       result.result != 'no_pending') {
     text += ' · ${uploadErrorText(result.errorCode)}';
@@ -243,6 +248,7 @@ String uploadErrorText(String? code) {
     'offline': '네트워크에 연결하지 못했어요',
     'invalid_ack': '서버 응답이 올바르지 않아요',
     'ack_missing': '서버 응답 일부가 빠졌어요',
+    'schema_invalid': '신고 자료 형식을 확인하지 못했어요',
     'auth_unavailable': '로그인 서버에 연결하지 못했어요',
     'blocked:cross_account_mismatch': '다른 계정의 같은 신고와 처리상태 외 내용이 달라 옮길 수 없어요',
     'blocked:report_identity_mismatch':

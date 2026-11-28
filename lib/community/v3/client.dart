@@ -74,12 +74,17 @@ final class V3ServerFailure extends V3Failure {
     required this.serverTrace,
     this.writeRefusal,
     this.firstSubmission = false,
+    this.definitiveSchemaRejection = false,
     this.refreshRevision,
   });
   final String route;
   final String? requestId, requestDigest, serverTrace;
   final Map<String, Object?>? writeRefusal;
   final bool firstSubmission;
+
+  /// The ordinary ingest handler rejects this envelope during schema
+  /// validation, before calling the storage RPC for this submission.
+  final bool definitiveSchemaRejection;
   final BigInt? refreshRevision;
 }
 
@@ -800,6 +805,13 @@ class V3Http
             definitiveOwnershipRejection: writeRefusal != null,
             writeRefusal: writeRefusal,
             firstSubmission: attempt == 0,
+            definitiveSchemaRejection:
+                route == 'community-ingest-v3' &&
+                body['purpose'] == 'upload' &&
+                response.statusCode == 422 &&
+                publicCode == 'schema_invalid' &&
+                e['retryable'] == false &&
+                e['retry_mode'] == null,
             refreshRevision: refreshRevision,
             httpStatus: response.statusCode,
             queueHold:

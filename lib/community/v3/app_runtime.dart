@@ -5,6 +5,7 @@ import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthWriteContext;
 import '../sharing/sharing_status.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_writer.dart';
 import 'normal_capture_bridge.dart';
@@ -1168,8 +1169,14 @@ class V3AppRuntime {
                 current: current,
                 runId: runId,
               ),
-          sequence: (id) => provider.nextSequence(v3Hash(id)),
-          sign: provider.sign,
+          sequence: (id) => RuntimeDiagnostics.uploadStep(
+            UploadStep.attestationSequence,
+            () => provider.nextSequence(v3Hash(id)),
+          ),
+          sign: (bytes) => RuntimeDiagnostics.uploadStep(
+            UploadStep.attestationSign,
+            () => provider.sign(bytes),
+          ),
         ).run(
           inputs: drain.inputs,
           observations: drain.observations,
@@ -1186,10 +1193,13 @@ class V3AppRuntime {
               k: context[k],
           },
         );
-    await queue.acknowledgeSettlements(
-      result.settlements,
-      state: state,
-      stateIn: (tx) => writer.stateIn(tx, scope),
+    await RuntimeDiagnostics.uploadStep(
+      UploadStep.acknowledgeSettlements,
+      () => queue.acknowledgeSettlements(
+        result.settlements,
+        state: state,
+        stateIn: (tx) => writer.stateIn(tx, scope),
+      ),
     );
     // second look only when this run settled something that can change a legacy row's verdict (D124)
     await consumeLegacy(force: result.settlements.isNotEmpty);

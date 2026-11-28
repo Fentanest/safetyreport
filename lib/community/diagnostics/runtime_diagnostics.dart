@@ -1,6 +1,6 @@
 import 'control_capacity_snapshot.dart';
 
-// U2 observation only. No authority, persistence, retry, timer or platform call.
+// U2 observation only. No authority, persistence, retry or platform call.
 import 'dart:async';
 
 import '../../services/app_platform_capabilities.dart';
@@ -59,6 +59,8 @@ enum RuntimeDiagEvent {
   backgroundCheck,
   shareStart,
   uploadStall,
+  uploadStep,
+  uploadJoin,
   reconfirmation,
 }
 
@@ -162,6 +164,66 @@ enum UploadStallPhase {
   sqlParticipation,
   nativeEntry,
   nextDue,
+}
+
+enum UploadStep {
+  controllerBuild,
+  controllerRecovery,
+  controllerManifest,
+  controllerUpload,
+  controllerNextDue,
+  uploaderLease,
+  uploaderRun,
+  uploaderRelease,
+  sharingCheck,
+  authorityCurrent,
+  authoritySql,
+  attestationSequence,
+  attestationSign,
+  permit,
+  freshness,
+  networkAllowed,
+  inactive,
+  readTracking,
+  validateSuperseded,
+  readAck,
+  readBatch,
+  readRenewal,
+  signingPin,
+  ownershipRenewal,
+  session,
+  sequence,
+  runId,
+  sign,
+  installBatch,
+  classifyBatch,
+  recordAttempt,
+  ingestAttempt,
+  post,
+  saveAck,
+  rememberAck,
+  quarantine,
+  finalizeAck,
+  resetUnsubmitted,
+  holdOwnership,
+  saveRenewal,
+  recordLocalFailure,
+  settle,
+  recoverBinding,
+  repairReceipts,
+  pollReceipts,
+  probeHeldReceipt,
+  loadSettlement,
+  receiptWork,
+  acknowledgeSettlements,
+}
+
+enum UploadJoin { controller, uploader }
+
+/// Isolate-local observation of one owner, never a source of authority.
+class UploadProgress {
+  final _pending = <(Object, UploadStep)>[];
+  UploadStep? _lastCompleted;
 }
 
 enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
@@ -659,9 +721,93 @@ class RuntimeDiagnostics {
       .toSet();
   static final _stallClock = Stopwatch()..start();
   static final _lastStall = <(UploadStallPhase, String), int>{};
+  static const _uploadLogIntervalMs = 30000;
+  static final _uploadStepPhases = UploadStep.values.map((p) => p.name).toSet();
+  static final _lastUploadStep = <UploadStep, int>{};
+  static final _lastUploadJoin = <UploadJoin, int>{};
+  static final _uploadProgressKey = Object();
+  static int _uploadStepCall = 0;
+
+  static UploadProgress? get currentUploadProgress =>
+      Zone.current[_uploadProgressKey] as UploadProgress?;
+
+  static Future<T> withUploadProgress<T>(
+    UploadProgress progress,
+    Future<T> Function() action,
+  ) => runZoned(action, zoneValues: {_uploadProgressKey: progress});
+
+  static void uploadJoined(UploadJoin join, UploadProgress progress) {
+    if (!enabled) return;
+    final now = _stallClock.elapsedMilliseconds;
+    final last = _lastUploadJoin[join];
+    if (last != null && now - last < _uploadLogIntervalMs) return;
+    _lastUploadJoin[join] = now;
+    emit(
+      RuntimeDiagEvent.uploadJoin,
+      RuntimeDiagStage.observed,
+      join: join,
+      pendingUploadStep: progress._pending.isEmpty
+          ? null
+          : progress._pending.last.$2,
+      lastCompletedUploadStep: progress._lastCompleted,
+    );
+  }
+
+  /// A sampled start always has a matching result or error. If a suppressed
+  /// call is still pending at the end of the window, emit its start then.
+  /// The timer only observes the wait and never finishes the operation.
+  static Future<T> uploadStep<T>(
+    UploadStep phase,
+    Future<T> Function() action,
+  ) async {
+    if (!enabled) return action();
+    final progress = currentUploadProgress;
+    final marker = Object();
+    progress?._pending.add((marker, phase));
+    Timer? sample;
+    int? call;
+    void start() {
+      final now = _stallClock.elapsedMilliseconds;
+      final last = _lastUploadStep[phase];
+      final remaining = last == null ? 0 : _uploadLogIntervalMs - (now - last);
+      if (remaining > 0) {
+        sample = Timer(Duration(milliseconds: remaining), start);
+        return;
+      }
+      _lastUploadStep[phase] = now;
+      call = ++_uploadStepCall;
+      emit(
+        RuntimeDiagEvent.uploadStep,
+        RuntimeDiagStage.start,
+        phase: phase.name,
+        call: call,
+      );
+    }
+
+    start();
+    var stage = RuntimeDiagStage.error;
+    try {
+      final result = await action();
+      stage = RuntimeDiagStage.result;
+      return result;
+    } finally {
+      sample?.cancel();
+      if (progress != null) {
+        progress._pending.removeWhere((step) => identical(step.$1, marker));
+        if (stage == RuntimeDiagStage.result) progress._lastCompleted = phase;
+      }
+      if (call != null) {
+        emit(RuntimeDiagEvent.uploadStep, stage, phase: phase.name, call: call);
+      }
+    }
+  }
 
   @visibleForTesting
-  static void resetUploadStallsForTest() => _lastStall.clear();
+  static void resetUploadStallsForTest() {
+    _lastStall.clear();
+    _lastUploadStep.clear();
+    _lastUploadJoin.clear();
+  }
 
   static String? _closedErrorCode(Object? error) {
     final code = switch (error) {
@@ -699,7 +845,7 @@ class RuntimeDiagnostics {
     final key = (phase, stage == null ? reason : '$reason/$stage');
     final now = _stallClock.elapsedMilliseconds;
     final last = _lastStall[key];
-    if (last != null && now - last < 30000) return;
+    if (last != null && now - last < _uploadLogIntervalMs) return;
     _lastStall[key] = now;
     emit(
       RuntimeDiagEvent.uploadStall,
@@ -770,6 +916,9 @@ class RuntimeDiagnostics {
     Object? error,
     String? manifestLeaseStage,
     int? manifestPagesRead,
+    UploadJoin? join,
+    UploadStep? pendingUploadStep,
+    UploadStep? lastCompletedUploadStep,
   }) {
     if (failureMask != null &&
         (event != RuntimeDiagEvent.bootstrap ||
@@ -788,6 +937,13 @@ class RuntimeDiagnostics {
             manifestPagesRead != null &&
             manifestPagesRead >= 0)
           'manifest_pages_read': manifestPagesRead,
+        if (event == RuntimeDiagEvent.uploadJoin) ...{
+          if (join != null) 'join': join.name,
+          if (pendingUploadStep != null)
+            'pending_phase': pendingUploadStep.name,
+          if (lastCompletedUploadStep != null)
+            'last_completed': lastCompletedUploadStep.name,
+        },
         'pid': pid,
         'source': _source,
         'seq': ++_sequence,
@@ -825,6 +981,7 @@ class RuntimeDiagnostics {
       value('phase', phase, switch (event) {
         RuntimeDiagEvent.reconfirmation => _reconfirmationPhases,
         RuntimeDiagEvent.uploadStall => _stallPhases,
+        RuntimeDiagEvent.uploadStep => _uploadStepPhases,
         _ => _codes,
       });
       value('unit', unit, _units);

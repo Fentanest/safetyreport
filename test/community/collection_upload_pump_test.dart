@@ -94,6 +94,7 @@ void main() {
           lateDenied = Completer<void>();
       SyncSqlParticipation? original;
       int raw = 0, joined = 0, lateWrites = 0, prepared = 0;
+      var independent = 0;
       CommunityUploadHooks.prepareCollectionUploadPump = () async {
         prepared++;
         if (controller.isStarted) return;
@@ -101,7 +102,10 @@ void main() {
           () async => _Probe(() async {}),
           sharing: f.sharing,
           buildParticipating: (permit) async => _Probe(() async {
-            if (permit == null) return;
+            if (permit == null) {
+              independent++;
+              return;
+            }
             original = permit;
             expect(SyncOperationAdmission.ownsCurrentSync, isFalse);
             expect(SyncOperationAdmission.hasOwner, isTrue);
@@ -145,6 +149,9 @@ void main() {
             reason: 'uploader acquires/renews/releases no extra personal lease',
           );
           expect(lateWrites, 0);
+          final before = independent;
+          controller.wakeWithParticipation('manual', participation: original);
+          expect(independent, before, reason: 'the original HTTP is still held');
         }, sharing: f.sharing),
         null,
         openStore: () async => f.store,
@@ -152,11 +159,13 @@ void main() {
       expect(prepared, 1);
       expect(original!.isLive, isFalse);
       expect(await f.store.leaseRow('personal_sync'), isNull);
+      final beforeRelease = independent;
       rawRelease.complete();
       await lateDenied.future;
       await controller.idle();
       expect(lateWrites, 0);
       expect(raw, 1);
+      expect(independent, beforeRelease + 1);
       expect(await f.personal.query('reports'), hasLength(1));
     },
   );
