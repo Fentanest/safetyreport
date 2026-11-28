@@ -22,6 +22,7 @@ import '../consent_history.dart';
 import '../gate/gate_state.dart';
 import '../gate/access_evidence.dart';
 import '../v3/normal_observation.dart' show normalContributor;
+import 'first_share_confirmation.dart';
 import 'sharing_status.dart';
 import '../upload/share_upload_service.dart';
 
@@ -560,6 +561,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
   required String grantId,
   bool legacyOnly = false,
   CaptureConsentAttempt? consent,
+  FirstShareConfirmation? firstShare,
   bool Function()? flowCurrent,
 }) async {
   final binding = confirmation.binding;
@@ -672,6 +674,34 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
       }
     }
 
+    FirstShareConfirmation? approvedStart;
+    var consentAttempt = consent;
+    if (firstShare != null) {
+      final pending = await FirstShareConfirmation.read(store, tx);
+      final scope = ShareUploadScope(
+        projectNamespace: binding.namespace,
+        ownerId: confirmation.owner,
+        datasetKey: binding.dataset,
+        localDatasetId: binding.local,
+        consentGrantId: grantId,
+      );
+      if (pending == null ||
+          pending.id != firstShare.id ||
+          !pending.matches(scope, binding.login, binding.database) ||
+          pending.revocation != revision) {
+        return CaptureOriginRecordResult.refused;
+      }
+      approvedStart = pending;
+      if (consentAttempt == null && pending.newConsent) {
+        consentAttempt = CaptureConsentAttempt._(
+          binding.database,
+          binding.local,
+          revision,
+          (owner: confirmation.owner, loginInstance: binding.login),
+        );
+      }
+    }
+
     final known = previous?.isKnownGrant == true;
     if (known &&
         (previous!.ownerId != confirmation.owner ||
@@ -682,18 +712,24 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
                 previous.dbIncarnation != binding.database))) {
       return CaptureOriginRecordResult.refused;
     }
-    if (consent != null) {
-      if (consent.database != binding.database ||
-          consent.local != binding.local ||
-          consent.revision != revision ||
-          consent.session.owner != confirmation.owner ||
-          consent.session.loginInstance != binding.login) {
+    if (consentAttempt != null) {
+      if (consentAttempt.database != binding.database ||
+          consentAttempt.local != binding.local ||
+          consentAttempt.revision != revision ||
+          consentAttempt.session.owner != confirmation.owner ||
+          consentAttempt.session.loginInstance != binding.login) {
         return CaptureOriginRecordResult.refused;
       }
     } else if (previous != null &&
         (!known ||
             previous.consentGrantId != grantId ||
             previous.contributorFingerprint != fingerprint)) {
+      return CaptureOriginRecordResult.refused;
+    }
+    // Bind only after origin replacement and revocation checks passed.
+    if (approvedStart != null &&
+        (!await current() ||
+            !await approvedStart.bindWriter(store, tx, binding.context))) {
       return CaptureOriginRecordResult.refused;
     }
     if (known &&

@@ -6,10 +6,18 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' show ExternalAuthSession;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/sharing/sharing_recovery.dart';
+import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
+import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'package:safetyreport/community/upload/share_job_progress.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart'
@@ -27,6 +35,21 @@ class _BackgroundToken implements CommunityTokenSource {
   @override
   Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
       const CommunityTokenResult(CommunityTokenStatus.ok, 'background-token');
+}
+
+class _FirstShareAuth extends StubAuthService {
+  static const owner = '550e8400-e29b-41d4-a716-446655440000';
+  static const login = 'fixture-login';
+
+  @override
+  Future<String?> sessionFingerprint() async => normalContributor(owner);
+
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async => const ExternalAuthSession(
+    ownerId: owner,
+    loginInstance: login,
+    usable: true,
+  );
 }
 
 void main() {
@@ -386,6 +409,24 @@ void main() {
     expect(await store.activeContext(), isNotNull);
   });
 
+  test('declining a refused sharing start keeps the other writer', () async {
+    server = FakeAccountServer()..conflictUnlessTakeover = true;
+    final gate = makeGate();
+    expect(await gate.refreshForSharingStart(), isTrue);
+    expect(gate.writerConflict, isNotNull);
+    await gate.declineWriterTransfer(gate.generation);
+    await makeGate().refreshNow();
+    expect(server.registerTakeovers, [false]);
+    expect(server.conflictUnlessTakeover, isTrue);
+    expect(await store.activeContext(), isNull);
+    expect(
+      await const FlutterSecureStorage().read(
+        key: CommunityGate.connectionStorageKey,
+      ),
+      isNull,
+    );
+  });
+
   test('plain refresh does not take over another device', () async {
     server = FakeAccountServer()..conflictUnlessTakeover = true;
     final gate = makeGate();
@@ -702,6 +743,110 @@ void main() {
     expect(gate.writerConflict, isNotNull);
     expect(await store.activeContext(), isNull);
   });
+
+  for (final outcome in ['created', 'unconfirmed', 'withdrawn', 'new writer']) {
+    test('first full check after automatic registration: $outcome', () async {
+      const official = 'User@Example.com';
+      auth = _FirstShareAuth()..setPhase(CommunityAccountPhase.connected);
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: official,
+        AppPrefsKeys.sharingSelected: true,
+      });
+      final dataset = datasetKeyForOfficialId(official);
+      final scope = ShareUploadScope(
+        projectNamespace: projectNamespace(testAuthConfig().supabaseUrl),
+        ownerId: _FirstShareAuth.owner,
+        datasetKey: dataset,
+        localDatasetId: await store.localDatasetId(),
+        consentGrantId: 'grant-1',
+      );
+      var connection = 'conn-1';
+      var epoch = 3;
+      var consent = 'active';
+      server.statusFn = () => statusJson(
+        fingerprint: normalContributor(scope.ownerId),
+        consentState: consent,
+      )..['connection'] = server.registerTakeovers.isEmpty ? null : {
+        'connection_id': connection,
+        'status': 'active',
+        'bound_to_current_session': true,
+        'writer_epoch': epoch,
+      };
+      final first = makeGate();
+      if (outcome != 'unconfirmed') {
+        await FirstShareConfirmation.remember(
+          store,
+          scope,
+          login: _FirstShareAuth.login,
+          current: () => true,
+        );
+      }
+
+      await first.refreshNow();
+      expect(server.registerTakeovers, [false]);
+      final jobs = ShareFullSyncJobs(
+        db: store.db,
+        write: store.transaction,
+        verifyRecoveredStart: (scope, tx) =>
+            FirstShareConfirmation.mayCreateJob(store, tx, scope),
+      );
+      expect(await jobs.read(scope), isNull);
+      if (outcome == 'new writer') {
+        final pending = (await FirstShareConfirmation.read(store))!;
+        expect(await first.recoverFirstShare(store, pending), scope);
+        connection = 'different-connection';
+        epoch++;
+        await const FlutterSecureStorage().write(
+          key: CommunityGate.connectionStorageKey,
+          value: jsonEncode({
+            'connection_id': connection,
+            'connection_secret': 'fixture-secret',
+            'dataset_key': dataset,
+            'writer_epoch': epoch,
+          }),
+        );
+      }
+      if (outcome == 'withdrawn') consent = 'revoked';
+
+      final relaunched = makeGate();
+      final sharing = assembleSharingStatus(
+        store: store,
+        requireFreshSharing: relaunched.requireFreshSharing,
+      );
+      final uploads = PersistentShareUploadService(
+        jobs: jobs,
+        sharing: sharing,
+        currentScope: () async => scope,
+        collect: (_, _) async => const ShareCollectionOutcome(complete: true),
+        progress: (scope, job) => readShareJobProgress(
+          db: store.db, scope: scope, job: job,
+        ),
+        scheduleExistingWake: (_, _) async {},
+        reportFailure: (e, s) => Error.throwWithStackTrace(e, s),
+      );
+      Future<void> recover() => SharingRecovery.recoverFirstJob(
+        gate: relaunched,
+        store: store,
+        uploads: uploads,
+        current: () => true,
+      );
+      await Future.wait([recover(), recover()]);
+      await uploads.idle();
+      await recover();
+
+      final job = await jobs.read(scope);
+      if (outcome == 'created') {
+        expect(job?['created_reason'], 'recoverConfirmedStart');
+        expect(job?['generation'], 1);
+        expect(job?['collection_complete'], isTrue);
+        expect(await FirstShareConfirmation.read(store), isNull);
+      } else {
+        expect(job, isNull);
+      }
+      expect(server.registerTakeovers, [false]);
+    });
+  }
 
   test('F16/F17 client: no writer registration, upload context stays off', () async {
     final gate = makeGate(

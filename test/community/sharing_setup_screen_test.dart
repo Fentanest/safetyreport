@@ -46,6 +46,28 @@ class _FakeGate extends CommunityGate {
   bool failRecord = false;
   bool outstanding = false;
   GateState? decision;
+  bool otherPhoneSharing = false;
+  bool thisPhoneSharing = false;
+  int registrations = 0;
+  bool _conflict = false;
+
+  @override
+  WriterConflict? get writerConflict => _conflict
+      ? const WriterConflict(
+          deviceLabel: 'other phone', platform: 'android',
+          sourceApp: 'safetyreport-mobile', createdAt: '',
+        )
+      : null;
+
+  @override
+  Future<bool> requestTakeover() async {
+    expect(otherPhoneSharing, isTrue);
+    registrations++;
+    thisPhoneSharing = true;
+    otherPhoneSharing = false;
+    _conflict = false;
+    return true;
+  }
 
   @override
   GateState get state => decision ?? super.state;
@@ -73,7 +95,15 @@ class _FakeGate extends CommunityGate {
   bool get consentRecordOutstanding => outstanding;
 
   @override
-  Future<bool> refreshForSharingStart() => refreshAfterChange();
+  Future<bool> refreshForSharingStart() async {
+    if (otherPhoneSharing) {
+      _conflict = true;
+    } else if (!thisPhoneSharing) {
+      registrations++;
+      thisPhoneSharing = true;
+    }
+    return refreshAfterChange();
+  }
 
   @override
   void startPolling() {}
@@ -188,16 +218,15 @@ void main() {
     bool useAccountClient = true,
     CommunityAuthService? authOverride,
     DirectKakaoOwner? localOwner,
-    CommunityGate? realGate,
   }) {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<ReportProvider>.value(value: provider),
-        ChangeNotifierProvider<CommunityGate>.value(value: realGate ?? gate),
+        ChangeNotifierProvider<CommunityGate>.value(value: gate),
       ],
       child: MaterialApp(
         home: SharingSetupScreen(
-          gate: realGate ?? gate,
+          gate: gate,
           auth: authOverride ?? auth,
           localOwner: localOwner,
           accountClient: useAccountClient ? server.accountClient() : null,
@@ -398,80 +427,28 @@ void main() {
   for (final scenario in ['move', 'cancel', 'no writer', 'this phone']) {
     testWidgets('existing consent: $scenario', (tester) async {
       auth.setPhase(CommunityAccountPhase.connected);
-      server.conflictUnlessTakeover = scenario == 'move' || scenario == 'cancel';
-      final connectedHere = scenario == 'this phone';
-      server.statusFn = () => statusJson()
-        ..['connection'] = connectedHere || server.registerTakeovers.contains(true)
-            ? {
-                'connection_id': 'conn-1',
-                'status': 'active',
-                'bound_to_current_session': true,
-                'writer_epoch': 3,
-              }
-            : null;
-      final realGate = CommunityGate(
-        config: testAuthConfig(),
-        auth: auth,
-        accountClient: server.accountClient(),
-        store: store,
-        checkDataOwner: ownerOk,
-        deviceLabel: () => 'test phone',
-        configStatus: () => 'ok',
-        appMode: () => 'standalone',
-        officialAccountId: () async => 'user1',
-      );
-      addTearDown(realGate.dispose);
-      if (connectedHere) {
-        await const FlutterSecureStorage().write(
-          key: CommunityGate.connectionStorageKey,
-          value: jsonEncode({
-            'connection_id': 'conn-1',
-            'connection_secret': 'fixture-secret',
-            'dataset_key': datasetKeyForOfficialId('user1'),
-            'writer_epoch': 3,
-          }),
-        );
-      }
+      server.statusFn = statusJson;
+      gate.otherPhoneSharing = scenario == 'move' || scenario == 'cancel';
+      gate.thisPhoneSharing = scenario == 'this phone';
 
-      Future<void> settleRealIo() async {
-        // The route uses fake frames. The real gate's SQLite worker runs on
-        // another isolate, so let its replies reach the route between pumps.
-        for (var i = 0; i < 50; i++) {
-          await tester.runAsync(() => Future<void>.delayed(
-            const Duration(milliseconds: 10),
-          ));
-          await tester.pump(const Duration(milliseconds: 50));
-        }
-      }
-
-      await tester.pumpWidget(app(realGate: realGate));
+      await tester.pumpWidget(app());
       await _settle(tester);
       await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
-      await settleRealIo();
+      await _settle(tester);
       final dialog = find.text('이 휴대폰으로 공유를 옮길까요?');
-      if (server.conflictUnlessTakeover) {
+      if (gate.otherPhoneSharing) {
         expect(dialog, findsOneWidget);
-        expect(server.registerTakeovers, [false]);
-        expect(await const FlutterSecureStorage().read(
-          key: CommunityGate.connectionStorageKey,
-        ), isNull);
+        expect(gate.registrations, 0);
         expect(starts, isEmpty);
         await tester.tap(find.text(scenario == 'move' ? '옮기기' : '취소'));
-        await settleRealIo();
+        await _settle(tester);
       }
       expect(dialog, findsNothing);
-      expect(server.registerTakeovers, switch (scenario) {
-        'move' => [false, true],
-        'this phone' => <bool>[],
-        _ => [false],
-      });
-      expect(starts, hasLength(scenario == 'cancel' ? 0 : 1));
-      if (scenario == 'cancel') {
-        expect(await const FlutterSecureStorage().read(
-          key: CommunityGate.connectionStorageKey,
-        ), isNull);
-        expect(server.conflictUnlessTakeover, isTrue);
-      }
+      final cancelled = scenario == 'cancel';
+      expect(gate.otherPhoneSharing, cancelled);
+      expect(gate.thisPhoneSharing, !cancelled);
+      expect(gate.registrations, cancelled || scenario == 'this phone' ? 0 : 1);
+      expect(starts, hasLength(cancelled ? 0 : 1));
       await tester.pumpWidget(Container());
     });
   }

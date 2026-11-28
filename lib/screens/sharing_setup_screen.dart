@@ -20,6 +20,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
 import '../community/reconfirmation/official_account_reconfirmation.dart';
+import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
@@ -805,7 +806,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
-  Future<bool> _confirmWriterTransfer(CommunityGate gate, int flow) async {
+  Future<bool> _confirmWriterTransfer(
+    CommunityGate gate,
+    int flow, {
+    required Future<void> Function() rememberStart,
+  }) async {
     final generation = gate.generation;
     if (!await _bindingCurrent() || !mounted || flow != _flowId) return false;
     final selected = await showDialog<bool>(
@@ -832,6 +837,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       await gate.declineWriterTransfer(generation);
       return false;
     }
+    if (!await _bindingCurrent() ||
+        generation != gate.generation ||
+        !mounted ||
+        flow != _flowId) {
+      return false;
+    }
+    await rememberStart();
     if (!await _bindingCurrent() ||
         generation != gate.generation ||
         !mounted ||
@@ -879,6 +891,33 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
     CaptureConsentAttempt? consentAttempt;
     CommunityConsentResult? consentReply;
+    CommunityStore? startStore;
+    FirstShareConfirmation? confirmedStart;
+    Future<void> rememberStart() async {
+      if (widget.recordConsent != null) return;
+      final grant = existing?.consentGrantId ?? consentReply?.grantId;
+      final identity = await _auth.externalAuthSession();
+      final login = identity?.loginInstance;
+      final scope = grant == null ? null : await _buildScope(grant);
+      if (scope == null ||
+          identity?.usable != true ||
+          identity?.ownerId != scope.ownerId ||
+          login == null) {
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      if (!await _bindingCurrent() || flow != _flowId) {
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      final generation = gate.generation;
+      final store = startStore ??= widget.store ?? await CommunityStore.open();
+      confirmedStart = await FirstShareConfirmation.remember(
+        store,
+        scope,
+        login: login,
+        consent: consentReply?.created == true ? consentAttempt : null,
+        current: () => mounted && flow == _flowId && gate.generation == generation,
+      );
+    }
     var stage = 'share_start_session';
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
@@ -992,6 +1031,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
+      await rememberStart();
       // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
       await gate.refreshForSharingStart();
       if (!mounted || flow != _flowId) return;
@@ -1007,7 +1047,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _existingConsent = confirmedConsent);
       }
       if (gate.writerConflict != null) {
-        if (!await _confirmWriterTransfer(gate, flow)) return;
+        // The refused ordinary registration grants no permission to move
+        // sharing even if the other phone stops while the dialog is open.
+        if (confirmedStart != null) await confirmedStart!.forget(startStore!);
+        confirmedStart = null;
+        if (!await _confirmWriterTransfer(gate, flow, rememberStart: rememberStart)) {
+          return;
+        }
       }
       if (!await _bindingCurrent() || flow != _flowId) return;
       if (!gate.canEnter || gate.writerConnectionDelayed ||
@@ -1094,6 +1140,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _showStartFailure(flow, stage, 'share_job_not_started');
         return;
       }
+      if (confirmedStart != null) await confirmedStart!.forget(startStore!);
       if (existing != null) {
         final prefs = await SharedPreferences.getInstance();
         if (!mounted || flow != _flowId) return;
