@@ -73,10 +73,11 @@
 **기기 전용 Neon(`neon-device`)**
 - 총괄이 띄운다. 시험 기기는 이 세션만 조작한다. 받은 요청을 순서대로 시험하고 결과(화면·로그·통과 여부)를 요청한 Neon과 총괄에게 보고한다. 한도에 걸리면 총괄이 `opus-device`(Opus)를 띄워 같은 일을 맡긴다.
 
-**아직 실제로 확인하지 않은 것(첫 묶음에서 확인하고 이 칸을 고친다)**
-- Neon이 하위 작업자의 완료 알림(`notifyOnFinish`)을 실제로 받는지.
-- 묶음 Neon이 `neon-device`에게 `send_agent_prompt`로 직접 요청을 보내고 답을 받는지.
-- `gemini-4-hydrogen-high`가 조사 작업에서 정상으로 뜨는지.
+**첫 묶음에서 확인한 것(2026-11-28)**
+- Neon이 하위 작업자를 띄우고 완료를 받는다: `neon-case61-offer-notrun`(`367b5365`)이 Muse를 띄운 뒤 직접 건 `paseo-watch.sh`로 완료를 받아 검수로 넘어갔다. 같은 묶음에서 Neon이 묶음 브랜치를 올리고 `verify.yml`을 직접 실행했다(`46109896942`).
+- `gemini-4-hydrogen-high`는 조사에서 정상으로 뜬다(worklazytools 2026-11-28).
+- Gemini 사용량 한도는 세션마다 다르게 나타났다: 2026-11-28 13:14 `gemini-4-neon-high` 세션 하나(`97864b7b`)가 「Individual quota reached … Resets in 123h29m」로 멈췄지만, 같은 모델의 다른 세션(`367b5365`)은 15시까지 계속 동작했고 Hydrogen도 동작했다. 원인(계정·세션·작업량 기준)은 확인하지 않았다. 한도 오류는 그 세션 상태 `error`와 응답 문구로 보이므로, 세션마다 따로 판단한다.
+- 아직 확인하지 않은 것: 묶음 Neon이 `neon-device`에게 `send_agent_prompt`로 직접 요청을 보내는지.
 
 ### 완료 감시·알람 — 필수 (2026-11-02 사용자 지시)
 
