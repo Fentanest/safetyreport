@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_prefs_keys.dart';
 import '../app_storage_scope.dart';
+import '../../community/diagnostics/runtime_diagnostics.dart';
 import '../file_storage.dart';
 import '../standalone_auth_service.dart';
 import 'local_owner_identity.dart';
@@ -540,10 +541,18 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         live();
 
     try {
-      await _backend.ensureInitialized(_nativeAppKey);
-      final talkAvailable = await _backend.isKakaoTalkInstalled();
+      final talkAvailable = await _recordOwnerCheckStep(
+        'login',
+        () async {
+          await _backend.ensureInitialized(_nativeAppKey);
+          return _backend.isKakaoTalkInstalled();
+        },
+      );
       if (!live()) throw stale;
-      final method = await chooseMethod(talkAvailable);
+      final method = await _recordOwnerCheckStep(
+        'reauth',
+        () => chooseMethod(talkAvailable),
+      );
       if (!live()) throw stale;
       if (method == null) return null;
       if (method == KakaoLoginMethod.talk && !talkAvailable) {
@@ -560,18 +569,26 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       final kakao.OAuthToken token;
       final LocalOwnerAccount account;
       try {
-        token = await _backend.login(method, nonce);
+        token = await _recordOwnerCheckStep(
+          'login',
+          () => _backend.login(method, nonce),
+        );
         if (!live()) throw stale;
-        account = await _backend.account(token, method);
+        account = await _recordOwnerCheckStep(
+          'local_check_failed',
+          () => _backend.account(token, method),
+        );
       } finally {
         _sdkFlight = null;
         done.complete();
       }
       if (!RegExp(r'^[1-9][0-9]{0,19}$').hasMatch(account.memberId)) {
-        throw const LocalOwnerFailure(
+        const malformed = LocalOwnerFailure(
           LocalOwnerFailureKind.unknown,
           'kakao_me_failed',
         );
+        _reportOwnerCheckStep('local_check_failed', malformed);
+        throw malformed;
       }
       if (!await scopeCurrent()) throw stale;
       return KakaoOwnerCandidate._(
@@ -610,6 +627,50 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       return expiry.isBefore(token.expiresAt) ? expiry : token.expiresAt;
     } on FormatException {
       return expired;
+    }
+  }
+
+  /// 실패한 자리를 기존 진단기의 닫힌 단계·코드로 남긴다.
+  ///
+  /// 단계(phase): 'login' = SDK 로그인 호출(준비·설치 확인·로그인),
+  /// 'reauth' = 로그인 방식 선택 콜백, 'local_check_failed' = 주인 조회.
+  /// 코드(code)는 실패 종류를 닫힌 어휘로만 적는다. 번호·토큰·키·SDK 오류
+  /// 원문은 넘기지 않는다(진단기는 형식 이름까지만 기록한다).
+  static void _reportOwnerCheckStep(
+    String step,
+    LocalOwnerFailure failure, [
+    Object? error,
+  ]) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.owner,
+      RuntimeDiagStage.error,
+      phase: step,
+      code: switch (failure.kind) {
+        LocalOwnerFailureKind.network => 'fetch_failed_retryable',
+        LocalOwnerFailureKind.notConfigured => 'local_owner_not_configured',
+        LocalOwnerFailureKind.unavailable => 'unavailable',
+        // scopeChanged는 LocalOwnerFailure라 이 기록 경로에 닿지 않는다.
+        LocalOwnerFailureKind.scopeChanged ||
+        LocalOwnerFailureKind.unknown => 'unknown',
+      },
+      error: error,
+    );
+  }
+
+  /// [step] 구간의 예외를 닫힌 단계·코드로 기록하고 다시 던진다.
+  /// 사용자 취소는 실패가 아니라 기록하지 않는다.
+  static Future<T> _recordOwnerCheckStep<T>(
+    String step,
+    Future<T> Function() body,
+  ) async {
+    try {
+      return await body();
+    } on Exception catch (error) {
+      final failure = _classify(error);
+      if (failure != null) {
+        _reportOwnerCheckStep(step, failure, error);
+      }
+      rethrow;
     }
   }
 
