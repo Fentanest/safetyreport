@@ -93,11 +93,13 @@ Flutter·Dart·셸은 `TMPDIR`, SQLite는 `SQLITE_TMPDIR`, JVM은 `JAVA_TOOL_OPT
 1. 235의 Flutter pin을 `~/development/flutter-3.47.5`로, Android SDK를 `~/Android/Sdk`로 복사한다. Flutter 경로와 SDK의 Build Tools 35.0.0·36.0.0·36.1.0·37.0.0, API 34~36, NDK 28.2.13676358, CMake 3.22.1을 확인한다.
 2. 공식 GitHub Actions 러너 x64 아카이브의 체크섬을 대조한 뒤 `~/actions-runner/safetyreport-mobile`에 푼다. 등록 토큰을 터미널이나 파일에 남기지 않고 `Fentanest/safetyreport`에 이름 `Git-Ubuntu26`, 사용자 라벨 `234`를 지정한다. 기본 라벨 `self-hosted,Linux,X64`는 자동 추가된다.
 3. 생성된 `svc.sh` 서비스 이름이 기존 PC 서비스 `actions.runner.Fentanest-safetyreport.Git-Ubuntu26.service`와 같다. 234의 모바일 디렉터리에서만 `svc.sh`의 `SVC_NAME`과 서비스 설명을 모바일 이름 `actions.runner.Fentanest-safetyreport-mobile.Git-Ubuntu26.service`에 맞춘 뒤 `sudo ./svc.sh install better0101`로 설치한다. 시작 및 중지는 이 모바일 서비스 이름으로 실행한다.
-4. 두 호스트에서 전용 디스크 경로, 타이머, 시작 훅을 확인한다. 검증 checkout에 `git fetch --depth=1 origin tag v2.7.5`로 P2 startup 비교에 필요한 원본 태그를 가져온다. 234에서 러너 계정, Temurin 21, Flutter pin, Android SDK와 모바일 서비스의 전용 경로를 사용해 `bash tool/verify_refactoring.sh`를 끝까지 실행한다. 13단계 ledger와 종료코드가 검증 결과다.
+4. 두 호스트에서 전용 디스크 경로, 타이머, 시작 훅을 확인한다. 검증 checkout에서 `bash tool/verify_fixture_tags.sh`로 P2 startup 비교에 필요한 `v2.7.5` 태그를 가져온다. 234에서 러너 계정, Temurin 21, Flutter pin, Android SDK와 모바일 서비스의 전용 경로를 사용해 `bash tool/verify_refactoring.sh`를 끝까지 실행한다. 13단계 ledger와 종료코드가 검증 결과다.
 
-현재 두 호스트의 모바일 서비스 기본 JDK는 OpenJDK 17이고, verify job은 checkout 뒤 `actions/setup-java`로 Temurin 21을 선택한다. 기존 빌드 job의 Gradle 실행은 서비스의 `JAVA_HOME`을 사용한다. 직접 verify를 실행할 때는 워크플로와 같이 Temurin 21의 `JAVA_HOME`과 `PATH`를 설정한다. Gradle의 Java/Kotlin 17 출력 대상은 유지한다.
+두 호스트의 모바일 서비스 기본 JDK는 OpenJDK 17이다. 출시와 dev 빌드는 서비스의 `JAVA_HOME`을 사용하고, verify 잡은 `actions/setup-java`로 Temurin 21을 선택한다. 로컬에서는 JDK 21 이상을 쓸 수 있으며 CI와 같은 환경을 재현할 때는 Temurin 21의 `JAVA_HOME`과 `PATH`를 설정한다. 빌드와 사전 검사의 근거 및 D384 정책은 [Android 빌드 도구](../../docs/architecture/android-runtime.md#android-빌드-도구-2026-09-27)에 있다.
 
-새 호스트에는 `build-essential clang cmake ninja-build pkg-config unzip zip libgtk-3-dev liblzma-dev libsqlite3-dev openjdk-17-jdk fonts-noto-cjk`가 필요하다. 위젯 검사는 Noto Sans CJK의 시스템 경로를 읽고, 일부 날짜 검사는 서울 시간대를 기준으로 단언한다. 모바일 서비스에 `TZ`를 지정해 호스트 시간대와 독립적으로 검사한다.
+새 호스트에는 `build-essential clang cmake ninja-build pkg-config unzip zip libgtk-3-dev liblzma-dev libsqlite3-dev openjdk-17-jdk fonts-noto-cjk`가 필요하다. 사전 검사는 위젯 시험용 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`, 실행 가능한 `node`, `refs/tags/v2.7.5`를 시작할 때 확인한다. CI는 `actions/setup-node`로 Node 22를 준비하고, 로컬에서는 Node 22 이상을 설치해 `node`를 `PATH`에 둔다.
+
+`tool/verify_refactoring.sh`가 날짜 시험용 `TZ=Asia/Seoul`을 내보낸다. 해당 Flutter 시험을 직접 실행할 때도 같은 값을 설정한다. 모바일 러너의 `GRADLE_USER_HOME`은 전용 디스크 경로로 지정한다. 캠페인 v2 호스트는 이 경로의 `caches/modules-2/files-2.1`에서 JAR를 찾으며, 미설정 시 Gradle 기본 경로 `~/.gradle`을 사용한다.
 
 서명 빌드를 라우팅할 때는 대상 호스트에 워크플로가 참조하는 키 속성 파일과 업로드 키스토어가 준비되어 있는지 확인한다.
 

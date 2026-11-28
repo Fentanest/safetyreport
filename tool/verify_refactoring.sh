@@ -40,6 +40,7 @@ pin=$(tr -d '[:space:]' < tool/flutter-version)
 flutter_cli=${FLUTTER_BIN:-"$HOME/development/flutter-$pin/bin/flutter"}
 actual=$("$flutter_cli" --version --machine | python3 -c 'import json,sys; print(json.load(sys.stdin)["frameworkVersion"])')
 [[ "$actual" == "$pin" ]] || { echo "Flutter mismatch: expected $pin, received $actual" >&2; exit 1; }
+python3 tool/verify_preflight.py
 verify_root=$(mktemp -d -t sr-verification-XXXXXXXX)
 verification_props_hash=""
 original_props=false

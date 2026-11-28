@@ -87,6 +87,8 @@ class CommunityUploadController {
 
   void stop() {
     _stopGeneration++;
+    final active = _activeProgress;
+    if (active != null) RuntimeDiagnostics.uploadRunInterrupted(active);
     _build = null;
     _sharing = null;
     _writerDecision = null;
@@ -121,11 +123,7 @@ class CommunityUploadController {
       RuntimeDiagnostics.uploadJoined(UploadJoin.controller, active);
       return;
     }
-    final progress = UploadProgress();
-    _activeProgress = progress;
-    _loop = SyncOperationAdmission.runDetached(
-      () => RuntimeDiagnostics.withUploadProgress(progress, _drainLoop),
-    );
+    _loop = SyncOperationAdmission.runDetached(_drainLoop);
   }
 
   /// 테스트용: 진행 중 루프가 끝날 때까지 기다린다.
@@ -138,136 +136,162 @@ class CommunityUploadController {
   }
 
   Future<void> _drainLoop() async {
-    final step = RuntimeDiagnostics.uploadStep;
     try {
       while (_pending != null && _build != null) {
-        _clearTimer();
-        UploadRunResult? result;
-        CommunityUploader? uploader;
-        SyncSqlParticipation? participation;
         final trigger = _pending!;
         _pending = null; // 실행 시작 때 지운다 — 실행 중 새 wake 는 다음 반복이 처리
-        UploadStallPhase? phase = UploadStallPhase.sharingActive;
-        final stopGeneration = _stopGeneration;
-        try {
-          final sharing = _sharing;
-          final decision = await _checkReadiness();
-          if (stopGeneration != _stopGeneration) continue;
-          if (!identical(sharing, _sharing)) {
-            wake(trigger);
-            continue;
-          }
-          if (decision != SharingServerDecision.allowed) {
-            RuntimeDiagnostics.uploadStall(
-              phase,
-              code: sharing == null
-                  ? 'sharing_status_unavailable'
-                  : 'sharing_not_allowed',
-            );
-            if (decision == SharingServerDecision.unknown) {
-              if (_pending == null && _build != null) {
-                _scheduleGateRetry(_pendingParticipation);
-                _pendingParticipation = null;
-              }
-            } else {
-              _pendingParticipation = null;
-              _pending = null;
-              _pastDueStreak = 0;
-            }
-            continue;
-          }
-          if (_build == null) {
-            return; // stop/rewire may have happened during permission wait
-          }
-          phase = UploadStallPhase.preflight;
-          final queuedParticipation = _pendingParticipation;
-          _pendingParticipation = null;
-          // A queued wake can outlive the collector that issued its permit.
-          // Re-enter through normal admission when that permit has ended.
-          if (queuedParticipation?.isLive == true) {
-            participation = queuedParticipation;
-          }
-          // Explicitly bound attempts do not silently adopt another owner.
-          // CONTROL rejects a permit that seals after this point.
-          final buildParticipating = _buildParticipating;
-          if (participation != null && buildParticipating == null) {
-            throw StateError('participating_uploader_factory_required');
-          }
-          final built = await step<CommunityUploader>(
-            UploadStep.controllerBuild,
-            buildParticipating == null
-                ? _build!
-                : () => buildParticipating(participation),
-          );
-          uploader = built;
-          if (stopGeneration != _stopGeneration) continue;
-          phase = UploadStallPhase.jobRecovery;
-          final recover = _recoverSharingJobs;
-          if (recover != null) {
-            // Must return without awaiting Government collection.
-            await step(UploadStep.controllerRecovery, recover);
-          }
-          if (stopGeneration != _stopGeneration) continue;
-          phase = UploadStallPhase.manifest;
-          final prepare = _prepareSharing;
-          if (prepare != null) {
-            final prepared = await step(UploadStep.controllerManifest, prepare);
-            if (!prepared.isOk) {
-              final leaseStage = prepared.leaseStage;
-              RuntimeDiagnostics.uploadStall(
-                phase,
-                code: prepared.jobError,
-                manifestLeaseStage: leaseStage?.name,
-                manifestPagesRead: leaseStage == null
-                    ? null
-                    : prepared.pagesRead,
-              );
-              result = UploadRunResult(
-                runId: '',
-                result: prepared.retryable ? 'cooldown' : 'blocked_gate',
-                errorCode: prepared.jobError,
-                runIdKeyed: false,
-                nextAttemptAt: prepared.retryable
-                    ? _now().add(minCooldownDelay).toIso8601String()
-                    : null,
-              );
-            }
-          }
-          if (stopGeneration != _stopGeneration) continue;
-          if (_build == null) return;
-          if (result == null) {
-            phase =
-                null; // CommunityUploader records its own admission failures.
-            result = await step(
-              UploadStep.controllerUpload,
-              () => built.requestCommunityUpload(trigger),
-            );
-          }
-        } catch (error, stack) {
-          if (phase != null) {
-            RuntimeDiagnostics.uploadStall(phase, error: error);
-          }
-          _reportFailure(error, stack);
-          if (error is SyncAdmissionDenied &&
-              error.reason == SyncAdmissionReason.ownershipBlocked) {
-            result = const UploadRunResult(
-              runId: '',
-              result: 'ownership_blocked',
-              runIdKeyed: false,
-            );
-          }
-        }
-        if (stopGeneration == _stopGeneration &&
-            _pending == null &&
-            _build != null) {
-          await step(
-            UploadStep.controllerNextDue,
-            () => _schedule(uploader, result, participation),
-          );
-        }
+        final progress = UploadProgress(now: _now);
+        _activeProgress = progress;
+        await RuntimeDiagnostics.traceUploadRun(
+          progress,
+          trigger,
+          () => _runAttempt(trigger, progress),
+        );
       }
     } finally {
       _activeProgress = null;
+    }
+  }
+
+  Future<void> _runAttempt(String trigger, UploadProgress progress) async {
+    final step = RuntimeDiagnostics.uploadStep;
+    _clearTimer();
+    UploadRunResult? result;
+    CommunityUploader? uploader;
+    SyncSqlParticipation? participation;
+    UploadStallPhase? phase = UploadStallPhase.sharingActive;
+    final stopGeneration = _stopGeneration;
+    try {
+      final sharing = _sharing;
+      final decision = await _checkReadiness();
+      if (stopGeneration != _stopGeneration) return;
+      if (!identical(sharing, _sharing)) {
+        RuntimeDiagnostics.uploadRunInterrupted(progress, rewired: true);
+        wake(trigger);
+        return;
+      }
+      if (decision != SharingServerDecision.allowed) {
+        RuntimeDiagnostics.uploadStall(
+          phase,
+          code: sharing == null
+              ? 'sharing_status_unavailable'
+              : 'sharing_not_allowed',
+        );
+        if (decision == SharingServerDecision.unknown) {
+          if (_pending == null && _build != null) {
+            RuntimeDiagnostics.uploadRunResult('gate_retry_scheduled');
+            _scheduleGateRetry(_pendingParticipation);
+            _pendingParticipation = null;
+          } else {
+            RuntimeDiagnostics.uploadRunResult(
+              'blocked_gate',
+              retrySharingGate: true,
+            );
+          }
+        } else {
+          RuntimeDiagnostics.uploadRunResult(
+            'blocked_gate',
+            errorCode: sharing == null
+                ? 'sharing_status_unavailable'
+                : 'sharing_not_allowed',
+          );
+          _pendingParticipation = null;
+          _pending = null;
+          _pastDueStreak = 0;
+        }
+        return;
+      }
+      if (_build == null) return;
+      phase = UploadStallPhase.preflight;
+      final queuedParticipation = _pendingParticipation;
+      _pendingParticipation = null;
+      // A queued wake can outlive the collector that issued its permit.
+      // Re-enter through normal admission when that permit has ended.
+      if (queuedParticipation?.isLive == true) {
+        participation = queuedParticipation;
+      }
+      // Explicitly bound attempts do not silently adopt another owner.
+      // CONTROL rejects a permit that seals after this point.
+      final buildParticipating = _buildParticipating;
+      if (participation != null && buildParticipating == null) {
+        throw StateError('participating_uploader_factory_required');
+      }
+      final built = await step<CommunityUploader>(
+        UploadStep.controllerBuild,
+        buildParticipating == null
+            ? _build!
+            : () => buildParticipating(participation),
+      );
+      uploader = built;
+      if (stopGeneration != _stopGeneration) return;
+      phase = UploadStallPhase.jobRecovery;
+      final recover = _recoverSharingJobs;
+      if (recover != null) {
+        // Must return without awaiting Government collection.
+        await step(UploadStep.controllerRecovery, recover);
+      }
+      if (stopGeneration != _stopGeneration) return;
+      phase = UploadStallPhase.manifest;
+      final prepare = _prepareSharing;
+      if (prepare != null) {
+        final prepared = await step(UploadStep.controllerManifest, prepare);
+        if (!prepared.isOk) {
+          final leaseStage = prepared.leaseStage;
+          RuntimeDiagnostics.uploadStall(
+            phase,
+            code: prepared.jobError,
+            manifestLeaseStage: leaseStage?.name,
+            manifestPagesRead: leaseStage == null ? null : prepared.pagesRead,
+          );
+          result = UploadRunResult(
+            runId: '',
+            result: prepared.retryable ? 'cooldown' : 'blocked_gate',
+            errorCode: prepared.jobError,
+            runIdKeyed: false,
+            nextAttemptAt: prepared.retryable
+                ? _now().add(minCooldownDelay).toIso8601String()
+                : null,
+          );
+        }
+      }
+      if (stopGeneration != _stopGeneration) return;
+      if (_build == null) return;
+      if (result == null) {
+        phase = null; // CommunityUploader records its own admission failures.
+        result = await step(
+          UploadStep.controllerUpload,
+          () => built.requestCommunityUpload(trigger),
+        );
+      }
+    } catch (error, stack) {
+      if (phase != null) {
+        RuntimeDiagnostics.uploadStall(phase, error: error);
+        RuntimeDiagnostics.failureLocation(
+          RuntimeDiagFailureStage.uploadPreflight,
+          error,
+          stack,
+        );
+      }
+      if (error is SyncAdmissionDenied &&
+          error.reason == SyncAdmissionReason.ownershipBlocked) {
+        result = const UploadRunResult(
+          runId: '',
+          result: 'ownership_blocked',
+          runIdKeyed: false,
+        );
+      } else {
+        RuntimeDiagnostics.uploadRunException(error, phase: phase);
+      }
+      _reportFailure(error, stack);
+    }
+    result?.recordDiagnostic();
+    if (stopGeneration == _stopGeneration &&
+        _pending == null &&
+        _build != null) {
+      await step(
+        UploadStep.controllerNextDue,
+        () => _schedule(uploader, result, participation),
+      );
     }
   }
 
@@ -368,6 +392,10 @@ class CommunityUploadController {
         UploadStallPhase.sharingActive,
         error: error,
       );
+      RuntimeDiagnostics.uploadRunException(
+        error,
+        phase: UploadStallPhase.sharingActive,
+      );
       _reportFailure(error, stack);
       if (_pending == null && _build != null) _scheduleGateRetry(participation);
       return;
@@ -392,6 +420,10 @@ class CommunityUploadController {
           code: 'upload_due_read_failed',
           error: error,
         );
+        RuntimeDiagnostics.uploadRunException(
+          error,
+          phase: UploadStallPhase.nextDue,
+        );
         _reportFailure(error, stack);
       }
       if (outcome == null || outcome == 'failed') {
@@ -408,6 +440,10 @@ class CommunityUploadController {
       RuntimeDiagnostics.uploadStall(
         UploadStallPhase.jobRecovery,
         error: error,
+      );
+      RuntimeDiagnostics.uploadRunException(
+        error,
+        phase: UploadStallPhase.jobRecovery,
       );
       _reportFailure(error, stack);
     }
