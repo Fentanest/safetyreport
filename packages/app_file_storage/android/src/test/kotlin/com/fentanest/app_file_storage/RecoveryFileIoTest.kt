@@ -103,14 +103,18 @@ class RecoveryFileIoTest {
     }
     /** D274 §1.2.2: the restart port's copy goes into ANOTHER pinned root (cacheDir/restart-probe/). */
     @Test fun copyIntoAnotherPinnedRootKeepsBytesAndRefusesEscapesAndLinks() {
-        val cacheRoot = File(app.cacheDir, "restart-probe-${java.util.UUID.randomUUID()}").also { it.mkdirs() }
-        val other = RecoveryFileIo.open(app, cacheRoot)
+        val cacheRoot = File(app.cacheDir, "restart-probe").canonicalFile
+        assertFalse(cacheRoot.exists())
+        val other = RecoveryFileIo.openCacheSubdir(app, cacheRoot.name)
+        assertEquals(cacheRoot, other.root)
         try {
             val source = File(root, "campaign_control_v1.db").also { it.writeBytes(ByteArray(70001) { (it % 249).toByte() }) }
             val target = File(cacheRoot, "campaign_control_probe-x.db")
             val expected = java.security.MessageDigest.getInstance("SHA-256").digest(source.readBytes()).joinToString("") { "%02x".format(it) }
             assertEquals(expected, io.copyStreamedSha256To(source, other, target))
             assertEquals(source.length(), target.length())
+            assertArrayEquals(source.readBytes(), target.readBytes())
+            assertEquals(cacheRoot, RecoveryFileIo.openCacheSubdir(app, cacheRoot.name).root)
             assertArrayEquals(source.readBytes(), target.readBytes())
             // An existing target is never overwritten.
             assertThrows(IllegalArgumentException::class.java) { io.copyStreamedSha256To(source, other, target) }
@@ -133,6 +137,33 @@ class RecoveryFileIoTest {
                 assertFalse(File(cacheRoot, "z.db").exists())
             } finally { outside.deleteRecursively() }
         } finally { cacheRoot.deleteRecursively() }
+    }
+
+    @Test fun cacheSubdirRefusesInvalidNamesAndExistingFiles() {
+        for (name in listOf("", ".", "..", "../escape", "nested/child", "/absolute")) {
+            assertThrows(name, IllegalArgumentException::class.java) { RecoveryFileIo.openCacheSubdir(app, name) }
+        }
+        assertFalse(File(app.cacheDir, "nested").exists())
+        assertFalse(File(app.cacheDir.parentFile, "escape").exists())
+        val plain = File(app.cacheDir, "plain").also { it.writeText("keep") }
+        assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.openCacheSubdir(app, plain.name) }
+        assertEquals("keep", plain.readText())
+    }
+
+    @Test fun cacheSubdirRefusesLinksIncludingDanglingAndInCacheTargets() {
+        val missing = File(app.cacheDir, "missing")
+        val existing = File(app.cacheDir, "existing").also { assertTrue(it.mkdir()) }
+        val link = File(app.cacheDir, "restart-probe")
+        for (target in listOf(missing, existing, root)) {
+            Files.createSymbolicLink(link.toPath(), target.toPath())
+            try {
+                assertThrows(IllegalArgumentException::class.java) { RecoveryFileIo.openCacheSubdir(app, link.name) }
+                assertTrue(Files.isSymbolicLink(link.toPath()))
+            } finally {
+                Files.delete(link.toPath())
+            }
+        }
+        assertFalse(missing.exists())
     }
     // ---- D274-O5 writeAtomicFrom -------------------------------------------------------------------------------
     private val atomicPoints = AtomicMovePoints("atomic_written", "atomic_file_synced", "atomic_moved", "atomic_directory_synced")

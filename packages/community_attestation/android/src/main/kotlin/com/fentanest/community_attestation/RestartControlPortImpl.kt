@@ -43,10 +43,8 @@ internal object RestartControlPortImpl : RestartControlPort {
     /** §1.2.2-3 (v4.3 F-3): the port's own work-copy folder. Only the port (inside the monitor) uses it, so every copy
      * left at the start of a port call belongs to a dead process. */
     internal fun cacheCopies(app:Context):RecoveryFileIo {
-        val dir=File(app.cacheDir,"restart-probe")
-        if(!dir.isDirectory && !dir.mkdirs())throw java.io.IOException("restart probe folder")
-        val io=RecoveryFileIo.open(app,dir)
-        for(name in dir.list() ?: throw java.io.IOException("restart probe folder unreadable"))
+        val io=RecoveryFileIo.openCacheSubdir(app,"restart-probe")
+        for(name in io.root.list() ?: throw java.io.IOException("restart probe folder unreadable"))
             if(name.startsWith("campaign_control_probe-"))io.removeOwned(File(io.root,name))
         return io
     }

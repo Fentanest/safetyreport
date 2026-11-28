@@ -55,6 +55,10 @@ class RecoveryFileIo private constructor(val root: File) {
             require(trusted.isDirectory) { "복구 저장 위치를 확인하지 못했어요." }
             return RecoveryFileIo(trusted.canonicalFile)
         }
+
+        /** Creates or reopens one checked directory directly under the app cache. */
+        fun openCacheSubdir(context: Context, name: String): RecoveryFileIo =
+            open(context, context.applicationContext.cacheDir).ownedSubfolder(name)
     }
 
     private fun owned(file: File): File {
@@ -176,7 +180,7 @@ class RecoveryFileIo private constructor(val root: File) {
     }
 
     /**
-     * TORN-WRITES-BOUNDARY: the owned, fixed-name staging folder directly under this root, opened (created when
+     * The owned, fixed-name folder directly under this root, opened (created when
      * absent) by the storage owner, so no other module creates a directory itself. [name] is one plain segment; the
      * folder must resolve directly under this root (no escape, no deeper path), must not be a link, and an existing
      * non-directory at that name is refused. An existing folder is reused as it is.
