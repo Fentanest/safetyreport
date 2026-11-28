@@ -58,7 +58,7 @@
 3. 발주서를 쓴다: 할 일, base SHA, 맡는 파일·기능, 그 묶음이 쓸 공용 자원(공용 파일·시험 기기·206 접근), 보고서 경로(`status/neon-<작업>.md`), 원인 수리 원칙, 임시 파일 삭제, artifact 1일 보관. 큰 기능이나 `!계획!` 요청이면 "지시안을 먼저 보고하고 Astra 검토를 기다린다"를 적는다.
 4. `create_agent(title="neon-<작업>", provider="antigravity/gemini-4-neon-high", settings={modeId:"full-access"}, workspaceId=<id>, initialPrompt="발주서 <경로> 를 읽고 수행하라…", notifyOnFinish=true)`. `agentId`를 `.team/ledger.md`에 적고 감시를 건다.
 5. 감시 대상에는 Neon과, Neon이 보고서에 적은 하위 작업자 agentId를 모두 넣는다. 바로잡을 일(Neon이 못 하는 일, 다른 SHA의 CI, 표와 다른 모델, 덮는 수리)이 보이면 Neon에게 지시한다. Neon이 끊기거나 멈췄을 때만 구현자에게 직접 지시하고 Neon에게도 알린다.
-6. Neon 보고를 받으면 확인한다: 검수 결과가 있는지, 같은 SHA의 CI가 통과했는지, 바뀐 파일이 맡긴 범위 안인지. 다시 검수하지 않는다. 문제가 없으면 묶음 브랜치를 통합하고 Neon과 묶음 worktree를 정리한 뒤 ledger에 적는다.
+6. Neon 보고를 받으면 통합하기 바로 전에 직접 감사한다(D446): 검수 결과가 있는지, 같은 SHA의 CI가 통과했는지 확인하고, 실제 diff를 읽어 원인 설명이 코드와 맞는지, 바뀐 파일이 맡긴 범위 안인지, 덮거나 우회한 수리가 없는지 본다. 문제가 있으면 통합하지 않고 Neon에게 되돌려 보낸다. 통과하면 묶음 브랜치를 통합하고 Neon과 묶음 worktree를 정리한 뒤 ledger에 적는다.
 
 **Neon**
 1. 수리면 원인을 코드·로그·실측에서 찾고(파일:줄), 기능이면 고칠 곳의 코드를 파악한다.
