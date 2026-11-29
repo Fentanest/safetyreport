@@ -2221,6 +2221,7 @@ class DbOptimize {
     bool ignoreBackoff = false,
   }) {
     if (_running != null) return _running;
+    _stopRequested = false;
     return _maybeStartAsync(
       sharing: sharing,
       isSyncing: isSyncing,
@@ -2332,6 +2333,7 @@ class DbOptimize {
       try {
         await resyncDisplayAfterDatabaseReplaced();
       } catch (_) {}
+      if (_stopRequested) return;
       if (!need) {
         _restArmed = false;
         // 최적화는 done 이어도 미뤄 둔 보류 요청이 있으면 기동 경로에서 시작한다
@@ -2348,6 +2350,7 @@ class DbOptimize {
         try {
           due = pendingRetryAt(await readMeta());
         } catch (_) {}
+        if (_stopRequested) return;
         if (due != null) {
           _restArmed = true;
           _scheduleRetry(
@@ -2366,8 +2369,7 @@ class DbOptimize {
       _retryTimer?.cancel();
       _retryTimer = null;
       // 준비(needsRun 등)를 기다리는 사이 Client 전환됐으면 시작하지 않는다(Astra 재확인).
-      if (!_startAllowedNow) return;
-      _stopRequested = false;
+      if (_stopRequested || !_startAllowedNow) return;
       _restArmed = false;
       // 시작 때 DB 정체를 잡는다(쉼 중 교체 감지용).
       final driverIdentity = await _captureIdentity();
@@ -2375,7 +2377,7 @@ class DbOptimize {
         var restRounds = 0;
         while (true) {
           // 회차마다 모드를 다시 본다 — 시작 준비·쉼 사이 Client 전환이면 로컬 최적화를 돌리지 않는다.
-          if (!_startAllowedNow) {
+          if (_stopRequested || !_startAllowedNow) {
             DbOptimizeState.update(state: 'idle', stage: '', message: '');
             break;
           }
@@ -2384,7 +2386,7 @@ class DbOptimize {
             result = await LocalDbService.runBackgroundWork(() async {
               // 파일 작업 잠금을 기다린 뒤에도 모드를 다시 본다 — 그사이 Client 로 바뀌었으면
               // 로컬 최적화를 시작하지 않고 끝낸다(Astra 재확인).
-              if (!_startAllowedNow) {
+              if (_stopRequested || !_startAllowedNow) {
                 DbOptimizeState.update(state: 'idle', stage: '', message: '');
                 return const OptimizeRunResult(
                   total: 0,
@@ -2468,11 +2470,12 @@ class DbOptimize {
     return future;
   }
 
-  /// 앱 종료 때: 다음 신고 경계에서 멈춘다.
-  static void requestStop() {
+  /// 다음 신고 경계에서 멈춘다. 다시 시작할 호출자는 이전 실행 종료를 기다릴 수 있다.
+  static Future<void>? requestStop() {
     _stopRequested = true;
     _retryTimer?.cancel();
     _retryTimer = null;
+    return _running;
   }
 }
 

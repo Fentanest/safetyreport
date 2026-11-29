@@ -6,13 +6,17 @@
 // - no-reset + 잔재 없음: revocation fence 확인 뒤 로컬로 완결한다. auth 표는
 //   만들지 않고, 공유 변경 기록만 not_applicable로 남긴다.
 // - 판정기 미주입: fail-closed 거절(옛 nullable 경로로 떨어지지 않는다).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart';
@@ -20,6 +24,7 @@ import 'package:safetyreport/community/campaign/control/legacy_producer_inventor
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -28,6 +33,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
@@ -35,6 +41,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/scope_reader_fake.dart';
+import '../community/fake_account.dart' show statusJson;
 
 /// 이 파일 안의 직접 HTTP는 전부 막는다. 206 요청 0의 guard.
 class _DenyHttp extends HttpOverrides {
@@ -322,7 +329,7 @@ void main() {
     final config = CommunityAuthConfig.validate(url: 'https://fixture.example', key: 'fixture');
 
     Future<void> open({bool knownAccount = true, bool legacySession = true,
-        bool pendingScopes = true}) async {
+        bool pendingScopes = true, Future<void> Function()? onPersonalReauthenticated}) async {
       final oldAuth = CommunityAuthService.instance;
       addTearDown(() => CommunityAuthService.instance = oldAuth);
       final dataset = datasetKeyForOfficialId(account);
@@ -410,6 +417,7 @@ void main() {
       provider.releaseOfficialAccount = ({guard}) async => fail('unexpected release');
       void listener() => gate.onAppModeChanged(
         reauthenticatedGeneration: provider.reauthenticatedAccountEpoch,
+        onPersonalReauthenticated: onPersonalReauthenticated,
       );
       provider.addListener(listener);
       addTearDown(() {
@@ -524,6 +532,174 @@ void main() {
       expect(await snapshot(), before);
       expect(prefs.getInt('native_config_generation'), 8);
     });
+
+    test('same account gate pass restarts personal background work', () async {
+      final restarted = Completer<void>();
+      await open(onPersonalReauthenticated: () async {
+        await provider.onPersonalGatePassed();
+        restarted.complete();
+      });
+      var sharingChecks = 0;
+      SharingScope.install(SharingStatusService(
+        serverCheck: () async {
+          sharingChecks++;
+          return SharingServerDecision.denied;
+        },
+      ));
+      DbOptimize.resetForTest();
+      addTearDown(DbOptimize.resetForTest);
+      final originalSchedule = ReportProvider.scheduleLoginCheckHook;
+      final originalDrain = ReportProvider.drainAndRefreshHook;
+      addTearDown(() {
+        ReportProvider.scheduleLoginCheckHook = originalSchedule;
+        ReportProvider.drainAndRefreshHook = originalDrain;
+      });
+      var schedules = 0;
+      var drains = 0;
+      var optimizationChecks = 0;
+      final firstOptimize = Completer<void>();
+      final nextOptimize = Completer<void>();
+      ReportProvider.scheduleLoginCheckHook = () async { schedules++; };
+      ReportProvider.drainAndRefreshHook = () async { drains++; };
+      DbOptimize.startAllowed = () {
+        if (++optimizationChecks == 1) firstOptimize.complete();
+        if (optimizationChecks == 2) nextOptimize.complete();
+        return false;
+      };
+      await provider.onPersonalGatePassed();
+      await firstOptimize.future.timeout(const Duration(seconds: 5));
+      expect((schedules, drains), (1, 1));
+
+      final before = await snapshot();
+      await save();
+      await restarted.future.timeout(const Duration(seconds: 5));
+      expect((schedules, drains), (2, 2));
+      await nextOptimize.future.timeout(const Duration(seconds: 5));
+      await gate.persistForBackground();
+      expect(optimizationChecks, 2);
+      expect(sharingChecks, 0);
+      expect(await snapshot(), before);
+      expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
+    });
+
+    test('settings remain untouched when the final account guard fails', () async {
+      await open();
+      final before = await snapshot();
+      final oldPhone = provider.standalonePhoneNumber;
+      var finalGuardReached = false;
+      AccountChangeGuard.afterFenceForTest = (step, guard) async {
+        if (step != 'same_official_account') return;
+        finalGuardReached = true;
+        StandaloneAuthService.invalidateOperations();
+        // This is the real guard check after the scope transaction closes.
+        await guard.check();
+      };
+      addTearDown(() => AccountChangeGuard.afterFenceForTest = null);
+      await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+      expect(finalGuardReached, isTrue);
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+      expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), isNull);
+      expect(provider.standalonePhoneNumber, oldPhone);
+      expect(provider.accountConfigEpoch, 0);
+      expect(provider.reauthenticatedAccountEpoch, isNull);
+    });
+
+    for (final scenario in ['outage', 'release required', 'authentication rejected', 'expired bearer']) {
+      test('read-only live binding check preserves evidence for $scenario', () async {
+        await open();
+        await activateSharingSession();
+        final now = DateTime.utc(2026, 11, 29);
+        const bearer = 'fixture-current-bearer';
+        final storage = const FlutterSecureStorage();
+        await storage.write(
+          key: CommunityAuthService.sessionKey,
+          value: jsonEncode({
+            'state': 'active', 'user_id': owner, 'kakao_id': member,
+            'access_token': bearer, 'refresh_token': 'fixture-not-rotated',
+            'expires_at': now.millisecondsSinceEpoch ~/ 1000 +
+                (scenario == 'expired bearer' ? -1 : 10),
+          }),
+        );
+        await storage.write(
+          key: CommunityGate.connectionStorageKey,
+          value: jsonEncode({
+            'v': 1, 'connection_id': 'fixture-connection',
+            'connection_secret': 'fixture-secret', 'dataset_key': datasetKeyForOfficialId(account),
+            'project_namespace': projectNamespace(config.supabaseUrl), 'writer_epoch': 315,
+          }),
+        );
+        final requests = <http.Request>[];
+        final client = MockClient((request) async {
+          requests.add(request);
+          if (request.url.path != '/functions/v1/community-account/status') {
+            throw StateError('unexpected auth or writer request');
+          }
+          return switch (scenario) {
+            'outage' => http.Response('{"error":{"code":"service_unavailable"}}', 503),
+            'authentication rejected' => http.Response('{"error":{"code":"auth_required"}}', 403),
+            _ => http.Response.bytes(utf8.encode(jsonEncode(statusJson()..['official_account'] = {
+              'dataset_key': datasetKeyForOfficialId('different-account'),
+              'bound_at': null,
+            })), 200),
+          };
+        });
+        addTearDown(client.close);
+        final readAuth = CommunityAuthService(
+          config: config, storage: storage, client: client, now: () => now,
+        );
+        final remoteGate = CommunityGate(
+          auth: readAuth, secureStorage: storage, config: config,
+          appMode: () => 'standalone', configStatus: () => 'ok',
+          accountClient: CommunityAccountClient(
+            supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey,
+            client: client,
+          ),
+        );
+        addTearDown(remoteGate.dispose);
+        provider.readOfficialAccountNeedsReset = remoteGate.readOfficialAccountNeedsReset;
+        final before = await snapshot();
+        final credentialsBefore = await storage.readAll();
+        final authRevision = readAuth.accountIdentityRevision;
+        var confirmations = 0;
+        final saving = save(confirm: () async {
+          confirmations++;
+          return false;
+        });
+        switch (scenario) {
+          case 'outage':
+            await saving;
+          case 'release required':
+            await expectLater(saving, throwsA(isA<ForeignDatabaseException>()));
+          case 'authentication rejected':
+            await expectLater(saving, throwsA(isA<CommunityAccountError>()
+                .having((error) => error.isAuth, 'isAuth', isTrue)
+                .having((error) => error.httpStatus, 'httpStatus', 403)));
+          case 'expired bearer':
+            await expectLater(saving, throwsA(isA<AuthFenceWait>()));
+        }
+        await gate.persistForBackground();
+        expect(confirmations, scenario == 'release required' ? 1 : 0);
+        expect(prefs.getInt('native_config_generation'), scenario == 'outage' ? 8 : 7);
+        expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber),
+            scenario == 'outage' ? '01000000000' : null);
+        expect(await snapshot(), before);
+        expect(await storage.readAll(), credentialsBefore);
+        expect(readAuth.accountIdentityRevision, authRevision);
+        expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
+        if (scenario == 'expired bearer') {
+          expect(requests, isEmpty);
+        } else {
+          final request = requests.single;
+          expect(request.url.path, '/functions/v1/community-account/status');
+          expect(request.headers['authorization'], 'Bearer $bearer');
+          expect(request.headers['cache-control'], 'no-cache, no-store');
+          expect(jsonDecode(request.body), {
+            'protocol': 1, 'connection_id': 'fixture-connection',
+          });
+        }
+      });
+    }
 
     test('different official ID retains the real change confirmation', () async {
       await open();

@@ -1746,7 +1746,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// 실행 모드(Standalone·데모·Client)가 바뀌었을 수 있을 때(`ReportProvider` 변경 알림). 바뀌었으면 검사 중 화면을 보이고 다시 확인한다.
-  void onAppModeChanged({int? reauthenticatedGeneration}) {
+  void onAppModeChanged({
+    int? reauthenticatedGeneration,
+    Future<void> Function()? onPersonalReauthenticated,
+  }) {
     final modeChanged = _observedAppMode != appMode;
     _observedAppMode = appMode;
     // Client 계정 잠금은 그 모드·서버 범위의 판정이다: 모드가 바뀌면 버리고, 서버 주소·키가 바뀌었으면 버린다(R1-5).
@@ -1766,7 +1769,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           sharingOnly: true, deactivateContext: false));
       // The previous shared proof is not current for the new settings
       // generation. A later normal check can read it again.
-      unawaited(refreshPersonal());
+      unawaited(refreshPersonal().then((allowed) async {
+        if (allowed && !_disposed && isStandalone &&
+            generation == _observedDatasetGeneration &&
+            generation == _datasetGeneration?.call()) {
+          await onPersonalReauthenticated?.call();
+        }
+      }));
       return;
     }
     final passed = _passedMode;

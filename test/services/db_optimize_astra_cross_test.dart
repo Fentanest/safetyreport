@@ -344,6 +344,77 @@ void main() {
     expect(fetched, [held]);
   });
 
+  test('stopping a preparing optimization settles before a new run starts', () async {
+    const id = '95000070';
+    await seedReports([reportFor(id)]);
+    final fetched = <String>[];
+    Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})> fetch(
+      String reportId,
+    ) async {
+      fetched.add(reportId);
+      return fetchOk(reportId);
+    }
+
+    Future<void>? start() => DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
+      fetchFn: fetch,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+      wait: true,
+    );
+    final previous = start();
+    final stopping = DbOptimize.requestStop();
+    expect(stopping, same(previous));
+    await stopping;
+    expect(fetched, isEmpty);
+
+    await start();
+    expect(fetched, [id]);
+    expect((await DbOptimize.readMeta())?['done'], isTrue);
+  });
+
+  test('a running optimization yields and the next run processes remaining work', () async {
+    const one = '95000073';
+    const two = '95000074';
+    await seedReports([reportFor(one), reportFor(two)]);
+    final fetching = Completer<void>();
+    final release = Completer<void>();
+    final previous = DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+      fetchFn: (id) async {
+        if (!fetching.isCompleted) fetching.complete();
+        await release.future;
+        return fetchOk(id);
+      },
+    );
+    Future<void>? stopping;
+    try {
+      await fetching.future.timeout(const Duration(seconds: 5));
+      stopping = DbOptimize.requestStop();
+      expect(stopping, same(previous));
+      expect(DbOptimize.isRunning, isTrue);
+    } finally {
+      release.complete();
+      await previous;
+    }
+    await stopping;
+    expect((await DbOptimize.readMeta())?['done'], isNot(true));
+    final resumed = <String>[];
+    await DbOptimize.maybeStart(
+      sharing: personalOnlyInTest,
+      isSyncing: () => false,
+      rebuildPending: () async => false,
+      fetchFn: (id) async {
+        resumed.add(id);
+        return fetchOk(id);
+      },
+    );
+    expect(resumed, contains(two));
+    expect((await DbOptimize.readMeta())?['done'], isTrue);
+  });
+
   test('시작 준비 중 Client 로 전환되면 로컬 최적화를 시작하지 않는다', () async {
     const id = '95000071';
     await seedReports([reportFor(id)]);

@@ -316,10 +316,10 @@
     "test": "shared PC/mobile backfill traces"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.onGatePassed#reach-catch#0#0e508a5fb1fc",
+    "id": "lib/providers/report_provider.dart#ReportProvider._onGatePassed#reach-catch#0#8ca845758dae",
     "disposition": "reviewed_owner",
     "reason": "gate terminal은 받은 오류의 안전한 toString 안내. 계정 준비 try는 로컬 DB/보안 저장 및 커뮤니티 바인딩만, 공식 cancelAll은 try 밖에서 자체 _iosDrain owner가 관찰하므로 이 catch의 typed 전송 경로가 아니다.",
-    "owner": "ReportProvider.onGatePassed",
+    "owner": "ReportProvider._onGatePassed",
     "testFile": "test/community/auth/auth_session_producer_test.dart",
     "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
   },
@@ -332,7 +332,7 @@
     "test": "failed preparation clears another account session"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider._prepareStandaloneAccount#reach-catch#0#3f3616d9f626",
+    "id": "lib/providers/report_provider.dart#ReportProvider._prepareStandaloneAccount#reach-catch#0#02c9a62a16d9",
     "disposition": "reviewed_owner",
     "reason": "계정 준비 실패를 다시 던진다. 설정과 저장된 세션이 같은 계정을 가리킬 때만 세션을 보존하고, 나머지 후보 자격은 정리한다.",
     "owner": "ReportProvider._prepareStandaloneAccount",
@@ -570,7 +570,7 @@
     "test2": "iOS optimizer pending stops at the first report"
   },
   {
-    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#finally#0#0afa21726b72",
+    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#finally#0#3ad6f65c4716",
     "disposition": "reviewed_owner",
     "reason": "fetchEnvelope run 전파; item은 종류를 가진 별도 outcome/로컬 stats로 종료하고 다음 신고. terminal error 상태/로그는 안전한 안내, 로컬 동기화 이벤트는 원래 객체.",
     "owner": "DbOptimize._maybeStartAsync",
@@ -580,7 +580,7 @@
     "test2": "iOS optimizer pending stops at the first report"
   },
   {
-    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#catch#0#018754680e85",
+    "id": "lib/services/db_optimize.dart#DbOptimize._maybeStartAsync#catch#0#2f36d5943abd",
     "disposition": "reviewed_owner",
     "reason": "fetchEnvelope run 전파; item은 종류를 가진 별도 outcome/로컬 stats로 종료하고 다음 신고. terminal error 상태/로그는 안전한 안내, 로컬 동기화 이벤트는 원래 객체.",
     "owner": "DbOptimize._maybeStartAsync",
@@ -2290,11 +2290,11 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#4ea107e1ce0a",
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#f538cdb56f08",
     "disposition": "reviewed_owner",
     "reason": "동일 계정 설정 저장 뒤 개인 접근을 로컬에서 다시 읽는다. 공유 저장소의 철회나 연결 변경을 실행하지 않는다.",
     "owner": "CommunityGate.onAppModeChanged",
     "testFile": "test/storage/account_change_scope_guard_test.dart",
-    "test": "authenticated same account settings save same settings login without retained scopes writes no fence or receipt"
+    "test": "authenticated same account settings save same account gate pass restarts personal background work"
   }
 ]

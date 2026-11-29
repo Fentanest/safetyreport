@@ -1167,7 +1167,11 @@ class ReportProvider with ChangeNotifier {
 
   /// 게이트가 ok 로 처음 바뀔 때 1회 + 이후 resume(`CommunityGate.addOnFirstPassed` 연결).
   /// T6 의 `registerBackgroundJobs()`·`catchUp('resume')` 도 여기서 부른다.
-  Future<void> onGatePassed() async {
+  Future<void> onGatePassed() => _onGatePassed();
+
+  Future<void> onPersonalGatePassed() => _onGatePassed(personalOnly: true);
+
+  Future<void> _onGatePassed({bool personalOnly = false}) async {
     if (_gatePassed) return;
     _gatePassed = true;
     try {
@@ -1210,7 +1214,7 @@ class ReportProvider with ChangeNotifier {
           unawaited(PermissionService.startWsService());
         }
       }
-      await startSharingWork();
+      if (!personalOnly) await startSharingWork();
     } catch (e) {
       _errorMessage = '앱을 시작하지 못했어요: $e';
       notifyListeners();
@@ -1324,6 +1328,7 @@ class ReportProvider with ChangeNotifier {
   /// DB 최적화 시작/이어서(Standalone 만, Client 는 서버가 함 — 명세 3-1).
   /// SyncEngine 이 돌고 있으면 끝난 뒤, 초기화(rebuild) 필요 상태면 초기화 우선(서버 wait_for_turn 과 같음).
   bool _dbOptimizeWired = false;
+  Future<void>? _stoppingDbOptimize;
 
   void _startDbOptimizeIfNeeded() {
     if (_appMode != AppMode.standalone || _isStandaloneDemo) return;
@@ -1345,9 +1350,16 @@ class ReportProvider with ChangeNotifier {
       });
     }
     // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    final epoch = _datasetEpoch;
+    final stopping = _stoppingDbOptimize;
     unawaited(() async {
+      await stopping;
+      if (identical(_stoppingDbOptimize, stopping)) _stoppingDbOptimize = null;
+      if (epoch != _datasetEpoch) return;
+      final sharing = await collectionCaptureJudge();
+      if (epoch != _datasetEpoch) return;
       await DbOptimize.maybeStart(
-        sharing: await collectionCaptureJudge(),
+        sharing: sharing,
         isSyncing: () =>
             SyncEngine.isRunning || StandaloneAutoSyncService.isRunning,
         rebuildPending: () async => SyncEngine.rebuildBlocks != null
@@ -1431,7 +1443,9 @@ class ReportProvider with ChangeNotifier {
         saveReauthentication,
   }) async {
     SyncEngine.stop();
-    DbOptimize.requestStop();
+    _stoppingDbOptimize = DbOptimize.requestStop()?.then(
+      (_) {}, onError: (Object _, StackTrace _) {},
+    );
     RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
     StandaloneAuthService.stopKeepAlive();
@@ -1620,7 +1634,7 @@ class ReportProvider with ChangeNotifier {
         _datasetEpoch++;
         accountConfigEpoch++;
         _reauthenticatedAccountEpoch = accountConfigEpoch;
-        if (_gatePassed) StandaloneAuthService.startKeepAlive();
+        _gatePassed = false;
         notifyListeners();
         return;
       }

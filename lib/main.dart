@@ -244,6 +244,7 @@ Future<void> _mainWithoutWorkLog() async {
   // 모드 전환(Client·데모 → Standalone 등) 뒤에는 그 기기 DB 의 주인을 다시 확인한다.
   reportProvider.addListener(() => gate.onAppModeChanged(
     reauthenticatedGeneration: reportProvider.reauthenticatedAccountEpoch,
+    onPersonalReauthenticated: reportProvider.onPersonalGatePassed,
   ));
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
@@ -425,8 +426,10 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         _gate.canBrowse &&
         !canEnter &&
         provider.appMode == AppMode.standalone) {
+      final reauthenticated =
+          provider.reauthenticatedAccountEpoch == provider.accountConfigEpoch;
       unawaited(
-        provider.onGatePassed(),
+        reauthenticated ? provider.onPersonalGatePassed() : provider.onGatePassed(),
       ); // local services; uploader still requires canEnter
     }
     if (!wasOpen &&

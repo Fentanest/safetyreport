@@ -269,7 +269,15 @@ class _OfficialAccountChange {
       if (readRemote == null) {
         throw const AccountChangeFailure('remote_scope_unverified');
       }
-      remote = await readRemote();
+      try {
+        remote = await readRemote();
+      } on CommunityAccountError catch (error) {
+        if (!error.serviceUnavailable || error.isAuth || error.isForbidden) {
+          rethrow;
+        }
+        // Only the personal save can proceed without a server result.
+        // Keep all existing remote obligations and sharing evidence.
+      }
       await refresh();
       reauthentication = !remote;
       if (remote) await AuthProductLifecycle.ensureInstalled();
@@ -307,6 +315,54 @@ class _OfficialAccountChange {
       }
     }
     await refresh();
+    if (existingAccountRevision != null &&
+        existingAccountRevision != initialLocal?.configurationRevision) {
+      throw const AccountChangeFailure('configuration_changed');
+    }
+    if (reauthentication) {
+      final saved = await SyncOperationAdmission.runAccountChange<bool?>(
+        (guard) {
+          return LocalDbService._withFileExclusive(() async {
+            await guard.check();
+            final d = await LocalDbService.db;
+            if (!mapEquals((await LocalDbService.readLocalSharedEvidence()).values,
+                    initialLocal!.values) ||
+                await LocalDbService.dbOwner() != initialOwner ||
+                await _readMeta(d, LocalDbService.officialChangePendingKey) != null ||
+                await _readMeta(d, LocalDbService.officialChangePhaseKey) != null ||
+                await _readMeta(d, LocalDbService.localOwnerChangeCommitKey) != null) {
+              throw const AccountChangeFailure('identity_changed');
+            }
+            final restart = requestRestart ||
+                await _readMeta(d, LocalDbService.officialRestartKey) == 'true';
+            await guard.write('same_official_account', (tx) async {
+              await gateAssessment.requireUnchangedScope(tx);
+              await verifyReauthentication!();
+            });
+            // The final community check and commit must finish before
+            // publishing preferences, which SQLite cannot roll back.
+            if (requestRestart) {
+              await d.transaction((personal) =>
+                  _meta(personal, LocalDbService.officialRestartKey, 'true'));
+            }
+            await guard.check();
+            await saveReauthentication?.call();
+            return restart;
+          }, recoverOwnerChange: false);
+        },
+        null,
+        openStore: () async => probeStore,
+        refreshScope: refresh,
+        checkMemory: memory,
+        heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
+      );
+      if (saved == null) {
+        throw DbBusyException(
+          SyncOperationAdmission.busyMessage(await SyncOperationAdmission.busyRemaining()),
+        );
+      }
+      return saved;
+    }
     if (initialPhase != null &&
         ExportStorageAccess.isAndroid &&
         (initialPhase['backup'] as String).startsWith('/storage/') &&
@@ -328,10 +384,6 @@ class _OfficialAccountChange {
             remote ||
             (initialPhase?['stage'] == 'completed' &&
                 initialPhase?['target'] != target));
-    if (existingAccountRevision != null &&
-        existingAccountRevision != initialLocal?.configurationRevision) {
-      throw const AccountChangeFailure('configuration_changed');
-    }
     preserveLocalScope =
         existingAccountRevision != null &&
         retiredSessionError == null &&
@@ -346,7 +398,6 @@ class _OfficialAccountChange {
     if (!needsPreparation &&
         !existingRecovery &&
         sameAccountWithoutPersonalChange &&
-        !reauthentication &&
         !preserveLocalScope &&
         !sharedMode) {
       throw const AccountChangeFailure('configuration_changed');
@@ -511,33 +562,6 @@ class _OfficialAccountChange {
 
       final result = await SyncOperationAdmission.runAccountChange<bool?>(
         (guard) async {
-          if (reauthentication) {
-            return LocalDbService._withFileExclusive(() async {
-              await guard.check();
-              final d = await LocalDbService.db;
-              if (!mapEquals((await LocalDbService.readLocalSharedEvidence()).values,
-                      initialLocal!.values) ||
-                  await LocalDbService.dbOwner() != initialOwner ||
-                  await _readMeta(d, LocalDbService.officialChangePendingKey) != null ||
-                  await _readMeta(d, LocalDbService.officialChangePhaseKey) != null ||
-                  await _readMeta(d, LocalDbService.localOwnerChangeCommitKey) != null) {
-                throw const AccountChangeFailure('identity_changed');
-              }
-              final restart = requestRestart ||
-                  await _readMeta(d, LocalDbService.officialRestartKey) == 'true';
-              await guard.write('same_official_account', (tx) async {
-                await gateAssessment.requireUnchangedScope(tx);
-                await verifyReauthentication!();
-                // Keep the existing restart acknowledgement contract.
-                if (requestRestart) {
-                  await d.transaction((personal) =>
-                      _meta(personal, LocalDbService.officialRestartKey, 'true'));
-                }
-                await saveReauthentication?.call();
-              });
-              return restart;
-            }, recoverOwnerChange: false);
-          }
           if (preserveLocalScope) {
             return LocalDbService._withFileExclusive(() async {
               await guard.check();
@@ -899,7 +923,7 @@ class _OfficialAccountChange {
           );
         },
         null,
-        openStore: preserveLocalScope || reauthentication ? () async => probeStore : null,
+        openStore: preserveLocalScope ? () async => probeStore : null,
         refreshScope: refresh,
         checkMemory: memory,
         heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
