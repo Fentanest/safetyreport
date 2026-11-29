@@ -16,6 +16,7 @@ import '../../support/kakao_owner.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -258,6 +259,9 @@ void main() {
             dataset: dataset ?? _binding.dataset,
             writerEpoch: _binding.epoch,
             ownerFingerprint: normalContributor(_binding.owner),
+            consentGrant: _binding.grant,
+            policyVersion: _binding.policy,
+            policyHash: _binding.policyHash,
           );
       expect(
         matches(
@@ -289,18 +293,25 @@ void main() {
         publishableKey: 'fixture',
         client: MockClient((_) async => http.Response(jsonEncode(raw), 200)),
       );
-      Future<bool> matches() async =>
+      Future<bool> matches({bool live = true}) async =>
           (await client.status(
             accessToken: 'fixture',
             connectionId: _binding.connection,
-            liveConnectionProof: true,
+            liveConnectionProof: live,
           )).confirmsActiveWriter(
             connectionId: _binding.connection,
             dataset: _binding.dataset,
             writerEpoch: _binding.epoch,
             ownerFingerprint: normalContributor(_binding.owner),
+            consentGrant: _binding.grant,
+            policyVersion: _binding.policy,
+            policyHash: _binding.policyHash,
           );
       expect(await matches(), isTrue);
+      expect(await matches(live: false), isFalse);
+      connection['connection_id'] = 'other';
+      expect(await matches(), isFalse);
+      connection['connection_id'] = _binding.connection;
       connection['writer_epoch'] = _binding.epoch + 1;
       expect(await matches(), isFalse);
       connection['writer_epoch'] = _binding.epoch;
@@ -308,6 +319,34 @@ void main() {
       expect(await matches(), isFalse);
     },
   );
+
+  test('writer proof never consumes the 30-second status cache', () async {
+    final sent = <http.Request>[];
+    final client = CommunityAccountClient(
+      supabaseUrl: 'https://fixture.example',
+      publishableKey: 'fixture',
+      statusReads: StatusReadCache(now: () => DateTime.utc(2026, 11, 29)),
+      client: MockClient((request) async {
+        sent.add(request);
+        return http.Response(jsonEncode(_productionStatus()), 200);
+      }),
+    );
+    Future<void> read(bool live) => client.status(
+      accessToken: 'synthetic', connectionId: _binding.connection,
+      liveConnectionProof: live,
+    );
+    await read(false);
+    await read(false);
+    expect(sent, hasLength(1));
+    await read(true);
+    await read(true);
+    expect(sent, hasLength(3));
+    for (final request in sent.skip(1)) {
+      expect(jsonDecode(request.body)['connection_id'], _binding.connection);
+      expect(request.headers['cache-control'], 'no-cache, no-store');
+      expect(request.followRedirects, isFalse);
+    }
+  });
 
   final mutations = <String, void Function(Map<String, Object?>)>{
     'conflicting connection': (r) =>

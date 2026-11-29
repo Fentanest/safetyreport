@@ -143,13 +143,13 @@ void main() {
     server = FakeAccountServer(
       status: () =>
           statusJson(fingerprint: fingerprint)
+            ..['official_account'] = {'dataset_key': datasetKeyForOfficialId(_official)}
             ..['connection'] = connection == null
                 ? null
                 : {
                     'status': connection,
                     if (connection == 'active') ...{
                       'bound_to_current_session': true,
-                      'connection_id': _oldConnection,
                       'writer_epoch': 3,
                     },
                   },
@@ -171,7 +171,9 @@ void main() {
   final confirm = find.byKey(const Key('sharingRecoveryConfirm'));
   final transfer = find.text(_newDialog);
 
-  Future<void> open(WidgetTester tester, {bool interactive = false}) async {
+  Future<void> open(
+    WidgetTester tester, {bool interactive = false, bool startSucceeds = false}
+  ) async {
     await tester.pumpWidget(
       MaterialApp(
         home: SharingSetupScreen(
@@ -181,9 +183,14 @@ void main() {
           officialUsername: _official,
           dbOwner: () async => _member,
           proofBuilder: (_) async => fail('existing consent needs no proof'),
-          starter: (_, {required reason}) async {
+          starter: (scope, {required reason}) async {
             startCalls++;
-            return null;
+            if (!startSucceeds) return null;
+            return ShareUploadProgress(
+              scope: scope, phase: ShareUploadPhase.queued,
+              checkedReports: 0, completedReports: 0, pendingReports: 0,
+              collectionComplete: false, updatedAt: DateTime.now(),
+            );
           },
         ),
       ),
@@ -488,37 +495,26 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
     },
   );
 
-  testWidgets('missing writer confirmation after recheck is diagnosed', (
+  testWidgets('ordinary sharing starts on the production status without an echoed connection ID', (
     tester,
   ) async {
     installAuthProtocolAdapter();
     addTearDown(clearAuthProtocolAdapter);
     await prepare(login: _login, connection: 'active');
-    final activeStatus = server.statusFn;
-    server.statusFn = () {
-      final status = activeStatus();
-      (status['connection'] as Map).remove('connection_id');
-      return status;
-    };
-    await open(tester);
+    await open(tester, startSucceeds: true);
     final beforeStart = server.statusCalls;
     await tester.tap(confirm);
-    final error = find.text('$_failure (verification_required)');
-    await _until(tester, () => error.evaluate().isNotEmpty);
+    await _until(tester, () => startCalls == 1);
     expect(gate.canEnter, isTrue);
     expect(gate.writerConnectionFailureCode, isNull);
-    expect(gate.hasConfirmedCaptureWriter, isFalse);
-    expect(server.statusCalls - beforeStart, 2);
+    expect(gate.hasConfirmedCaptureWriter, isTrue);
+    expect(server.statusCalls - beforeStart, 1);
     expect(server.registerTakeovers, isEmpty);
-    expect(
-      events('shareStart', stage: 'error').single['code'],
-      'verification_required',
-    );
-    expect(
-      events('shareStart', stage: 'error').single['target'],
-      'share_start_writer_proof',
-    );
-    expect(startCalls, 0);
+    expect(events('shareStart', stage: 'error'), isEmpty);
+    expect(startCalls, 1);
+    final origin = jsonDecode((await store.meta('sharing_capture_origin_v1'))!) as Map;
+    expect(origin['connection_id'], _oldConnection);
+    expect(origin['writer_epoch'], 3);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -1,4 +1,9 @@
 import 'sharing_fixture.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'ownership/common_status_test.dart' as ownership_wire;
 // Real legacy uploader + auth authority + complete ownership snapshot. Only the
 // external principal store, personal-DB binding and HTTP peer are fixtures.
 import 'dart:convert';
@@ -24,6 +29,7 @@ import 'uploader_test.dart' as u;
 import 'ownership/support_summary_test.dart' show blocked;
 import 'package:safetyreport/community/v3/wire.dart' show v3SourceKey;
 
+final _dataset = 'a' * 64;
 const owner = '33333333-3333-4333-8333-333333333333';
 Map<String, Object?> control(String revision) => {
   'state': 'allowed',
@@ -64,6 +70,7 @@ void main() {
       for (final key in contextFields) key: ctx[key],
       'contributor_fingerprint': await CommunityAuthService.instance
           .sessionFingerprint(),
+      'dataset_key': _dataset,
     });
     ctx = (await store.context())!;
     await store.setMeta('db_incarnation', 'fallback-db');
@@ -82,7 +89,7 @@ void main() {
       namespace: u.kNs,
       owner: ctx['contributor_fingerprint'] as String,
       memberKey: 'synthetic',
-      dataset: 'ds1',
+      dataset: _dataset,
       local: await store.localDatasetId(),
       database: 'fallback-db',
       login: 'login-1',
@@ -150,6 +157,184 @@ void main() {
     CloudAvailability.shared = null;
     await u.closeStore(store);
   });
+
+  test(
+    'ordinary headless checks repair an old false proof and store both new uploads',
+    () async {
+      final context = binding.context;
+      final storedConnection = context['connection_id'] as String;
+      const storage = FlutterSecureStorage();
+      await storage.write(
+        key: 'community_connection_v1',
+        value: jsonEncode({
+          'v': 1,
+          'connection_id': storedConnection,
+          'connection_secret': 'synthetic',
+          'dataset_key': _dataset,
+          'writer_epoch': context['writer_epoch'],
+        }),
+      );
+      final evidence = AccessEvidence(store, prefs);
+      expect(
+        await evidence.confirm(
+          binding,
+          await evidence.begin(),
+          clock.subtract(const Duration(minutes: 11)),
+          current: () async => true,
+          uploadVerified: false,
+        ),
+        isTrue,
+      );
+      expect(
+        AccessEvidence.decode(
+          prefs.getString(processingIdentityKey),
+        )?['upload_verified'],
+        isFalse,
+      );
+      final config = CommunityAuthConfig.validate(
+        url: 'https://example.supabase.co',
+        key: 'synthetic',
+      );
+      final status = {
+        'protocol': 1,
+        'gate': {'kakao': true},
+        'contributor': {'status': 'active'},
+        'account': {'fingerprint': binding.owner},
+        'official_account': {'dataset_key': _dataset},
+        'connection': {
+          'status': 'active',
+          'bound_to_current_session': true,
+          'writer_epoch': context['writer_epoch'],
+        },
+        'consent': {
+          'state': 'active',
+          'grant_id': context['consent_grant_id'],
+          'policy_version': context['policy_version'],
+          'consent_text_sha256': context['consent_text_sha256'],
+        },
+        'policy': {
+          'required_version': context['policy_version'],
+          'consent_text_sha256': context['consent_text_sha256'],
+        },
+        'account_upload': control('3'),
+        'ingest': {
+          'contracts': [1, 2],
+          'raw_policy_version': context['policy_version'],
+        },
+      };
+      final requested = <http.Request>[];
+      final account = CommunityAccountClient(
+        supabaseUrl: config.supabaseUrl,
+        publishableKey: config.publishableKey,
+        statusReads: StatusReadCache(now: () => clock),
+        client: MockClient((request) async {
+          if (request.url.path.endsWith('/community-ingest-v3/ownership-status')) {
+            return http.Response(jsonEncode({
+              ...ownership_wire.page(rev: '3', account: control('3')),
+              'latest_resolution': null,
+            }), 200);
+          }
+          expect(request.url.path, endsWith('/community-account/status'));
+          requested.add(request);
+          return http.Response(jsonEncode(status), 200);
+        }),
+      );
+      final stored = <String>[];
+      final gate = CacheGateCheck(
+        store: store,
+        background: true,
+        now: () => clock,
+        readBinding: () async => binding,
+      );
+      final uploader = CommunityUploader(
+        sharing: AllowedSharing(),
+        gate: gate,
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: config.supabaseUrl,
+        publishableKey: config.publishableKey,
+        clientVersion: '2.7.9',
+        openStore: () async => store,
+        now: () => clock,
+        sleep: (_) async {},
+        httpClient: MockClient((request) async {
+          if (request.url.path.endsWith('/community-account/status')) {
+            return http.Response(jsonEncode(status), 200);
+          }
+          expect(request.url.path, endsWith('/community-ingest'));
+          stored.add(event);
+          return http.Response(
+            jsonEncode({
+              'protocol': 2,
+              'request_id': 'synthetic',
+              'results': [u.ackFor(event, 'stored')],
+            }),
+            200,
+          );
+        }),
+      );
+
+      for (var round = 0; round < 2; round++) {
+        clock = clock.add(const Duration(seconds: 601));
+        if (round == 1) {
+          final cap = await capture(
+            u.adapter('수용'),
+            scope: await UploadScope.read(
+              projectNamespace: u.kNs,
+              store: store,
+            ),
+            sourceReportId: 'synthetic-report-2',
+            trigger: 'realtime',
+            store: store,
+            rawDetailSnapshot: rawSnapshot(
+              '{"result":{"C_NO":"synthetic-report-2"}}',
+              '2026-11-08T00:00:00Z',
+              'synthetic',
+              {},
+            ),
+          );
+          event = cap.eventId!;
+          await markPersonalSave(event, true, store: store);
+        }
+        expect(
+          await refreshGateHeadless(
+            store,
+            sharing: AllowedSharing(),
+            config: config,
+            client: account,
+            tokens: u.FakeTokens(),
+            secureStorage: storage,
+            prefs: prefs,
+            now: () => clock,
+            readBinding: () async => binding,
+          ),
+          HeadlessGate.ok,
+        );
+        expect(
+          AccessEvidence.decode(
+            prefs.getString(processingIdentityKey),
+          )?['upload_verified'],
+          isTrue,
+        );
+        expect(await gate.requireFresh(), isTrue);
+        final result = await uploader.requestCommunityUpload('recovery');
+        expect(result.errorCode, isNull);
+        final row = (await store.db.query(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: [event],
+        )).single;
+        expect(row['ack_status'], 'stored');
+      }
+      expect(stored.toSet(), hasLength(2));
+      expect(requested, hasLength(2));
+      for (final request in requested) {
+        expect(jsonDecode(request.body)['connection_id'], storedConnection);
+        expect(request.headers['cache-control'], 'no-cache, no-store');
+        expect(request.followRedirects, isFalse);
+      }
+    },
+  );
 
   for (final status in [500, 403]) {
     test(

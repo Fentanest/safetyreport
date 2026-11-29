@@ -2650,15 +2650,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
 
       lastCompleted = GateRefreshCheckpoint.localEvidence;
-      final liveConnectionProof = currentStore != null &&
-          (await retainedReconfirmation(currentStore) != null ||
-              (workAdmission?.closesSameAccountHold == true &&
-                  storedConnection?['connection_id'] is String));
+      final connectionId = storedConnection?['connection_id'] as String?;
+      final liveConnectionProof = isStandalone && connectionId?.isNotEmpty == true;
       late final CommunityAccountStatus status;
       Future<CommunityAccountStatus> readStatus(String accessToken) =>
           _client().status(
             accessToken: accessToken,
-            connectionId: storedConnection?['connection_id'] as String?,
+            connectionId: connectionId,
             liveConnectionProof: liveConnectionProof,
           );
       try {
@@ -3101,6 +3099,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               dataset: binding.dataset,
               writerEpoch: binding.context['writer_epoch'],
               ownerFingerprint: binding.owner,
+              consentGrant: binding.context['consent_grant_id'],
+              policyVersion: binding.context['policy_version'],
+              policyHash: binding.context['consent_text_sha256'],
             );
             final confirmed = await evidence.confirm(
               binding,
@@ -3819,6 +3820,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             status.confirmsActiveWriter(
               connectionId: active['connection_id'], dataset: active['dataset_key'],
               writerEpoch: active['writer_epoch'], ownerFingerprint: account,
+              consentGrant: active['consent_grant_id'],
+              policyVersion: active['policy_version'],
+              policyHash: active['consent_text_sha256'],
             )) {
           final local = await store.localDatasetId();
           _assertCurrent(generation, mode);

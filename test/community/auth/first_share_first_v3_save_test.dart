@@ -187,11 +187,13 @@ void main() {
                 fingerprint: fingerprint,
               );
         if (server.count('/connections') > 0) {
+          status['official_account'] = {
+            'dataset_key': datasetKeyForOfficialId('official'),
+          };
           status['connection'] = {
-            'id': 'conn-1',
             'status': 'active',
             'bound_to_current_session': true,
-            'connection_id': 'conn-1',
+            'writer_epoch': 3,
           };
         }
         return status;

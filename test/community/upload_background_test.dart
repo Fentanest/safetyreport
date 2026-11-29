@@ -29,6 +29,7 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 
+final _dataset = 'd' * 64;
 const connectionId = '11111111-2222-4333-8444-555555555555';
 
 Map<String, Object?> status({
@@ -46,10 +47,11 @@ Map<String, Object?> status({
     'consent_text_sha256': 'abc',
   },
   'contributor': {'status': 'active'},
+  'official_account': {'dataset_key': _dataset},
   'connection':
       connection ??
       {
-        'connection_id': connectionId,
+        'writer_epoch': 1,
         'status': 'active',
         'bound_to_current_session': bound,
       },
@@ -102,7 +104,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({
       'community_connection_v1': jsonEncode({
         'connection_id': connectionId,
-        'dataset_key': 'ds1',
+        'dataset_key': _dataset,
         'writer_epoch': 1,
       }),
     });
@@ -115,7 +117,7 @@ void main() {
       'contributor_fingerprint': 'fp1',
       'connection_id': connectionId,
       'writer_epoch': 1,
-      'dataset_key': 'ds1',
+      'dataset_key': _dataset,
       'consent_grant_id': 'grant-1',
       'policy_version': '2026-09-28.1',
       'consent_text_sha256': 'abc',
@@ -147,6 +149,31 @@ void main() {
   }
 
   group('headless gate refresh (stale cache in the background)', () {
+    test('headless current server consent for a different grant or policy awaits the foreground', () async {
+      for (final key in ['grant_id', 'policy_version', 'consent_text_sha256']) {
+        final prior = (await store.context())!;
+        final differing = status();
+        final grant = differing['consent'] as Map;
+        grant[key] = 'different-current';
+        final policy = differing['policy'] as Map;
+        if (key == 'policy_version') policy['required_version'] = grant[key];
+        if (key == 'consent_text_sha256') policy[key] = grant[key];
+        final result = await refreshGateHeadless(
+          store, sharing: AllowedSharing(), config: config,
+          tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic')),
+          client: client(() => (200, differing)),
+        );
+        expect(result, HeadlessGate.needsForeground, reason: key);
+        final after = (await store.context())!;
+        expect({for (final key in contextFields) key: after[key]},
+          {for (final key in contextFields) key: prior[key]});
+        expect(after['state'], 'inactive');
+        expect(after['inactive_reason'], 'gate:needs_foreground');
+        expect(await store.meta('access_explicit_denial_v1'), 'needs_foreground');
+        await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
+      }
+    });
+
     test('durable denial stops status, upload and raw maintenance before sharing work', () async {
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: AppMode.standalone.name,

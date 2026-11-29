@@ -28,7 +28,7 @@ import 'package:http/http.dart' as http;
 import '../../services/app_version.dart';
 import 'account_change_contract.dart';
 import 'community_client_rules.dart';
-import 'gate_state.dart' show communityGateFreshMaxAge;
+import 'gate_state.dart' show communityGateFreshMaxAge, hasCurrentConsent;
 import 'kakao_unlink_signal.dart';
 
 part 'account_change_http.dart';
@@ -670,30 +670,42 @@ class CommunityAccountStatus {
 
   final String? _requestedConnection;
 
+  /// Writer evidence must come from a fresh status POST scoped to this exact
+  /// saved connection. A cached or unscoped response is only display data.
   bool confirmsActiveWriter({
     required Object? connectionId,
     required Object? dataset,
     required Object? writerEpoch,
     required Object? ownerFingerprint,
+    required Object? consentGrant,
+    required Object? policyVersion,
+    required Object? policyHash,
   }) {
     final conn = connection;
-    if (connectionId is! String || connectionId.isEmpty || conn == null ||
-        conn['status'] != 'active' || conn['bound_to_current_session'] != true) {
-      return false;
-    }
-    if (_requestedConnection == null) {
-      return conn['connection_id'] == connectionId;
-    }
-    return _requestedConnection == connectionId &&
+    return connectionId is String &&
+        connectionId.isNotEmpty &&
+        _requestedConnection == connectionId &&
+        conn != null &&
+        conn['status'] == 'active' &&
+        conn['bound_to_current_session'] == true &&
         (!conn.containsKey('connection_id') ||
             conn['connection_id'] == connectionId) &&
-        dataset is String && dataset.isNotEmpty &&
-        writerEpoch is int && writerEpoch > 0 &&
-        ownerFingerprint is String && ownerFingerprint.isNotEmpty &&
+        dataset is String &&
+        dataset.isNotEmpty &&
+        writerEpoch is int &&
+        writerEpoch > 0 &&
+        ownerFingerprint is String &&
+        ownerFingerprint.isNotEmpty &&
         fingerprint == ownerFingerprint &&
         officialDatasetKey == dataset &&
         (!conn.containsKey('dataset_key') || conn['dataset_key'] == dataset) &&
-        conn['writer_epoch'] == writerEpoch;
+        conn['writer_epoch'] == writerEpoch &&
+        consentGrant is String &&
+        consentGrant.isNotEmpty &&
+        consentGrantId == consentGrant &&
+        hasCurrentConsent(raw) &&
+        consentPolicyVersion == policyVersion &&
+        grantConsentTextSha256 == policyHash;
   }
 
   final Map<String, Object?> raw;

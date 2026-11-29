@@ -767,8 +767,9 @@ void main() {
       server.statusFn = () => statusJson(
         fingerprint: normalContributor(scope.ownerId),
         consentState: consent,
-      )..['connection'] = server.registerTakeovers.isEmpty ? null : {
-        'connection_id': connection,
+      )
+        ..['official_account'] = {'dataset_key': dataset}
+        ..['connection'] = server.registerTakeovers.isEmpty ? null : {
         'status': 'active',
         'bound_to_current_session': true,
         'writer_epoch': epoch,

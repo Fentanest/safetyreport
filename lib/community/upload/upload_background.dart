@@ -31,7 +31,6 @@ import '../ingest_status.dart';
 import '../update_requirement.dart';
 import '../upload_pause.dart';
 import '../ownership/upload_gate.dart';
-import '../reconfirmation/reconfirmation_execution.dart' show retainedReconfirmation;
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import '../client_server_policy.dart';
@@ -310,18 +309,16 @@ Future<HeadlessGate> refreshGateHeadless(
         supabaseUrl: cfg.supabaseUrl,
         publishableKey: cfg.publishableKey,
       );
-  // A recovered D422 writer can omit connection_id in the status body.
-  // Bind the proof to this uncached request, just as the foreground gate does.
-  final reconfirmed = !clientMode &&
-      (admission.closesSameAccountHold ||
-          await retainedReconfirmation(store) != null);
+  final connectionId = stored?['connection_id'];
+  final liveConnectionProof = !clientMode &&
+      connectionId is String && connectionId.isNotEmpty;
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(
       accessToken: token.accessToken!,
       connectionId: stored?['connection_id'] as String?,
       onSubmitted: () => actualHttp = true,
-      liveConnectionProof: reconfirmed,
+      liveConnectionProof: liveConnectionProof,
     );
     httpStatus = 200;
   } on CommunityAccountError catch (e) {
@@ -487,28 +484,18 @@ Future<HeadlessGate> refreshGateHeadless(
       return block('db_owner_mismatch');
     }
   }
-  final usable =
-      conn != null &&
-      conn['status'] == 'active' &&
-      conn['bound_to_current_session'] == true &&
-      ctx != null &&
-      ctx['connection_id'] == stored?['connection_id'] &&
-      ctx['contributor_fingerprint'] == status.fingerprint &&
-      (!status.hasOfficialAccount ||
-          status.officialDatasetKey == ctx['dataset_key']);
-  if (!usable ||
-      (reconfirmed &&
-          (stored?['dataset_key'] != ctx['dataset_key'] ||
-              stored?['writer_epoch'] != ctx['writer_epoch'] ||
-              status.consentGrantId != ctx['consent_grant_id'] ||
-              status.consentPolicyVersion != ctx['policy_version'] ||
-              status.grantConsentTextSha256 != ctx['consent_text_sha256'] ||
-              !status.confirmsActiveWriter(
-                connectionId: ctx['connection_id'],
-                dataset: ctx['dataset_key'],
-                writerEpoch: ctx['writer_epoch'],
-                ownerFingerprint: ctx['contributor_fingerprint'],
-              )))) {
+  if (ctx == null ||
+      stored?['dataset_key'] != ctx['dataset_key'] ||
+      stored?['writer_epoch'] != ctx['writer_epoch'] ||
+      !status.confirmsActiveWriter(
+        connectionId: ctx['connection_id'],
+        dataset: ctx['dataset_key'],
+        writerEpoch: ctx['writer_epoch'],
+        ownerFingerprint: ctx['contributor_fingerprint'],
+        consentGrant: ctx['consent_grant_id'],
+        policyVersion: ctx['policy_version'],
+        policyHash: ctx['consent_text_sha256'],
+      )) {
     return foreground();
   }
   await guard();
@@ -581,6 +568,9 @@ Future<HeadlessGate> refreshGateHeadless(
         dataset: binding.dataset,
         writerEpoch: binding.context['writer_epoch'],
         ownerFingerprint: binding.owner,
+        consentGrant: binding.context['consent_grant_id'],
+        policyVersion: binding.context['policy_version'],
+        policyHash: binding.context['consent_text_sha256'],
       ),
     );
     if (!confirmed) return finish(HeadlessGate.blocked);
