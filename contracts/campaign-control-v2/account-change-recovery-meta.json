@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "keys": {
+    "official_account_same_account_resolution_v1": {
+      "writer": "lib/community/reconfirmation/pending_official_change_flow.dart",
+      "intake": "purpose-checked-only",
+      "purpose": "same_account_no_server_cleanup_v1"
+    }
+  }
+}

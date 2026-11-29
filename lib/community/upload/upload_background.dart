@@ -312,7 +312,9 @@ Future<HeadlessGate> refreshGateHeadless(
       );
   // A recovered D422 writer can omit connection_id in the status body.
   // Bind the proof to this uncached request, just as the foreground gate does.
-  final reconfirmed = !clientMode && await retainedReconfirmation(store) != null;
+  final reconfirmed = !clientMode &&
+      (admission.closesSameAccountHold ||
+          await retainedReconfirmation(store) != null);
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(

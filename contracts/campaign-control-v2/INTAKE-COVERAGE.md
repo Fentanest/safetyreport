@@ -256,3 +256,21 @@ new foreground confirmation and status request. The fixed original-source
 catalog does not classify this key. Its presence during legacy intake remains
 rejecting and supplies no authority for original-source adoption. The
 application metadata inventory checks the exact writer against this registry.
+
+## Acknowledged same-account sharing hold
+
+The pre-binding account-change flow reads the original fence and every account
+change receipt as a separate operation. A server check and explicit user choice
+can close that one sharing obligation without mutating its source. The sealed
+receipt is described in [account-change-recovery-meta.json](account-change-recovery-meta.json).
+
+Only the [D370 same-owner projection](CREATION-SCOPE.md#android-d370-alias-recovery)
+and first-login binding may consume this
+receipt before normal access exists. The reader first verifies the installation,
+original native pin, both file identities, current official dataset, same
+existing session and direct personal owner. It checks complete original bytes
+and both denial revisions, then still requires positive current journal
+ownership. The ordinary intake catalog and native original pin remain fixed.
+The record alone supplies no data-collection or upload proof. After binding,
+the ordinary gate still checks writer, grant and current consent. Connection
+replacement remains a separate sharing-start choice.

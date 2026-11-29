@@ -101,6 +101,10 @@ class D422HostFixture {
   );
   bool otherDevice = false;
   bool statusForbidden = false;
+  String respondingConnection = connection;
+  int respondingEpoch = 5;
+  Future<http.Response> Function(http.Request)? connectionRegistration;
+  Future<http.Response> Function(http.Request)? accountChangeLookup;
   bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
@@ -125,12 +129,20 @@ class D422HostFixture {
         200,
       );
     }
+    if (path == '/functions/v1/community-account/account-change-check' &&
+        accountChangeLookup != null) {
+      return accountChangeLookup!(request);
+    }
+    if (path == '/functions/v1/community-account/connections' &&
+        connectionRegistration != null) {
+      return connectionRegistration!(request);
+    }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
     if (requireFreshStatusHeader) {
       expect(request.headers['cache-control'], 'no-cache, no-store');
     }
-    expect(jsonDecode(request.body)['connection_id'], connection);
+    expect(jsonDecode(request.body)['connection_id'], respondingConnection);
     await onStatus?.call();
     if (statusForbidden) {
       return http.Response('{"code":"kakao_required"}', 403);
@@ -156,7 +168,7 @@ class D422HostFixture {
         'official_account': {'dataset_key': dataset},
         'connection': {
           'status': otherDevice ? 'superseded' : 'active',
-          'writer_epoch': 5,
+          'writer_epoch': respondingEpoch,
           'bound_to_current_session': currentSessionBound,
           'last_accepted_revision': 2468,
           'source_app': 'safetyreport-mobile',
@@ -523,6 +535,9 @@ class D422HostFixture {
     CommunityStore store,
     CommunityGate gate, {
     bool initialOwnership = false,
+    String expectedConnection = connection,
+    int expectedEpoch = 5,
+    int expectedReports = 1,
   }) async {
     final sharing = SharingStatusService(
       serverCheck: () async => (await gate.requireFreshSharing()).canEnter
@@ -591,10 +606,10 @@ class D422HostFixture {
         'upload_scope': {
           'account_id': owner,
           'dataset_key': dataset,
-          'connection_id': connection,
+          'connection_id': expectedConnection,
           'consent_grant_id': grant,
           'consent_epoch': 1,
-          'writer_epoch': 5,
+          'writer_epoch': expectedEpoch,
           'policy_version': 'p1',
         },
       }),
@@ -614,11 +629,19 @@ class D422HostFixture {
       );
       expect(
         result['acked'],
-        1,
+        expectedReports,
         reason: 'same-file normal V3 upload result $result',
       );
-      expect(packets, hasLength(1));
-      expect(server.sent.single['connection_id'], connection);
+      if (expectedReports == 1) expect(packets, hasLength(1));
+      expect(server.sent, isNotEmpty);
+      for (final batch in server.sent) {
+        expect(batch['connection_id'], expectedConnection);
+        expect(batch['writer_epoch'], expectedEpoch);
+      }
+      expect(
+        server.sent.expand((batch) => batch['events'] as List),
+        hasLength(expectedReports),
+      );
       final receipts = await store.db.query(
         'v3_client_state',
         where: "key GLOB 'receipt:*'",

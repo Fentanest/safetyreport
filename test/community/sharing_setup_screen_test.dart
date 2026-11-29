@@ -61,7 +61,7 @@ class _FakeGate extends CommunityGate {
       : null;
 
   @override
-  Future<bool> requestTakeover() async {
+  Future<bool> requestTakeover({WriterConflict? expected}) async {
     expect(otherPhoneSharing, isTrue);
     registrations++;
     thisPhoneSharing = true;

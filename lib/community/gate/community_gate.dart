@@ -2349,9 +2349,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   bool get mayReviewPendingOfficialChange =>
       !_disposed && isStandalone && !_changingOfficialAccount;
 
-  Future<bool> _reconfirmationPending(CommunityStore? store) async {
+  Future<bool> _reconfirmationPending(
+    CommunityStore? store, {bool startSharing = false}
+  ) async {
     if (_disposed || store == null || !isStandalone) return false;
-    return await SharingWorkAdmission.read(store, foreground: true) == null;
+    return await SharingWorkAdmission.read(
+      store, foreground: true, startSameAccountSharing: startSharing,
+    ) == null;
   }
 
   Future<GateState> refreshNow({bool silent = false}) =>
@@ -2405,7 +2409,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 진행 중인 확인에 합류하지 않고, 그 확인이 끝난 뒤 새 확인을 한다. 앞 확인의 결과·오류는
   /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
-  Future<bool> _refreshAfterPending({bool silent = false}) async {
+  Future<bool> _refreshAfterPending({
+    bool silent = false, bool startSharing = false,
+  }) async {
     AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
     if (pending != null) {
@@ -2414,7 +2420,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     final before = _statusReadCount;
-    await refreshNow(silent: silent);
+    if (startSharing) {
+      await _startRefresh(silent: silent, startSharing: true);
+    } else {
+      await refreshNow(silent: silent);
+    }
     return _statusReadCount > before;
   }
 
@@ -2479,7 +2489,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
-      if (await _reconfirmationPending(currentStore)) return holdSharing();
+      if (await _reconfirmationPending(currentStore, startSharing: startSharing)) {
+        return holdSharing();
+      }
       _assertCurrent(authGen, checkedMode);
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
@@ -2608,7 +2620,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final workAdmission = currentStore == null || !isStandalone
           ? null
-          : await SharingWorkAdmission.read(currentStore, foreground: true);
+          : await SharingWorkAdmission.read(
+              currentStore, foreground: true, startSameAccountSharing: startSharing,
+            );
       if (isStandalone && currentStore != null && workAdmission == null) {
         return holdSharing();
       }
@@ -2629,7 +2643,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _assertCurrent(authGen, checkedMode);
         if (stale) {
           final rejection = await evidence.rejection();
-          final sharingHeld = await _reconfirmationPending(currentStore);
+          final sharingHeld = await _reconfirmationPending(currentStore, startSharing: startSharing);
           holdSharing(rejection: sharingHeld ? null : rejection);
           throw _GateScopeChanged();
         }
@@ -2637,7 +2651,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
       lastCompleted = GateRefreshCheckpoint.localEvidence;
       final liveConnectionProof = currentStore != null &&
-          await retainedReconfirmation(currentStore) != null;
+          (await retainedReconfirmation(currentStore) != null ||
+              (workAdmission?.closesSameAccountHold == true &&
+                  storedConnection?['connection_id'] is String));
       late final CommunityAccountStatus status;
       Future<CommunityAccountStatus> readStatus(String accessToken) =>
           _client().status(
@@ -3128,20 +3144,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 },
               );
               _captureOriginConfirmation = proof;
-              try {
-                await recordLocalCaptureOrigin(
-                  store: currentStore,
-                  confirmation: proof,
-                  grantId: grant,
-                  legacyOnly: true,
-                );
-              } catch (error) {
-                RuntimeDiagnostics.emit(
-                  RuntimeDiagEvent.channel,
-                  RuntimeDiagStage.error,
-                  code: 'sharing_recovery_blocked',
-                  error: error,
-                );
+              final sameAccount = workAdmission?.closesSameAccountHold == true;
+              if (!sameAccount || startSharing) {
+                try {
+                  await recordLocalCaptureOrigin(
+                    store: currentStore,
+                    confirmation: proof,
+                    grantId: grant,
+                    legacyOnly: !sameAccount,
+                    replaceUnboundOrigin: sameAccount,
+                  );
+                } catch (error) {
+                  RuntimeDiagnostics.emit(
+                    RuntimeDiagEvent.channel,
+                    RuntimeDiagStage.error,
+                    code: 'sharing_recovery_blocked',
+                    error: error,
+                  );
+                }
               }
             }
             await UserActionNotifier.setAccessAction(null);
@@ -3150,7 +3170,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       lastCompleted = GateRefreshCheckpoint.accessEvidence;
       if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
-      if (await _reconfirmationPending(currentStore)) return holdSharing();
+      if (await _reconfirmationPending(currentStore, startSharing: startSharing)) {
+        return holdSharing();
+      }
       _assertCurrent(authGen, checkedMode);
       _apply(next);
       _passedMode = checkedMode;
@@ -4229,12 +4251,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// "이 기기로 업로드 전환" — takeover 등록.
-  Future<bool> requestTakeover() async {
+  Future<bool> requestTakeover({WriterConflict? expected}) async {
     if (_takingOver) return false;
     _takingOver = true;
     notifyListeners();
     try {
-      return await _requestTakeover();
+      return await _requestTakeover(expected);
     } on _GateScopeChanged {
       return false;
     } finally {
@@ -4243,7 +4265,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _requestTakeover() async {
+  Future<bool> _requestTakeover(WriterConflict? expected) async {
     final currentStore = _storeSlot;
     final generation = _authGen;
     final mode = appMode;
@@ -4256,6 +4278,19 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (token == null || officialId == null || officialId.trim().isEmpty) {
       return false;
     }
+    final sameAccount = currentStore == null
+        ? null
+        : await SharingWorkAdmission.read(
+            currentStore, foreground: true, startSameAccountSharing: true,
+          );
+    if (currentStore != null && sameAccount == null) return false;
+    final recovering = sameAccount?.closesSameAccountHold == true;
+    if (recovering &&
+        (expected == null || !identical(_writerConflict, expected) ||
+            _lastStatus?.officialDatasetKey != datasetKeyForOfficialId(officialId) ||
+            !hasCurrentConsent(_lastStatus!.raw))) {
+      return false;
+    }
     try {
       final stored = await _readStoredConnection();
       _assertCurrent(generation, mode);
@@ -4266,6 +4301,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             generation,
             mode,
           )) {
+        return false;
+      }
+      if (recovering &&
+          (!await sameAccount!.current(currentStore!.db) ||
+              !identical(_writerConflict, expected))) {
         return false;
       }
       await _registerFresh(
@@ -4286,7 +4326,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     _writerConflict = null;
-    await _refreshAfterPending();
+    await _refreshAfterPending(startSharing: recovering);
     _assertCurrent(generation, mode);
     if (_writerConnectionFailure != null ||
         _writerSuperseded ||

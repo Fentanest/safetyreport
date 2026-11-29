@@ -576,6 +576,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
   required CaptureOriginConfirmation confirmation,
   required String grantId,
   bool legacyOnly = false,
+  bool replaceUnboundOrigin = false,
   CaptureConsentAttempt? consent,
   FirstShareConfirmation? firstShare,
   bool Function()? flowCurrent,
@@ -755,15 +756,20 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
       if (previous.dbIncarnation != null) {
         return CaptureOriginRecordResult.alreadyValid;
       }
-      final count = await tx.update(
-        'meta',
-        {'value': jsonEncode(row!..['db_incarnation'] = binding.database)},
-        where: 'key=? AND value=?',
-        whereArgs: [localCaptureOriginMetaKey, raw],
-      );
-      return count == 1
-          ? CaptureOriginRecordResult.promoted
-          : CaptureOriginRecordResult.refused;
+      if (!replaceUnboundOrigin) {
+        final count = await tx.update(
+          'meta',
+          {'value': jsonEncode(row!..['db_incarnation'] = binding.database)},
+          where: 'key=? AND value=?',
+          whereArgs: [localCaptureOriginMetaKey, raw],
+        );
+        return count == 1
+            ? CaptureOriginRecordResult.promoted
+            : CaptureOriginRecordResult.refused;
+      }
+      // A new, explicit sharing start establishes its own full origin. The
+      // old capture's absent database identity cannot match this new origin.
+
     }
 
     if (!await current()) return CaptureOriginRecordResult.refused;

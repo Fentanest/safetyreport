@@ -271,6 +271,10 @@ void main() {
                 )
                 as Map)['keys']
             as Map;
+    final accountChange = (jsonDecode(File(
+      '$root/contracts/campaign-control-v2/account-change-recovery-meta.json',
+    ).readAsStringSync()) as Map)['keys'] as Map;
+    final observedAccountChange = <String>{};
     final observedPostBind = <String>{};
     final configuration = File('$root/.dart_tool/package_config.json');
     final packages =
@@ -316,6 +320,13 @@ void main() {
           final key =
               await _forwardedKey(root, keySource, writes, call, expression) ??
               await keySource.read(expression);
+          if (accountChange[key] case final Map keyRecord) {
+            expect(keyRecord['intake'], 'purpose-checked-only');
+            expect(_recognized(key!), isFalse, reason: key);
+            expect(p.relative(file.path, from: root), keyRecord['writer']);
+            observedAccountChange.add(key);
+            continue;
+          }
           if (postBind[key] case final Map keyRecord) {
             expect(keyRecord['phase'], 'completed-d422');
             expect(keyRecord['intake'], 'unclassified');
@@ -340,6 +351,7 @@ void main() {
     }
     expect(checked, greaterThan(20));
     expect(observedPostBind, unorderedEquals(postBind.keys));
+    expect(observedAccountChange, unorderedEquals(accountChange.keys));
     expect(
       failures,
       isEmpty,

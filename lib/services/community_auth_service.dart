@@ -916,7 +916,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
     Future<LegacyOwnerEvidence?> ownerEvidence() async {
       final intake = await ownerReader.read(store.path, forLoginBinding: true);
-      final reads = approved == null ? intake.adoptionReads : intake.d370Reads;
+      final reads = intake.reconfirmationOnly ? intake.d370Reads : intake.adoptionReads;
       if (intake.incarnation != fence.dbUuid ||
           reads.values.any(
             (value) =>
@@ -1568,6 +1568,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
     }
   }
+
+  Future<LegacyOwnerLogin?> readExistingAccountChangeLogin() async =>
+      LegacyOwnerLogin.read(await _storage.read(key: sessionKey), config);
 
   Future<bool> matchesReconfirmationSession(ReconfirmationRecord record) async {
     final login = LegacyOwnerLogin.read(await _storage.read(key: sessionKey), config);

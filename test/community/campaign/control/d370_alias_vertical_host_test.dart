@@ -12,6 +12,8 @@ import 'package:app_file_storage/app_file_storage.dart'
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/auth/same_account_resolution.dart';
+import 'package:safetyreport/community/gate/account_change_contract.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/client_notice.dart';
@@ -398,6 +400,8 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 K20 same account three observations', false, false, false, null, null, null, null),
+    ('D422 K20 same account two observations', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     (
@@ -555,7 +559,7 @@ void main() {
         'meta',
         where: "key IN ('creation_receipt','db_incarnation')",
       );
-      if (!reportedS20) {
+      if (!reportedS20 && !flow.startsWith('D422 K20')) {
         await shared.insert('meta', {'key': 'db_incarnation', 'value': _d});
       }
       await shared.insert('meta', {
@@ -699,7 +703,7 @@ void main() {
 
       await startupF6();
       final base = host.directory.path;
-      if (continueInPlace) {
+      if (continueInPlace || flow.startsWith('D422 K20')) {
         final previous = PathProviderPlatform.instance;
         PathProviderPlatform.instance = _D422FixturePaths(base);
         addTearDown(() => PathProviderPlatform.instance = previous);
@@ -926,6 +930,274 @@ void main() {
           officialAccountId: () async => D422HostFixture.user,
           checkDataOwner: (_) async => 'ok',
         );
+
+        if (flow.startsWith('D422 K20')) {
+          final fence = jsonDecode(rawFence!) as Map;
+          final scopes = fence['remote_scopes'] as List;
+          final initialScope = scopes.single as Map;
+          final initialContext = initialScope['context'] as Map;
+          final initialReceipt = jsonDecode(rawReceipt!) as Map;
+          final oldEffects = initialReceipt['effects'] as List;
+          final receipts = {D422HostFixture.receiptKey: rawReceipt};
+          final measured = flow.endsWith('three observations') ? 3 : 2;
+          for (var i = 1; i < measured; i++) {
+            final before = {
+              ...initialContext,
+              'verified_at': '2026-11-25T00:00:0$i.000Z',
+              if (i == 2) 'state': 'inactive',
+              if (i == 2) 'inactive_reason': 'gate:writer_superseded',
+            };
+            scopes.add({...initialScope, 'context': before});
+            final op = newUuidV4();
+            final key = '$reconfirmationReceiptPrefix$op';
+            final receipt = jsonEncode({
+              ...initialReceipt, 'operation_id': op,
+              'effects': [{
+                ...oldEffects.single as Map,
+                'before': before, 'after': {...before,
+                  'state': 'inactive', 'inactive_reason': 'official_account_change'},
+              }],
+            });
+            receipts[key] = receipt;
+            await store.setMeta(key, receipt);
+          }
+          final storedFence = jsonEncode(fence);
+          await store.setMeta(reconfirmationFenceKey, storedFence);
+          await store.setMeta('access_explicit_denial_v1', 'writer_superseded');
+          await store.db.update('context', {'inactive_reason': 'dataset_change'});
+          final capture = d422.s20CaptureOrigin(null, await store.localDatasetId())
+            ..remove('connection_id')
+            ..remove('writer_epoch');
+          final oldCapture = jsonEncode(capture);
+          await store.setMeta('sharing_capture_origin_v1', oldCapture);
+          final oldContext = await store.context();
+          final localDataset = await store.localDatasetId();
+          final priorPin = await pin.readAsBytes();
+          final gate = CommunityGate(
+            config: d422.config, auth: d422.auth, store: store,
+            httpClient: d422.client, configStatus: () => 'ok',
+            appMode: () => 'standalone',
+            officialAccountId: () async => D422HostFixture.user,
+            checkDataOwner: (_) async => 'ok',
+            deviceLabel: () => '시험 휴대폰', mayQuerySharingOverride: () async => true,
+          );
+          CommunityWiring.gate = gate;
+          var gateDisposed = false;
+          AuthControlWiring.invoker = host.invoke;
+          AuthControlWiring.legacyOwnerIntake = owner;
+          AuthControlSharing.bind(
+            service: d422, mayQueryServer: () async => true,
+            isSharingActive: () async => true,
+          );
+          registerM1fAuthProduct(openStore: () async => store);
+          addTearDown(() {
+            if (!gateDisposed) gate.dispose();
+            CommunityWiring.gate = null;
+            AuthControlSharing.unbind();
+            AuthControlWiring.invoker = null;
+            AuthControlWiring.legacyOwnerIntake = null;
+            AuthCommitFenceBindings.productBootstrap = null;
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+          });
+          final loginProof = AccountChangeSessionProof(
+            ownerId: D422HostFixture.owner, sessionId: D422HostFixture.sid,
+          );
+          var lookups = 0;
+          d422.accountChangeLookup = (req) async {
+            lookups++;
+            final body = jsonDecode(req.body) as Map;
+            final previous = body['previous'] as List;
+            expect(body['protocol'], 2);
+            expect(req.headers['cache-control'], 'no-cache, no-store');
+            expect(previous, [{
+              'connection_id': D422HostFixture.connection, 'dataset_key': d422.dataset,
+            }]);
+            final checked = DateTime.now().toUtc();
+            final response = {
+              'protocol': 2,
+              'state': 'same_account_ready',
+              'checked_at': checked.toIso8601String(),
+              'expires_at': checked.add(const Duration(minutes: 5)).toIso8601String(),
+              'evidence': {
+                'purpose': sameAccountNoCleanupPurpose,
+                'operation_id': body['operation_id'],
+                'pending_digest': body['pending_digest'],
+                'current_dataset_key': d422.dataset,
+                'binding_revision': newUuidV4(),
+                'account_fingerprint': loginProof.accountFingerprint,
+                'session_fingerprint': loginProof.sessionFingerprint,
+                'previous': [{
+                  ...previous.single as Map, 'status': 'superseded', 'writer_epoch': '5',
+                  'consent_grant_ids': [D422HostFixture.grant],
+                }],
+                'active_writer': {
+                  'connection_id': _d, 'dataset_key': d422.dataset,
+                  'writer_epoch': '6', 'device_label': '시험 휴대폰', 'platform': 'android',
+                },
+                'consent': {
+                  'state': 'active', 'grant_id': D422HostFixture.grant,
+                  'policy_version': 'p1', 'consent_text_sha256': d422.policyHash,
+                },
+                'server_cleanup': 'not_required',
+              },
+            };
+            return http.Response(jsonEncode(response), 200,
+              headers: const {'content-type': 'application/json; charset=utf-8'});
+          };
+          expect(await confirmationFlow.candidate(), isNull);
+          final found = await confirmationFlow.pendingOfficialChange();
+          expect(found, isNotNull);
+          expect(found!.source.observations.length, greaterThanOrEqualTo(measured));
+          expect(lookups, 0);
+          final review = await confirmationFlow.checkPendingOfficialChange(
+            viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
+          );
+          expect(review?.result, isA<SameAccountReady>());
+          expect(await confirmationFlow.keepPendingSameAccount(
+            review!, viewCurrent: () => false,
+          ), isFalse);
+          expect(await store.meta(sameAccountResolutionKey), isNull);
+          expect(lookups, 1);
+          await LocalDbService.closeDb();
+          await CommunityStore.closeForTest(path);
+          expect(await confirmationFlow.keepPendingSameAccount(
+            review, viewCurrent: () => true,
+          ), isTrue);
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          final stored = (await store.meta(sameAccountResolutionKey))!;
+          final kept = SameAccountResolution.parse(stored);
+          expect(await kept.verify(), isTrue);
+          expect(await store.meta(reconfirmationFenceKey), storedFence);
+          for (final entry in receipts.entries) {
+            expect(await store.meta(entry.key), entry.value);
+          }
+          expect(await store.context(), oldContext);
+          expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+          expect(await store.localDatasetId(), localDataset);
+          expect(await SharingWorkAdmission.read(store), isNull);
+          await store.setMeta(reconfirmationFenceKey, ' $storedFence');
+          expect((await owner.read(path)).ownerEvidence, isNull);
+          await store.setMeta(reconfirmationFenceKey, storedFence);
+          final oldKey = List<int>.of(d422.key);
+          d422.key = List.filled(32, 255);
+          expect((await owner.read(path)).ownerEvidence, isNull);
+          d422.key = oldKey;
+          final initialRevision = (await store.meta('access_denial_revision_v1'))!;
+          await store.setMeta('access_denial_revision_v1', '11');
+          expect((await owner.read(path)).ownerEvidence, isNull);
+          await store.setMeta('access_denial_revision_v1', initialRevision);
+          final accepted = await owner.read(path);
+          expect(accepted.reconfirmationOnly, isTrue);
+          expect(accepted.reads['personalAccountChangePending']!.name, 'present');
+          expect(accepted.d370Reads['personalAccountChangePending']!.name, 'absent');
+          expect(accepted.ownerEvidence, isNotNull);
+          final defaultRead = await OwnerLegacyIntakeReader(authConfig: d422.config).read(path);
+          expect(defaultRead.d370Reads, accepted.d370Reads);
+          expect(defaultRead.ownerEvidence?.digest, accepted.ownerEvidence?.digest);
+          if (measured == 2) {
+            await CommunityStore.closeForTest(path);
+            await restart();
+            await host.command({'op': 'storage_attach'});
+            await startupF6();
+            AuthControlWiring.invoker = host.invoke;
+            store = await CommunityStore.open(path: path, scopeRoot: scope);
+          }
+          gate.dispose();
+          gateDisposed = true;
+          CommunityWiring.gate = null;
+          expect(await confirmationFlow.resumeKeptSameAccount(), isTrue);
+          final active = await client.status();
+          final adoptedDb = active.data['boundDbUuid'] as String;
+          final binding = await AuthCommitFence(store: store, dbUuid: adoptedDb).readAuthority();
+          expect(binding?.phase, AuthPhase.stable);
+          expect((await d422.auth.externalAuthSession())?.loginInstance, binding?.loginInstance);
+          expect(await store.meta(sameAccountResolutionKey), stored);
+          expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+          expect(await pin.readAsBytes(), priorPin);
+          expect(lookups, 1);
+          expect(d422.requests, ['/auth/v1/user', '/functions/v1/community-account/account-change-check']);
+          expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
+          expect(await SharingWorkAdmission.read(
+            store, foreground: true, startSameAccountSharing: true,
+          ), isNotNull);
+          expect(await SharingWorkAdmission.read(store), isNull);
+
+          final startGate = CommunityGate(
+            config: d422.config, auth: d422.auth, store: store,
+            httpClient: d422.client, configStatus: () => 'ok',
+            appMode: () => 'standalone',
+            officialAccountId: () async => D422HostFixture.user,
+            checkDataOwner: (_) async => 'ok',
+            deviceLabel: () => '시험 휴대폰', mayQuerySharingOverride: () async => true,
+          );
+          addTearDown(startGate.dispose);
+          const priorWriter = '70000000-0000-4000-8000-000000000009';
+          const newWriter = '70000000-0000-4000-8000-000000000010';
+          var writer = priorWriter;
+          d422.otherDevice = true;
+          final registrations = <bool>[];
+          d422.connectionRegistration = (request) async {
+            final body = jsonDecode(request.body) as Map;
+            final takeover = body['takeover'] as bool;
+            registrations.add(takeover);
+            expect(body['dataset_key'], d422.dataset);
+            if (!takeover) {
+              return http.Response(jsonEncode({
+                'error': {'code': 'writer_conflict', 'message': 'busy',
+                  'active_writer': {'device_label': '시험 휴대폰'}},
+              }), 409,
+                headers: const {'content-type': 'application/json; charset=utf-8'});
+
+            }
+            writer = newWriter;
+            d422.otherDevice = false;
+            d422.respondingConnection = newWriter;
+            d422.respondingEpoch = 7;
+            return http.Response(jsonEncode({
+              'connection_id': newWriter, 'writer_epoch': 7,
+              'superseded_previous': true,
+            }), 200);
+          };
+          await startGate.refreshNow();
+          expect(registrations, isEmpty);
+          expect(await startGate.refreshForSharingStart(), isTrue);
+          expect(registrations, [false]);
+          expect(startGate.writerConflict, isNotNull);
+          expect(writer, priorWriter);
+          expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+          if (measured == 2) {
+            await startGate.declineWriterTransfer(startGate.generation);
+            expect(registrations, [false]);
+            expect(writer, priorWriter);
+            expect(await store.activeContext(), isNull);
+          } else {
+            expect(await startGate.requestTakeover(), isFalse);
+            expect(registrations, [false]);
+            expect(await startGate.requestTakeover(expected: startGate.writerConflict), isTrue);
+            expect(registrations, [false, true]);
+            expect(writer, newWriter);
+            final ctx = (await store.activeContext())!;
+            expect(ctx['connection_id'], newWriter);
+            expect(ctx['writer_epoch'], 7);
+            final origin = await readLocalCaptureOriginFrom(store.db);
+            expect(origin.connectionId, newWriter);
+            expect(origin.writerEpoch, 7);
+            expect(await SharingWorkAdmission.read(store), isNotNull);
+            await SharingStatusService(store: store).markSharingSelected();
+            expect((await startGate.requireFreshSharing()).canEnter, isTrue);
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000002');
+            await d422.uploadRetainedSource(
+              store, startGate, initialOwnership: true,
+              expectedConnection: newWriter, expectedEpoch: 7, expectedReports: 2,
+            );
+          }
+          expect(await store.localDatasetId(), localDataset);
+          expect(await store.meta(reconfirmationFenceKey), storedFence);
+          expect(d422.requests.where((path) => path.contains('delete') ||
+            path.contains('account-change-finish')), isEmpty);
+          return;
+        }
 
         Future<void> showMap(CommunityGate gate, {required bool card}) async {
           final widget = tester!;

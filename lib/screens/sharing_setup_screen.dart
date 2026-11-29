@@ -169,6 +169,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   ReconfirmationCandidate? _reconfirmationCandidate;
   ReconfirmationResult? _pendingReconfirmation;
   bool _pendingOfficialChange = false;
+  bool _keptSameAccount = false;
   bool _checkingOfficialChange = false;
   PendingAccountChangeFailure? _changeReadFailure;
   PendingOfficialChangeReview? _changeReview;
@@ -184,7 +185,16 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _reconfirmation = OfficialAccountReconfirmation(provider: provider);
         _reconfirmationCandidate = await _reconfirmation?.candidate();
         if (_reconfirmationCandidate == null && mounted) {
-          await _readPendingOfficialChange();
+          try {
+            _keptSameAccount = await _reconfirmation!.resumeKeptSameAccount();
+            if (!_keptSameAccount) {
+              await _readPendingOfficialChange();
+            }
+          } on FormatException {
+            _changeReadFailure = PendingAccountChangeFailure.invalid;
+          } on Exception {
+            _changeReadFailure = PendingAccountChangeFailure.unavailable;
+          }
         }
       }
     }
@@ -213,7 +223,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   Future<void> _checkPendingOfficialChange() async {
     if (_checkingOfficialChange || _reconfirmation == null) return;
     setState(() => _checkingOfficialChange = true);
-    bool current() => mounted && _checkingOfficialChange;
+    bool current() => mounted;
     try {
       await _readPendingOfficialChange();
       if (!current() || !_pendingOfficialChange || _changeReadFailure != null) return;
@@ -222,7 +232,6 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         chooseMethod: (talk) => current()
             ? localOwnerInteraction(context).chooseMethod(talk)
             : Future.value(),
-        operationId: _changeReview?.operationId,
       );
       if (!current()) return;
       if (result != null && !result.isCurrent) {
@@ -239,6 +248,31 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  Future<void> _keepPendingSameAccount() async {
+    final review = _changeReview;
+    if (review == null || _checkingOfficialChange || _reconfirmation == null) return;
+    setState(() => _checkingOfficialChange = true);
+    try {
+      final kept = await _reconfirmation!.keepPendingSameAccount(
+        review, viewCurrent: () => mounted && identical(_changeReview, review),
+      );
+      if (!mounted) return;
+      if (!kept) {
+        setState(() => _changeReadFailure = PendingAccountChangeFailure.unavailable);
+        return;
+      }
+      await _auth.load();
+      if (!mounted) return;
+      await Navigator.of(context).pushReplacement<void, void>(MaterialPageRoute(
+        builder: (_) => const SharingSetupScreen(openNormalSharing: true),
+      ));
+    } on Exception {
+      if (mounted) setState(() => _changeReadFailure = PendingAccountChangeFailure.unavailable);
+    } finally {
+      if (mounted) setState(() => _checkingOfficialChange = false);
+    }
+  }
+
   Widget _buildPendingOfficialChange() {
     final review = _changeReview?.result;
     final message = switch ((_changeReadFailure, review)) {
@@ -247,7 +281,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       (PendingAccountChangeFailure.invalid, _) || (_, AccountChangeUnidentified()) =>
         '이 휴대폰에서는 계정 변경을 마무리할 수 없어요. 문의해 주시면 확인해 드릴게요.',
       (_, SameAccountReady()) =>
-        '기록을 확인해 보니 지금 로그인한 계정과 같아요.',
+        '기록을 확인해 보니 지금 로그인한 계정과 같아요. 공유한 신고를 그대로 두고 이 계정으로 계속할까요?',
       (_, AccountChangeAlreadyCompleted()) =>
         '이전 계정으로 공유한 신고는 이미 정리됐어요.',
       (_, AccountChangeReady()) =>
@@ -256,6 +290,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     };
     final retry = _changeReadFailure == PendingAccountChangeFailure.unavailable;
     final canCheck = (review == null && _changeReadFailure == null) || retry;
+    final sameAccount = review is SameAccountReady && _changeReadFailure == null;
     return Scaffold(
       appBar: AppBar(title: const Text('안전신문고 계정 변경 마무리')),
       body: SafeArea(
@@ -270,10 +305,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               FilledButton(
                 onPressed: _checkPendingOfficialChange,
                 child: Text(retry ? '다시 시도' : '기록 확인하기'),
+              )
+            else if (sameAccount)
+              FilledButton(
+                onPressed: _keepPendingSameAccount,
+                child: const Text('이 계정으로 계속하기'),
               ),
             TextButton(
               onPressed: () => Navigator.maybePop(context),
-              child: Text(canCheck ? '나중에' : '닫기'),
+              child: Text(canCheck || sameAccount ? '나중에' : '닫기'),
             ),
           ],
         ),
@@ -924,6 +964,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     required Future<void> Function() rememberStart,
   }) async {
     final generation = gate.generation;
+    final expected = gate.writerConflict;
     if (!await _bindingCurrent() || !mounted || flow != _flowId) return false;
     final selected = await showDialog<bool>(
       context: context,
@@ -962,7 +1003,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         flow != _flowId) {
       return false;
     }
-    final taken = await gate.requestTakeover();
+    final taken = await gate.requestTakeover(expected: expected);
     if (!mounted || flow != _flowId) return false;
     if (!taken) {
       if (_registrationConflict(gate)) {
@@ -1157,7 +1198,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
-      final pending = widget.openNormalSharing
+      final pending = widget.openNormalSharing || _keptSameAccount
           ? null
           : await gate.continuePendingReconfirmation();
       if (pending != null && pending.outcome != ReconfirmationOutcome.saved) {

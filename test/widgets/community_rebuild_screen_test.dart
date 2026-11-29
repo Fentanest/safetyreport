@@ -211,7 +211,7 @@ class _TakeoverGate extends CommunityGate {
   _TakeoverGate() : super(auth: _RecoveryAuth(), appMode: () => 'standalone');
   int takeovers = 0;
   @override
-  Future<bool> requestTakeover() async {
+  Future<bool> requestTakeover({WriterConflict? expected}) async {
     takeovers++;
     return true;
   }

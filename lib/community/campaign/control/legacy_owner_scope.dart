@@ -5,6 +5,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../../services/community_auth_config.dart';
 import '../../community_store.dart' show projectNamespace;
+import '../../auth/same_account_resolution.dart';
 import '../../v3/normal_observation.dart' show normalContributor;
 import 'control_v2_codec.dart';
 import 'creation_activation.dart';
@@ -129,6 +130,7 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
   required bool requirePositive,
   required bool bindLegacyLogin,
   ReconfirmationRecord? checkedReconfirmation,
+  SameAccountOwnerProof? checkedSameAccountResolution,
 }) async {
   final local = await _meta(db, 'local_dataset_id');
   if (local != null && !_uuid.hasMatch(local)) {
@@ -149,13 +151,15 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
     throw const FormatException('legacy_scope_history');
   }
 
-  for (final key in [
-    'official_account_change_shared_scope_v1',
-    'revoke_pending',
-  ]) {
-    if (await _meta(db, key) != null &&
-        !(key == reconfirmationFenceKey && checkedReconfirmation != null &&
-            await _meta(db, reconfirmationKey) == checkedReconfirmation.encoded)) {
+  if (await _meta(db, 'revoke_pending') != null) {
+    throw const FormatException('legacy_scope_pending');
+  }
+  if (await _meta(db, reconfirmationFenceKey) != null) {
+    final reconfirmed = checkedReconfirmation != null &&
+        await _meta(db, reconfirmationKey) == checkedReconfirmation.encoded;
+    final sameAccount = checkedSameAccountResolution != null &&
+        await checkedSameAccountResolution.matchesIn(db);
+    if (!reconfirmed && !sameAccount) {
       throw const FormatException('legacy_scope_pending');
     }
   }

@@ -76,6 +76,9 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
   if (admission == null) {
     throw const AuthFenceWait('local_scope_admission_required');
   }
+  final previouslyClosed = !sameChange && previous?['remote_disposition'] == 'pending'
+      ? await SameAccountResolution.readCurrent(guard.store)
+      : null;
   late RemoteBindingDisposition disposition;
   late _SqlScope committed;
   await guard.write('local_official_scope_fence', (tx) async {
@@ -113,7 +116,10 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
       if (count != 1) throw const AuthFenceWait('local_scope_changed');
     }
     final scopes = <Object?>[
-      if (previous?['remote_disposition'] == 'pending')
+      if (previous?['remote_disposition'] == 'pending' &&
+          (previouslyClosed == null || !await previouslyClosed.matchesOriginal(
+            guard.store, tx, beforeFirstBinding: false,
+          )))
         ...(previous!['remote_scopes'] as List),
     ];
     final scope = <String, Object?>{

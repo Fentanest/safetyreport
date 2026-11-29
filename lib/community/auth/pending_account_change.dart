@@ -167,10 +167,7 @@ final class PendingAccountChangeSource {
       _invalid();
     }
     observations.add(current);
-    final digest = reconfirmationDigest('account_change_pending', [
-      fence,
-      for (final key in receiptKeys) [key, receipts[key]],
-    ]);
+    final digest = pendingAccountChangeDigest(fence, receipts);
     return PendingAccountChangeSource._(
       change as String,
       target,
@@ -181,6 +178,12 @@ final class PendingAccountChangeSource {
     );
   }
 }
+
+String pendingAccountChangeDigest(String fence, Map<String, String> receipts) =>
+    reconfirmationDigest('account_change_pending', [
+      fence,
+      for (final key in receipts.keys.toList()..sort()) [key, receipts[key]],
+    ]);
 
 Never _invalid() =>
     throw const FormatException('account_change_original_invalid');

@@ -11,6 +11,7 @@ import '../gate/access_evidence.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_commit_fence.dart';
 import 'shared_scope_types.dart';
+import 'same_account_resolution.dart';
 export 'shared_scope_types.dart';
 part 'local_official_scope.dart';
 
@@ -147,19 +148,24 @@ bool hasPendingSharedAccountChange(String? raw) {
 /// The receipt remains after successful D422 recovery, so its presence alone
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
-  const SharingWorkAdmission._(this._stamp, this._requiresReconfirmedAccess);
+  const SharingWorkAdmission._(
+    this._stamp, this._requiresReconfirmedAccess, this._sameAccount,
+  );
   final Map<String, Object?> _stamp;
   final bool _requiresReconfirmedAccess;
+  final SameAccountResolution? _sameAccount;
+  bool get closesSameAccountHold => _sameAccount != null;
 
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
     for (final row in await db.query(
       'meta',
-      where: 'key IN (?, ?, ?, ?)',
+      where: 'key IN (?, ?, ?, ?, ?)',
       whereArgs: [
         'access_explicit_denial_v1',
         'access_denial_revision_v1',
         sharedScopeChangeRecordKey,
         reconfirmationKey,
+        sameAccountResolutionKey,
       ],
     ))
       row['key'] as String: row['value'],
@@ -169,7 +175,17 @@ final class SharingWorkAdmission {
       next.length == _stamp.length &&
       next.entries.every((e) => _stamp[e.key] == e.value);
 
-  Future<bool> current(DatabaseExecutor db) async => _matches(await _read(db));
+  Future<bool> _matchesCurrent(
+    DatabaseExecutor db, Map<String, Object?> observed,
+  ) async =>
+      _matches(observed) &&
+      (_sameAccount == null || await _sameAccount.matchesOriginal(
+        CommunityStore.attached(db is Transaction ? db.database : db as Database),
+        db, beforeFirstBinding: false,
+      ));
+
+  Future<bool> current(DatabaseExecutor db) async =>
+      _matchesCurrent(db, await _read(db));
 
   /// A stale admission always stops work. A denial may supply the UI reason
   /// when the sharing records are unchanged and it does not invalidate a
@@ -178,7 +194,7 @@ final class SharingWorkAdmission {
     DatabaseExecutor db,
   ) async {
     final next = await _read(db);
-    if (_matches(next)) return (current: true, rejection: null);
+    if (await _matchesCurrent(db, next)) return (current: true, rejection: null);
     final denial = next['access_explicit_denial_v1'] as String?;
     final sharingHeld =
         next[sharedScopeChangeRecordKey] != _stamp[sharedScopeChangeRecordKey] ||
@@ -191,6 +207,7 @@ final class SharingWorkAdmission {
   static Future<SharingWorkAdmission?> read(
     CommunityStore store, {
     bool foreground = false,
+    bool startSameAccountSharing = false,
   }) async {
     final stamp = await _read(store.db);
     final denial = stamp['access_explicit_denial_v1'];
@@ -200,18 +217,23 @@ final class SharingWorkAdmission {
     }
     final raw = stamp[sharedScopeChangeRecordKey] as String?;
     var requiresReconfirmedAccess = false;
+    SameAccountResolution? sameAccount;
     if (raw != null) {
       try {
         final change = _readSharedChangeRecord(raw)!;
         requiresReconfirmedAccess = !_privateOfficialReceipt(change);
         if (requiresReconfirmedAccess) {
           final record = await retainedReconfirmation(store);
-          if (record == null ||
-              !await hasReconfirmedAccess(
-                store,
-                record,
-                auth: CommunityAuthService.instance,
-              )) {
+          if (record == null) {
+            sameAccount = await SameAccountResolution.readCurrent(store);
+            if (sameAccount != null && (!foreground || !startSameAccountSharing) &&
+                !await sameAccount.allowsOrdinaryUpload(store)) {
+              return null;
+            }
+          }
+          if (sameAccount == null &&
+              (record == null ||
+                  !await hasReconfirmedAccess(store, record, auth: CommunityAuthService.instance))) {
             return null;
           }
         }
@@ -221,7 +243,7 @@ final class SharingWorkAdmission {
         return null;
       }
     }
-    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess);
+    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount);
   }
 }
 

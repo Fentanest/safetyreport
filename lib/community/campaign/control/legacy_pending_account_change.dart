@@ -16,10 +16,19 @@ final class PendingAccountChangeIntake {
     required this.sharedIdentity,
     required this.snapshotDigest,
     required this.database,
+    required this.work,
+    required this.sourceGeneration,
+    required this.denial,
+    required this.denialReason,
+    required this.config,
+    required this.accessRevision,
+    required this.officialEpoch,
   });
 
   final PendingAccountChangeSource source;
-  final String? database;
+  final String? database, work, sourceGeneration, accessRevision;
+  final String denial, denialReason, officialEpoch;
+  final int? config;
   final LegacyOwnerLogin login;
   final String directNonce, personalIdentity, sharedIdentity, snapshotDigest;
 }
@@ -282,9 +291,39 @@ extension PendingAccountChangeReader on OwnerLegacyIntakeReader {
           localDataset: localDataset,
           generation: meta['work_generation'] ?? '0',
         );
+        final currentDataset = datasetKeyForOfficialId(username);
+        if (source.observations.every(
+          (observation) => observation.pair.datasetKey == currentDataset,
+        )) {
+          final journal = await tx.rawQuery(
+            'SELECT DISTINCT project_namespace, contributor_fingerprint, dataset_key, '
+            'connection_id, writer_epoch, consent_grant_id FROM source_journal '
+            'WHERE local_dataset_id=?',
+            [localDataset],
+          );
+          if (journal.isEmpty ||
+              journal.any(
+                (row) =>
+                    row['project_namespace'] != login.project ||
+                    row['contributor_fingerprint'] != fingerprint ||
+                    row['dataset_key'] != currentDataset ||
+                    !source.observations.any(
+                      (observed) =>
+                          row['connection_id'] == observed.pair.connectionId &&
+                          row['writer_epoch'] == observed.epoch &&
+                          row['consent_grant_id'] == observed.grantId,
+                    ),
+              )) {
+            throw invalid;
+          }
+        }
         return (
           source: source,
           database: meta['db_incarnation'],
+          work: meta['work_generation'],
+          sourceGeneration: meta['source_generation'],
+          denial: denial,
+          denialReason: meta['access_explicit_denial_v1']!,
           sql: [meta, context, authority, preparation],
         );
       });
@@ -303,6 +342,16 @@ extension PendingAccountChangeReader on OwnerLegacyIntakeReader {
       return PendingAccountChangeIntake._(
         source: selected.source,
         database: selected.database,
+        work: selected.work,
+        sourceGeneration: selected.sourceGeneration,
+        denial: selected.denial,
+        denialReason: selected.denialReason,
+        config: configuration as int?,
+        accessRevision: access as String?,
+        officialEpoch: reconfirmationDigest(
+          'same_account_official_epoch',
+          prefs.get(AppPrefsKeys.officialSessionEpoch),
+        ),
         login: login,
         directNonce: direct.nonce,
         personalIdentity: personalIdentity,
