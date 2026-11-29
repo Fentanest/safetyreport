@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../../services/community_auth_config.dart';
 import '../../community_store.dart' show projectNamespace;
 import '../../auth/same_account_resolution.dart';
+import '../../auth/official_account_change_completion.dart';
 import '../../v3/normal_observation.dart' show normalContributor;
 import 'control_v2_codec.dart';
 import 'creation_activation.dart';
@@ -131,6 +132,7 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
   required bool bindLegacyLogin,
   ReconfirmationRecord? checkedReconfirmation,
   SameAccountOwnerProof? checkedSameAccountResolution,
+  CompletedOfficialChangeOwnerProof? checkedOfficialChange,
 }) async {
   final local = await _meta(db, 'local_dataset_id');
   if (local != null && !_uuid.hasMatch(local)) {
@@ -154,12 +156,15 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
   if (await _meta(db, 'revoke_pending') != null) {
     throw const FormatException('legacy_scope_pending');
   }
+  var completedChange = false;
   if (await _meta(db, reconfirmationFenceKey) != null) {
     final reconfirmed = checkedReconfirmation != null &&
         await _meta(db, reconfirmationKey) == checkedReconfirmation.encoded;
     final sameAccount = checkedSameAccountResolution != null &&
         await checkedSameAccountResolution.matchesIn(db);
-    if (!reconfirmed && !sameAccount) {
+    completedChange = checkedOfficialChange != null &&
+        await checkedOfficialChange.matchesIn(db);
+    if (!reconfirmed && !sameAccount && !completedChange) {
       throw const FormatException('legacy_scope_pending');
     }
   }
@@ -196,7 +201,7 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
   String? observedFp;
   String? observedDs;
   String? observedProject;
-  var positive = false;
+  var positive = completedChange;
   void check(
     Map<String, Object?> row, {
     required bool current,

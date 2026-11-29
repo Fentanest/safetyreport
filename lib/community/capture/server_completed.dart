@@ -318,20 +318,44 @@ Future<bool> applyPendingDeletionIn(Transaction tx) async {
           if (scope.containsKey(column)) scope[column],
       ]);
     }
-    await tx.rawUpdate(
-      "UPDATE source_journal SET blocked_reason='deleted_by_user' WHERE $where "
-      "AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
-      args,
-    );
-    await tx.rawUpdate(
-      "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
-      "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE $where)",
-      args,
-    );
+    await _blockDeletedJournal(tx, where, args);
     await tx.rawDelete('DELETE FROM meta WHERE key=?', [row['key']]);
   }
   await tx.rawDelete('DELETE FROM server_completed');
   return rows.length == confirmed.length;
+}
+
+Future<void> _blockDeletedJournal(
+  Transaction tx, String where, List<Object?> args,
+) async {
+  await tx.rawUpdate(
+    "UPDATE source_journal SET blocked_reason='deleted_by_user' WHERE $where "
+    "AND (blocked_reason IS NULL OR blocked_reason != 'deleted_by_user')",
+    args,
+  );
+  await tx.rawUpdate(
+    "UPDATE outbox SET state='blocked', last_error_code='deleted_by_user' "
+    "WHERE state != 'dead_letter' AND event_id IN (SELECT event_id FROM source_journal WHERE $where)",
+    args,
+  );
+}
+
+/// Applied only after the caller matched a conditional account-change
+/// receipt against the complete old journal under its existing file hold.
+Future<void> applyPreviousOfficialAccountDeletionIn(
+  Transaction tx, {
+  required String project,
+  required String ownerFingerprint,
+  required String localDataset,
+  required Set<String> previousDatasets,
+}) async {
+  for (final dataset in previousDatasets) {
+    await _blockDeletedJournal(
+      tx, 'project_namespace=? AND contributor_fingerprint=? AND local_dataset_id=? AND dataset_key=?',
+      [project, ownerFingerprint, localDataset, dataset],
+    );
+    await tx.delete('server_completed', where: 'dataset_key=?', whereArgs: [dataset]);
+  }
 }
 
 /// Confirmed work is applied; prepared work stays pending.

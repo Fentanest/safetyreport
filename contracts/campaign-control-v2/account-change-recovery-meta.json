@@ -5,6 +5,11 @@
       "writer": "lib/community/reconfirmation/pending_official_change_flow.dart",
       "intake": "purpose-checked-only",
       "purpose": "same_account_no_server_cleanup_v1"
+    },
+    "official_account_change_completion_v1": {
+      "writer": "lib/community/reconfirmation/finish_official_account_change.dart",
+      "intake": "purpose-checked-only",
+      "purpose": "finish_previous_official_account_v1"
     }
   }
 }

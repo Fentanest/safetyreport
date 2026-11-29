@@ -18,6 +18,7 @@ final class PendingOfficialChangeReview {
   final Future<bool> Function() _authenticated;
 
   bool get isCurrent => _candidate.current();
+  String get currentOfficialUsername => _candidate.username;
 }
 
 final class _PendingOfficialChangeCandidate {
@@ -366,7 +367,14 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
       }
       final before = await _pendingOfficialCandidate();
       if (before == null || !original.matches(before) || !live()) throw changed;
-      final id = operationId ?? newUuidV4();
+      final saved = await _readOfficialCompletion(before.shared);
+      final id =
+          (saved?.phase == OfficialAccountCompletionPhase.prepared &&
+              saved?.pendingDigest == before.intake.source.digest &&
+              await saved!.verify())
+          ? saved.operationId
+          : operationId ?? newUuidV4();
+
       Future<bool> onScope() async {
         if (!live() || !await original.filesCurrent()) return false;
         await StandaloneAuthService.checkNativeScope(credentials);
@@ -393,6 +401,10 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
           !await onScope() ||
           !await direct.isCurrent()) {
         throw changed;
+      }
+      if (result is AccountChangeReady ||
+          result is AccountChangeAlreadyCompleted) {
+        await _reviewPreviousOfficialHistory(after, id);
       }
       return PendingOfficialChangeReview._(
         after.intake,

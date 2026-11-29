@@ -5,6 +5,8 @@ import '../community/gate/community_account_client.dart';
 import '../community/gate/account_change_contract.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/official_account_change_completion.dart';
+import '../community/auth/same_account_resolution.dart';
 import '../community/auth/shared_scope_types.dart';
 import 'sync_operation_admission.dart';
 import '../community/reconfirmation/reconfirmation_execution.dart';
@@ -1475,6 +1477,82 @@ class CommunityAuthService implements SharedScopeSessionReader {
     );
   }
 
+  Future<String?> readOfficialChangeConnectionDigest(
+    AccountChangeRequest request,
+  ) async {
+    final raw = await _storage.read(key: 'community_connection_v1');
+    if (raw == null) return null;
+    final row = jsonDecode(raw);
+    if (row is! Map) throw const FormatException('account_change_connection');
+    for (final previous in request.previous) {
+      if (row['dataset_key'] == previous.datasetKey &&
+          row['connection_id'] == previous.connectionId) {
+        final namespace = row['project_namespace'];
+        final epoch = row['writer_epoch'];
+        final secret = row['connection_secret'];
+        if ((namespace != null && namespace != projectNamespace(config.supabaseUrl)) ||
+            epoch is! int || epoch <= 0 || secret is! String || secret.isEmpty) {
+          throw const FormatException('account_change_connection');
+        }
+        return reconfirmationDigest('official_change_old_secret', raw);
+      }
+    }
+    if (row['dataset_key'] == request.currentDataset) return null;
+    throw const FormatException('account_change_connection');
+  }
+
+  Future<void> removeCompletedOfficialChangeSecret(
+    OfficialAccountChangeCompletion progress, {
+    required Future<bool> Function() current,
+  }) => _sessionLatch.run(() async {
+    if (progress.phase != OfficialAccountCompletionPhase.applied ||
+        !await progress.verify() || !await current()) {
+      throw const AuthFenceWait('account_change_stale');
+    }
+    final login = await readExistingAccountChangeLogin();
+    if (login == null ||
+        SameAccountResolution.loginDigest(login) != progress.source['session']) {
+      throw const AuthFenceWait('account_change_session_changed');
+    }
+    final expected = progress.source['secret'];
+    if (expected == null) return;
+    const key = 'community_connection_v1';
+    final existing = await _storage.read(key: key);
+    if (existing != null &&
+        reconfirmationDigest('official_change_old_secret', existing) == expected &&
+        await current()) {
+      await _storage.delete(key: key);
+    }
+  });
+
+  Future<AccountChangeReceipt> finishPendingOfficialChange({
+    required PendingAccountChangeIntake intake,
+    required AccountChangeReady verdict,
+    required OfficialAccountChangeCompletion progress,
+    required Future<bool> Function() current,
+    void Function(Future<http.Response>)? onActualRequest,
+  }) async {
+    if (progress.phase != OfficialAccountCompletionPhase.prepared ||
+        progress.source['session'] != SameAccountResolution.loginDigest(intake.login) ||
+        progress.pendingDigest != intake.source.digest ||
+        !progress.matchesConfirmation(verdict) || !await progress.verify()) {
+      throw const AuthFenceWait('account_change_stale');
+    }
+    final account = CommunityAccountClient(
+      supabaseUrl: config.supabaseUrl,
+      publishableKey: config.publishableKey,
+      client: _client, timeout: _timeout, onActualRequest: onActualRequest,
+    );
+    return _withVerifiedRecoverySession(
+      login: intake.login, current: current, onActualRequest: onActualRequest,
+      retryOperation: false,
+      read: (bearer, _, proofCurrent) => account.finishAccountChange(
+        accessToken: bearer, confirmation: verdict,
+        current: proofCurrent, clock: _now,
+      ),
+    );
+  }
+
   Future<T> _withVerifiedRecoverySession<T>({
     required LegacyOwnerLogin login,
     required Future<bool> Function() current,
@@ -1482,6 +1560,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       String bearer, DateTime expiry, Future<bool> Function() proofCurrent,
     ) read,
     void Function(Future<http.Response>)? onActualRequest,
+    bool retryOperation = true,
   }) async {
     bool matches(String? raw) {
       final observed = LegacyOwnerLogin.read(raw, config);
@@ -1563,7 +1642,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       try {
         return await read(bearer, expiry, proofCurrent);
       } on CommunityAccountError catch (error) {
-        if (error.httpStatus != 401 || refreshed) rethrow;
+        if (error.httpStatus != 401 || refreshed || !retryOperation) rethrow;
         await refresh(bearer);
       }
     }

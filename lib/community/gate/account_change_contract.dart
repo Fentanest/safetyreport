@@ -405,6 +405,9 @@ final class AccountChangeReady extends AccountChangeCheck {
   final int deletedReports;
   final List<AccountChangeWriter> activeWriters;
 
+  bool isFor(AccountChangeRequest request) =>
+      _request._matches(request.checkBody());
+
   Map<String, Object?> confirmedBody(DateTime now) {
     if (now.isBefore(checkedAt) || !now.isBefore(expiresAt)) _invalid();
     return {
@@ -507,11 +510,16 @@ final class AccountChangeReceipt {
     this.completedAt,
     this.deletions,
     this.digest,
+    this._request,
   );
 
   final String kind, digest;
   final DateTime completedAt;
   final List<AccountChangeDeletion> deletions;
+  final AccountChangeRequest _request;
+
+  bool isFor(AccountChangeRequest request) =>
+      _request._matches(request.checkBody());
 
   static AccountChangeReceipt _parse(
     Object? value,
@@ -548,6 +556,7 @@ final class AccountChangeReceipt {
       completed,
       List.unmodifiable(deletions),
       sha256.convert(utf8.encode(controlV2Canonical(row))).toString(),
+      request,
     );
   }
 }

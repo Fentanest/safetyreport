@@ -37,6 +37,28 @@ import '../community/v3/upload_test.dart' as v3wire;
 class D422FixtureStorage extends FlutterSecureStorage {
   bool stopAfterTag = false;
 
+  bool stopBeforeConnectionRemoval = false;
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (stopBeforeConnectionRemoval && key == 'community_connection_v1') {
+      stopBeforeConnectionRemoval = false;
+      throw StateError('fixture interruption before old connection removal');
+    }
+    await super.delete(
+      key: key, iOptions: iOptions, aOptions: aOptions, lOptions: lOptions,
+      webOptions: webOptions, mOptions: mOptions, wOptions: wOptions,
+    );
+  }
+
   @override
   Future<void> write({
     required String key,
@@ -103,8 +125,10 @@ class D422HostFixture {
   bool statusForbidden = false;
   String respondingConnection = connection;
   int respondingEpoch = 5;
+  String? respondingDataset;
+  bool statusWithoutConnection = false;
   Future<http.Response> Function(http.Request)? connectionRegistration;
-  Future<http.Response> Function(http.Request)? accountChangeLookup;
+  Future<http.Response> Function(http.Request)? accountChangeRoute;
   bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
@@ -129,9 +153,13 @@ class D422HostFixture {
         200,
       );
     }
-    if (path == '/functions/v1/community-account/account-change-check' &&
-        accountChangeLookup != null) {
-      return accountChangeLookup!(request);
+    if (const {
+          '/functions/v1/community-account/account-change-check',
+          '/functions/v1/community-account/account-change-finish',
+          '/functions/v1/community-account/account-change-inquiry',
+        }.contains(path) &&
+        accountChangeRoute != null) {
+      return accountChangeRoute!(request);
     }
     if (path == '/functions/v1/community-account/connections' &&
         connectionRegistration != null) {
@@ -139,10 +167,12 @@ class D422HostFixture {
     }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
-    if (requireFreshStatusHeader) {
+    if (requireFreshStatusHeader && !statusWithoutConnection) {
       expect(request.headers['cache-control'], 'no-cache, no-store');
     }
-    expect(jsonDecode(request.body)['connection_id'], respondingConnection);
+    expect(jsonDecode(request.body)['connection_id'],
+      statusWithoutConnection ? null : respondingConnection);
+
     await onStatus?.call();
     if (statusForbidden) {
       return http.Response('{"code":"kakao_required"}', 403);
@@ -165,8 +195,10 @@ class D422HostFixture {
           'granted_at': at,
         },
         'contributor': {'status': 'active'},
-        'official_account': {'dataset_key': dataset},
-        'connection': {
+        'official_account': {
+          'dataset_key': statusWithoutConnection ? null : respondingDataset ?? dataset,
+        },
+        'connection': statusWithoutConnection ? null : {
           'status': otherDevice ? 'superseded' : 'active',
           'writer_epoch': respondingEpoch,
           'bound_to_current_session': currentSessionBound,

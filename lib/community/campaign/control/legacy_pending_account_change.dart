@@ -34,6 +34,27 @@ final class PendingAccountChangeIntake {
 }
 
 extension PendingAccountChangeReader on OwnerLegacyIntakeReader {
+  Future<bool> hasSettledPersonalAccountChange(
+    String personalPath,
+    String shared,
+    String member,
+  ) async {
+    final personal = await _readPersonal(personalPath);
+    final personalFiles = await _readFiles(personalPath);
+    final sharedFiles = await _readFiles(shared);
+    return personal.member == member &&
+        [
+          personal.phase,
+          personal.pending,
+          personal.restart,
+          personal.datasetExchange,
+          personalFiles.exchange,
+          sharedFiles.exchange,
+        ].every((value) => value == RecoveryIntakeReadStatus.absent) &&
+        !personalFiles.pendingExchange &&
+        !sharedFiles.pendingExchange;
+  }
+
   /// Existing files only. This observation neither binds a login nor selects
   /// a deletion target. The retained D422 key wins even if it cannot be read.
   Future<PendingAccountChangeIntake?> readPendingAccountChange({
@@ -112,6 +133,12 @@ extension PendingAccountChangeReader on OwnerLegacyIntakeReader {
         throw wait;
       }
       if (personalReads.contains(RecoveryIntakeReadStatus.malformed)) {
+        throw invalid;
+      }
+      if (local.completedOfficialPhase && local.pending == absent &&
+          local.restart == absent) {
+        // A retained personal reset can already have rotated the local data.
+        // Without its exact effect in this source, it cannot authorize another.
         throw invalid;
       }
       if (personalReads.any((state) => state != absent) ||

@@ -3145,7 +3145,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 },
               );
               _captureOriginConfirmation = proof;
-              final sameAccount = workAdmission?.closesSameAccountHold == true;
+              final sameAccount = workAdmission?.closesAccountChangeHold == true;
               if (!sameAccount || startSharing) {
                 try {
                   await recordLocalCaptureOrigin(
@@ -4288,7 +4288,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             currentStore, foreground: true, startSameAccountSharing: true,
           );
     if (currentStore != null && sameAccount == null) return false;
-    final recovering = sameAccount?.closesSameAccountHold == true;
+    final recovering = sameAccount?.closesAccountChangeHold == true;
     if (recovering &&
         (expected == null || !identical(_writerConflict, expected) ||
             _lastStatus?.officialDatasetKey != datasetKeyForOfficialId(officialId) ||

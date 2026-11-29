@@ -12,6 +12,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'auth_commit_fence.dart';
 import 'shared_scope_types.dart';
 import 'same_account_resolution.dart';
+import 'official_account_change_completion.dart';
 export 'shared_scope_types.dart';
 part 'local_official_scope.dart';
 
@@ -149,23 +150,25 @@ bool hasPendingSharedAccountChange(String? raw) {
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
   const SharingWorkAdmission._(
-    this._stamp, this._requiresReconfirmedAccess, this._sameAccount,
+    this._stamp, this._requiresReconfirmedAccess, this._sameAccount, this._completed,
   );
   final Map<String, Object?> _stamp;
   final bool _requiresReconfirmedAccess;
   final SameAccountResolution? _sameAccount;
-  bool get closesSameAccountHold => _sameAccount != null;
+  final OfficialAccountChangeCompletion? _completed;
+  bool get closesAccountChangeHold => _sameAccount != null || _completed != null;
 
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
     for (final row in await db.query(
       'meta',
-      where: 'key IN (?, ?, ?, ?, ?)',
+      where: 'key IN (?, ?, ?, ?, ?, ?)',
       whereArgs: [
         'access_explicit_denial_v1',
         'access_denial_revision_v1',
         sharedScopeChangeRecordKey,
         reconfirmationKey,
         sameAccountResolutionKey,
+        officialAccountChangeCompletionKey,
       ],
     ))
       row['key'] as String: row['value'],
@@ -177,12 +180,16 @@ final class SharingWorkAdmission {
 
   Future<bool> _matchesCurrent(
     DatabaseExecutor db, Map<String, Object?> observed,
-  ) async =>
-      _matches(observed) &&
-      (_sameAccount == null || await _sameAccount.matchesOriginal(
-        CommunityStore.attached(db is Transaction ? db.database : db as Database),
-        db, beforeFirstBinding: false,
-      ));
+  ) async {
+    if (!_matches(observed)) return false;
+    if (!closesAccountChangeHold) return true;
+    final store = CommunityStore.attached(db is Transaction ? db.database : db as Database);
+    if (_completed case final completed?) {
+      return await store.meta('local_dataset_id', db) == completed.newLocal &&
+          await completed.matchesFence(store, db);
+    }
+    return _sameAccount!.matchesOriginal(store, db, beforeFirstBinding: false);
+  }
 
   Future<bool> current(DatabaseExecutor db) async =>
       _matchesCurrent(db, await _read(db));
@@ -218,6 +225,7 @@ final class SharingWorkAdmission {
     final raw = stamp[sharedScopeChangeRecordKey] as String?;
     var requiresReconfirmedAccess = false;
     SameAccountResolution? sameAccount;
+    OfficialAccountChangeCompletion? completed;
     if (raw != null) {
       try {
         final change = _readSharedChangeRecord(raw)!;
@@ -225,13 +233,15 @@ final class SharingWorkAdmission {
         if (requiresReconfirmedAccess) {
           final record = await retainedReconfirmation(store);
           if (record == null) {
-            sameAccount = await SameAccountResolution.readCurrent(store);
-            if (sameAccount != null && (!foreground || !startSameAccountSharing) &&
-                !await sameAccount.allowsOrdinaryUpload(store)) {
+            completed = await OfficialAccountChangeCompletion.current(store);
+            if (completed == null) sameAccount = await SameAccountResolution.readCurrent(store);
+            final dataset = completed?.currentDataset ?? sameAccount?.dataset;
+            if (dataset != null && (!foreground || !startSameAccountSharing) &&
+                !await hasOrdinaryAccountChangeWriter(store, dataset)) {
               return null;
             }
           }
-          if (sameAccount == null &&
+          if (sameAccount == null && completed == null &&
               (record == null ||
                   !await hasReconfirmedAccess(store, record, auth: CommunityAuthService.instance))) {
             return null;
@@ -243,7 +253,7 @@ final class SharingWorkAdmission {
         return null;
       }
     }
-    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount);
+    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount, completed);
   }
 }
 

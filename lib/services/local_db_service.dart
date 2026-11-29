@@ -674,6 +674,14 @@ class LocalDbService {
 
   static const officialChangePhaseKey = 'official_account_change_phase_v1';
 
+  static bool isCompletedOfficialChangePhase(String raw) {
+    try {
+      return _OfficialAccountChange._parsePhase(raw)?['stage'] == 'completed';
+    } on AccountChangeFailure {
+      return false;
+    }
+  }
+
   /// Reads only local session identity. Tests may supply a synthetic identity.
   /// 206 세션이 없으면 null이다(로컬 폴백은 하지 않는다 — 폴백은 게이트와
   /// refresh가 명시적으로 한다).

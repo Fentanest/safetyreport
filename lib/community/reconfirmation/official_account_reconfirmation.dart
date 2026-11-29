@@ -1,6 +1,7 @@
 import '../community_wiring.dart';
 import 'reconfirmation_execution.dart';
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
@@ -22,6 +23,10 @@ import '../../services/standalone_api_service.dart';
 import '../../services/standalone_auth_service.dart';
 import '../auth/auth_commit_fence.dart';
 import '../auth/same_account_resolution.dart';
+import '../auth/official_account_change_completion.dart';
+import '../capture/server_completed.dart' show applyPreviousOfficialAccountDeletionIn;
+import '../v3/normal_observation.dart' show normalContributor;
+import '../../services/app_prefs_keys.dart';
 import '../campaign/control/control_recovery_types.dart';
 import '../campaign/control/control_v2_codec.dart';
 import '../campaign/control/control_v2_transport.dart';
@@ -38,13 +43,15 @@ import '../gate/community_account_client.dart';
 import '../gate/account_change_contract.dart';
 import '../gate/gate_state.dart' show communityGateFreshMaxAge, datasetKeyForOfficialId;
 import '../installation_identity_port.dart';
-import '../sharing/sharing_assembly.dart' show sharingConsentEvidence;
+import '../sharing/sharing_assembly.dart' show sharingConsentEvidence, readStoredRevocationRevision, writeSharingRevocationIn;
 import '../sharing/sharing_status.dart';
+import '../sharing/first_share_confirmation.dart' show firstShareConfirmationKey;
 import 'reconfirmation_record.dart';
 import 'post_bind_reapproval.dart';
 import '../gate/community_gate.dart' show ReconfirmationGate;
 
 part 'pending_official_change_flow.dart';
+part 'finish_official_account_change.dart';
 
 enum ReconfirmationOutcome {
   saved,

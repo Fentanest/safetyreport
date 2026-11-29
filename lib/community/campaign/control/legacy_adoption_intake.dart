@@ -59,6 +59,7 @@ import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
 import '../../auth/pending_account_change.dart';
 import '../../auth/same_account_resolution.dart';
+import '../../auth/official_account_change_completion.dart';
 import '../../creation_scope_record.dart';
 import '../../consent_history.dart';
 import '../../community_store.dart' show CommunityCreationReceipt, CommunityStore, communityStoreFileName;
@@ -244,6 +245,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
     LegacyOwnerScope? scope;
     SameAccountOwnerProof? checkedSameAccount;
+    CompletedOfficialChangeOwnerProof? checkedOfficialChange;
+    final verifiedRecords = <String, String>{};
     final community = !trustedPaths
         ? const _Community.unreadable()
         : await _readCommunity(
@@ -262,16 +265,36 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
                       db is Transaction ? db.database : db as Database,
                     );
                     final raw = await store.meta(sameAccountResolutionKey, db);
-                    if (raw == null) return false;
+                    final actual = await store.meta(officialAccountChangeCompletionKey, db);
+                    if (actual != null) {
+                      final progress = OfficialAccountChangeCompletion.parse(actual);
+                      final checked = await progress.checkBeforeBinding(
+                        login: login!, dataset: dataset, shared: logicalStore,
+                        personal: personalPath, personalIdentity: personal.identity!,
+                        sharedIdentity: identity,
+                      );
+                      if (checked != null && await checked.matchesIn(db)) {
+                        checkedOfficialChange = checked;
+                        verifiedRecords[officialAccountChangeCompletionKey] = actual;
+                        if (raw != null && await SameAccountResolution.parse(raw).verify()) {
+                          verifiedRecords[sameAccountResolutionKey] = raw;
+                        }
+                        return verifiedRecords;
+                      }
+                    }
+                    if (raw == null) return const {};
                     final receipt = SameAccountResolution.parse(raw);
                     final checked = await receipt.checkBeforeBinding(
                       login: login!, currentDataset: dataset,
                       shared: logicalStore, personal: personalPath,
                       personalIdentity: personal.identity!, sharedIdentity: identity,
                     );
-                    if (checked == null || !await checked.matchesIn(db)) return false;
+                    if (checked == null || !await checked.matchesIn(db)) {
+                      return const {};
+                    }
                     checkedSameAccount = checked;
-                    return true;
+                    verifiedRecords[sameAccountResolutionKey] = raw;
+                    return verifiedRecords;
                   }
                 : null,
             readScope: sameAndroidOwner == true
@@ -283,15 +306,17 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
                       db,
                       login: login,
                       dataset: dataset,
-                      requirePositive: requiresSession || forLoginBinding || checkedSameAccount != null,
+                      requirePositive: requiresSession || forLoginBinding || checkedSameAccount != null || checkedOfficialChange != null,
                       bindLegacyLogin: forLoginBinding,
                       checkedReconfirmation: approved?.record,
                       checkedSameAccountResolution: checkedSameAccount,
+                      checkedOfficialChange: checkedOfficialChange,
                     );
                   }
                 : null,
           );
-    final scopedRecovery = approved != null || checkedSameAccount != null;
+    final scopedRecovery = approved != null || checkedSameAccount != null ||
+        checkedOfficialChange != null;
     if (sameAndroidOwner == true) {
       final observed = scope;
       final personalIdentity = personal.identity;
@@ -328,7 +353,8 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           for (final key in generationKeys) settings[key],
         ];
         final digest = approved?.record.ownerDigest ??
-            checkedSameAccount?.resolution.sealDigest ?? legacyOwnerScopeDigest([
+            checkedSameAccount?.resolution.sealDigest ??
+            checkedOfficialChange?.completion.digest ?? legacyOwnerScopeDigest([
           'canonical-owner-paths-v2',
           ...inputs(logicalStore, personalPath),
         ]);
@@ -372,7 +398,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             return next.ownerEvidence;
           },
           checkSql: (db) async {
-            await _recheckRetainedWriters(db, resolvedSameAccount: checkedSameAccount != null);
+            await _recheckRetainedWriters(db, verifiedRecovery: verifiedRecords);
             if (approved != null) {
               await approved.checkSql(db, checked!, await approved.progress());
             }
@@ -387,10 +413,11 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
                           db,
                           login: login,
                           dataset: dataset,
-                          requirePositive: requiresSession || forLoginBinding || checkedSameAccount != null,
+                          requirePositive: requiresSession || forLoginBinding || checkedSameAccount != null || checkedOfficialChange != null,
                           bindLegacyLogin: forLoginBinding,
                           checkedReconfirmation: approved?.record,
                       checkedSameAccountResolution: checkedSameAccount,
+                      checkedOfficialChange: checkedOfficialChange,
                         ),
                       ),
                     ) !=
@@ -543,7 +570,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     String logicalStore, {
     required _Prefs prefsResult,
     Future<void> Function(DatabaseExecutor)? readScope,
-    Future<bool> Function(DatabaseExecutor, String)? checkResolution,
+    Future<Map<String, String>> Function(DatabaseExecutor, String)? checkResolution,
   }) async {
     try {
       if (!await File(logicalStore).exists()) {
@@ -569,7 +596,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           tx,
           prefsResult: prefsResult,
           identity: identity,
-          resolvedSameAccount: await checkResolution?.call(tx, identity) == true,
+          verifiedRecovery: await checkResolution?.call(tx, identity) ?? const {},
         );
         try {
           await readScope?.call(tx);
@@ -592,7 +619,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     DatabaseExecutor db, {
     required _Prefs prefsResult,
     required String identity,
-    bool resolvedSameAccount = false,
+    Map<String, String> verifiedRecovery = const {},
   }) async {
     // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
     // P3: 문자열이 아닌 키·값 행은 조용히 버리지 않는다. 값 이상은 그 키의
@@ -819,7 +846,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       meta: {...meta, for (final key in badMetaValues) key: null},
       leases: leaseRows,
       tables: tables,
-      knownMeta: (key) => _knownAdoptionMeta(key) || (resolvedSameAccount && key == sameAccountResolutionKey),
+      knownMeta: (key) => _knownAdoptionMeta(key) || (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
       onMalformedRecovery: malformedRecovery.add,
     );
@@ -930,9 +957,12 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   // Re-read damaged values and pending obligations inside the guarded SQL
   // transaction too. Prior catalog replay compares only the original read set.
   Future<void> _recheckRetainedWriters(
-      DatabaseExecutor db, {bool resolvedSameAccount = false}
+      DatabaseExecutor db, {Map<String, String> verifiedRecovery = const {}}
   ) async {
-    final meta = await db.query('meta', columns: ['key', 'value']);
+    final meta = {
+      for (final row in await db.query('meta', columns: ['key', 'value']))
+        row['key'] as String: row['value'],
+    };
     final tables = await db.rawQuery(
       "SELECT name FROM sqlite_master WHERE type='table'",
     );
@@ -945,9 +975,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     }
     final inventory = await readLegacyProducerRows(
       db,
-      meta: {for (final row in meta) row['key'] as String: row['value']},
+      meta: meta,
       tables: names,
-      knownMeta: (key) => _knownAdoptionMeta(key) || (resolvedSameAccount && key == sameAccountResolutionKey),
+      knownMeta: (key) => _knownAdoptionMeta(key) || (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
       leases: await readLegacyProducerLeases(db),
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
     );
@@ -1288,6 +1318,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           return onValue(v);
         }
 
+        var completedOfficialPhase = false;
         final phase = await item(
           'official_account_change_phase_v1',
           onValue: (v) {
@@ -1295,6 +1326,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
               final decoded = jsonDecode(v);
               if (decoded is! Map) return RecoveryIntakeReadStatus.malformed;
               final stage = decoded['stage'];
+              if (stage == 'completed') {
+                completedOfficialPhase = LocalDbService.isCompletedOfficialChangePhase(v);
+              }
               return stage is String && stage.isNotEmpty
                   ? RecoveryIntakeReadStatus.present
                   : RecoveryIntakeReadStatus.malformed;
@@ -1402,6 +1436,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           identity: identity,
           member: member,
           phase: phase,
+          completedOfficialPhase: completedOfficialPhase,
           restart: restart,
           pending: ownerPending == RecoveryIntakeReadStatus.absent
               ? officialPending
@@ -1972,6 +2007,7 @@ final class _Personal {
     required this.restart,
     required this.pending,
     required this.datasetExchange,
+    this.completedOfficialPhase = false,
   });
   const _Personal.unreadable()
     : identity = null,
@@ -1979,8 +2015,10 @@ final class _Personal {
       phase = RecoveryIntakeReadStatus.unreadable,
       restart = RecoveryIntakeReadStatus.unreadable,
       pending = RecoveryIntakeReadStatus.unreadable,
-      datasetExchange = RecoveryIntakeReadStatus.unreadable;
+      datasetExchange = RecoveryIntakeReadStatus.unreadable,
+      completedOfficialPhase = false;
   final String? identity;
+  final bool completedOfficialPhase;
   final Object? member;
   final RecoveryIntakeReadStatus phase;
   final RecoveryIntakeReadStatus restart;

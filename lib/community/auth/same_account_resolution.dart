@@ -228,38 +228,6 @@ final class SameAccountResolution {
     return receipt;
   }
 
-  /// Foreground uses the ordinary sharing gate. Background can participate
-  /// only after that gate has verified and recorded a current writer/origin.
-  Future<bool> allowsOrdinaryUpload(CommunityStore store) async {
-    final prefs = await SharedPreferences.getInstance();
-    final auth = CommunityAuthService.instance;
-    final binding = await AccessBinding.current(
-      store,
-      prefs,
-      auth: auth,
-      namespace: projectNamespace(auth.config.supabaseUrl),
-    );
-    if (binding == null ||
-        binding.dataset != dataset ||
-        binding.context['state'] != 'active' ||
-        await AccessEvidence(
-              store,
-              prefs,
-            ).valid(binding, DateTime.now(), upload: true) ==
-            null) {
-      return false;
-    }
-    final origin = await readLocalCaptureOriginFrom(store.db);
-    return origin.isKnownGrant &&
-        origin.ownerId == binding.sessionOwnerId &&
-        origin.localDatasetId == binding.local &&
-        origin.datasetKey == binding.dataset &&
-        origin.dbIncarnation == binding.database &&
-        origin.connectionId == binding.context['connection_id'] &&
-        origin.writerEpoch == binding.context['writer_epoch'] &&
-        origin.consentGrantId == binding.context['consent_grant_id'];
-  }
-
   Future<bool> verify() async =>
       await reconfirmationChannel.invokeMethod<bool>(
         'verifyOfficialAccountReconfirmation',
@@ -406,4 +374,39 @@ final class SameAccountResolution {
             ) ==
             _fields['official_epoch'];
   }
+}
+
+/// Foreground uses the ordinary sharing gate. Background can participate
+/// only after that gate has verified and recorded a current writer/origin.
+Future<bool> hasOrdinaryAccountChangeWriter(
+  CommunityStore store,
+  String dataset,
+) async {
+  final prefs = await SharedPreferences.getInstance();
+  final auth = CommunityAuthService.instance;
+  final binding = await AccessBinding.current(
+    store,
+    prefs,
+    auth: auth,
+    namespace: projectNamespace(auth.config.supabaseUrl),
+  );
+  if (binding == null ||
+      binding.dataset != dataset ||
+      binding.context['state'] != 'active' ||
+      await AccessEvidence(
+            store,
+            prefs,
+          ).valid(binding, DateTime.now(), upload: true) ==
+          null) {
+    return false;
+  }
+  final origin = await readLocalCaptureOriginFrom(store.db);
+  return origin.isKnownGrant &&
+      origin.ownerId == binding.sessionOwnerId &&
+      origin.localDatasetId == binding.local &&
+      origin.datasetKey == binding.dataset &&
+      origin.dbIncarnation == binding.database &&
+      origin.connectionId == binding.context['connection_id'] &&
+      origin.writerEpoch == binding.context['writer_epoch'] &&
+      origin.consentGrantId == binding.context['consent_grant_id'];
 }

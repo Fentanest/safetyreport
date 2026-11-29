@@ -170,6 +170,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   ReconfirmationResult? _pendingReconfirmation;
   bool _pendingOfficialChange = false;
   bool _keptSameAccount = false;
+  bool _finishedOfficialChange = false;
   bool _checkingOfficialChange = false;
   PendingAccountChangeFailure? _changeReadFailure;
   PendingOfficialChangeReview? _changeReview;
@@ -187,7 +188,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         if (_reconfirmationCandidate == null && mounted) {
           try {
             _keptSameAccount = await _reconfirmation!.resumeKeptSameAccount();
-            if (!_keptSameAccount) {
+            _finishedOfficialChange = !_keptSameAccount &&
+                await _reconfirmation!.resumeFinishedOfficialChange();
+            if (!_keptSameAccount && !_finishedOfficialChange) {
               await _readPendingOfficialChange();
             }
           } on FormatException {
@@ -238,6 +241,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _changeReadFailure = PendingAccountChangeFailure.unavailable;
       } else {
         _changeReview = result;
+        if (result?.result is AccountChangeAlreadyCompleted) {
+          await _finishReviewedChange(result!, confirmed: false);
+        }
       }
     } on PendingAccountChangeRejected catch (error) {
       _changeReadFailure = error.failure;
@@ -273,6 +279,48 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
+  Future<void> _finishReviewedChange(
+    PendingOfficialChangeReview review, {required bool confirmed}
+  ) async {
+    final kept = await _reconfirmation!.finishOfficialChange(
+      review, confirmed: confirmed,
+      viewCurrent: () => mounted && identical(_changeReview, review),
+    );
+    if (!mounted) return;
+    if (!kept) {
+      setState(() => _changeReadFailure = PendingAccountChangeFailure.unavailable);
+      return;
+    }
+    await _auth.load();
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement<void, void>(MaterialPageRoute(
+      builder: (_) => const SharingSetupScreen(openNormalSharing: true),
+    ));
+  }
+
+  Future<void> _confirmReviewedChange() async {
+    final review = _changeReview;
+    if (review == null || _checkingOfficialChange) return;
+    setState(() => _checkingOfficialChange = true);
+    try {
+      await _finishReviewedChange(review, confirmed: true);
+    } on PendingAccountChangeRejected catch (error) {
+      if (mounted) setState(() => _changeReadFailure = error.failure);
+    } on Exception {
+      if (mounted) {
+        setState(() => _changeReadFailure = PendingAccountChangeFailure.unavailable);
+      }
+    } finally {
+      if (mounted) setState(() => _checkingOfficialChange = false);
+    }
+  }
+
+  String _maskOfficial(String username) {
+    final letters = username.characters;
+    if (letters.length <= 2) return '***';
+    return '${letters.take(2)}***';
+  }
+
   Widget _buildPendingOfficialChange() {
     final review = _changeReview?.result;
     final message = switch ((_changeReadFailure, review)) {
@@ -285,12 +333,17 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       (_, AccountChangeAlreadyCompleted()) =>
         '이전 계정으로 공유한 신고는 이미 정리됐어요.',
       (_, AccountChangeReady()) =>
-        '이전 계정으로 지도에 공유한 신고와 공유 연결을 확인했어요.',
+        '이전 계정으로 지도에 공유한 신고를 지우고 그 계정의 공유 연결을 해제해요. 휴대폰에 저장된 신고와 지금 계정의 자료는 그대로 남아요.',
       _ => '이전에 사용한 지도 공유 기록을 확인해 주세요.',
     };
     final retry = _changeReadFailure == PendingAccountChangeFailure.unavailable;
     final canCheck = (review == null && _changeReadFailure == null) || retry;
     final sameAccount = review is SameAccountReady && _changeReadFailure == null;
+    final canFinish = review is AccountChangeReady && _changeReadFailure == null;
+    final otherWriters = review is AccountChangeReady
+        ? review.activeWriters.where((writer) =>
+            writer.connectionId != _changeReview!.source.source.context['connection_id'])
+        : const <AccountChangeWriter>[];
     return Scaffold(
       appBar: AppBar(title: const Text('안전신문고 계정 변경 마무리')),
       body: SafeArea(
@@ -298,6 +351,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           padding: const EdgeInsets.all(24),
           children: [
             Text(message),
+            if (canFinish) ...[
+              const SizedBox(height: 12),
+              const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.'),
+              Text('지금 아이디 ${_maskOfficial(_changeReview!.currentOfficialUsername)}'),
+              for (final writer in otherWriters)
+                Text('다른 휴대폰(${writer.deviceLabel})에서 이전 계정 공유가 켜져 있어요. 마무리하면 그 공유도 멈춰요.'),
+            ],
             const SizedBox(height: 16),
             if (_checkingOfficialChange)
               const LinearProgressIndicator()
@@ -310,10 +370,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               FilledButton(
                 onPressed: _keepPendingSameAccount,
                 child: const Text('이 계정으로 계속하기'),
+              )
+            else if (canFinish)
+              FilledButton(
+                onPressed: _confirmReviewedChange,
+                child: const Text('마무리하고 공유 계속하기'),
               ),
             TextButton(
               onPressed: () => Navigator.maybePop(context),
-              child: Text(canCheck || sameAccount ? '나중에' : '닫기'),
+              child: Text(canCheck || sameAccount || canFinish ? '나중에' : '닫기'),
             ),
           ],
         ),
@@ -1198,7 +1263,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
-      final pending = widget.openNormalSharing || _keptSameAccount
+      final pending = widget.openNormalSharing || _keptSameAccount || _finishedOfficialChange
           ? null
           : await gate.continuePendingReconfirmation();
       if (pending != null && pending.outcome != ReconfirmationOutcome.saved) {
@@ -1260,7 +1325,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       // Register/rebind can succeed after status was read. Get a status
       // observation of the active connection before recording its grant.
       if (widget.recordConsent == null && !gate.hasConfirmedCaptureWriter) {
-        final confirmed = await gate.refreshAfterChange();
+        final confirmed = await gate.refreshForSharingStart();
         if (!await _bindingCurrent() || !mounted || flow != _flowId) return;
         if (!confirmed || !gate.hasConfirmedCaptureWriter || !gate.canEnter ||
             gate.writerConnectionDelayed || gate.writerConnectionBlockCode != null ||

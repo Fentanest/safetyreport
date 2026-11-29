@@ -274,3 +274,22 @@ ownership. The ordinary intake catalog and native original pin remain fixed.
 The record alone supplies no data-collection or upload proof. After binding,
 the ordinary gate still checks writer, grant and current consent. Connection
 replacement remains a separate sharing-start choice.
+
+## Confirmed cleanup of a different official account
+
+A separate install-sealed state records the exact conditional server request,
+the original fence/receipts and old journal scope, and the result of the
+previous-account cleanup. A prepared state preserves the operation ID for
+lookup after response loss. Server execution is never retried from a stored
+prepared state without looking up that operation. A same-account receipt is
+outside this schema.
+
+If the conditional server receipt matches, the SQLite application blocks only
+the proven previous-account journal and outbox, clears its manifest records,
+rotates that local dataset once, and retires the old capture origin. The old
+scope and original receipts stay byte-exact. The applied state is durable
+before the conditional removal of the old connection secret. A replacement
+secret is preserved. A completed state can participate in D370 and first-login
+binding after verifying the same original files, owner and server receipt.
+The completed state is no substitute for an ordinary sharing start and a
+fresh writer and capture proof.

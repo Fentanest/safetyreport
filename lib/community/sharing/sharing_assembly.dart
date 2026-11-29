@@ -9,7 +9,7 @@
 library;
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
+import 'package:sqflite/sqflite.dart' show DatabaseExecutor, Transaction;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'dart:convert';
@@ -738,6 +738,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
         return CaptureOriginRecordResult.refused;
       }
     } else if (previous != null &&
+        !(replaceUnboundOrigin && previous.kind == LocalCaptureOriginKind.none) &&
         (!known ||
             previous.consentGrantId != grantId ||
             previous.contributorFingerprint != fingerprint)) {
@@ -815,13 +816,14 @@ Future<void> bumpSharingRevocation({
     } on CaptureOriginRecordCorrupt {
       next = at.millisecondsSinceEpoch;
     }
-    await store.setMeta(
-      localCaptureOriginMetaKey,
-      jsonEncode({
-        'revocation_revision': next,
-        'revoked_at': at.toIso8601String(),
-      }),
-      tx,
-    );
+    await writeSharingRevocationIn(store, tx, next, at);
   });
 }
+
+Future<void> writeSharingRevocationIn(
+  CommunityStore store, Transaction tx, int next, DateTime at,
+) => store.setMeta(
+  localCaptureOriginMetaKey,
+  jsonEncode({'revocation_revision': next, 'revoked_at': at.toUtc().toIso8601String()}),
+  tx,
+);

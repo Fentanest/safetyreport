@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/auth/same_account_resolution.dart';
+import 'package:safetyreport/community/auth/official_account_change_completion.dart';
 import 'package:safetyreport/community/gate/account_change_contract.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
@@ -72,6 +73,8 @@ import 'package:safetyreport/screens/sharing_reconfirmation_view.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/app_version.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -141,11 +144,14 @@ class _BlankTileProvider extends TileProvider {
 }
 
 class _D422ReportProvider extends ReportProvider {
+  _D422ReportProvider({this.username = D422HostFixture.user});
+  final String username;
+
   @override
   AppMode get appMode => AppMode.standalone;
 
   @override
-  String get standaloneUsername => D422HostFixture.user;
+  String get standaloneUsername => username;
 }
 
 class _D422FixturePaths extends PathProviderPlatform {
@@ -400,6 +406,10 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 actual change local commit interrupted', false, false, false, null, null, null, null),
+    ('D422 actual change explicitly confirmed', false, false, false, null, null, null, null),
+    ('D422 actual change lost finish response', false, false, false, null, null, null, null),
+    ('D422 actual change already completed', false, false, false, null, null, null, null),
     ('D422 K20 same account three observations', false, false, false, null, null, null, null),
     ('D422 K20 same account two observations', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
@@ -484,6 +494,7 @@ void main() {
         step,
       ),
   ]) {
+    final actualChange = flow.startsWith('D422 actual change');
     final liveContext = flow.startsWith('D422 S20');
     final reportedS20 = flow.startsWith('D422 S20 live context');
     final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
@@ -559,7 +570,7 @@ void main() {
         'meta',
         where: "key IN ('creation_receipt','db_incarnation')",
       );
-      if (!reportedS20 && !flow.startsWith('D422 K20')) {
+      if (!reportedS20 && !actualChange && !flow.startsWith('D422 K20')) {
         await shared.insert('meta', {'key': 'db_incarnation', 'value': _d});
       }
       await shared.insert('meta', {
@@ -703,7 +714,7 @@ void main() {
 
       await startupF6();
       final base = host.directory.path;
-      if (continueInPlace || flow.startsWith('D422 K20')) {
+      if (continueInPlace || actualChange || flow.startsWith('D422 K20')) {
         final previous = PathProviderPlatform.instance;
         PathProviderPlatform.instance = _D422FixturePaths(base);
         addTearDown(() => PathProviderPlatform.instance = previous);
@@ -830,7 +841,9 @@ void main() {
         expect(pre.ownerEvidence, isNull);
         expect(await store.meta(reconfirmationKey), isNull);
         expect(d422.requests, isEmpty);
-        final provider = _D422ReportProvider();
+        final provider = _D422ReportProvider(
+          username: actualChange ? 'new_fixture' : D422HostFixture.user,
+        );
         addTearDown(provider.dispose);
         final portalRequests = <http.Request>[];
         StandaloneApiService.httpClientFactoryForTest = () =>
@@ -931,6 +944,264 @@ void main() {
           checkDataOwner: (_) async => 'ok',
         );
 
+        if (actualChange) {
+          final username = provider.standaloneUsername;
+          final nextDataset = datasetKeyForOfficialId(username);
+          await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+          await d422.storage.write(key: StandaloneAuthService.sessionStorageKey,
+            value: OfficialSession(
+              username: username, epoch: 'fixture-epoch', token: 'fixture',
+              cookies: const {'JSESSIONID': 'fixture'},
+            ).encode(),
+          );
+          final fence = jsonDecode(rawFence!) as Map;
+          fence['target_digest'] = sha256.convert(utf8.encode(username)).toString();
+          final original = jsonEncode(fence);
+          await store.setMeta(reconfirmationFenceKey, original);
+          await store.setMeta('access_explicit_denial_v1', 'reauth_required');
+          await store.db.update('context', {'inactive_reason': 'dataset_change'});
+          final oldLocal = await store.localDatasetId();
+          final oldCapture = jsonEncode(
+            d422.s20CaptureOrigin(null, oldLocal)
+              ..remove('connection_id')..remove('writer_epoch'),
+          );
+          await store.setMeta('sharing_capture_origin_v1', oldCapture);
+          await store.db.insert('server_completed', {
+            'dataset_key': d422.dataset, 'key_prefix': 'old', 'fetched_at': D422HostFixture.at,
+          });
+          await store.db.insert('server_completed', {
+            'dataset_key': nextDataset, 'key_prefix': 'new', 'fetched_at': D422HostFixture.at,
+          });
+          final personalBefore = await DatabaseFiles.hash(File(personalPath));
+          final gate = makeGate();
+          CommunityWiring.gate = gate;
+          AuthControlWiring.invoker = host.invoke;
+          AuthControlWiring.legacyOwnerIntake = owner;
+          AuthControlSharing.bind(
+            service: d422, mayQueryServer: () async => true,
+            isSharingActive: () async => true,
+          );
+          registerM1fAuthProduct(openStore: () async => store);
+          var disposed = false;
+          addTearDown(() {
+            if (!disposed) gate.dispose();
+            CommunityWiring.gate = null;
+            AuthControlSharing.unbind();
+            AuthControlWiring.invoker = null;
+            AuthControlWiring.legacyOwnerIntake = null;
+            AuthCommitFenceBindings.productBootstrap = null;
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+          });
+          final loseResponse = flow.endsWith('lost finish response');
+          final needsFinish = !flow.endsWith('already completed');
+          final cutAfterSql = flow.endsWith('local commit interrupted');
+          String? replacementSecret;
+          String? localAfterCut;
+          final operationIds = <String>[];
+          var finishes = 0;
+          var serverDone = !needsFinish;
+          String? deletionAt;
+          d422.accountChangeRoute = (request) async {
+            final body = jsonDecode(request.body) as Map;
+            final previous = body['previous'] as List;
+            final isFinish = request.url.path.endsWith('finish');
+            expect(previous, [{
+              'connection_id': D422HostFixture.connection, 'dataset_key': d422.dataset,
+            }]);
+            expect(body['current_dataset_key'], nextDataset);
+            expect(body['protocol'], isFinish ? 1 : 2);
+            operationIds.add(body['operation_id'] as String);
+            Map<String, Object?> receipt() => {
+              'operation_id': body['operation_id'],
+              'pending_digest': body['pending_digest'],
+              'current_dataset_key': nextDataset,
+              'previous': previous,
+              'completed_at': deletionAt,
+              'evidence': {
+                'kind': needsFinish ? 'operation' : 'prior_deletion',
+                'deletions': [{
+                  'dataset_key': d422.dataset, 'deletion_id': _d,
+                  'deleted_at': deletionAt,
+                }],
+              },
+            };
+            if (isFinish) {
+              expect(body['confirmed'], isTrue);
+              expect(body['confirmation_token'], isA<String>());
+              finishes++;
+              serverDone = true;
+              deletionAt = DateTime.now().toUtc().toIso8601String();
+              if (loseResponse) throw http.ClientException('response lost');
+              return http.Response(jsonEncode({
+                'protocol': 1, 'state': 'completed', 'receipt': receipt(),
+              }), 200, headers: const {'content-type': 'application/json; charset=utf-8'});
+            }
+            final checked = DateTime.now().toUtc();
+            final expires = (checked.millisecondsSinceEpoch ~/ 1000) + 300;
+            deletionAt ??= checked.subtract(const Duration(seconds: 1)).toIso8601String();
+            final Map<String, Object?> result = serverDone
+                ? {
+                  'state': 'already_completed',
+                  'receipt': receipt(),
+                }
+                : {
+                  'state': 'ready',
+                  'expires_at': DateTime.fromMillisecondsSinceEpoch(expires * 1000, isUtc: true).toIso8601String(),
+                  'confirmation_token': '$expires.${'a' * 64}',
+                  'impact': {'dataset_key': d422.dataset, 'binding_revision': _d,
+                    'deleted_reports': 1, 'active_writers': <Object>[]},
+                };
+            return http.Response(jsonEncode({
+              'protocol': 2, 'checked_at': checked.toIso8601String(), ...result,
+            }), 200, headers: const {'content-type': 'application/json; charset=utf-8'});
+          };
+          Future<PendingOfficialChangeReview> lookup() async =>
+              (await confirmationFlow.checkPendingOfficialChange(
+                viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
+              ))!;
+          var reviewed = await lookup();
+          if (needsFinish) {
+            expect(reviewed.result, isA<AccountChangeReady>());
+            expect(await confirmationFlow.finishOfficialChange(
+              reviewed, viewCurrent: () => true, confirmed: false,
+            ), isFalse);
+            expect(await store.meta(officialAccountChangeCompletionKey), isNull);
+            expect(finishes, 0);
+            await LocalDbService.closeDb();
+            await CommunityStore.closeForTest(path);
+            if (loseResponse) {
+              await expectLater(
+                confirmationFlow.finishOfficialChange(reviewed,
+                  viewCurrent: () => true, confirmed: true),
+                throwsA(isA<CommunityAccountError>()),
+              );
+              store = await CommunityStore.open(path: path, scopeRoot: scope);
+              expect(await store.localDatasetId(), oldLocal);
+              expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+              expect(OfficialAccountChangeCompletion.parse(
+                (await store.meta(officialAccountChangeCompletionKey))!,
+              ).phase, OfficialAccountCompletionPhase.prepared);
+              expect(finishes, 1);
+              reviewed = await lookup();
+            } else if (cutAfterSql) {
+              d422.storage.stopBeforeConnectionRemoval = true;
+              await expectLater(
+                confirmationFlow.finishOfficialChange(reviewed,
+                  viewCurrent: () => true, confirmed: true),
+                throwsStateError,
+              );
+              store = await CommunityStore.open(path: path, scopeRoot: scope);
+              final applied = OfficialAccountChangeCompletion.parse(
+                (await store.meta(officialAccountChangeCompletionKey))!,
+              );
+              expect(applied.phase, OfficialAccountCompletionPhase.applied);
+              localAfterCut = await store.localDatasetId();
+              expect(localAfterCut, isNot(oldLocal));
+              expect(finishes, 1);
+              replacementSecret = jsonEncode({
+                'v': 1, 'connection_id': _d, 'connection_secret': 'new-synthetic',
+                'dataset_key': nextDataset, 'project_namespace': d422.namespace,
+                'writer_epoch': 19,
+              });
+              await d422.storage.write(key: 'community_connection_v1', value: replacementSecret);
+              await CommunityStore.closeForTest(path);
+              await restart();
+              await host.command({'op': 'storage_attach'});
+              await startupF6();
+              AuthControlWiring.invoker = host.invoke;
+              store = await CommunityStore.open(path: path, scopeRoot: scope);
+              gate.dispose();
+              disposed = true;
+              CommunityWiring.gate = null;
+              expect(await confirmationFlow.resumeFinishedOfficialChange(), isTrue);
+              expect(await store.localDatasetId(), localAfterCut);
+              expect(finishes, 1);
+            } else {
+              expect(await confirmationFlow.finishOfficialChange(reviewed,
+                viewCurrent: () => true, confirmed: true), isTrue);
+            }
+          }
+          if (!needsFinish || loseResponse) {
+            expect(reviewed.result, isA<AccountChangeAlreadyCompleted>());
+            await LocalDbService.closeDb();
+            await CommunityStore.closeForTest(path);
+            expect(await confirmationFlow.finishOfficialChange(reviewed,
+              viewCurrent: () => true, confirmed: false), isTrue);
+          }
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          final complete = OfficialAccountChangeCompletion.parse(
+            (await store.meta(officialAccountChangeCompletionKey))!,
+          );
+          expect(complete.phase, OfficialAccountCompletionPhase.completed);
+          expect(await store.localDatasetId(), isNot(oldLocal));
+          final journal = await store.db.query('source_journal');
+          expect(journal.single['blocked_reason'], 'deleted_by_user');
+          expect((await store.db.query('server_completed')).single['dataset_key'], nextDataset);
+          expect(await store.meta(reconfirmationFenceKey), original);
+          expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+          expect(await DatabaseFiles.hash(File(personalPath)), personalBefore);
+          expect(await d422.storage.read(key: 'community_connection_v1'),
+            replacementSecret);
+          expect((await readLocalCaptureOriginFrom(store.db)).isKnownGrant, isFalse);
+          expect(operationIds.toSet(), hasLength(1));
+          expect(finishes, needsFinish ? 1 : 0);
+          expect(await SharingWorkAdmission.read(store), isNull);
+          if (!disposed) {
+            gate.dispose();
+            disposed = true;
+            CommunityWiring.gate = null;
+            final first = await owner.read(path);
+            expect(first.d370Reads['personalAccountChangePending']!.name, 'absent');
+            expect(first.ownerEvidence, isNotNull);
+            expect(await confirmationFlow.resumeFinishedOfficialChange(), isTrue);
+          }
+          expect((await client.status()).data['boundDbUuid'], isNotNull);
+          expect((await d422.auth.externalAuthSession())?.loginInstance, isNotNull);
+          expect(await SharingWorkAdmission.read(
+            store, foreground: true, startSameAccountSharing: true,
+          ), isNotNull);
+
+          if (!loseResponse && !cutAfterSql && needsFinish) {
+            final nextGate = CommunityGate(
+              config: d422.config, auth: d422.auth, store: store,
+              httpClient: d422.client, configStatus: () => 'ok', appMode: () => 'standalone',
+              officialAccountId: () async => username, checkDataOwner: (_) async => 'ok',
+              deviceLabel: () => '시험 휴대폰', mayQuerySharingOverride: () async => true,
+            );
+            addTearDown(nextGate.dispose);
+            await nextGate.refreshNow();
+            expect(await store.activeContext(), isNull);
+            d422.statusWithoutConnection = true;
+            const nextConnection = '70000000-0000-4000-8000-000000000022';
+            final registrations = <bool>[];
+            d422.connectionRegistration = (request) async {
+              final body = jsonDecode(request.body) as Map;
+              expect(body['dataset_key'], nextDataset);
+              registrations.add(body['takeover'] as bool);
+              d422.statusWithoutConnection = false;
+              d422.respondingConnection = nextConnection;
+              d422.respondingEpoch = 7;
+              d422.respondingDataset = nextDataset;
+              return http.Response(jsonEncode({
+                'connection_id': nextConnection, 'writer_epoch': 7,
+              }), 200);
+            };
+            expect(await nextGate.refreshForSharingStart(), isTrue);
+            if (!nextGate.hasConfirmedCaptureWriter) {
+              expect(await nextGate.refreshForSharingStart(), isTrue);
+            }
+            expect(registrations, [false]);
+            expect(nextGate.hasConfirmedCaptureWriter, isTrue);
+            final origin = await readLocalCaptureOriginFrom(store.db);
+            expect(origin.connectionId, nextConnection);
+            expect(origin.datasetKey, nextDataset);
+            expect(await SharingWorkAdmission.read(store), isNotNull);
+            expect(await store.meta(reconfirmationFenceKey), original);
+          }
+          return;
+        }
+
         if (flow.startsWith('D422 K20')) {
           final fence = jsonDecode(rawFence!) as Map;
           final scopes = fence['remote_scopes'] as List;
@@ -1004,7 +1275,7 @@ void main() {
             ownerId: D422HostFixture.owner, sessionId: D422HostFixture.sid,
           );
           var lookups = 0;
-          d422.accountChangeLookup = (req) async {
+          d422.accountChangeRoute = (req) async {
             lookups++;
             final body = jsonDecode(req.body) as Map;
             final previous = body['previous'] as List;
@@ -1068,6 +1339,7 @@ void main() {
           final stored = (await store.meta(sameAccountResolutionKey))!;
           final kept = SameAccountResolution.parse(stored);
           expect(await kept.verify(), isTrue);
+          expect(() => OfficialAccountChangeCompletion.parse(stored), throwsFormatException);
           expect(await store.meta(reconfirmationFenceKey), storedFence);
           for (final entry in receipts.entries) {
             expect(await store.meta(entry.key), entry.value);
