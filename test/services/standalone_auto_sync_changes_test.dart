@@ -33,6 +33,7 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/capture_judge.dart';
+import '../community/sharing_fixture.dart' show seedBoundWriterAuthority;
 
 const _number = 'SPP-2610-0000020';
 const _id = 'DIAG20';
@@ -641,6 +642,7 @@ void main() {
         fingerprint = normalContributor(owner);
         await prefs.setBool('sharing_selected_v1', true);
         await store.setMeta('db_incarnation', 'notification-db');
+        await seedBoundWriterAuthority(store, owner: owner, login: 'same-login');
         await store.setContext({
           'contributor_fingerprint': fingerprint,
           'dataset_key': 'ds1',

@@ -284,7 +284,10 @@ success replaces the generation, and completed work retains its receipt and
 retry identifiers. A local probe loser may record a wait bound to the observed
 generation, which the already-running probe can settle. An actual failure
 advances the generation. A durable server deadline remains authoritative.
-An inconclusive check on an unbound store adds no post-binding metadata.
+Status generations are written only when a stable auth authority is bound to
+the same database incarnation. A legacy connection row and incarnation can
+exist before adoption and confer no authority to write this key. Legacy
+adoption and its bootstrap inventory still read the original footprint.
 
 For D422, [`status-verification-meta.json`](status-verification-meta.json)
 classifies these exact rows as operational state. D422 checks the stored

@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/status_verification.dart';
+import 'sharing_fixture.dart' show seedBoundWriterAuthority;
 import 'uploader_test.dart' as u;
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
@@ -86,6 +87,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     store = await u.openStore();
     await store.setMeta('db_incarnation', 'synthetic-db');
+    await seedBoundWriterAuthority(store, login: 'synthetic-login-1');
     prefs = await SharedPreferences.getInstance();
     evidence = AccessEvidence(store, prefs);
     binding = AccessBinding(
@@ -168,6 +170,28 @@ void main() {
     expect(await evidence.markStatusUnknown(attempt), same(attempt));
     expect(await store.meta(statusVerificationKey), isNull);
   });
+
+  test('legacy success without bound authority does not create a status generation', () async {
+    await store.db.delete('auth_authority');
+    expect(await confirm(), isTrue);
+    expect(await store.meta(statusVerificationKey), isNull);
+  });
+
+  for (final (state, row) in [
+    ('different database', {'db_incarnation': 'another-db'}),
+    ('logged out', {
+      'phase': 'logged_out', 'owner_id': null, 'login_instance': null,
+    }),
+  ]) {
+    test('$state authority cannot publish a status generation', () async {
+      await store.db.update('auth_authority', row);
+      final attempt = await evidence.begin();
+      expect(await evidence.markStatusUnknown(attempt), same(attempt));
+      expect(await store.meta(statusVerificationKey), isNull);
+      expect(await confirm(), isTrue);
+      expect(await store.meta(statusVerificationKey), isNull);
+    });
+  }
 
   test('a probe loser closes cached sending without fencing the live winner', () async {
     expect(await confirm(), isTrue);

@@ -25,6 +25,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 
 import 'fake_account.dart';
 import 'fixed_random.dart';
+import 'sharing_fixture.dart' show seedBoundWriterAuthority;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -196,6 +197,7 @@ void main() {
         'consent_grant_id': 'fixture',
       });
       await store.setMeta('db_incarnation', 'fixture-bound-db');
+      await seedBoundWriterAuthority(store);
       final active = await store.activeContext();
       final logs = <String>[];
       final sink = RuntimeDiagnostics.sink;

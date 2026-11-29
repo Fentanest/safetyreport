@@ -280,8 +280,9 @@ void main() {
     final verification = (jsonDecode(File(
       '$root/contracts/campaign-control-v2/status-verification-meta.json',
     ).readAsStringSync()) as Map)['keys'] as Map;
-    // Every entry in this registry needs explicit D422 intake coverage.
-    // intake_test exercises the actual reader with this exact key.
+    // Add a key here only with all three probes. The adoption intake test
+    // sends actual transient status failures through the writer, then reads
+    // both adoption and bootstrap. The D422 intake test checks all its formats.
     expect(verification.keys, unorderedEquals([statusVerificationKey]));
     final observedVerification = <String>{};
     final configuration = File('$root/.dart_tool/package_config.json');
@@ -350,6 +351,11 @@ void main() {
           if (verification[key] case final Map keyRecord) {
             expect(keyRecord['intake'], 'd422-operational-only');
             expect(keyRecord['baseline'], 'excluded');
+            expect(keyRecord['readers'], {
+              'legacy-adoption': 'absent-before-bound-authority',
+              'bootstrap': 'absent-before-bound-authority',
+              'd422': 'accepts-operational-state',
+            });
             expect(keyRecord['formats'], [
               'pending:<uuid>', 'confirmed:<uuid>', 'probe-wait:<observed>',
             ]);

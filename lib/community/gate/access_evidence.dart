@@ -11,6 +11,7 @@ import '../../services/community_auth_service.dart';
 import '../../services/community_auth_config.dart';
 import '../../services/local_db_service.dart';
 import '../community_store.dart';
+import '../auth/auth_commit_fence.dart';
 import '../update_requirement.dart';
 import '../client_notice.dart';
 import 'status_verification.dart';
@@ -312,6 +313,14 @@ class AccessEvidence {
     );
   }
 
+  Future<bool> _statusAuthorityBound(Transaction tx, String? database) async {
+    if (database == null || database.isEmpty) return false;
+    final authority = await AuthCommitFence(
+      store: store, dbUuid: database,
+    ).readAuthority(tx);
+    return authority?.phase == AuthPhase.stable && authority?.dbUuid == database;
+  }
+
   /// Compare the decision and the prior proof before recording an inconclusive
   /// check. A late failure cannot replace an intervening successful status.
   Future<AccessAttempt?> markStatusUnknown(
@@ -339,11 +348,11 @@ class AccessEvidence {
         return null;
       }
       final context = await store.context(tx);
-      if (attempt.database == null ||
-          context?['connection_id'] == null ||
-          context?['consent_grant_id'] == null) {
-        // A store without an established writer already fails send admission.
-        // Do not add post-binding metadata to its original intake evidence.
+      if (context?['connection_id'] == null ||
+          context?['consent_grant_id'] == null ||
+          !await _statusAuthorityBound(tx, attempt.database)) {
+        // Old writers can have an incarnation and connection before adoption.
+        // Their send path already requires authority, and intake owns their SQL footprint.
         return attempt;
       }
       final generation = probeWait
@@ -492,9 +501,11 @@ class AccessEvidence {
 
       if (!await guard() || !await current() || !await guard()) return false;
       await verifySql?.call(tx);
+      final trackLiveStatus = uploadVerified &&
+          liveStatus &&
+          await _statusAuthorityBound(tx, attempt.database);
       if (restoreCloudContext &&
-          (!uploadVerified ||
-              !liveStatus ||
+          (!trackLiveStatus ||
               migration ||
               verifySql == null ||
               !statusVerificationPending(attempt.statusGeneration) ||
@@ -503,8 +514,7 @@ class AccessEvidence {
         return false;
       }
       final verification = await store.meta(statusVerificationKey, tx);
-      if (!(uploadVerified && liveStatus) &&
-          statusVerificationPending(verification)) {
+      if (!trackLiveStatus && statusVerificationPending(verification)) {
         return false;
       }
       final cloud = CloudAvailability.shared;
@@ -658,7 +668,7 @@ class AccessEvidence {
             whereArgs: ['offline_capture'],
           );
         }
-        if (uploadVerified && liveStatus) {
+        if (trackLiveStatus) {
           await store.setMeta(
             statusVerificationKey,
             'confirmed:${newUuidV4()}',

@@ -3169,6 +3169,17 @@ void main() {
             final lastProof = prefs.getString(processingIdentityKey)!;
             final oldSnapshot = (await store.meta('offline_capture'))!;
             final before = d422.requests.length;
+            for (final key in ['reconfirmation_id', 'reconfirmation_denial']) {
+              final proof = AccessEvidence.decode(lastProof)!;
+              expect(proof['upload_verified'], isTrue);
+              expect(proof.remove(key), isNotNull);
+              await prefs.setString(processingIdentityKey, jsonEncode(proof));
+              expect(await dispatchFixedBackgroundTask(
+                communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+              ), 'deferred', reason: key);
+              expect(d422.requests, hasLength(before), reason: key);
+              expect(await store.activeContext(), isNull, reason: key);
+            }
             final incomplete = AccessEvidence.decode(lastProof)!;
             expect(incomplete['reconfirmation_id'], approval.record.confirmationId);
             incomplete['upload_verified'] = false;

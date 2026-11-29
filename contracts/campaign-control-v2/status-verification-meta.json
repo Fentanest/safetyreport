@@ -5,6 +5,11 @@
       "writer": "lib/community/gate/access_evidence.dart",
       "intake": "d422-operational-only",
       "baseline": "excluded",
+      "readers": {
+        "legacy-adoption": "absent-before-bound-authority",
+        "bootstrap": "absent-before-bound-authority",
+        "d422": "accepts-operational-state"
+      },
       "formats": ["pending:<uuid>", "confirmed:<uuid>", "probe-wait:<observed>"]
     }
   }

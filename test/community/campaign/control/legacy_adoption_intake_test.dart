@@ -6,6 +6,11 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
@@ -28,6 +33,8 @@ import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../../sharing_fixture.dart';
+import '../../upload_background_test.dart' show Tokens;
 import '../../../support/auth_protocol_adapter.dart';
 
 const _kept = '66666666-6666-4666-8666-666666666666';
@@ -500,6 +507,74 @@ void main() {
         same.producerInventory.writers,
       );
     });
+
+    for (final failure in ['token', 'network', 'http-503']) {
+      test('pre-adoption status writer leaves D370 and bootstrap readable after $failure', () async {
+        final path = await original();
+        await markSameOwner();
+        await writeMeta(path, {...writerMeta, 'db_incarnation': newUuidV4()});
+        final db = await databaseFactory.openDatabase(path);
+        await db.insert('leases', (writerVectors['lease'] as Map).cast());
+        await db.update('context', {
+          'state': 'active',
+          'inactive_reason': null,
+          'contributor_fingerprint': normalContributor(owner),
+          'dataset_key': dataset,
+          'connection_id': newUuidV4(),
+          'consent_grant_id': newUuidV4(),
+          'writer_epoch': 1,
+          'verified_at': isoUtc(DateTime.utc(2026, 11, 26)),
+        });
+        await db.close();
+        FlutterSecureStorage.setMockInitialValues({
+          for (final e in (writerVectors['secure'] as Map).entries)
+            e.key as String: e.value is String
+                ? e.value as String
+                : jsonEncode(e.value),
+        });
+        expect(judge(await android(path)), isA<LegacyAdoptionAccepted>());
+        expect((await inspectWriters(path)).inventoryUnclassified.state,
+            BootstrapItemState.absent);
+
+        final opened = await databaseFactory.openDatabase(path);
+        final store = CommunityStore.attached(opened);
+        final before = await store.context();
+        var requests = 0;
+        String? marker;
+        try {
+          final result = await refreshGateHeadless(
+            store,
+            sharing: AllowedSharing(),
+            config: config,
+            tokens: Tokens(failure == 'token'
+                ? const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable)
+                : const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic')),
+            client: CommunityAccountClient(
+              supabaseUrl: config.supabaseUrl,
+              publishableKey: config.publishableKey,
+              client: MockClient((_) async {
+                requests++;
+                if (failure == 'network') throw const SocketException('offline');
+                return http.Response('{"error":{"code":"busy","retryable":true}}', 503);
+              }),
+            ),
+          );
+          expect(result, HeadlessGate.transient);
+          expect(requests, failure == 'token' ? 0 : 1);
+          expect(await store.context(), before);
+          marker = await store.meta(statusVerificationKey);
+        } finally {
+          await opened.close();
+        }
+
+        final adoption = judge(await android(path));
+        final bootstrap = await inspectWriters(path);
+        expect(
+          (marker, adoption is LegacyAdoptionAccepted, bootstrap.inventoryUnclassified.state),
+          (null, true, BootstrapItemState.absent),
+        );
+      });
+    }
 
     test(
       'status run alone is neutral and fingerprint-less activation is positive',

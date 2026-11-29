@@ -30,6 +30,9 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 
 final _dataset = 'd' * 64;
 const connectionId = '11111111-2222-4333-8444-555555555555';
@@ -68,6 +71,26 @@ class Tokens implements CommunityTokenSource {
       result;
 }
 
+class _ChangingWriterAuth extends BoundWriterAuthFixture {
+  _ChangingWriterAuth() : super(fingerprint: 'fp1');
+
+  int revision = 0;
+  @override
+  int get accountIdentityRevision => revision;
+
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async =>
+      ExternalAuthSession(
+        ownerId: 'fixture-owner',
+        loginInstance: revision == 0 ? 'fixture-login' : 'new-fixture-login',
+        usable: true,
+      );
+
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
+      const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic');
+}
+
 class CountingUploader extends CommunityUploader {
   CountingUploader(this.onRun)
     : super(sharing: AllowedSharing(),
@@ -91,6 +114,7 @@ class CountingUploader extends CommunityUploader {
 
 void main() {
   sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
   final config = CommunityAuthConfig.validate(
     url: 'https://proj.supabase.test',
     key: 'sb_publishable_test',
@@ -448,6 +472,7 @@ void main() {
         await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
         await prefs.setString(AppPrefsKeys.standaloneUsername, username);
         await store.setMeta('local_dataset_id', 'synthetic-local');
+        await seedBoundWriterAuthority(store);
         await store.db.update('context', {'dataset_key': dataset});
         FlutterSecureStorage.setMockInitialValues({
           'community_connection_v1': jsonEncode({
@@ -551,6 +576,7 @@ void main() {
         '${failPublishing ? "proof publication fails" : "local binding is missing"}',
         () async {
           await store.setMeta('local_dataset_id', 'synthetic-local');
+          await seedBoundWriterAuthority(store);
           await ConsentHistory(store).pauseCapture('fp1', _dataset);
           await store.deactivateContext('cloud_unavailable');
           final inactive = await store.context();
@@ -578,6 +604,92 @@ void main() {
           expect(await store.meta('offline_capture'), capture);
           expect(await hasPendingStatusVerification(store.db), isTrue);
           expect(await cache(), isNull);
+        },
+      );
+    }
+
+    for (final changeLogin in [false, true]) {
+      test(
+        'ordinary cloud recovery refuses a new ${changeLogin ? "login" : "stored connection"} during status',
+        () async {
+          const username = 'ordinary-writer';
+          final dataset = datasetKeyForOfficialId(username);
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
+          await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+          await store.setMeta('local_dataset_id', 'synthetic-local');
+          await seedBoundWriterAuthority(store);
+          await store.db.update('context', {'dataset_key': dataset});
+          await ConsentHistory(store).pauseCapture('fp1', dataset);
+          await store.deactivateContext('cloud_unavailable');
+          final inactive = await store.context();
+          final capture = await store.meta('offline_capture');
+          const storage = FlutterSecureStorage();
+          final stored = {
+            'connection_id': connectionId,
+            'dataset_key': dataset,
+            'writer_epoch': 1,
+            'connection_secret': 'old-secret',
+          };
+          await storage.write(key: 'community_connection_v1', value: jsonEncode(stored));
+
+          final previousAuth = CommunityAuthService.instance;
+          final previousCloud = CloudAvailability.shared;
+          final previousPath = await databaseFactory.getDatabasesPath();
+          final auth = _ChangingWriterAuth();
+          final requests = <http.Request>[];
+          await LocalDbService.closeDb();
+          await databaseFactory.setDatabasesPath(dir.path);
+          CommunityAuthService.instance = auth;
+          try {
+            await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, auth.kakaoId!);
+            final account = CommunityAccountClient(
+              supabaseUrl: config.supabaseUrl,
+              publishableKey: config.publishableKey,
+              client: MockClient((request) async {
+                requests.add(request);
+                if (changeLogin) {
+                  auth.revision++;
+                } else {
+                  FlutterSecureStorage.setMockInitialValues({
+                    'community_connection_v1': jsonEncode({
+                      ...stored, 'connection_secret': 'new-secret',
+                    }),
+                  });
+                }
+                return http.Response.bytes(utf8.encode(jsonEncode({
+                  ...status(),
+                  'official_account': {'dataset_key': dataset},
+                })), 200);
+              }),
+            );
+            final observations = <HeadlessObservation>[];
+            expect(await refreshGateHeadless(
+              store,
+              sharing: AllowedSharing(),
+              config: config,
+              client: account,
+              secureStorage: storage,
+              observe: observations.add,
+            ), HeadlessGate.blocked);
+            expect(requests, hasLength(1));
+            expect(requests.single.url.path, endsWith('/status'));
+            expect(jsonDecode(requests.single.body)['connection_id'], connectionId);
+            expect(observations.single.httpStatus, 200);
+            expect(observations.single.actualHttp, isTrue);
+            expect(await store.context(), inactive);
+            expect(await store.meta('offline_capture'), capture);
+            expect(await hasPendingStatusVerification(store.db), isTrue);
+            expect(await cache(), isNull);
+            expect(prefs.getString(processingIdentityKey), isNull);
+          } finally {
+            final cloud = CloudAvailability.shared;
+            if (!identical(cloud, previousCloud)) cloud?.dispose();
+            CloudAvailability.shared = previousCloud;
+            CommunityAuthService.instance = previousAuth;
+            await LocalDbService.closeDb();
+            await databaseFactory.setDatabasesPath(previousPath);
+          }
         },
       );
     }
