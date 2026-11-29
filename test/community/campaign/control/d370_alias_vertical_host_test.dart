@@ -95,6 +95,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
+
 import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
@@ -191,14 +194,15 @@ class _CutReapprovalPrefs extends InMemorySharedPreferencesStore {
 }
 
 class _D422TestUploader implements CommunityUploader {
-  const _D422TestUploader(this.upload);
+  const _D422TestUploader(this.upload, {this.result});
   final Future<void> Function() upload;
+  final UploadRunResult Function()? result;
 
   @override
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
-    expect(trigger, 'recovery');
+    expect(trigger, result == null ? 'recovery' : anyOf('recovery', 'realtime'));
     await upload();
-    return const UploadRunResult(runId: 'd422-fixture', result: 'sent');
+    return result?.call() ?? const UploadRunResult(runId: 'd422-fixture', result: 'sent');
   }
 
   @override
@@ -426,6 +430,7 @@ void main() {
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     ('D422 S20 maintenance after 271 overwrite', false, false, false, null, null, null, null),
+    ('D422 S20 maintenance screen-off after 271 overwrite', false, false, false, null, null, null, null),
     ('D422 S20 maintenance without prior reapproval', false, false, false, null, null, null, null),
     (
       'D422 S20 open stores through continuation',
@@ -511,6 +516,7 @@ void main() {
     final liveContext = flow.startsWith('D422 S20');
     final maintenance = flow.startsWith('D422 S20 maintenance');
     final after271 = flow.endsWith('271 overwrite');
+    final screenOff = flow.contains('maintenance screen-off');
     final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance;
     final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
     final continueInPlace = flow.endsWith('through continuation');
@@ -683,10 +689,16 @@ void main() {
         return r.containsKey('value') ? r['value'] : r;
       });
       var sequence = 0;
+      final reservations = <String>[];
       Future<void> Function()? afterSessionRead;
       messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
         call,
       ) async {
+        if (screenOff && call.method == 'scheduleWork') {
+          final args = call.arguments as Map;
+          reservations.add(args['unique'] as String);
+          return {'registered': true};
+        }
         if (d422 != null) {
           if (call.method == 'nextSequence') return ++sequence;
           if (call.method == 'sign') {
@@ -3107,6 +3119,243 @@ void main() {
           expect(await reopened.continuePendingReconfirmation(), isNull);
           expect(await confirmationFlow.candidate(), isNull);
           expect(d422.requests, hasLength(ordinaryRestart));
+          if (screenOff) {
+            await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true);
+            void freshEngine() {
+              final old = SharingScope.service;
+              if (old != null) SharingScope.release(old);
+              CloudAvailability.shared?.dispose();
+              CloudAvailability.shared = null;
+              expect(SharingScope.service, isNull);
+            }
+            Future<void> legacyCloudState() async {
+              await ConsentHistory(store).pauseCapture(
+                d422.fingerprint, d422.dataset,
+              );
+              await store.deactivateContext('cloud_unavailable');
+              expect(await store.activeContext(), isNull);
+              expect(await store.meta('offline_capture'), isNotNull);
+              expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            }
+            Future<HeadlessGate> verify(CommunityStore s, SharedPreferences p) =>
+                refreshGateHeadless(
+                  s, sharing: backgroundPrecheckSharing(store: s),
+                  config: d422.config, client: ordinary, prefs: p,
+                );
+
+            final pastProof = AccessEvidence.decode(prefs.getString(processingIdentityKey))!;
+            final pastContext = Map<String, Object?>.from(pastProof['context'] as Map);
+            pastContext['verified_at'] = '2026-11-26T00:00:00.000Z';
+            await prefs.setString(processingIdentityKey,
+                jsonEncode({...pastProof, 'context': pastContext}));
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            await legacyCloudState();
+            reopened = await reopen();
+            freshEngine();
+            final lastProof = prefs.getString(processingIdentityKey)!;
+            final oldSnapshot = (await store.meta('offline_capture'))!;
+            final before = d422.requests.length;
+            final incomplete = AccessEvidence.decode(lastProof)!;
+            incomplete.remove('reconfirmation_id');
+            incomplete['upload_verified'] = false;
+            await prefs.setString(processingIdentityKey, jsonEncode(incomplete));
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(d422.requests, hasLength(before));
+            await prefs.setString(processingIdentityKey, lastProof);
+            await store.setMeta('offline_capture', '{}');
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(d422.requests, hasLength(before));
+            await store.setMeta('offline_capture', oldSnapshot);
+            await store.setMeta('access_explicit_denial_v1', 'consent_revoked');
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(d422.requests, hasLength(before));
+            await store.db.delete('meta', where: 'key=?', whereArgs: ['access_explicit_denial_v1']);
+
+            d422.respondingEpoch++;
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            d422.respondingEpoch--;
+            expect(await store.activeContext(), isNull);
+            expect(reservations, isEmpty);
+
+            const storedConnection = 'community_connection_v1';
+            final connection = (await d422.storage.read(key: storedConnection))!;
+            d422.onStatus = () => d422.storage.write(
+              key: storedConnection,
+              value: jsonEncode({...jsonDecode(connection) as Map, 'connection_secret': 'changed'}),
+            );
+            try {
+              expect(await dispatchFixedBackgroundTask(
+                communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+              ), 'deferred');
+              expect(await store.activeContext(), isNull);
+            } finally {
+              d422.onStatus = null;
+              await d422.storage.write(key: storedConnection, value: connection);
+            }
+
+            final previousPrefs = SharedPreferencesStorePlatform.instance;
+            final interruptedPrefs = _CutReapprovalPrefs(
+              await previousPrefs.getAll(), afterWrite: true,
+            );
+            SharedPreferencesStorePlatform.instance = interruptedPrefs;
+            addTearDown(() => SharedPreferencesStorePlatform.instance = previousPrefs);
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(interruptedPrefs.armed, isFalse);
+            expect(await hasPendingStatusVerification(store.db), isTrue);
+            expect(await store.activeContext(), isNull);
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            expect(await store.meta('offline_capture'), oldSnapshot);
+
+            final query = d422.requests.length;
+            d422.onStatus = () async { expect(await store.activeContext(), isNull); };
+            try {
+              expect(await dispatchFixedBackgroundTask(
+                communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+              ), 'executed');
+            } finally {
+              d422.onStatus = null;
+            }
+            expect(d422.requests.skip(query), [
+              '/auth/v1/user', '/functions/v1/community-account/status',
+            ]);
+            expect(reservations, contains('community-upload-wake-v3'));
+            expect(await store.meta('offline_capture'), isNull);
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+
+            final today = dueKey(DateTime.now().toUtc());
+            final currentContext = (await store.activeContext())!;
+            await store.db.insert('schedule_runs', {
+              'project_namespace': projectNamespace(
+                CommunityAuthConfig.fromEnvironment.supabaseUrl,
+              ),
+              'contributor_fingerprint': d422.fingerprint,
+              'local_dataset_id': await store.localDatasetId(),
+              'writer_epoch': currentContext['writer_epoch'],
+              'schedule_key': today, 'scheduled_date_kst': today,
+              'due_at_utc': isoUtc(DateTime.now()), 'state': 'succeeded',
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000006');
+            await legacyCloudState();
+            freshEngine();
+            final recoveryQuery = d422.requests.length;
+            d422.onStatus = () async { expect(await store.activeContext(), isNull); };
+            final entered = Completer<void>();
+            final allowBatch = Completer<void>();
+            var acked = 0;
+            var finished = false;
+            final run = dispatchFixedBackgroundTask(
+              communityRecoveryTaskName,
+              openStore: () async => store,
+              verifyGate: verify,
+              recoveryCheck: (_, {now}) async => true,
+              upload: (_) async {
+                final service = SharingScope.service;
+                expect(service, isNotNull);
+                expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+                entered.complete();
+                await allowBatch.future;
+                await d422.uploadRetainedSource(
+                  store, reopened, initialOwnership: true, workerSharing: service!,
+                );
+                acked++;
+                return const UploadRunResult(runId: '', result: 'sent', runIdKeyed: false);
+              },
+            ).whenComplete(() => finished = true);
+            try {
+              await Future.any([entered.future, run]);
+              expect(entered.isCompleted, isTrue);
+              expect(finished, isFalse);
+              expect(acked, 0);
+            } finally {
+              allowBatch.complete();
+              d422.onStatus = null;
+            }
+            expect(await run, 'executed');
+            expect(acked, 1);
+            expect(d422.requests.skip(recoveryQuery), [
+              '/auth/v1/user', '/functions/v1/community-account/status',
+            ]);
+            expect(await store.meta(reconfirmationKey), approval.record.encoded);
+            expect(await store.meta(reconfirmationFenceKey), rawFence);
+            expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+            expect(await store.meta('sharing_capture_origin_v1'), origin);
+            expect(await store.meta('access_denial_revision_v1'), revision);
+            expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+            expect(await hasPendingStatusVerification(store.db), isFalse);
+            await legacyCloudState();
+            reopened = await reopen();
+            // A fresh process binds cloud bookkeeping to its own open store.
+            final oldCloud = CloudAvailability.shared;
+            CloudAvailability.shared = CloudAvailability(store, d422.config.supabaseUrl);
+            addTearDown(() {
+              CloudAvailability.shared?.dispose();
+              CloudAvailability.shared = oldCloud;
+            });
+            final appQuery = d422.requests.length;
+            expect((await reopened.requireFreshSharing()).canEnter, isTrue);
+            expect(d422.requests.skip(appQuery), [
+              '/auth/v1/user', '/functions/v1/community-account/status',
+            ]);
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000007');
+            final front = assembleSharingStatus(store: store,
+              requireFreshSharing: reopened.requireFreshSharing,
+            );
+            expect(await front.isSharingActive(), isTrue);
+            final widget = tester!;
+            widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+            addTearDown(() => widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+            final complete = Completer<void>();
+            var runs = 0;
+            var staleRequests = 0;
+            final uploader = _D422TestUploader(() async {
+              runs++;
+              if (runs == 1) {
+                final before = d422.requests.length;
+                await Future<void>.delayed(communityGateFreshMaxAge + const Duration(seconds: 1));
+                Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
+                await expectLater(
+                  CloudAvailability.withWriteExecutor(write, reopened.requireFreshSharing),
+                  throwsA(isA<AuthFreshSharingRequired>()),
+                );
+                expect(d422.requests, hasLength(before));
+                staleRequests = d422.requests.length;
+              } else {
+                try {
+                  expect(d422.requests.skip(staleRequests),
+                      ['/functions/v1/community-account/status']);
+                  await d422.uploadRetainedSource(store, reopened, initialOwnership: true);
+                  complete.complete();
+                } catch (error, stack) {
+                  complete.completeError(error, stack);
+                  rethrow;
+                }
+              }
+            }, result: () => runs == 1
+                ? const UploadRunResult(runId: '', result: 'more_pending',
+                    errorCode: 'fresh_status_required')
+                : const UploadRunResult(runId: '', result: 'sent'));
+            controller.start(() async => uploader, sharing: front);
+            try {
+              await complete.future.timeout(const Duration(minutes: 2));
+              await controller.idle();
+            } finally {
+              controller.stop();
+            }
+            expect(runs, 2);
+            expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+            return;
+          }
           if (after271) {
             final access = AccessEvidence(store, prefs);
             final same = (await AccessBinding.current(
@@ -3762,7 +4011,7 @@ void main() {
     final name = continueInPlace
         ? '$flow reaches Ready and uploads on the same store'
         : '$flow keeps the pin and D across a new process';
-    final timeout = Timeout(Duration(minutes: reportedS20 ? 5 : 3));
+    final timeout = Timeout(Duration(minutes: screenOff ? 8 : reportedS20 ? 5 : 3));
     if (competingCreation) {
       test(
         'D422 S20 waits for a competing creation hold then reaches Ready and uploads',

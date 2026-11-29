@@ -7,6 +7,7 @@ import 'ownership/common_status_test.dart' as ownership_wire;
 // Real legacy uploader + auth authority + complete ownership snapshot. Only the
 // external principal store, personal-DB binding and HTTP peer are fixtures.
 import 'dart:convert';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,7 +19,9 @@ import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/raw_ingest.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
@@ -338,7 +341,7 @@ void main() {
 
   for (final status in [500, 403]) {
     test(
-      'status $status: legacy fallback keeps real ownership and server revision fences',
+      'status $status: legacy sender holds its queue before submitting a batch',
       () async {
         final gate = CacheGateCheck(
           store: store,
@@ -398,18 +401,121 @@ void main() {
         await uploader.requestCommunityUpload('recovery');
         await gate.flush();
         expect(discoveries, greaterThan(0));
-        expect(ingests, status == 500 ? 1 : 0);
+        expect(ingests, 0);
         final row = (await store.db.query(
           'source_journal',
           where: 'event_id=?',
           whereArgs: [event],
         )).single;
-        expect(row['ack_status'], status == 500 ? 'stored' : isNull);
+        expect(row['ack_status'], isNull);
+        expect(await store.db.query('outbox'), isNotEmpty);
         expect(await CloudAvailability.shared!.coolingDown(), false);
-        if (status == 403) expect(await gate.requireFresh(), false);
+        expect(await gate.requireFresh(), false);
+        if (status == 500) {
+          expect(await hasPendingStatusVerification(store.db), isTrue);
+          expect(await store.activeContext(), binding.context);
+          expect(await store.meta('access_explicit_denial_v1'), isNull);
+          expect(await ownership.signingRevision(), '3');
+        } else {
+          expect(await store.meta('access_explicit_denial_v1'), 'consent_revoked');
+        }
       },
     );
   }
+
+  for (final code in [429, 503, 500]) {
+    test('headless HTTP $code preserves writer and blocks other cache senders', () async {
+      final previous = prefs.getString(processingIdentityKey);
+      final config = CommunityAuthConfig.validate(
+        url: 'https://example.supabase.co', key: 'synthetic',
+      );
+      final stored = const FlutterSecureStorage();
+      await stored.write(key: 'community_connection_v1', value: jsonEncode({
+        'v': 1, 'connection_id': binding.context['connection_id'],
+        'connection_secret': 'fixture',
+        'dataset_key': binding.dataset, 'writer_epoch': binding.context['writer_epoch'],
+      }));
+      var submitted = 0;
+      final client = CommunityAccountClient(
+        supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey,
+        client: MockClient((request) async {
+          submitted++;
+          return http.Response('{"error":{"code":"server_error"}}', code,
+              headers: {'retry-after': '600'});
+        }),
+      );
+      HeadlessObservation? observed;
+      Future<HeadlessGate> check() => refreshGateHeadless(
+        store, sharing: AllowedSharing(), config: config, client: client,
+        tokens: u.FakeTokens(), prefs: prefs, observe: (value) => observed = value,
+      );
+      expect(await check(), HeadlessGate.transient);
+      expect(submitted, 1);
+      expect(observed?.actualHttp, isTrue);
+      expect(observed?.httpStatus, code);
+      expect(await store.activeContext(), binding.context);
+      expect(await store.meta('access_explicit_denial_v1'), isNull);
+      expect(prefs.getString(processingIdentityKey), previous);
+      final cache = CacheGateCheck(
+        store: store, background: true, now: () => clock,
+        readBinding: () async => binding,
+      );
+      expect(await cache.allowStatusFailure(), isFalse);
+      expect(await cache.permitsV3(), isFalse);
+      if (code != 500) {
+        expect(await check(), HeadlessGate.transient);
+        expect(submitted, 1);
+        expect(observed?.actualHttp, isFalse);
+      }
+    });
+  }
+
+  test('timeout after submission records a hold and preserves scope', () async {
+    final config = CommunityAuthConfig.validate(
+      url: 'https://example.supabase.co', key: 'synthetic',
+    );
+    await const FlutterSecureStorage().write(
+      key: 'community_connection_v1',
+      value: jsonEncode({
+        'v': 1, 'connection_id': binding.context['connection_id'],
+        'connection_secret': 'fixture', 'dataset_key': binding.dataset,
+        'writer_epoch': binding.context['writer_epoch'],
+      }),
+    );
+    final inFlight = Completer<http.Response>();
+    final sent = Completer<void>();
+    final logs = <String>[];
+    final oldSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = logs.add;
+    addTearDown(() => RuntimeDiagnostics.sink = oldSink);
+    Future<http.Response>? actual;
+    HeadlessObservation? observed;
+    final check = refreshGateHeadless(
+      store, sharing: AllowedSharing(), config: config, prefs: prefs,
+      tokens: u.FakeTokens(), observe: (value) => observed = value,
+      client: CommunityAccountClient(
+        supabaseUrl: config.supabaseUrl, publishableKey: config.publishableKey,
+        timeout: const Duration(milliseconds: 200),
+        onActualRequest: (future) => actual = future,
+        client: MockClient((_) {
+          sent.complete();
+          return inFlight.future;
+        }),
+      ),
+    );
+    await sent.future;
+    try {
+      expect(await check, HeadlessGate.transient);
+      expect(observed?.actualHttp, isTrue);
+      expect(observed?.httpStatus, isNull);
+      expect(logs, contains(contains('"reason":"status_timeout","actual_http":true')));
+      expect(await store.activeContext(), binding.context);
+      expect(await hasPendingStatusVerification(store.db), isTrue);
+    } finally {
+      inFlight.complete(http.Response('{}', 200));
+      await actual;
+    }
+  });
 
   test(
     'twelve-hour access evidence cannot renew the one-hour ownership view',

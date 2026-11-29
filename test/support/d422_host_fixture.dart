@@ -580,8 +580,9 @@ class D422HostFixture {
     String expectedConnection = connection,
     int expectedEpoch = 5,
     int expectedReports = 1,
+    SharingStatusService? workerSharing,
   }) async {
-    final sharing = SharingStatusService(
+    final sharing = workerSharing ?? SharingStatusService(
       serverCheck: () async => (await gate.requireFreshSharing()).canEnter
           ? SharingServerDecision.allowed
           : SharingServerDecision.denied,

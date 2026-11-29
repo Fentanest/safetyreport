@@ -195,6 +195,5 @@ Future<void> prepareNotificationJournal(
         !contextFields.every((key) => ctx[key] == binding.context[key])) {
       throw StateError('notification_scope_changed');
     }
-    await store.deactivateContext('cloud_unavailable', executor: tx);
   });
 }

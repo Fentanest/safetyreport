@@ -276,6 +276,10 @@ void main() {
     ).readAsStringSync()) as Map)['keys'] as Map;
     final observedAccountChange = <String>{};
     final observedPostBind = <String>{};
+    final verification = (jsonDecode(File(
+      '$root/contracts/campaign-control-v2/status-verification-meta.json',
+    ).readAsStringSync()) as Map)['keys'] as Map;
+    final observedVerification = <String>{};
     final configuration = File('$root/.dart_tool/package_config.json');
     final packages =
         (jsonDecode(configuration.readAsStringSync()) as Map)['packages']
@@ -339,6 +343,16 @@ void main() {
             observedPostBind.add(key);
             continue;
           }
+          if (verification[key] case final Map keyRecord) {
+            expect(keyRecord['intake'], 'unclassified');
+            expect(keyRecord['formats'], [
+              'pending:<uuid>', 'confirmed:<uuid>', 'probe-wait:<observed>',
+            ]);
+            expect(_recognized(key!), isFalse, reason: key);
+            expect(p.relative(file.path, from: root), keyRecord['writer']);
+            observedVerification.add(key);
+            continue;
+          }
           if (key != null &&
               key.replaceAll(_component, '').isNotEmpty &&
               _expand(key).any(_recognized)) {
@@ -355,6 +369,7 @@ void main() {
     }
     expect(checked, greaterThan(20));
     expect(observedPostBind, unorderedEquals(postBind.keys));
+    expect(observedVerification, unorderedEquals(verification.keys));
     expect(observedAccountChange, unorderedEquals(accountChange.keys));
     expect(
       failures,

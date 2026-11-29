@@ -1,6 +1,8 @@
 import '../../services/community_auth_config.dart';
 import '../auth/fence_facts.dart';
 import '../cloud_availability.dart';
+import '../gate/status_verification.dart';
+import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../../services/sync_operation_admission.dart' show SyncSqlParticipation;
 import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthWriteContext;
@@ -949,6 +951,9 @@ class V3AppRuntime {
       if (state == null) {
         throw const V3Failure('context_mismatch', retryable: false);
       }
+      if (await hasPendingStatusVerification(store.db)) {
+        throw const AuthFreshSharingRequired();
+      }
       return state;
     }
 
@@ -1166,7 +1171,7 @@ class V3AppRuntime {
                   sessionBinding: binding,
                   onAttemptId: onAttemptId,
                 ),
-                current: current,
+                current: currentForSend,
                 runId: runId,
               ),
           sequence: (id) => RuntimeDiagnostics.uploadStep(

@@ -1,3 +1,4 @@
+import '../diagnostics/runtime_diagnostics.dart';
 import 'status_read_cache.dart';
 import '../client_notice.dart';
 import '../../services/server_error_message.dart';
@@ -455,6 +456,8 @@ class CommunityAccountClient {
     bool followRedirects = true,
   }) async {
     final changesStatus = StatusReadCache.changesStatus(route);
+    final statusRead = route == 'community-account/status';
+    var statusSubmitted = false;
     if (changesStatus) statusReads?.invalidate();
     final version = await versionHeaders();
     final owned = _open();
@@ -476,7 +479,13 @@ class CommunityAccountClient {
         ),
         timeout: timeout,
         onActual: onActualRequest,
-        onSubmitted: onSubmitted,
+        onSubmitted: () {
+          if (statusRead) {
+            statusSubmitted = true;
+            RuntimeDiagnostics.backgroundCheck('status_submitted', actualHttp: true);
+          }
+          onSubmitted?.call();
+        },
         current: current,
       );
       if (maxResponseBytes != null && res.bodyBytes.length > maxResponseBytes) {
@@ -488,6 +497,12 @@ class CommunityAccountClient {
       if (res.statusCode == 401 || res.statusCode == 403) {
         statusReads?.invalidate();
       }
+      if (statusRead) {
+        RuntimeDiagnostics.backgroundCheck(
+          'status_response', actualHttp: statusSubmitted,
+          httpStatus: statusSubmitted ? res.statusCode : null,
+        );
+      }
       onResponse?.call(res);
       return _decode(
         res.statusCode,
@@ -497,6 +512,9 @@ class CommunityAccountClient {
             route == 'community-account/binding-check' && res.statusCode == 429,
       );
     } on TimeoutException {
+      if (statusRead && statusSubmitted) {
+        RuntimeDiagnostics.backgroundCheck('status_timeout', actualHttp: true);
+      }
       throw const CommunityAccountError(
         code: 'timeout',
         message: '서버 응답이 늦어요. 다시 시도해 주세요.',

@@ -13,7 +13,11 @@ import '../../services/local_db_service.dart';
 import '../community_store.dart';
 import '../update_requirement.dart';
 import '../client_notice.dart';
-import '../reconfirmation/reconfirmation_record.dart' show reapprovalProgressKey;
+import 'status_verification.dart';
+import '../diagnostics/runtime_diagnostics.dart';
+import '../cloud_availability.dart';
+import '../reconfirmation/reconfirmation_record.dart'
+    show reapprovalProgressKey;
 import 'gate_state.dart' show datasetKeyForOfficialId;
 
 const processingIdentityKey = 'community_processing_identity_v1';
@@ -221,10 +225,17 @@ class AccessAttempt {
     this.work,
     this.local,
     this.database,
-    this.nativeRevision,
-  );
+    this.nativeRevision, {
+    this.statusGeneration,
+    this.identityAtStart,
+    this.configuration,
+    this.username,
+  });
   final String denial, work, nativeRevision;
   final String? local, database;
+  final String? statusGeneration, identityAtStart;
+  final int? configuration;
+  final String? username;
 }
 
 class AccessEvidence {
@@ -294,7 +305,74 @@ class AccessEvidence {
       await store.meta('local_dataset_id'),
       await store.meta('db_incarnation'),
       prefs.getString(accessRevisionKey) ?? '0',
+      statusGeneration: await store.meta(statusVerificationKey),
+      identityAtStart: prefs.getString(processingIdentityKey),
+      configuration: prefs.getInt('native_config_generation') ?? 0,
+      username: prefs.getString(AppPrefsKeys.standaloneUsername),
     );
+  }
+
+  /// Compare the decision and the prior proof before recording an inconclusive
+  /// check. A late failure cannot replace an intervening successful status.
+  Future<AccessAttempt?> markStatusUnknown(
+    AccessAttempt attempt, {
+    bool Function()? stillCurrent,
+    bool probeWait = false,
+  }) async {
+    var changed = false;
+    final result = await store.transaction((tx) async {
+      await prefs.reload();
+      final observed = await store.meta(statusVerificationKey, tx);
+      if (stillCurrent?.call() == false ||
+          !_sameStatusSettings(attempt) ||
+          !statusVerificationMatches(attempt.statusGeneration, observed) ||
+          prefs.getString(processingIdentityKey) != attempt.identityAtStart ||
+          (prefs.getString(accessRevisionKey) ?? '0') !=
+              attempt.nativeRevision ||
+          (await store.meta(_revisionKey, tx) ?? '0') != attempt.denial ||
+          (await store.meta('work_generation', tx) ?? '0') != attempt.work ||
+          await store.meta('db_incarnation', tx) != attempt.database ||
+          await store.meta('local_dataset_id', tx) != attempt.local ||
+          await store.meta(_rejectionKey, tx) != null ||
+          await store.meta('revoke_pending', tx) != null ||
+          await store.meta(reapprovalProgressKey, tx) != null) {
+        return null;
+      }
+      final context = await store.context(tx);
+      if (attempt.database == null ||
+          context?['connection_id'] == null ||
+          context?['consent_grant_id'] == null) {
+        // A store without an established writer already fails send admission.
+        // Do not add post-binding metadata to its original intake evidence.
+        return attempt;
+      }
+      final generation = probeWait
+          ? statusVerificationPending(observed)
+                ? observed!
+                : statusProbeWait(observed)
+          : 'pending:${newUuidV4()}';
+      if (generation != observed) {
+        await store.setMeta(statusVerificationKey, generation, tx);
+        changed = true;
+      }
+      return AccessAttempt(
+        attempt.denial,
+        attempt.work,
+        attempt.local,
+        attempt.database,
+        attempt.nativeRevision,
+        statusGeneration: generation,
+        identityAtStart: attempt.identityAtStart,
+        configuration: attempt.configuration,
+        username: attempt.username,
+      );
+    });
+    if (changed) {
+      notifyChanged();
+    } else if (result == null) {
+      RuntimeDiagnostics.backgroundCheck('status_stale');
+    }
+    return result;
   }
 
   Future<void> reject(
@@ -347,13 +425,24 @@ class AccessEvidence {
 
   Future<bool> attemptCurrent(AccessAttempt attempt) async {
     await prefs.reload();
-    return (await store.meta(_revisionKey) ?? '0') == attempt.denial &&
+    return _sameStatusSettings(attempt) &&
+        (await store.meta(_revisionKey) ?? '0') == attempt.denial &&
+        statusVerificationMatches(
+          attempt.statusGeneration,
+          await store.meta(statusVerificationKey),
+        ) &&
         (await store.meta('work_generation') ?? '0') == attempt.work &&
         await store.meta('local_dataset_id') == attempt.local &&
         await store.meta('db_incarnation') == attempt.database &&
         await store.meta('revoke_pending') == null &&
         (prefs.getString(accessRevisionKey) ?? '0') == attempt.nativeRevision;
   }
+
+  bool _sameStatusSettings(AccessAttempt attempt) =>
+      attempt.configuration == null ||
+      (prefs.getInt('native_config_generation') ?? 0) ==
+              attempt.configuration &&
+          prefs.getString(AppPrefsKeys.standaloneUsername) == attempt.username;
 
   /// The caller has verified status + consent + account + personal DB owner.
   /// A denial received after that request started wins, including across engines.
@@ -366,11 +455,14 @@ class AccessEvidence {
     bool adoptLegacyQueue = false,
     bool migration = false,
     Future<void> Function(String)? publishIdentity,
+    Future<void> Function(String)? publishCache,
     String? reconfirmationId,
     String? reapprovalProgress,
     String? expectedMaintenanceIdentity,
     Future<void> Function(Transaction)? verifySql,
     Future<void> Function(Transaction)? onDenialCleared,
+    bool restoreCloudContext = false,
+    bool liveStatus = false,
   }) async {
     if (attempt.local != binding.local ||
         attempt.database != binding.database) {
@@ -380,6 +472,12 @@ class AccessEvidence {
       Future<bool> guard() async {
         final pending = await store.meta(reapprovalProgressKey, tx);
         if (pending != reapprovalProgress) return false;
+        if (!statusVerificationMatches(
+          attempt.statusGeneration,
+          await store.meta(statusVerificationKey, tx),
+        )) {
+          return false;
+        }
         if ((await store.meta(_revisionKey, tx) ?? '0') != attempt.denial ||
             (await store.meta('work_generation', tx) ?? '0') != attempt.work ||
             await store.meta('local_dataset_id', tx) != binding.local ||
@@ -394,12 +492,34 @@ class AccessEvidence {
 
       if (!await guard() || !await current() || !await guard()) return false;
       await verifySql?.call(tx);
+      if (restoreCloudContext &&
+          (!uploadVerified ||
+              migration ||
+              reconfirmationId == null ||
+              verifySql == null ||
+              !statusVerificationPending(attempt.statusGeneration) ||
+              (await store.context(tx))?['inactive_reason'] !=
+                  'cloud_unavailable')) {
+        return false;
+      }
+      if (!uploadVerified &&
+          statusVerificationPending(
+            await store.meta(statusVerificationKey, tx),
+          )) {
+        return false;
+      }
+      final cloud = CloudAvailability.shared;
+      if (uploadVerified && cloud != null) {
+        final until = DateTime.tryParse(await store.meta(cloud.key, tx) ?? '');
+        if (until != null && cloud.now().isBefore(until)) return false;
+      }
       if (migration && await store.meta(_rejectionKey, tx) != null) {
         return false;
       }
       await prefs.reload();
-      if ((prefs.getString(accessRevisionKey) ?? '0') !=
-          attempt.nativeRevision) {
+      if (!_sameStatusSettings(attempt) ||
+          (prefs.getString(accessRevisionKey) ?? '0') !=
+              attempt.nativeRevision) {
         return false;
       }
       if ((prefs.getInt('native_config_generation') ?? 0) !=
@@ -407,8 +527,9 @@ class AccessEvidence {
         return false;
       }
       final hadPrevious = prefs.containsKey(processingIdentityKey);
-      if (reapprovalProgress != null &&
-          prefs.getString(processingIdentityKey) != expectedMaintenanceIdentity) {
+      if ((reapprovalProgress != null || restoreCloudContext) &&
+          prefs.getString(processingIdentityKey) !=
+              expectedMaintenanceIdentity) {
         return false;
       }
       final stored = decode(prefs.getString(processingIdentityKey));
@@ -457,18 +578,23 @@ class AccessEvidence {
         'last_success_at': successfulAt.millisecondsSinceEpoch,
         'context': binding.context,
         'upload_verified': uploadVerified && !migration,
-        if (!migration && uploadVerified &&
+        if (!migration &&
+            uploadVerified &&
             (reconfirmationId != null ||
-              (sameData && old['login'] == binding.login &&
-                  old['reconfirmation_id'] is String &&
-                  old['reconfirmation_denial'] == attempt.denial &&
-                  old['context'] is Map &&
-                  contextFields.every((key) =>
-                      (old['context'] as Map)[key] == binding.context[key]))))
+                (sameData &&
+                    old['login'] == binding.login &&
+                    old['reconfirmation_id'] is String &&
+                    old['reconfirmation_denial'] == attempt.denial &&
+                    old['context'] is Map &&
+                    contextFields.every(
+                      (key) =>
+                          (old['context'] as Map)[key] == binding.context[key],
+                    ))))
           'reconfirmation_id': reconfirmationId ?? old!['reconfirmation_id'],
         if (reconfirmationId != null ||
-            (sameData && old['reconfirmation_id'] is String &&
-              old['reconfirmation_denial'] == attempt.denial))
+            (sameData &&
+                old['reconfirmation_id'] is String &&
+                old['reconfirmation_denial'] == attempt.denial))
           'reconfirmation_denial': attempt.denial,
       });
       if (publishIdentity != null) {
@@ -477,36 +603,68 @@ class AccessEvidence {
         throw StateError('verified_identity_not_saved');
       }
       await prefs.reload();
-      if ((prefs.getString(accessRevisionKey) ?? '0') !=
-          attempt.nativeRevision) {
+      if (!_sameStatusSettings(attempt) ||
+          (prefs.getString(accessRevisionKey) ?? '0') !=
+              attempt.nativeRevision) {
         return false;
       }
       if (!migration) {
         // A real success and its cache are published with the same proof. An
         // older denial cannot remain over a newer normal result after restart.
-        await prefs.setString(
+        final cacheValue = jsonEncode({
+          'state': 'ok',
+          'owner': binding.owner,
+          'verified_at': successfulAt.millisecondsSinceEpoch,
+          'last_success_at': successfulAt.millisecondsSinceEpoch,
+        });
+        if (publishCache != null) {
+          await publishCache(cacheValue);
+        } else if (!await prefs.setString(
           'community_gate_cache_v1',
-          jsonEncode({
-            'state': 'ok',
-            'owner': binding.owner,
-            'verified_at': successfulAt.millisecondsSinceEpoch,
-            'last_success_at': successfulAt.millisecondsSinceEpoch,
-          }),
-        );
+          cacheValue,
+        )) {
+          throw StateError('verified_status_not_saved');
+        }
         await prefs.reload();
-        if ((prefs.getString(accessRevisionKey) ?? '0') !=
-            attempt.nativeRevision) {
+        if (!_sameStatusSettings(attempt) ||
+            (prefs.getString(accessRevisionKey) ?? '0') !=
+                attempt.nativeRevision) {
           return false;
         }
-        if (onDenialCleared != null && (!await guard() || !await current())) {
+        if ((onDenialCleared != null || restoreCloudContext) &&
+            (!await guard() || !await current())) {
           return false;
         }
-        if (reapprovalProgress != null &&
+        if ((reapprovalProgress != null || restoreCloudContext) &&
             prefs.getString(processingIdentityKey) != value) {
           return false;
         }
         await tx.delete('meta', where: 'key=?', whereArgs: [_rejectionKey]);
         await onDenialCleared?.call(tx);
+        if (restoreCloudContext) {
+          if (await tx.update(
+                'context',
+                {'state': 'active', 'inactive_reason': null},
+                where:
+                    "id=1 AND state='inactive' AND inactive_reason='cloud_unavailable'",
+              ) !=
+              1) {
+            throw StateError('status_context_changed');
+          }
+          await tx.delete(
+            'meta',
+            where: 'key=?',
+            whereArgs: ['offline_capture'],
+          );
+        }
+        if (uploadVerified &&
+            (liveStatus || attempt.statusGeneration != null)) {
+          await store.setMeta(
+            statusVerificationKey,
+            'confirmed:${newUuidV4()}',
+            tx,
+          );
+        }
       }
       return true;
     });
@@ -531,6 +689,7 @@ class AccessEvidence {
       return null;
     }
     if (await store.meta(_rejectionKey) != null ||
+        (upload && await hasPendingStatusVerification(store.db)) ||
         await store.meta(reapprovalProgressKey) != null ||
         await store.meta('revoke_pending') != null ||
         prefs.getBool('user_action.writer_superseded') == true ||

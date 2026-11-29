@@ -16,6 +16,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
 import 'fake_account.dart';
@@ -43,6 +46,28 @@ void main() {
     CloudAvailability.shared = null;
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
+  });
+
+  test('V3 cannot refresh inside its write unit after the 60-second fence', () async {
+    expect(communityGateFreshMaxAge, const Duration(seconds: 60));
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    var calls = 0;
+    final gate = CommunityGate(
+      checkDataOwner: ownerOk, config: testAuthConfig(), auth: auth, store: store,
+      httpClient: MockClient((_) async {
+        calls++;
+        return http.Response(jsonEncode(statusJson()), 200);
+      }),
+      configStatus: () => 'ok', appMode: () => 'standalone',
+      officialAccountId: () async => 'official',
+    );
+    addTearDown(gate.dispose);
+    Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
+    await expectLater(
+      CloudAvailability.withWriteExecutor(write, gate.requireFresh),
+      throwsA(isA<AuthFreshSharingRequired>()),
+    );
+    expect(calls, 0);
   });
 
   test(
@@ -98,9 +123,26 @@ void main() {
       );
       addTearDown(gate.dispose);
 
+      await store.setContext({
+        'connection_id': 'fixture', 'contributor_fingerprint': 'fixture',
+        'consent_grant_id': 'fixture',
+      });
+      await store.setMeta('db_incarnation', 'fixture-bound-db');
+      final active = await store.activeContext();
+      final logs = <String>[];
+      final sink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = logs.add;
+      addTearDown(() => RuntimeDiagnostics.sink = sink);
       final state = await gate.refreshNow();
       expect(state.state, 'cloud_unavailable');
+      expect(await store.activeContext(), active);
+      expect(await hasPendingStatusVerification(store.db), isTrue);
       expect(gateCalls, 0, reason: '합성 cloud_cooldown 이면 실제 서버까지 가면 안 된다');
+      final response = logs.where((line) => line.contains('"reason":"status_response"'));
+      expect(response, hasLength(1));
+      expect(response.single, contains('"actual_http":false'));
+      expect(response.single, isNot(contains('http_status')));
+      expect(logs, contains(contains('"reason":"status_probe_busy"')));
 
       // 결함 1 수정 전에는 여기서 ensureCooldown() 이 (지난 마감을 보고) 새 쿨다운을 써서
       // firstDeadline 보다 늦은 마감으로 덮어쓴다 — 이 비교에서 실패한다.

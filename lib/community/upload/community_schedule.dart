@@ -1,4 +1,5 @@
 import '../gate/access_evidence.dart';
+import '../gate/status_verification.dart';
 import '../update_requirement.dart';
 import '../upload_pause.dart';
 import '../client_notice.dart';
@@ -93,7 +94,7 @@ Duration cloudRecoveryDelay(DateTime deadline, DateTime now) {
 
 /// Best effort: Android may defer this for Doze/battery constraints. The durable
 /// deadline is authoritative; an early OS invocation still cannot send HTTP.
-Future<void> scheduleCloudRecovery(
+Future<bool> scheduleCloudRecovery(
   DateTime deadline, {
   DateTime Function()? now,
 }) async {
@@ -104,9 +105,14 @@ Future<void> scheduleCloudRecovery(
       communityRecoveryTaskName,
       initialDelay: delay,
       constraints: Constraints(networkType: NetworkType.connected),
-      existingWorkPolicy: ExistingWorkPolicy.replace,
+      // A running recovery task can request its successor without cancelling
+      // its own engine or mistaking KEEP of itself for a future reservation.
+      existingWorkPolicy: ExistingWorkPolicy.update,
     );
-  } catch (_) {}
+    return true;
+  } catch (_) {
+    return false;
+  }
 }
 
 Future<void> registerBackgroundJobs() async {
@@ -381,31 +387,9 @@ class CacheGateCheck
           return false;
         }
         if (binding.context['state'] != 'active') {
-          if (binding.context['inactive_reason'] != 'cloud_unavailable') {
-            return false;
-          }
-          final attempt = await AccessEvidence(store!, prefs).begin();
-          final restored = await store!.transaction((tx) async {
-            if (await store!.meta('access_explicit_denial_v1', tx) != null ||
-                (await store!.meta('access_denial_revision_v1', tx) ?? '0') !=
-                    attempt.denial ||
-                (await store!.meta('work_generation', tx) ?? '0') !=
-                    attempt.work) {
-              return false;
-            }
-            final ctx = await store!.context(tx);
-            if (ctx == null ||
-                !contextFields.every(
-                  (key) => ctx[key] == binding.context[key],
-                )) {
-              return false;
-            }
-            await store!.setContext({
-              for (final key in contextFields) key: ctx[key],
-            }, executor: tx);
-            return true;
-          });
-          if (!restored) return false;
+          _blocked = 'gate_not_fresh';
+          _fingerprint = null;
+          return false;
         }
         _attempt = await AccessEvidence(store!, prefs).begin();
         _boundIdentity = binding.identity;
@@ -436,6 +420,9 @@ class CacheGateCheck
   @override
   Future<bool> permitsV3() async {
     if (!background) return true;
+    if (store != null && await hasPendingStatusVerification(store!.db)) {
+      return false;
+    }
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final cache = AccessEvidence.decode(

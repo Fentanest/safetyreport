@@ -8,6 +8,8 @@ import '../community_wiring.dart';
 import '../reconfirmation/official_account_reconfirmation.dart';
 import 'status_read_cache.dart';
 import 'access_evidence.dart';
+import 'status_verification.dart';
+import '../reconfirmation/cloud_writer_recovery.dart';
 import '../sharing/first_share_confirmation.dart';
 import '../sharing/sharing_assembly.dart';
 import '../capture/latest_uploads.dart';
@@ -1915,8 +1917,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _invalidated = true;
       _localAllowed = false;
     }
+    final statusUnknown = currentStore != null &&
+        await hasPendingStatusVerification(currentStore.db);
     final age = _ageSeconds();
-    if (_passedMode == appMode &&
+    if (!statusUnknown && _passedMode == appMode &&
         !_invalidated &&
         _lastStatus != null &&
         age != null &&
@@ -1930,6 +1934,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       throw const AuthFreshSharingRequired();
     }
     final result = await refreshNow();
+    if (currentStore != null && await hasPendingStatusVerification(currentStore.db)) {
+      return const GateState(state: 'verification_required', canEnter: false);
+    }
     // 네트워크 실패는 _refresh에서 즉시 차단한다. 성공 결과도 새 작업의 maxAge를 넘으면 사용하지 않는다.
     final verifiedAge = _ageSeconds();
     if (result.canEnter &&
@@ -2024,9 +2031,29 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     int generation,
     String mode, {
     bool fromSyntheticCooldown = false,
+    AccessAttempt? statusAttempt,
   }) async {
     final currentStore = _storeSlot;
     _assertCurrent(generation, mode);
+    if (currentStore != null && isStandalone && statusAttempt != null) {
+      final evidence = AccessEvidence(currentStore, await SharedPreferences.getInstance());
+      final AccessAttempt? held;
+      try {
+        held = await evidence.markStatusUnknown(
+          statusAttempt,
+          probeWait: fromSyntheticCooldown,
+          stillCurrent: () => !_disposed && generation == _authGen &&
+              mode == appMode && identical(currentStore, _storeSlot),
+        );
+      } catch (_) {
+        _assertCurrent(generation, mode);
+        _invalidated = true;
+        _apply(const GateState(state: 'verification_required', canEnter: false));
+        _notifyIfChanged();
+        rethrow;
+      }
+      if (held == null) return;
+    }
     var localAccountOk = false;
     try {
       localAccountOk = await _prepareLocalUse();
@@ -2056,7 +2083,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         reasons: localAccountOk ? const [] : const ['local_account_unverified'],
       ),
     );
-    await _deactivate('cloud_unavailable');
     _checked = true;
     _notifyIfChanged();
     await _scheduleCloudRetry(generation, mode);
@@ -2490,6 +2516,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       if (await _reconfirmationPending(currentStore, startSharing: startSharing)) {
+        if (currentStore != null &&
+            await mayQuerySharingResult() == MayQueryResult.yes) {
+          final recovered = await recoverRetainedCloudWriter(
+            currentStore, auth: _auth,
+            live: () => !_disposed && !_changingOfficialAccount &&
+                authGen == _authGen && checkedMode == appMode &&
+                identical(currentStore, _storeSlot),
+          );
+          _assertCurrent(authGen, checkedMode);
+          if (recovered?.status case final restored?) {
+            _acceptPostBindWriter(null, restored, checkedMode);
+            return _state;
+          }
+          if (recovered?.retry == true) {
+            _localCloudRetryAt = DateTime.now().add(const Duration(seconds: 30));
+            await _scheduleCloudRetry(authGen, checkedMode);
+          }
+        }
         return holdSharing();
       }
       _assertCurrent(authGen, checkedMode);
@@ -2546,9 +2590,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // 판정을 읽지 못하면(unknown) 묻지 않고 다음 확인에 맡긴다.
       // 연동 안 함으로 바꾸지 않는다(P2-5).
       lastCompleted = GateRefreshCheckpoint.session;
+      final evidence = currentStore == null
+          ? null
+          : AccessEvidence(currentStore, await SharedPreferences.getInstance());
+      final accessAttempt = await evidence?.begin();
       final mayQuery = await mayQuerySharingResult();
       if (mayQuery == MayQueryResult.unknown) {
-        await _cloudUnavailable(authGen, checkedMode);
+        await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
         return _state;
       }
       if (mayQuery == MayQueryResult.no) {
@@ -2564,6 +2612,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       if (await CloudAvailability.shared?.coolingDown() ?? false) {
         _assertCurrent(authGen, checkedMode);
+        RuntimeDiagnostics.backgroundCheck('status_cooldown', actualHttp: false);
         // 방금 확인한 로그인·동의는 연결 요청의 재시도 대기 때문에 무효로 바꾸지 않는다.
         if (writerConnectionDelayed &&
             canEnter &&
@@ -2572,7 +2621,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 communityGateCacheTtl.inSeconds) {
           return _state;
         }
-        await _cloudUnavailable(authGen, checkedMode);
+        await _cloudUnavailable(
+          authGen, checkedMode,
+          statusAttempt: accessAttempt, fromSyntheticCooldown: true,
+        );
         return _state;
       }
       lastCompleted = GateRefreshCheckpoint.sharingSelection;
@@ -2589,7 +2641,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         // saying "철회 처리 중" (with the Kakao login that finishes it), not the generic expiry.
         if (await _holdRevokePending()) return _state;
         if (sessionStatus() == 'valid') {
-          await _cloudUnavailable(authGen, checkedMode);
+          await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
           return _state;
         }
         final next = evaluateGate(
@@ -2615,9 +2667,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               current: () async =>
                   !_disposed && authGen == _authGen && checkedMode == appMode,
             );
-      final evidence = currentStore == null
-          ? null
-          : AccessEvidence(currentStore, await SharedPreferences.getInstance());
+
       final workAdmission = currentStore == null || !isStandalone
           ? null
           : await SharingWorkAdmission.read(
@@ -2627,6 +2677,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return holdSharing();
       }
       Future<void> checkAdmission(DatabaseExecutor db) async {
+        if (currentStore != null && accessAttempt != null &&
+            !statusVerificationMatches(
+              accessAttempt.statusGeneration,
+              await currentStore.meta(statusVerificationKey, db),
+            )) {
+          RuntimeDiagnostics.backgroundCheck('status_stale');
+          holdSharing();
+          throw _GateScopeChanged();
+        }
         if (workAdmission == null) return;
         final check = await workAdmission.checkForeground(db);
         if (!check.current) {
@@ -2634,7 +2693,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           throw _GateScopeChanged();
         }
       }
-      final accessAttempt = await evidence?.begin();
       Future<void> checkAccessAttempt() async {
         final stale =
             accessAttempt != null &&
@@ -2700,6 +2758,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             authGen,
             checkedMode,
             fromSyntheticCooldown: syntheticCooldown,
+            statusAttempt: accessAttempt,
           );
         } else {
           _notice = e.message;
@@ -2773,7 +2832,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       // reason to reset or to open.
       final rawGate = status.raw['gate'];
       if (rawGate is! Map || rawGate['kakao'] is! bool) {
-        await _cloudUnavailable(authGen, checkedMode);
+        await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
         return _state;
       }
       if (ownership != null) {
@@ -2938,7 +2997,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       if (status.hasOfficialAccount && !status.officialAccountValid) {
-        await _cloudUnavailable(authGen, checkedMode);
+        await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
         return _state;
       }
       // Client에는 공식 로그인 설정이 없다. 연결된 PC가 자기 설정과 대조한다.
@@ -3057,7 +3116,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _assertCurrent(authGen, checkedMode);
       if (!writerConnectionDelayed &&
           (await CloudAvailability.shared?.coolingDown() ?? false)) {
-        await _cloudUnavailable(authGen, checkedMode);
+        await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
         return _state;
       }
       lastCompleted = GateRefreshCheckpoint.context;
@@ -3118,6 +3177,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 _verifiedAt!,
               ),
               uploadVerified: uploadVerified,
+              liveStatus: liveConnectionProof,
             );
             if (!confirmed) return _state;
             final owner = binding.sessionOwnerId;

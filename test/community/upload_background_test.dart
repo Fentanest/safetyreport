@@ -189,7 +189,7 @@ void main() {
         return HeadlessGate.ok;
       }
       expect(await runCommunityStatusTask(openStore: () async => store, verifyGate: verify), 'deferred');
-      expect(await runCommunityUploadTask(communityPeriodicTaskName, openStore: () async => store, verifyGate: verify), isTrue);
+      expect(await runCommunityUploadTask(communityPeriodicTaskName, openStore: () async => store, verifyGate: verify), isFalse);
       expect(await refreshGateHeadless(store, sharing: AllowedSharing(), config: config,
           tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'acc')),
           client: client(() { checks++; return (200, status()); })), HeadlessGate.blocked);
@@ -581,6 +581,7 @@ void main() {
         expect(result, HeadlessGate.transient);
         expect(calls, 0);
         expect(observation!.actualHttp, false);
+        expect(observation!.httpStatus, isNull);
         expect(await availability.consecutiveFailures(), 0);
         expect(await availability.deadline(), isNull);
       },

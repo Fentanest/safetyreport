@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'uploader_test.dart' as u;
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
@@ -99,6 +100,88 @@ void main() {
     );
   });
   tearDown(() => u.closeStore(store));
+
+  test('unknown keeps local proof but blocks cache sending across engines', () async {
+    expect(await confirm(), isTrue);
+    final proof = prefs.getString(processingIdentityKey);
+    final context = await store.context();
+    final attempt = await evidence.begin();
+    expect(await evidence.markStatusUnknown(attempt), isNotNull);
+    final other = AccessEvidence(CommunityStore.attached(store.db), prefs);
+    expect(await other.valid(binding, checkedAt), isNotNull);
+    expect(await other.valid(binding, checkedAt, upload: true), isNull);
+    final cache = CacheGateCheck(
+      store: store, background: true, now: () => checkedAt,
+      readBinding: () async => binding,
+    );
+    expect(await cache.requireFresh(), isFalse);
+    expect(await cache.allowStatusFailure(), isFalse);
+    expect(await store.context(), context);
+    expect(prefs.getString(processingIdentityKey), proof);
+    expect(await store.meta('access_denial_revision_v1'), isNull);
+    expect(await store.meta('access_explicit_denial_v1'), isNull);
+    expect(await confirm(attempt: attempt), isFalse);
+    expect(await confirm(), isTrue);
+    expect(await other.valid(binding, checkedAt, upload: true), isNotNull);
+  });
+
+  test('a late unknown cannot replace a newer 200, even with equal clocks', () async {
+    expect(await confirm(), isTrue);
+    final losing = await evidence.begin();
+    final winning = await evidence.begin();
+    expect(await evidence.confirm(
+      binding, winning, checkedAt, current: () async => true,
+      uploadVerified: true, liveStatus: true,
+    ), isTrue);
+    final accepted = await store.meta(statusVerificationKey);
+    expect(accepted, startsWith('confirmed:'));
+    expect(await evidence.markStatusUnknown(losing), isNull);
+    expect(await store.meta(statusVerificationKey), accepted);
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNotNull);
+  });
+
+  test('unknown cannot add post-binding metadata before writer establishment', () async {
+    await store.db.delete('meta', where: 'key=?', whereArgs: ['db_incarnation']);
+    final attempt = await evidence.begin();
+    expect(await evidence.markStatusUnknown(attempt), same(attempt));
+    expect(await store.meta(statusVerificationKey), isNull);
+  });
+
+  test('a probe loser closes cached sending without fencing the live winner', () async {
+    expect(await confirm(), isTrue);
+    final winner = await evidence.begin();
+    final loser = await evidence.begin();
+    expect(await evidence.markStatusUnknown(loser, probeWait: true), isNotNull);
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNull);
+    expect(await evidence.confirm(
+      binding, winner, checkedAt, current: () async => true,
+      uploadVerified: true, liveStatus: true,
+    ), isTrue);
+    expect(await evidence.markStatusUnknown(loser, probeWait: true), isNull);
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNotNull);
+  });
+
+  test('a newer denial survives stale status and failed status', () async {
+    expect(await confirm(), isTrue);
+    final stale = await evidence.begin();
+    await evidence.reject('consent_revoked');
+    expect(await confirm(attempt: stale), isFalse);
+    expect(await evidence.markStatusUnknown(stale), isNull);
+    expect(await store.meta('access_explicit_denial_v1'), 'consent_revoked');
+    expect(await store.activeContext(), isNull);
+  });
+
+  test('notification journal keeps the last writer context on unknown', () async {
+    expect(await confirm(), isTrue);
+    final context = await store.context();
+    final pending = await evidence.markStatusUnknown(await evidence.begin());
+    expect(pending, isNotNull);
+    await prepareNotificationJournal(store, prefs, binding, now: checkedAt);
+    expect(await store.context(), context);
+    expect(await store.meta('offline_capture'), isNotNull);
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNull);
+    expect(await evidence.valid(binding, checkedAt), isNotNull);
+  });
 
   test('partial reapproval blocks existing and new work despite fresh prefs', () async {
     expect(await confirm(), isTrue);

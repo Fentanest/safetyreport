@@ -241,7 +241,8 @@ class CloudAvailability extends ChangeNotifier {
     // 업데이트·강제 종료로 죽은 프로세스가 status 요청 중에 잡은 잠금은 만료(45초)까지 남는다. 소유자가 확실히 죽었으면
     // 그 줄만 치운다(소유자가 같을 때만 지우는 releaseLease). 살아 있거나 모르면 건드리지 않는다.
     if (probe) await _clearDeadProbeOwner();
-    if ((at != null && now().isBefore(at)) ||
+    final waiting = at != null && now().isBefore(at);
+    if (waiting ||
         (probe &&
             !await _write(
               (tx) => store.acquireLease(
@@ -251,6 +252,12 @@ class CloudAvailability extends ChangeNotifier {
                 executor: tx,
               ),
             ))) {
+      if (request.url.path.endsWith('/community-account/status')) {
+        RuntimeDiagnostics.backgroundCheck(
+          waiting ? 'status_cooldown' : 'status_probe_busy',
+          actualHttp: false,
+        );
+      }
       return CloudPass._(
         http.StreamedResponse(
           Stream.value(

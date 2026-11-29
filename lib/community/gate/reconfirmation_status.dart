@@ -3,8 +3,9 @@ part of 'community_account_client.dart';
 enum ReconfirmationStatusFailure { account, device, consent, unavailable }
 
 final class ReconfirmationStatusRejected implements Exception {
-  const ReconfirmationStatusRejected(this.reason);
+  const ReconfirmationStatusRejected(this.reason, {this.confirmedDenial});
   final ReconfirmationStatusFailure reason;
+  final String? confirmedDenial;
 }
 
 /// Expected binding from the protected local candidate, never from a server
@@ -119,6 +120,39 @@ final class ReconfirmationStatusReader {
         gate['kakao'] != true) {
       reject(ReconfirmationStatusFailure.account);
     }
+    final official = map(raw['official_account']);
+    final connection = raw['connection'];
+    final sameConnection =
+        connection is Map &&
+        official['dataset_key'] == binding.dataset &&
+        (!connection.containsKey('connection_id') ||
+            connection['connection_id'] == binding.connection) &&
+        (!connection.containsKey('dataset_key') ||
+            connection['dataset_key'] == binding.dataset) &&
+        connection['writer_epoch'] == binding.epoch;
+    if (sameConnection) {
+      if (connection['status'] == 'superseded' ||
+          connection['status'] == 'suspended') {
+        throw ReconfirmationStatusRejected(
+          ReconfirmationStatusFailure.device,
+          confirmedDenial: connection['status'] == 'superseded'
+              ? 'writer_superseded'
+              : 'connection_suspended',
+        );
+      }
+      if (map(raw['contributor'])['status'] == 'suspended') {
+        throw const ReconfirmationStatusRejected(
+          ReconfirmationStatusFailure.account,
+          confirmedDenial: 'suspended',
+        );
+      }
+      if (consent['state'] == 'revoked' && gate['consent'] == false) {
+        throw const ReconfirmationStatusRejected(
+          ReconfirmationStatusFailure.consent,
+          confirmedDenial: 'consent_revoked',
+        );
+      }
+    }
     if (consent['state'] != 'active' ||
         gate['consent'] != true ||
         consent['grant_id'] != binding.grant ||
@@ -130,10 +164,9 @@ final class ReconfirmationStatusReader {
     }
     if (gate['can_enter'] != true ||
         map(raw['contributor'])['status'] != 'active' ||
-        map(raw['official_account'])['dataset_key'] != binding.dataset) {
+        official['dataset_key'] != binding.dataset) {
       reject(unavailable);
     }
-    final connection = raw['connection'];
     if (connection is! Map ||
         (connection.containsKey('connection_id') &&
             connection['connection_id'] != binding.connection) ||

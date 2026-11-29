@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "keys": {
+    "sharing_status_verification_v1": {
+      "writer": "lib/community/gate/access_evidence.dart",
+      "intake": "unclassified",
+      "formats": ["pending:<uuid>", "confirmed:<uuid>", "probe-wait:<observed>"]
+    }
+  }
+}

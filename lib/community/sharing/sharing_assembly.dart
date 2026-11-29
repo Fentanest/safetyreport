@@ -21,6 +21,7 @@ import '../diagnostics/runtime_diagnostics.dart';
 import '../consent_history.dart';
 import '../gate/gate_state.dart';
 import '../gate/access_evidence.dart';
+import '../gate/status_verification.dart';
 import '../v3/normal_observation.dart' show normalContributor;
 import 'first_share_confirmation.dart';
 import 'sharing_status.dart';
@@ -621,7 +622,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
           await confirmation.current();
     }
 
-    if (!await current() ||
+    if (await hasPendingStatusVerification(tx) || !await current() ||
         (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
             attempt.denial ||
         (await store.meta('work_generation', tx) ?? '0') != attempt.work ||

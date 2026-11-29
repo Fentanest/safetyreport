@@ -26,6 +26,7 @@ import '../community_store.dart';
 import '../creation_scope_record.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/access_evidence.dart';
+import '../gate/status_verification.dart';
 import '../gate/community_account_client.dart';
 import '../gate/gate_state.dart';
 import '../installation_identity_port.dart';
@@ -41,7 +42,7 @@ const _revision = 'access_denial_revision_v1';
 const _origin = 'sharing_capture_origin_v1';
 const _changed = AuthFenceWait('reconfirmation_changed');
 
-enum PostBindReapprovalKind { kakaoDenial, maintenance }
+enum PostBindReapprovalKind { kakaoDenial, maintenance, cloudRecovery }
 
 /// Observes only an already completed D422 installation. It does not validate
 /// the old approval as current access.
@@ -85,7 +86,8 @@ final class PostBindReapproval {
   final int credentials;
   final _ReapprovalSql _sql;
 
-  bool get isMaintenance => kind == PostBindReapprovalKind.maintenance;
+  bool get isMaintenance => kind != PostBindReapprovalKind.kakaoDenial;
+  bool get isCloudRecovery => kind == PostBindReapprovalKind.cloudRecovery;
   String? get progressAttempt =>
       _MaintenanceProgress.parse(_sql.meta[reapprovalProgressKey])?.attempt;
   String? get storedOrigin => _sql.meta[_origin];
@@ -113,6 +115,7 @@ final class PostBindReapproval {
     required String username,
     required String personal,
     required OwnerLegacyIntakeReader reader,
+    bool cloudRecovery = false,
   }) async {
     var diagnose = true;
     var group = ReconfirmationStage.maintenanceFiles;
@@ -131,6 +134,7 @@ final class PostBindReapproval {
       final denial = await store.meta(_denial);
       final maintenance = denial == null;
       diagnose = maintenance;
+      if (cloudRecovery && !maintenance) return null;
       final credentials = StandaloneAuthService.credentialGeneration;
       if (!await record.verify()) return null;
       final shared = await CreationScopeRecord.canonicalizeOwnerDb(store.path);
@@ -170,6 +174,7 @@ final class PostBindReapproval {
       }
       final configuration = prefs.getInt('native_config_generation') ?? 0;
       final identityRaw = prefs.getString(processingIdentityKey);
+      final statusGeneration = await store.meta(statusVerificationKey);
       final proof = AccessEvidence.decode(identityRaw);
       if (maintenance &&
           prefs.containsKey(processingIdentityKey) &&
@@ -226,6 +231,7 @@ final class PostBindReapproval {
         record,
         login.owner,
         maintenance: maintenance,
+        cloudRecovery: cloudRecovery,
       );
       final database = sql.meta['db_incarnation'];
       final rev = sql.meta[_revision];
@@ -370,6 +376,11 @@ final class PostBindReapproval {
       final inactive =
           ctx['state'] == 'inactive' &&
           ctx['inactive_reason'] == 'gate:kakao_required';
+      final recoveringCloud =
+          cloudRecovery &&
+          ctx['state'] == 'inactive' &&
+          ctx['inactive_reason'] == 'cloud_unavailable';
+
       final at = ctx['verified_at'];
       final accessBinding = AccessBinding(
         namespace: login.project,
@@ -403,7 +414,7 @@ final class PostBindReapproval {
               !reconfirmationUtc(past['verified_at']))) {
         return null;
       }
-      if ((!active && !inactive) ||
+      if ((!active && !inactive && !recoveringCloud) ||
           !reconfirmationUtc(at) ||
           controlV2Canonical({
                 ...ctx,
@@ -423,9 +434,9 @@ final class PostBindReapproval {
               : fingerprint);
       if (queueOwner == null) return null;
       if (maintenance) {
-        if (!active ||
+        if ((!active && !recoveringCloud) ||
             !sql.queueMatches ||
-            !_cacheAllows(prefs, fingerprint) ||
+            !_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery) ||
             (proof != null &&
                 (proof['access_revision'] != accessRevision ||
                     proof['upload_verified'] is! bool ||
@@ -435,35 +446,64 @@ final class PostBindReapproval {
                         proof['reconfirmation_denial'] != rev)))) {
           return null;
         }
-        final progress = _MaintenanceProgress.parse(rawProgress);
-        if (rawProgress != null &&
-            (progress == null ||
-                !progress.matches(
-                  record: record,
-                  sql: sql,
-                  session: login,
-                  storageDigest: session.storageDigest,
-                  configuration: configuration,
-                  identityRaw: identityRaw,
-                  proof: proof,
-                  queueOwner: queueOwner,
-                ))) {
-          return null;
-        }
-        final valid =
-            progress == null &&
-            proof?['reconfirmation_id'] == record.confirmationId &&
-            proof?['reconfirmation_denial'] == rev &&
-            proof?['upload_verified'] == true;
-        RuntimeDiagnostics.reconfirmation(
-          ReconfirmationStage.maintenanceCurrentAccess,
-          valid
-              ? ReconfirmationReason.maintenanceMatch
-              : ReconfirmationReason.maintenanceMismatch,
-        );
-        if (valid) {
-          outcome = ReconfirmationReason.maintenanceMatch;
-          return null;
+        if (cloudRecovery) {
+          final capture = AccessEvidence.decode(sql.meta['offline_capture']);
+          final originalContext = {
+            ...ctx,
+            'state': 'active',
+            'inactive_reason': null,
+          };
+          if (!recoveringCloud ||
+              rawProgress != null ||
+              proof?['reconfirmation_id'] != record.confirmationId ||
+              proof?['reconfirmation_denial'] != rev ||
+              proof?['upload_verified'] != true ||
+              !reconfirmationKeys(capture, {
+                'account',
+                'dataset_key',
+                'local_dataset_id',
+                'context',
+                'blocked_reason',
+              }) ||
+              capture?['blocked_reason'] != null ||
+              capture?['account'] != fingerprint ||
+              capture?['dataset_key'] != dataset ||
+              capture?['local_dataset_id'] != local ||
+              controlV2Canonical(capture?['context']) !=
+                  controlV2Canonical(originalContext)) {
+            return null;
+          }
+        } else {
+          final progress = _MaintenanceProgress.parse(rawProgress);
+          if (rawProgress != null &&
+              (progress == null ||
+                  !progress.matches(
+                    record: record,
+                    sql: sql,
+                    session: login,
+                    storageDigest: session.storageDigest,
+                    configuration: configuration,
+                    identityRaw: identityRaw,
+                    proof: proof,
+                    queueOwner: queueOwner,
+                  ))) {
+            return null;
+          }
+          final valid =
+              progress == null &&
+              proof?['reconfirmation_id'] == record.confirmationId &&
+              proof?['reconfirmation_denial'] == rev &&
+              proof?['upload_verified'] == true;
+          RuntimeDiagnostics.reconfirmation(
+            ReconfirmationStage.maintenanceCurrentAccess,
+            valid
+                ? ReconfirmationReason.maintenanceMatch
+                : ReconfirmationReason.maintenanceMismatch,
+          );
+          if (valid) {
+            outcome = ReconfirmationReason.maintenanceMatch;
+            return null;
+          }
         }
       } else {
         final progress = PostBindReapprovalProgress.parse(rawProgress);
@@ -503,12 +543,18 @@ final class PostBindReapproval {
           local,
           database,
           accessRevision!,
+          statusGeneration: statusGeneration,
+          identityAtStart: identityRaw,
+          configuration: configuration,
+          username: username,
         ),
         configuration: configuration,
         authRevision: authRevision,
         previousDenial: '$pastDenial',
         previousVerifiedAt: (past is Map ? past['verified_at'] : at) as String,
-        kind: maintenance
+        kind: cloudRecovery
+            ? PostBindReapprovalKind.cloudRecovery
+            : maintenance
             ? PostBindReapprovalKind.maintenance
             : PostBindReapprovalKind.kakaoDenial,
         identityRaw: identityRaw,
@@ -553,12 +599,18 @@ final class PostBindReapproval {
     return items == binding.owner ? binding.owner : null;
   }
 
-  static bool _cacheAllows(SharedPreferences prefs, String owner) {
+  static bool _cacheAllows(
+    SharedPreferences prefs,
+    String owner, {
+    bool cloudRecovery = false,
+  }) {
     final raw = prefs.getString('community_gate_cache_v1');
     if (raw == null) return true;
     final cache = AccessEvidence.decode(raw);
     final state = cache?['state'];
-    return (state == 'ok' || state == 'verification_required') &&
+    return (state == 'ok' ||
+            state == 'verification_required' ||
+            (cloudRecovery && state == 'cloud_unavailable')) &&
         (cache?['owner'] == null || cache?['owner'] == owner);
   }
 
@@ -638,6 +690,12 @@ final class PostBindReapproval {
       controlV2Canonical(login.identity) ==
           controlV2Canonical(other.login.identity) &&
       login.sessionId == other.login.sessionId &&
+      (isCloudRecovery
+          ? statusVerificationMatches(
+              attempt.statusGeneration,
+              other.attempt.statusGeneration,
+            )
+          : attempt.statusGeneration == other.attempt.statusGeneration) &&
       storageDigest == other.storageDigest &&
       kind == other.kind &&
       (!isMaintenance ||
@@ -656,7 +714,11 @@ final class PostBindReapproval {
                 prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) != true &&
                 prefs.getString('user_action.items_scope') ==
                     notificationScope &&
-                _cacheAllows(prefs, normalContributor(login.owner)) &&
+                _cacheAllows(
+                  prefs,
+                  normalContributor(login.owner),
+                  cloudRecovery: isCloudRecovery,
+                ) &&
                 _unlockedSettings(prefs))) &&
         prefs.getString(accessRevisionKey) == attempt.nativeRevision &&
         (prefs.getInt('native_config_generation') ?? 0) == configuration &&
@@ -680,6 +742,7 @@ final class PostBindReapproval {
           login.owner,
           transaction: tx,
           maintenance: isMaintenance,
+          cloudRecovery: isCloudRecovery,
         )).stamp !=
         expected.stamp) {
       throw _changed;
@@ -866,6 +929,7 @@ final class _ReapprovalSql {
     String owner, {
     Transaction? transaction,
     bool maintenance = false,
+    bool cloudRecovery = false,
   }) async {
     Future<_ReapprovalSql> read(Transaction tx) async {
       final key = receiptKey(record);
@@ -886,6 +950,7 @@ final class _ReapprovalSql {
           'revoke_pending',
           key,
           'client_notice',
+          if (cloudRecovery) 'offline_capture',
           if (maintenance) ...[
             sameAccountResolutionKey,
             officialAccountChangeCompletionKey,

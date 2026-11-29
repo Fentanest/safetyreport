@@ -1,3 +1,5 @@
+import '../gate/status_verification.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../v3/normal_due.dart';
 import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
@@ -8,7 +10,7 @@ import '../../services/sync_operation_admission.dart'
 import '../v3/normal_backlog.dart';
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart'
-    show confirmedAccessDenial, unconfirmedAccessDenial;
+    show AccessEvidence, confirmedAccessDenial, unconfirmedAccessDenial;
 import '../capture/latest_uploads.dart';
 import '../gate/community_account_client.dart';
 import '../ownership/upload_gate.dart';
@@ -2054,6 +2056,9 @@ ORDER BY rl.source_report_id
       return (const _Sent(notSent: true), policy.errorOf('server_busy', null,
         code: 'ownership_context_unavailable', hint: 60));
     }
+    final evidence = AccessEvidence(store, await SharedPreferences.getInstance());
+    final statusAttempt = await evidence.begin();
+    var statusAnswered = false;
     try {
       if (ownership != null) {
         final accounts = CommunityAccountClient(
@@ -2067,6 +2072,7 @@ ORDER BY rl.source_report_id
           accessToken: access,
           connectionId: ctx['connection_id'] as String?,
         );
+        statusAnswered = true;
         await ownership.acceptStatus(
           status.raw,
           () => accounts.ownershipSnapshot(accessToken: access),
@@ -2090,22 +2096,21 @@ ORDER BY rl.source_report_id
       );
     } on CommunityAccountError catch (error) {
       if (error.isAuth || error.httpStatus == 403) gate.invalidate(error.code);
-      final fallback =
-          error.serviceUnavailable && error.httpStatus != 429 && error.httpStatus != 503 &&
+      if (error.serviceUnavailable && !statusAnswered) {
+        await evidence.markStatusUnknown(
+          statusAttempt, probeWait: error.code == 'cloud_cooldown',
+        );
+      }
+      final fallback = statusAnswered && error.serviceUnavailable &&
+          error.httpStatus != 429 && error.httpStatus != 503 &&
           gate is BackgroundUploadGateCheck &&
           await (gate as BackgroundUploadGateCheck).allowStatusFailure();
-      // The ownership snapshot keeps its independent one-hour deadline and
-      // highest observed revision. A 24h access record cannot extend that view.
-      if (!fallback ||
-          ownership == null ||
-          await ownership.appliedView() == null) {
+      if (!fallback || ownership == null || await ownership.appliedView() == null) {
         return (
           const _Sent(notSent: true),
           policy.errorOf(
             error.isAuth ? 'auth_required' : 'server_busy',
-            error.httpStatus,
-            code: error.code,
-            hint: 60,
+            error.httpStatus, code: error.code, hint: 60,
           ),
         );
       }
@@ -2114,12 +2119,7 @@ ORDER BY rl.source_report_id
       } on OwnershipUploadHold {
         return (
           const _Sent(notSent: true),
-          policy.errorOf(
-            'server_busy',
-            403,
-            code: 'ownership_blocked',
-            hint: 60,
-          ),
+          policy.errorOf('server_busy', 403, code: 'ownership_blocked', hint: 60),
         );
       }
     }
@@ -2157,6 +2157,7 @@ ORDER BY rl.source_report_id
       body,
       compressed: envelope['protocol'] == 2,
       ownership: ownership,
+      current: () async => !await hasPendingStatusVerification(store.db),
     );
     if (transport.status == 403 && transport.body != null) {
       try {
@@ -2911,7 +2912,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       return false;
     }
-    if (!await gate.requireFresh()) return false;
+    if (await hasPendingStatusVerification(store.db) || !await gate.requireFresh()) return false;
     final current = await store.activeContext();
     return _sameGeneration(ctx) &&
         current != null &&
@@ -2937,7 +2938,8 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
           where: 'name=? AND owner=? AND until>?',
           whereArgs: ['upload', owner, isoUtc(DateTime.now())],
         );
-        if (!_sameGeneration(ctx) ||
+        if (await hasPendingStatusVerification(tx) ||
+            !_sameGeneration(ctx) ||
             contexts.isEmpty ||
             leases.isEmpty ||
             !_scopeFields.every((key) => contexts.single[key] == ctx[key])) {

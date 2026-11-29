@@ -2,6 +2,8 @@ import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../sharing/sharing_status.dart';
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
+import '../gate/status_verification.dart';
+import '../reconfirmation/cloud_writer_recovery.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../../services/app_storage_scope.dart';
 import '../cloud_availability.dart';
@@ -161,12 +163,23 @@ Future<HeadlessGate> refreshGateHeadless(
   final cfg = config ?? CommunityAuthConfig.fromEnvironment;
   final clock = now ?? DateTime.now;
   final p = prefs ?? await SharedPreferences.getInstance();
+  if (tokens == null && cfg.isConfigured) {
+    CloudAvailability.shared ??= CloudAvailability(
+      store, cfg.supabaseUrl, now: clock,
+    );
+  }
   final evidence = AccessEvidence(store, p);
   final accessAttempt = await evidence.begin();
   var actualHttp = false;
   int? httpStatus;
   String? failureReason;
-  HeadlessGate finish(HeadlessGate result) {
+  Future<HeadlessGate> finish(HeadlessGate result) async {
+    if (!clientMode && result == HeadlessGate.transient) {
+      await validateScope?.call();
+      await evidence.markStatusUnknown(
+        accessAttempt, probeWait: failureReason == 'server_wait',
+      );
+    }
     final reason =
         (result == HeadlessGate.transient ? failureReason : null) ??
         switch (result) {
@@ -186,14 +199,34 @@ Future<HeadlessGate> refreshGateHeadless(
 
   final admission = await SharingWorkAdmission.read(store);
   if (admission == null) {
+    RuntimeDiagnostics.backgroundCheck('status_admission_wait', actualHttp: false);
+    if (!clientMode) {
+      final auth = CommunityAuthService.instance;
+      final revision = auth.accountIdentityRevision;
+      final recovered = await recoverRetainedCloudWriter(
+        store, auth: auth,
+        live: () => revision == auth.accountIdentityRevision,
+      );
+      if (recovered?.status != null) {
+        actualHttp = true;
+        httpStatus = 200;
+        RuntimeDiagnostics.backgroundCheck('status_published');
+        return finish(HeadlessGate.ok);
+      }
+      if (recovered?.retry == true) return finish(HeadlessGate.transient);
+    }
     final reason = await evidence.rejection();
     return finish(reason != null && unconfirmedAccessDenial(reason)
         ? HeadlessGate.needsForeground
         : HeadlessGate.blocked);
   }
 
-  Future<HeadlessGate> foreground() async {
-    await evidence.reject('needs_foreground', currentSql: admission.current);
+  Future<HeadlessGate> foreground({bool bindingChanged = false}) async {
+    if (bindingChanged) {
+      await evidence.reject('needs_foreground', currentSql: admission.current);
+    } else {
+      await evidence.markStatusUnknown(accessAttempt);
+    }
     return finish(HeadlessGate.needsForeground);
   }
 
@@ -208,6 +241,9 @@ Future<HeadlessGate> refreshGateHeadless(
   final localDataset = await store.localDatasetId();
   Future<void> guardTx(DatabaseExecutor tx) async {
     if (!await admission.current(tx) ||
+        !statusVerificationMatches(
+          accessAttempt.statusGeneration, await store.meta(statusVerificationKey, tx),
+        ) ||
         (await store.meta('access_denial_revision_v1', tx) ?? '0') !=
             accessAttempt.denial ||
         (await store.meta('work_generation', tx) ?? '0') != workGeneration ||
@@ -257,15 +293,9 @@ Future<HeadlessGate> refreshGateHeadless(
   }
 
   if (!cfg.isConfigured) return foreground();
-  if (tokens == null) {
-    CloudAvailability.shared ??= CloudAvailability(
-      store,
-      cfg.supabaseUrl,
-      now: clock,
-    );
-  }
   if (await CloudAvailability.shared?.coolingDown() ?? false) {
     failureReason = 'server_wait';
+    RuntimeDiagnostics.backgroundCheck('status_cooldown', actualHttp: false);
     return finish(HeadlessGate.transient);
   }
   final CommunityTokenResult token;
@@ -320,9 +350,9 @@ Future<HeadlessGate> refreshGateHeadless(
       onSubmitted: () => actualHttp = true,
       liveConnectionProof: liveConnectionProof,
     );
-    httpStatus = 200;
+    httpStatus = actualHttp ? 200 : null;
   } on CommunityAccountError catch (e) {
-    httpStatus = e.httpStatus;
+    httpStatus = actualHttp ? e.httpStatus : null;
     failureReason = e.code == 'cloud_cooldown'
         ? 'server_wait'
         : (e.httpStatus != null
@@ -496,7 +526,15 @@ Future<HeadlessGate> refreshGateHeadless(
         policyVersion: ctx['policy_version'],
         policyHash: ctx['consent_text_sha256'],
       )) {
-    return foreground();
+    final bindingChanged = ctx != null && conn != null &&
+        (status.consentGrantId != null && status.consentGrantId != ctx['consent_grant_id'] ||
+            status.consentPolicyVersion != null && status.consentPolicyVersion != ctx['policy_version'] ||
+            status.grantConsentTextSha256 != null &&
+                status.grantConsentTextSha256 != ctx['consent_text_sha256'] ||
+            status.officialDatasetKey != null && status.officialDatasetKey != ctx['dataset_key'] ||
+            conn['writer_epoch'] is int && conn['writer_epoch'] != ctx['writer_epoch'] ||
+            conn['bound_to_current_session'] == false);
+    return foreground(bindingChanged: bindingChanged);
   }
   await guard();
   await store.transaction((tx) async {
@@ -558,6 +596,8 @@ Future<HeadlessGate> refreshGateHeadless(
       },
       verifySql: guardTx,
       publishIdentity: persistIdentity,
+      publishCache: persistVerifiedCache,
+      liveStatus: liveConnectionProof,
       adoptLegacyQueue: await evidence.canAdoptLegacyQueue(
         binding,
         previous,
@@ -573,17 +613,22 @@ Future<HeadlessGate> refreshGateHeadless(
         policyHash: binding.context['consent_text_sha256'],
       ),
     );
-    if (!confirmed) return finish(HeadlessGate.blocked);
+    if (!confirmed) {
+      RuntimeDiagnostics.backgroundCheck('status_stale');
+      return finish(HeadlessGate.blocked);
+    }
+    if (liveConnectionProof) RuntimeDiagnostics.backgroundCheck('status_published');
   }
-  await guard();
-  await verified(
-    jsonEncode({
+  // AccessEvidence.confirm already published the success cache and replaced
+  // the matching pending generation atomically with this status decision.
+  if (binding == null) {
+    await verified(jsonEncode({
       'state': 'ok',
       'last_success_at': clock().millisecondsSinceEpoch,
       'owner': status.fingerprint,
       'verified_at': clock().millisecondsSinceEpoch,
-    }),
-  );
+    }));
+  }
   return finish(HeadlessGate.ok);
 }
 

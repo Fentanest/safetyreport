@@ -43,6 +43,7 @@ class CommunityIngestClient {
     Duration timeout = const Duration(seconds: 30),
     bool compressed = false,
     OwnershipUploadGate? ownership,
+    Future<bool> Function()? current,
   }) async {
     final plain = body;
     if (compressed) body = gzip.encode(body);
@@ -68,6 +69,7 @@ class CommunityIngestClient {
         compressed,
         abort.future,
         timeout,
+        current,
       );
       final bytes = <int>[];
       await for (final chunk in response.stream.timeout(timeout)) {
@@ -106,6 +108,7 @@ class CommunityIngestClient {
     bool compressed,
     Future<void> abort,
     Duration timeout,
+    Future<bool> Function()? current,
   ) async {
     final envelope = (jsonDecode(utf8.decode(plain)) as Map)
         .cast<String, Object?>();
@@ -115,6 +118,7 @@ class CommunityIngestClient {
       publicKey: publishableKey,
       accessToken: accessToken,
       gate: ownership,
+      current: current,
       packet: FrozenPacket(
         kind: EgressKind.v2Raw,
         route: 'community-ingest',

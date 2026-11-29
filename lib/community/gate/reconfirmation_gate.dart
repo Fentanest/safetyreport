@@ -553,7 +553,7 @@ extension ReconfirmationGate on CommunityGate {
   }
 
   void _acceptPostBindWriter(
-    CaptureOriginConfirmation capture,
+    CaptureOriginConfirmation? capture,
     ReconfirmationStatus proof,
     String mode,
   ) {

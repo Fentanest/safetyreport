@@ -274,6 +274,26 @@ interrupted attempt requires a new explicit confirmation and fresh status.
 The active context, capture origin and original approval bytes remain intact.
 No completion record, connection mutation or synthetic denial is created.
 
+## Writer status verification after binding
+
+The status-verification registry identifies a local decision generation written
+by AccessEvidence. A pending generation or a local probe wait suspends sending
+in foreground, headless and cached paths. It preserves the historical context,
+capture origin, processing identity and access-denial revisions. Fresh scoped
+success replaces the generation, and completed work retains its receipt and
+retry identifiers. A local probe loser may record a wait bound to the observed
+generation, which the already-running probe can settle. An actual failure
+advances the generation. A durable server deadline remains authoritative.
+An inconclusive check on an unbound store adds no post-binding metadata.
+
+The legacy inactive cloud state has a separate read-only recovery path for
+completed D422. It requires the original approval and the prior verified
+access proof to match the exact active scope saved in offline_capture. A fresh
+status for the same connection and session supplies the only automatic
+publication authority. The pending generation protects both stores while the
+SQL context is restored and the current proof is published. A cleared hold
+never supplies an intake, adoption or write permit by itself.
+
 ## Acknowledged same-account sharing hold
 
 The pre-binding account-change flow reads the original fence and every account

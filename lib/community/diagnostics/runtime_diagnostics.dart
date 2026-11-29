@@ -1414,6 +1414,17 @@ class RuntimeDiagnostics {
           'started',
           'bootstrap_failed',
           'legacy_wait_cleared',
+          'status_submitted',
+          'status_response',
+          'status_timeout',
+          'status_cooldown',
+          'status_probe_busy',
+          'status_admission_wait',
+          'status_service_unavailable',
+          'status_published',
+          'status_stale',
+          'status_worker_wake',
+          'status_worker_retry',
         }.contains(reason)) {
       return;
     }

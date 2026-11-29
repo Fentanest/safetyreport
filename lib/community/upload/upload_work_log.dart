@@ -42,7 +42,7 @@ class UploadWorkLog {
       tally = counts(value);
       return value;
     } finally {
-      await _current!.finish(outcome, tally);
+      await WorkLog.duringDelivery(() => _current!.finish(outcome, tally));
     }
   }
 
