@@ -22,6 +22,7 @@ import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/ownership/admission.dart';
+import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
@@ -1640,18 +1641,23 @@ void main() {
         }
         if (reportedS20) {
           final key = ownershipUploadKey(activatedDb, D422HostFixture.owner);
+          final snapshotKey = '$key:snapshot';
+          final snapshotMetaKey = '$key:snapshot_meta';
           final control = {
-            'state': 'allowed', 'reason': null, 'inquiry_id': null,
-            'revision': '0', 'blocked_at': null,
+            'state': 'allowed',
+            'reason': null,
+            'inquiry_id': null,
+            'revision': '0',
+            'blocked_at': null,
           };
-          await store.setMeta(key, jsonEncode(control));
-          await store.setMeta('$key:snapshot', jsonEncode({
-            'revision': '0', 'exclusions': [], 'reuploads': [],
-          }));
-          await store.setMeta('$key:snapshot_meta', jsonEncode({
+          final snapshot = const OwnershipSnapshot('0', null, [], []).toJson();
+          final snapshotMeta = {
             'at_ms': DateTime.parse(D422HostFixture.at).millisecondsSinceEpoch,
             'control': '0',
-          }));
+          };
+          await store.setMeta(key, jsonEncode(control));
+          await store.setMeta(snapshotKey, jsonEncode(snapshot));
+          await store.setMeta(snapshotMetaKey, jsonEncode(snapshotMeta));
           const originKey = 'sharing_capture_origin_v1';
           final captureOrigin = d422.s20CaptureOrigin(
             activatedDb,
@@ -1669,7 +1675,7 @@ void main() {
             'creation_receipt', 'dataset_history', 'db_incarnation', 'fine_estimate_resend_done',
             'ingest_status', 'last_status_work_at', 'local_dataset_id', 'manifest_scope',
             'next_revision', D422HostFixture.receiptKey, reconfirmationKey, reconfirmationFenceKey,
-            key, '$key:snapshot', '$key:snapshot_meta', 'progress_report.last',
+            key, snapshotKey, snapshotMetaKey, 'progress_report.last',
             'progress_report.result', 'raw_backfill', 'raw_backfill_pace',
             'raw_backfill_progress_call', 'raw_backfill_unstick', 'schema_version',
             originKey, firstShareConfirmationKey, 'v3_activation:${D422HostFixture.owner}/${d422.dataset}',
@@ -1707,22 +1713,84 @@ void main() {
           expect(inventory(liveMeta).writers.neutral.name, 'absent');
           final requestsBefore = d422.requests.length;
           final foreignCacheKey = ownershipUploadKey(_d, D422HostFixture.owner);
-          await store.setMeta(foreignCacheKey, jsonEncode(control));
-          await expectLater(
-            gate.refreshReconfirmedWriter(resumed),
-            throwsA(isA<ReconfirmationLocalRejected>().having(
-              (error) => error.reason, 'reason', ReconfirmationLocalFailure.pending,
-            )),
+          final otherOwnerKey = ownershipUploadKey(
+            activatedDb,
+            'b80d96eb-85f8-4461-b0cc-b8c6ec37682a',
           );
-          await store.db.delete('meta', where: 'key=?', whereArgs: [foreignCacheKey]);
-          await store.setMeta(key, jsonEncode({...control, 'revision': '1'}));
-          await expectLater(
-            gate.refreshReconfirmedWriter(resumed),
-            throwsA(isA<ReconfirmationLocalRejected>().having(
-              (error) => error.reason, 'reason', ReconfirmationLocalFailure.pending,
-            )),
+          final reportRef = OwnershipReportRef('a' * 64, 'SPP-2601-000001');
+          final exclusion = OwnershipExclusion(
+            '59998606-4c7c-461f-b2a8-3e535213f41b',
+            reportRef,
+            '0',
+            D422HostFixture.at,
           );
-          await store.setMeta(key, jsonEncode(control));
+          final reupload = OwnershipReupload(
+            'c102fce0-5c22-44c8-876d-b9e6fa3edd01',
+            reportRef,
+            '1',
+            '0',
+            D422HostFixture.at,
+          );
+          final rejectedCaches = <String, Map<String, Object?>>{
+            'different database': {foreignCacheKey: control},
+            'control revision': {key: {...control, 'revision': '1'}},
+            'blocked control': {
+              key: {
+                ...control,
+                'state': 'blocked',
+                'reason': 'ownership_conflict',
+                'inquiry_id': 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+                'blocked_at': D422HostFixture.at,
+              },
+            },
+            'exclusion': {
+              snapshotKey: {...snapshot, 'exclusions': [exclusion.toJson()]},
+            },
+            'reupload': {
+              snapshotKey: {...snapshot, 'reuploads': [reupload.toJson()]},
+            },
+            'snapshot revision': {
+              snapshotKey: {...snapshot, 'revision': '1'},
+            },
+            'snapshot control revision': {
+              snapshotMetaKey: {...snapshotMeta, 'control': '1'},
+            },
+            'missing snapshot metadata': {snapshotMetaKey: null},
+            'different owner in the active database': {
+              otherOwnerKey: control,
+              '$otherOwnerKey:snapshot': snapshot,
+              '$otherOwnerKey:snapshot_meta': snapshotMeta,
+            },
+          };
+          Future<void> writeCacheRow(String cacheKey, String? value) async {
+            if (value == null) {
+              await store.db.delete('meta', where: 'key=?', whereArgs: [cacheKey]);
+            } else {
+              await store.setMeta(cacheKey, value);
+            }
+          }
+
+          for (final MapEntry(key: name, value: rows) in rejectedCaches.entries) {
+            final before = d422.requests.length;
+            for (final MapEntry(key: cacheKey, value: row) in rows.entries) {
+              await writeCacheRow(cacheKey, row == null ? null : jsonEncode(row));
+            }
+            await expectLater(
+              gate.refreshReconfirmedWriter(resumed),
+              throwsA(
+                isA<ReconfirmationLocalRejected>().having(
+                  (error) => error.reason,
+                  'reason',
+                  ReconfirmationLocalFailure.pending,
+                ),
+              ),
+              reason: name,
+            );
+            expect(d422.requests, hasLength(before), reason: name);
+            for (final cacheKey in rows.keys) {
+              await writeCacheRow(cacheKey, liveMeta[cacheKey]);
+            }
+          }
           await store.setMeta(originKey, jsonEncode({...captureOrigin, 'db_incarnation': _d}));
           await expectLater(
             gate.refreshReconfirmedWriter(resumed),
