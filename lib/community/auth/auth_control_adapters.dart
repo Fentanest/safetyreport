@@ -967,6 +967,149 @@ Future<void> _recoverControlOnly(
   }
 }
 
+/// Installs no lifecycle or session-transition writer. Only the already-bound
+/// database in this root may supply upload units.
+Future<AuthBusinessUnitProvider> prepareBoundWorkerUnits({
+  required CommunityStore store,
+  required String dbUuid,
+  required Future<void> Function() verifyCurrent,
+}) async {
+  final client = CampaignControlClient(
+    AuthControlWiring.invoker ?? methodChannelInvoker(),
+    newRequestId: newUuidV4,
+  );
+  final fence = AuthCommitFence(store: store, dbUuid: dbUuid);
+  void requireReady(ControlReply status) {
+    if (status.code != 'Ready') throw AuthFenceWait('native_${status.code}');
+    if (status.data['boundDbUuid'] != dbUuid ||
+        status.data['resetState'] != 'Ready') {
+      throw const AuthFenceWait('db_unverified');
+    }
+  }
+
+  try {
+    final initial = await client.status();
+    if (initial.code == 'Recovering' &&
+        initial.data['boundDbUuid'] == dbUuid &&
+        initial.data['resetState'] == 'Ready') {
+      await _verifyWorkerColdBinding(client, fence, initial, verifyCurrent);
+      requireReady(await client.status());
+    } else {
+      requireReady(initial);
+    }
+    await M1fAuthBusinessUnits._preparation(
+      client: client,
+      newId: newUuidV4,
+    ).withUnit<void>(dbUuid, (execution) async {
+      await fence.verifyExecutionDb(execution);
+      await verifyCurrent();
+    });
+    requireReady(await client.status());
+    await verifyCurrent();
+    return _BoundWorkerUnits(
+      M1fAuthBusinessUnits(client: client, newId: newUuidV4),
+      fence,
+      verifyCurrent,
+    );
+  } on ControlError catch (error) {
+    throw AuthControlInstallationWait('native_${error.code}', error);
+  } on MissingPluginException catch (error) {
+    throw AuthControlInstallationWait('native_Unavailable', error);
+  } on UnitCleanupPending catch (error) {
+    throw AuthControlInstallationWait('native_cleanup_pending', error);
+  }
+}
+
+/// The normal process-incarnation cut leaves a bound ledger Recovering even
+/// when no previous reset or recovery plan is outstanding. This is R1 for
+/// that same D. The broad bootstrap, first bind and recovery continuation
+/// are deliberately outside this entry point.
+Future<void> _verifyWorkerColdBinding(
+  CampaignControlClient client,
+  AuthCommitFence fence,
+  ControlReply initial,
+  Future<void> Function() verifyCurrent,
+) async {
+  final originalRoot = initial.data;
+  final recovery = await client.transport.observeRecovery();
+  if (recovery.state != ControlRecoveryState.idle ||
+      recovery.phase != ControlRecoveryPhase.none ||
+      recovery.origin != ControlRecoveryOrigin.none ||
+      recovery.engineId != originalRoot['engineId']) {
+    throw const AuthFenceWait('native_Recovering');
+  }
+  await verifyCurrent();
+  final result = await AuthControlBootstrap(
+    client: client,
+    newId: newUuidV4,
+    bootstrapDb: () async {
+      final current = await fence.readDbUuid(fence.store.db);
+      if (current != fence.dbUuid) throw const AuthFenceWait('db_unverified');
+      return fence.dbUuid;
+    },
+    firstBind: _ExistingWorkerFirstBind(
+      fence.dbUuid, originalRoot, verifyCurrent,
+    ),
+  ).run(endCapabilityOnFailure: true);
+  if (result.status == ControlBootstrapStatus.unavailable) {
+    throw AuthFenceWait(
+      result.reason == 'cleanup_pending' ? 'native_cleanup_pending' : result.reason,
+    );
+  }
+  // Another live root can win the original capability. The caller requires
+  // a fresh Ready for this D, regardless of who completed that capability.
+}
+
+final class _ExistingWorkerFirstBind implements BootstrapFirstBind {
+  const _ExistingWorkerFirstBind(this._database, this._root, this._verifyCurrent);
+  final String _database;
+  final Map<String, Object?> _root;
+  final Future<void> Function() _verifyCurrent;
+
+  @override
+  Future<T> bind<T>({
+    required String capability,
+    required String dbUuid,
+    required Future<Map<String, Object?>> Function() nativeStatus,
+    required Future<T> Function() verify,
+  }) async {
+    await _verifyCurrent();
+    final observed = await nativeStatus();
+    if (dbUuid != _database ||
+        observed['boundDbUuid'] != _database ||
+        observed['code'] != 'Recovering' ||
+        observed['resetState'] != 'Ready' ||
+        observed['ledgerEpoch'] != _root['ledgerEpoch'] ||
+        observed['processEpoch'] != _root['processEpoch'] ||
+        observed['engineId'] != _root['engineId'] ||
+        observed['rootId'] != _root['rootId']) {
+      throw const AuthFenceWait('db_unverified');
+    }
+    return verify();
+  }
+}
+
+final class _BoundWorkerUnits implements AuthBusinessUnitProvider {
+  const _BoundWorkerUnits(this._native, this._fence, this._verifyCurrent);
+  final M1fAuthBusinessUnits _native;
+  final AuthCommitFence _fence;
+  final Future<void> Function() _verifyCurrent;
+
+  @override
+  Future<T> withUnit<T>(
+    String dbUuid,
+    Future<T> Function(AuthExecutionContext) body,
+  ) async {
+    if (dbUuid != _fence.dbUuid) throw const AuthFenceWait('db_unverified');
+    await _verifyCurrent();
+    return _native.withUnit(dbUuid, (execution) async {
+      await _fence.verifyExecutionDbOutsideTx(execution);
+      await _verifyCurrent();
+      return body(execution);
+    });
+  }
+}
+
 void registerM1fAuthProduct({
   required Future<CommunityStore?> Function() openStore,
 

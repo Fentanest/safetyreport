@@ -242,7 +242,16 @@ abstract interface class AuthBusinessUnitProvider {
 
 class AuthCommitFenceBindings {
   static AuthSessionTransitions? sessionTransitions;
-  static AuthBusinessUnitProvider? businessUnits;
+  static AuthBusinessUnitProvider? _foregroundUnits;
+  static final _workerUnits = Object();
+  static AuthBusinessUnitProvider? get businessUnits =>
+      Zone.current[_workerUnits] as AuthBusinessUnitProvider? ?? _foregroundUnits;
+  static set businessUnits(AuthBusinessUnitProvider? provider) =>
+      _foregroundUnits = provider;
+  static Future<T> withWorkerUnits<T>(
+    AuthBusinessUnitProvider provider,
+    Future<T> Function() body,
+  ) => runZoned(body, zoneValues: {_workerUnits: provider});
   static Future<AuthProductResources> Function()? productBootstrap;
 }
 

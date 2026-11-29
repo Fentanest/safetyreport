@@ -70,6 +70,15 @@ FLOW의 process-local `SyncSqlParticipation`만 사용한다. `SyncEngine.withCo
 controller는 builder/전송/timer를 실행하지 않는다. typed pump가 없는데 참가권이 있으면
 generic wake에 참가권을 잃은 채 넘기지 않는다. journal은 영속 회복 대상으로 남는다.
 
+별도 업로드 worker는 자기 엔진에서 지정 연결의 새 상태를 확인하고, 이미 결합된 DB와
+파일 정체성·저장 세션·안정된 권한·현재 공유 범위를 대조한다. 준비 단위 안에서 DB를
+다시 검증한 뒤 그 worker에 한해 실제 업무 공급자를 사용한다. 준비 전후와 업무 단위
+입구에서 같은 범위를 대조한다. 상태와 진단 작업에는 송신 공급자를 설치하지 않는다.
+새 프로세스의 네이티브 상태가 Recovering이면, 같은 D·완료된 DB 교체 상태·미완료 계획
+없음을 확인한 경우에만 기존 R1 확인으로 Ready를 얻는다. 이 준비에는 최초 결합이나
+복구 계획 실행 권한이 없다.
+원문 보충 worker는 앞 화면의 업로드 제어기 대신 새 업로드 작업을 예약한다.
+
 수집 안의 마지막 `finishCollectionUpload`는 HTTP를 기다리지 않는다. 최종 배출은
 admission 반환 뒤 시작되며 수집 완료 Future와 join하지 않는다. 단건 알림의 외부 owner가
 아직 있으면 wake만 하고, 그 owner 바깥에서도 최종 배출을 호출하도록 통합 patch가 필요하다.

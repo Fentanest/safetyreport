@@ -44,6 +44,8 @@ import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
 import '../community/auth/auth_control_adapters.dart'
     show registerM1fAuthProduct;
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/auth/background_upload_authority.dart';
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -53,6 +55,7 @@ import 'local_db_service.dart';
 import 'legacy_task_completion.dart';
 import 'secure_storage_migration.dart';
 import 'standalone_auth_service.dart';
+import 'file_storage.dart' show DatabaseStorageBusy, PublicationJournalCorrupt;
 
 /// WorkManager 백그라운드 isolate 진입점(main.dart 가 initialize 에 넘긴다).
 /// onTaskStopped: the platform tears the engine down when that handler completes, so it waits for the same
@@ -346,12 +349,7 @@ Future<String> runCommunityStatusTask({
       await wakeUpload();
     } else {
       await registerBackgroundJobs();
-      await const NativeWorkScheduler().registerOneOffTask(
-        'community-upload-wake-v3',
-        communityPeriodicTaskName,
-        constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingWorkPolicy.keep,
-      );
+      await reserveCommunityUploadWake();
     }
     RuntimeDiagnostics.backgroundCheck('status_worker_wake');
     return 'executed';
@@ -386,6 +384,8 @@ Future<bool> runCommunityUploadTask(
   @visibleForTesting
   Future<HeadlessGate> Function(CommunityStore, SharedPreferences)? verifyGate,
   @visibleForTesting Future<UploadRunResult> Function(String trigger)? upload,
+  @visibleForTesting
+  Future<UploadRunResult> Function(String, SharingStatusService)? protectedUpload,
   @visibleForTesting
   Future<bool> Function(CommunityStore store, {DateTime? now})? recoveryCheck,
 }) async {
@@ -439,9 +439,10 @@ Future<bool> runCommunityUploadTask(
     );
     return false;
   }
-  if (gate == HeadlessGate.ok &&
-      await _ensureBackgroundSharing(store, prefs, verified: gate) == null &&
-      upload == null) {
+  final sharing = gate == HeadlessGate.ok
+      ? await _ensureBackgroundSharing(store, prefs, verified: gate)
+      : null;
+  if (gate == HeadlessGate.ok && sharing == null && upload == null) {
     return false;
   }
   if (gate != HeadlessGate.ok) {
@@ -463,6 +464,51 @@ Future<bool> runCommunityUploadTask(
     await BackfillProgress.report(store, background: true);
     return true;
   }
+  final authority = sharing == null || upload != null
+      ? null
+      : BackgroundUploadAuthority(store: store, prefs: prefs, sharing: sharing);
+  bool? followupReserved;
+  var authorityDeferred = false;
+  Future<void> reserveFollowup() async {
+    if (followupReserved != null) return;
+    followupReserved = await scheduleCloudRecovery(
+      CloudAvailability.shared?.nextAttemptAt ??
+          (now ?? DateTime.now()).add(const Duration(seconds: 30)),
+      now: () => now ?? DateTime.now(),
+    );
+    if (followupReserved == true) {
+      RuntimeDiagnostics.backgroundCheck('status_worker_retry');
+    }
+  }
+
+  bool retryAuthority(AuthFenceWait error) => !const {
+    'auth_authority_unavailable',
+    'db_unverified',
+    'native_BootstrapRequired',
+    'transition_provider_unavailable',
+  }.contains(error.code);
+
+  Future<void> backfill(SharingStatusService active) async {
+    try {
+      await RawBackfillRuntime.run(
+        store: store,
+        verify: () async => true,
+        background: true,
+        sharing: active,
+        runProtected: authority?.run,
+      );
+    } on AuthFenceWait catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      authorityDeferred = true;
+      if (retryAuthority(error)) await reserveFollowup();
+    } on DatabaseStorageBusy {
+      authorityDeferred = true;
+      await reserveFollowup();
+    } on PublicationJournalCorrupt catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      rethrow;
+    }
+  }
   // 업로드 일시 중지(5절): 업로드 시도 0회. 재개 시각이 있으면 그 시각(+지터)에 한 번만 다시 깨운다.
   final pause = await UploadPause.read(store);
   if (pause != null) {
@@ -471,42 +517,47 @@ Future<bool> runCommunityUploadTask(
     // 없으면(연동 안 함·판정 실패) 이번에는 하지 않는다 — 보충 표시는 남아 다음 예약이 다시 본다.
     final backfillSharing = await _ensureBackgroundSharing(store, prefs);
     if (backfillSharing != null) {
-      await RawBackfillRuntime.run(
-        store: store,
-        verify: () async => true,
-        background: true,
-        sharing: backfillSharing,
-      );
+      await backfill(backfillSharing);
     }
-    return true;
+    if (followupReserved == false) throw StateError('status_retry_not_reserved');
+    return !authorityDeferred;
   }
   // 백그라운드 isolate 에는 main.dart 의 SyncEngine.rebuildBlocks 가 없다 — 다시 불러오기가 필요하거나 진행·일시정지 중이면
   // 동의 후 전체 수집(SyncEngine.start)이 그보다 먼저 돌지 않게 같은 판정을 여기서 건다(포그라운드와 같은 규칙).
   SyncEngine.rebuildBlocks ??= () => headlessRebuildRequired(store, prefs);
   // 실제 전송용 공유 service를 설치한다. 없으면 이번 작업은 다음 기회에 한다.
   // (주입된 upload는 시험용으로 그대로 쓴다.)
-  bool? followupReserved;
   Future<UploadRunResult> run(String trigger) async {
-    final sharing = await _ensureBackgroundSharing(store, prefs);
-    if (sharing == null && upload == null) {
-      throw StateError('sharing_status_unavailable');
+    UploadRunResult result;
+    try {
+      result = upload != null
+          ? await upload(trigger)
+          : await authority!.run(
+              () => protectedUpload?.call(trigger, sharing!) ??
+                  uploadFromBackground(store, trigger, sharing: sharing),
+            );
+    } on AuthFenceWait catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      authorityDeferred = true;
+      result = UploadRunResult(
+        runId: '',
+        result: 'blocked_gate',
+        errorCode: error.code,
+        retrySharingGate: retryAuthority(error),
+      );
+    } on DatabaseStorageBusy {
+      authorityDeferred = true;
+      result = UploadRunResult(runId: '', result: 'busy_other_run');
+    } on PublicationJournalCorrupt catch (error) {
+      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      authorityDeferred = true;
+      return UploadRunResult(runId: '', result: 'blocked_gate', errorCode: 'db_unverified');
     }
-    final result =
-        await (upload?.call(trigger) ??
-            uploadFromBackground(store, trigger, sharing: sharing));
-    if (followupReserved == null &&
-        (result.retrySharingGate ||
+    if (result.retrySharingGate ||
             result.errorCode == 'fresh_status_required' ||
             result.result == 'more_pending' ||
-            result.result == 'busy_other_run')) {
-      followupReserved = await scheduleCloudRecovery(
-        CloudAvailability.shared?.nextAttemptAt ??
-            (now ?? DateTime.now()).add(const Duration(seconds: 30)),
-        now: () => now ?? DateTime.now(),
-      );
-      if (followupReserved == true) {
-        RuntimeDiagnostics.backgroundCheck('status_worker_retry');
-      }
+            result.result == 'busy_other_run') {
+      await reserveFollowup();
     }
     return result;
   }
@@ -517,12 +568,7 @@ Future<bool> runCommunityUploadTask(
   // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다(위와 같음).
   final backfillSharing = await _ensureBackgroundSharing(store, prefs);
   if (backfillSharing != null) {
-    await RawBackfillRuntime.run(
-      store: store,
-      verify: () async => true,
-      background: true,
-      sharing: backfillSharing,
-    );
+    await backfill(backfillSharing);
   }
   // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
   // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
@@ -540,7 +586,7 @@ Future<bool> runCommunityUploadTask(
     await run('recovery');
   }
   if (followupReserved == false) throw StateError('status_retry_not_reserved');
-  return true;
+  return !authorityDeferred;
 }
 
 /// 백그라운드 실제 전송용 공유 service를 설치한다. 이미 있으면 그대로 쓴다.
@@ -552,7 +598,7 @@ Future<SharingStatusService?> _ensureBackgroundSharing(
   HeadlessGate? verified,
 }) async {
   final installed = SharingScope.service;
-  if (installed != null) return installed;
+  if (installed != null && verified == null) return installed;
   // 설치 함수는 판정 실패·서버 장애를 typed outcome(failed)으로 돌려준다. 그 밖의
   // 예기치 못한 예외는 null(다음 기회)로 바꾸지 않고 위로 올린다.
   final outcome = await _installBackgroundSharing(

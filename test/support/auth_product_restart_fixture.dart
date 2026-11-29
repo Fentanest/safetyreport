@@ -248,6 +248,7 @@ final class AuthProductRestartFixture {
 
   static Future<AuthProductRestartFixture> create({
     bool androidChannel = false,
+    String database = dbUuid,
   }) async {
     final executable = Platform.environment[
       androidChannel ? 'SR_CONTROL_RECOVERY_HOST' : 'SR_CONTROL_V2_HOST'
@@ -263,7 +264,7 @@ final class AuthProductRestartFixture {
       final result = await AuthControlBootstrap(
         firstBind: FixtureFirstBind(),
         client: fixture.client,
-        bootstrapDb: () async => dbUuid,
+        bootstrapDb: () async => database,
         newId: controlV2NewNonce,
       ).run(endCapabilityOnFailure: true);
       if (result.status != ControlBootstrapStatus.ran) {

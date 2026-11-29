@@ -613,6 +613,38 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
   }
 
+  /// Read-only snapshot of the secure writer that the live status request
+  /// named. The digest also fences replacement of its stored secret.
+  Future<({String connection, String dataset, int epoch, String digest})?>
+  readBackgroundWriter() async {
+    final String? raw;
+    try {
+      raw = await _storage.read(key: 'community_connection_v1');
+    } catch (_) {
+      throw const AuthStorageWait();
+    }
+    if (raw == null) return null;
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map) {
+        final connection = value['connection_id'];
+        final dataset = value['dataset_key'];
+        final epoch = value['writer_epoch'];
+        if (connection is String && dataset is String && epoch is int) {
+          return (
+            connection: connection,
+            dataset: dataset,
+            epoch: epoch,
+            digest: sha256.convert(utf8.encode(raw)).toString(),
+          );
+        }
+      }
+    } on FormatException {
+      throw const AuthFenceWait('db_unverified');
+    }
+    throw const AuthFenceWait('db_unverified');
+  }
+
   Future<void> _retireExpected(ExternalAuthSession expected) async {
     final owner = expected.ownerId, tag = expected.loginInstance;
     if (owner == null || owner.isEmpty || tag == null || tag.isEmpty) {

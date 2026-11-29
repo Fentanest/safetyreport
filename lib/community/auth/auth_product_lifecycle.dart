@@ -44,6 +44,9 @@ class AuthProductLifecycle {
   static Future<void>? _installing;
   static Future<void> ensureInstalled() async {
     AuthCommitFence.requireOutsideSql();
+    if (Zone.current[AuthCommitFenceBindings._workerUnits] != null) {
+      throw const AuthFenceWait('transition_provider_unavailable');
+    }
     if (AuthCommitFenceBindings.sessionTransitions != null) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authInstall,

@@ -356,6 +356,25 @@ Future<HeadlessGate> refreshGateHeadless(
       connectionId is String && connectionId.isNotEmpty;
   final statusAuth = CommunityAuthService.instance;
   final statusAuthRevision = statusAuth.accountIdentityRevision;
+  final statusSession = tokens == null ? await statusAuth.externalAuthSession() : null;
+  Future<bool> requestRevisionCurrent() async =>
+      await writerStorage.read(key: connectionStorageKey) == storedRaw &&
+      (tokens != null ||
+          (identical(CommunityAuthService.instance, statusAuth) &&
+              statusAuth.accountIdentityRevision == statusAuthRevision));
+  Future<bool> requestCurrent() async {
+    if (!await requestRevisionCurrent()) return false;
+    if (tokens != null) return true;
+    if (!identical(CommunityAuthService.instance, statusAuth)) return false;
+    final stored = await statusAuth.externalAuthSession();
+    return statusAuth.accountIdentityRevision == statusAuthRevision &&
+        statusSession != null &&
+        statusSession.usable &&
+        stored?.usable == true &&
+        stored?.ownerId == statusSession.ownerId &&
+        stored?.loginInstance == statusSession.loginInstance;
+  }
+
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(
@@ -383,10 +402,12 @@ Future<HeadlessGate> refreshGateHeadless(
       return finish(HeadlessGate.transient);
     }
     if (e.isAuth) {
+      if (!await requestCurrent()) return finish(HeadlessGate.transient);
       await guard();
       return block('kakao_reauth_required');
     }
     if (e.httpStatus == 403) {
+      if (!await requestCurrent()) return finish(HeadlessGate.transient);
       await guard();
       return block(e.code == 'contributor_suspended' ? 'suspended' : e.code);
     }
@@ -395,6 +416,7 @@ Future<HeadlessGate> refreshGateHeadless(
     return finish(HeadlessGate.transient);
   }
   if (!await admission.current(store.db)) return finish(HeadlessGate.blocked);
+  if (!await requestCurrent()) return finish(HeadlessGate.transient);
   await guard();
   final next = evaluateGate(
     config: 'ok',
@@ -619,17 +641,19 @@ Future<HeadlessGate> refreshGateHeadless(
     accessAttempt = held;
   }
   if (binding != null) {
+    if (!await requestCurrent() ||
+        (tokens == null &&
+            (binding.sessionOwnerId != statusSession?.ownerId ||
+                binding.login != statusSession?.loginInstance))) {
+      return finish(HeadlessGate.transient);
+    }
     final confirmed = await evidence.confirm(
       binding,
       accessAttempt,
       clock(),
       current: () async {
         await validateScope?.call();
-        if (!restoreCloudContext) return true;
-        return await writerStorage.read(key: connectionStorageKey) == storedRaw &&
-            (tokens != null ||
-                (identical(CommunityAuthService.instance, statusAuth) &&
-                    statusAuth.accountIdentityRevision == statusAuthRevision));
+        return requestRevisionCurrent();
       },
       verifySql: guardTx,
       restoreCloudContext: restoreCloudContext,

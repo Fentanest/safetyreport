@@ -46,6 +46,7 @@ import 'update_requirement.dart';
 import 'upload_hooks.dart';
 import 'upload_pause.dart';
 import 'upload/share_upload_service.dart';
+import 'upload/community_schedule.dart' show reserveCommunityUploadWake;
 import 'ownership/upload_gate.dart';
 import 'v3/normal_observation.dart';
 import 'v3/normal_personal_commit.dart';
@@ -335,6 +336,9 @@ class RawBackfillRuntime {
     required Future<bool> Function() verify,
     bool background = false,
     required SharingStatusService sharing,
+    Future<Map<String, dynamic>?> Function(
+      Future<Map<String, dynamic>?> Function(),
+    )? runProtected,
   }) async {
     final gate = sharing;
     if (_running) return null;
@@ -387,6 +391,19 @@ class RawBackfillRuntime {
     // 판정을 읽지 못한 예외는 비활성으로 바꾸지 않고 호출자에게 그대로 낸다.
     if (!await gate.isSharingActive()) return null;
     if (_running || !await verify() || _running) return null;
+    Future<Map<String, dynamic>?> admitted() => _runAdmitted(
+      store, admission, gate, background: background,
+    );
+    return runProtected == null ? admitted() : runProtected(admitted);
+  }
+
+  static Future<Map<String, dynamic>?> _runAdmitted(
+    CommunityStore store,
+    SharingWorkAdmission admission,
+    SharingStatusService gate, {
+    required bool background,
+  }) async {
+    if (_running) return null;
     _running = true;
     final generation = _generation, owner = 'raw-backfill:${newUuidV4()}';
     Timer? heartbeat;
@@ -1491,6 +1508,10 @@ class RawBackfillRuntimeBackend
   Future<void> wakeUpload() async {
     // 중지(점검)·필수 버전 잠금 중에는 깨우지 않는다(CLIENT-RULES 3절).
     if (UpdateRequirement.isLocked || await UploadPause.isPaused(store)) return;
+    if (background) {
+      await reserveCommunityUploadWake();
+      return;
+    }
     CommunityUploadHooks.wakeUploadNow('raw_backfill');
   }
 }

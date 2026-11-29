@@ -9,7 +9,7 @@ import 'dart:async';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter/services.dart' show PlatformException;
+import 'package:flutter/services.dart' show MethodCall, PlatformException;
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
@@ -28,6 +28,7 @@ import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -361,7 +362,38 @@ void main() {
         sharing: sharing,
       );
 
+  List<MethodCall> mockNativeUploadWake() {
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+      expect(call.method, 'scheduleWork');
+      calls.add(call);
+      return {'registered': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null));
+    return calls;
+  }
+
   group('raw_backfill grant gate', () {
+    test('headless raw backfill reserves its own upload wake without the app hook', () async {
+      final calls = mockNativeUploadWake();
+      final previous = CommunityUploadHooks.wakeUpload;
+      var foregroundWakes = 0;
+      CommunityUploadHooks.wakeUpload = (_) => foregroundWakes++;
+      addTearDown(() => CommunityUploadHooks.wakeUpload = previous);
+      final worker = RawBackfillRuntimeBackend(
+        store,
+        () => true,
+        slice: const Duration(minutes: 5),
+        background: true,
+        sharing: FakeBackfillSharing(active: true, mayQuery: true),
+      );
+      await worker.wakeUpload();
+      expect(foregroundWakes, 0);
+      expect(calls.single.method, 'scheduleWork');
+      expect(calls.single.arguments['unique'], 'community-upload-wake-v3');
+    });
+
     test('옛 grant 원문은 현재 grant로 보충하지 않는다(prepare 차단)', () async {
       await _seedRaw('R1');
       final b = backend(
@@ -528,6 +560,7 @@ void main() {
     }
 
     test('같은 grant의 저장 원문을 run() 한 번으로 원문 보충 이벤트까지 만든다', () async {
+      final uploadWake = mockNativeUploadWake();
       SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       await _seedRaw('R1');
       await seedEvidence('R1');
@@ -599,6 +632,7 @@ void main() {
         whereArgs: [issued.single['event_id']],
       );
       expect(box, hasLength(1));
+      expect(uploadWake.single.arguments['unique'], 'community-upload-wake-v3');
     });
 
     test('run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)', () async {
@@ -648,6 +682,7 @@ void main() {
     // 원래 오류를 진단 기록(닫힌 오류 종류)에 남기고 run의 실패로 호출자에게 낸다.
     // 대조: 예약이 되면 같은 상태에서 run은 'holds'를 돌려주고 예약은 정확히 1회.
     test('보류 깨우기 예약 실패는 기록하고 run의 예외로 낸다', () async {
+      mockNativeUploadWake();
       SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
       await _seedRaw('R1');
       await seedEvidence('R1');

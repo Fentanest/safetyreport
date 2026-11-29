@@ -12,6 +12,8 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_background.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'dart:convert';
@@ -32,6 +34,8 @@ import 'package:safetyreport/community/ownership/send_coordinator.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/community/v3/normal_writer.dart';
+import 'package:safetyreport/community/v3/product_authority.dart';
+import 'package:safetyreport/community/v3/run_identity.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import '../../support/auth_product_host_fixture.dart';
 import '../../support/fixture_first_bind.dart';
@@ -46,7 +50,7 @@ import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/wire.dart' show v3HashForRequest;
 import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/community_store.dart'
-    show CommunityStore, isoUtc;
+    show CommunityStore, CommunityCreationReceipt, isoUtc;
 import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import '../../support/auth_product_restart_fixture.dart';
@@ -55,6 +59,9 @@ import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
@@ -2735,4 +2742,226 @@ void main() {
     timeout: const Timeout(Duration(minutes: 3)),
   );
 
+
+  for (final (cold, writerChanged, resetPending) in [
+    (false, false, false),
+    (true, false, false),
+    (false, true, false),
+    (true, false, true),
+  ]) {
+    test(
+      'Android upload worker uses its own bound units (cold=$cold, writerChanged=$writerChanged, resetPending=$resetPending)',
+      () async {
+        const official = 'synthetic-official';
+        const member = '901234';
+        const login = 'original-login-instance';
+        final dbUuid = CommunityCreationReceipt.parse(
+          await f.store.meta('creation_receipt'),
+        )!.dbUuid!;
+        await f.store.setMeta('db_incarnation', dbUuid);
+        await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+        f.context.addAll({
+          'dataset_key': datasetKeyForOfficialId(official),
+          'policy_version': '2026-09-28.1',
+          'consent_text_sha256': fakePolicyHash,
+        });
+        await f.bind();
+        await f.seed(1);
+        await f.observe(1, 'collected before the worker started');
+        await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, member);
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: official,
+          AppPrefsKeys.sharingSelected: true,
+          AppPrefsKeys.secureStorageV11Initialized: true,
+        });
+        const storage = FlutterSecureStorage();
+        FlutterSecureStorage.setMockInitialValues({
+          CommunityAuthService.sessionKey: jsonEncode({
+            'user_id': NormalSourceFixture.owner,
+            'login_instance': login,
+            'state': 'active',
+            'access_token': 'synthetic-access',
+            'refresh_token': 'synthetic-refresh',
+            'expires_at': 4102444800,
+            'kakao_id': member,
+            'connected_at': DateTime.now().subtract(const Duration(hours: 1))
+                .toUtc().toIso8601String(),
+          }),
+          CommunityGate.connectionStorageKey: jsonEncode(f.context),
+        });
+        final original = CommunityAuthService.instance;
+        final workerAuth = CommunityAuthService(
+          config: testAuthConfig(),
+          storage: storage,
+          client: MockClient((_) async => throw StateError('unexpected OAuth request')),
+        );
+        CommunityAuthService.instance = workerAuth;
+        final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final reservations = <MethodCall>[];
+        messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+          switch (call.method) {
+            case 'scheduleWork':
+              reservations.add(call);
+              return {'registered': true};
+            case 'nextSequence':
+              expect(AuthExecutionContext.current, isNotNull);
+              return ++sequence;
+            case 'sign':
+              expect(AuthExecutionContext.current, isNotNull);
+              return Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]);
+          }
+          throw MissingPluginException();
+        });
+        addTearDown(() {
+          CommunityAuthService.instance = original;
+          messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);
+          AuthControlWiring.invoker = null;
+          AuthControlSharing.unbind();
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthCommitFenceBindings.productBootstrap = null;
+          SharingScope.resetForTest();
+          OwnershipBroker.resetEngineForTest();
+        });
+
+        OwnershipBroker.resetEngineForTest();
+        final native = await AuthProductRestartFixture.create(
+          androidChannel: true, database: dbUuid,
+        );
+        addTearDown(native.dispose);
+        final front = await native.hostCommand({'op': 'snapshot'});
+        if (cold) {
+          await native.restartHostProcess();
+        } else {
+          final detached = await native.hostCommand({'op': 'detach'});
+          expect(detached['sessionDetached'], isTrue);
+        }
+        final worker = await native.hostCommand({
+          'op': 'new_session', 'kind': 'worker', 'task': communityPeriodicTaskName,
+        });
+        expect(worker['hostPid'] == front['hostPid'], !cold);
+        await native.hostCommand({'op': 'worker.ready'});
+        OwnershipBroker.resetEngineForTest();
+        AuthControlSharing.unbind();
+        SharingScope.resetForTest();
+        AuthCommitFenceBindings.businessUnits = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthControlWiring.invoker = native.invoke;
+        registerM1fAuthProduct(openStore: () => throw StateError('broad bootstrap'));
+        final status = statusJson(
+          fingerprint: f.context['contributor_fingerprint'] as String,
+          grantId: f.context['consent_grant_id'] as String,
+        )
+          ..['official_account'] = {'dataset_key': f.context['dataset_key']}
+          ..['ingest'] = {'contracts': [2, 3], 'raw_policy_version': '2026-09-28.1'}
+          ..['connection'] = {
+            'status': 'active',
+            'bound_to_current_session': true,
+            'writer_epoch': f.context['writer_epoch'],
+          };
+        final account = FakeAccountServer(status: () => status);
+        Future<HeadlessGate> verify(CommunityStore store, SharedPreferences prefs) =>
+            refreshGateHeadless(
+              store,
+              prefs: prefs,
+              sharing: backgroundPrecheckSharing(store: store),
+              config: testAuthConfig(),
+              client: account.accountClient(),
+            );
+        final beforeStatus = native.staged.length;
+        await runCommunityStatusTask(openStore: () async => f.store, verifyGate: verify);
+        expect(AuthCommitFenceBindings.businessUnits, isNull);
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+        expect(native.staged, hasLength(beforeStatus), reason: 'no native send work on the status route');
+        expect(f.server.sent, isEmpty);
+        final identity = (await workerAuth.workLogIdentity())!;
+        final legacySnapshot = await resolveUploadRunSnapshot(
+          store: f.store, context: (await f.store.activeContext())!,
+          owner: identity.owner,
+        );
+        Future<T> legacyUnit<T>(Future<T> Function(LegacyProductAuthority) body) =>
+            LegacyProductAuthority.run(
+              store: f.store, auth: workerAuth,
+              snapshot: legacySnapshot, identity: identity, body: body,
+            );
+        await expectLater(
+          legacyUnit((_) async => fail('legacy handoff entered without a native provider')),
+          throwsA(isA<V3Failure>().having((e) => e.code, 'reason', 'legacy_native_execution_unavailable')),
+        );
+        if (resetPending) {
+          native.statusReplies.add((reply) {
+            expect(reply['code'], 'Recovering');
+            return {...reply, 'resetState': 'InProgress'};
+          });
+        }
+        var protectedCalls = 0;
+        await runCommunityUploadTask(
+          communityPeriodicTaskName,
+          openStore: () async => f.store,
+          verifyGate: verify,
+          protectedUpload: (trigger, sharing) async {
+            protectedCalls++;
+            if (writerChanged) {
+              await storage.write(
+                key: CommunityGate.connectionStorageKey,
+                value: jsonEncode({...f.context, 'writer_epoch': 8}),
+              );
+            }
+            final sending = upload(V3AppRuntime.forTesting(
+              auth: workerAuth,
+              identity: (await workerAuth.workLogIdentity())!,
+              client: client,
+              api: api,
+              store: f.store,
+              sharing: sharing,
+              testUploadSession: () async => wire.issued(
+                overrides: {'dataset_key': f.context['dataset_key']},
+              ),
+            ));
+            if (writerChanged) {
+              await expectLater(sending, throwsA(isA<AuthFenceWait>()));
+              return const UploadRunResult(
+                runId: 'worker-run', result: 'blocked_gate', retrySharingGate: true,
+              );
+            }
+            final result = await sending;
+            expect(result['acked'], 1, reason: 'counts=$result routes=$routes');
+            final engine = (worker['currentSession'] as Map)['engineId'];
+            await legacyUnit((authority) async {
+              expect(AuthExecutionContext.current?.identity.engineId, engine);
+              expect(await authority.atomic(authority.current), isTrue);
+            });
+            return UploadRunResult(runId: 'worker-run', result: 'sent');
+          },
+          recoveryCheck: (_, {now}) async => false,
+        );
+        expect(account.statusCalls, 2);
+        expect(AuthCommitFenceBindings.businessUnits, isNull);
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+        expect(protectedCalls, resetPending ? 0 : 1);
+        expect(f.server.sent, hasLength(resetPending || writerChanged ? 0 : 1));
+        if (!resetPending && !writerChanged) {
+          final event = (f.server.sent.single['events'] as List).single as Map;
+          final receipts = await f.store.db.query(
+            'v3_client_state', where: 'key=?', whereArgs: ["receipt:${event['event_id']}"],
+          );
+          expect(receipts, hasLength(1));
+          expect((jsonDecode(receipts.single['value'] as String) as Map)['_validated'], isTrue);
+          expect(await f.store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+        }
+        if (resetPending || writerChanged) expect(reservations, isNotEmpty);
+        expect(account.requests.every((request) => !request.body.contains('"action":"connections"')), isTrue);
+        final commands = native.staged.values.map((row) => row['business']);
+        // Native opens the same existing D in a clean new process. A reset
+        // still in progress never enters the R1 readiness check.
+        expect(commands.where((method) => method == 'beginBootstrap'),
+          hasLength(cold && !resetPending ? 2 : 1));
+      },
+      skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
+          ? 'requires actual Android channel host'
+          : false,
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
 }

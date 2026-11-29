@@ -115,6 +115,15 @@ Future<bool> scheduleCloudRecovery(
   }
 }
 
+/// Collection finishes its own work before a fresh upload worker sends.
+Future<void> reserveCommunityUploadWake() =>
+    const NativeWorkScheduler().registerOneOffTask(
+      'community-upload-wake-v3',
+      communityPeriodicTaskName,
+      constraints: Constraints(networkType: NetworkType.connected),
+      existingWorkPolicy: ExistingWorkPolicy.keep,
+    );
+
 Future<void> registerBackgroundJobs() async {
   try {
     await const NativeWorkScheduler().registerPeriodicTask(
