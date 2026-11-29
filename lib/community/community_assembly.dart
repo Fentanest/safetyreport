@@ -137,11 +137,13 @@ abstract final class CommunityAssembly {
       communityGate: gate,
       store: store,
       assembledSharingStatus: judge,
+      deferStartupDiagnostics: true,
     );
     // wire가 돌아온 같은 동기 구간에서 완료를 표시한다 — wire 뒤에 던질 단계가 끼어 다음 회복이
     // wire를 다시 도는 길이 없다.
     _sharingAssembled = true;
     await gate.restoreStartupAuthentication();
+    unawaited(CommunityWiring.startRestoredDiagnostics(judge));
     if (Platform.isAndroid) {
       unawaited(CommunityWiring.resumeStoredReconfirmation(store, CommunityAuthService.instance));
     }

@@ -1,4 +1,5 @@
 import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
+import '../auth/auth_commit_fence.dart' show AuthCommitFence, AuthFenceWait, AuthPhase, ExternalAuthSession;
 import '../sharing/sharing_status.dart';
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
@@ -267,6 +268,12 @@ Future<HeadlessGate> refreshGateHeadless(
     await guardTx(store.db);
   }
 
+  Future<HeadlessGate> staleStatus() async {
+    await validateScope?.call();
+    await evidence.markStatusUnknown(accessAttempt);
+    return finish(HeadlessGate.blocked);
+  }
+
   if (await CommunityReset.pending(store) != null) {
     return finish(HeadlessGate.blocked);
   }
@@ -321,6 +328,21 @@ Future<HeadlessGate> refreshGateHeadless(
     case CommunityTokenStatus.notConfigured:
       return foreground();
     case CommunityTokenStatus.notConnected:
+      if (tokens == null) {
+        try {
+          if (await CommunityAuthService.instance.externalAuthSession() != null) {
+            return await finish(HeadlessGate.transient);
+          }
+          final db = accessAttempt.database;
+          if (db != null &&
+              (await AuthCommitFence(store: store, dbUuid: db).readAuthority())
+                  ?.phase == AuthPhase.transitioning) {
+            return await finish(HeadlessGate.transient);
+          }
+        } on AuthFenceWait {
+          return finish(HeadlessGate.transient);
+        }
+      }
       await guard();
       return block('kakao_required');
     case CommunityTokenStatus.reauthRequired:
@@ -356,7 +378,12 @@ Future<HeadlessGate> refreshGateHeadless(
       connectionId is String && connectionId.isNotEmpty;
   final statusAuth = CommunityAuthService.instance;
   final statusAuthRevision = statusAuth.accountIdentityRevision;
-  final statusSession = tokens == null ? await statusAuth.externalAuthSession() : null;
+  final ExternalAuthSession? statusSession;
+  try {
+    statusSession = tokens == null ? await statusAuth.externalAuthSession() : null;
+  } on AuthFenceWait {
+    return finish(HeadlessGate.transient);
+  }
   Future<bool> requestRevisionCurrent() async =>
       await writerStorage.read(key: connectionStorageKey) == storedRaw &&
       (tokens != null ||
@@ -366,13 +393,17 @@ Future<HeadlessGate> refreshGateHeadless(
     if (!await requestRevisionCurrent()) return false;
     if (tokens != null) return true;
     if (!identical(CommunityAuthService.instance, statusAuth)) return false;
-    final stored = await statusAuth.externalAuthSession();
-    return statusAuth.accountIdentityRevision == statusAuthRevision &&
-        statusSession != null &&
-        statusSession.usable &&
-        stored?.usable == true &&
-        stored?.ownerId == statusSession.ownerId &&
-        stored?.loginInstance == statusSession.loginInstance;
+    try {
+      final stored = await statusAuth.externalAuthSession();
+      return statusAuth.accountIdentityRevision == statusAuthRevision &&
+          statusSession != null &&
+          statusSession.usable &&
+          stored?.usable == true &&
+          stored?.ownerId == statusSession.ownerId &&
+          stored?.loginInstance == statusSession.loginInstance;
+    } on AuthFenceWait {
+      return false;
+    }
   }
 
   final CommunityAccountStatus status;
@@ -402,12 +433,12 @@ Future<HeadlessGate> refreshGateHeadless(
       return finish(HeadlessGate.transient);
     }
     if (e.isAuth) {
-      if (!await requestCurrent()) return finish(HeadlessGate.transient);
+      if (!await requestCurrent()) return finish(HeadlessGate.blocked);
       await guard();
       return block('kakao_reauth_required');
     }
     if (e.httpStatus == 403) {
-      if (!await requestCurrent()) return finish(HeadlessGate.transient);
+      if (!await requestCurrent()) return finish(HeadlessGate.blocked);
       await guard();
       return block(e.code == 'contributor_suspended' ? 'suspended' : e.code);
     }
@@ -416,7 +447,7 @@ Future<HeadlessGate> refreshGateHeadless(
     return finish(HeadlessGate.transient);
   }
   if (!await admission.current(store.db)) return finish(HeadlessGate.blocked);
-  if (!await requestCurrent()) return finish(HeadlessGate.transient);
+  if (!await requestCurrent()) return staleStatus();
   await guard();
   final next = evaluateGate(
     config: 'ok',
@@ -542,8 +573,15 @@ Future<HeadlessGate> refreshGateHeadless(
   // an inactive writer. Injectable token sources are isolated test fixtures.
   if (tokens == null) {
     final auth = CommunityAuthService.instance;
-    final member = await auth.sessionKakaoId();
-    if (await auth.sessionFingerprint() != account ||
+    final String? member;
+    final String? fingerprint;
+    try {
+      member = await auth.strictSessionKakaoId();
+      fingerprint = await auth.strictSessionFingerprint();
+    } on AuthFenceWait {
+      return finish(HeadlessGate.transient);
+    }
+    if (fingerprint != account ||
         member == null ||
         await LocalDbService.dbOwner() != member) {
       await guard();
@@ -645,7 +683,7 @@ Future<HeadlessGate> refreshGateHeadless(
         (tokens == null &&
             (binding.sessionOwnerId != statusSession?.ownerId ||
                 binding.login != statusSession?.loginInstance))) {
-      return finish(HeadlessGate.transient);
+      return finish(HeadlessGate.blocked);
     }
     final confirmed = await evidence.confirm(
       binding,

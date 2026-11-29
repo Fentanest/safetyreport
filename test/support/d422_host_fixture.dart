@@ -38,6 +38,24 @@ class D422FixtureStorage extends FlutterSecureStorage {
   bool stopAfterTag = false;
 
   bool stopBeforeConnectionRemoval = false;
+  Future<void> Function()? beforeSessionRead;
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (key == CommunityAuthService.sessionKey) await beforeSessionRead?.call();
+    return super.read(
+      key: key, iOptions: iOptions, aOptions: aOptions, lOptions: lOptions,
+      webOptions: webOptions, mOptions: mOptions, wOptions: wOptions,
+    );
+  }
 
   @override
   Future<void> delete({
@@ -689,7 +707,13 @@ class D422HostFixture {
         'v3_client_state',
         where: "key GLOB 'receipt:*'",
       );
-      expect(receipts, isNotEmpty);
+      for (final event in server.sent.expand((batch) => batch['events'] as List)) {
+        final receipt = receipts.singleWhere((row) =>
+            row['key'] == "receipt:${(event as Map)['event_id']}");
+        final validated = jsonDecode(receipt['value'] as String) as Map;
+        expect(validated['_validated'], isTrue);
+        expect(validated['state'], 'published');
+      }
       expect(
         receipts.any(
           (row) => (row['value'] as String).contains(

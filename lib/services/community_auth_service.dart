@@ -596,21 +596,12 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// Single strict external snapshot. connectedAt hash is diagnostics only.
   Future<ExternalAuthSession?> externalAuthSession() async {
     AuthCommitFence.requireOutsideSql();
-    try {
-      final raw = await _storage.read(key: sessionKey);
-      if (raw == null) return null;
-      final session = _StoredSession.decode(raw);
-      if (session == null) throw const AuthFenceWait('auth_session_invalid');
-      return ExternalAuthSession(
-        ownerId: session.userId,
-        loginInstance: session.loginInstance,
-        usable: session.isActive && !_hasForeignIssuer(session),
-      );
-    } on AuthFenceWait {
-      rethrow;
-    } catch (_) {
-      throw const AuthStorageWait();
-    }
+    final session = await _readSessionStrict();
+    return session == null ? null : ExternalAuthSession(
+      ownerId: session.userId,
+      loginInstance: session.loginInstance,
+      usable: session.isActive && !_hasForeignIssuer(session),
+    );
   }
 
   /// Read-only snapshot of the secure writer that the live status request
@@ -683,6 +674,40 @@ class CommunityAuthService implements SharedScopeSessionReader {
   AuthSessionTransitions? _flightProducer;
   int _preparationScopeRevision = 0;
   int _sessionChanges = 0;
+  ({
+    CommunityAccountPhase phase,
+    bool restored,
+    bool storageOnly,
+    int identity,
+    int scope,
+    AuthSessionTransitions? producer,
+  })? _gateSession;
+
+  /// A saved-session decision for the current scope. UI phases by themselves
+  /// do not prove that secure storage was read or recovery settled.
+  ({CommunityAccountPhase phase, bool restored, bool storageOnly})?
+  get verifiedGateSession {
+    if (!config.isConfigured) {
+      return (
+        phase: CommunityAccountPhase.unconfigured,
+        restored: true,
+        storageOnly: false,
+      );
+    }
+    final session = _gateSession;
+    if (session == null ||
+        _sessionChanges != 0 ||
+        session.identity != _accountIdentityRevision ||
+        session.scope != _preparationScopeRevision ||
+        !identical(session.producer, sessionTransitions)) {
+      return null;
+    }
+    return (
+      phase: session.phase,
+      restored: session.restored,
+      storageOnly: session.storageOnly,
+    );
+  }
   bool _installationRecheckPending = false;
   StreamSubscription<AuthProductInstallation>? _installationWatch;
   int? _watchIdentityRevision;
@@ -767,6 +792,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         (_flightProducer == null || identical(_flightProducer, producer))) {
       return running;
     }
+    _gateSession = null;
     _flightIdentityRevision = revision;
     _flightScopeRevision = scopeRevision;
     _flightProducer = producer;
@@ -809,7 +835,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     var readIdentity = false;
     try {
       try {
-        original = await _readSession();
+        original = await _readSessionStrict();
       } on AuthFenceWait {
         rethrow;
       } catch (_) {
@@ -868,7 +894,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         original = await _readSessionStrict();
       }
       if (recovery == AuthStartupRecovery.pending) {
-        final session = await _readSession();
+        _gateSession = null;
+        final session = await _readSessionStrict();
         if (!current() ||
             !_sameSession(original, session) ||
             !identical(verifiedProducer, sessionTransitions)) {
@@ -911,7 +938,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _retireForeignSession();
       if (!current()) return;
       final pending = await _readPending();
-      final session = await _readSession();
+      final session = await _readSessionStrict();
       if (!current() ||
           !_sameSession(original, session) ||
           !identical(verifiedProducer, sessionTransitions)) {
@@ -924,7 +951,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
         _emit(CommunityAccountPhase.awaitingBrowser, account: session?.info);
         return;
       }
-      _emitBaseSession(session);
+      if (session == null && await _loginBusy()) return;
+      if (session == null && await _readSessionStrict() != null) return;
+      if (!current() || !identical(verifiedProducer, sessionTransitions)) return;
+      _emitBaseSession(session, restored: true);
     } on AuthFenceWait catch (error) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authRecovery,
@@ -1081,6 +1111,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     AuthFenceWait? wait,
   }) async {
     if (!current()) return;
+    _gateSession = null;
     _StoredSession? session;
     // Strict read (not _safeRead): only a read that succeeded may conclude
     // "no stored session". presentation only; never cleanup/write.
@@ -1109,7 +1140,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
       // not "preparing" (which the gate reads as a live session and which made
       // a phone that never chose sharing schedule cloud retries every 30 s).
       // A later Kakao login installs again on its own (_changeSession).
-      _emitBaseSession(null);
+      final loginPending = await _loginBusy().onError<AuthFenceWait>((_, _) => true);
+      if (current()) {
+        if (loginPending) {
+          _emit(CommunityAccountPhase.disconnected);
+        } else {
+          _emitBaseSession(null, restored: true, storageOnly: true);
+        }
+      }
       return;
     }
     _emit(
@@ -1160,7 +1198,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// 후보 토큰은 사용자가 확인하기 전에는 유효한 저장 세션으로 취급하지 않는다.
   Future<CommunityAccountPhase> savedSessionPhase() async {
     if (!config.isConfigured) return CommunityAccountPhase.unconfigured;
-    final session = await _readSession();
+    final session = await _readSessionStrict();
     if (session == null) return CommunityAccountPhase.disconnected;
     return session.reauthRequired || _hasForeignIssuer(session)
         ? CommunityAccountPhase.reauthRequired
@@ -1173,8 +1211,17 @@ class CommunityAuthService implements SharedScopeSessionReader {
       _emit(CommunityAccountPhase.unconfigured, notice: notice);
       return;
     }
+    final identity = _accountIdentityRevision;
+    final scope = _preparationScopeRevision;
+    final producer = sessionTransitions;
+    final session = await _readSessionStrict();
+    if (identity != _accountIdentityRevision ||
+        scope != _preparationScopeRevision ||
+        !identical(producer, sessionTransitions)) {
+      return;
+    }
     _emitBaseSession(
-      await _readSession(),
+      session,
       notice: notice,
       claimDeviceOnConnect: claimDeviceOnConnect,
     );
@@ -1184,17 +1231,28 @@ class CommunityAuthService implements SharedScopeSessionReader {
     _StoredSession? session, {
     String? notice,
     bool? claimDeviceOnConnect,
+    bool restored = false,
+    bool storageOnly = false,
   }) {
     if (!config.isConfigured) {
       _emit(CommunityAccountPhase.unconfigured, notice: notice);
       return;
     }
+    final phase = session == null
+        ? CommunityAccountPhase.disconnected
+        : session.reauthRequired || _hasForeignIssuer(session)
+            ? CommunityAccountPhase.reauthRequired
+            : CommunityAccountPhase.connected;
+    _gateSession = (
+      phase: phase,
+      restored: restored,
+      storageOnly: storageOnly,
+      identity: _accountIdentityRevision,
+      scope: _preparationScopeRevision,
+      producer: sessionTransitions,
+    );
     _emit(
-      session == null
-          ? CommunityAccountPhase.disconnected
-          : session.reauthRequired || _hasForeignIssuer(session)
-              ? CommunityAccountPhase.reauthRequired
-              : CommunityAccountPhase.connected,
+      phase,
       account: session?.info,
       notice: notice,
       settledSessionStamp: session == null ? 'absent' : _sessionStamp(session),
@@ -2240,7 +2298,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (discarded != null) _candidate = null;
     }
     if (discarded != null) {
-      final session = await _readSession();
+      final session = await _readSessionStrict();
       if (revision == _accountIdentityRevision &&
           (identical(state.value, before) ||
               identical(state.value.candidate, visible))) {
@@ -2368,7 +2426,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     final c = _candidate;
     _candidate = null;
     if (c != null) await _logoutLocal(c.tokens.access);
-    final old = await _readSession();
+    final old = await _readSessionStrict();
     if (identical(state.value.generalCandidate, visible)) {
       _emitBaseSession(
         old,
@@ -2390,6 +2448,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   Future<String?> sessionUserId() async => (await _readSession())?.userId;
+
+  Future<String?> strictSessionFingerprint() async {
+    final id = (await _readSessionStrict())?.userId;
+    return id == null || id.isEmpty ? null : normalContributor(id);
+  }
 
   /// Immutable owner/login-generation snapshot for a work log run; never exposes credentials.
   Future<({String owner, String loginEpoch})?> workLogIdentity() async {
@@ -2451,6 +2514,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       (await _readSession())?.connectedAt?.toUtc().toIso8601String();
 
   Future<String?> sessionKakaoId() async => (await _readSession())?.kakaoId;
+  Future<String?> strictSessionKakaoId() async => (await _readSessionStrict())?.kakaoId;
 
   /// One read, no token refresh, HTTP, retirement, or secure-storage writes.
   /// This identifies a local session; it is not a replacement for server auth.
@@ -2548,8 +2612,19 @@ class CommunityAuthService implements SharedScopeSessionReader {
     if (!config.isConfigured) {
       return const CommunityTokenResult(CommunityTokenStatus.notConfigured);
     }
-    await _retireForeignSession();
-    final s = await _readSession();
+    final _StoredSession? s;
+    try {
+      await _retireForeignSession();
+      s = await _readSessionStrict();
+      if (s == null && await _loginBusy()) {
+        return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+      }
+    } on AuthStorageWait {
+      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+    } on AuthFenceWait catch (error) {
+      if (error.code != 'auth_session_invalid') rethrow;
+      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+    }
     if (s == null) {
       return const CommunityTokenResult(CommunityTokenStatus.notConnected);
     }
@@ -2581,6 +2656,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
       await _retireExpected(required.session);
       if (_candidate == null) await _emitBase(notice: '카카오 계정으로 다시 로그인해 주세요.');
       return const CommunityTokenResult(CommunityTokenStatus.reauthRequired);
+    } on AuthStorageWait {
+      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
+    } on AuthFenceWait catch (error) {
+      if (error.code != 'auth_session_invalid') rethrow;
+      return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
     }
   }
 
@@ -2601,7 +2681,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         !reconfirmation(await _storage.read(key: sessionKey))) {
       throw const AuthFenceWait('reconfirmation_session_changed');
     }
-    final s = await _readSession();
+    final s = await _readSessionStrict();
     if (s == null || s.reauthRequired) return _fromCurrent(s);
     if (_hasForeignIssuer(s)) {
       if (reconfirmation != null) {
@@ -2641,7 +2721,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         );
       }
       // 갱신하는 동안 세션이 바뀌었으면(연결 해제·교체) 덮어쓰지 않는다.
-      final current = await _readSession();
+      final current = await _readSessionStrict();
       if (current == null ||
           current.refreshToken != s.refreshToken ||
           current.userId != s.userId ||
@@ -2666,7 +2746,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return const CommunityTokenResult(CommunityTokenStatus.temporarilyUnavailable);
     }
     if (_isInvalidGrant(res)) {
-      final current = await _readSession();
+      final current = await _readSessionStrict();
       if (current == null ||
           current.refreshToken != s.refreshToken ||
           current.userId != s.userId ||
@@ -2829,7 +2909,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
     if (raw == null) return false;
     final pending = _PendingLogin.decode(raw);
-    return pending != null && !_isPendingExpired(pending);
+    if (pending == null) throw const AuthFenceWait('auth_session_invalid');
+    return !_isPendingExpired(pending);
   }
 
   /// 서버가 "끊겼다"고 답한 사실을 그 세션에 묶어 적는다(토큰은 버린다).
@@ -2929,11 +3010,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
       } catch (_) {}
     }
     if (!await expected()) return;
-    _accountIdentityRevision++;
     await _changeSession(
       AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
       () async {
         if (!await expected()) return;
+        _accountIdentityRevision++;
         await _storage.delete(key: 'community_v3_attestation_pending');
         await _storage.delete(key: 'community_v3_upload_session');
         await _storage.delete(key: sessionKey);
@@ -3091,7 +3172,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }
 
   Future<void> _retireForeignSession() async {
-    final current = await _readSession();
+    final current = await _readSessionStrict();
     if (!_hasForeignIssuer(current)) return;
     await _retireExpected(
       ExternalAuthSession(
@@ -3100,15 +3181,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
         usable: false,
       ),
     );
-    _emit(
-      CommunityAccountPhase.reauthRequired,
-      account: current.info,
-      notice: '카카오 계정으로 다시 로그인해 주세요.',
-    );
+    await _emitBase(notice: '카카오 계정으로 다시 로그인해 주세요.');
   }
 
   Future<CommunityTokenResult> _retireForeignSessionLocked() async {
-    final current = await _readSession();
+    final current = await _readSessionStrict();
     if (!_hasForeignIssuer(current)) return _fromCurrent(current);
     throw AuthTransitionRequired(
       ExternalAuthSession(

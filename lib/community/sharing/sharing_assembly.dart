@@ -203,7 +203,7 @@ Future<bool> mayQuerySharingBackground({
       store: store,
       dbOwner: LocalDbService.dbOwner,
       sessionFingerprint: () =>
-          CommunityAuthService.instance.sessionFingerprint(),
+          CommunityAuthService.instance.strictSessionFingerprint(),
     ),
   );
   return service.mayQueryServer();
@@ -227,7 +227,7 @@ SharingStatusService _precheckService(CommunityStore store) {
       store: store,
       dbOwner: LocalDbService.dbOwner,
       sessionFingerprint: () =>
-          CommunityAuthService.instance.sessionFingerprint(),
+          CommunityAuthService.instance.strictSessionFingerprint(),
     ),
   );
 }
@@ -344,7 +344,7 @@ Future<HeadlessSharingOutcome> installSharingScopeForBackground({
         dbOwner: dbOwner ?? LocalDbService.dbOwner,
         sessionFingerprint:
             sessionFingerprint ??
-            CommunityAuthService.instance.sessionFingerprint,
+            CommunityAuthService.instance.strictSessionFingerprint,
       ),
     ).mayQueryServer();
   } catch (_) {

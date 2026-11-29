@@ -19,6 +19,7 @@ import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
@@ -972,9 +973,9 @@ void main() {
         await prefs.reload();
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
-        CommunityGate makeGate() => CommunityGate(
+        CommunityGate makeGate({CommunityAuthService? auth}) => CommunityGate(
           config: d422.config,
-          auth: d422.auth,
+          auth: auth ?? d422.auth,
           store: store,
           httpClient: d422.client,
           configStatus: () => 'ok',
@@ -3397,6 +3398,113 @@ void main() {
             }
             expect(runs, 2);
             expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+
+            // Continue on the same SQLite family after the paused-screen ACK.
+            Future<({bool ran, int acks})> sendFromNewWorker({required bool cold}) async {
+              final beforeDetach = await host.command({'op': 'snapshot'});
+              await LocalDbService.closeDb();
+              await CommunityStore.closeForTest(path);
+              if (cold) {
+                await restart();
+              } else {
+                expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
+              }
+              final background = await host.command({
+                'op': 'new_session', 'kind': 'worker', 'task': communityRecoveryTaskName,
+              });
+              expect(background['hostPid'] == beforeDetach['hostPid'], !cold);
+              await host.command({'op': 'worker.ready'});
+              await host.command({'op': 'storage_attach'});
+              await startupF6();
+              store = await CommunityStore.open(path: path, scopeRoot: scope);
+              freshEngine();
+              OwnershipBroker.resetEngineForTest();
+              AuthCommitFenceBindings.businessUnits = null;
+              AuthCommitFenceBindings.sessionTransitions = null;
+              AuthControlSharing.unbind();
+              AuthControlWiring.invoker = host.invoke;
+              observation = null;
+              var acks = 0;
+              final ran = await runCommunityUploadTask(
+                communityRecoveryTaskName,
+                openStore: () async => store,
+                verifyGate: verify,
+                recoveryCheck: (_, {now}) async => acks == 0,
+                protectedUpload: (_, sharing) async {
+                  await d422.uploadRetainedSource(
+                    store, reopened, initialOwnership: true, workerSharing: sharing,
+                  );
+                  acks++;
+                  return const UploadRunResult(
+                    runId: '', result: 'sent', runIdKeyed: false,
+                  );
+                },
+              );
+              expect(observation?.httpStatus, 200);
+              expect(AuthCommitFenceBindings.businessUnits, isNull);
+              expect(await store.meta('access_explicit_denial_v1'), isNull);
+              expect(await store.meta('access_denial_revision_v1'), revision);
+              expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+              return (ran: ran, acks: acks);
+            }
+
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000008');
+            expect(await sendFromNewWorker(cold: false), (ran: true, acks: 1));
+
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000009');
+            expect(await sendFromNewWorker(cold: true), (ran: true, acks: 1));
+
+            final activeBeforeReopen = await store.activeContext();
+            expect(activeBeforeReopen, isNotNull);
+            await LocalDbService.closeDb();
+            await CommunityStore.closeForTest(path);
+            await restart();
+            await host.command({'op': 'storage_attach'});
+            await startupF6();
+            store = await CommunityStore.open(path: path, scopeRoot: scope);
+            freshEngine();
+            CommunityAssembly.resetForTest();
+            addTearDown(CommunityAssembly.resetForTest);
+            AuthControlWiring.invoker = host.invoke;
+            final restored = CommunityAuthService(
+              config: d422.config, client: d422.client, storage: d422.storage,
+            );
+            CommunityAuthService.instance = restored;
+            final newFront = makeGate(auth: restored);
+            addTearDown(newFront.dispose);
+            final began = Completer<void>();
+            final restoreRead = Completer<void>();
+            d422.storage.beforeSessionRead = () async {
+              if (began.isCompleted) return;
+              began.complete();
+              await restoreRead.future;
+            };
+            final assembling = CommunityAssembly.assembleSharing(store: store, gate: newFront);
+            await began.future;
+            try {
+              expect((await newFront.refreshNow()).state, 'verification_required');
+              expect((await newFront.requireFreshSharing()).canEnter, isFalse);
+              expect(await store.context(), activeBeforeReopen);
+              expect(await store.meta('access_explicit_denial_v1'), isNull);
+              expect(await store.meta('access_denial_revision_v1'), revision);
+            } finally {
+              d422.storage.beforeSessionRead = null;
+              restoreRead.complete();
+              await assembling;
+            }
+            expect((await newFront.requireFreshSharing()).canEnter, isTrue);
+            expect(await confirmationFlow.candidate(), isNull);
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000010');
+            await d422.uploadRetainedSource(
+              store, newFront, initialOwnership: true,
+            );
+            expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+            expect(await store.meta('access_explicit_denial_v1'), isNull);
+            expect(await store.meta('access_denial_revision_v1'), revision);
+            expect(await store.meta(reconfirmationKey), approval.record.encoded);
+            expect(await store.meta(reconfirmationFenceKey), rawFence);
+            expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+            expect(await pin.readAsBytes(), original);
             return;
           }
           if (after271) {

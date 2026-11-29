@@ -157,7 +157,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _observedAppMode = this.appMode;
     WidgetsBinding.instance.addObserver(this);
     _authPhase = _auth.state.value.phase;
-    _settledAuthPhase = _authPhase;
+    _settledAuthPhase = _auth.verifiedGateSession?.phase;
     _settledSessionStamp = _auth.state.value.settledSessionStamp;
     _auth.state.addListener(_onAuthChanged);
     CloudAvailability.shared?.addListener(_cloudChanged);
@@ -344,7 +344,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   late String _observedAppMode;
 
   late CommunityAccountPhase _authPhase;
-  late CommunityAccountPhase _settledAuthPhase;
+  CommunityAccountPhase? _settledAuthPhase;
   String? _settledSessionStamp;
   Future<void>? _reauthGateUpdate;
 
@@ -449,12 +449,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         phase == CommunityAccountPhase.connected ||
         phase == CommunityAccountPhase.disconnected ||
         phase == CommunityAccountPhase.reauthRequired;
-    if (!settled) return;
+    final verified = _auth.verifiedGateSession;
+    if (!settled || verified?.phase != phase) return;
     final stamp = authState.settledSessionStamp;
+    final firstRestore = _settledAuthPhase == null && verified!.restored;
     final sameSession = phase == _settledAuthPhase &&
         (_settledSessionStamp == null || stamp == null || stamp == _settledSessionStamp);
     _settledAuthPhase = phase;
     _settledSessionStamp = stamp;
+    final resumeWait = _authWaitWasObserved && sameSession && verified!.restored;
+    _authWaitWasObserved = false;
+    if (firstRestore || resumeWait) {
+      // Startup restored the same persisted scope. A login invalidation is
+      // reserved for an actual identity change, not first publication.
+      unawaited(refreshNow(silent: true));
+      return;
+    }
     if (sameSession) return;
     // 이 기기에서 카카오 로그인을 직접 마쳤다(브라우저·교환·계정 확인 단계를 거쳐 연결됨) — 앱 시작 때 세션 복원과 구분한다.
     if (phase == CommunityAccountPhase.connected &&
@@ -1910,6 +1920,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState> requireFresh({
     Duration maxAge = communityGateFreshMaxAge,
   }) async {
+    if (_awaitingSavedSession) return _holdUnpublishedSession();
     final currentStore = _storeSlot;
     if (currentStore != null &&
         await AccessEvidence(
@@ -2406,8 +2417,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     ) == null;
   }
 
-  Future<GateState> refreshNow({bool silent = false}) =>
-      _startRefresh(silent: silent);
+  Future<GateState> refreshNow({bool silent = false}) {
+    if (_awaitingSavedSession &&
+        _auth.state.value.phase == CommunityAccountPhase.preparing) {
+      unawaited(_auth.recheckPreparation());
+    }
+    return _startRefresh(silent: silent);
+  }
 
   Future<GateState> _startRefresh({
     bool silent = false,
@@ -2415,6 +2431,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool startSharing = false,
   }) async {
     AuthCommitFence.requireOutsideSql();
+    if (_awaitingSavedSession) return _holdUnpublishedSession();
     final pending = _inFlight;
     if (pending != null) return pending;
 
@@ -2477,6 +2494,21 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   int _statusReadCount = 0;
+  static const _waitingForSavedSession = GateState(
+    state: 'verification_required',
+    canEnter: false,
+    reasons: ['auth_preparation_pending'],
+  );
+  bool _authWaitWasObserved = false;
+
+  GateState _holdUnpublishedSession() {
+    _authWaitWasObserved = true;
+    return _waitingForSavedSession;
+  }
+
+  bool get _awaitingSavedSession =>
+      appMode != 'demo' && appMode != 'unselected' &&
+      configStatus() == 'ok' && _auth.verifiedGateSession == null;
 
   Future<GateState> _refresh({
     bool silent = false,
@@ -2520,6 +2552,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     var lastCompleted = GateRefreshCheckpoint.personal;
     try {
       _assertCurrent(authGen, checkedMode);
+      if (_awaitingSavedSession) return _holdUnpublishedSession();
+      if (_auth.verifiedGateSession?.storageOnly == true) {
+        // A strict absence with an unfinished native startup is enough to
+        // render a new unselected phone. It never authorizes a denial write.
+        if (await currentStore?.context() != null ||
+            await currentStore?.meta('auth_transition_preparation') != null ||
+            await currentStore?.meta('official_account_change_shared_scope_v1') != null ||
+            await mayQuerySharingResult() != MayQueryResult.no) {
+          return _holdUnpublishedSession();
+        }
+        _assertCurrent(authGen, checkedMode);
+        _state = evaluateGate(config: configStatus(), session: 'none');
+        _checked = true;
+        _notifyIfChanged();
+        return _state;
+      }
       if (!silent) {
         _checking = true;
         _notifyIfChanged();
@@ -2569,18 +2617,26 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           phase == CommunityAccountPhase.confirmRequired;
       // 최초 로그인 후보는 아직 저장 세션이 아니다. 계정 변경 중이면 기존
       // 저장 세션으로 평소와 똑같이 신원·동의·정지 여부를 확인한다.
-      if (!loginInProgress && phase == CommunityAccountPhase.connected) {
-        // 다른 프로세스(헤드리스 소프트 리셋·로그아웃)가 저장소의 세션을 지웠을 수 있다 — 메모리 상태를 저장소에 맞춘다.
+      CommunityAccountPhase? confirmedPhase = _auth.verifiedGateSession?.phase;
+      if (config == 'ok' && confirmedPhase == null) return _holdUnpublishedSession();
+      if (config == 'ok') {
+        // A worker may have changed the stored session after the publication.
+        // Check both a connection and an absence before deriving a denial.
         try {
-          if (await _auth.savedSessionPhase() !=
-              CommunityAccountPhase.connected) {
+          final saved = await _auth.savedSessionPhase();
+          if (!loginInProgress && saved != confirmedPhase) {
             await _auth.load();
           }
-        } catch (_) {}
+          confirmedPhase = loginInProgress ? saved : _auth.verifiedGateSession?.phase;
+        } on AuthFenceWait {
+          return _holdUnpublishedSession();
+        }
       }
-      final session = loginInProgress
-          ? sessionStatus(savedPhase: await _auth.savedSessionPhase())
-          : sessionStatus();
+      if (config == 'ok' && confirmedPhase == null) return _holdUnpublishedSession();
+      if (loginInProgress && confirmedPhase == CommunityAccountPhase.disconnected) {
+        return _holdUnpublishedSession();
+      }
+      final session = sessionStatus(savedPhase: confirmedPhase);
       _assertCurrent(authGen, checkedMode);
       // D290: 철회 대기보다 앞에서 묻는다(대기 중인 사람도 끊겼으면 여기서 끝난다).
       final unlinkAsk = _KakaoUnlinkAsk();
@@ -2600,8 +2656,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _assertCurrent(authGen, checkedMode);
       }
       if (config != 'ok' || session != 'valid') {
+        if (config == 'ok' && _awaitingSavedSession) return _holdUnpublishedSession();
         final next = evaluateGate(config: config, session: session);
         _apply(next);
+        if (session == 'none' && currentStore != null &&
+            await currentStore.context() == null &&
+            await mayQuerySharingResult() == MayQueryResult.no) {
+          _checked = true;
+          _notifyIfChanged();
+          return _state;
+        }
+        _assertCurrent(authGen, checkedMode);
         await _deactivate('gate:${next.state}');
         _checked = true;
         _notifyIfChanged();
@@ -2662,15 +2727,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         // A withdrawal in progress outranks a lost session/token: the onboarding screen must keep
         // saying "철회 처리 중" (with the Kakao login that finishes it), not the generic expiry.
         if (await _holdRevokePending()) return _state;
-        if (sessionStatus() == 'valid') {
+        final currentPhase = _auth.verifiedGateSession?.phase;
+        if (currentPhase == null) return _holdUnpublishedSession();
+        _assertCurrent(authGen, checkedMode);
+        final currentSession = sessionStatus(savedPhase: currentPhase);
+        if (currentSession == 'valid') {
           await _cloudUnavailable(authGen, checkedMode, statusAttempt: accessAttempt);
           return _state;
         }
         final next = evaluateGate(
           config: config,
-          // 연결된 세션의 토큰 갱신이 일시 실패했을 수도 있다. 이때
-          // 카카오 재연결을 요구하지 않고 확인 대기 상태로 둔다.
-          session: sessionStatus(),
+          session: currentSession,
         );
         _apply(next);
         await _deactivate('gate:${next.state}');

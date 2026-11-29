@@ -183,6 +183,7 @@ class CommunityWiring {
     required CommunityGate communityGate,
     required CommunityStore store,
     Object? assembledSharingStatus,
+    bool deferStartupDiagnostics = false,
     Future<bool> Function()? mayQueryServer,
     Future<bool> Function()? isSharingActive,
     Future<void> Function()? recoverPendingSharing,
@@ -198,7 +199,9 @@ class CommunityWiring {
       SharingScope.install(assembledSharingStatus);
     }
     final service = SharingScope.service;
-    if (service != null) unawaited(WorkLog.bindSharingDiagnostics(service));
+    if (service != null && !deferStartupDiagnostics) {
+      unawaited(WorkLog.bindSharingDiagnostics(service));
+    }
     final controller = CommunityUploadController.instance;
     controller.stop();
     final localWrites = SharingJobWrites(store);
@@ -446,6 +449,12 @@ class CommunityWiring {
         completed.cancelDeletion(id, store: store);
     CommunityUploadHooks.confirmDeletion = () =>
         completed.confirmDeletion(store: store);
+  }
+
+  static Future<void> startRestoredDiagnostics(SharingStatusService service) async {
+    if (identical(SharingScope.service, service)) {
+      await WorkLog.bindSharingDiagnostics(service);
+    }
   }
 
   /// D213 assembly: OWNER supplies the strict independent personal snapshot.

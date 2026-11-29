@@ -2,16 +2,15 @@ import '../community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct;
 import 'worker_finish.dart';
 import 'dart:convert';
-import 'package:workmanager/workmanager.dart';
 import '../community/gate/access_evidence.dart';
 import '../community/gate/gate_state.dart';
 import '../community/sharing/sharing_assembly.dart';
+import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/notify/user_action_notifier.dart';
 import '../community/upload/community_schedule.dart'
-    show communityPeriodicTaskName;
+    show reserveCommunityUploadWake;
 import 'notification_access.dart';
-import 'native_work_scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -96,7 +95,7 @@ Future<void> runNotificationBackground() async {
             _headlessSharingState(store, prefs, checkNativeScope),
         dbOwner: LocalDbService.dbOwner,
         sessionFingerprint: () =>
-            CommunityAuthService.instance.sessionFingerprint(),
+            CommunityAuthService.instance.strictSessionFingerprint(),
       );
       if (sharingOutcome == HeadlessSharingOutcome.installedActive ||
           sharingOutcome == HeadlessSharingOutcome.installedInactive) {
@@ -188,11 +187,18 @@ Future<void> runNotificationBackground() async {
         String? bindingFailure;
         Future<AccessBinding?> readBinding() async {
           bindingFailure = null;
-          return AccessBinding.current(
-            store,
-            prefs,
-            onBlocked: (reason) => bindingFailure = reason,
-          );
+          try {
+            return await AccessBinding.current(
+              store,
+              prefs,
+              onBlocked: (reason) => bindingFailure = reason,
+            );
+          } on AuthFenceWait catch (error) {
+            RuntimeDiagnostics.sharingStatusFailure(
+              error, SharingStatusCheck.notificationWork,
+            );
+            return null;
+          }
         }
 
         final beforeBinding = await readBinding();
@@ -280,12 +286,7 @@ Future<void> runNotificationBackground() async {
         // Collection is not an upload permit. The separate worker rechecks the
         // independent 24h/scope/ownership/server requirements when it runs.
         try {
-          await const NativeWorkScheduler().registerOneOffTask(
-            'community-upload-wake-v3',
-            communityPeriodicTaskName,
-            constraints: Constraints(networkType: NetworkType.connected),
-            existingWorkPolicy: ExistingWorkPolicy.keep,
-          );
+          await reserveCommunityUploadWake();
         } catch (_) {
           /* Pending reports and journals remain durable. */
         }

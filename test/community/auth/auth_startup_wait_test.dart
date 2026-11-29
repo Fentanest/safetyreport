@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -22,6 +23,14 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_assembly.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/services/work_log.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import '../fake_account.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'auth_fence_fixture.dart';
 import '../../support/scope_reader_fake.dart';
@@ -49,6 +58,7 @@ class _Units implements AuthBusinessUnitProvider {
 class _Storage extends FlutterSecureStorage {
   final mutations = <String>[];
   bool failReads = false;
+  Future<void> Function()? beforeSessionRead;
   @override
   Future<String?> read({
     required String key,
@@ -58,8 +68,11 @@ class _Storage extends FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) {
+  }) async {
     if (failReads) throw const AuthStorageWait();
+    if (key == CommunityAuthService.sessionKey) {
+      await beforeSessionRead?.call();
+    }
     return super.read(key: key);
   }
 
@@ -90,6 +103,27 @@ class _Storage extends FlutterSecureStorage {
   }) {
     mutations.add('delete:$key');
     return super.delete(key: key);
+  }
+}
+
+class _ObservedStartupGate extends CommunityGate {
+  _ObservedStartupGate({
+    required super.auth,
+    required super.store,
+    required super.accountClient,
+  }) : super(
+    appMode: () => 'standalone',
+    configStatus: () => 'ok',
+    officialAccountId: () async => 'official',
+    checkDataOwner: ownerOk,
+  );
+
+  int sharingChecks = 0;
+
+  @override
+  Future<GateState> requireFreshSharing() {
+    sharingChecks++;
+    return super.requireFreshSharing();
   }
 }
 
@@ -190,6 +224,112 @@ void main() {
     expect((await f.fence.readAuthority())!.stamp, stamp);
     expect(f.protection.enters, 0);
     expect(httpCalls, 0);
+  }
+
+  for (final holdFinalRead in [false, true]) {
+    test('assembly keeps diagnostics and durable gate writes (final read=$holdFinalRead)', () async {
+      final entered = Completer<void>(), release = Completer<void>();
+      var held = false;
+      var readsAfterInstallation = 0;
+      storage.beforeSessionRead = () async {
+        if (held) return;
+        if (holdFinalRead &&
+            (AuthCommitFenceBindings.sessionTransitions == null ||
+                ++readsAfterInstallation < 2)) {
+          return;
+        }
+        held = true;
+        entered.complete();
+        await release.future;
+      };
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.sharingSelected: true,
+      });
+      WorkLog.enabledForTest = true;
+      SharingScope.resetForTest();
+      CommunityAssembly.resetForTest();
+      final server = FakeAccountServer(status: () => statusJson());
+      final gate = _ObservedStartupGate(auth: auth, store: f.store, accountClient: server.accountClient());
+      addTearDown(() async {
+        WorkLog.enabledForTest = null;
+        await pumpEventQueue();
+        gate.dispose();
+        CommunityUploadController.instance.stop();
+        CommunityAssembly.resetForTest();
+        SharingScope.resetForTest();
+        AuthControlSharing.unbind();
+      });
+      await f.store.setContext({'dataset_key': datasetKeyForOfficialId('official')});
+      final before = await f.store.context();
+      final revision = await f.store.meta('access_denial_revision_v1');
+      AuthCommitFenceBindings.productBootstrap = () async => resources();
+      final startup = CommunityAssembly.assembleSharing(store: f.store, gate: gate);
+      await entered.future;
+      try {
+        expect(AuthCommitFenceBindings.sessionTransitions != null, holdFinalRead);
+        expect(auth.verifiedGateSession, isNull);
+        await pumpEventQueue();
+        expect(gate.sharingChecks, 0, reason: 'first diagnostics waits for restore');
+        for (final verdict in await Future.wait([
+          gate.refreshNow(), gate.requireFresh(), gate.requireFreshSharing(),
+        ])) {
+          expect(verdict.state, 'verification_required');
+          expect(verdict.canEnter, isFalse);
+        }
+        gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await WorkLog.wake();
+        expect(await f.store.context(), before);
+        expect(await f.store.meta('access_denial_revision_v1'), revision);
+        expect(await f.store.meta('access_explicit_denial_v1'), isNull);
+        expect(server.statusCalls, 0);
+      } finally {
+        release.complete();
+        await startup;
+      }
+      expect(auth.verifiedGateSession?.phase, CommunityAccountPhase.connected);
+    });
+  }
+
+  test('an actual logout wins against pending startup publication', () async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    var held = false;
+    storage.beforeSessionRead = () async {
+      if (held) return;
+      held = true;
+      entered.complete();
+      await release.future;
+    };
+    AuthCommitFenceBindings.productBootstrap = () async => resources();
+    final startup = auth.load();
+    await entered.future;
+    try {
+      await auth.disconnect();
+      expect((await f.fence.readAuthority())?.phase, AuthPhase.loggedOut);
+      expect(await storage.read(key: CommunityAuthService.sessionKey), isNull);
+    } finally {
+      release.complete();
+      await startup;
+    }
+    expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+    expect(auth.verifiedGateSession?.phase, CommunityAccountPhase.disconnected);
+  });
+
+  for (final failure in ['read', 'malformed']) {
+    test('headless token and startup keep $failure separate from signed out', () async {
+      if (failure == 'read') {
+        storage.failReads = true;
+      } else {
+        FlutterSecureStorage.setMockInitialValues({CommunityAuthService.sessionKey: '{'});
+      }
+      AuthCommitFenceBindings.productBootstrap = () async => resources();
+      await auth.load();
+      expect(auth.verifiedGateSession, isNull);
+      expect((await auth.getAccessTokenResult()).status, CommunityTokenStatus.temporarilyUnavailable);
+      expect(storage.mutations, isEmpty);
+      expect(httpCalls, 0);
+    });
   }
 
   for (final failure in [

@@ -29,8 +29,16 @@ class StubAuthService extends CommunityAuthService {
         );
 
   @override
+  ({CommunityAccountPhase phase, bool restored, bool storageOnly})?
+  get verifiedGateSession =>
+      (phase: state.value.phase, restored: false, storageOnly: false);
+
+  @override
   Future<String?> sessionFingerprint() async =>
       state.value.phase == CommunityAccountPhase.disconnected ? null : 'fp-32hex';
+
+  @override
+  Future<String?> strictSessionFingerprint() => sessionFingerprint();
 
   String? tokenResult = 'test-access-token';
 
@@ -104,6 +112,9 @@ class StubAuthService extends CommunityAuthService {
 
   @override
   Future<String?> sessionKakaoId() async => kakaoId;
+
+  @override
+  Future<String?> strictSessionKakaoId() => sessionKakaoId();
 }
 
 /// A signed-in account for tests that exercise the real local binding reader.
