@@ -192,8 +192,14 @@ abstract final class CommunityAssembly {
     final store = await openStore(open: open);
     if (store == null) return const CommunityStoreStillUnavailable();
     _recoveryUnfinished = true;
-    if (CloudAvailability.shared == null) await prepareStoreServices(store);
-    switch (await gate.attachStore(store)) {
+    switch (await gate.attachStore(
+      store,
+      prepare: () async {
+        if (!identical(CloudAvailability.shared?.store, store)) {
+          await prepareStoreServices(store);
+        }
+      },
+    )) {
       case GateStoreAttach.attached:
       case GateStoreAttach.sameStore:
         break;

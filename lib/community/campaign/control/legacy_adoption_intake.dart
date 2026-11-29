@@ -63,6 +63,7 @@ import '../../auth/official_account_change_completion.dart';
 import '../../creation_scope_record.dart';
 import '../../consent_history.dart';
 import '../../community_store.dart' show CommunityCreationReceipt, CommunityStore, communityStoreFileName;
+import '../../gate/status_verification.dart';
 import '../../gate/community_account_client.dart' show ReconfirmationBinding;
 import '../../reconfirmation/reconfirmation_record.dart';
 import '../../auth/shared_scope_types.dart' show SharedSessionKind;
@@ -252,6 +253,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
         : await _readCommunity(
             logicalStore,
             prefsResult: prefsResult,
+            checkedD422: approved != null,
             checkResolution: approved == null && sameAndroidOwner == true &&
                     login != null && dataset != null && personal.identity != null &&
                     personal.phase == RecoveryIntakeReadStatus.absent &&
@@ -398,7 +400,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
             return next.ownerEvidence;
           },
           checkSql: (db) async {
-            await _recheckRetainedWriters(db, verifiedRecovery: verifiedRecords);
+            await _recheckRetainedWriters(
+              db, verifiedRecovery: verifiedRecords, checkedD422: approved != null,
+            );
             if (approved != null) {
               await approved.checkSql(db, checked!, await approved.progress());
             }
@@ -569,6 +573,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   Future<_Community> _readCommunity(
     String logicalStore, {
     required _Prefs prefsResult,
+    bool checkedD422 = false,
     Future<void> Function(DatabaseExecutor)? readScope,
     Future<Map<String, String>> Function(DatabaseExecutor, String)? checkResolution,
   }) async {
@@ -596,6 +601,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
           tx,
           prefsResult: prefsResult,
           identity: identity,
+          checkedD422: checkedD422,
           verifiedRecovery: await checkResolution?.call(tx, identity) ?? const {},
         );
         try {
@@ -619,6 +625,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     DatabaseExecutor db, {
     required _Prefs prefsResult,
     required String identity,
+    bool checkedD422 = false,
     Map<String, String> verifiedRecovery = const {},
   }) async {
     // 메타 전체를 한 번에 읽고 나서 분류한다(열거 후 필터 — 계약 aggregation).
@@ -846,7 +853,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       meta: {...meta, for (final key in badMetaValues) key: null},
       leases: leaseRows,
       tables: tables,
-      knownMeta: (key) => _knownAdoptionMeta(key) || (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
+      knownMeta: (key) => _knownAdoptionMeta(key) ||
+          (checkedD422 && _knownD422StatusMeta(key, meta[key])) ||
+          (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
       onMalformedRecovery: malformedRecovery.add,
     );
@@ -878,7 +887,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     ];
     final unknownMeta = [
       for (final k in meta.keys)
-        if (!_knownAdoptionMeta(k) && !isClassifiedLegacyWriterMeta(k))
+        if (!_knownAdoptionMeta(k) &&
+            !isClassifiedLegacyWriterMeta(k) &&
+            !(checkedD422 && _knownD422StatusMeta(k, meta[k])))
           k,
     ];
     final unclassified =
@@ -957,8 +968,10 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   // Re-read damaged values and pending obligations inside the guarded SQL
   // transaction too. Prior catalog replay compares only the original read set.
   Future<void> _recheckRetainedWriters(
-      DatabaseExecutor db, {Map<String, String> verifiedRecovery = const {}}
-  ) async {
+    DatabaseExecutor db, {
+    Map<String, String> verifiedRecovery = const {},
+    bool checkedD422 = false,
+  }) async {
     final meta = {
       for (final row in await db.query('meta', columns: ['key', 'value']))
         row['key'] as String: row['value'],
@@ -977,7 +990,9 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
       db,
       meta: meta,
       tables: names,
-      knownMeta: (key) => _knownAdoptionMeta(key) || (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
+      knownMeta: (key) => _knownAdoptionMeta(key) ||
+          (checkedD422 && _knownD422StatusMeta(key, meta[key])) ||
+          (verifiedRecovery.containsKey(key) && verifiedRecovery[key] == meta[key]),
       leases: await readLegacyProducerLeases(db),
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
     );

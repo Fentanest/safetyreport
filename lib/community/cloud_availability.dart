@@ -86,18 +86,7 @@ class CloudAvailability extends ChangeNotifier {
 
   /// 확인 잠금 소유자 이름을 만들고, 남은 잠금의 소유자가 죽었는지 판정한다([LeaseLiveness]).
   final LeaseLiveness liveness;
-  static CloudAvailability? _shared;
-
-  static CloudAvailability? get shared {
-    final installed = _shared;
-    if (installed != null && !installed.store.db.isOpen) {
-      _shared = null;
-      return null;
-    }
-    return installed;
-  }
-
-  static set shared(CloudAvailability? value) => _shared = value;
+  static CloudAvailability? shared;
   static final _readControlZone = Object();
 
   /// The pre-bootstrap confirmation reads the existing shared file. Its

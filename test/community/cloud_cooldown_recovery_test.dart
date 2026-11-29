@@ -13,6 +13,8 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -46,6 +48,72 @@ void main() {
     CloudAvailability.shared = null;
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
+  });
+
+  test('unscoped account status keeps personal access and leaves sending pending', () async {
+    const username = 'local-writer';
+    const pending = 'pending:11111111-1111-4111-8111-111111111111';
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+    await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+    await store.setMeta('local_dataset_id', 'fixture-local');
+    await store.setMeta(statusVerificationKey, pending);
+    final cfg = testAuthConfig();
+    final auth = BoundWriterAuthFixture();
+    final server = FakeAccountServer(
+      status: () => {
+        ...statusJson(),
+        'official_account': {'dataset_key': datasetKeyForOfficialId(username)},
+      },
+    );
+    final gate = CommunityGate(
+      config: cfg, auth: auth, store: store, accountClient: server.accountClient(),
+      configStatus: () => 'ok', appMode: () => 'standalone',
+      checkDataOwner: ownerOk, officialAccountId: () async => username,
+    );
+    addTearDown(gate.dispose);
+
+    final verdict = await gate.refreshNow();
+    expect(server.count('/connections'), 1);
+    expect(await AccessBinding.current(
+      store, prefs, auth: auth, dbOwner: () async => auth.kakaoId,
+      namespace: projectNamespace(cfg.supabaseUrl),
+    ), isNotNull);
+    expect(verdict.canEnter, isTrue);
+    expect(await store.meta(statusVerificationKey), pending);
+    expect(prefs.getString(processingIdentityKey), isNull);
+    expect((await gate.requireFreshSharing()).canEnter, isFalse);
+  });
+
+  test('a stale unknown result closes the previous in-memory permissive verdict', () async {
+    const winner = 'confirmed:22222222-2222-4222-8222-222222222222';
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+    final server = FakeAccountServer();
+    var race = false;
+    final gate = CommunityGate(
+      checkDataOwner: ownerOk, config: testAuthConfig(), auth: auth, store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok', appMode: () => 'standalone',
+      officialAccountId: () async => 'official',
+      mayQuerySharingOverride: () async {
+        if (!race) return true;
+        // Another engine publishes after this check has captured its attempt.
+        await store.setMeta(statusVerificationKey, winner);
+        throw StateError('synthetic observation failure');
+      },
+    );
+    addTearDown(gate.dispose);
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    final context = await store.activeContext();
+    expect(context, isNotNull);
+    final requests = server.statusCalls;
+    race = true;
+    final failed = await gate.refreshNow();
+    expect(failed.state, 'verification_required');
+    expect(gate.canEnter, isFalse);
+    expect(server.statusCalls, requests);
+    expect(await store.meta(statusVerificationKey), winner);
+    expect(await store.activeContext(), context);
   });
 
   test('V3 cannot refresh inside its write unit after the 60-second fence', () async {

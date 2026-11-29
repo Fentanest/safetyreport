@@ -13,6 +13,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_assembly.dart';
@@ -118,6 +120,39 @@ void main() {
 
   Future<CommunityStore> broken() async =>
       throw const FileSystemException('disk fixture');
+
+  test('closed installed cloud stops HTTP until recovery binds the new store', () async {
+    final cfg = testAuthConfig();
+    final old = await CommunityStore.open();
+    final cloud = CloudAvailability(old, cfg.supabaseUrl);
+    CloudAvailability.shared = cloud;
+    addTearDown(cloud.dispose);
+    await cloud.failed(statusCode: 503, retryAfterSeconds: 900);
+    await CommunityStore.closeForTest(storePath);
+    final next = await CommunityStore.open(scopeRoot: '${dir.path}/creation-scope');
+    var rawRequests = 0;
+    final client = CloudHttpClient(MockClient((_) async {
+      rawRequests++;
+      return http.Response('{}', 200);
+    }));
+    addTearDown(client.close);
+    await expectLater(
+      client.get(Uri.parse('${cfg.supabaseUrl}/auth/v1/user')),
+      throwsA(isA<DatabaseException>()),
+    );
+    expect(rawRequests, 0);
+    expect(CloudAvailability.shared, same(cloud));
+
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    expect(
+      await CommunityAssembly.recoverInApp(
+        gate: gate, open: () async => next, startSharingWork: () async {},
+      ),
+      isA<CommunityRecovered>(),
+    );
+    expect(CloudAvailability.shared?.store, same(next));
+  });
 
   test('start-up open failure recovers in the app: store attached, judge '
       'installed, sharing work started once', () async {

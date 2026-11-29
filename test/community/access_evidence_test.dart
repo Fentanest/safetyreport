@@ -132,7 +132,7 @@ void main() {
     expect(await other.valid(binding, checkedAt, upload: true), isNotNull);
   });
 
-  test('D422 publication settles an existing hold without adding a new intake key', () async {
+  test('D422 live publication records a generation and settles an existing hold', () async {
     Future<bool> approveWithStatus() async => evidence.confirm(
       binding, await evidence.begin(), checkedAt,
       current: () async => true,
@@ -141,7 +141,7 @@ void main() {
       reconfirmationId: '11111111-1111-4111-8111-111111111111',
     );
     expect(await approveWithStatus(), isTrue);
-    expect(await store.meta(statusVerificationKey), isNull);
+    expect(await store.meta(statusVerificationKey), startsWith('confirmed:'));
     expect(await evidence.markStatusUnknown(await evidence.begin()), isNotNull);
     expect(await approveWithStatus(), isTrue);
     expect(await store.meta(statusVerificationKey), startsWith('confirmed:'));

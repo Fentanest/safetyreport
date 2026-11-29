@@ -494,8 +494,8 @@ class AccessEvidence {
       await verifySql?.call(tx);
       if (restoreCloudContext &&
           (!uploadVerified ||
+              !liveStatus ||
               migration ||
-              reconfirmationId == null ||
               verifySql == null ||
               !statusVerificationPending(attempt.statusGeneration) ||
               (await store.context(tx))?['inactive_reason'] !=
@@ -575,7 +575,9 @@ class AccessEvidence {
         'login': binding.login,
         'native_generation': binding.configuration,
         'last_success_at': successfulAt.millisecondsSinceEpoch,
-        'context': binding.context,
+        'context': restoreCloudContext
+            ? {...binding.context, 'state': 'active', 'inactive_reason': null}
+            : binding.context,
         'upload_verified': uploadVerified && !migration,
         if (!migration &&
             uploadVerified &&
@@ -656,11 +658,7 @@ class AccessEvidence {
             whereArgs: ['offline_capture'],
           );
         }
-        // Original D422 approval leaves the old intake footprint intact.
-        // A real status can settle an existing hold, including during approval.
-        if (uploadVerified &&
-            liveStatus &&
-            (verification != null || reconfirmationId == null)) {
+        if (uploadVerified && liveStatus) {
           await store.setMeta(
             statusVerificationKey,
             'confirmed:${newUuidV4()}',

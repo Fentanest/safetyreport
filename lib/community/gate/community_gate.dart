@@ -294,13 +294,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// (중간에 멈춘 회복을 이어 가는 경우), 다른 저장소가 붙어 있으면 바꾸지 않고
   /// [GateStoreAttach.otherStore]를 돌려준다(조용히 넘기지 않는다). 붙인 뒤 서버 대기 알림을 듣고,
   /// 진행 중이던 확인(저장소 없이 시작)에 합류하지 않고 그 뒤에 저장소를 보는 새 확인을 한다.
-  Future<GateStoreAttach> attachStore(CommunityStore store) async {
+  Future<GateStoreAttach> attachStore(
+    CommunityStore store, {
+    Future<void> Function()? prepare,
+  }) async {
     final current = _storeSlot;
-    if (current != null) {
-      return identical(current, store)
-          ? GateStoreAttach.sameStore
-          : GateStoreAttach.otherStore;
+    if (current != null && !identical(current, store)) {
+      return GateStoreAttach.otherStore;
     }
+    if (prepare != null) await prepare();
+    if (current != null) return GateStoreAttach.sameStore;
     _storeSlot = store;
     CloudAvailability.shared?.addListener(_cloudChanged);
     if (!_disposed) await _refreshAfterPending(silent: true);

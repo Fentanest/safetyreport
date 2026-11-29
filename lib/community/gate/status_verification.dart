@@ -11,6 +11,18 @@ final _confirmed = RegExp(
 bool statusVerificationPending(String? value) =>
     value != null && !_confirmed.hasMatch(value);
 
+final _pending = RegExp(
+  r'^pending:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+
+bool isStatusVerificationRecord(String? value) {
+  if (value == null) return false;
+  if (_confirmed.hasMatch(value) || _pending.hasMatch(value)) return true;
+  const prefix = 'probe-wait:';
+  return value == prefix ||
+      (value.startsWith(prefix) && _confirmed.hasMatch(value.substring(prefix.length)));
+}
+
 String statusProbeWait(String? observed) => 'probe-wait:${observed ?? ''}';
 
 /// A local probe loser can close sending while leaving the probe that was

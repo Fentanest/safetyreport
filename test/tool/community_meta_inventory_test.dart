@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 
 // Resolve keys where they are written. A wildcard represents only a dynamic
 // component within a source-derived prefix or suffix, not an entire key.
@@ -279,6 +280,9 @@ void main() {
     final verification = (jsonDecode(File(
       '$root/contracts/campaign-control-v2/status-verification-meta.json',
     ).readAsStringSync()) as Map)['keys'] as Map;
+    // Every entry in this registry needs explicit D422 intake coverage.
+    // intake_test exercises the actual reader with this exact key.
+    expect(verification.keys, unorderedEquals([statusVerificationKey]));
     final observedVerification = <String>{};
     final configuration = File('$root/.dart_tool/package_config.json');
     final packages =
@@ -344,7 +348,8 @@ void main() {
             continue;
           }
           if (verification[key] case final Map keyRecord) {
-            expect(keyRecord['intake'], 'unclassified');
+            expect(keyRecord['intake'], 'd422-operational-only');
+            expect(keyRecord['baseline'], 'excluded');
             expect(keyRecord['formats'], [
               'pending:<uuid>', 'confirmed:<uuid>', 'probe-wait:<observed>',
             ]);

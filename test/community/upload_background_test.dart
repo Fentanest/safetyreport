@@ -4,7 +4,7 @@ import 'sharing_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'fake_account.dart' show pcGateOk;
+import 'fake_account.dart' show BoundWriterAuthFixture, pcGateOk;
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -16,6 +16,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/gate/gate_state.dart'
     show datasetKeyForOfficialId;
 import 'package:safetyreport/community/cloud_availability.dart';
@@ -148,6 +150,18 @@ void main() {
     return raw == null ? null : jsonDecode(raw) as Map<String, Object?>;
   }
 
+  Future<AccessBinding> bindingForCurrentWriter() async => AccessBinding(
+    namespace: projectNamespace(config.supabaseUrl),
+    owner: 'fp1',
+    memberKey: 'synthetic-member',
+    dataset: _dataset,
+    local: await store.localDatasetId(),
+    database: (await store.meta('db_incarnation'))!,
+    login: 'synthetic-login',
+    configuration: 0,
+    context: (await store.context())!,
+  );
+
   group('headless gate refresh (stale cache in the background)', () {
     test('headless current server consent for a different grant or policy awaits the foreground', () async {
       for (final key in ['grant_id', 'policy_version', 'consent_text_sha256']) {
@@ -189,7 +203,17 @@ void main() {
         return HeadlessGate.ok;
       }
       expect(await runCommunityStatusTask(openStore: () async => store, verifyGate: verify), 'deferred');
-      expect(await runCommunityUploadTask(communityPeriodicTaskName, openStore: () async => store, verifyGate: verify), isFalse);
+      expect(
+        await runCommunityUploadTask(
+          communityPeriodicTaskName,
+          openStore: () async => store,
+          verifyGate: verify,
+          upload: (_) async => throw StateError('unexpected upload'),
+          recoveryCheck: (_, {now}) async =>
+              throw StateError('unexpected upload recovery'),
+        ),
+        isTrue,
+      );
       expect(await refreshGateHeadless(store, sharing: AllowedSharing(), config: config,
           tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'acc')),
           client: client(() { checks++; return (200, status()); })), HeadlessGate.blocked);
@@ -418,6 +442,29 @@ void main() {
       () async {
         var time = DateTime.utc(2026, 10, 7);
         var calls = 0;
+        const username = 'cooldown-fixture';
+        final dataset = datasetKeyForOfficialId(username);
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
+        await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+        await store.setMeta('local_dataset_id', 'synthetic-local');
+        await store.db.update('context', {'dataset_key': dataset});
+        FlutterSecureStorage.setMockInitialValues({
+          'community_connection_v1': jsonEncode({
+            'connection_id': connectionId,
+            'dataset_key': dataset,
+            'writer_epoch': 1,
+          }),
+        });
+        final auth = BoundWriterAuthFixture(fingerprint: 'fp1');
+        Future<AccessBinding?> readBinding() => AccessBinding.current(
+          store,
+          prefs,
+          auth: auth,
+          dbOwner: () async => auth.kakaoId,
+          namespace: projectNamespace(config.supabaseUrl),
+        );
+        await ConsentHistory(store).pauseCapture('fp1', dataset);
         await store.deactivateContext('cloud_unavailable');
         CloudAvailability.shared = CloudAvailability(
           store,
@@ -431,7 +478,10 @@ void main() {
         );
         final mock = client(() {
           calls++;
-          return (200, status());
+          return (200, {
+            ...status(),
+            'official_account': {'dataset_key': dataset},
+          });
         });
         final observations = <HeadlessObservation>[];
         final tokens = Tokens(
@@ -442,6 +492,7 @@ void main() {
             config: config,
             tokens: tokens,
             client: mock,
+            readBinding: readBinding,
             observe: observations.add,
           ),
           HeadlessGate.transient,
@@ -454,6 +505,7 @@ void main() {
             config: config,
             tokens: tokens,
             client: mock,
+            readBinding: readBinding,
             observe: observations.add,
           ),
           HeadlessGate.ok,
@@ -461,8 +513,74 @@ void main() {
         expect(calls, 1);
         expect(observations.last.actualHttp, true);
         expect(await store.activeContext(), isNotNull);
+        expect(await store.meta('offline_capture'), isNull);
+        expect(await hasPendingStatusVerification(store.db), isFalse);
+        final evidence = AccessEvidence(store, await SharedPreferences.getInstance());
+        expect(await evidence.valid(
+          (await readBinding())!, DateTime.now(), upload: true,
+        ), isNotNull);
       },
     );
+
+    test('headless account status cannot confirm pending without local binding', () async {
+      const pending = 'pending:11111111-1111-4111-8111-111111111111';
+      await store.setMeta(statusVerificationKey, pending);
+      var requests = 0;
+      expect(
+        await refreshGateHeadless(
+          store,
+          sharing: AllowedSharing(),
+          config: config,
+          tokens: Tokens(const CommunityTokenResult(CommunityTokenStatus.ok, 'acc')),
+          client: client(() {
+            requests++;
+            return (200, status());
+          }),
+          readBinding: () async => null,
+        ),
+        HeadlessGate.needsForeground,
+      );
+      expect(requests, 1);
+      expect(await store.meta(statusVerificationKey), pending);
+      expect(await cache(), isNull);
+    });
+
+    for (final failPublishing in [false, true]) {
+      test(
+        'fresh status keeps a cloud-paused writer inactive when '
+        '${failPublishing ? "proof publication fails" : "local binding is missing"}',
+        () async {
+          await store.setMeta('local_dataset_id', 'synthetic-local');
+          await ConsentHistory(store).pauseCapture('fp1', _dataset);
+          await store.deactivateContext('cloud_unavailable');
+          final inactive = await store.context();
+          final capture = await store.meta('offline_capture');
+          expect(capture, isNotNull);
+          final result = refreshGateHeadless(
+            store,
+            sharing: AllowedSharing(),
+            config: config,
+            tokens: Tokens(const CommunityTokenResult(
+              CommunityTokenStatus.ok, 'acc',
+            )),
+            client: client(() => (200, status())),
+            readBinding: failPublishing ? bindingForCurrentWriter : () async => null,
+            persistVerifiedCache: failPublishing
+                ? (_) async => throw StateError('synthetic cache failure')
+                : null,
+          );
+          if (failPublishing) {
+            await expectLater(result, throwsStateError);
+          } else {
+            expect(await result, HeadlessGate.needsForeground);
+          }
+          expect(await store.context(), inactive);
+          expect(await store.meta('offline_capture'), capture);
+          expect(await hasPendingStatusVerification(store.db), isTrue);
+          expect(await cache(), isNull);
+        },
+      );
+    }
 
     test(
       'transient: token or status network failure keeps everything as it was',

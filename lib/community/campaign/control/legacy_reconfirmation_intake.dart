@@ -64,6 +64,11 @@ final class ReconfirmationSqlSnapshot {
   final bool loginTransitionPending;
 }
 
+bool _knownD422StatusMeta(String key, Object? value) =>
+    key == statusVerificationKey &&
+    value is String &&
+    isStatusVerificationRecord(value);
+
 // These exact keys record transport maintenance, delivery telemetry or pacing.
 // The manifest marker records which cached list was fetched. The actual
 // dataset and writer binding come from context, the receipt and the journal.
@@ -631,7 +636,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     }
     // Creation verification projects the new DB identifier back to the
     // approval's original value. The inventory validates the live rows.
-    final meta = Map.of(liveMeta);
+    final meta = Map.of(liveMeta)..remove(statusVerificationKey);
     if (progress != null) {
       if (meta[reconfirmationKey] != progress.record.encoded) {
         _invalidReconfirmation(ReconfirmationReason.approval);
@@ -659,7 +664,8 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       db,
       meta: liveMeta,
       tables: tables,
-      knownMeta: _knownAdoptionMeta,
+      knownMeta: (key) =>
+          _knownAdoptionMeta(key) || _knownD422StatusMeta(key, liveMeta[key]),
       leases: leaseRows,
       knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
     );

@@ -7,6 +7,7 @@ import 'package:crypto/crypto.dart';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
@@ -103,6 +104,26 @@ class StubAuthService extends CommunityAuthService {
 
   @override
   Future<String?> sessionKakaoId() async => kakaoId;
+}
+
+/// A signed-in account for tests that exercise the real local binding reader.
+class BoundWriterAuthFixture extends StubAuthService {
+  BoundWriterAuthFixture({this.fingerprint = 'fp-32hex'}) {
+    setPhase(CommunityAccountPhase.connected);
+  }
+
+  final String fingerprint;
+
+  @override
+  Future<String?> sessionFingerprint() async => fingerprint;
+
+  @override
+  Future<ExternalAuthSession?> externalAuthSession() async =>
+      const ExternalAuthSession(
+        ownerId: 'fixture-owner',
+        loginInstance: 'fixture-login',
+        usable: true,
+      );
 }
 
 /// 게이트의 자료 주인 확인 — 시험 기본값은 "이 계정의 자료"(주인 판정 자체는 test/storage/account_owner_test.dart).

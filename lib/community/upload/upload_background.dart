@@ -179,7 +179,7 @@ Future<HeadlessGate> refreshGateHeadless(
     );
   }
   final evidence = AccessEvidence(store, p);
-  final accessAttempt = await evidence.begin();
+  var accessAttempt = await evidence.begin();
   var actualHttp = false;
   int? httpStatus;
   String? failureReason;
@@ -327,16 +327,19 @@ Future<HeadlessGate> refreshGateHeadless(
       await guard();
       return block('kakao_reauth_required');
   }
+  final writerStorage = secureStorage ??
+      const FlutterSecureStorage(
+        aOptions: appSecureStorageOptions,
+        iOptions: appIosSecureStorageOptions,
+      );
+  const connectionStorageKey = 'community_connection_v1';
+  final String? storedRaw;
   Map<String, Object?>? stored;
   try {
-    final raw =
-        await (secureStorage ??
-                const FlutterSecureStorage(
-                  aOptions: appSecureStorageOptions,
-                  iOptions: appIosSecureStorageOptions,
-                ))
-            .read(key: 'community_connection_v1');
-    final decoded = raw == null || raw.isEmpty ? null : jsonDecode(raw);
+    storedRaw = await writerStorage.read(key: connectionStorageKey);
+    final decoded = storedRaw == null || storedRaw.isEmpty
+        ? null
+        : jsonDecode(storedRaw);
     stored = decoded is Map ? decoded.cast<String, Object?>() : null;
   } catch (_) {
     return finish(HeadlessGate.transient);
@@ -351,6 +354,8 @@ Future<HeadlessGate> refreshGateHeadless(
   final connectionId = stored?['connection_id'];
   final liveConnectionProof = !clientMode &&
       connectionId is String && connectionId.isNotEmpty;
+  final statusAuth = CommunityAuthService.instance;
+  final statusAuthRevision = statusAuth.accountIdentityRevision;
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(
@@ -545,21 +550,38 @@ Future<HeadlessGate> refreshGateHeadless(
             conn['bound_to_current_session'] == false);
     return foreground(bindingChanged: bindingChanged);
   }
+  final restoreCloudContext = ctx['state'] == 'inactive' &&
+      ctx['inactive_reason'] == 'cloud_unavailable';
+  Future<AccessBinding?> currentBinding() =>
+      readBinding?.call() ??
+      AccessBinding.current(
+        store,
+        p,
+        namespace: projectNamespace(cfg.supabaseUrl),
+      );
+
+  final recoveryBinding = restoreCloudContext ? await currentBinding() : null;
+  if (restoreCloudContext && (recoveryBinding == null ||
+      contextFields.any((key) => recoveryBinding.context[key] != ctx[key]))) {
+    return foreground();
+  }
   await guard();
-  await store.transaction((tx) async {
-    await guardTx(tx);
-    final rows = await tx.query('context', where: 'id=1');
-    if (rows.isEmpty ||
-        contextFields.any((key) => rows.first[key] != ctx[key])) {
-      throw StateError('headless_context_changed');
-    }
-    await store.setContext({
-      for (final key in contextFields) key: ctx[key],
-      'consent_grant_id': status.consentGrantId,
-      'policy_version': status.consentPolicyVersion,
-      'consent_text_sha256': status.grantConsentTextSha256,
-    }, executor: tx);
-  });
+  if (!restoreCloudContext) {
+    await store.transaction((tx) async {
+      await guardTx(tx);
+      final rows = await tx.query('context', where: 'id=1');
+      if (rows.isEmpty ||
+          contextFields.any((key) => rows.first[key] != ctx[key])) {
+        throw StateError('headless_context_changed');
+      }
+      await store.setContext({
+        for (final key in contextFields) key: ctx[key],
+        'consent_grant_id': status.consentGrantId,
+        'policy_version': status.consentPolicyVersion,
+        'consent_text_sha256': status.grantConsentTextSha256,
+      }, executor: tx);
+    });
+  }
   if (member != null) {
     // Same dataset value as the foreground gate: derived from the LOCAL official id,
     // never the server's binding (and never null over a known value).
@@ -581,19 +603,21 @@ Future<HeadlessGate> refreshGateHeadless(
     );
   }
   await guard();
-  await ConsentHistory(store).clearCapture(admission: admission);
+  if (!restoreCloudContext) {
+    await ConsentHistory(store).clearCapture(admission: admission);
+  }
   // Sharing validation does not create another collection job. Consent and
   // update entry points use the one D206 service; the existing pump resumes
   // its durable jobs. Re-entering that service here would also recurse through
   // its isSharingActive/serverCheck while this very check is still running.
   await guard();
-  final binding =
-      await (readBinding?.call() ??
-          AccessBinding.current(
-            store,
-            p,
-            namespace: projectNamespace(cfg.supabaseUrl),
-          ));
+  final binding = recoveryBinding ?? await currentBinding();
+  if (restoreCloudContext) {
+    // Keep sending closed if the prefs proof is written but SQL rolls back.
+    final held = await evidence.markStatusUnknown(accessAttempt);
+    if (held == null) return finish(HeadlessGate.blocked);
+    accessAttempt = held;
+  }
   if (binding != null) {
     final confirmed = await evidence.confirm(
       binding,
@@ -601,9 +625,16 @@ Future<HeadlessGate> refreshGateHeadless(
       clock(),
       current: () async {
         await validateScope?.call();
-        return true;
+        if (!restoreCloudContext) return true;
+        return await writerStorage.read(key: connectionStorageKey) == storedRaw &&
+            (tokens != null ||
+                (identical(CommunityAuthService.instance, statusAuth) &&
+                    statusAuth.accountIdentityRevision == statusAuthRevision));
       },
       verifySql: guardTx,
+      restoreCloudContext: restoreCloudContext,
+      expectedMaintenanceIdentity:
+          restoreCloudContext ? accessAttempt.identityAtStart : null,
       publishIdentity: persistIdentity,
       publishCache: persistVerifiedCache,
       liveStatus: liveConnectionProof,

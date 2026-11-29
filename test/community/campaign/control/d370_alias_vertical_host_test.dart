@@ -522,6 +522,12 @@ void main() {
     final continueInPlace = flow.endsWith('through continuation');
     final competingCreation = flow.contains('competing creation hold');
     Future<void> run([WidgetTester? tester]) async {
+      final previousCloud = CloudAvailability.shared;
+      addTearDown(() {
+        final installed = CloudAvailability.shared;
+        if (!identical(installed, previousCloud)) installed?.dispose();
+        CloudAvailability.shared = previousCloud;
+      });
       final d422 = flow.startsWith('D422')
           ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
           : null;
@@ -2052,6 +2058,12 @@ void main() {
           addTearDown(() => databaseFactory = originalFactory);
           d422.onStatus = () async {
             d422.onStatus = null;
+            // The sealed baseline was read before the HTTP exchange. A new
+            // operational hold during that exchange cannot change its scope.
+            await store.setMeta(
+              statusVerificationKey,
+              'pending:11111111-1111-4111-8111-111111111111',
+            );
             if (competingCreation) {
               competingHold = await PrivateFiles.holdExclusiveLock(
                 creationScopeLockFile(slotFile),
@@ -3137,10 +3149,12 @@ void main() {
               expect(await store.meta('offline_capture'), isNotNull);
               expect(await hasReconfirmedAccess(store, approval.record), isFalse);
             }
+            HeadlessObservation? observation;
             Future<HeadlessGate> verify(CommunityStore s, SharedPreferences p) =>
                 refreshGateHeadless(
                   s, sharing: backgroundPrecheckSharing(store: s),
                   config: d422.config, client: ordinary, prefs: p,
+                  observe: (value) => observation = value,
                 );
 
             final pastProof = AccessEvidence.decode(prefs.getString(processingIdentityKey))!;
@@ -3156,8 +3170,14 @@ void main() {
             final oldSnapshot = (await store.meta('offline_capture'))!;
             final before = d422.requests.length;
             final incomplete = AccessEvidence.decode(lastProof)!;
-            incomplete.remove('reconfirmation_id');
+            expect(incomplete['reconfirmation_id'], approval.record.confirmationId);
             incomplete['upload_verified'] = false;
+            await prefs.setString(processingIdentityKey, jsonEncode(incomplete));
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(d422.requests, hasLength(before));
+            incomplete.remove('reconfirmation_id');
             await prefs.setString(processingIdentityKey, jsonEncode(incomplete));
             expect(await dispatchFixedBackgroundTask(
               communityStatusTaskName, openStore: () async => store, verifyGate: verify,
@@ -3221,6 +3241,7 @@ void main() {
             expect(await dispatchFixedBackgroundTask(
               communityStatusTaskName, openStore: () async => store, verifyGate: verify,
             ), 'deferred');
+            expect(observation?.result, HeadlessGate.blocked);
             expect(interruptedPrefs.armed, isFalse);
             expect(await hasPendingStatusVerification(store.db), isTrue);
             expect(await store.activeContext(), isNull);

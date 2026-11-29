@@ -14,6 +14,7 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
@@ -330,6 +331,35 @@ CREATE TABLE source_journal (
         .setMockMethodCallHandler(reconfirmationChannel, null);
     await db.close();
     await directory.delete(recursive: true);
+  });
+
+  test('D422 classifies operational status generations outside the SQL baseline', () async {
+    const generation = '11111111-1111-4111-8111-111111111111';
+    final source = await read();
+    for (final value in [
+      'confirmed:$generation',
+      'pending:$generation',
+      'probe-wait:',
+      'probe-wait:confirmed:$generation',
+    ]) {
+      await meta(statusVerificationKey, value);
+      expect((await read()).sql.digest, source.sql.digest, reason: value);
+    }
+    final record = await seal(source, _change);
+    await meta(statusVerificationKey, 'pending:$generation');
+    await commit(source, record);
+    final phase = await ReconfirmationProgress.read(
+      record, shared, scopeRoot: directory.path,
+    );
+    await meta(statusVerificationKey, 'confirmed:$generation');
+    final checked = await db.transaction((tx) => reader.readReconfirmationSql(
+      tx, login: source.login, dataset: source.sql.binding.dataset,
+      target: source.sql.subject['target'] as String, progress: phase,
+    ));
+    expect(checked.digest, source.sql.digest);
+    expect(checked.approval, record.encoded);
+    await meta(statusVerificationKey, 'unknown');
+    await expectLater(read(), throwsA(isA<ReconfirmationLocalRejected>()));
   });
 
   test('first share confirmation is recognized without granting reconfirmation', () async {

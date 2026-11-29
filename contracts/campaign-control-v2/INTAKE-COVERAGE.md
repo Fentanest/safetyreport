@@ -286,6 +286,14 @@ generation, which the already-running probe can settle. An actual failure
 advances the generation. A durable server deadline remains authoritative.
 An inconclusive check on an unbound store adds no post-binding metadata.
 
+For D422, [`status-verification-meta.json`](status-verification-meta.json)
+classifies these exact rows as operational state. D422 checks the stored
+format and excludes the row from all SQL baseline projections. It accepts a
+pending or probe-wait generation while reading approval evidence. A live
+connection check must succeed before the approval can verify sending and
+publish its own generation. Earlier D421 and D370 intake retain their fixed
+catalog and pin verification.
+
 The legacy inactive cloud state has a separate read-only recovery path for
 completed D422. It requires the original approval and the prior verified
 access proof to match the exact active scope saved in offline_capture. A fresh

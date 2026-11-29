@@ -18,13 +18,8 @@ import '../community/fake_account.dart';
 import '../support/pump_until.dart';
 
 // Only the shared wait signal is injected; the real gate/client/screen run.
-class _UnusedStore implements CommunityStore {
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 class _ServerWait extends CloudAvailability {
-  _ServerWait() : super(_UnusedStore(), 'https://proj.supabase.test') {
+  _ServerWait(CommunityStore store) : super(store, 'https://proj.supabase.test') {
     nextAttemptAt = DateTime.now().add(const Duration(minutes: 10));
     rateLimited = true;
   }
@@ -43,6 +38,28 @@ void main() {
     CloudAvailability.shared = null;
     CommunityOnboardingScreen.proofForTest = null;
   });
+
+  Future<_ServerWait> serverWait(WidgetTester tester) async {
+    final tmp = Directory.systemTemp.createTempSync('consent_wait_');
+    final dbPath = '${tmp.path}/community.db';
+    final store = (await tester.runAsync(
+      () => CommunityStore.open(
+        scopeRoot: '$dbPath.scope',
+        path: dbPath,
+        factory: databaseFactoryFfi,
+      ),
+    ))!;
+    final wait = _ServerWait(store);
+    addTearDown(() async {
+      if (identical(CloudAvailability.shared, wait)) {
+        CloudAvailability.shared = null;
+      }
+      wait.dispose();
+      await tester.runAsync(() => CommunityStore.closeForTest(dbPath));
+      tmp.deleteSync(recursive: true);
+    });
+    return wait;
+  }
 
   Future<void> consentActionFinished(WidgetTester tester) async {
     final gate = tester
@@ -140,7 +157,7 @@ void main() {
     var accepted = false;
     final server = FakeAccountServer(status: () => accepted ? statusJson() : statusJson(consentState: 'none', consentPolicy: null));
     final setup = await open(tester, auth, server);
-    final wait = _ServerWait();
+    final wait = await serverWait(tester);
     server.onConsent = () {
       accepted = true;
       CloudAvailability.shared = wait; // Concurrent server instruction when save finishes.
@@ -254,7 +271,7 @@ void main() {
     final setup = await open(tester, auth, server);
     await save(tester);
     expect(find.textContaining('아직 동의가 보이지 않아요'), findsOneWidget);
-    CloudAvailability.shared = _ServerWait();
+    CloudAvailability.shared = await serverWait(tester);
     final before = server.statusCalls;
     await tester.tap(find.byKey(const Key('consentRecheck')));
     await consentActionFinished(tester);
