@@ -31,6 +31,7 @@ import '../ingest_status.dart';
 import '../update_requirement.dart';
 import '../upload_pause.dart';
 import '../ownership/upload_gate.dart';
+import '../reconfirmation/reconfirmation_execution.dart' show retainedReconfirmation;
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import '../client_server_policy.dart';
@@ -309,12 +310,16 @@ Future<HeadlessGate> refreshGateHeadless(
         supabaseUrl: cfg.supabaseUrl,
         publishableKey: cfg.publishableKey,
       );
+  // A recovered D422 writer can omit connection_id in the status body.
+  // Bind the proof to this uncached request, just as the foreground gate does.
+  final reconfirmed = !clientMode && await retainedReconfirmation(store) != null;
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(
       accessToken: token.accessToken!,
       connectionId: stored?['connection_id'] as String?,
       onSubmitted: () => actualHttp = true,
+      liveConnectionProof: reconfirmed,
     );
     httpStatus = 200;
   } on CommunityAccountError catch (e) {
@@ -489,7 +494,21 @@ Future<HeadlessGate> refreshGateHeadless(
       ctx['contributor_fingerprint'] == status.fingerprint &&
       (!status.hasOfficialAccount ||
           status.officialDatasetKey == ctx['dataset_key']);
-  if (!usable) return foreground();
+  if (!usable ||
+      (reconfirmed &&
+          (stored?['dataset_key'] != ctx['dataset_key'] ||
+              stored?['writer_epoch'] != ctx['writer_epoch'] ||
+              status.consentGrantId != ctx['consent_grant_id'] ||
+              status.consentPolicyVersion != ctx['policy_version'] ||
+              status.grantConsentTextSha256 != ctx['consent_text_sha256'] ||
+              !status.confirmsActiveWriter(
+                connectionId: ctx['connection_id'],
+                dataset: ctx['dataset_key'],
+                writerEpoch: ctx['writer_epoch'],
+                ownerFingerprint: ctx['contributor_fingerprint'],
+              )))) {
+    return foreground();
+  }
   await guard();
   await store.transaction((tx) async {
     await guardTx(tx);
@@ -555,10 +574,12 @@ Future<HeadlessGate> refreshGateHeadless(
         previous,
         clock(),
       ),
-      uploadVerified:
-          conn['status'] == 'active' &&
-          conn['bound_to_current_session'] == true &&
-          conn['connection_id'] == binding.context['connection_id'],
+      uploadVerified: status.confirmsActiveWriter(
+        connectionId: binding.context['connection_id'],
+        dataset: binding.dataset,
+        writerEpoch: binding.context['writer_epoch'],
+        ownerFingerprint: binding.owner,
+      ),
     );
     if (!confirmed) return finish(HeadlessGate.blocked);
   }

@@ -7,6 +7,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../backfill_progress.dart' show ProgressStates;
 import '../../sharing/sharing_status.dart';
 import '../../sharing/first_share_confirmation.dart';
+import '../../upload/share_upload_service.dart' show ShareUploadWaitReason;
 import '../../v3/normal_observation.dart' show normalObservationColumns;
 import '../../v3/wire.dart' show v3Hash;
 import '../../diagnostics/runtime_diagnostics.dart' show LegacyRecoveryHistoryInput;
@@ -144,6 +145,7 @@ bool _jobValid(String scope, Object? raw) {
       const {
         'consentGranted',
         'existingConsentRecoveryConfirmed',
+        'recoverConfirmedStart',
         'existingConsentAfterUpdate',
       }.contains(row['created_reason']) &&
       const {
@@ -156,7 +158,8 @@ bool _jobValid(String scope, Object? raw) {
       validCaptureOriginUtc(row['updated_at']) &&
       (row['next_retry_ms'] == null || row['next_retry_ms'] is int) &&
       (row['token'] == null || _matches(_uuid, row['token'])) &&
-      (row['wait_reason'] == null || row['wait_reason'] is String);
+      (row['wait_reason'] == null ||
+          ShareUploadWaitReason.values.any((reason) => reason.name == row['wait_reason']));
 }
 
 bool _collected(String source, Object? raw, Map<String, Object?>? sql) {

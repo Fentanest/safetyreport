@@ -27,6 +27,112 @@ void main() {
   });
   tearDown(() => f.close());
   test(
+    'every creation reason emitted by the job writer passes OWNER intake',
+    () async {
+      final writer = ShareFullSyncJobs(
+        db: f.store.db,
+        write: f.store.transaction,
+        now: () => now,
+        verifyRecoveredStart: (_, _) async => true,
+      );
+      final created = <ShareUploadStartReason>{};
+      for (final reason in ShareUploadStartReason.values) {
+        await f.store.db.delete(
+          'meta',
+          where: 'key=?',
+          whereArgs: [shareFullSyncKey(f.scope)],
+        );
+        final job = await writer.request(f.scope, reason);
+        if (job == null) continue;
+        created.add(reason);
+        expect(job['created_reason'], reason.name);
+        final key = shareFullSyncKey(f.scope);
+        LegacyProducerInventory inspect(Map<String, Object?> row) =>
+            classifyLegacyProducerRows(
+              meta: {key: jsonEncode(row)},
+              knownMeta: (_) => false,
+              leases: const [],
+              collectedSql: const {},
+              failedCollectedReads: const {},
+              knownLease: (_) => false,
+            );
+        expect(
+          inspect(job).sharedJournal,
+          RecoveryIntakeReadStatus.present,
+          reason: reason.name,
+        );
+        expect(
+          inspect({...job, 'created_reason': 'futureProducer'}).sharedJournal,
+          RecoveryIntakeReadStatus.malformed,
+        );
+      }
+      expect(created, {
+        ShareUploadStartReason.consentGranted,
+        ShareUploadStartReason.existingConsentRecoveryConfirmed,
+        ShareUploadStartReason.recoverConfirmedStart,
+        ShareUploadStartReason.existingConsentAfterUpdate,
+      });
+    },
+  );
+
+  test(
+    'all persisted job phases, waits and lease tokens pass OWNER intake',
+    () async {
+      final key = shareFullSyncKey(f.scope);
+      Future<void> verify(String phase, {ShareUploadWaitReason? wait}) async {
+        final raw = (await f.store.meta(key))!;
+        final row = jsonDecode(raw) as Map;
+        final lease = await f.store.leaseRow(key);
+        expect(row['phase'], phase);
+        expect(row['wait_reason'], wait?.name);
+        expect(lease?['owner'], row['token']);
+        LegacyProducerInventory inspect(Map job) => classifyLegacyProducerRows(
+          meta: {key: jsonEncode(job)},
+          knownMeta: (_) => false,
+          leases: [?(lease == null ? null : {'name': key, ...lease})],
+          collectedSql: const {},
+          failedCollectedReads: const {},
+          knownLease: (_) => false,
+        );
+        final inventory = inspect(row);
+        expect(inventory.sharedJournal, RecoveryIntakeReadStatus.present);
+        expect(
+          inventory.recoveryHistory,
+          lease == null
+              ? RecoveryIntakeReadStatus.absent
+              : RecoveryIntakeReadStatus.present,
+        );
+        expect(
+          inspect({...row, 'phase': 'complete'}).sharedJournal,
+          RecoveryIntakeReadStatus.malformed,
+        );
+        expect(
+          inspect({...row, 'wait_reason': 'unknownWait'}).sharedJournal,
+          RecoveryIntakeReadStatus.malformed,
+        );
+      }
+
+      await jobs.request(f.scope, ShareUploadStartReason.consentGranted);
+      await verify('queued');
+      ShareUploadWaitReason? preceding;
+      for (final wait in ShareUploadWaitReason.values) {
+        final attempt = (await jobs.claim(f.scope))!;
+        await verify('collecting', wait: preceding);
+        await jobs.finish(attempt, collectionComplete: false, waitReason: wait);
+        await verify('waiting', wait: wait);
+        await jobs.pause(f.scope);
+        await verify('paused', wait: wait);
+        await jobs.request(f.scope, ShareUploadStartReason.resume);
+        await verify('queued', wait: wait);
+        preceding = wait;
+      }
+      final attempt = (await jobs.claim(f.scope))!;
+      await jobs.finish(attempt, collectionComplete: true);
+      await verify('confirming');
+    },
+  );
+
+  test(
     'stable grant job creates once under concurrent starts and connection changes',
     () async {
       await Future.wait(
@@ -124,7 +230,7 @@ void main() {
       await jobs.finish(
         attempt,
         collectionComplete: false,
-        waitReason: 'otherSyncRunning',
+        waitReason: ShareUploadWaitReason.otherSyncRunning,
       );
       expect((await jobs.read(f.scope))!['phase'], 'waiting');
       expect(

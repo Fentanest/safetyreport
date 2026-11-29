@@ -101,6 +101,7 @@ class D422HostFixture {
   );
   bool otherDevice = false;
   bool statusForbidden = false;
+  bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
   bool ownershipBlocked = false;
@@ -126,7 +127,9 @@ class D422HostFixture {
     }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
-    expect(request.headers['cache-control'], 'no-cache, no-store');
+    if (requireFreshStatusHeader) {
+      expect(request.headers['cache-control'], 'no-cache, no-store');
+    }
     expect(jsonDecode(request.body)['connection_id'], connection);
     await onStatus?.call();
     if (statusForbidden) {

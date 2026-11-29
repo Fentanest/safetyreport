@@ -278,6 +278,37 @@ void main() {
     },
   );
 
+  test(
+    'scoped renewal checks epoch and dataset with an explicit connection ID',
+    () async {
+      final raw = _productionStatus();
+      final connection = raw['connection'] as Map;
+      connection['connection_id'] = _binding.connection;
+      final client = CommunityAccountClient(
+        supabaseUrl: 'https://fixture.example',
+        publishableKey: 'fixture',
+        client: MockClient((_) async => http.Response(jsonEncode(raw), 200)),
+      );
+      Future<bool> matches() async =>
+          (await client.status(
+            accessToken: 'fixture',
+            connectionId: _binding.connection,
+            liveConnectionProof: true,
+          )).confirmsActiveWriter(
+            connectionId: _binding.connection,
+            dataset: _binding.dataset,
+            writerEpoch: _binding.epoch,
+            ownerFingerprint: normalContributor(_binding.owner),
+          );
+      expect(await matches(), isTrue);
+      connection['writer_epoch'] = _binding.epoch + 1;
+      expect(await matches(), isFalse);
+      connection['writer_epoch'] = _binding.epoch;
+      (raw['official_account'] as Map)['dataset_key'] = 'other';
+      expect(await matches(), isFalse);
+    },
+  );
+
   final mutations = <String, void Function(Map<String, Object?>)>{
     'conflicting connection': (r) =>
         (r['connection'] as Map)['connection_id'] = 'other',

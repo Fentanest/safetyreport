@@ -251,7 +251,7 @@ class ShareFullSyncJobs {
   Future<void> finish(
     ShareCollectionAttempt attempt, {
     required bool collectionComplete,
-    String? waitReason,
+    ShareUploadWaitReason? waitReason,
     Duration retryAfter = retryDelay,
   }) => write((tx) async {
     final job = await requireInTx(tx, attempt);
@@ -259,7 +259,7 @@ class ShareFullSyncJobs {
       ...job,
       'collection_complete': collectionComplete,
       'phase': collectionComplete ? 'confirming' : 'waiting',
-      'wait_reason': waitReason,
+      'wait_reason': waitReason?.name,
       'next_retry_ms': collectionComplete
           ? null
           : now().add(retryAfter).millisecondsSinceEpoch,

@@ -152,7 +152,7 @@ class PersistentShareUploadService implements ShareUploadService {
       await jobs.finish(
         attempt,
         collectionComplete: outcome.complete,
-        waitReason: outcome.waitReason?.name,
+        waitReason: outcome.waitReason,
         retryAfter: outcome.retryAfter,
       );
     } on ShareJobStale {
@@ -164,7 +164,7 @@ class PersistentShareUploadService implements ShareUploadService {
         await jobs.finish(
           attempt,
           collectionComplete: false,
-          waitReason: ShareUploadWaitReason.storageUnavailable.name,
+          waitReason: ShareUploadWaitReason.storageUnavailable,
           retryAfter: const Duration(minutes: 1),
         );
       } on ShareJobStale {

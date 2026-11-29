@@ -15,6 +15,7 @@ import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/client_notice.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
@@ -25,6 +26,7 @@ import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
     show TargetPlatform, debugDefaultTargetPlatformOverride;
@@ -2220,6 +2222,91 @@ void main() {
               store, newReport: 'SPP-2611-000000${index + 2}',
             );
             await d422.uploadRetainedSource(store, recoveryGate, initialOwnership: true);
+            if (index == 1) {
+              final scope = ShareUploadScope(
+                projectNamespace: d422.namespace,
+                ownerId: D422HostFixture.owner,
+                datasetKey: d422.dataset,
+                localDatasetId: await store.localDatasetId(),
+                consentGrantId: D422HostFixture.grant,
+              );
+              final jobs = ShareFullSyncJobs(
+                db: store.db,
+                write: store.transaction,
+                verifyRecoveredStart: (scope, tx) =>
+                    FirstShareConfirmation.mayCreateJob(store, tx, scope),
+              );
+              final savedStart = await FirstShareConfirmation.remember(
+                store, scope, login: access['login'] as String, current: () => true,
+                writer: (connection: live['connection_id'] as String,
+                    epoch: live['writer_epoch'] as int),
+              );
+              expect((await jobs.request(
+                scope, ShareUploadStartReason.recoverConfirmedStart,
+              ))?['created_reason'], 'recoverConfirmedStart');
+              await savedStart.forget(store);
+              final claimed = (await jobs.claim(scope))!;
+              await store.transaction(
+                (tx) => jobs.checkedIn(tx, claimed, 'SPP-2611-0000003'),
+              );
+              expect((await jobs.read(scope))?['phase'], 'collecting');
+              expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+
+              final cacheIssuedAt = DateTime.fromMillisecondsSinceEpoch(
+                access['last_success_at'] as int, isUtc: true,
+              );
+              final expiredAt = cacheIssuedAt.add(
+                communityGateCacheTtl + const Duration(seconds: 1),
+              );
+              expect(await isGateCacheFresh(prefs, cacheIssuedAt), isTrue);
+              expect(await isGateCacheFresh(prefs, expiredAt), isFalse);
+              final client = CommunityAccountClient(
+                supabaseUrl: d422.config.supabaseUrl,
+                publishableKey: d422.config.publishableKey,
+                client: d422.client,
+              );
+              final priorCloud = CloudAvailability.shared;
+              Future<HeadlessGate> probe() => refreshGateHeadless(
+                store, sharing: AllowedSharing(), config: d422.config,
+                client: client, prefs: prefs, now: () => expiredAt,
+              );
+              late final Map<String, Object?>? headlessProof;
+              late final HeadlessGate repeated;
+              try {
+                d422.requireFreshStatusHeader = false;
+                expect(await probe(), HeadlessGate.ok);
+                d422.requireFreshStatusHeader = true;
+                await prefs.reload();
+                headlessProof = AccessEvidence.decode(
+                  prefs.getString(processingIdentityKey),
+                );
+                repeated = await probe();
+              } finally {
+                d422.requireFreshStatusHeader = true;
+                if (priorCloud == null) CloudAvailability.shared?.dispose();
+                CloudAvailability.shared = priorCloud;
+              }
+              final continued = await recoveryGate.continuePendingReconfirmation();
+              String? uploadError;
+              if (repeated != HeadlessGate.ok) {
+                final denied = SharingStatusService(
+                  serverCheck: () async => sharingDecisionForBlockedGate(
+                    repeated == HeadlessGate.blocked ? 'verification_required' : 'cloud_unavailable',
+                  ),
+                );
+                uploadError = (await uploadFromBackground(
+                  store, 'recovery', sharing: denied,
+                )).errorCode;
+              }
+              expect(headlessProof?['upload_verified'], isTrue, reason:
+                'fresh writer proof, next verdict ${repeated.name}, '
+                'upload ${uploadError ?? "admitted"}, continuation ${continued?.code}');
+              expect(headlessProof?['last_success_at'], expiredAt.millisecondsSinceEpoch);
+              expect(headlessProof?['reconfirmation_id'], approval.record.confirmationId);
+              expect(repeated, HeadlessGate.ok);
+              expect(continued, isNull);
+              expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            }
             await AccessEvidence(store, prefs).reject('kakao_required');
             expect(await hasReconfirmedAccess(store, approval.record), isFalse);
             expect((await recoveryGate.continuePendingReconfirmation())?.outcome,

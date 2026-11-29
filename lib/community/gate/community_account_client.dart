@@ -679,10 +679,12 @@ class CommunityAccountStatus {
         conn['status'] != 'active' || conn['bound_to_current_session'] != true) {
       return false;
     }
-    if (conn.containsKey('connection_id')) {
+    if (_requestedConnection == null) {
       return conn['connection_id'] == connectionId;
     }
     return _requestedConnection == connectionId &&
+        (!conn.containsKey('connection_id') ||
+            conn['connection_id'] == connectionId) &&
         dataset is String && dataset.isNotEmpty &&
         writerEpoch is int && writerEpoch > 0 &&
         ownerFingerprint is String && ownerFingerprint.isNotEmpty &&
