@@ -33,6 +33,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_account_change_display.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
@@ -222,6 +223,32 @@ void main() {
       await CommunityStore.closeForTest(community.path);
     }
   }, timeout: const Timeout(Duration(seconds: 60)));
+
+  test('confirmed actual change records its previous ID only in the linked phone display', () async {
+    const old = 'fixture-previous+account';
+    const displayKey = 'official_account_change_display_v1';
+    Future<bool> change(bool confirmed) => LocalDbService.prepareOfficialAccountChange(
+      scopeRoot: '${dir.path}/scope', resetRequired: true,
+      targetUsername: 'fixture-current', previousUsername: old,
+      scopeReader: fakeScopeReader(), confirmReset: () async => confirmed,
+    );
+    await expectLater(change(false), throwsA(isA<ForeignDatabaseException>()));
+    expect(await const FlutterSecureStorage().read(key: displayKey), isNull);
+
+    final stop = StateError('fixture stopped after the shared fence');
+    AccountChangeGuard.afterFenceForTest = (step, _) async {
+      if (step == 'local_official_scope_fence') throw stop;
+    };
+    addTearDown(() => AccountChangeGuard.afterFenceForTest = null);
+    await expectLater(change(true), throwsA(same(stop)));
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    addTearDown(() => CommunityStore.closeForTest(store.path));
+    final fence = (await store.meta(sharedScopeChangeRecordKey))!;
+    final id = (jsonDecode(fence) as Map)['change_id'] as String;
+    expect(await OfficialAccountChangeDisplay.readPrevious(id), old);
+    expect(fence, isNot(contains(old)));
+    expect(await store.meta(displayKey), isNull);
+  });
 
   test('no-reset 기록의 원격 처분은 not_applicable이다', () async {
     final completed = await tryChange(scopeReader: fakeScopeReader());

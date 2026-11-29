@@ -10,6 +10,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -30,6 +31,9 @@ import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
 import '../services/app_prefs_keys.dart';
+import '../services/app_version.dart';
+import '../services/support_device_info.dart';
+import '../widgets/external_link.dart';
 import '../services/community_auth_service.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/local_owner/local_owner_identity.dart';
@@ -174,6 +178,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   bool _checkingOfficialChange = false;
   PendingAccountChangeFailure? _changeReadFailure;
   PendingOfficialChangeReview? _changeReview;
+  OfficialAccountChangeInquiry? _officialChangeInquiry;
+  String? _previousOfficialUsername;
+  bool _inquiryFailed = false;
   bool _readingReconfirmation = true;
 
   Future<void> _readReconfirmation() async {
@@ -241,6 +248,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _changeReadFailure = PendingAccountChangeFailure.unavailable;
       } else {
         _changeReview = result;
+        _previousOfficialUsername = result?.result is AccountChangeReady
+            ? await _reconfirmation!.previousUsernameFor(result!)
+            : null;
         if (result?.result is AccountChangeAlreadyCompleted) {
           await _finishReviewedChange(result!, confirmed: false);
         }
@@ -318,10 +328,73 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   String _maskOfficial(String username) {
     final letters = username.characters;
     if (letters.length <= 2) return '***';
-    return '${letters.take(2)}***';
+    return '${letters.take(2).join()}***';
   }
 
+  Future<void> _requestOfficialChangeInquiry() async {
+    if (_checkingOfficialChange || _reconfirmation == null) return;
+    setState(() {
+      _checkingOfficialChange = true;
+      _inquiryFailed = false;
+    });
+    try {
+      final inquiry = await _reconfirmation!.inquireOfficialChange(
+        review: _changeReview, viewCurrent: () => mounted,
+        chooseMethod: (talk) => mounted
+            ? localOwnerInteraction(context).chooseMethod(talk)
+            : Future.value(),
+      );
+      if (mounted) setState(() => _officialChangeInquiry = inquiry);
+    } on Exception {
+      if (mounted) setState(() => _inquiryFailed = true);
+    } finally {
+      if (mounted) setState(() => _checkingOfficialChange = false);
+    }
+  }
+
+  Future<void> _openOfficialChangeForm(OfficialAccountChangeInquiry inquiry) async {
+    final device = await SupportDeviceInfo.read();
+    if (!mounted || !inquiry.isCurrent() || !identical(_officialChangeInquiry, inquiry)) return;
+    await openExternalOrCopy(context, SupportLinks.accountChangeInquiry(
+      inquiryCode: inquiry.code, deviceModel: device.model,
+      appVersion: AppVersion.value ?? '',
+    ));
+  }
+
+  Widget _buildOfficialChangeInquiry(OfficialAccountChangeInquiry inquiry) =>
+      Scaffold(
+        appBar: AppBar(title: const Text('계정 변경 문의')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              inquiry.previousUsername == null
+                  ? const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.')
+                  : Text('이전 아이디 ${inquiry.previousUsername}'),
+              Text('지금 아이디 ${inquiry.currentUsername}'),
+              const SizedBox(height: 16),
+              const Text('공개 문의 양식에는 문의 코드, 기종, 앱 버전만 넣어요.'),
+              SelectableText(inquiry.code),
+              OutlinedButton(
+                onPressed: () => Clipboard.setData(ClipboardData(text: inquiry.code)),
+                child: const Text('복사'),
+              ),
+              FilledButton(
+                onPressed: () => _openOfficialChangeForm(inquiry),
+                child: const Text('문의 양식 열기'),
+              ),
+              TextButton(
+                onPressed: () => Navigator.maybePop(context),
+                child: const Text('닫기'),
+              ),
+            ],
+          ),
+        ),
+      );
+
   Widget _buildPendingOfficialChange() {
+    final inquiry = _officialChangeInquiry;
+    if (inquiry != null && inquiry.isCurrent()) return _buildOfficialChangeInquiry(inquiry);
     final review = _changeReview?.result;
     final message = switch ((_changeReadFailure, review)) {
       (PendingAccountChangeFailure.unavailable, _) =>
@@ -339,6 +412,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final retry = _changeReadFailure == PendingAccountChangeFailure.unavailable;
     final canCheck = (review == null && _changeReadFailure == null) || retry;
     final sameAccount = review is SameAccountReady && _changeReadFailure == null;
+    final canInquire = _changeReadFailure == PendingAccountChangeFailure.invalid ||
+        (_changeReadFailure == null && review is AccountChangeUnidentified);
     final canFinish = review is AccountChangeReady && _changeReadFailure == null;
     final otherWriters = review is AccountChangeReady
         ? review.activeWriters.where((writer) =>
@@ -353,12 +428,16 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             Text(message),
             if (canFinish) ...[
               const SizedBox(height: 12),
-              const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.'),
+              _previousOfficialUsername == null
+                  ? const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.')
+                  : Text('이전 아이디 ${_maskOfficial(_previousOfficialUsername!)}'),
               Text('지금 아이디 ${_maskOfficial(_changeReview!.currentOfficialUsername)}'),
               for (final writer in otherWriters)
                 Text('다른 휴대폰(${writer.deviceLabel})에서 이전 계정 공유가 켜져 있어요. 마무리하면 그 공유도 멈춰요.'),
             ],
             const SizedBox(height: 16),
+            if (_inquiryFailed)
+              const Text('문의 코드를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
             if (_checkingOfficialChange)
               const LinearProgressIndicator()
             else if (canCheck)
@@ -375,6 +454,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               FilledButton(
                 onPressed: _confirmReviewedChange,
                 child: const Text('마무리하고 공유 계속하기'),
+              )
+            else if (canInquire)
+              FilledButton(
+                onPressed: _requestOfficialChangeInquiry,
+                child: Text(_inquiryFailed ? '다시 시도' : '문의하기'),
               ),
             TextButton(
               onPressed: () => Navigator.maybePop(context),

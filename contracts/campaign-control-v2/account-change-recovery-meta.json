@@ -11,5 +11,13 @@
       "intake": "purpose-checked-only",
       "purpose": "finish_previous_official_account_v1"
     }
+  },
+  "secure_display": {
+    "official_account_change_display_v1": {
+      "writer": "lib/services/official_account_change_display.dart",
+      "intake": "display-only",
+      "export": false,
+      "server": false
+    }
   }
 }

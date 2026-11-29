@@ -293,3 +293,12 @@ secret is preserved. A completed state can participate in D370 and first-login
 binding after verifying the same original files, owner and server receipt.
 The completed state is no substitute for an ordinary sharing start and a
 fresh writer and capture proof.
+
+## Account-change inquiry display
+
+The earlier official ID is stored separately on the phone for a new actual
+change. It is linked to that change ID and is display-only. Confirmation masks
+it and the current ID. The inquiry screen can show the linked IDs locally.
+Neither display value authorizes a lookup or cleanup, and neither enters
+sharing exports, server requests, logs, issue titles or public form inputs.
+If the earlier ID is unknown, show that fact without deriving an ID.

@@ -75,6 +75,8 @@ import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/official_account_change_display.dart';
+import 'package:safetyreport/services/support_links.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/app_version.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -406,6 +408,8 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 actual change inquiry with original', false, false, false, null, null, null, null),
+    ('D422 actual change inquiry with unreadable range', false, false, false, null, null, null, null),
     ('D422 actual change local commit interrupted', false, false, false, null, null, null, null),
     ('D422 actual change explicitly confirmed', false, false, false, null, null, null, null),
     ('D422 actual change lost finish response', false, false, false, null, null, null, null),
@@ -956,14 +960,50 @@ void main() {
           );
           final fence = jsonDecode(rawFence!) as Map;
           fence['target_digest'] = sha256.convert(utf8.encode(username)).toString();
+          final observedScopes = fence['remote_scopes'] as List;
+          final firstScope = observedScopes.single as Map;
+          final firstContext = firstScope['context'] as Map;
+          final firstReceipt = jsonDecode(rawReceipt!) as Map;
+          final effect = (firstReceipt['effects'] as List).single as Map;
+          final originalReceipts = {D422HostFixture.receiptKey: rawReceipt};
+          for (var i = 1; i < 3; i++) {
+            final context = {
+              ...firstContext,
+              'verified_at': '2026-11-25T01:00:0$i.000Z',
+              if (i == 2) 'state': 'inactive',
+              if (i == 2) 'inactive_reason': 'gate:writer_superseded',
+            };
+            observedScopes.add({...firstScope, 'context': context});
+            final id = newUuidV4();
+            final key = '$reconfirmationReceiptPrefix$id';
+            final record = jsonEncode({
+              ...firstReceipt, 'operation_id': id,
+              'effects': [{
+                ...effect, 'before': context,
+                'after': {...context, 'state': 'inactive', 'inactive_reason': 'official_account_change'},
+              }],
+            });
+            originalReceipts[key] = record;
+            await store.setMeta(key, record);
+          }
           final original = jsonEncode(fence);
           await store.setMeta(reconfirmationFenceKey, original);
-          await store.setMeta('access_explicit_denial_v1', 'reauth_required');
+          await store.setMeta('access_explicit_denial_v1', 'writer_superseded');
+          await store.setMeta('raw_backfill_pace', '{"day":"2026-11-29","fg":0,"bg":0}');
+          await store.setMeta('raw_backfill_unstick', '2026-10-22.1');
+          final retainedJournal = (await store.db.query('source_journal')).single;
+          for (var i = 1; i < 4; i++) {
+            await store.db.insert('source_journal', {
+              ...retainedJournal, 'event_id': newUuidV4(),
+              'source_revision': 20 + i, 'source_report_id': 'retained-fixture-$i',
+            });
+          }
           await store.db.update('context', {'inactive_reason': 'dataset_change'});
           final oldLocal = await store.localDatasetId();
           final oldCapture = jsonEncode(
             d422.s20CaptureOrigin(null, oldLocal)
-              ..remove('connection_id')..remove('writer_epoch'),
+              ..remove('connection_id')..remove('writer_epoch')
+              ..['recorded_at'] = '2026-11-25T00:00:00.123456Z',
           );
           await store.setMeta('sharing_capture_origin_v1', oldCapture);
           await store.db.insert('server_completed', {
@@ -993,6 +1033,77 @@ void main() {
             AuthCommitFenceBindings.sessionTransitions = null;
             AuthCommitFenceBindings.businessUnits = null;
           });
+          if (flow.contains('inquiry')) {
+            final known = flow.endsWith('with original');
+            await OfficialAccountChangeDisplay.remember(
+              changeId: D422HostFixture.change,
+              previousUsername: D422HostFixture.user,
+              targetUsername: username,
+            );
+            if (!known) await store.setMeta(reconfirmationFenceKey, '{');
+            final packets = <Map<String, Object?>>[];
+            var submissions = 0;
+            d422.accountChangeRoute = (request) async {
+              final body = (jsonDecode(request.body) as Map).cast<String, Object?>();
+              packets.add(body);
+              if (request.url.path.endsWith('account-change-check')) {
+                expect(known, isTrue);
+                return http.Response(jsonEncode({
+                  'protocol': 2, 'state': 'unidentified',
+                  'checked_at': DateTime.now().toUtc().toIso8601String(),
+                }), 200);
+              }
+              expect(request.url.path, endsWith('/account-change-inquiry'));
+              expect(body['protocol'], 1);
+              expect(body['reason'], known ? 'unidentified' : 'history_unavailable');
+              expect(body['previous'], known ? hasLength(1) : isEmpty);
+              expect(body.keys, unorderedEquals([
+                'protocol', 'operation_id', 'pending_digest',
+                'current_dataset_key', 'previous', 'reason',
+              ]));
+              submissions++;
+              return http.Response(jsonEncode({
+                'protocol': 1, 'inquiry_code': 'SR-${submissions.toString().padLeft(32, '0')}',
+              }), 200);
+            };
+            PendingOfficialChangeReview? reviewed;
+            if (known) {
+              reviewed = await confirmationFlow.checkPendingOfficialChange(
+                viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
+              );
+              expect(reviewed?.result, isA<AccountChangeUnidentified>());
+            } else {
+              await expectLater(confirmationFlow.pendingOfficialChange(),
+                throwsA(isA<PendingAccountChangeRejected>()));
+            }
+            expect(submissions, 0);
+            final issued = <String>[];
+            for (var attempt = 0; attempt < 2; attempt++) {
+              final inquiry = (await confirmationFlow.inquireOfficialChange(
+                review: reviewed, viewCurrent: () => true,
+                chooseMethod: (_) async => KakaoLoginMethod.account,
+              ))!;
+              issued.add(inquiry.code);
+              expect(inquiry.currentUsername, username);
+              expect(inquiry.previousUsername, known ? D422HostFixture.user : null);
+              final link = SupportLinks.accountChangeInquiry(
+                inquiryCode: inquiry.code, deviceModel: '시험 기종', appVersion: '2.7.9',
+              );
+              expect(link.queryParameters.keys, unorderedEquals([
+                'template', 'inquiry-code', 'device-model', 'app-version',
+              ]));
+              expect(link.toString(), isNot(contains(username)));
+            }
+            expect(issued.toSet(), hasLength(2));
+            expect(submissions, 2);
+            expect(packets.every((p) => !jsonEncode(p).contains(username) &&
+                !jsonEncode(p).contains(D422HostFixture.user)), isTrue);
+            expect(await store.localDatasetId(), oldLocal);
+            expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+            expect(await store.meta(officialAccountChangeCompletionKey), isNull);
+            expect(await store.meta(sameAccountResolutionKey), isNull);
+            return;
+          }
           final loseResponse = flow.endsWith('lost finish response');
           final needsFinish = !flow.endsWith('already completed');
           final cutAfterSql = flow.endsWith('local commit interrupted');
@@ -1136,10 +1247,13 @@ void main() {
           expect(complete.phase, OfficialAccountCompletionPhase.completed);
           expect(await store.localDatasetId(), isNot(oldLocal));
           final journal = await store.db.query('source_journal');
-          expect(journal.single['blocked_reason'], 'deleted_by_user');
+          expect(journal, hasLength(4));
+          expect(journal.every((row) => row['blocked_reason'] == 'deleted_by_user'), isTrue);
           expect((await store.db.query('server_completed')).single['dataset_key'], nextDataset);
           expect(await store.meta(reconfirmationFenceKey), original);
-          expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+          for (final entry in originalReceipts.entries) {
+            expect(await store.meta(entry.key), entry.value);
+          }
           expect(await DatabaseFiles.hash(File(personalPath)), personalBefore);
           expect(await d422.storage.read(key: 'community_connection_v1'),
             replacementSecret);
@@ -1238,9 +1352,12 @@ void main() {
           await store.db.update('context', {'inactive_reason': 'dataset_change'});
           final capture = d422.s20CaptureOrigin(null, await store.localDatasetId())
             ..remove('connection_id')
-            ..remove('writer_epoch');
+            ..remove('writer_epoch')
+            ..['recorded_at'] = '2026-11-25T00:00:00.123456Z';
           final oldCapture = jsonEncode(capture);
+          expect(capture.keys, hasLength(8));
           await store.setMeta('sharing_capture_origin_v1', oldCapture);
+          await store.setMeta('raw_backfill_pace', '{"day":"2026-11-29","fg":0,"bg":0}');
           final oldContext = await store.context();
           final localDataset = await store.localDatasetId();
           final priorPin = await pin.readAsBytes();
@@ -1331,10 +1448,21 @@ void main() {
           expect(await store.meta(sameAccountResolutionKey), isNull);
           expect(lookups, 1);
           await LocalDbService.closeDb();
+          final observedDenial = (await store.meta('access_denial_revision_v1'))!;
+          await store.setMeta('access_denial_revision_v1', '11');
           await CommunityStore.closeForTest(path);
           expect(await confirmationFlow.keepPendingSameAccount(
             review, viewCurrent: () => true,
-          ), isTrue);
+          ), isFalse);
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          expect(await store.meta(sameAccountResolutionKey), isNull);
+          await store.setMeta('access_denial_revision_v1', observedDenial);
+          await CommunityStore.closeForTest(path);
+          final concurrent = await Future.wait([
+            confirmationFlow.keepPendingSameAccount(review, viewCurrent: () => true),
+            confirmationFlow.keepPendingSameAccount(review, viewCurrent: () => true),
+          ]);
+          expect(concurrent, [true, false]);
           store = await CommunityStore.open(path: path, scopeRoot: scope);
           final stored = (await store.meta(sameAccountResolutionKey))!;
           final kept = SameAccountResolution.parse(stored);
@@ -3142,6 +3270,11 @@ void main() {
       } else {
         testWidgets(name, widgetFlow, timeout: timeout);
       }
+    } else if (flow == 'D422 actual change inquiry with original') {
+      test(
+        'D422 actual change inquiry with original keeps the pin and D across a new process',
+        run, timeout: timeout,
+      );
     } else {
       test(name, run, timeout: timeout);
     }

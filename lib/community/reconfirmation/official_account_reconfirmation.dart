@@ -23,10 +23,12 @@ import '../../services/standalone_api_service.dart';
 import '../../services/standalone_auth_service.dart';
 import '../auth/auth_commit_fence.dart';
 import '../auth/same_account_resolution.dart';
+import '../auth/pending_account_change.dart' show officialChangeTargetDigest;
 import '../auth/official_account_change_completion.dart';
 import '../capture/server_completed.dart' show applyPreviousOfficialAccountDeletionIn;
 import '../v3/normal_observation.dart' show normalContributor;
 import '../../services/app_prefs_keys.dart';
+import '../../services/official_account_change_display.dart';
 import '../campaign/control/control_recovery_types.dart';
 import '../campaign/control/control_v2_codec.dart';
 import '../campaign/control/control_v2_transport.dart';
@@ -52,6 +54,7 @@ import '../gate/community_gate.dart' show ReconfirmationGate;
 
 part 'pending_official_change_flow.dart';
 part 'finish_official_account_change.dart';
+part 'official_account_change_inquiry.dart';
 
 enum ReconfirmationOutcome {
   saved,

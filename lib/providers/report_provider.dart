@@ -1525,6 +1525,11 @@ class ReportProvider with ChangeNotifier {
             ? null
             : () => readOfficialAccountNeedsReset!(username),
         targetUsername: candidate,
+        previousUsername: !wasDemo && _appMode == AppMode.standalone &&
+                configured == previous &&
+                saved?.trim().toLowerCase() == previous
+            ? saved
+            : null,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
         // 원격(서버 연결) 해제는 개인 변경과 분리한다. 206에 닿지 못해도 개인

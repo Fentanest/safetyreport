@@ -82,6 +82,33 @@ void main() {
     });
   });
 
+  test('계정 변경 문의는 고정 공개 양식의 세 입력만 URL 인코딩해 넣는다', () {
+    final code = 'SR-${'A' * 32}';
+    final form = SupportLinks.accountChangeInquiry(
+      inquiryCode: code,
+      deviceModel: '시험 A+B & 모델',
+      appVersion: '2.7.9+272',
+    );
+    expect(form.host, 'github.com');
+    expect(form.path, repoIssues);
+    expect(form.queryParameters, {
+      'template': 'account-change-finish.yml',
+      'inquiry-code': code,
+      'device-model': '시험 A+B & 모델',
+      'app-version': '2.7.9+272',
+    });
+    expect(form.query, contains('A%2BB'));
+    expect(form.query, contains('%26'));
+    expect(
+      () => SupportLinks.accountChangeInquiry(
+        inquiryCode: 'someone@example.invalid',
+        deviceModel: '',
+        appVersion: '',
+      ),
+      throwsArgumentError,
+    );
+  });
+
   test('공개 게시판 링크에 민감한 값이 들어가지 않는다: 허용된 칸 id 외에는 쿼리가 없다', () {
     const allowed = {
       'template',

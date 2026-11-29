@@ -75,6 +75,24 @@ class SupportLinks {
     );
   }
 
+  static Uri accountChangeInquiry({
+    required String inquiryCode,
+    required String deviceModel,
+    required String appVersion,
+  }) {
+    if (!RegExp(r'^SR-[0-9A-F]{32}$').hasMatch(inquiryCode)) {
+      throw ArgumentError('invalid account change inquiry code');
+    }
+    final model = deviceModel.trim();
+    final version = appVersion.trim();
+    return Uri.parse('$_repo/issues/new').replace(queryParameters: {
+      'template': 'account-change-finish.yml',
+      'inquiry-code': inquiryCode,
+      if (model.isNotEmpty) 'device-model': model,
+      if (version.isNotEmpty) 'app-version': version,
+    });
+  }
+
   static Uri featureRequest({
     required String appVersion,
     required String buildNumber,

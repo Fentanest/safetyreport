@@ -1553,6 +1553,33 @@ class CommunityAuthService implements SharedScopeSessionReader {
     );
   }
 
+  Future<String> submitOfficialChangeInquiry({
+    required LegacyOwnerLogin login,
+    required AccountChangeRequest request,
+    required AccountChangeInquiryReason reason,
+    required KakaoOwnerCandidate direct,
+    required Future<bool> Function() current,
+  }) {
+    if (direct.credential.memberId != login.member) {
+      throw const AuthFenceWait('account_change_session_changed');
+    }
+    final account = CommunityAccountClient(
+      supabaseUrl: config.supabaseUrl,
+      publishableKey: config.publishableKey,
+      client: _client,
+      timeout: _timeout,
+    );
+    return _withVerifiedRecoverySession(
+      login: login,
+      current: () async => await current() && await direct.isCurrent(),
+      retryOperation: false,
+      read: (bearer, _, proofCurrent) => account.inquireAccountChange(
+        accessToken: bearer, request: request, reason: reason,
+        current: proofCurrent,
+      ),
+    );
+  }
+
   Future<T> _withVerifiedRecoverySession<T>({
     required LegacyOwnerLogin login,
     required Future<bool> Function() current,

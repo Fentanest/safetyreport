@@ -8,6 +8,7 @@ class _OfficialAccountChange {
     int? diagnosticAttempt,
     required bool resetRequired,
     required String targetUsername,
+    String? previousUsername,
     int? existingAccountRevision,
     bool unknownPreviousAccount = false,
     Future<void> Function()? verifyReauthentication,
@@ -442,6 +443,15 @@ class _OfficialAccountChange {
               AccountChangePreparation?
             >(
               (guard) async {
+                if (!personalResume && previousUsername != null) {
+                  await guard.check();
+                  await OfficialAccountChangeDisplay.remember(
+                    changeId: fenceChangeId,
+                    previousUsername: previousUsername,
+                    targetUsername: targetUsername,
+                  );
+                  await guard.check();
+                }
                 if (!sharedMode && useFence) {
                   // revocation을 personal 백업보다 먼저 commit한다(순서 주의).
                   final attempt = await readerFactory(guard.store).assess();
