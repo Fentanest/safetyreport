@@ -460,9 +460,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       _noReconfirmation(ReconfirmationLocalFailure.account);
     }
     final dataset = datasetKeyForOfficialId(username);
-    final target = sha256
-        .convert(utf8.encode(username.trim().toLowerCase()))
-        .toString();
+    final target = officialChangeTargetDigest(username);
     if (username.trim().isEmpty) {
       _invalidReconfirmation(ReconfirmationReason.prefs);
     }

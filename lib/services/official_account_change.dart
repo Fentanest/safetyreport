@@ -51,9 +51,7 @@ class _OfficialAccountChange {
     final auth = CommunityAuthService.instance;
     final authState = auth.state.value;
     final authRevision = auth.accountIdentityRevision;
-    final target = crypto.sha256
-        .convert(utf8.encode(targetUsername.trim().toLowerCase()))
-        .toString();
+    final target = officialChangeTargetDigest(targetUsername);
     final probeStore = await CommunityStore.open(scopeRoot: scopeRoot);
     // 첫 local revocation은 새 personal phase·effect를 만들기 전에 원 assessment로
     // 먼저 commit한다. 미완료 personal이 있으면 fence가 wait하므로, 재개는

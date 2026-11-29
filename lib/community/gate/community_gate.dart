@@ -2346,6 +2346,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
+  bool get mayReviewPendingOfficialChange =>
+      !_disposed && isStandalone && !_changingOfficialAccount;
+
   Future<bool> _reconfirmationPending(CommunityStore? store) async {
     if (_disposed || store == null || !isStandalone) return false;
     return await SharingWorkAdmission.read(store, foreground: true) == null;

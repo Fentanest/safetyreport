@@ -26,10 +26,12 @@ import 'package:flutter/foundation.dart'
 import 'package:http/http.dart' as http;
 
 import '../../services/app_version.dart';
+import 'account_change_contract.dart';
 import 'community_client_rules.dart';
 import 'gate_state.dart' show communityGateFreshMaxAge;
 import 'kakao_unlink_signal.dart';
 
+part 'account_change_http.dart';
 part 'reconfirmation_status.dart';
 
 /// `community-account` 함수 REST 클라이언트 (`contracts/community-ingest/account-api.md`).

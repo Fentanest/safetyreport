@@ -34,6 +34,7 @@ import '../creation_activation_port.dart' show creationScopeLockFile;
 import '../creation_scope_record.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/community_account_client.dart';
+import '../gate/account_change_contract.dart';
 import '../gate/gate_state.dart' show communityGateFreshMaxAge;
 import '../installation_identity_port.dart';
 import '../sharing/sharing_assembly.dart' show sharingConsentEvidence;
@@ -41,6 +42,8 @@ import '../sharing/sharing_status.dart';
 import 'reconfirmation_record.dart';
 import 'post_bind_reapproval.dart';
 import '../gate/community_gate.dart' show ReconfirmationGate;
+
+part 'pending_official_change_flow.dart';
 
 enum ReconfirmationOutcome {
   saved,
@@ -887,16 +890,16 @@ final class OfficialAccountReconfirmation {
     }
   }
 
-  Future<Database> _openExisting(ReconfirmationCandidate candidate) async {
-    final file = File(candidate.shared);
-    if (await DatabaseFiles.identity(file) != candidate.sharedIdentity) {
+  Future<Database> _openExisting(String shared, String identity) async {
+    final file = File(shared);
+    if (await DatabaseFiles.identity(file) != identity) {
       throw const AuthFenceWait('reconfirmation_file_changed');
     }
     return openAppDatabase(
-      candidate.shared,
+      shared,
       singleInstance: false,
       onConfigure: (_) async {
-        if (await DatabaseFiles.identity(file) != candidate.sharedIdentity) {
+        if (await DatabaseFiles.identity(file) != identity) {
           throw const AuthFenceWait('reconfirmation_file_changed');
         }
       },
@@ -907,16 +910,18 @@ final class OfficialAccountReconfirmation {
     ReconfirmationCandidate candidate,
     CommunityAuthService auth,
     Future<T> Function(void Function(Future<Object?>)) body,
+  ) => _withExistingCloud(
+    candidate.personal, candidate.shared, candidate.sharedIdentity, auth, body,
+  );
+
+  Future<T> _withExistingCloud<T>(
+    String personal, String shared, String identity, CommunityAuthService auth,
+    Future<T> Function(void Function(Future<Object?>)) body,
   ) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.reload();
-    if (!await _sharing(
-      candidate.personal,
-      candidate.shared,
-    ).mayQueryServer()) {
+    if (!await _sharing(personal, shared).mayQueryServer()) {
       throw const AuthFenceWait('reconfirmation_not_selected');
     }
-    final db = await _openExisting(candidate);
+    final db = await _openExisting(shared, identity);
     final cloud = CloudAvailability(
       CommunityStore.attached(db),
       auth.config.supabaseUrl,
@@ -976,7 +981,7 @@ final class OfficialAccountReconfirmation {
     ReconfirmationRecord record,
     bool Function() fresh,
   ) async {
-    final db = await _openExisting(current);
+    final db = await _openExisting(current.shared, current.sharedIdentity);
     try {
       await db.transaction(
         (tx) => _reader.recordReconfirmationInTransaction(

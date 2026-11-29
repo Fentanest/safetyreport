@@ -57,12 +57,14 @@ import '../../../services/sync_operation_admission.dart' show AccountChangeGuard
 import '../../client_notice.dart';
 import '../../../services/standalone_auth_service.dart';
 import '../../auth/auth_commit_fence.dart';
+import '../../auth/pending_account_change.dart';
 import '../../creation_scope_record.dart';
 import '../../consent_history.dart';
 import '../../community_store.dart' show CommunityCreationReceipt, CommunityStore, communityStoreFileName;
 import '../../gate/community_account_client.dart' show ReconfirmationBinding;
 import '../../reconfirmation/reconfirmation_record.dart';
 import '../../auth/shared_scope_types.dart' show SharedSessionKind;
+import '../../auth/shared_scope_assessment.dart' show hasPendingSharedAccountChange;
 import '../../sharing/first_share_confirmation.dart';
 import '../../sharing/sharing_assembly.dart' show readStoredRevocationRevision;
 import '../../sharing/sharing_status.dart' show LocalCaptureOrigin;
@@ -81,6 +83,7 @@ import 'legacy_adoption_gateway.dart' show OwnerLegacyIntakeSource;
 import 'legacy_owner_scope.dart';
 
 part 'legacy_reconfirmation_intake.dart';
+part 'legacy_pending_account_change.dart';
 
 /// 서브소스 판독 실패의 파일-내부 구분: 표 소실은 malformed, 그 밖은 unreadable.
 /// 호출 경계에서 계약 상태로 한 번만 매핑한다(종류 뭉개기 0).

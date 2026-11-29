@@ -75,6 +75,7 @@ class StatusReadCache {
     'community-account/connections-rebind',
     'community-account/connections-revoke',
     'community-account/contributions-delete',
+    'community-account/account-change-finish',
     'community-ingest-v3/attestation/session',
   }.contains(route);
 }

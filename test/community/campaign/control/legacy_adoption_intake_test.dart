@@ -17,6 +17,8 @@ import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart'
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/services/control_bootstrap_inspection.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -121,6 +123,35 @@ void main() {
         documentsDir: docsDir.path,
         accountRecoveryRoot: recoveryRoot,
       ).read(communityPath);
+
+  test('bad pending fence is refused and retained D422 keeps its own path', () async {
+    final path = await seedClean();
+    final auth = CommunityAuthService(config: CommunityAuthConfig.validate(
+      url: 'https://fixture.example', key: 'publishable',
+    ));
+    final reader = OwnerLegacyIntakeReader(personalDbPath: personalPath);
+    Future<PendingAccountChangeIntake?> pending() => reader.readPendingAccountChange(
+      shared: path, personalPath: personalPath, username: 'fixture', auth: auth,
+    );
+    Future<void> write(String key, String value) async {
+      final db = await databaseFactory.openDatabase(path);
+      try {
+        await db.insert('meta', {'key': key, 'value': value},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      } finally {
+        await db.close();
+      }
+    }
+    expect(await pending(), isNull);
+    for (final malformed in ['{', '{"v":1,"remote_disposition":"pending"}']) {
+      await write(reconfirmationFenceKey, malformed);
+      await expectLater(pending(), throwsA(isA<PendingAccountChangeRejected>().having(
+        (e) => e.failure, 'failure', PendingAccountChangeFailure.invalid,
+      )));
+    }
+    await write(reconfirmationKey, '{');
+    expect(await pending(), isNull);
+  });
 
   group('Android original owner evidence', () {
     const member = '12345';

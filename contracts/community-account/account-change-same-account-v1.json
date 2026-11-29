@@ -1,0 +1,416 @@
+{
+  "fixture_version": 1,
+  "synthetic_bearer_claims": {
+    "sub": "20000000-0000-4000-8000-000000000001",
+    "session_id": "20000000-0000-4000-8000-000000000002"
+  },
+  "same_account_local_observations": [
+    {
+      "connection_id": "20000000-0000-4000-8000-000000000003",
+      "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_epoch": "42",
+      "consent_grant_id": "20000000-0000-4000-8000-000000000005"
+    },
+    {
+      "connection_id": "20000000-0000-4000-8000-000000000003",
+      "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_epoch": "42",
+      "consent_grant_id": "20000000-0000-4000-8000-000000000005"
+    },
+    {
+      "connection_id": "20000000-0000-4000-8000-000000000003",
+      "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "writer_epoch": "42",
+      "consent_grant_id": "20000000-0000-4000-8000-000000000006"
+    }
+  ],
+  "same_account_ready": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 2,
+        "state": "same_account_ready",
+        "checked_at": "2026-11-29T00:00:00.000000Z",
+        "expires_at": "2026-11-29T00:05:00.000000Z",
+        "evidence": {
+          "purpose": "same_account_no_server_cleanup_v1",
+          "operation_id": "20000000-0000-4000-8000-000000000007",
+          "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "account_fingerprint": "cfe2467fa77be4c15b020279858ba75d",
+          "session_fingerprint": "ca3ea01861f911b2d51f4c9aa76286a5a0b0f15e53e62968152412fb25f9f82c",
+          "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "binding_revision": "20000000-0000-4000-8000-000000000008",
+          "previous": [
+            {
+              "connection_id": "20000000-0000-4000-8000-000000000003",
+              "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "status": "superseded",
+              "writer_epoch": "42",
+              "consent_grant_ids": [
+                "20000000-0000-4000-8000-000000000005",
+                "20000000-0000-4000-8000-000000000006"
+              ]
+            }
+          ],
+          "active_writer": {
+            "connection_id": "20000000-0000-4000-8000-000000000004",
+            "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "writer_epoch": "43",
+            "device_label": "시험용 다른 휴대폰",
+            "platform": "android"
+          },
+          "consent": {
+            "state": "active",
+            "grant_id": "20000000-0000-4000-8000-000000000006",
+            "policy_version": "2026-10-21.1",
+            "consent_text_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+          },
+          "server_cleanup": "not_required"
+        }
+      }
+    }
+  },
+  "legacy_same_account": {
+    "request": {
+      "protocol": 1,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 1,
+        "state": "unidentified",
+        "checked_at": "2026-11-29T00:00:00.000000Z"
+      }
+    }
+  },
+  "different_account_v2_ready": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "10000000-0000-4000-8000-000000000001",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previous": [
+        {
+          "connection_id": "10000000-0000-4000-8000-000000000002",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 2,
+        "state": "ready",
+        "checked_at": "2026-11-29T00:00:00Z",
+        "expires_at": "2026-11-29T00:05:00Z",
+        "confirmation_token": "1795910700.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "impact": {
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "binding_revision": "10000000-0000-4000-8000-000000000003",
+          "deleted_reports": 2,
+          "active_writers": [
+            {
+              "connection_id": "10000000-0000-4000-8000-000000000002",
+              "writer_epoch": "42",
+              "device_label": "시험 폰",
+              "platform": "android",
+              "last_upload": {
+                "state": "unavailable",
+                "received_at": null
+              }
+            }
+          ]
+        }
+      }
+    },
+    "compatible_finish_request": {
+      "protocol": 1,
+      "operation_id": "10000000-0000-4000-8000-000000000001",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previous": [
+        {
+          "connection_id": "10000000-0000-4000-8000-000000000002",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "confirmation_token": "1795910700.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "confirmed": true
+    }
+  },
+  "unidentified_foreign": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000009",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 2,
+        "state": "unidentified",
+        "checked_at": "2026-11-29T00:00:00.000000Z"
+      }
+    }
+  },
+  "unidentified_missing": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-00000000000a",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 2,
+        "state": "unidentified",
+        "checked_at": "2026-11-29T00:00:00.000000Z"
+      }
+    }
+  },
+  "unidentified_mixed": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000009",
+          "dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ]
+    },
+    "response": {
+      "status": 200,
+      "body": {
+        "protocol": 2,
+        "state": "unidentified",
+        "checked_at": "2026-11-29T00:00:00.000000Z"
+      }
+    }
+  },
+  "duplicate_pair_invalid": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "invalid_request",
+          "message": "요청 내용을 확인하지 못했습니다.",
+          "requestTraceId": "00112233445566778899aabb",
+          "retryable": false
+        }
+      }
+    }
+  },
+  "old_server": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "unsupported_protocol",
+          "message": "지원하지 않는 앱 버전입니다. 앱을 업데이트해 주세요.",
+          "requestTraceId": "00112233445566778899aabb",
+          "retryable": false
+        }
+      }
+    }
+  },
+  "temporary_failure": {
+    "request": {
+      "protocol": 2,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ]
+    },
+    "response": {
+      "status": 503,
+      "body": {
+        "error": {
+          "code": "busy",
+          "message": "서버가 바쁩니다. 잠시 뒤 다시 시도해 주세요.",
+          "requestTraceId": "00112233445566778899aabb",
+          "retryable": true
+        }
+      }
+    }
+  },
+  "finish_refuses_same_account_evidence": {
+    "request": {
+      "protocol": 1,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "confirmed": true,
+      "confirmation_token": "ca3ea01861f911b2d51f4c9aa76286a5a0b0f15e53e62968152412fb25f9f82c"
+    },
+    "response": {
+      "status": 400,
+      "body": {
+        "error": {
+          "code": "invalid_request",
+          "message": "요청 내용을 확인하지 못했습니다.",
+          "requestTraceId": "00112233445566778899aabb",
+          "retryable": false
+        }
+      }
+    }
+  },
+  "finish_refuses_same_dataset": {
+    "request": {
+      "protocol": 1,
+      "operation_id": "20000000-0000-4000-8000-000000000007",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "previous": [
+        {
+          "connection_id": "20000000-0000-4000-8000-000000000003",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "confirmed": true,
+      "confirmation_token": "1795910700.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    },
+    "response": {
+      "status": 409,
+      "body": {
+        "error": {
+          "code": "account_change_stale",
+          "message": "공유 상태가 달라졌거나 확인 시간이 지났습니다. 다시 확인해 주세요.",
+          "requestTraceId": "00112233445566778899aabb",
+          "retryable": false
+        }
+      }
+    }
+  },
+  "mobile_rejects_ready_mutations": {
+    "source": "same_account_ready.response.body",
+    "missing_connection": {
+      "op": "replace",
+      "path": "/evidence/previous",
+      "value": []
+    },
+    "wrong_epoch": {
+      "op": "replace",
+      "path": "/evidence/previous/0/writer_epoch",
+      "value": "41"
+    },
+    "missing_observed_grant": {
+      "op": "replace",
+      "path": "/evidence/previous/0/consent_grant_ids",
+      "value": [
+        "20000000-0000-4000-8000-000000000006"
+      ]
+    },
+    "wrong_account": {
+      "op": "replace",
+      "path": "/evidence/account_fingerprint",
+      "value": "00000000000000000000000000000000"
+    },
+    "wrong_session": {
+      "op": "replace",
+      "path": "/evidence/session_fingerprint",
+      "value": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "wrong_pending_digest": {
+      "op": "replace",
+      "path": "/evidence/pending_digest",
+      "value": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "wrong_purpose": {
+      "op": "replace",
+      "path": "/evidence/purpose",
+      "value": "account_change_finish"
+    },
+    "expired": {
+      "evaluate_at": "2026-11-29T00:05:00.000000Z"
+    },
+    "omitted_local_observation": {
+      "extra_original_observation": {
+        "connection_id": "20000000-0000-4000-8000-00000000000a",
+        "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "writer_epoch": "39",
+        "consent_grant_id": "20000000-0000-4000-8000-000000000005"
+      }
+    }
+  }
+}

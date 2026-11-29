@@ -1,6 +1,7 @@
 import 'file_storage.dart';
 import 'sharing_restart_native.dart' show ChannelSharingRestartNative;
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/pending_account_change.dart' show officialChangeTargetDigest;
 import '../community/auth/shared_scope_assessment.dart';
 import '../community/campaign/control/ownership.dart' show OwnershipBroker;
 import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;

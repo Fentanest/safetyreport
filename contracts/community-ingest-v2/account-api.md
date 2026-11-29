@@ -45,7 +45,8 @@ status 응답:
 
 동의 규칙: 카카오 로그인은 동의가 아니다. 앱은 동의 체크(기본 해제) + 계속 버튼으로만 `consent` 를 호출하고, 성공 응답을 받은 뒤에만 완료로 표시한다.
 같은 활성 grant·같은 정책이면 멱등(`created:false`). 정책 버전이 바뀌어 다시 동의하면 새 grant 가 이전 grant 의 **계보(lineage)** 를 이어받아 이미 공유한 자료가 계속 공개된다.
-사용자가 철회한 뒤 다시 동의하면 **새 계보**가 시작되어 이전 계보로 수락된 fact 는 공개되지 않는다(`reshare` 로만 다시 공유).
+사용자가 철회하면 서버의 공유 자료(fact·수신 기록·주인 기록 등)는 같은 트랜잭션에서 지워진다(D282, `private.revoke_purge_user`). 다시 동의하면 **새 계보**가 시작되고, 재동의만으로는 아무것도 공개되지 않는다. 앱이 전체를 다시 올리면(D187-8) 새 계보로 공개된다. 정책 교체(`superseded_policy`)는 지우지 않는다.
+카카오 연결 해제·카카오 탈퇴는 철회에 더해 **계정을 지운다**(D282-1). 요청 때 계정을 "지우는 중"으로 만들고(identity·세션 삭제) 자료와 계정 행은 정리 작업이 지운다(REVOKE-PURGE-ASYNC, auth `20261117400000`). 같은 카카오로 다시 로그인하면 새 사용자 id 의 새 계정이고, 처음 동의부터 다시 한다. 옛 토큰은 GoTrue `user_not_found`(403)·`refresh_token_not_found`(400), account action 은 `auth_required`(401)를 받는다.
 
 연결 규칙: 연결 비밀(`connection_secret`)은 기기에서 만들고 기기 보호 저장소에만 둔다(PC `data/auth` 암호화 저장소, 모바일 secure storage). 같은 사용자 재로그인 = `connections-rebind`(epoch 유지 → 대기 이벤트 계속 전송).
 다른 사용자로 로그인하면 rebind 가 `not_found` → 새 사용자로 `connections` 등록, 이전 사용자 대기 이벤트는 보존·전송 금지.
@@ -208,3 +209,7 @@ URL은 HTTPS만 연다. v2 ACK도 같은 client_notice를 포함한다. HTTP 426
   정본 규칙: CLIENT-RULES 6-4.
   `ingest.paused` 키가 없을 때도 같다(마지막 판정 유지).
 - 이 값들은 업로드 수신(지도 `community-ingest`)과 같은 설정 RPC(`internal_community_ingest_capabilities`)를 읽는다.
+
+## 안전신문고 계정 변경 마무리
+
+호환 동작과 보존 조건은 [계정 API 정본](../community-ingest/account-api.md#안전신문고-계정-변경-마무리)을 따른다. 새 조회·조건부 실행·문의 경로는 기존 v2 앱의 계정 API와 별도로 제공한다.

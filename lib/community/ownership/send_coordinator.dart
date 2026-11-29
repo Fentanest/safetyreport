@@ -321,6 +321,7 @@ abstract final class RoutePolicy {
     'community-ingest-v3/ownership-support-summary': EgressKind.readControl,
     'community-account/status': EgressKind.readControl,
     'community-account/binding-check': EgressKind.readControl,
+    'community-account/account-change-check': EgressKind.readControl,
     'community-ingest': EgressKind.v2Raw,
     'community-ingest/manifest': EgressKind.readControl,
     'community-account/policy': EgressKind.accountControl,
@@ -330,6 +331,8 @@ abstract final class RoutePolicy {
     'community-account/connections-rebind': EgressKind.accountControl,
     'community-account/connections-revoke': EgressKind.accountControl,
     'community-account/contributions-delete': EgressKind.accountControl,
+    'community-account/account-change-finish': EgressKind.accountControl,
+    'community-account/account-change-inquiry': EgressKind.accountControl,
     // AuthPreparation (Supabase auth): exact path + query, anonymous allowed.
     'auth/v1/token?grant_type=pkce': EgressKind.authPrep,
     'auth/v1/token?grant_type=id_token': EgressKind.authPrep,

@@ -16,6 +16,7 @@
 | `connections-rebind` | `connection_id`, `connection_secret` | `connection_id`, `writer_epoch`, `last_accepted_revision` | `not_found`(404, 타인·없음 구분 안 함), `connection_revoked`/`connection_superseded`/`connection_suspended`(409) |
 | `connections-revoke` | `connection_id` | `connection_id`, `status:"revoked"` | `not_found` |
 | `contributions-delete` | `confirm: "DELETE_MY_SHARED_REPORTS"` | `deletion_id`, `deleted_facts`, `revoked_connections`, `deleted_at`, `official_account_released:true` | `kakao_required` |
+| `binding-check` | `dataset_key`(소문자 64hex), `expected_binding_revision?`(UUID) | 아래 묶임 확인 | `auth_required`(401), `kakao_required`/`contributor_suspended`(403), `rate_limited`(429) |
 
 status 응답:
 ```json
@@ -60,7 +61,7 @@ status 응답:
 
 카카오 사용자 하나에 안전신문고 dataset 하나, dataset 하나에 카카오 사용자 하나만 허용한다.
 `status.official_account`는 호출한 사용자 본인의 바인딩만 반환한다. 미바인딩은 실제 JSON null 두 개다.
-원문 ID·다른 사용자 식별자·상대 바인딩 정보는 반환하지 않는다.
+별도 `binding-check`는 아래 계약에 따라 연결 충돌에 필요한 가린 정보만 반환한다.
 
 | 오류 코드 | HTTP / retryable | message (정확한 서버 문구) |
 |---|---|---|
@@ -122,3 +123,42 @@ map ingest는 연결 dataset과 사용자 바인딩 불일치를 방어적으로
 해당 dataset 연결 폐기·바인딩 해제를 원자적으로 수행한다. 삭제 건수와 운영자/사유/시각은 private 감사에 남긴다.
 삭제 증거는 선점자 사용자 범위이므로 진짜 주인은 같은 dataset과 같은 신고를 새로 연결·업로드할 수 있다.
 운영자 함수·감사·backfill·적용 순서는 지도 레포 `docs/implementation/official-account-binding-20261006/MIGRATION.md` 참조.
+
+## 묶임 확인 `binding-check` (2.7.7)
+
+`POST /functions/v1/community-account/binding-check`는 위 헤더를 사용한다. 최초 요청은 `{"protocol":1,"dataset_key":"<소문자 64hex>"}`다.
+재확인은 같은 키와 `expected_binding_revision`(최초 `other`에서 받은 소문자 UUID)을 보낸다.
+최초 요청과 재확인의 합산 한도는 공통 한도(사용자별 30회/분)에 더해 사용자별 6회/분 및 30회/시간이다.
+세션을 바꿔도 한도는 같다. 429에서는 `Retry-After` 및 `error.retryAfterSeconds`를 따른다.
+
+성공은 HTTP 200이며 `protocol:1`과 `state`를 포함한다. 최초 요청 결과는 다음 순서로 판정한다.
+
+| 상태 | 의미 |
+|---|---|
+| `other` | 다른 사용자가 이 키에 이미 묶여 있다. `binding_revision`과 `hint:{nickname_masked,email_masked}`가 추가된다. 호출자도 다른 키에 묶여 있을 때 이 판정이 우선한다. |
+| `mine` | 호출자가 이 키에 묶여 있다. |
+| `account_bound_elsewhere` | 이 키는 비어 있고 호출자는 다른 키에 묶여 있다. |
+| `unbound` | 이 키와 호출자 모두 묶여 있지 않다. |
+
+재확인은 행이 없거나 UUID가 다르면 `binding_changed`, 같은 행의 주인이 호출자와 다르면 `wrong_account`, 같은 행의 주인이 호출자이면 `confirmed`를 보낸다. 재확인 응답은 `protocol`과 `state` 두 필드로 구성된다.
+새 행과 소유자·키 변경에 새 UUID가 발급된다. 같은 사용자·키를 삭제 후 다시 묶을 때도 바뀐다. 기기 전환·프로필 변경·재로그인에는 유지된다.
+앱은 같은 시도에서만 UUID를 사용한다. 서버 판정은 조회 시점 기준이며, 마지막 연결 등록에서도 기존 검사를 수행한다.
+
+서버가 관리하는 Kakao identity가 한 개일 때 그 identity의 닉네임과 유효한 이메일에서 힌트를 만든다. 값별로 제공할 수 없으면 `null`이다.
+보통 닉네임은 첫 글자와 고정 별표, 이메일은 로컬부 첫 글자와 고정 별표를 표시하고 도메인은 전부 가린다.
+한 글자 및 첫 글자를 안전하게 표시할 수 없는 값은 해당 글자도 가린다. 호출 결과와 로그에 원문·계정 식별값·다른 키를 남기지 않으며 로그에는 힌트·요청 키·UUID도 남기지 않는다.
+공개 API에는 오류 봉투가 동일하게 적용된다. 형식·프로토콜은 400 `invalid_request`/`unsupported_protocol`, POST 이외 메서드는 405다.
+OPTIONS에는 `binding-check`만 405를 반환하며 다른 action은 204를 반환한다.
+세션이 유효하지 않으면 401 `auth_required`, 익명 또는 카카오로 연결하지 않은 계정이면 403 `kakao_required`, 이용이 정지되면 403 `contributor_suspended`다.
+일시 장애는 503 `busy`/`service_disabled`, 내부 오류는 500 `server_error`다.
+구서버의 404, 그 밖의 오류와 누락된 응답은 조회 실패로 처리한다.
+
+배포 순서는 private 묶임 migration과 서비스 전용 RPC 적용, Edge 함수 반영 순이다. Edge에 `AUTH_JWT_ISSUER`를 설정해야 조회가 동작한다.
+SQL은 세션·이용 상태·묶임·Kakao identity를 한 스냅샷에서 읽는다. 조회로 공유 동의·묶임·기기 연결을 만들거나 바꾸지 않는다.
+공통 요청·응답 예시는 인증 저장소의 `contracts/community-account/binding-check-v1.json`에 있다.
+
+## 안전신문고 계정 변경 마무리
+
+`POST /functions/v1/community-account/account-change-check`, `account-change-finish`, `account-change-inquiry`의 요청·응답·합성 벡터는 인증 레포 `contracts/community-account/account-change-v1.md`와 `account-change-v1.json`을 따른다. 기존 `status`, `binding-check`, `connections-revoke`, `contributions-delete`에는 같은 요청과 응답을 사용한다.
+
+조회에서 확인한 옛 dataset과 실제 영향 범위가 실행 때도 일치해야 한다. 서버가 확인한 옛 dataset의 연결과 자료만 처리한다. 같은 dataset에서 옛 자료와 현재 자료를 구분할 수 없으면 문의로 연결한다. 다른 기기의 전송 시각은 이번 응답에서 `last_upload: {"state":"unavailable","received_at":null}`이다.

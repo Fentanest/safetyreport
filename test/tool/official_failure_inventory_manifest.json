@@ -2250,7 +2250,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#ebd22f45fe2c",
+    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#9ee2c3b3031a",
     "disposition": "reviewed_owner",
     "reason": "저장된 공식 세션 범위를 읽고 기존 공유 파일의 읽기 핸들을 finally에서 닫는다. 공식 인증 요청이나 실패 결과를 변환하지 않는다.",
     "owner": "OwnerLegacyIntakeReader.readReconfirmation",
@@ -2296,5 +2296,37 @@
     "owner": "CommunityGate.onAppModeChanged",
     "testFile": "test/storage/account_change_scope_guard_test.dart",
     "test": "authenticated same account settings save same account gate pass restarts personal background work"
+  },
+  {
+    "id": "lib/community/campaign/control/legacy_pending_account_change.dart#<library>.readPendingAccountChange#reach-finally#0#d136dfa7edc0",
+    "disposition": "reviewed_owner",
+    "reason": "원래 공유 파일의 읽기 핸들을 닫고 오류를 그대로 전달한다.",
+    "owner": "OwnerLegacyIntakeReader.readPendingAccountChange",
+    "testFile": "test/community/campaign/control/legacy_adoption_intake_test.dart",
+    "test": "bad pending fence is refused and retained D422 keeps its own path"
+  },
+  {
+    "id": "lib/community/campaign/control/legacy_pending_account_change.dart#<library>.readPendingAccountChange#reach-catch#0#d136dfa7edc0",
+    "disposition": "reviewed_owner",
+    "reason": "원본 펜스 파손을 고정 진단으로 전달한다. 인증·전송 없음.",
+    "owner": "OwnerLegacyIntakeReader.readPendingAccountChange",
+    "testFile": "test/community/campaign/control/legacy_adoption_intake_test.dart",
+    "test": "bad pending fence is refused and retained D422 keeps its own path"
+  },
+  {
+    "id": "lib/community/campaign/control/legacy_pending_account_change.dart#<library>.readPendingAccountChange#reach-catch#1#d136dfa7edc0",
+    "disposition": "reviewed_owner",
+    "reason": "원본 펜스 파손을 고정 진단으로 전달한다. 인증·전송 없음.",
+    "owner": "OwnerLegacyIntakeReader.readPendingAccountChange",
+    "testFile": "test/community/campaign/control/legacy_adoption_intake_test.dart",
+    "test": "bad pending fence is refused and retained D422 keeps its own path"
+  },
+  {
+    "id": "lib/community/reconfirmation/pending_official_change_flow.dart#<library>.checkPendingOfficialChange#reach-finally#0#22c374a00cdd",
+    "disposition": "reviewed_owner",
+    "reason": "검사 성공과 실패에서 전경 조회 잠금만 해제한다. 오류는 다음 확인이나 개인 준비 안내에 유지한다.",
+    "owner": "OfficialAccountReconfirmation.checkPendingOfficialChange",
+    "testFile": "test/community/reconfirmation/account_change_contract_test.dart",
+    "test": "a pending change without its original source releases foreground lookup"
   }
 ]

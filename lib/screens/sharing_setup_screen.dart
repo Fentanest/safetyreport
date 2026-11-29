@@ -20,6 +20,9 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
 import '../community/gate/community_gate.dart';
 import '../community/reconfirmation/official_account_reconfirmation.dart';
+import '../community/campaign/control/legacy_adoption_intake.dart'
+    show PendingAccountChangeRejected, PendingAccountChangeFailure;
+import '../community/gate/account_change_contract.dart';
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
@@ -165,6 +168,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   OfficialAccountReconfirmation? _reconfirmation;
   ReconfirmationCandidate? _reconfirmationCandidate;
   ReconfirmationResult? _pendingReconfirmation;
+  bool _pendingOfficialChange = false;
+  bool _checkingOfficialChange = false;
+  PendingAccountChangeFailure? _changeReadFailure;
+  PendingOfficialChangeReview? _changeReview;
   bool _readingReconfirmation = true;
 
   Future<void> _readReconfirmation() async {
@@ -176,11 +183,102 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (provider != null) {
         _reconfirmation = OfficialAccountReconfirmation(provider: provider);
         _reconfirmationCandidate = await _reconfirmation?.candidate();
+        if (_reconfirmationCandidate == null && mounted) {
+          await _readPendingOfficialChange();
+        }
       }
     }
     if (!mounted) return;
     setState(() => _readingReconfirmation = false);
     _onAuthChanged();
+  }
+
+  Future<void> _readPendingOfficialChange() async {
+    try {
+      _pendingOfficialChange =
+          await _reconfirmation?.pendingOfficialChange() != null;
+      _changeReadFailure = null;
+    } on PendingAccountChangeRejected catch (error) {
+      if (error.failure == PendingAccountChangeFailure.personalPending) {
+        _pendingReconfirmation =
+            const ReconfirmationResult(ReconfirmationOutcome.pending);
+        return;
+      }
+      _changeReadFailure = error.failure;
+    } on Exception {
+      _changeReadFailure = PendingAccountChangeFailure.unavailable;
+    }
+  }
+
+  Future<void> _checkPendingOfficialChange() async {
+    if (_checkingOfficialChange || _reconfirmation == null) return;
+    setState(() => _checkingOfficialChange = true);
+    bool current() => mounted && _checkingOfficialChange;
+    try {
+      await _readPendingOfficialChange();
+      if (!current() || !_pendingOfficialChange || _changeReadFailure != null) return;
+      final result = await _reconfirmation!.checkPendingOfficialChange(
+        viewCurrent: current,
+        chooseMethod: (talk) => current()
+            ? localOwnerInteraction(context).chooseMethod(talk)
+            : Future.value(),
+        operationId: _changeReview?.operationId,
+      );
+      if (!current()) return;
+      if (result != null && !result.isCurrent) {
+        _changeReadFailure = PendingAccountChangeFailure.unavailable;
+      } else {
+        _changeReview = result;
+      }
+    } on PendingAccountChangeRejected catch (error) {
+      _changeReadFailure = error.failure;
+    } on Exception {
+      _changeReadFailure = PendingAccountChangeFailure.unavailable;
+    } finally {
+      if (mounted) setState(() => _checkingOfficialChange = false);
+    }
+  }
+
+  Widget _buildPendingOfficialChange() {
+    final review = _changeReview?.result;
+    final message = switch ((_changeReadFailure, review)) {
+      (PendingAccountChangeFailure.unavailable, _) =>
+        '지금은 확인할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
+      (PendingAccountChangeFailure.invalid, _) || (_, AccountChangeUnidentified()) =>
+        '이 휴대폰에서는 계정 변경을 마무리할 수 없어요. 문의해 주시면 확인해 드릴게요.',
+      (_, SameAccountReady()) =>
+        '기록을 확인해 보니 지금 로그인한 계정과 같아요.',
+      (_, AccountChangeAlreadyCompleted()) =>
+        '이전 계정으로 공유한 신고는 이미 정리됐어요.',
+      (_, AccountChangeReady()) =>
+        '이전 계정으로 지도에 공유한 신고와 공유 연결을 확인했어요.',
+      _ => '이전에 사용한 지도 공유 기록을 확인해 주세요.',
+    };
+    final retry = _changeReadFailure == PendingAccountChangeFailure.unavailable;
+    final canCheck = (review == null && _changeReadFailure == null) || retry;
+    return Scaffold(
+      appBar: AppBar(title: const Text('안전신문고 계정 변경 마무리')),
+      body: SafeArea(
+        child: ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            Text(message),
+            const SizedBox(height: 16),
+            if (_checkingOfficialChange)
+              const LinearProgressIndicator()
+            else if (canCheck)
+              FilledButton(
+                onPressed: _checkPendingOfficialChange,
+                child: Text(retry ? '다시 시도' : '기록 확인하기'),
+              ),
+            TextButton(
+              onPressed: () => Navigator.maybePop(context),
+              child: Text(canCheck ? '나중에' : '닫기'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -202,7 +300,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   void _onAuthChanged() {
-    if (_readingReconfirmation || _reconfirmationCandidate != null) return;
+    if (_readingReconfirmation ||
+        _reconfirmationCandidate != null ||
+        _pendingReconfirmation != null ||
+        _pendingOfficialChange ||
+        _changeReadFailure != null) {
+      return;
+    }
     final phase = _auth.state.value.phase;
     if (_approvedScope != null && _checkedCandidate == null &&
         (phase == CommunityAccountPhase.reauthRequired ||
@@ -1341,6 +1445,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   Widget build(BuildContext context) {
     final recovery = _reconfirmationCandidate;
     final pendingReconfirmation = _pendingReconfirmation;
+    if (!_readingReconfirmation && recovery == null && pendingReconfirmation == null &&
+        (_pendingOfficialChange || _changeReadFailure != null)) {
+      return _buildPendingOfficialChange();
+    }
     if (_readingReconfirmation || recovery != null || pendingReconfirmation != null) {
       return Scaffold(
         appBar: AppBar(title: const Text('지도에 자료 공유하기')),

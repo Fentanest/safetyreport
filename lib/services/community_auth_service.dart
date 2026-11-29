@@ -2,6 +2,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import 'app_platform_capabilities.dart';
 import '../community/gate/status_read_cache.dart';
 import '../community/gate/community_account_client.dart';
+import '../community/gate/account_change_contract.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_types.dart';
@@ -37,6 +38,7 @@ import '../community/auth/recovery/control_recovery_source.dart'
         ControlRecoveryWaiting,
         ControlRecoveryWaitKind;
 import '../community/community_store.dart';
+import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
 import '../community/campaign/control/control_recovery_types.dart';
 import '../community/campaign/control/legacy_adoption_intake.dart';
 import '../community/campaign/control/legacy_owner_scope.dart';
@@ -1402,6 +1404,85 @@ class CommunityAuthService implements SharedScopeSessionReader {
     required Future<bool> Function() current,
     void Function(Future<http.Response>)? onActualRequest,
   }) async {
+    final verifiedPrincipal = direct != null
+        ? existingApproval == null && postBindApproval == null && login.tag == null &&
+            direct.credential.memberId == login.member
+        : postBindApproval != null
+            ? existingApproval == null && identical(postBindApproval.auth, this) &&
+                postBindApproval.permits(login, binding)
+            : existingApproval?.permits(login, binding) == true;
+    if (!verifiedPrincipal ||
+        binding.owner != login.owner) {
+      throw const AuthFenceWait('reconfirmation_session_changed');
+    }
+    final reader = ReconfirmationStatusReader(
+      origin: config.supabaseUrl,
+      publicKey: config.publishableKey,
+      client: _client,
+      timeout: _timeout,
+      onActualRequest: onActualRequest,
+    );
+    return _withVerifiedRecoverySession(
+      login: login,
+      current: () async =>
+          await current() && (direct == null || await direct.isCurrent()),
+      onActualRequest: onActualRequest,
+      read: (bearer, expiry, proofCurrent) async {
+        final result = await reader.read(
+          bearer: bearer, binding: binding, current: proofCurrent,
+        );
+        return (status: result, expiresAt: expiry, sessionCurrent: proofCurrent);
+      },
+    );
+  }
+
+  /// Check an existing login without opening regular bootstrap or issuing a
+  /// sharing capability. Stable and untagged callers both came through the
+  /// guarded local source read. Supabase verifies the bearer and Kakao owner.
+  Future<AccountChangeCheck> checkPendingOfficialChange({
+    required PendingAccountChangeIntake intake,
+    required String username,
+    required String operationId,
+    required KakaoOwnerCandidate direct,
+    required Future<bool> Function() current,
+    void Function(Future<http.Response>)? onActualRequest,
+  }) async {
+    final login = intake.login;
+    if (direct.credential.memberId != login.member || login.sessionId == null) {
+      throw const AuthFenceWait('account_change_session_changed');
+    }
+    final request = intake.source.request(
+      operationId, datasetKeyForOfficialId(username),
+    );
+    final proof = AccountChangeSessionProof(
+      ownerId: login.owner, sessionId: login.sessionId!,
+    );
+    final account = CommunityAccountClient(
+      supabaseUrl: config.supabaseUrl,
+      publishableKey: config.publishableKey,
+      client: _client,
+      timeout: _timeout,
+      onActualRequest: onActualRequest,
+    );
+    return _withVerifiedRecoverySession(
+      login: login,
+      current: () async => await current() && await direct.isCurrent(),
+      onActualRequest: onActualRequest,
+      read: (bearer, _, proofCurrent) => account.checkAccountChange(
+        accessToken: bearer, request: request, current: proofCurrent,
+        session: proof, observations: intake.source.observations, clock: _now,
+      ),
+    );
+  }
+
+  Future<T> _withVerifiedRecoverySession<T>({
+    required LegacyOwnerLogin login,
+    required Future<bool> Function() current,
+    required Future<T> Function(
+      String bearer, DateTime expiry, Future<bool> Function() proofCurrent,
+    ) read,
+    void Function(Future<http.Response>)? onActualRequest,
+  }) async {
     bool matches(String? raw) {
       final observed = LegacyOwnerLogin.read(raw, config);
       return observed != null && login.sessionId != null &&
@@ -1412,20 +1493,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
 
     Future<bool> sameScope() async =>
-        await current() && (direct == null || await direct.isCurrent()) &&
+        await current() &&
         matches(await _storage.read(key: sessionKey));
     const changed = AuthFenceWait('reconfirmation_session_changed');
-    final verifiedPrincipal = direct != null
-        ? existingApproval == null && postBindApproval == null && login.tag == null &&
-            direct.credential.memberId == login.member
-        : postBindApproval != null
-            ? existingApproval == null && identical(postBindApproval.auth, this) &&
-                postBindApproval.permits(login, binding)
-            : existingApproval?.permits(login, binding) == true;
-    if (!verifiedPrincipal ||
-        binding.owner != login.owner || !await sameScope()) {
-      throw changed;
-    }
+    if (!await sameScope()) throw changed;
     var refreshed = false;
     Future<void> refresh(String? rejected) async {
       if (refreshed) throw changed;
@@ -1452,13 +1523,6 @@ class CommunityAuthService implements SharedScopeSessionReader {
     if (expiry == null || expiry.difference(_now()) <= refreshMargin) {
       await refresh(initial.accessToken);
     }
-    final reader = ReconfirmationStatusReader(
-      origin: config.supabaseUrl,
-      publicKey: config.publishableKey,
-      client: _client,
-      timeout: _timeout,
-      onActualRequest: onActualRequest,
-    );
     while (true) {
       final session = await readMatching();
       final bearer = session.accessToken;
@@ -1467,7 +1531,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       // Both requests send the same verified bearer. A same-session rotation
       // can neither extend its proof deadline nor replace the request bearer.
       Future<bool> proofCurrent() async {
-        if (!await current() || (direct != null && !await direct.isCurrent())) {
+        if (!await current()) {
           return false;
         }
         final raw = await _storage.read(key: sessionKey);
@@ -1497,10 +1561,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
       if (!await proofCurrent()) throw changed;
       try {
-        final result = await reader.read(
-          bearer: bearer, binding: binding, current: proofCurrent,
-        );
-        return (status: result, expiresAt: expiry, sessionCurrent: proofCurrent);
+        return await read(bearer, expiry, proofCurrent);
       } on CommunityAccountError catch (error) {
         if (error.httpStatus != 401 || refreshed) rethrow;
         await refresh(bearer);

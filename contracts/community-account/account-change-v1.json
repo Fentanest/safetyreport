@@ -1,0 +1,127 @@
+{
+  "check_request": {
+    "protocol": 1,
+    "operation_id": "10000000-0000-4000-8000-000000000001",
+    "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "previous": [
+      {
+        "connection_id": "10000000-0000-4000-8000-000000000002",
+        "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ]
+  },
+  "finish_request": {
+    "protocol": 1,
+    "operation_id": "10000000-0000-4000-8000-000000000001",
+    "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "previous": [
+      {
+        "connection_id": "10000000-0000-4000-8000-000000000002",
+        "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "confirmation_token": "1795910700.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "confirmed": true
+  },
+  "inquiry_request": {
+    "protocol": 1,
+    "operation_id": "10000000-0000-4000-8000-000000000001",
+    "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "previous": [
+      {
+        "connection_id": "10000000-0000-4000-8000-000000000002",
+        "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      }
+    ],
+    "reason": "unidentified"
+  },
+  "ready": {
+    "protocol": 1,
+    "state": "ready",
+    "checked_at": "2026-11-29T00:00:00Z",
+    "expires_at": "2026-11-29T00:05:00Z",
+    "confirmation_token": "1795910700.dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "impact": {
+      "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "binding_revision": "10000000-0000-4000-8000-000000000003",
+      "deleted_reports": 2,
+      "active_writers": [
+        {
+          "connection_id": "10000000-0000-4000-8000-000000000002",
+          "writer_epoch": "42",
+          "device_label": "시험 폰",
+          "platform": "android",
+          "last_upload": {
+            "state": "unavailable",
+            "received_at": null
+          }
+        }
+      ]
+    }
+  },
+  "unidentified": {
+    "protocol": 1,
+    "state": "unidentified",
+    "checked_at": "2026-11-29T00:00:00Z"
+  },
+  "completed": {
+    "protocol": 1,
+    "state": "completed",
+    "receipt": {
+      "operation_id": "10000000-0000-4000-8000-000000000001",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previous": [
+        {
+          "connection_id": "10000000-0000-4000-8000-000000000002",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "completed_at": "2026-11-29T00:00:00Z",
+      "evidence": {
+        "kind": "operation",
+        "deletions": [
+          {
+            "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "deletion_id": "10000000-0000-4000-8000-000000000004",
+            "deleted_at": "2026-11-29T00:00:00Z"
+          }
+        ]
+      }
+    }
+  },
+  "already_completed": {
+    "protocol": 1,
+    "state": "already_completed",
+    "checked_at": "2026-11-29T00:00:00Z",
+    "receipt": {
+      "operation_id": "10000000-0000-4000-8000-000000000001",
+      "pending_digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "current_dataset_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "previous": [
+        {
+          "connection_id": "10000000-0000-4000-8000-000000000002",
+          "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      ],
+      "completed_at": "2026-11-29T00:00:00Z",
+      "evidence": {
+        "kind": "operation",
+        "deletions": [
+          {
+            "dataset_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "deletion_id": "10000000-0000-4000-8000-000000000004",
+            "deleted_at": "2026-11-29T00:00:00Z"
+          }
+        ]
+      }
+    }
+  },
+  "inquiry": {
+    "protocol": 1,
+    "inquiry_code": "SR-EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+  }
+}

@@ -136,6 +136,13 @@ bool _privateOfficialReceipt(Map<String, Object?> record) {
   };
 }
 
+/// Only a recorded remote obligation can enter the confirmation reader.
+bool hasPendingSharedAccountChange(String? raw) {
+  final change = _readSharedChangeRecord(raw);
+  return change?['remote_disposition'] == 'pending' &&
+      !_privateOfficialReceipt(change!);
+}
+
 /// Pin the committed denial and change receipt before ordinary sharing work.
 /// The receipt remains after successful D422 recovery, so its presence alone
 /// cannot distinguish a blocked device from an approved writer.
