@@ -48,6 +48,7 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
 import 'sharing_reconfirmation_view.dart';
+import 'sharing_account_change_view.dart';
 import 'settings_screen.dart';
 
 class SharingSetupScreen extends StatefulWidget {
@@ -325,12 +326,6 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
-  String _maskOfficial(String username) {
-    final letters = username.characters;
-    if (letters.length <= 2) return '***';
-    return '${letters.take(2).join()}***';
-  }
-
   Future<void> _requestOfficialChangeInquiry() async {
     if (_checkingOfficialChange || _reconfirmation == null) return;
     setState(() {
@@ -361,112 +356,30 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     ));
   }
 
-  Widget _buildOfficialChangeInquiry(OfficialAccountChangeInquiry inquiry) =>
-      Scaffold(
-        appBar: AppBar(title: const Text('계정 변경 문의')),
-        body: SafeArea(
-          child: ListView(
-            padding: const EdgeInsets.all(24),
-            children: [
-              inquiry.previousUsername == null
-                  ? const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.')
-                  : Text('이전 아이디 ${inquiry.previousUsername}'),
-              Text('지금 아이디 ${inquiry.currentUsername}'),
-              const SizedBox(height: 16),
-              const Text('공개 문의 양식에는 문의 코드, 기종, 앱 버전만 넣어요.'),
-              SelectableText(inquiry.code),
-              OutlinedButton(
-                onPressed: () => Clipboard.setData(ClipboardData(text: inquiry.code)),
-                child: const Text('복사'),
-              ),
-              FilledButton(
-                onPressed: () => _openOfficialChangeForm(inquiry),
-                child: const Text('문의 양식 열기'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.maybePop(context),
-                child: const Text('닫기'),
-              ),
-            ],
-          ),
-        ),
-      );
-
   Widget _buildPendingOfficialChange() {
     final inquiry = _officialChangeInquiry;
-    if (inquiry != null && inquiry.isCurrent()) return _buildOfficialChangeInquiry(inquiry);
-    final review = _changeReview?.result;
-    final message = switch ((_changeReadFailure, review)) {
-      (PendingAccountChangeFailure.unavailable, _) =>
-        '지금은 확인할 수 없어요. 잠시 뒤 다시 시도해 주세요.',
-      (PendingAccountChangeFailure.invalid, _) || (_, AccountChangeUnidentified()) =>
-        '이 휴대폰에서는 계정 변경을 마무리할 수 없어요. 문의해 주시면 확인해 드릴게요.',
-      (_, SameAccountReady()) =>
-        '기록을 확인해 보니 지금 로그인한 계정과 같아요. 공유한 신고를 그대로 두고 이 계정으로 계속할까요?',
-      (_, AccountChangeAlreadyCompleted()) =>
-        '이전 계정으로 공유한 신고는 이미 정리됐어요.',
-      (_, AccountChangeReady()) =>
-        '이전 계정으로 지도에 공유한 신고를 지우고 그 계정의 공유 연결을 해제해요. 휴대폰에 저장된 신고와 지금 계정의 자료는 그대로 남아요.',
-      _ => '이전에 사용한 지도 공유 기록을 확인해 주세요.',
-    };
-    final retry = _changeReadFailure == PendingAccountChangeFailure.unavailable;
-    final canCheck = (review == null && _changeReadFailure == null) || retry;
-    final sameAccount = review is SameAccountReady && _changeReadFailure == null;
-    final canInquire = _changeReadFailure == PendingAccountChangeFailure.invalid ||
-        (_changeReadFailure == null && review is AccountChangeUnidentified);
-    final canFinish = review is AccountChangeReady && _changeReadFailure == null;
-    final otherWriters = review is AccountChangeReady
-        ? review.activeWriters.where((writer) =>
-            writer.connectionId != _changeReview!.source.source.context['connection_id'])
-        : const <AccountChangeWriter>[];
-    return Scaffold(
-      appBar: AppBar(title: const Text('안전신문고 계정 변경 마무리')),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(24),
-          children: [
-            Text(message),
-            if (canFinish) ...[
-              const SizedBox(height: 12),
-              _previousOfficialUsername == null
-                  ? const Text('이전 아이디는 이 휴대폰에 남아 있지 않아요.')
-                  : Text('이전 아이디 ${_maskOfficial(_previousOfficialUsername!)}'),
-              Text('지금 아이디 ${_maskOfficial(_changeReview!.currentOfficialUsername)}'),
-              for (final writer in otherWriters)
-                Text('다른 휴대폰(${writer.deviceLabel})에서 이전 계정 공유가 켜져 있어요. 마무리하면 그 공유도 멈춰요.'),
-            ],
-            const SizedBox(height: 16),
-            if (_inquiryFailed)
-              const Text('문의 코드를 받지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
-            if (_checkingOfficialChange)
-              const LinearProgressIndicator()
-            else if (canCheck)
-              FilledButton(
-                onPressed: _checkPendingOfficialChange,
-                child: Text(retry ? '다시 시도' : '기록 확인하기'),
-              )
-            else if (sameAccount)
-              FilledButton(
-                onPressed: _keepPendingSameAccount,
-                child: const Text('이 계정으로 계속하기'),
-              )
-            else if (canFinish)
-              FilledButton(
-                onPressed: _confirmReviewedChange,
-                child: const Text('마무리하고 공유 계속하기'),
-              )
-            else if (canInquire)
-              FilledButton(
-                onPressed: _requestOfficialChangeInquiry,
-                child: Text(_inquiryFailed ? '다시 시도' : '문의하기'),
-              ),
-            TextButton(
-              onPressed: () => Navigator.maybePop(context),
-              child: Text(canCheck || sameAccount || canFinish ? '나중에' : '닫기'),
-            ),
-          ],
-        ),
-      ),
+    if (inquiry != null && inquiry.isCurrent()) {
+      return OfficialAccountChangeInquiryView(
+        code: inquiry.code,
+        currentUsername: inquiry.currentUsername,
+        previousUsername: inquiry.previousUsername,
+        copy: () => Clipboard.setData(ClipboardData(text: inquiry.code)),
+        openForm: () => _openOfficialChangeForm(inquiry),
+      );
+    }
+    final review = _changeReview;
+    return PendingOfficialChangeView(
+      result: review?.result,
+      currentUsername: review?.currentOfficialUsername ?? '',
+      previousUsername: _previousOfficialUsername,
+      localConnectionId: review?.source.source.context['connection_id'] as String?,
+      failure: _changeReadFailure,
+      checking: _checkingOfficialChange,
+      inquiryFailed: _inquiryFailed,
+      check: _checkPendingOfficialChange,
+      keep: _keepPendingSameAccount,
+      finish: _confirmReviewedChange,
+      inquire: _requestOfficialChangeInquiry,
     );
   }
 

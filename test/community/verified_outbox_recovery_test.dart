@@ -60,9 +60,9 @@ void main() {
     status = statusJson()
       ..['official_account'] = {'dataset_key': dataset}
       ..['connection'] = {
-        'connection_id': context['connection_id'],
         'status': 'active',
         'bound_to_current_session': true,
+        'writer_epoch': context['writer_epoch'],
       }
       ..['ingest'] = {
         'contracts': [1, 2],
@@ -247,6 +247,11 @@ void main() {
         orderBy: 'source_revision',
       );
       expect((await gate.refreshNow()).canEnter, true);
+      final statusRequest = server.requests.singleWhere(
+        (request) => request.url.path.endsWith('/status'),
+      );
+      expect(statusRequest.headers['cache-control'], 'no-cache, no-store');
+      expect(jsonDecode(statusRequest.body)['connection_id'], context['connection_id']);
       final fresh = await store.db.rawQuery(
         'SELECT j.* FROM report_latest l JOIN source_journal j ON j.event_id=l.event_id',
       );
@@ -443,6 +448,7 @@ void main() {
     'wrong_account',
     'missing_connection',
     'wrong_connection',
+    'wrong_epoch',
     'unbound',
     'missing_dataset',
     'wrong_dataset',
@@ -465,6 +471,8 @@ void main() {
           case 'wrong_connection':
             (status['connection'] as Map)['connection_id'] =
                 'another-connection';
+          case 'wrong_epoch':
+            (status['connection'] as Map)['writer_epoch'] = 999;
           case 'unbound':
             (status['connection'] as Map)['bound_to_current_session'] = false;
           case 'missing_dataset':

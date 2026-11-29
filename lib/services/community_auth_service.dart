@@ -1472,7 +1472,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       onActualRequest: onActualRequest,
       read: (bearer, _, proofCurrent) => account.checkAccountChange(
         accessToken: bearer, request: request, current: proofCurrent,
-        session: proof, observations: intake.source.observations, clock: _now,
+        session: proof, observations: intake.source.observations,
       ),
     );
   }
@@ -1548,7 +1548,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       retryOperation: false,
       read: (bearer, _, proofCurrent) => account.finishAccountChange(
         accessToken: bearer, confirmation: verdict,
-        current: proofCurrent, clock: _now,
+        current: proofCurrent,
       ),
     );
   }

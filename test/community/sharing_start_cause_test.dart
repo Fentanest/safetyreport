@@ -518,6 +518,35 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('missing writer proof keeps sharing stopped and reports the writer check', (tester) async {
+    installAuthProtocolAdapter();
+    addTearDown(clearAuthProtocolAdapter);
+    await prepare(login: _login, connection: 'active');
+    final productionStatus = server.statusFn;
+    server.statusFn = () {
+      final status = productionStatus();
+      // The server confirms the saved connection at a different epoch.
+      // A successful account verdict is not proof of this writer.
+      (status['connection'] as Map)['writer_epoch'] = 99;
+      return status;
+    };
+    await open(tester, startSucceeds: true);
+    final beforeStart = server.statusCalls;
+    await tester.tap(confirm);
+    final error = find.text('$_failure (verification_required)');
+    await _until(tester, () => error.evaluate().isNotEmpty);
+    expect(gate.canEnter, isTrue);
+    expect(gate.hasConfirmedCaptureWriter, isFalse);
+    expect(server.statusCalls - beforeStart, 2);
+    expect(startCalls, 0);
+    expect(await store.meta('sharing_capture_origin_v1'), isNull);
+    expect(
+      events('shareStart', stage: 'error').map((event) => (event['code'], event['target'])),
+      [('verification_required', 'share_start_writer_proof')],
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   for (final login in [null, _login]) {
     testWidgets(
       login == null

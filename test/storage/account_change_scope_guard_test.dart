@@ -11,7 +11,11 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_secure_storage/test/test_flutter_secure_storage_platform.dart';
+// ignore: depend_on_referenced_packages
+import 'package:flutter_secure_storage_platform_interface/flutter_secure_storage_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -60,6 +64,25 @@ class _LegacySessionFixture extends CommunityAuthService {
   @override
   Future<SharedSessionInspection> inspectSharedSessionStrict() async =>
       inspection;
+}
+
+class _DisplayWriteFailure extends TestFlutterSecureStoragePlatform {
+  _DisplayWriteFailure() : super({});
+
+  int displayWrites = 0;
+
+  @override
+  Future<void> write({
+    required String key,
+    required String value,
+    required Map<String, String> options,
+  }) {
+    if (key == 'official_account_change_display_v1') {
+      displayWrites++;
+      throw PlatformException(code: 'fixture_display_write_failed');
+    }
+    return super.write(key: key, value: value, options: options);
+  }
 }
 
 void main() {
@@ -248,6 +271,38 @@ void main() {
     expect(await OfficialAccountChangeDisplay.readPrevious(id), old);
     expect(fence, isNot(contains(old)));
     expect(await store.meta(displayKey), isNull);
+  });
+
+  test('display write failure still reaches the actual change fence', () async {
+    final originalPlatform = FlutterSecureStoragePlatform.instance;
+    final unavailableDisplay = _DisplayWriteFailure();
+    FlutterSecureStoragePlatform.instance = unavailableDisplay;
+    addTearDown(
+      () => FlutterSecureStoragePlatform.instance = originalPlatform,
+    );
+    final stop = StateError('fixture stopped after the shared fence');
+    AccountChangeGuard.afterFenceForTest = (step, _) async {
+      if (step == 'local_official_scope_fence') throw stop;
+    };
+    addTearDown(() => AccountChangeGuard.afterFenceForTest = null);
+
+    await expectLater(
+      LocalDbService.prepareOfficialAccountChange(
+        scopeRoot: '${dir.path}/scope',
+        resetRequired: true,
+        targetUsername: 'fixture-current',
+        previousUsername: 'fixture-previous',
+        scopeReader: fakeScopeReader(),
+        confirmReset: () async => true,
+      ),
+      throwsA(same(stop)),
+    );
+    expect(unavailableDisplay.displayWrites, 1);
+    final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+    addTearDown(() => CommunityStore.closeForTest(store.path));
+    final fence = (await store.meta(sharedScopeChangeRecordKey))!;
+    final id = (jsonDecode(fence) as Map)['change_id'] as String;
+    expect(await OfficialAccountChangeDisplay.readPrevious(id), isNull);
   });
 
   test('no-reset 기록의 원격 처분은 not_applicable이다', () async {

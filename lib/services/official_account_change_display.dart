@@ -28,14 +28,20 @@ abstract final class OfficialAccountChangeDisplay {
     if (!reconfirmationMatch(reconfirmationUuid, changeId)) {
       throw const FormatException('official_account_change_display');
     }
-    await _storage.write(
-      key: _displayStorageKey,
-      value: jsonEncode({
-        'v': 1,
-        'change_id': changeId,
-        'previous_username': previousUsername,
-      }),
-    );
+    try {
+      await _storage.write(
+        key: _displayStorageKey,
+        value: jsonEncode({
+          'v': 1,
+          'change_id': changeId,
+          'previous_username': previousUsername,
+        }),
+      );
+    } on PlatformException {
+      // Optional display. The scoped change is independent of this value.
+    } on MissingPluginException {
+      // Some platforms have no local display store.
+    }
   }
 
   static Future<String?> readPrevious(String? changeId) async {

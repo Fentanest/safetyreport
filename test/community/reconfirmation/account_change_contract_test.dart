@@ -48,25 +48,33 @@ AccountChangeRequest _request(Object? value) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-  test('a pending change without its original source releases foreground lookup', () async {
-    final provider = ReportProvider();
-    addTearDown(provider.dispose);
-    final flow = OfficialAccountReconfirmation.forAndroidHost(
-      provider: provider, reader: const OwnerLegacyIntakeReader(),
-      directOwner: DirectKakaoOwner.instance, scopeRoot: '.',
-    );
-    await expectLater(
-      flow.checkPendingOfficialChange(
-        viewCurrent: () => true,
-        chooseMethod: (_) async => fail('cannot authenticate an absent source'),
-      ),
-      throwsA(isA<PendingAccountChangeRejected>()),
-    );
-    expect(await flow.candidate().timeout(const Duration(seconds: 2)), isNull);
-  });
+  test(
+    'a pending change without its original source releases foreground lookup',
+    () async {
+      final provider = ReportProvider();
+      addTearDown(provider.dispose);
+      final flow = OfficialAccountReconfirmation.forAndroidHost(
+        provider: provider,
+        reader: const OwnerLegacyIntakeReader(),
+        directOwner: DirectKakaoOwner.instance,
+        scopeRoot: '.',
+      );
+      await expectLater(
+        flow.checkPendingOfficialChange(
+          viewCurrent: () => true,
+          chooseMethod: (_) async =>
+              fail('cannot authenticate an absent source'),
+        ),
+        throwsA(isA<PendingAccountChangeRejected>()),
+      );
+      expect(
+        await flow.candidate().timeout(const Duration(seconds: 2)),
+        isNull,
+      );
+    },
+  );
   final same = _fixture('account-change-same-account-v1');
   final actual = _fixture('account-change-v1');
-  final now = DateTime.utc(2026, 11, 29, 0, 2);
   final claims = _map(same['synthetic_bearer_claims']);
   final session = AccountChangeSessionProof(
     ownerId: claims['sub'] as String,
@@ -87,18 +95,20 @@ void main() {
       expect(unique, happy['request']);
       expect(observations, hasLength(3));
       expect(sameRequest.previous, hasLength(1));
+      var age = Duration.zero;
       final verdict =
           AccountChangeCheck.parse(
                 sameResponse(),
                 request: sameRequest,
                 protocol: 2,
-                now: now,
+                responseAge: () => age,
                 session: session,
                 observations: observations,
               )
               as SameAccountReady;
-      expect(verdict.isFresh(now), isTrue);
-      expect(verdict.isFresh(verdict.expiresAt), isFalse);
+      expect(verdict.isFresh, isTrue);
+      age = const Duration(minutes: 5);
+      expect(verdict.isFresh, isFalse);
       expect(
         verdict.activeWriter.connectionId,
         isNot(sameRequest.previous.single.connectionId),
@@ -133,9 +143,11 @@ void main() {
           body,
           request: sameRequest,
           protocol: 2,
-          now: mutation['evaluate_at'] == null
-              ? now
-              : DateTime.parse(mutation['evaluate_at'] as String),
+          responseAge: () => mutation['evaluate_at'] == null
+              ? Duration.zero
+              : DateTime.parse(
+                  mutation['evaluate_at'] as String,
+                ).difference(DateTime.parse(body['checked_at'] as String)),
           session: session,
           observations: originalRows,
         ),
@@ -146,6 +158,7 @@ void main() {
   });
 
   test('different account lookup v2 executes with the fixed v1 body', () {
+    var age = Duration.zero;
     final caseData = _map(same['different_account_v2_ready']);
     final request = _request(caseData['request']);
     final verdict =
@@ -153,29 +166,26 @@ void main() {
               _map(_map(caseData['response'])['body']),
               request: request,
               protocol: 2,
-              now: now,
+              responseAge: () => age,
             )
             as AccountChangeReady;
-    expect(verdict.confirmedBody(now), actual['finish_request']);
+    expect(verdict.confirmedBody(), actual['finish_request']);
     expect(verdict.activeWriters.single.deviceLabel, '시험 폰');
     expect(
-      verdict.parseCompletion(_map(actual['completed']), now).kind,
+      verdict.parseCompletion(_map(actual['completed'])).kind,
       'operation',
     );
     expect(
-      () => verdict.parseCompletion(sameResponse(), now),
+      () => verdict.parseCompletion(sameResponse()),
       throwsFormatException,
     );
-    expect(
-      () => verdict.confirmedBody(verdict.expiresAt),
-      throwsFormatException,
-    );
+    age = const Duration(minutes: 5);
+    expect(verdict.confirmedBody, throwsFormatException);
     final receipt =
         AccountChangeCheck.parse(
               _map(actual['already_completed']),
               request: request,
               protocol: 1,
-              now: now,
             )
             as AccountChangeAlreadyCompleted;
     expect(receipt.receipt.deletions.single.dataset, verdict.dataset);
@@ -184,6 +194,191 @@ void main() {
       startsWith('SR-'),
     );
   });
+
+  for (final skew in [-10, 10]) {
+    test(
+      'lookup, confirmation and receipts tolerate a $skew minute server clock offset',
+      () async {
+        // DateTime is used only to build the server fixture. The client uses an
+        // injected monotone age and never compares these stamps to the phone.
+        final phone = DateTime.now().toUtc();
+        final server = DateTime.fromMillisecondsSinceEpoch(
+          (phone.millisecondsSinceEpoch ~/ 1000) * 1000,
+          isUtc: true,
+        ).add(Duration(minutes: skew));
+        final expiry = server.add(const Duration(seconds: 300));
+        final stamp = server.toIso8601String();
+        final ready = {
+          ..._map(actual['ready']),
+          'checked_at': stamp,
+          'expires_at': expiry.toIso8601String(),
+          'confirmation_token':
+              '${expiry.millisecondsSinceEpoch ~/ 1000}.${'d' * 64}',
+        };
+        final completed = _map(actual['completed']);
+        final receipt = _map(completed['receipt']);
+        final deletion = _map(
+          (_map(receipt['evidence'])['deletions'] as List).single,
+        );
+        final serverReceipt = {
+          ...receipt,
+          'completed_at': stamp,
+          'evidence': {
+            ..._map(receipt['evidence']),
+            'deletions': [
+              {...deletion, 'deleted_at': stamp},
+            ],
+          },
+        };
+        final request = _request(actual['check_request']);
+        var ticks = Duration.zero;
+        const responseTick = Duration(minutes: 20);
+        var counts = 0;
+        final api = CommunityAccountClient(
+          supabaseUrl: 'https://example.invalid',
+          publishableKey: 'test-key',
+          client: MockClient((packet) async {
+            counts++;
+            final body = switch (packet.url.pathSegments.last) {
+              'account-change-finish' => () {
+                // A server receipt can arrive after the local send window.
+                ticks += const Duration(minutes: 7);
+                return {...completed, 'receipt': serverReceipt};
+              }(),
+              _ => () {
+                if (ticks < responseTick) ticks = responseTick;
+                return ready;
+              }(),
+            };
+            return http.Response.bytes(utf8.encode(jsonEncode(body)), 200);
+          }),
+        );
+        const bearer = 'fixture';
+        Future<AccountChangeReady> readReady() async =>
+            (await api.checkAccountChange(
+                  accessToken: bearer,
+                  request: request,
+                  protocol: 1,
+                  current: () async => true,
+                  startResponseAge: () {
+                    final received = ticks;
+                    return () => ticks - received;
+                  },
+                ))
+                as AccountChangeReady;
+        final decision = await readReady();
+        ticks += const Duration(seconds: 299);
+        expect(decision.isFresh, isTrue);
+        expect(
+          (await api.finishAccountChange(
+            accessToken: bearer,
+            confirmation: decision,
+            current: () async => true,
+          )).completedAt,
+          server,
+        );
+        expect(decision.isFresh, isFalse);
+        expect(counts, 2);
+
+        final beforeSend = await readReady();
+        ticks += const Duration(seconds: 299);
+        await expectLater(
+          api.finishAccountChange(
+            accessToken: bearer,
+            confirmation: beforeSend,
+            current: () async {
+              ticks += const Duration(seconds: 1);
+              return true;
+            },
+          ),
+          throwsA(isA<CommunityAccountError>()),
+        );
+        expect(counts, 3);
+        for (final invalidExpiry in [
+          server,
+          expiry.add(const Duration(seconds: 1)),
+        ]) {
+          expect(
+            () => AccountChangeCheck.parse(
+              {
+                ...ready,
+                'expires_at': invalidExpiry.toIso8601String(),
+                'confirmation_token':
+                    '${invalidExpiry.millisecondsSinceEpoch ~/ 1000}.${'d' * 64}',
+              },
+              request: request,
+              protocol: 1,
+            ),
+            throwsFormatException,
+          );
+        }
+        final prior =
+            AccountChangeCheck.parse(
+                  {
+                    ..._map(actual['already_completed']),
+                    'checked_at': stamp,
+                    'receipt': serverReceipt,
+                  },
+                  request: request,
+                  protocol: 1,
+                )
+                as AccountChangeAlreadyCompleted;
+        expect(prior.receipt.completedAt, server);
+        expect(
+          () => AccountChangeCheck.parse(
+            {
+              ..._map(actual['already_completed']),
+              'checked_at': server
+                  .subtract(const Duration(seconds: 1))
+                  .toIso8601String(),
+              'receipt': serverReceipt,
+            },
+            request: request,
+            protocol: 1,
+          ),
+          throwsFormatException,
+        );
+
+        var age = Duration.zero;
+        final sameBody = {
+          ...sameResponse(),
+          'checked_at': stamp,
+          'expires_at': expiry.toIso8601String(),
+        };
+        final keep =
+            AccountChangeCheck.parse(
+                  sameBody,
+                  request: sameRequest,
+                  protocol: 2,
+                  session: session,
+                  observations: observations,
+                  responseAge: () => age,
+                )
+                as SameAccountReady;
+        age = const Duration(seconds: 299);
+        expect(keep.confirmationTime(), server.add(age));
+        age = const Duration(seconds: 300);
+        expect(keep.isFresh, isFalse);
+        expect(keep.confirmationTime, throwsFormatException);
+        for (final invalidExpiry in [
+          server,
+          expiry.subtract(const Duration(seconds: 1)),
+          expiry.add(const Duration(seconds: 1)),
+        ]) {
+          expect(
+            () => AccountChangeCheck.parse(
+              {...sameBody, 'expires_at': invalidExpiry.toIso8601String()},
+              request: sameRequest,
+              protocol: 2,
+              session: session,
+              observations: observations,
+            ),
+            throwsFormatException,
+          );
+        }
+      },
+    );
+  }
 
   test('legacy and unknown results hold the original operation', () {
     for (final name in [
@@ -199,7 +394,6 @@ void main() {
           _map(_map(vector['response'])['body']),
           request: _request(request),
           protocol: request['protocol'] as int,
-          now: now,
         ),
         isA<AccountChangeUnidentified>(),
         reason: name,
@@ -235,14 +429,12 @@ void main() {
                 request: request,
                 protocol: 1,
                 current: () async => true,
-                clock: () => now,
               )
               as AccountChangeReady;
       await client.finishAccountChange(
         accessToken: 'test-bearer',
         confirmation: ready,
         current: () async => true,
-        clock: () => now,
       );
       await client.inquireAccountChange(
         accessToken: 'test-bearer',
@@ -318,7 +510,6 @@ void main() {
             current: () async => true,
             session: session,
             observations: observations,
-            clock: () => now,
           ),
           throwsA(isA<CommunityAccountError>()),
           reason: 'HTTP $status with ${headers.keys.join()}',

@@ -76,6 +76,7 @@ import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/official_account_change_display.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:safetyreport/services/support_links.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/app_version.dart';
@@ -408,6 +409,12 @@ void main() {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
+    ('D422 actual change rejects current journal mixed into old local', false, false, false, null, null, null, null),
+    ('D422 actual change rejects an unrecognized stored connection', false, false, false, null, null, null, null),
+    ('D422 actual change inquiry after missing fence', false, false, false, null, null, null, null),
+    ('D422 actual change rejects journal from an unproven connection', false, false, false, null, null, null, null),
+    ('D422 K20 same account next change excludes closed scopes', false, false, false, null, null, null, null),
+    ('D422 K20 same account next change retains pending scopes', false, false, false, null, null, null, null),
     ('D422 actual change inquiry with original', false, false, false, null, null, null, null),
     ('D422 actual change inquiry with unreadable range', false, false, false, null, null, null, null),
     ('D422 actual change local commit interrupted', false, false, false, null, null, null, null),
@@ -1040,7 +1047,12 @@ void main() {
               previousUsername: D422HostFixture.user,
               targetUsername: username,
             );
-            if (!known) await store.setMeta(reconfirmationFenceKey, '{');
+            final missing = flow.endsWith('missing fence');
+            if (missing) {
+              await store.db.delete('meta', where: 'key=?', whereArgs: [reconfirmationFenceKey]);
+            } else if (!known) {
+              await store.setMeta(reconfirmationFenceKey, '{');
+            }
             final packets = <Map<String, Object?>>[];
             var submissions = 0;
             d422.accountChangeRoute = (request) async {
@@ -1072,6 +1084,8 @@ void main() {
                 viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
               );
               expect(reviewed?.result, isA<AccountChangeUnidentified>());
+            } else if (missing) {
+              expect(await confirmationFlow.pendingOfficialChange(), isNull);
             } else {
               await expectLater(confirmationFlow.pendingOfficialChange(),
                 throwsA(isA<PendingAccountChangeRejected>()));
@@ -1171,6 +1185,42 @@ void main() {
               (await confirmationFlow.checkPendingOfficialChange(
                 viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
               ))!;
+          if (flow.contains('rejects')) {
+            if (flow.contains('stored connection')) {
+              const key = 'community_connection_v1';
+              final stored = jsonDecode((await d422.storage.read(key: key))!) as Map;
+              await d422.storage.write(key: key, value: jsonEncode({
+                ...stored,
+                'connection_id': _d,
+              }));
+            } else {
+              final mixed = flow.contains('current journal');
+              final row = (await store.db.query('source_journal')).first;
+            await store.db.insert('source_journal', {
+              ...row,
+              'event_id': newUuidV4(),
+              'source_revision': 31,
+              if (mixed) 'dataset_key': nextDataset else 'connection_id': _d,
+            });
+            }
+            final journal = await store.db.query('source_journal', orderBy: 'source_revision');
+            final outbox = await store.db.query('outbox', orderBy: 'event_id');
+            await expectLater(lookup(), throwsA(
+              isA<PendingAccountChangeRejected>().having(
+                (error) => error.failure, 'failure', PendingAccountChangeFailure.invalid,
+              ),
+            ));
+            expect(finishes, 0);
+            expect(operationIds, hasLength(1));
+            expect(d422.requests.where((path) => path.endsWith('/account-change-finish')), isEmpty);
+            expect(await store.db.query('source_journal', orderBy: 'source_revision'), journal);
+            expect(await store.db.query('outbox', orderBy: 'event_id'), outbox);
+            expect(await store.localDatasetId(), oldLocal);
+            expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
+            expect(await store.meta(officialAccountChangeCompletionKey), isNull);
+            expect(await store.meta(reconfirmationFenceKey), original);
+            return;
+          }
           var reviewed = await lookup();
           if (needsFinish) {
             expect(reviewed.result, isA<AccountChangeReady>());
@@ -1324,7 +1374,8 @@ void main() {
           final initialReceipt = jsonDecode(rawReceipt!) as Map;
           final oldEffects = initialReceipt['effects'] as List;
           final receipts = {D422HostFixture.receiptKey: rawReceipt};
-          final measured = flow.endsWith('three observations') ? 3 : 2;
+          final nextChange = flow.contains('next change');
+          final measured = flow.endsWith('three observations') || nextChange ? 3 : 2;
           for (var i = 1; i < measured; i++) {
             final before = {
               ...initialContext,
@@ -1596,6 +1647,37 @@ void main() {
           expect(await store.meta(reconfirmationFenceKey), storedFence);
           expect(d422.requests.where((path) => path.contains('delete') ||
             path.contains('account-change-finish')), isEmpty);
+          if (nextChange) {
+            final keepPending = flow.endsWith('retains pending scopes');
+            if (keepPending) {
+              await store.db.delete(
+                'meta', where: 'key=?', whereArgs: [sameAccountResolutionKey],
+              );
+            } else {
+              expect(await SameAccountResolution.readCurrent(store), isNotNull);
+            }
+            final changeId = newUuidV4();
+            final scopeReader = reader();
+            final changed = await SyncOperationAdmission.runAccountChange(
+              (guard) async => prepareLocalOfficialScopeChange(
+                guard: guard,
+                expectedAssessment: await scopeReader.assess(),
+                targetDigest: sha256.convert(utf8.encode('different-official-fixture')).toString(),
+                changeId: changeId,
+              ),
+              null,
+              refreshScope: () async {},
+              checkMemory: () {},
+              openStore: () async => store,
+            );
+            expect(changed?.changeId, changeId);
+            final updated = jsonDecode((await store.meta(reconfirmationFenceKey))!) as Map;
+            expect(updated['change_id'], changeId);
+            final scopes = updated['remote_scopes'] as List;
+            expect(scopes, hasLength(keepPending ? measured + 1 : 1));
+            expect(scopes.take(scopes.length - 1), keepPending ? (jsonDecode(storedFence) as Map)['remote_scopes'] : isEmpty);
+            expect((scopes.last['context'] as Map)['connection_id'], newWriter);
+          }
           return;
         }
 

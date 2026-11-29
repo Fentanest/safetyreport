@@ -302,3 +302,13 @@ it and the current ID. The inquiry screen can show the linked IDs locally.
 Neither display value authorizes a lookup or cleanup, and neither enters
 sharing exports, server requests, logs, issue titles or public form inputs.
 If the earlier ID is unknown, show that fact without deriving an ID.
+
+The client measures the account-change confirmation window with a monotonic
+timer started on receipt of the fresh HTTP response. The server timestamps
+establish the window length (exactly 300 seconds for a same-account check,
+positive and at most 300 seconds for a finish confirmation). The finish token
+must carry the same expiry. The server still enforces that expiry when
+executing the request. A receipt for a submitted operation may arrive after
+the local confirmation window. The receipt's time ordering is checked against
+other server timestamps. The B receipt records the confirmation on that same
+time axis by adding the elapsed local duration to the server's check time.

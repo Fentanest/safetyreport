@@ -2322,7 +2322,7 @@
     "test": "bad pending fence is refused and retained D422 keeps its own path"
   },
   {
-    "id": "lib/community/reconfirmation/pending_official_change_flow.dart#<library>.checkPendingOfficialChange#reach-finally#0#7054aa55918f",
+    "id": "lib/community/reconfirmation/pending_official_change_flow.dart#<library>.checkPendingOfficialChange#reach-finally#0#294d7a709a08",
     "disposition": "reviewed_owner",
     "reason": "검사 성공과 실패에서 전경 조회 잠금만 해제한다. 오류는 다음 확인이나 개인 준비 안내에 유지한다.",
     "owner": "OfficialAccountReconfirmation.checkPendingOfficialChange",
@@ -2330,7 +2330,7 @@
     "test": "a pending change without its original source releases foreground lookup"
   },
   {
-    "id": "lib/community/reconfirmation/official_account_change_inquiry.dart#<library>.inquireOfficialChange#reach-finally#0#b8c8bb3ed8d3",
+    "id": "lib/community/reconfirmation/official_account_change_inquiry.dart#<library>.inquireOfficialChange#reach-finally#0#7b9455ac5118",
     "disposition": "reviewed_owner",
     "reason": "실제 공식 인증·현재 세션의 문의 접수를 검증하며 전경 조회 잠금을 닫는다. 문의 실패나 취소가 삭제로 이어지지 않는다.",
     "owner": "OfficialAccountChangeReconfirmation.inquireOfficialChange",

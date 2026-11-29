@@ -63,7 +63,7 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
     }
     final intended = review._candidate;
     bool fresh() =>
-        intended.current() && viewCurrent() && result.isFresh(DateTime.now());
+        intended.current() && viewCurrent() && result.isFresh;
     final done = Completer<void>();
     OfficialAccountReconfirmation._confirming = done.future;
     try {
@@ -117,7 +117,7 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
                 'server': result.evidenceDigest,
                 'checked_at': result.checkedAt.toIso8601String(),
                 'binding_revision': result.bindingRevision,
-                'confirmed_at': DateTime.now().toUtc().toIso8601String(),
+                'confirmed_at': result.confirmationTime().toIso8601String(),
               });
               await hold.verify();
               if (!fresh() ||
@@ -404,7 +404,7 @@ extension PendingOfficialAccountChangeFlow on OfficialAccountReconfirmation {
       }
       if (result is AccountChangeReady ||
           result is AccountChangeAlreadyCompleted) {
-        await _reviewPreviousOfficialHistory(after, id);
+        await _reviewPreviousOfficialHistory(after, id, auth);
       }
       return PendingOfficialChangeReview._(
         after.intake,

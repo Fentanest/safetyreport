@@ -348,6 +348,32 @@ void main() {
     }
   });
 
+  test('scoped account status refuses aged HTTP 200 and redirects', () async {
+    for (final (code, headers) in [
+      (200, {'age': '1'}),
+      (302, {'location': 'https://fixture.example/other'}),
+    ]) {
+      var submitted = 0;
+      final client = CommunityAccountClient(
+        supabaseUrl: 'https://fixture.example',
+        publishableKey: 'fixture',
+        statusReads: StatusReadCache(),
+        client: MockClient((request) async {
+          submitted++;
+          expect(request.followRedirects, isFalse);
+          expect(request.headers['cache-control'], 'no-cache, no-store');
+          return http.Response(jsonEncode(_productionStatus()), code, headers: headers);
+        }),
+      );
+      await expectLater(client.status(
+        accessToken: 'fixture',
+        connectionId: _binding.connection,
+        liveConnectionProof: true,
+      ), throwsA(isA<CommunityAccountError>()), reason: 'HTTP $code $headers');
+      expect(submitted, 1);
+    }
+  });
+
   final mutations = <String, void Function(Map<String, Object?>)>{
     'conflicting connection': (r) =>
         (r['connection'] as Map)['connection_id'] = 'other',

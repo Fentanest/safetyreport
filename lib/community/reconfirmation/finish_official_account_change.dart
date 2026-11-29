@@ -473,6 +473,7 @@ extension FinishOfficialAccountChangeFlow on OfficialAccountReconfirmation {
   Future<void> _reviewPreviousOfficialHistory(
     _PendingOfficialChangeCandidate candidate,
     String operationId,
+    CommunityAuthService auth,
   ) async {
     final db = await openAppDatabase(
       candidate.shared,
@@ -496,8 +497,11 @@ extension FinishOfficialAccountChangeFlow on OfficialAccountReconfirmation {
         throw invalid;
       }
       try {
+        await auth.readOfficialChangeConnectionDigest(request);
         await _oldOfficialJournal(db, intake, request);
       } on AuthFenceWait {
+        throw invalid;
+      } on FormatException {
         throw invalid;
       }
     } finally {

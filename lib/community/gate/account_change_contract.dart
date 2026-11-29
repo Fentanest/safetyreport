@@ -193,7 +193,7 @@ sealed class AccountChangeCheck {
     Map<String, Object?> body, {
     required AccountChangeRequest request,
     required int protocol,
-    required DateTime now,
+    Duration Function()? responseAge,
     AccountChangeSessionProof? session,
     Iterable<AccountChangeObservation> observations = const [],
   }) {
@@ -204,10 +204,7 @@ sealed class AccountChangeCheck {
       _invalid();
     }
     final checkedAt = _utc(body['checked_at']);
-    if (checkedAt.isAfter(now) ||
-        !now.isBefore(checkedAt.add(const Duration(minutes: 5)))) {
-      _invalid();
-    }
+    final age = responseAge ?? accountChangeResponseAge();
     const common = {'protocol', 'state', 'checked_at'};
     switch (body['state']) {
       case 'unidentified':
@@ -222,7 +219,7 @@ sealed class AccountChangeCheck {
           session,
           observations,
           checkedAt,
-          now,
+          age,
         );
       case 'ready' when request.allPrevious:
         _object(body, {
@@ -231,12 +228,16 @@ sealed class AccountChangeCheck {
           'confirmation_token',
           'impact',
         });
-        return AccountChangeReady._parse(body, request, checkedAt, now);
+        return AccountChangeReady._parse(body, request, checkedAt, age);
       case 'already_completed' when request.allPrevious:
         _object(body, {...common, 'receipt'});
         return AccountChangeAlreadyCompleted._(
           checkedAt,
-          AccountChangeReceipt._parse(body['receipt'], request, checkedAt),
+          AccountChangeReceipt._parse(
+            body['receipt'],
+            request,
+            noLaterThan: checkedAt,
+          ),
         );
       default:
         _invalid();
@@ -248,19 +249,54 @@ final class AccountChangeUnidentified extends AccountChangeCheck {
   const AccountChangeUnidentified._(super.checkedAt);
 }
 
-final class SameAccountReady extends AccountChangeCheck {
-  SameAccountReady._(
+/// Start this clock when the actual HTTP response arrives. Only elapsed time
+/// on this device is compared with a server-supplied duration.
+Duration Function() accountChangeResponseAge() {
+  final received = Stopwatch()..start();
+  return () => received.elapsed;
+}
+
+sealed class AccountChangeConfirmation extends AccountChangeCheck {
+  AccountChangeConfirmation._(
     super.checkedAt,
     this.expiresAt,
+    Duration Function() responseAge,
+  ) : _responseAge = responseAge;
+
+  final DateTime expiresAt;
+  final Duration Function() _responseAge;
+
+  bool get isFresh => _isUsableAt(_responseAge());
+
+  bool _isUsableAt(Duration age) {
+    final lifetime = expiresAt.difference(checkedAt);
+    return lifetime > Duration.zero &&
+        lifetime <= const Duration(minutes: 5) &&
+        !age.isNegative &&
+        age < lifetime;
+  }
+
+  /// A timestamp on the server's time axis for the local sealed receipt.
+  DateTime confirmationTime() {
+    final age = _responseAge();
+    if (!_isUsableAt(age)) _invalid();
+    return checkedAt.add(age);
+  }
+}
+
+final class SameAccountReady extends AccountChangeConfirmation {
+  SameAccountReady._(
+    super.checkedAt,
+    super.expiresAt,
+    super.responseAge,
     this.bindingRevision,
     this.activeWriter,
     this.grantId,
     this.policyVersion,
     this.policyDigest,
     this.evidenceDigest,
-  );
+  ) : super._();
 
-  final DateTime expiresAt;
   final String bindingRevision,
       grantId,
       policyVersion,
@@ -268,16 +304,13 @@ final class SameAccountReady extends AccountChangeCheck {
       evidenceDigest;
   final AccountChangeWriter activeWriter;
 
-  bool isFresh(DateTime now) =>
-      !now.isBefore(checkedAt) && now.isBefore(expiresAt);
-
   static SameAccountReady _parse(
     Map<String, Object?> body,
     AccountChangeRequest request,
     AccountChangeSessionProof session,
     Iterable<AccountChangeObservation> observations,
     DateTime checkedAt,
-    DateTime now,
+    Duration Function() responseAge,
   ) {
     final expiresAt = _utc(body['expires_at']);
     final evidence = _object(body['evidence'], {
@@ -291,7 +324,6 @@ final class SameAccountReady extends AccountChangeCheck {
       'server_cleanup',
     });
     if (expiresAt.difference(checkedAt) != const Duration(minutes: 5) ||
-        !now.isBefore(expiresAt) ||
         evidence['purpose'] != sameAccountNoCleanupPurpose ||
         evidence['server_cleanup'] != 'not_required' ||
         evidence['operation_id'] != request.operationId ||
@@ -364,9 +396,10 @@ final class SameAccountReady extends AccountChangeCheck {
         covered.length != request.previous.length) {
       _invalid();
     }
-    return SameAccountReady._(
+    final parsed = SameAccountReady._(
       checkedAt,
       expiresAt,
+      responseAge,
       _match(evidence['binding_revision'], _uuid),
       writer,
       grantId,
@@ -374,6 +407,8 @@ final class SameAccountReady extends AccountChangeCheck {
       _match(consent['consent_text_sha256'], _digest),
       sha256.convert(utf8.encode(controlV2Canonical(body))).toString(),
     );
+    if (!parsed.isFresh) _invalid();
+    return parsed;
   }
 }
 
@@ -386,19 +421,19 @@ bool _strictlyOrdered(Iterable<String> values) {
   return true;
 }
 
-final class AccountChangeReady extends AccountChangeCheck {
+final class AccountChangeReady extends AccountChangeConfirmation {
   AccountChangeReady._(
     super.checkedAt,
-    this.expiresAt,
+    super.expiresAt,
+    super.responseAge,
     this._confirmationToken,
     this._request,
     this.dataset,
     this.bindingRevision,
     this.deletedReports,
     this.activeWriters,
-  );
+  ) : super._();
 
-  final DateTime expiresAt;
   final String _confirmationToken;
   final AccountChangeRequest _request;
   final String dataset, bindingRevision;
@@ -408,8 +443,8 @@ final class AccountChangeReady extends AccountChangeCheck {
   bool isFor(AccountChangeRequest request) =>
       _request._matches(request.checkBody());
 
-  Map<String, Object?> confirmedBody(DateTime now) {
-    if (now.isBefore(checkedAt) || !now.isBefore(expiresAt)) _invalid();
+  Map<String, Object?> confirmedBody() {
+    if (!isFresh) _invalid();
     return {
       ..._request._body(1),
       'confirmation_token': _confirmationToken,
@@ -417,17 +452,14 @@ final class AccountChangeReady extends AccountChangeCheck {
     };
   }
 
-  AccountChangeReceipt parseCompletion(
-    Map<String, Object?> body,
-    DateTime now,
-  ) {
+  AccountChangeReceipt parseCompletion(Map<String, Object?> body) {
     _object(body, {'protocol', 'state', 'receipt'});
     if (body['protocol'] is! int ||
         body['protocol'] != 1 ||
         body['state'] != 'completed') {
       _invalid();
     }
-    final receipt = AccountChangeReceipt._parse(body['receipt'], _request, now);
+    final receipt = AccountChangeReceipt._parse(body['receipt'], _request);
     if (receipt.kind != 'operation' ||
         receipt.completedAt.isBefore(checkedAt)) {
       _invalid();
@@ -439,16 +471,17 @@ final class AccountChangeReady extends AccountChangeCheck {
     Map<String, Object?> body,
     AccountChangeRequest request,
     DateTime checkedAt,
-    DateTime now,
+    Duration Function() responseAge,
   ) {
     final expiresAt = _utc(body['expires_at']);
     final token = _match(body['confirmation_token'], _confirmation);
-    // The deletion server rounds checked_at down before adding 300 seconds.
-    final expected = (checkedAt.millisecondsSinceEpoch ~/ 1000) + 300;
+    // The authenticated confirmation embeds its expiry in whole seconds.
+    final expirySeconds = int.parse(token.substring(0, 10));
     if (expiresAt !=
-            DateTime.fromMillisecondsSinceEpoch(expected * 1000, isUtc: true) ||
-        !now.isBefore(expiresAt) ||
-        token.substring(0, 10) != '$expected') {
+        DateTime.fromMillisecondsSinceEpoch(
+          expirySeconds * 1000,
+          isUtc: true,
+        )) {
       _invalid();
     }
     final impact = _object(body['impact'], {
@@ -480,9 +513,10 @@ final class AccountChangeReady extends AccountChangeCheck {
       writers.add(_writer(row));
     }
     if (!_strictlyOrdered(writers.map((w) => w.connectionId))) _invalid();
-    return AccountChangeReady._(
+    final parsed = AccountChangeReady._(
       checkedAt,
       expiresAt,
+      responseAge,
       token,
       request,
       dataset,
@@ -490,6 +524,8 @@ final class AccountChangeReady extends AccountChangeCheck {
       count,
       List.unmodifiable(writers),
     );
+    if (!parsed.isFresh) _invalid();
+    return parsed;
   }
 }
 
@@ -523,15 +559,15 @@ final class AccountChangeReceipt {
 
   static AccountChangeReceipt _parse(
     Object? value,
-    AccountChangeRequest request,
-    DateTime now,
-  ) {
+    AccountChangeRequest request, {
+    DateTime? noLaterThan,
+  }) {
     final row = _object(value, {..._requestFields, 'completed_at', 'evidence'});
     if (!request.allPrevious || !request._matches(row)) _invalid();
     final completed = _utc(row['completed_at']);
     final evidence = _object(row['evidence'], {'kind', 'deletions'});
     final kind = evidence['kind'];
-    if (completed.isAfter(now) ||
+    if ((noLaterThan != null && completed.isAfter(noLaterThan)) ||
         (kind != 'operation' && kind != 'prior_deletion')) {
       _invalid();
     }

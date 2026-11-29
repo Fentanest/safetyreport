@@ -112,18 +112,17 @@ extension OfficialAccountChangeInquiryFlow on OfficialAccountReconfirmation {
           readOnly: true,
           singleInstance: false,
         );
-        final String original;
+        final String? original;
         try {
           final store = CommunityStore.attached(db);
           final fence = await store.meta(reconfirmationFenceKey);
-          if (fence == null ||
-              await store.meta(reconfirmationKey) != null ||
+          if (await store.meta(reconfirmationKey) != null ||
               await store.meta(reapprovalProgressKey) != null) {
             throw const AuthFenceWait('account_change_stale');
           }
           original = fence;
           try {
-            final recorded = jsonDecode(fence);
+            final recorded = jsonDecode(fence ?? 'null');
             if (recorded is Map &&
                 recorded['target_digest'] ==
                     officialChangeTargetDigest(username) &&

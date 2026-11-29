@@ -174,12 +174,15 @@ void main() {
                 consentPolicy: null,
                 fingerprint: fingerprint,
               );
-        if (server.count('/connections') > 0) {
+        final connected = server.count('/connections') > 0;
+        status['official_account'] = {
+          'dataset_key': connected ? datasetKeyForOfficialId('official') : null,
+        };
+        if (connected) {
           status['connection'] = {
-            'id': 'conn-1',
             'status': 'active',
             'bound_to_current_session': true,
-            'connection_id': 'conn-1',
+            'writer_epoch': 3,
           };
         }
         return status;
@@ -463,6 +466,14 @@ void main() {
           reason: "starter error: $starterError, gate: ${gate.state.state}",
         );
         expect(sent, started);
+        expect(gate.hasConfirmedCaptureWriter, isTrue);
+        final scopedReads = server.requests.where((request) =>
+            request.url.path.endsWith('/status') &&
+            (jsonDecode(request.body) as Map)['connection_id'] == 'conn-1');
+        expect(scopedReads, isNotEmpty);
+        expect(scopedReads.every(
+          (request) => request.headers['cache-control'] == 'no-cache, no-store',
+        ), isTrue);
         expect(find.byType(CommunityConfirmDialog), findsNothing);
         expect(tester.takeException(), isNull);
         await tester.runAsync(() async {
