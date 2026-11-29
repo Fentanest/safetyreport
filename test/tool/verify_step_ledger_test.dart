@@ -431,6 +431,126 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
     }
   });
 
+  test('distributed entry point preserves the stage plan and uses identical Flutter filters', () async {
+    final root = Directory('${_tmp.path}/verify-distributed');
+    File fixture(String path, String text) => File('${root.path}/$path')
+      ..createSync(recursive: true)
+      ..writeAsStringSync(text);
+    final source = Directory.current.path;
+    fixture('tool/verify_refactoring.sh', File('tool/verify_refactoring.sh').readAsStringSync());
+    fixture('tool/flutter-version', '0.0.0\n');
+    fixture('tool/verify_java_runtime.py', '');
+    fixture('tool/verify_shards.py', '''
+import os, pathlib, sys
+if sys.argv[1] == 'receipt':
+    print((pathlib.Path(sys.argv[3]) / 'lane-steps.tsv').read_text(), end='')
+else:
+    os.execv(sys.executable, [sys.executable, '$source/tool/verify_shards.py', *sys.argv[1:]])
+''');
+    fixture('android/local.properties', 'sdk.dir=/fixture\n');
+    fixture('android/gradlew', '');
+    fixture('android/gradle/wrapper/gradle-wrapper.jar', '');
+    for (final name in ['sdk/bin/flutter', 'sdk/bin/cache/dart-sdk/bin/dart', 'bin/git']) {
+      final command = fixture(name, switch (name) {
+        'bin/git' => '#!/bin/bash\necho fixture-sha\n',
+        'sdk/bin/flutter' => '#!/bin/bash\necho \'{"frameworkVersion":"0.0.0"}\'\n',
+        _ => '#!/bin/bash\ncat "\$3"\n',
+      });
+      await Process.run('chmod', ['+x', command.path]);
+    }
+    fixture('test/a_test.dart', '');
+    fixture('test/b_test.dart', '');
+    fixture('tool/verify_steps.sh', File('tool/verify_steps.sh').readAsStringSync() + r'''
+eval "$(declare -f run_step | sed '1s/^run_step /real_run_step /')"
+run_step() { real_run_step "$1" fixture_step "$@"; }
+fixture_step() {
+  local stage=$1 group="" cleanup
+  shift
+  printf '%s\n' "$stage" >> "$FIXTURE_EVENTS"
+  if [[ "$stage" == "$FIXTURE_FAIL" ]]; then return 9; fi
+  case "$stage" in
+    gradle-*|kakao-key-gate) group=gradle ;;
+    flutter-*|dart-host-integrations|int14-golden) group=flutter ;;
+  esac
+  if [[ -n "$group" ]]; then
+    mkdir "$FIXTURE_EVENTS.$group" || return 10
+    printf -v cleanup 'rmdir %q' "$FIXTURE_EVENTS.$group"
+    trap "$cleanup" EXIT
+    sleep .1
+  fi
+  if [[ "$stage" == flutter-test ]]; then "$@"; fi
+}
+flutter_test_checked() {
+  local filter="" index="" total=""
+  while (( $# )); do
+    case "$1" in
+      --exclude-tags=*) filter=${1#--exclude-tags=} ;;
+      --total-shards) total=$2; shift ;;
+      --shard-index) index=$2; shift ;;
+    esac
+    shift
+  done
+  printf '%s\t%s\t%s\n' "$filter" "$total" "$index" >> "$FIXTURE_FILTERS"
+}
+''');
+
+    const shared = ['pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation'];
+    const assigned = {
+      '235': [...shared, 'analyze', 'prefs-inventory', 'host-scripts',
+        'dart-host-integrations', 'gradle-app', 'gradle-file-storage', 'kakao-key-gate'],
+      '234': [...shared, 'flutter-test-perf'],
+    };
+    expect(assigned.values.expand((steps) => steps).toSet(), hasLength(13));
+    for (final staging in [false, true]) {
+      for (final lane in assigned.keys) {
+        for (final failure in ['', 'pub-get']) {
+          final id = '$staging-$lane-$failure';
+          final receipt = File('${root.path}/receipt-$id');
+          final events = File('${root.path}/events-$id');
+          final filters = File('${root.path}/filters-$id');
+          final result = await Process.run(
+            'bash', ['tool/verify_refactoring.sh'], workingDirectory: root.path,
+            environment: {
+              'PATH': '${root.path}/bin:${Platform.environment['PATH']}',
+              'FLUTTER_BIN': '${root.path}/sdk/bin/flutter',
+              'JAVA_HOME': '/fixture-jdk',
+              'GITHUB_SHA': 'fixture-sha',
+              'VERIFY_LANE': lane,
+              'VERIFY_LANE_RESULT': receipt.path,
+              'VERIFY_REUSE_PROOF': '',
+              'VERIFY_STAGING_CONTRACTS': '$staging',
+              'VERIFY_STALL_POLL': '0.1',
+              'FIXTURE_EVENTS': events.path,
+              'FIXTURE_FILTERS': filters.path,
+              'FIXTURE_FAIL': failure,
+            },
+          );
+          final reason = '${result.stdout}${result.stderr}';
+          final rows = {for (final line in receipt.readAsLinesSync())
+            line.split('\t')[0]: line.split('\t')[1]};
+          expect(rows.keys, unorderedEquals(assigned[lane]!), reason: reason);
+          if (failure.isNotEmpty) {
+            expect(result.exitCode, 9, reason: reason);
+            expect(events.readAsLinesSync(), [failure], reason: reason);
+            expect(rows[failure], 'FAIL', reason: reason);
+            expect(rows.entries.where((row) => row.key != failure).map((row) => row.value),
+                everyElement('NOT_RUN'), reason: reason);
+            continue;
+          }
+          expect(result.exitCode, 0, reason: reason);
+          expect(events.readAsLinesSync(), unorderedEquals(assigned[lane]!), reason: reason);
+          expect(rows.values, everyElement('PASS'), reason: reason);
+          final filter = 'perf || known_defect_d315${staging ? '' : ' || v3-external'}';
+          final indices = lane == '235' ? [0, 2, 3] : [1];
+          expect(filters.readAsLinesSync(), [
+            for (final index in indices) '$filter\t4\t$index',
+            '$filter\t\t',
+          ], reason: reason);
+        }
+      }
+    }
+  });
+
   test('verify routes each declared step through the ledger and judges every Flutter run by JSON', () {
     final verify = File('tool/verify_refactoring.sh').readAsStringSync();
     expect(verify, contains('source tool/verify_steps.sh'));
@@ -450,10 +570,6 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
         .toList();
     final run = RegExp(r'^[ \t]*run_step(?:_watched)? (\S+)', multiLine: true).allMatches(verify).map((m) => m.group(1)).toList();
     expect(run, unorderedEquals(declared));
-    expect(
-      verify,
-      contains(r'run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane'),
-    );
     // The four flutter steps run under the stall watcher, watching their own JSON reporter file.
     for (final w in [
       r'run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test',

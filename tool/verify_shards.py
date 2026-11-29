@@ -15,6 +15,16 @@ from check_int14_golden_run import EXPECTED_NOT_RUN
 from verify_run_reuse import STEPS
 
 RUNNERS = ('235', '234')
+# The 2a91c98c4 CI timings put the two longest case61 actions (683s and
+# 633s) in different quarters. Index 1 also contains the slow D422 cases,
+# so give it to the lane with fewer other verification stages.
+FLUTTER_SHARD_COUNT = 4
+FLUTTER_SHARD_INDICES = {'235': (0, 2, 3), '234': (1,)}
+SHARDED_FLUTTER_FILES = (
+    'community/campaign/control/d370_alias_vertical_host_test.dart',
+    'native/android_campaign_host/dart_recovery_golden_test.dart',
+    'native/android_campaign_host/dart_sharing_restart_golden_test.dart',
+)
 SHARED_STEPS = {
     'pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation',
 }
@@ -35,8 +45,26 @@ def step_names(lane):
 
 
 def flutter_files(lane, root=Path('test')):
-    files = sorted(path.as_posix() for path in root.rglob('*_test.dart') if path.is_file())
+    sharded = {root / path for path in SHARDED_FLUTTER_FILES}
+    files = sorted(path.as_posix() for path in root.rglob('*_test.dart')
+                   if path.is_file() and path not in sharded)
     return files[RUNNERS.index(lane)::len(RUNNERS)]
+
+
+def flutter_shards(lane):
+    return [(FLUTTER_SHARD_COUNT, index) for index in FLUTTER_SHARD_INDICES[lane]]
+
+
+def sharded_flutter_files(root=Path('test')):
+    return [(root / path).as_posix() for path in SHARDED_FLUTTER_FILES]
+
+
+def flutter_digest(lane):
+    return digest([
+        *(('full', path) for path in flutter_files(lane)),
+        *(('shard', path, total, index)
+          for path in sharded_flutter_files() for total, index in flutter_shards(lane)),
+    ])
 
 
 def int14_pattern(lane):
@@ -139,7 +167,7 @@ def report_identity(lane, run_dir, exit_code):
         if steps != [[name, 'PASS', '0'] for name in step_names(lane)]:
             raise ValueError(f'lane {lane} ledger is incomplete or failed')
         result.update({
-            'flutter': digest(flutter_files(lane)),
+            'flutter': flutter_digest(lane),
             'int14': int14_cases(lane, run_dir / 'int14.json'),
             'gradle': gradle_coverage(lane, run_dir / 'gradle-discovery'),
         })
@@ -178,7 +206,7 @@ def merge(receipts, identity):
         if (result['format'] != 'verify-shard-v1' or result['lane'] != lane or
                 result['run'] != identity or result['steps'] != expected_steps):
             raise ValueError(f'wrong run or incomplete ledger for lane {lane}')
-        if result['flutter'] != digest(flutter_files(lane)):
+        if result['flutter'] != flutter_digest(lane):
             raise ValueError(f'Flutter suite receipt does not match lane {lane}')
         for case, skipped in result['int14'].items():
             if type(skipped) is not bool or not re.search(int14_pattern(lane), case) or case in int14:
@@ -212,9 +240,12 @@ def print_paths(paths):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
-    for operation in ('steps', 'flutter-files', 'int14-pattern', 'int14-check', 'gradle-filters', 'gradle-check', 'receipt'):
+    for operation in ('steps', 'flutter-files', 'flutter-shards', 'int14-pattern', 'int14-check',
+                      'gradle-filters', 'gradle-check', 'receipt'):
         command = commands.add_parser(operation)
         command.add_argument('lane', choices=RUNNERS)
+        if operation == 'flutter-files':
+            command.add_argument('--sharded', action='store_true')
         if operation in ('int14-check', 'gradle-filters', 'gradle-check', 'receipt'):
             command.add_argument('directory', type=Path)
         if operation == 'receipt':
@@ -224,7 +255,10 @@ def main():
     if args.operation == 'steps':
         print('\n'.join(step_names(args.lane)))
     elif args.operation == 'flutter-files':
-        print_paths(flutter_files(args.lane))
+        print_paths(sharded_flutter_files() if args.sharded else flutter_files(args.lane))
+    elif args.operation == 'flutter-shards':
+        for total, index in flutter_shards(args.lane):
+            print(total, index)
     elif args.operation == 'int14-pattern':
         print(int14_pattern(args.lane))
     elif args.operation == 'int14-check':

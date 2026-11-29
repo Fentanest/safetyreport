@@ -23,7 +23,7 @@ class VerifyShardsTest(unittest.TestCase):
                 'lane': lane,
                 'run': self.identity.copy(),
                 'steps': [[name, 'PASS', '0'] for name in shards.step_names(lane)],
-                'flutter': shards.digest(shards.flutter_files(lane)),
+                'flutter': shards.flutter_digest(lane),
                 'int14': {},
                 'gradle': {'discovery': 'fixture', 'total': 3, 'selected': size},
             }
@@ -105,7 +105,21 @@ class VerifyShardsTest(unittest.TestCase):
             for lane in shards.RUNNERS
         )
         self.assertFalse(left & right)
-        self.assertEqual(left | right, expected)
+        sharded = {Path(path).relative_to(ROOT).as_posix()
+                   for path in shards.sharded_flutter_files(test_root)}
+        self.assertEqual(left | right, expected - sharded)
+        self.assertFalse((left | right) & sharded)
+        self.assertLessEqual(sharded, expected)
+        slices = [shards.flutter_shards(lane) for lane in shards.RUNNERS]
+        totals = {total for lane in slices for total, _ in lane}
+        self.assertEqual(len(totals), 1)
+        total, = totals
+        self.assertGreater(total, 1)
+        self.assertTrue(all(slices))
+        self.assertCountEqual(
+            [index for lane in slices for _, index in lane],
+            range(total),
+        )
         self.assertLessEqual({
             'test/integration_support/restore_gate_data_host_test.dart',
             'test/integration_support/restore_gate_protocol_host_test.dart',

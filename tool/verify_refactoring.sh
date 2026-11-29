@@ -141,7 +141,18 @@ step_flutter_test() {
     return
   fi
   local suites="$verify_root/flutter-files" expected="$verify_root/flutter-expected"
-  local paths=()
+  local heavy="$verify_root/flutter-heavy" shards="$verify_root/flutter-shards"
+  local paths=() heavy_paths=() total index
+  python3 tool/verify_shards.py flutter-files "$verify_lane" --sharded > "$heavy"
+  python3 tool/verify_shards.py flutter-shards "$verify_lane" > "$shards"
+  mapfile -d '' -t heavy_paths < "$heavy"
+  while read -r total index; do
+    echo "== Flutter host suites shard $index of $total (zero-based)"
+    flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$heavy" --no-pub \
+      "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
+  done < "$shards"
+
+  echo '== Flutter unsharded suites'
   python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
   mapfile -d '' -t paths < "$suites"
   "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
@@ -260,13 +271,16 @@ run_kakao_key_gate() {
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
   run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
 }
-dart_host_lane() {
-  run_host_scripts
-  run_dart_host_integrations
-}
 gradle_lane() {
+  run_gradle_build_checks
   run_gradle_attestation
   run_kakao_key_gate
+}
+
+flutter_lane_234() {
+  run_flutter_suite
+  run_int14_golden
+  run_flutter_perf
 }
 
 case "$verify_lane" in
@@ -284,15 +298,11 @@ case "$verify_lane" in
     ;;
   235)
     run_prefs_inventory
-    run_flutter_suite
-    run_gradle_build_checks
-    run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
+    run_parallel_lanes "$verify_root/integration-lanes" run_flutter_suite run_host_scripts gradle_lane
+    run_dart_host_integrations
     run_int14_golden
     ;;
   234)
-    run_flutter_suite
-    run_gradle_attestation
-    run_int14_golden
-    run_flutter_perf
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_234 run_gradle_attestation
     ;;
 esac
