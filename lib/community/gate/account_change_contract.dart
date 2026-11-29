@@ -249,11 +249,23 @@ final class AccountChangeUnidentified extends AccountChangeCheck {
   const AccountChangeUnidentified._(super.checkedAt);
 }
 
-/// Start this clock when the actual HTTP response arrives. Only elapsed time
-/// on this device is compared with a server-supplied duration.
-Duration Function() accountChangeResponseAge() {
-  final received = Stopwatch()..start();
-  return () => received.elapsed;
+/// Track both elapsed times from the actual HTTP response. The wall clock
+/// covers suspension when the monotonic clock stops, and a rollback expires
+/// the response. These readings are independent of the server clock.
+Duration Function() accountChangeResponseAge({
+  DateTime Function()? wallClock,
+  Duration Function()? monotonicElapsed,
+}) {
+  final clock = wallClock ?? DateTime.now;
+  final receivedAt = clock();
+  final stopwatch = Stopwatch()..start();
+  final elapsed = monotonicElapsed ?? (() => stopwatch.elapsed);
+  return () {
+    final wallAge = clock().difference(receivedAt);
+    if (wallAge.isNegative) return wallAge;
+    final monotonicAge = elapsed();
+    return wallAge > monotonicAge ? wallAge : monotonicAge;
+  };
 }
 
 sealed class AccountChangeConfirmation extends AccountChangeCheck {

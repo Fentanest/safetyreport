@@ -303,8 +303,10 @@ Neither display value authorizes a lookup or cleanup, and neither enters
 sharing exports, server requests, logs, issue titles or public form inputs.
 If the earlier ID is unknown, show that fact without deriving an ID.
 
-The client measures the account-change confirmation window with a monotonic
-timer started on receipt of the fresh HTTP response. The server timestamps
+The client measures the account-change confirmation window from receipt of a
+fresh HTTP response. It uses the larger of the monotonic and wall-clock
+elapsed times so suspension still counts, and rejects wall-clock rollback.
+Neither device clock is compared with the server clock. The server timestamps
 establish the window length (exactly 300 seconds for a same-account check,
 positive and at most 300 seconds for a finish confirmation). The finish token
 must carry the same expiry. The server still enforces that expiry when

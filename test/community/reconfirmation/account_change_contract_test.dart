@@ -195,6 +195,52 @@ void main() {
     );
   });
 
+  for (final (label, wall, monotonic, accepted) in [
+    ('suspension exceeds the window', 301, 1, false),
+    ('clock moves back', -1, 2, false),
+    ('both clocks stay within the window', 299, 2, true),
+    ('monotonic clock reaches the deadline first', 299, 300, false),
+  ]) {
+    test('same-account confirmation when $label', () async {
+      final receivedAt = DateTime.utc(2026, 11, 29);
+      var phoneClock = receivedAt;
+      var elapsed = Duration.zero;
+      final client = CommunityAccountClient(
+        supabaseUrl: 'https://example.invalid',
+        publishableKey: 'test-key',
+        client: MockClient(
+          (_) async =>
+              http.Response.bytes(utf8.encode(jsonEncode(sameResponse())), 200),
+        ),
+      );
+      final verdict =
+          (await client.checkAccountChange(
+                accessToken: 'fixture',
+                request: sameRequest,
+                current: () async => true,
+                session: session,
+                observations: observations,
+                startResponseAge: () => accountChangeResponseAge(
+                  wallClock: () => phoneClock,
+                  monotonicElapsed: () => elapsed,
+                ),
+              ))
+              as SameAccountReady;
+      expect(verdict.isFresh, isTrue);
+      phoneClock = receivedAt.add(Duration(seconds: wall));
+      elapsed = Duration(seconds: monotonic);
+      expect(verdict.isFresh, accepted);
+      if (accepted) {
+        expect(
+          verdict.confirmationTime(),
+          verdict.checkedAt.add(const Duration(seconds: 299)),
+        );
+      } else {
+        expect(verdict.confirmationTime, throwsFormatException);
+      }
+    });
+  }
+
   for (final skew in [-10, 10]) {
     test(
       'lookup, confirmation and receipts tolerate a $skew minute server clock offset',
