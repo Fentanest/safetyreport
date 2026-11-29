@@ -23,6 +23,7 @@ import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
@@ -1872,7 +1873,11 @@ void main() {
         });
         controller.start(
           () async => _D422TestUploader(() async {
-            await d422.uploadRetainedSource(store, gate);
+            await d422.uploadRetainedSource(
+              store,
+              gate,
+              initialOwnership: reportedS20,
+            );
             uploadCount++;
           }),
           sharing: sharing,
@@ -1913,6 +1918,99 @@ void main() {
         expect(await store.meta(reconfirmationFenceKey), rawFence);
         expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
         expect(await pin.readAsBytes(), original);
+        if (reportedS20) {
+          final previousPaths = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422FixturePaths(base);
+          addTearDown(() => PathProviderPlatform.instance = previousPaths);
+          final active = (await store.activeContext())!;
+          final receipt = jsonDecode(rawReceipt!) as Map;
+          final effect = (receipt['effects'] as List).single as Map;
+          final originalVerifiedAt = effect['after']['verified_at'];
+          expect(active['verified_at'], isNot(originalVerifiedAt));
+          final prefs = await SharedPreferences.getInstance();
+          final requests = List<String>.of(d422.requests);
+          controller.stop();
+          await AccessEvidence(store, prefs).reject('kakao_required');
+          final inactive = {
+            ...active,
+            'state': 'inactive',
+            'inactive_reason': 'gate:kakao_required',
+          };
+          expect(await store.context(), inactive);
+          expect(await store.meta('access_denial_revision_v1'), '11');
+          expect(prefs.getString(accessRevisionKey), '11');
+          expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+
+          await CommunityStore.closeForTest(path);
+          await restart();
+          await host.command({'op': 'storage_attach'});
+          await startupF6();
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthControlWiring.invoker = host.invoke;
+          await d422.auth.recheckPreparation();
+          final restartedGate = makeGate();
+          addTearDown(restartedGate.dispose);
+          CommunityWiring.gate = restartedGate;
+          expect((await client.status()).data['boundDbUuid'], activatedDb);
+          expect(await store.context(), inactive);
+          final restarted = await ReconfirmationExecution.open(
+            shared: path,
+            record: approval.record,
+            scopeRoot: scope,
+          );
+          late final StackTrace refusalSite;
+          try {
+            await restarted.validate(allowActive: true, requireFresh: false);
+            fail('A newer denial unexpectedly passed');
+          } on ReconfirmationLocalRejected catch (error, stack) {
+            refusalSite = stack;
+            expect(
+              error.reason,
+              ReconfirmationLocalFailure.evidence,
+              reason: '$stack',
+            );
+          }
+          final report = <String>[];
+          final originalSink = RuntimeDiagnostics.sink;
+          try {
+            RuntimeDiagnostics.sink = report.add;
+            expect(
+              (await restartedGate.continuePendingReconfirmation())?.outcome,
+              ReconfirmationOutcome.evidence,
+            );
+          } finally {
+            RuntimeDiagnostics.sink = originalSink;
+          }
+          final codes = [
+            for (final line in report)
+              jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map,
+          ];
+          expect(
+            codes
+                .where((row) => row['event'] == 'reconfirmation')
+                .map((row) => (row['code'], row['phase'])),
+            [('evidence_context', 'continuePreparation')],
+            reason: '$refusalSite',
+          );
+
+          // Even with the former timestamp, the new denial revisions still
+          // prevent the sealed approval from reaching the server.
+          await store.db.update('context', {'verified_at': originalVerifiedAt});
+          await expectLater(
+            restarted.validate(allowActive: true, requireFresh: false),
+            throwsA(
+              isA<AuthFenceWait>().having(
+                (error) => error.code, 'code', 'reconfirmation_changed',
+              ),
+            ),
+          );
+          expect(d422.requests, requests);
+          expect(await store.meta(reconfirmationKey), approval.record.encoded);
+          expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+          expect(await store.activeContext(), isNull);
+        }
         return;
       }
       if (held) {

@@ -203,10 +203,13 @@ Set<String> _initialOwnershipCache(
   return const {};
 }
 
-Never _noReconfirmation([
-  ReconfirmationLocalFailure reason = ReconfirmationLocalFailure.evidence,
+Never _noReconfirmation(
+  ReconfirmationLocalFailure reason, [
   ReconfirmationReason? diagnostic,
 ]) => throw ReconfirmationLocalRejected(reason, diagnostic);
+
+Never _invalidReconfirmation(ReconfirmationReason diagnostic) =>
+    _noReconfirmation(ReconfirmationLocalFailure.evidence, diagnostic);
 
 /// External creation slot tied to this approval's immutable D370 owner digest.
 final class ReconfirmationProgress {
@@ -358,7 +361,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     if (prefsRead.revisionBad ||
         (prefsRev != null &&
             (prefsRead.revision == null || prefsRead.revision! < 0))) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.prefs);
     }
     if ([
       prefs.get('community_server_consent_lock'),
@@ -390,7 +393,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     if (values == null ||
         secure.unknownSecure != absent ||
         secure.accessEvidence.contains(RecoveryIntakeReadStatus.malformed)) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.secure);
     }
     if (DirectKakaoOwner.hasPreparedMarker(values) ||
         const {
@@ -401,7 +404,9 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       _noReconfirmation(ReconfirmationLocalFailure.pending);
     }
     final config = authConfig ?? auth?.config;
-    if (config == null || auth == null) _noReconfirmation();
+    if (config == null || auth == null) {
+      _invalidReconfirmation(ReconfirmationReason.authConfig);
+    }
     final login = LegacyOwnerLogin.read(
       values[CommunityAuthService.sessionKey],
       config,
@@ -424,7 +429,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         consent['local_revoke'] == true ||
         consent['suspended'] == true ||
         consent['consent_state'] == 'revoked') {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.history);
     }
     final inspection = await auth.inspectSharedSessionForOwnerChange();
     if (inspection.identityPending ||
@@ -442,7 +447,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               inspection.connectedAt ?? '',
             )?.toUtc().toIso8601String() !=
             login.connectedAt) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.session);
     }
     final history = inspection.history.map((row) => row.values).toList();
     final official = await StandaloneAuthService.storedSession();
@@ -458,7 +463,9 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final target = sha256
         .convert(utf8.encode(username.trim().toLowerCase()))
         .toString();
-    if (username.trim().isEmpty) _noReconfirmation();
+    if (username.trim().isEmpty) {
+      _invalidReconfirmation(ReconfirmationReason.prefs);
+    }
     final connection = jsonDecode(values['community_connection_v1'] ?? 'null');
     final db = await openAppDatabase(
       shared,
@@ -494,10 +501,12 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
             connection['writer_epoch'] is! int ||
             connection['writer_epoch'] != b.epoch ||
             connection['connection_secret'] is! String ||
-            (connection['connection_secret'] as String).trim().isEmpty ||
-            reconfirmationDigest('history', history) !=
-                result.original['history']) {
-          _noReconfirmation();
+            (connection['connection_secret'] as String).trim().isEmpty) {
+          _invalidReconfirmation(ReconfirmationReason.connection);
+        }
+        if (reconfirmationDigest('history', history) !=
+            result.original['history']) {
+          _invalidReconfirmation(ReconfirmationReason.history);
         }
         return result;
       });
@@ -618,7 +627,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     for (final row in await db.query('meta', columns: ['key', 'value'])) {
       final key = row['key'], value = row['value'];
       if (key is! String || value is! String || liveMeta.containsKey(key)) {
-        _noReconfirmation();
+        _invalidReconfirmation(ReconfirmationReason.meta);
       }
       liveMeta[key] = value;
     }
@@ -627,7 +636,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final meta = Map.of(liveMeta);
     if (progress != null) {
       if (meta[reconfirmationKey] != progress.record.encoded) {
-        _noReconfirmation();
+        _invalidReconfirmation(ReconfirmationReason.approval);
       }
       progress.checkCreationSql(meta);
     }
@@ -722,7 +731,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               (prep.length != 1 ||
                   login.tag != pendingTag ||
                   !matchesPrep(prep.single, pendingTag)))) {
-        _noReconfirmation();
+        _invalidReconfirmation(ReconfirmationReason.authority);
       }
     } else if (login.tag case final String tag) {
       if (authority?.phase != AuthPhase.stable ||
@@ -737,7 +746,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
               AuthTransitionTarget.login(login.owner, tag).descriptor ||
           prep.length != 1 ||
           !matchesPrep(prep.single, tag)) {
-        _noReconfirmation();
+        _invalidReconfirmation(ReconfirmationReason.authority);
       }
     } else if (prep.isNotEmpty ||
         authority != null ||
@@ -805,13 +814,15 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         fence['remote_disposition'] != 'pending' ||
         !reconfirmationMatch(reconfirmationHash, fence['external_stamp']) ||
         !reconfirmationMatch(reconfirmationHash, fence['fenced_sql_stamp'])) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.fence);
     }
     if (fence['target_digest'] != target) {
       _noReconfirmation(ReconfirmationLocalFailure.account);
     }
     final scopes = fence['remote_scopes'];
-    if (scopes is! List || scopes.length != 1) _noReconfirmation();
+    if (scopes is! List || scopes.length != 1) {
+      _invalidReconfirmation(ReconfirmationReason.fence);
+    }
     final scope = scopes.single;
     if (!reconfirmationKeys(scope, {
           'owner',
@@ -822,7 +833,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         scope is! Map ||
         scope['owner'] != login.owner ||
         scope['namespace'] != login.project) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.fence);
     }
     final receipts = meta.keys.where(
       (k) => k.startsWith(reconfirmationReceiptPrefix),
@@ -855,19 +866,23 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         (incarnation != null &&
             !reconfirmationMatch(reconfirmationUuid, incarnation)) ||
         !reconfirmationGeneration(rawWork) ||
-        !reconfirmationGeneration(rawSource) ||
-        denial == null ||
+        !reconfirmationGeneration(rawSource)) {
+      _invalidReconfirmation(ReconfirmationReason.binding);
+    }
+    if (denial == null ||
         !reconfirmationGeneration(denial) ||
         denial == '0' ||
         inactiveReason == null ||
-        (progress != null && denialReason != progress.record.denialReason) ||
-        receipt['generation'] != (rawWork ?? '0') ||
+        (progress != null && denialReason != progress.record.denialReason)) {
+      _invalidReconfirmation(ReconfirmationReason.denial);
+    }
+    if (receipt['generation'] != (rawWork ?? '0') ||
         receipt['operation_id'] == fence['change_id'] ||
         effects.length != 1 ||
         effects.single['effect'] != 'deactivated' ||
         effects.single['before_dataset'] != local ||
         effects.single['after_dataset'] != local) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.retainedReceipt);
     }
     final before = effects.single['before'] as Map?;
     final after = effects.single['after'] as Map;
@@ -875,14 +890,16 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final stored = {...after, 'inactive_reason': inactiveReason};
     if (before == null ||
         before['state'] != 'active' ||
-        controlV2Canonical(before) != controlV2Canonical(scope['context']) ||
-        !matchesReconfirmationContext(
-          context,
-          before: before,
-          stored: stored,
-          allowActive: login.tag == null || pendingTag != null || allowActive,
-        )) {
-      _noReconfirmation();
+        controlV2Canonical(before) != controlV2Canonical(scope['context'])) {
+      _invalidReconfirmation(ReconfirmationReason.retainedReceipt);
+    }
+    if (!matchesReconfirmationContext(
+      context,
+      before: before,
+      stored: stored,
+      allowActive: login.tag == null || pendingTag != null || allowActive,
+    )) {
+      _invalidReconfirmation(ReconfirmationReason.context);
     }
     final fp = normalContributor(login.owner);
     final connection = stored['connection_id'];
@@ -903,11 +920,13 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         policy is! String ||
         policy.trim().isEmpty ||
         !reconfirmationMatch(reconfirmationHash, policyHash)) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.binding);
     }
     if (meta['dataset_history'] case final String history) {
       final parsed = jsonDecode(history);
-      if (parsed is! List || parsed.isNotEmpty) _noReconfirmation();
+      if (parsed is! List || parsed.isNotEmpty) {
+        _invalidReconfirmation(ReconfirmationReason.history);
+      }
     }
     final scopeHistory = scope['history'];
     final expectedHistory = {
@@ -922,7 +941,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
           (row) =>
               controlV2Canonical(row) != controlV2Canonical(expectedHistory),
         )) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.history);
     }
     final captureOrigin = meta['sharing_capture_origin_v1'];
     Map<String, Object?>? activatedCaptureOrigin;
@@ -952,7 +971,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     if (meta.keys
         .where((k) => k.startsWith('v3_activation:'))
         .any((k) => k != 'v3_activation:${login.owner}/$dataset')) {
-      _noReconfirmation();
+      _invalidReconfirmation(ReconfirmationReason.binding);
     }
     final journal = await db.rawQuery('''
       SELECT local_dataset_id, project_namespace, contributor_fingerprint,
@@ -994,13 +1013,17 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     ''',
       [reconfirmationFenceKey, receiptKey],
     )).toList();
-    if (bytes.length != 2) _noReconfirmation();
+    if (bytes.length != 2) {
+      _invalidReconfirmation(ReconfirmationReason.originalBytes);
+    }
     final fenceBytes = bytes.singleWhere(
       (row) => row['key'] == reconfirmationFenceKey,
     );
     final receiptBytes = bytes.singleWhere((row) => row['key'] == receiptKey);
     String hash(Object? raw) =>
-        raw is List<int> ? sha256.convert(raw).toString() : _noReconfirmation();
+        raw is List<int>
+        ? sha256.convert(raw).toString()
+        : _invalidReconfirmation(ReconfirmationReason.originalBytes);
     final baselineMeta = {
       for (final entry in meta.entries)
         if (entry.key != reconfirmationKey &&

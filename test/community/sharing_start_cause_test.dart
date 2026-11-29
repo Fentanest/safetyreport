@@ -482,7 +482,7 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
         events(
           'reconfirmation',
         ).map((record) => (record['code'], record['phase'])),
-        contains(('evidence', 'continuePreparation')),
+        contains(('evidence_format', 'continuePreparation')),
       );
       await tester.pumpWidget(const SizedBox.shrink());
     },

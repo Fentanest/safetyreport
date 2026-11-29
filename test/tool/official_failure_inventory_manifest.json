@@ -2250,7 +2250,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#58ec337e2727",
+    "id": "lib/community/campaign/control/legacy_reconfirmation_intake.dart#<library>.readReconfirmation#reach-finally#0#ebd22f45fe2c",
     "disposition": "reviewed_owner",
     "reason": "저장된 공식 세션 범위를 읽고 기존 공유 파일의 읽기 핸들을 finally에서 닫는다. 공식 인증 요청이나 실패 결과를 변환하지 않는다.",
     "owner": "OwnerLegacyIntakeReader.readReconfirmation",

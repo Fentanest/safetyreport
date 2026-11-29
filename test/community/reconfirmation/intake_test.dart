@@ -10,6 +10,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/client_notice.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
@@ -887,6 +888,38 @@ CREATE TABLE source_journal (
     });
   }
 
+  for (final mutation in <String, Object?>{
+    'source_app': 'different-app',
+    'dataset_key': 'f' * 64,
+    'inactive_reason': 'gate:needs_foreground',
+    'writer_epoch': 6,
+    'consent_grant_id': _operation,
+    'connection_id': _change,
+    'policy_version': 'different-policy',
+    'verified_at': '2026-11-31T00:00:00.000Z',
+  }.entries) {
+    test('reports context evidence for changed ${mutation.key}', () async {
+      await read();
+      await db.update('context', {mutation.key: mutation.value});
+      await expectLater(
+        reader.readReconfirmation(shared, personal, _user, allowActive: true),
+        throwsA(
+          isA<ReconfirmationLocalRejected>()
+              .having(
+                (error) => error.reason,
+                'reason',
+                ReconfirmationLocalFailure.evidence,
+              )
+              .having(
+                (error) => error.diagnostic,
+                'diagnostic',
+                ReconfirmationReason.context,
+              ),
+        ),
+      );
+    });
+  }
+
   for (final field in ['local_revoke', 'suspended', 'consent_state']) {
     test(
       'retained history with $field cannot supply reconfirmation evidence',
@@ -1005,8 +1038,19 @@ CREATE TABLE source_journal (
     () async {
       final first = await read();
       await meta('access_denial_revision_v1', '11');
-      expect((await read()).sql.digest, isNot(first.sql.digest));
+      final sqlDenial = await read();
+      expect(sqlDenial.sql.digest, isNot(first.sql.digest));
+      expect(sqlDenial.externalDigest, first.externalDigest);
+
       await meta('access_denial_revision_v1', '10');
+      SharedPreferences.setMockInitialValues({
+        ...prefs,
+        'community_access_revision_v1': '11',
+      });
+      final prefsDenial = await read();
+      expect(prefsDenial.sql.digest, first.sql.digest);
+      expect(prefsDenial.externalDigest, isNot(first.externalDigest));
+
       SharedPreferences.setMockInitialValues({
         ...prefs,
         'native_config_generation': 4,

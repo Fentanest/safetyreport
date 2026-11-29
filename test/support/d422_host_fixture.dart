@@ -492,8 +492,9 @@ class D422HostFixture {
 
   Future<void> uploadRetainedSource(
     CommunityStore store,
-    CommunityGate gate,
-  ) async {
+    CommunityGate gate, {
+    bool initialOwnership = false,
+  }) async {
     final sharing = SharingStatusService(
       serverCheck: () async => (await gate.requireFreshSharing()).canEnter
           ? SharingServerDecision.allowed
@@ -503,16 +504,20 @@ class D422HostFixture {
     final authIdentity = (await auth.workLogIdentity())!;
     final server = v3wire.Api()..receiptState = 'published';
     final packets = <http.Request>[];
+    final control = ownwire.allowedCtl(initialOwnership ? '0' : '8');
+    final ownership = initialOwnership
+        ? {...ownwire.page(rev: '0', account: control), 'latest_resolution': null}
+        : ownwire.page();
     final network = MockClient((request) async {
       final route = request.url.path.split('/functions/v1/').last;
       if (route == 'community-account/status') {
         return http.Response(
-          jsonEncode({'account_upload': ownwire.allowedCtl('8')}),
+          jsonEncode({'account_upload': control}),
           200,
         );
       }
       if (route == 'community-ingest-v3/ownership-status') {
-        return http.Response(jsonEncode(ownwire.page()), 200);
+        return http.Response(jsonEncode(ownership), 200);
       }
       final isBatch = route == 'community-ingest-v3';
       if (isBatch) packets.add(request);

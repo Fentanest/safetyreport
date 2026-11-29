@@ -70,6 +70,7 @@ final class ReconfirmationResult {
     }
     final reason = switch (error) {
       ReconfirmationLocalRejected(diagnostic: final reason?) => reason,
+      FormatException() => ReconfirmationReason.format,
       DatabaseStorageBusy() => ReconfirmationReason.storageBusy,
       PrivateFileHoldBusy() => ReconfirmationReason.holdBusy,
       _Changed(:final reason) => reason,
