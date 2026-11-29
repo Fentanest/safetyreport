@@ -22,6 +22,8 @@ import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
@@ -2036,6 +2038,63 @@ void main() {
       expect(steps().map(jsonEncode).join(), isNot(contains('synthetic_private_value')));
     });
   }
+
+  test('V3 returns its unit for a status hold recorded after attestation starts', () async {
+    await f.seed(1);
+    await f.observe(1, 'synthetic observation for held status');
+    final prefs = await SharedPreferences.getInstance();
+    final evidence = AccessEvidence(f.store, prefs);
+    final binding = AccessBinding(
+      namespace: f.scope.projectNamespace,
+      owner: f.context['contributor_fingerprint'] as String,
+      memberKey: 'synthetic-member',
+      dataset: f.context['dataset_key'] as String,
+      local: await f.store.localDatasetId(),
+      database: (await f.store.meta('db_incarnation'))!,
+      login: 'original-login-instance',
+      configuration: 0,
+      context: (await f.store.context())!,
+    );
+    Future<void> confirmWriter() async {
+      expect(await evidence.confirm(
+        binding, await evidence.begin(), DateTime.now(),
+        current: () async => true, uploadVerified: true, liveStatus: true,
+      ), isTrue);
+      expect(await f.store.meta(statusVerificationKey), startsWith('confirmed:'));
+    }
+    await confirmWriter();
+    final sessionScope = {'dataset_key': f.context['dataset_key']};
+    heldAttestationMethod = 'sign';
+    final work = upload(runtime(sessionScope: sessionScope));
+    final stopped = expectLater(
+      work,
+      throwsA(isA<AuthFreshSharingRequired>()),
+    );
+    try {
+      await Future.any<void>([attestationCalled.future, stopped]);
+      expect(attestationCalled.isCompleted, isTrue);
+      expect(units.started, 1);
+      expect(units.ended, 0);
+      expect(routes, isNot(contains('community-ingest-v3')));
+      expect(await evidence.markStatusUnknown(await evidence.begin()), isNotNull);
+      expect(await hasPendingStatusVerification(f.store.db), isTrue);
+    } finally {
+      heldAttestationMethod = null;
+      releaseAttestation.complete();
+      await stopped;
+    }
+    expect(units.started, units.ended);
+    expect(units.port.open, 0);
+    expect(routes, isNot(contains('community-ingest-v3')));
+    expect(f.server.sent, isEmpty);
+
+    await confirmWriter();
+    expect((await upload(runtime(sessionScope: sessionScope)))['acked'], 1);
+    expect(routes.where((route) => route == 'community-ingest-v3'), hasLength(1));
+    expect(f.server.sent, hasLength(1));
+    expect(units.started, 2);
+    expect(units.started, units.ended);
+  });
 
   test('an independent attempt reports V3 admission busy before HTTP', () async {
     final lines = captureStalls();
