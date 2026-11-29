@@ -76,7 +76,10 @@
 **첫 묶음에서 확인한 것(2026-11-28)**
 - Neon이 하위 작업자를 띄우고 완료를 받는다: `neon-case61-offer-notrun`(`367b5365`)이 Muse를 띄운 뒤 직접 건 `paseo-watch.sh`로 완료를 받아 검수로 넘어갔다. 같은 묶음에서 Neon이 묶음 브랜치를 올리고 `verify.yml`을 직접 실행했다(`46109896942`).
 - `gemini-4-hydrogen-high`는 조사에서 정상으로 뜬다(worklazytools 2026-11-28).
-- Gemini 사용량 한도는 세션마다 다르게 나타났다: 2026-11-28 13:14 `gemini-4-neon-high` 세션 하나(`97864b7b`)가 「Individual quota reached … Resets in 123h29m」로 멈췄지만, 같은 모델의 다른 세션(`367b5365`)은 15시까지 계속 동작했고 Hydrogen도 동작했다. 원인(계정·세션·작업량 기준)은 확인하지 않았다. 한도 오류는 그 세션 상태 `error`와 응답 문구로 보이므로, 세션마다 따로 판단한다.
+- **Gemini 쿼터 확인(2026-11-29 사용자 지시)**: Neon·Hydrogen·Flash 세션이 「Individual quota reached … Resets in …」로 멈추면 그 문구만 믿고 며칠 못 쓴다고 판단하지 않는다. 먼저 `cd /tmp && agy -p "/usage"`로 실제 남은 양을 본다(모델을 부르지 않아 쿼터를 쓰지 않는다). 출력은 `Gemini Models  Five Hour Limit Remaining  <남은 %>  <재충전 UTC 시각>`과 `Gemini Models  Weekly Limit Remaining  <남은 %>  <재충전 UTC 시각>` 두 줄이다. **5시간 한도와 주간 한도를 나눠** 기록한다.
+  - 둘 다 남아 있는데 세션만 쿼터 오류를 내면, 그 세션이 잘못된 쿼터 오류에 갇힌 것이다(2026-11-29 실측: `/usage` 5시간 88%·주간 21% 남음, 새 `agy -p` 호출은 정상인데 Paseo 세션 세 개가 「Resets in 102h」). 그 세션을 `archive_agent`로 정리하고 같은 모델로 새 세션을 띄워 보고서 경로로 인계한다. 다른 모델로 바꾸지 않는다.
+  - 실제로 0%면 그 한도의 재충전 시각까지 기다린다. 5시간 한도면 몇 시간, 주간 한도면 그 날짜다. 기다리는 동안은 D437(총괄이 Neon 몫)·D442(기기는 Opus)대로 한다.
+  - 주간 잔량이 적으면(예: 30% 아래) Neon을 여럿 띄우기 전에 출시·급한 묶음부터 쓴다.
 - 아직 확인하지 않은 것: 묶음 Neon이 `neon-device`에게 `send_agent_prompt`로 직접 요청을 보내는지.
 
 ### 완료 감시·알람 — 필수 (2026-11-02 사용자 지시)
