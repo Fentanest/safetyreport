@@ -50,30 +50,63 @@ void main() {
     expect(lines.join(), isNot(contains('fixture private path')));
   });
 
-  Widget host(Future<ReconfirmationResult> Function(bool Function()) approve) =>
-      MaterialApp(
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
-              onPressed: () => Navigator.push<void>(
-                context,
-                MaterialPageRoute(
-                  builder: (_) => Scaffold(
-                    appBar: AppBar(),
-                    body: SharingReconfirmationView(
-                      maskedUsername: 'a**',
-                      confirm: approve,
-                      openSharing: () {},
-                      openSupport: () {},
-                    ),
-                  ),
+  Widget host(
+    Future<ReconfirmationResult> Function(bool Function()) approve, {
+    bool postBind = false,
+  }) => MaterialApp(
+    home: Builder(
+      builder: (context) => Scaffold(
+        body: TextButton(
+          onPressed: () => Navigator.push<void>(
+            context,
+            MaterialPageRoute(
+              builder: (_) => Scaffold(
+                appBar: AppBar(),
+                body: SharingReconfirmationView(
+                  maskedUsername: 'a**',
+                  postBindReapproval: postBind,
+                  confirm: approve,
+                  openSharing: () {},
+                  openSupport: () {},
                 ),
               ),
-              child: const Text('열기'),
             ),
           ),
+          child: const Text('열기'),
         ),
+      ),
+    ),
+  );
+
+  testWidgets(
+    'same connection reapproval needs an explicit click and shows retry code',
+    (tester) async {
+      var calls = 0;
+      await tester.pumpWidget(
+        host((_) async {
+          calls++;
+          return const ReconfirmationResult(
+            ReconfirmationOutcome.wait,
+            code: 'status_unavailable',
+          );
+        }, postBind: true),
       );
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+      expect(find.text('이 연결로 지도 공유를 계속할까요?'), findsOneWidget);
+      expect(calls, 0);
+      await tester.tap(find.text('나중에'));
+      await tester.pumpAndSettle();
+      expect(calls, 0);
+      await tester.tap(find.text('열기'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('이 연결로 공유 계속하기'));
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+      expect(find.textContaining('(status_unavailable)'), findsOneWidget);
+      expect(find.text('다시 확인'), findsOneWidget);
+    },
+  );
 
   testWidgets('non-candidate card stays absent', (tester) async {
     await tester.pumpWidget(

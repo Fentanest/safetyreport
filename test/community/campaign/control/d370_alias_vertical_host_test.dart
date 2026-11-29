@@ -78,6 +78,7 @@ import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/services/sharing_restart_request.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 // ignore: depend_on_referenced_packages, implementation_imports
 import 'package:sqflite_common/src/mixin/factory.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -152,6 +153,23 @@ class _D422FixturePaths extends PathProviderPlatform {
 
   @override
   Future<String?> getApplicationDocumentsPath() async => '$root/docs';
+}
+
+class _CutReapprovalPrefs extends InMemorySharedPreferencesStore {
+  _CutReapprovalPrefs(super.data, {required this.afterWrite}) : super.withData();
+
+  final bool afterWrite;
+  bool armed = true;
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) async {
+    if (armed && key == 'flutter.$processingIdentityKey') {
+      armed = false;
+      if (afterWrite) await super.setValue(type, key, value);
+      throw StateError('fixture interrupted during access publication');
+    }
+    return super.setValue(type, key, value);
+  }
 }
 
 class _D422TestUploader implements CommunityUploader {
@@ -2010,6 +2028,224 @@ void main() {
           expect(await store.meta(reconfirmationKey), approval.record.encoded);
           expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
           expect(await store.activeContext(), isNull);
+
+          await store.db.update('context', {'verified_at': inactive['verified_at']});
+          Future<CommunityGate> restartApprovedStore() async {
+            await CommunityStore.closeForTest(path);
+            await restart();
+            await host.command({'op': 'storage_attach'});
+            await startupF6();
+            store = await CommunityStore.open(path: path, scopeRoot: scope);
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+            AuthControlWiring.invoker = host.invoke;
+            await d422.auth.recheckPreparation();
+            final reopened = makeGate();
+            addTearDown(reopened.dispose);
+            CommunityWiring.gate = reopened;
+            return reopened;
+          }
+
+          Future<ReconfirmationResult> reapprove(ReconfirmationCandidate candidate,
+              {bool Function()? viewCurrent}) => confirmationFlow.confirm(
+            candidate, current: viewCurrent ?? () => true,
+            chooseMethod: (_) async => fail('the current Kakao session must be preserved'),
+          );
+          final oldProof = prefs.getString(processingIdentityKey);
+          final contextKey = (await store.context())!;
+          final noRequests = d422.requests.length;
+          await store.db.update('context', {'verified_at': '2026-11-30T10:00:00.000Z'});
+          expect(await confirmationFlow.candidate(), isNull);
+          await store.db.update('context', contextKey);
+          await prefs.setString(accessRevisionKey, '12');
+          expect(await confirmationFlow.candidate(), isNull);
+          await prefs.setString(accessRevisionKey, '11');
+          for (final (key, changed) in [
+            ('revoke_pending', '{}'),
+            ('deletion_pending:fixture', '{}'),
+            (reapprovalProgressKey, '{"v":1}'),
+            (reconfirmationKey, '{'),
+            (reconfirmationFenceKey, ' $rawFence'),
+            (D422HostFixture.receiptKey, ' $rawReceipt'),
+            ('sharing_capture_origin_v1', '{"revocation_revision":1}'),
+            ('access_explicit_denial_v1', 'writer_superseded'),
+          ]) {
+            final saved = await store.meta(key);
+            await store.setMeta(key, changed);
+            expect(await confirmationFlow.candidate(), isNull, reason: key);
+            if (saved == null) {
+              await store.db.delete('meta', where: 'key=?', whereArgs: [key]);
+            } else {
+              await store.setMeta(key, saved);
+            }
+          }
+          final multiple = jsonDecode(rawFence!) as Map;
+          (multiple['remote_scopes'] as List).add(
+            (multiple['remote_scopes'] as List).single,
+          );
+          await store.setMeta(reconfirmationFenceKey, jsonEncode(multiple));
+          expect(await confirmationFlow.candidate(), isNull);
+          await store.setMeta(reconfirmationFenceKey, rawFence);
+          await LocalDbService.setMeta(LocalDbService.officialChangePendingKey, 'pending');
+          expect(await confirmationFlow.candidate(), isNull);
+          await (await LocalDbService.db).delete('sync_meta', where: 'key=?',
+              whereArgs: [LocalDbService.officialChangePendingKey]);
+          await LocalDbService.closeDb();
+          final originalSession = (await d422.storage.read(key: CommunityAuthService.sessionKey))!;
+          final decodedSession = jsonDecode(originalSession) as Map;
+          final token = (decodedSession['access_token'] as String).split('.');
+          final claims = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(token[1])))) as Map;
+          claims['session_id'] = _d;
+          token[1] = base64Url.encode(utf8.encode(jsonEncode(claims)));
+          await d422.storage.write(key: CommunityAuthService.sessionKey,
+              value: jsonEncode({...decodedSession, 'access_token': token.join('.')}));
+          expect(await confirmationFlow.candidate(), isNull);
+          await d422.storage.write(key: CommunityAuthService.sessionKey, value: originalSession);
+          final candidate = await confirmationFlow.candidate();
+          expect(candidate?.isPostBindReapproval, isTrue);
+          expect((await reapprove(candidate!, viewCurrent: () => false)).outcome,
+              ReconfirmationOutcome.changed);
+          expect(d422.requests, hasLength(noRequests));
+          expect(prefs.getString(processingIdentityKey), oldProof);
+          for (final (enable, disable, outcome) in [
+            (() => d422.currentSessionBound = false, () => d422.currentSessionBound = true, ReconfirmationOutcome.device),
+            (() => d422.otherDevice = true, () => d422.otherDevice = false, ReconfirmationOutcome.device),
+            (() => d422.consentRevoked = true, () => d422.consentRevoked = false, ReconfirmationOutcome.consent),
+            (() => d422.ownershipBlocked = true, () => d422.ownershipBlocked = false, ReconfirmationOutcome.wait),
+          ]) {
+            enable();
+            try {
+              final rejected = await reapprove(candidate);
+              expect(rejected.outcome, outcome, reason: rejected.code);
+              expect(await store.meta(reapprovalProgressKey), isNull);
+              expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+              expect(prefs.getString(processingIdentityKey), oldProof);
+            } finally {
+              disable();
+            }
+          }
+
+          var viewOpen = true;
+          d422.onStatus = () async => viewOpen = false;
+          final cancelled = await reapprove(candidate, viewCurrent: () => viewOpen);
+          d422.onStatus = null;
+          expect(cancelled.outcome, isNot(ReconfirmationOutcome.saved));
+          expect(await store.meta(reapprovalProgressKey), isNull);
+          expect(prefs.getString(processingIdentityKey), oldProof);
+
+          var gateAfterHttp = restartedGate;
+          var candidateAfterHttp = candidate;
+          if (!promotedCaptureOrigin) {
+            gateAfterHttp = await restartApprovedStore();
+            expect(await store.context(), contextKey);
+            expect(await store.meta('access_denial_revision_v1'), '11');
+            final beforeStartup = d422.requests.length;
+            expect((await gateAfterHttp.continuePendingReconfirmation())?.outcome,
+                ReconfirmationOutcome.evidence);
+            expect(d422.requests, hasLength(beforeStartup));
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            final found = await confirmationFlow.candidate();
+            expect(found?.isPostBindReapproval, isTrue);
+            candidateAfterHttp = found!;
+          }
+          final prefsStore = SharedPreferencesStorePlatform.instance;
+          final cut = _CutReapprovalPrefs(await prefsStore.getAll(),
+              afterWrite: promotedCaptureOrigin);
+          SharedPreferencesStorePlatform.instance = cut;
+          addTearDown(() => SharedPreferencesStorePlatform.instance = prefsStore);
+          final interrupted = await reapprove(candidateAfterHttp);
+          expect(interrupted.outcome, ReconfirmationOutcome.wait, reason: interrupted.code);
+          expect(cut.armed, isFalse);
+          expect(await store.activeContext(), isNotNull);
+          expect(await store.meta(reapprovalProgressKey), isNotNull);
+          expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+          expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+          final storedProof = AccessEvidence.decode(prefs.getString(processingIdentityKey))!;
+          expect(storedProof['reconfirmation_denial'], promotedCaptureOrigin ? '11' : '10');
+          final stalled = d422.requests.length;
+          expect((await gateAfterHttp.continuePendingReconfirmation())?.outcome,
+              ReconfirmationOutcome.evidence);
+          expect(d422.requests, hasLength(stalled));
+
+          final recoveryGate = await restartApprovedStore();
+          expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+
+          final creationBefore = await slotFile.readAsBytes();
+          final originBefore = await store.meta('sharing_capture_origin_v1');
+          final revisions = promotedCaptureOrigin ? ['11', '12'] : ['11', '13'];
+          for (final (index, revision) in revisions.indexed) {
+            final candidate = await confirmationFlow.candidate();
+            expect(candidate?.isPostBindReapproval, isTrue, reason: 'denial $revision');
+            final before = d422.requests.length;
+            final personalBefore = await DatabaseFiles.hash(File(personalPath));
+            final reachedStatus = Completer<void>();
+            final releaseStatus = Completer<void>();
+            d422.onStatus = () async {
+              reachedStatus.complete();
+              await releaseStatus.future;
+            };
+            final first = reapprove(candidate!);
+            try {
+              await Future.any([reachedStatus.future, first]);
+              expect(reachedStatus.isCompleted, isTrue);
+              expect((await reapprove(candidate)).outcome, ReconfirmationOutcome.wait);
+            } finally {
+              releaseStatus.complete();
+              d422.onStatus = null;
+            }
+            final result = await first;
+            expect(await DatabaseFiles.hash(File(personalPath)), personalBefore);
+            expect(result.outcome, ReconfirmationOutcome.saved, reason: result.code);
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            final access = AccessEvidence.decode(prefs.getString(processingIdentityKey))!;
+            expect(access['reconfirmation_id'], approval.record.confirmationId);
+            expect(access['reconfirmation_denial'], revision);
+            expect(access['access_revision'], revision);
+            expect(await store.meta(reapprovalProgressKey), isNull);
+            expect(await store.meta(reconfirmationKey), approval.record.encoded);
+            expect(await store.meta(reconfirmationFenceKey), rawFence);
+            expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+            expect(await store.meta('sharing_capture_origin_v1'), originBefore);
+            final live = (await store.activeContext())!;
+            expect(live['connection_id'], inactive['connection_id']);
+            expect(live['writer_epoch'], inactive['writer_epoch']);
+            expect(d422.requests.skip(before), ['/auth/v1/user', '/functions/v1/community-account/status']);
+            await d422.seedPersonalSource(
+              store, newReport: 'SPP-2611-000000${index + 2}',
+            );
+            await d422.uploadRetainedSource(store, recoveryGate, initialOwnership: true);
+            await AccessEvidence(store, prefs).reject('kakao_required');
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            expect((await recoveryGate.continuePendingReconfirmation())?.outcome,
+                ReconfirmationOutcome.evidence);
+            if (!promotedCaptureOrigin && index == 0) {
+              final fromNewDenial = await confirmationFlow.candidate();
+              expect(fromNewDenial?.isPostBindReapproval, isTrue);
+              cut.armed = true;
+              expect((await reapprove(fromNewDenial!)).outcome,
+                  ReconfirmationOutcome.wait);
+              expect(cut.armed, isFalse);
+              expect(await store.meta(reapprovalProgressKey), isNotNull);
+              await AccessEvidence(store, prefs).reject('kakao_required');
+              expect(await store.meta('access_denial_revision_v1'), '13');
+              expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            }
+          }
+          final raced = await confirmationFlow.candidate();
+          expect(raced?.isPostBindReapproval, isTrue);
+          final beforeRace = prefs.getString(processingIdentityKey);
+          d422.onStatus = () => AccessEvidence(store, prefs).reject('kakao_required');
+          expect((await reapprove(raced!)).outcome, ReconfirmationOutcome.changed);
+          d422.onStatus = null;
+          expect(prefs.getString(processingIdentityKey), beforeRace);
+          expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+          expect(await store.meta(reapprovalProgressKey), isNull);
+          expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+          expect(await pin.readAsBytes(), original);
+          expect(await slotFile.readAsBytes(), creationBefore);
+          final currentAuthority = await AuthCommitFence(store: store,
+              dbUuid: activatedDb).readAuthority();
+          expect(currentAuthority?.row, authority?.row);
         }
         return;
       }
@@ -2228,7 +2464,7 @@ void main() {
     final name = continueInPlace
         ? '$flow reaches Ready and uploads on the same store'
         : '$flow keeps the pin and D across a new process';
-    const timeout = Timeout(Duration(minutes: 3));
+    final timeout = Timeout(Duration(minutes: reportedS20 ? 5 : 3));
     if (competingCreation) {
       test(
         'D422 S20 waits for a competing creation hold then reaches Ready and uploads',

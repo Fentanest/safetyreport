@@ -120,11 +120,12 @@ class SharingReconfirmationView extends StatefulWidget {
     required this.openSupport,
     this.reload,
     this.initialResult,
-
+    this.postBindReapproval = false,
     this.openOfficialLogin,
   });
 
   final String maskedUsername;
+  final bool postBindReapproval;
   final Future<ReconfirmationResult> Function(bool Function() current) confirm;
   final VoidCallback openSharing, openSupport;
   final Future<bool> Function()? reload;
@@ -203,6 +204,8 @@ class _SharingReconfirmationViewState extends State<SharingReconfirmationView> {
             ReconfirmationOutcome.changed =>
               '확인하는 동안 계정이나 공유 설정이 바뀌었어요. 다시 확인해 주세요.',
             ReconfirmationOutcome.wait => '지금은 연결을 확인할 수 없어요. 잠시 뒤 다시 확인해 주세요.',
+            _ when widget.postBindReapproval =>
+                '이전에 연결한 안전신문고 계정 ${widget.maskedUsername}의 지도 공유가 잠시 멈춰 있어요. 현재 연결과 공유한 신고는 그대로 두고, 이 휴대폰에서 공유를 계속할 수 있는지 확인해요.',
             _ =>
               '안전신문고 계정 ${widget.maskedUsername}와 카카오 계정이 이 휴대폰의 신고 자료와 맞는지 확인해요. 연결이 확인되면 기다리던 자료를 보내요.',
           };
@@ -214,13 +217,17 @@ class _SharingReconfirmationViewState extends State<SharingReconfirmationView> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            widget.initialResult == null
+            widget.postBindReapproval
+                ? '이 연결로 지도 공유를 계속할까요?'
+                : widget.initialResult == null
                 ? '이 계정으로 지도 공유를 계속할까요?'
                 : '지도 공유 연결 확인',
             style: Theme.of(context).textTheme.titleLarge,
           ),
           const SizedBox(height: 12),
-          Text(message),
+          Text(widget.postBindReapproval && result?.code != null
+              ? '$message (${result!.code})'
+              : message),
           if (!_busy && wait != null && wait > 0) ...[
             const SizedBox(height: 8),
             Text('약 ${(wait / 60).ceil()}분 뒤에 다시 확인해 주세요.'),
@@ -260,7 +267,11 @@ class _SharingReconfirmationViewState extends State<SharingReconfirmationView> {
                           widget.reload != null
                     ? _retryChanged
                     : _confirm,
-                child: Text(outcome == null ? '이 계정으로 공유 계속하기' : '다시 확인'),
+                child: Text(outcome == null
+                    ? widget.postBindReapproval
+                        ? '이 연결로 공유 계속하기'
+                        : '이 계정으로 공유 계속하기'
+                    : '다시 확인'),
               ),
             TextButton(
               onPressed: () => Navigator.maybePop(context),

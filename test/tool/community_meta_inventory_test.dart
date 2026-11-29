@@ -263,6 +263,15 @@ Future<String?> _forwardedKey(
 void main() {
   test('community meta writers belong to the legacy intake inventory', () async {
     final root = Directory.current.absolute.path;
+    final postBind =
+        (jsonDecode(
+                  File(
+                    '$root/contracts/campaign-control-v2/post-bind-meta.json',
+                  ).readAsStringSync(),
+                )
+                as Map)['keys']
+            as Map;
+    final observedPostBind = <String>{};
     final configuration = File('$root/.dart_tool/package_config.json');
     final packages =
         (jsonDecode(configuration.readAsStringSync()) as Map)['packages']
@@ -307,6 +316,14 @@ void main() {
           final key =
               await _forwardedKey(root, keySource, writes, call, expression) ??
               await keySource.read(expression);
+          if (postBind[key] case final Map keyRecord) {
+            expect(keyRecord['phase'], 'completed-d422');
+            expect(keyRecord['intake'], 'unclassified');
+            expect(_recognized(key!), isFalse, reason: key);
+            expect(p.relative(file.path, from: root), keyRecord['writer']);
+            observedPostBind.add(key);
+            continue;
+          }
           if (key != null &&
               key.replaceAll(_component, '').isNotEmpty &&
               _expand(key).any(_recognized)) {
@@ -322,6 +339,7 @@ void main() {
       await analysis.dispose();
     }
     expect(checked, greaterThan(20));
+    expect(observedPostBind, unorderedEquals(postBind.keys));
     expect(
       failures,
       isEmpty,

@@ -39,6 +39,8 @@ import '../installation_identity_port.dart';
 import '../sharing/sharing_assembly.dart' show sharingConsentEvidence;
 import '../sharing/sharing_status.dart';
 import 'reconfirmation_record.dart';
+import 'post_bind_reapproval.dart';
+import '../gate/community_gate.dart' show ReconfirmationGate;
 
 enum ReconfirmationOutcome {
   saved,
@@ -58,10 +60,11 @@ final class _Changed extends AuthFenceWait {
 }
 
 final class ReconfirmationResult {
-  const ReconfirmationResult(this.outcome, {this.retryAt});
+  const ReconfirmationResult(this.outcome, {this.retryAt, this.code});
 
   final ReconfirmationOutcome outcome;
   final DateTime? retryAt;
+  final String? code;
 
   ReconfirmationResult report(ReconfirmationStage stage, {Object? error}) {
     if (outcome == ReconfirmationOutcome.saved ||
@@ -116,7 +119,7 @@ final class ReconfirmationResult {
       },
     };
     RuntimeDiagnostics.reconfirmation(stage, reason);
-    return this;
+    return ReconfirmationResult(outcome, retryAt: retryAt, code: reason.code);
   }
 
   static ReconfirmationResult fromFailure(Object error) {
@@ -156,7 +159,7 @@ final class ReconfirmationResult {
 
 final class ReconfirmationCandidate {
   const ReconfirmationCandidate._({
-    required this.local,
+    required ReconfirmationLocalSnapshot local,
     required this.personal,
     required this.shared,
     required this.filesDigest,
@@ -164,15 +167,32 @@ final class ReconfirmationCandidate {
     required this.sharedIdentity,
     required this.providerEpoch,
     required this.nativePin,
-  });
+  }) : _local = local, _postBind = null;
 
-  final ReconfirmationLocalSnapshot local;
+  ReconfirmationCandidate._reapproval(
+    PostBindReapproval reapproval,
+    this.providerEpoch,
+    this.sharedIdentity,
+  ) : _postBind = reapproval,
+      _local = null,
+      personal = reapproval.personal,
+      shared = reapproval.shared,
+      filesDigest = reapproval.record.subject['files'] as String,
+      installation = reapproval.record.subject['installation'] as String,
+      nativePin = reapproval.record.subject['native_pin'] as String;
+
+  final ReconfirmationLocalSnapshot? _local;
+  ReconfirmationLocalSnapshot get local => _local!;
+  final PostBindReapproval? _postBind;
+  bool get isPostBindReapproval => _postBind != null;
+  String get _username => _postBind?.username ?? local.username;
+
   final String personal, shared, sharedIdentity, filesDigest, installation;
   final int providerEpoch;
   final String nativePin;
 
   String get maskedUsername {
-    final chars = local.username.trim().runes;
+    final chars = _username.trim().runes;
     return chars.length < 3 ? '**' : '${String.fromCharCode(chars.first)}**';
   }
 
@@ -352,10 +372,23 @@ final class OfficialAccountReconfirmation {
         reader: _reader,
         scopeRoot: _scopeRoot,
       );
-      final local = await scope.validate(
-        allowActive: true,
-        requireFresh: false,
-      );
+      final ReconfirmationLocalSnapshot local;
+      try {
+        local = await scope.validate(allowActive: true, requireFresh: false);
+      } catch (error) {
+        if (error is! ReconfirmationLocalRejected &&
+            (error is! AuthFenceWait || error.code != 'reconfirmation_changed')) {
+          rethrow;
+        }
+        final gate = CommunityWiring.gate;
+        final candidate = await gate?.readPostBindReapproval(
+          shared: shared, personal: personal, username: provider.standaloneUsername,
+          reader: _reader, record: retained,
+        );
+        return candidate == null ? null : ReconfirmationCandidate._reapproval(
+          candidate, provider.accountConfigEpoch, scope.sharedIdentity,
+        );
+      }
       if (local.username != provider.standaloneUsername || !_standalone) {
         return null;
       }
@@ -603,7 +636,7 @@ final class OfficialAccountReconfirmation {
         current() &&
         _standalone &&
         candidate.providerEpoch == provider.accountConfigEpoch &&
-        candidate.local.username == provider.standaloneUsername &&
+        candidate._username == provider.standaloneUsername &&
         credentials == StandaloneAuthService.credentialGeneration &&
         identical(auth, CommunityAuthService.configuredProvider) &&
         authEpoch == auth?.accountIdentityRevision;
@@ -624,6 +657,14 @@ final class OfficialAccountReconfirmation {
       // its holds before starting this confirmation.
       await _readingCandidate?.result;
       if (!live()) return changedLive();
+      if (candidate._postBind case final reapproval?) {
+        final gate = CommunityWiring.gate;
+        if (gate == null || !live()) return changedLive();
+        return await gate.refreshPostBindReapprovedWriter(
+          reapproval, attemptId: confirmation, reader: _reader,
+          currentView: () => live() && identical(CommunityWiring.gate, gate),
+        );
+      }
       final existing = await readRetainedReconfirmation(candidate.shared);
       if (existing != null) {
         final scope = await ReconfirmationExecution.open(

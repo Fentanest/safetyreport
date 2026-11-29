@@ -230,3 +230,29 @@ The catalog lists the exact families under `creationScope49.retainedWriterAudit`
 - Unlink throttling, the secure unlink probe, and the secure registration block
   retain their access semantics. Bootstrap and intake do not consume these
   records.
+
+## Same-connection reapproval after D422 has completed
+
+A completed D422 installation may explicitly confirm its original live
+connection after a later `kakao_required` denial. The original approval and
+native pin establish the lineage. The current official account, authenticated
+Kakao session, personal database owner and both current denial revisions are
+checked before issuing a new access proof. The request for the exact connection
+uses uncached status and requires the same session binding, dataset and epoch.
+Protocol 1 selects the requested writer by connection ID and authenticated
+user. The response may omit the writer ID and the nested dataset. The
+official-account dataset must match, and V3 session eligibility must confirm
+that the requested writer belongs to the authenticated user's official binding.
+When the response includes either nested field it must also match.
+This path grants no account, connection, consent or deletion mutation.
+
+[`post-bind-meta.json`](post-bind-meta.json) lists local keys for this phase. The
+progress row binds the original approval digest, confirmation and attempt IDs,
+database, tagged session, connection and writer epoch, SQL and preferences
+denial revisions, and prior and activated context times. Activation and the row
+share a transaction. The row and explicit denial are removed together after
+the final proof publication checks. A partial attempt stays denied and needs a
+new foreground confirmation and status request. The fixed original-source
+catalog does not classify this key. Its presence during legacy intake remains
+rejecting and supplies no authority for original-source adoption. The
+application metadata inventory checks the exact writer against this registry.

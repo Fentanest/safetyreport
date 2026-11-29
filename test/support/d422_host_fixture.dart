@@ -9,6 +9,7 @@ import 'package:http/testing.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/capture/raw_ingest.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/update_requirement.dart';
@@ -99,6 +100,9 @@ class D422HostFixture {
     storage: storage,
   );
   bool otherDevice = false;
+  bool currentSessionBound = true;
+  bool consentRevoked = false;
+  bool ownershipBlocked = false;
   Future<void> Function()? onStatus;
   Map<String, Object?>? statusNotice;
   final requests = <String>[];
@@ -121,6 +125,7 @@ class D422HostFixture {
     }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
+    expect(request.headers['cache-control'], 'no-cache, no-store');
     expect(jsonDecode(request.body)['connection_id'], connection);
     await onStatus?.call();
     return http.Response(
@@ -134,7 +139,7 @@ class D422HostFixture {
         },
         'policy': {'required_version': 'p1', 'consent_text_sha256': policyHash},
         'consent': {
-          'state': 'active',
+          'state': consentRevoked ? 'revoked' : 'active',
           'grant_id': grant,
           'policy_version': 'p1',
           'consent_text_sha256': policyHash,
@@ -145,7 +150,7 @@ class D422HostFixture {
         'connection': {
           'status': otherDevice ? 'superseded' : 'active',
           'writer_epoch': 5,
-          'bound_to_current_session': true,
+          'bound_to_current_session': currentSessionBound,
           'last_accepted_revision': 2468,
           'source_app': 'safetyreport-mobile',
           'source_mode': 'standalone',
@@ -173,11 +178,11 @@ class D422HostFixture {
           'paused': false,
         },
         'account_upload': {
-          'state': 'allowed',
-          'reason': null,
-          'inquiry_id': null,
+          'state': ownershipBlocked ? 'blocked' : 'allowed',
+          'reason': ownershipBlocked ? 'ownership_conflict' : null,
+          'inquiry_id': ownershipBlocked ? 'OB1-ABCDEFGHIJKLMNOPQRSTUVWXYZ' : null,
           'revision': '0',
-          'blocked_at': null,
+          'blocked_at': ownershipBlocked ? at : null,
         },
         'upload_allowed': {
           'can_issue_upload_session': {'allowed': true, 'code': 'allowed'},
@@ -351,10 +356,9 @@ class D422HostFixture {
     });
   }
 
-  Future<void> seedPersonalSource(CommunityStore store) async {
+  Future<void> seedPersonalSource(CommunityStore store, {String? newReport}) async {
     final personal = await LocalDbService.db;
-    final journal = (await store.db.query('source_journal')).single;
-    const sourceId = 'SPP-2611-0000001';
+    final sourceId = newReport ?? 'SPP-2611-0000001';
     final detail = prepareRawDetail({
       'result': {'C_NO': sourceId, 'synthetic': 'saved legacy detail'},
     });
@@ -378,6 +382,24 @@ class D422HostFixture {
       'crawl',
       fields,
     );
+    if (newReport != null) {
+      final sharing = SharingStatusService(store: store);
+      final origin = await sharing.readLocalCaptureOrigin();
+      final observation = await capture(
+        {'report_number': sourceId, 'processing_status': '수용'},
+        sourceReportId: sourceId, trigger: 'realtime', store: store,
+        rawDetailSnapshot: snapshot,
+        scope: await UploadScope.localDraft(
+          projectNamespace: namespace, store: store,
+          sharing: sharing, origin: origin,
+        ),
+      );
+      expect(observation.eventId, isNotNull);
+      await markPersonalSave(observation.eventId, true, store: store);
+      await LocalDbService.closeDb();
+      return;
+    }
+    final journal = (await store.db.query('source_journal')).single;
     await store.db.update(
       'source_journal',
       {

@@ -7,6 +7,8 @@ import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_types.dart';
 import 'sync_operation_admission.dart';
 import '../community/reconfirmation/reconfirmation_execution.dart';
+import '../community/reconfirmation/post_bind_reapproval.dart';
+import '../community/v3/normal_observation.dart' show normalContributor;
 import '../community/reconfirmation/reconfirmation_record.dart';
 import '../community/cloud_availability.dart';
 import '../community/ownership/egress_http.dart';
@@ -1318,6 +1320,76 @@ class CommunityAuthService implements SharedScopeSessionReader {
   SharingRecoveryCandidate? _recoveryCandidate;
   bool _recoveryPreparing = false;
 
+  Future<({
+    LegacyOwnerLogin login, String connectionId, String dataset, int epoch,
+    String project, String storageDigest,
+  })?> readPostBindReapprovalSession() async {
+    final revision = accountIdentityRevision;
+    final entries = await _storage.readAll();
+    final raw = entries['community_connection_v1'];
+    final login = LegacyOwnerLogin.read(entries[sessionKey], config);
+    if (login == null || login.tag == null || login.sessionId == null ||
+        raw == null ||
+        const {
+          pendingLoginKey, 'community_kakao_unlink_probe_v1',
+          'community_writer_registration_block_v1',
+        }.any(entries.containsKey)) {
+      return null;
+    }
+    final inspection = await inspectSharedSessionForOwnerChange();
+    if (inspection.identityPending ||
+        !const {SharedSessionKind.usable, SharedSessionKind.expired}.contains(inspection.kind) ||
+        revision != accountIdentityRevision ||
+        inspection.loginInstance != login.tag ||
+        inspection.ownerId != login.owner ||
+        inspection.kakaoMemberId != login.member ||
+        inspection.projectNamespace != login.project ||
+        entries[sessionKey] != await _storage.read(key: sessionKey) ||
+        raw != await _storage.read(key: 'community_connection_v1')) {
+      return null;
+    }
+    final consentKey = 'community_consent_history_v1:${normalContributor(login.owner)}';
+    final rawConsent = entries[consentKey];
+    final consent = jsonDecode(rawConsent ?? 'null');
+    if (consent is! Map ||
+        consent['local_revoke'] == true ||
+        consent['suspended'] == true ||
+        consent['consent_state'] == 'revoked' ||
+        rawConsent != await _storage.read(key: consentKey) ||
+        revision != accountIdentityRevision) {
+      return null;
+    }
+    final connection = jsonDecode(raw);
+    if (!reconfirmationKeys(connection, {
+      'v', 'connection_id', 'dataset_key', 'writer_epoch',
+      'project_namespace', 'connection_secret',
+    }) || connection is! Map ||
+        connection['v'] != 1 ||
+        connection['connection_id'] is! String ||
+        connection['dataset_key'] is! String ||
+        connection['writer_epoch'] is! int ||
+        connection['project_namespace'] is! String ||
+        connection['connection_secret'] is! String ||
+        (connection['connection_secret'] as String).trim().isEmpty) {
+      return null;
+    }
+    return (
+      login: login, connectionId: connection['connection_id'] as String,
+      dataset: connection['dataset_key'] as String,
+      epoch: connection['writer_epoch'] as int,
+      project: connection['project_namespace'] as String,
+      storageDigest: reconfirmationDigest('reapproval_storage', [raw, rawConsent]),
+    );
+  }
+
+  Future<bool> matchesReapprovalStorage(String owner, String digest) async {
+    final entries = await _storage.readAll();
+    return reconfirmationDigest('reapproval_storage', [
+      entries['community_connection_v1'],
+      entries['community_consent_history_v1:${normalContributor(owner)}'],
+    ]) == digest;
+  }
+
   /// Verify the existing untagged session without installing a new login.
   /// Authorizes exactly one scoped read, plus a single same-session refresh
   /// when the stored bearer is expiring or the user lookup rejects it.
@@ -1325,6 +1397,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     required LegacyOwnerLogin login,
     KakaoOwnerCandidate? direct,
     ReconfirmationExecution? existingApproval,
+    PostBindReapproval? postBindApproval,
     required ReconfirmationBinding binding,
     required Future<bool> Function() current,
     void Function(Future<http.Response>)? onActualRequest,
@@ -1343,9 +1416,12 @@ class CommunityAuthService implements SharedScopeSessionReader {
         matches(await _storage.read(key: sessionKey));
     const changed = AuthFenceWait('reconfirmation_session_changed');
     final verifiedPrincipal = direct != null
-        ? existingApproval == null && login.tag == null &&
+        ? existingApproval == null && postBindApproval == null && login.tag == null &&
             direct.credential.memberId == login.member
-        : existingApproval?.permits(login, binding) == true;
+        : postBindApproval != null
+            ? existingApproval == null && identical(postBindApproval.auth, this) &&
+                postBindApproval.permits(login, binding)
+            : existingApproval?.permits(login, binding) == true;
     if (!verifiedPrincipal ||
         binding.owner != login.owner || !await sameScope()) {
       throw changed;

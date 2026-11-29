@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../campaign/control/control_v2_codec.dart';
 
 const reconfirmationKey = 'official_account_change_reconfirmation_v1';
+const reapprovalProgressKey = 'official_account_change_reapproval_progress_v1';
 const reconfirmationFenceKey = 'official_account_change_shared_scope_v1';
 const reconfirmationReceiptPrefix = 'official_account_change_receipt:';
 const reconfirmationChannel = MethodChannel(

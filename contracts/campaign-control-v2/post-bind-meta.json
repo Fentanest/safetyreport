@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "keys": {
+    "official_account_change_reapproval_progress_v1": {
+      "writer": "lib/community/reconfirmation/post_bind_reapproval.dart",
+      "phase": "completed-d422",
+      "intake": "unclassified"
+    }
+  }
+}

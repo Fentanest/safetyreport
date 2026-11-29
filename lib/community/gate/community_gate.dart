@@ -1,5 +1,8 @@
 import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../reconfirmation/reconfirmation_record.dart';
+import '../reconfirmation/post_bind_reapproval.dart';
+import '../campaign/control/legacy_adoption_intake.dart';
+import '../upload/upload_controller.dart';
 import '../reconfirmation/reconfirmation_execution.dart';
 import '../community_wiring.dart';
 import '../reconfirmation/official_account_reconfirmation.dart';
@@ -24,6 +27,7 @@ import '../ownership/upload_gate.dart';
 import '../ownership/support_export.dart';
 import 'gate_policy.dart';
 import '../../services/standalone_auth_service.dart';
+import '../../services/standalone_api_service.dart';
 import '../../services/app_prefs_keys.dart';
 import '../../services/community_server_link_service.dart';
 import 'dart:async';
@@ -3671,6 +3675,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     Map<String, Object?>? observedConnection,
     ReconfirmationStatus? reconfirmed,
     Future<void> Function(Transaction)? verifyRecoverySql,
+    Future<void> Function(Transaction)? onContextWritten,
   }) async {
     final currentStore = _storeSlot;
     final store = currentStore;
@@ -3710,6 +3715,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           'source_app': 'safetyreport-mobile',
           'source_mode': isStandalone ? 'standalone' : 'client',
         }, executor: tx);
+        await onContextWritten?.call(tx);
       });
       if (reconfirmed != null) return 0;
       step = 'activation_context_read';

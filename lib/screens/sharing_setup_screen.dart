@@ -1057,8 +1057,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           ? null
           : await gate.continuePendingReconfirmation();
       if (pending != null && pending.outcome != ReconfirmationOutcome.saved) {
-        final candidate = pending.outcome == ReconfirmationOutcome.pending
-            ? await _reconfirmation?.candidate()
+        final recovery = switch (pending.outcome) {
+          ReconfirmationOutcome.pending || ReconfirmationOutcome.evidence =>
+            await _reconfirmation?.candidate(),
+          _ => null,
+        };
+        final candidate = pending.outcome == ReconfirmationOutcome.pending ||
+                recovery?.isPostBindReapproval == true
+            ? recovery
             : null;
         if (!mounted || flow != _flowId) return;
         setState(() {
@@ -1345,6 +1351,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 ? const LinearProgressIndicator()
                 : SharingReconfirmationView(
                     maskedUsername: recovery?.maskedUsername ?? '',
+                    postBindReapproval: recovery?.isPostBindReapproval == true,
                     initialResult: pendingReconfirmation,
                     confirm: (current) => recovery == null
                         ? _retryPendingReconfirmation()

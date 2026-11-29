@@ -367,6 +367,7 @@ class AccessEvidence {
     Future<void> Function(String)? publishIdentity,
     String? reconfirmationId,
     Future<void> Function(Transaction)? verifySql,
+    Future<void> Function(Transaction)? onDenialCleared,
   }) async {
     if (attempt.local != binding.local ||
         attempt.database != binding.database) {
@@ -488,7 +489,11 @@ class AccessEvidence {
             attempt.nativeRevision) {
           return false;
         }
+        if (onDenialCleared != null && (!await guard() || !await current())) {
+          return false;
+        }
         await tx.delete('meta', where: 'key=?', whereArgs: [_rejectionKey]);
+        await onDenialCleared?.call(tx);
       }
       return true;
     });

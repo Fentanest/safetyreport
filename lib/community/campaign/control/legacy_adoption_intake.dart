@@ -111,6 +111,20 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
   final ReconfirmationExecution? reconfirmation;
 
   /// [logicalStore](community.db 경로)의 입양 전 원 상태를 읽는다.
+  /// Read the existing personal owner and rule out in-flight file exchanges.
+  Future<bool> isCompletedReapprovalPersonalScope(
+    String personal, String shared, String member,
+  ) async {
+    const absent = RecoveryIntakeReadStatus.absent;
+    final local = await _readPersonal(personal, strictRestartAbsent: true);
+    final personalFiles = await _readFiles(personal);
+    final sharedFiles = await _readFiles(shared);
+    return local.identity != null && local.member == member &&
+        local.phase == absent && local.restart == absent &&
+        local.pending == absent && local.datasetExchange == absent &&
+        personalFiles.exchange == absent && sharedFiles.exchange == absent;
+  }
+
   @override
   Future<OwnerLegacyIntake> read(
     String logicalStore, {
