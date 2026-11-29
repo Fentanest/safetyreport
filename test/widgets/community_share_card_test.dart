@@ -1,3 +1,4 @@
+import 'dart:async' show FutureOr;
 // D219: 설정 카드는 연동 진입이 아니라 안내·철회만 한다.
 // 미연동 — 버튼 없이 안내만, 화면 진입만으로 206 요청 0.
 // 연동 — "동의 철회"만. 철회 성공 뒤 앱 계속 + 요청 0. 철회 실패 표시 + 다시 시도.
@@ -12,6 +13,7 @@ import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/widgets/community_account_card.dart';
+import 'package:safetyreport/widgets/writer_reconnect_notice.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/fake_account.dart';
@@ -20,6 +22,7 @@ class _FakeGate extends CommunityGate {
   _FakeGate() : super(config: testAuthConfig(), configStatus: () => 'ok');
 
   bool enter = false;
+  bool superseded = false;
   String forcedState = 'sharing_unselected';
   CommunityAccountStatus? canned;
 
@@ -30,6 +33,17 @@ class _FakeGate extends CommunityGate {
 
   @override
   bool get canEnter => enter;
+
+  @override
+  bool get writerSuperseded => superseded;
+
+  @override
+  FutureOr<GateState> get deviceSharingVerdict => superseded
+      ? super.deviceSharingVerdict
+      : GateState(
+          state: forcedState,
+          canEnter: enter && forcedState == 'ok',
+        );
 
   @override
   void startPolling() {}
@@ -135,6 +149,25 @@ void main() {
     expect(find.text('카카오 로그아웃'), findsNothing);
     expect(find.text('공유 동의 확인'), findsNothing);
     expect(find.text('동의 내용 보기'), findsNothing);
+    expect(server.requests, isEmpty);
+  });
+
+  testWidgets('read-only Fold and an unknown check do not claim this phone is sharing', (tester) async {
+    gate.enter = true;
+    gate.forcedState = 'ok';
+    gate.superseded = true;
+    gate.canned = CommunityAccountStatus.parse(statusJson());
+    await pumpCard(tester);
+    expect(find.text('공유 중'), findsNothing);
+    expect(find.text(WriterReconnectNotice.message), findsOneWidget);
+    expect(find.textContaining('이 휴대폰에서 보내려면 지도 탭에서'), findsOneWidget);
+    gate.superseded = false;
+    gate.forcedState = 'verification_required';
+    gate.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('공유 중'), findsNothing);
+    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+    expect(find.text(WriterReconnectNotice.message), findsNothing);
     expect(server.requests, isEmpty);
   });
 

@@ -204,9 +204,22 @@ class _FakeMapGate extends CommunityGate {
   _FakeMapGate({required this.enter}) : super(configStatus: () => 'ok');
 
   bool enter;
+  bool superseded = false;
+  bool verifying = false;
 
   @override
   bool get canEnter => enter;
+
+  @override
+  bool get writerSuperseded => superseded;
+
+  @override
+  FutureOr<GateState> get deviceSharingVerdict => superseded
+      ? super.deviceSharingVerdict
+      : GateState(
+          state: verifying ? 'verification_required' : enter ? 'ok' : 'sharing_unselected',
+          canEnter: enter && !verifying,
+        );
 
   @override
   bool get canBrowse => true;
@@ -1371,6 +1384,22 @@ void main() {
     expect(find.byType(MapCommunityMapButton), findsOneWidget);
     expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('read-only Fold keeps the map and offers setup, unknown keeps reading', (tester) async {
+    final h = _Harness(sharingActive: true, mode: AppMode.standalone);
+    h.gate.superseded = true;
+    await h.pump(tester);
+    expect(find.byType(MapCommunityMapButton), findsOneWidget);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(find.byType(SharingSetupScreen), findsNothing);
+    h.gate.superseded = false;
+    h.gate.verifying = true;
+    h.gate.notifyListeners();
+    await h.settle(tester);
+    expect(find.byType(MapCommunityMapButton), findsOneWidget);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
+    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
   });
 
 }

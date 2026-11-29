@@ -215,6 +215,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           _notifyIfChanged();
         } else if (_state.state == 'cloud_unavailable') {
           await refreshNow(silent: true);
+        } else if (_displaySharing != null) {
+          notifyListeners();
         }
       }().catchError((Object _) {}),
     );
@@ -369,6 +371,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void notifyListeners() {
     if (_disposed) return;
+    _displaySharing = null;
+    _displaySharingRevision++;
     _notifiedSnapshot = _observableSnapshot();
     super.notifyListeners();
   }
@@ -4292,6 +4296,35 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return const GateState(state: 'verification_required', canEnter: false);
     }
     return verdict;
+  }
+
+  FutureOr<GateState>? _displaySharing;
+  int _displaySharingRevision = 0;
+
+  /// Local projection for settings and the map. UI reads never trigger a
+  /// server refresh. The same projection is shared until this gate changes.
+  FutureOr<GateState> get deviceSharingVerdict =>
+      _displaySharing ??= _readDeviceSharing(_displaySharingRevision);
+
+  FutureOr<GateState> _readDeviceSharing(int revision) {
+    const checking = GateState(state: 'verification_required', canEnter: false);
+    if (writerSuperseded || writerConflict != null) {
+      return GateState(
+        state: writerSuperseded ? 'writer_superseded' : 'writer_conflict',
+        canEnter: false,
+      );
+    }
+    final snapshot = state;
+    if (!snapshot.canEnter) return snapshot;
+    if (_awaitingSavedSession || _invalidated) return checking;
+    return () async {
+      final store = _storeSlot;
+      if (store != null && await hasPendingStatusVerification(store.db)) {
+        return checking;
+      }
+      final verdict = await sharingVerdict(snapshot);
+      return revision == _displaySharingRevision && !_disposed ? verdict : checking;
+    }();
   }
 
   /// 새 연결 등록. `writer_conflict` 면 [_writerConflict] 를 세우고 null 반환.

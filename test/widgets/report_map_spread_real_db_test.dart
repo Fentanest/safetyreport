@@ -1,3 +1,4 @@
+import 'dart:async' show FutureOr;
 // S20-MAP-ENTRY (2026-11-21): 신고가 서로 먼 두 지역에 나뉘어 있으면, 첫 전국 조회가 한국 전체를
 // 평균 위치의 묶음 점 하나로 돌려준다. 예전에는 그 평균 위치를 배율 14로 비추고 onMapReady가 그
 // 좁은 범위를 다시 읽어 점이 0이 되었고, 빈 안내가 지도를 없애 그 범위에 갇혔다(공유 시작 버튼도
@@ -138,6 +139,12 @@ class _FakeMapGate extends CommunityGate {
 
   @override
   bool get canEnter => enter;
+
+  @override
+  FutureOr<GateState> get deviceSharingVerdict => GateState(
+    state: enter ? 'ok' : 'sharing_unselected',
+    canEnter: enter,
+  );
 
   @override
   bool get canBrowse => true;

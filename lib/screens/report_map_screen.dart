@@ -19,6 +19,7 @@ import '../models/report_coordinates.dart';
 import '../models/report_map.dart';
 import '../providers/report_provider.dart';
 import '../community/gate/community_gate.dart';
+import '../widgets/device_sharing_status.dart';
 import '../server_palette.dart';
 import '../services/api_service.dart';
 import '../services/local_db_service.dart';
@@ -1290,29 +1291,37 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     );
   }
 
-  /// 공유 중이면 커뮤니티 지도(외부 브라우저). 공유를 선택하지 않았으면
-  /// "지도에 자료 공유하기" 버튼 + "공유하지 않아도 앱을 계속 쓸 수 있어요."
-  /// 버튼을 누르기 전에는 서버 패널 fetch·자동 브라우저·206 요청이 없다.
-  Widget _buildCommunityEntry(bool compact) => Selector<CommunityGate?, bool>(
-    selector: (_, gate) => gate?.canEnter ?? false,
-    builder: (context, sharingActive, _) => SharingReconfirmationCard(
-      key: _reconfirmationCardKey,
-      fallback: sharingActive
-          ? MapCommunityMapButton(
-              compact: compact,
-              onPressed: _openCommunityMap,
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                MapShareSetupButton(
+  /// Reading the community map and sending from this phone have separate
+  /// entry points. Opening the tab starts neither setup nor a server check.
+  Widget _buildCommunityEntry(bool compact) {
+    final gate = context.read<CommunityGate?>();
+    return DeviceSharingStatusBuilder(
+      gate: gate,
+      builder: (context, sharing) {
+        final checking = deviceSharingChecking(sharing);
+        return SharingReconfirmationCard(
+          key: _reconfirmationCardKey,
+          fallback: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (gate?.canEnter == true)
+                MapCommunityMapButton(
                   compact: compact,
-                  onPressed: _openSharingSetup,
+                  onPressed: _openCommunityMap,
                 ),
+              if (!sharing.canEnter) ...[
+                if (gate?.canEnter == true) const SizedBox(height: 4),
+                if (!checking)
+                  MapShareSetupButton(
+                    compact: compact,
+                    onPressed: _openSharingSetup,
+                  ),
                 const SizedBox(height: 4),
                 Text(
-                  '공유하지 않아도 앱을 계속 쓸 수 있어요.',
+                  checking
+                      ? '이 휴대폰의 공유 상태를 확인하고 있어요.'
+                      : '공유하지 않아도 앱을 계속 쓸 수 있어요.',
                   style: TextStyle(
                     fontSize: 12,
                     color: context.sr.textSecondary,
@@ -1320,9 +1329,12 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                   ),
                 ),
               ],
-            ),
-    ),
-  );
+            ],
+          ),
+        );
+      },
+    );
+  }
 
   Future<void> _openSharingSetup() async {
     await SharingSetupScreen.open(context);
