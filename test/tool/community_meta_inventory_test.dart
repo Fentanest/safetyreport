@@ -330,6 +330,10 @@ void main() {
           if (postBind[key] case final Map keyRecord) {
             expect(keyRecord['phase'], 'completed-d422');
             expect(keyRecord['intake'], 'unclassified');
+            expect(keyRecord['formats'], {
+              '1': 'kakao-required',
+              '2': 'no-denial-active-writer-maintenance',
+            });
             expect(_recognized(key!), isFalse, reason: key);
             expect(p.relative(file.path, from: root), keyRecord['writer']);
             observedPostBind.add(key);

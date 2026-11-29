@@ -38,6 +38,30 @@ void main() {
       expect(sha256.convert(bytes).toString(), row['canonical_sha256']);
     });
   }
+  test('maintenance diagnostics expose only the group and its decision', () {
+    final lines = <String>[];
+    final sink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = sink);
+    for (final reason in const [
+      ReconfirmationReason.maintenanceMatch,
+      ReconfirmationReason.maintenanceMismatch,
+      ReconfirmationReason.maintenanceUnreadable,
+    ]) {
+      RuntimeDiagnostics.reconfirmation(ReconfirmationStage.maintenanceSecure, reason);
+    }
+    final records = lines.map((line) =>
+      jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map);
+    expect(records.map((record) => record['code']),
+        ['maintenance_match', 'maintenance_mismatch', 'maintenance_unreadable']);
+    for (final record in records) {
+      expect(record['phase'], 'maintenanceSecure');
+      expect(record.keys, unorderedEquals([
+        'v', 'pid', 'source', 'seq', 'event', 'stage', 'code', 'phase',
+      ]));
+    }
+  });
+
   test('reconfirmation evidence emits fixed codes without source values', () {
     final lines = <String>[];
     final sink = RuntimeDiagnostics.sink;

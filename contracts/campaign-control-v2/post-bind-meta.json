@@ -4,7 +4,11 @@
     "official_account_change_reapproval_progress_v1": {
       "writer": "lib/community/reconfirmation/post_bind_reapproval.dart",
       "phase": "completed-d422",
-      "intake": "unclassified"
+      "intake": "unclassified",
+      "formats": {
+        "1": "kakao-required",
+        "2": "no-denial-active-writer-maintenance"
+      }
     }
   }
 }

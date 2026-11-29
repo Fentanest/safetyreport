@@ -257,6 +257,23 @@ catalog does not classify this key. Its presence during legacy intake remains
 rejecting and supplies no authority for original-source adoption. The
 application metadata inventory checks the exact writer against this registry.
 
+An independent post-binding path can confirm the same active writer when the
+current access proof is invalid, both denial revisions agree and the denial row
+is absent. It verifies the original D422 seal and completed binding, the
+unchanged files, the installed principal and the current writer and capture
+scope. Prior post-binding success and a prior preferences confirmation ID are
+optional. The user explicitly selects the same connection, then the app
+verifies the official credentials, Kakao session and fresh scoped status.
+
+The v2 progress row uses the same registered key. It binds the attempt to the
+original approval, current files, stable session/storage, both revisions,
+context, origin and queue scope. It is committed before preferences
+publication. Ordinary work and retained access are blocked until the same
+row is removed by compare-and-delete after the publication checks. An
+interrupted attempt requires a new explicit confirmation and fresh status.
+The active context, capture origin and original approval bytes remain intact.
+No completion record, connection mutation or synthetic denial is created.
+
 ## Acknowledged same-account sharing hold
 
 The pre-binding account-change flow reads the original fence and every account

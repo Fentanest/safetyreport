@@ -161,12 +161,13 @@ final class SharingWorkAdmission {
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
     for (final row in await db.query(
       'meta',
-      where: 'key IN (?, ?, ?, ?, ?, ?)',
+      where: 'key IN (?, ?, ?, ?, ?, ?, ?)',
       whereArgs: [
         'access_explicit_denial_v1',
         'access_denial_revision_v1',
         sharedScopeChangeRecordKey,
         reconfirmationKey,
+        reapprovalProgressKey,
         sameAccountResolutionKey,
         officialAccountChangeCompletionKey,
       ],
@@ -217,6 +218,7 @@ final class SharingWorkAdmission {
     bool startSameAccountSharing = false,
   }) async {
     final stamp = await _read(store.db);
+    if (stamp[reapprovalProgressKey] != null) return null;
     final denial = stamp['access_explicit_denial_v1'];
     if (denial != null &&
         (!foreground || denial == 'official_account_change_required')) {

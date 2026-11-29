@@ -191,8 +191,12 @@ extension ReconfirmationGate on CommunityGate {
     final store = _storeSlot;
     if (store == null || store.path != shared || !isStandalone) return null;
     return PostBindReapproval.read(
-      store: store, auth: _auth, record: record,
-      username: username, personal: personal, reader: reader,
+      store: store,
+      auth: _auth,
+      record: record,
+      username: username,
+      personal: personal,
+      reader: reader,
     );
   }
 
@@ -205,27 +209,53 @@ extension ReconfirmationGate on CommunityGate {
   }) async {
     var stage = ReconfirmationStage.refreshScope;
     const stale = AuthFenceWait('reconfirmation_changed');
+    void resultGroup(ReconfirmationReason reason) {
+      if (stage == ReconfirmationStage.maintenanceOfficial ||
+          stage == ReconfirmationStage.maintenanceStatus) {
+        RuntimeDiagnostics.reconfirmation(stage, reason);
+      }
+    }
+
     try {
       final pending = _inFlight;
       if (pending != null) await pending;
       final store = _storeSlot;
       final generation = _authGen;
       final mode = appMode;
-      if (store == null || mode != 'standalone' || !identical(candidate.auth, _auth)) {
+      if (store == null ||
+          mode != 'standalone' ||
+          !identical(candidate.auth, _auth)) {
         throw stale;
       }
       final evidence = AccessEvidence(store, candidate.prefs);
       bool live() =>
-          currentView() && !_disposed && !_changingOfficialAccount &&
-          _authGen == generation && mode == appMode && identical(store, _storeSlot);
-      Future<bool> current() async => live() && await candidate.currentPrefs() &&
-          await _auth.matchesReapprovalStorage(candidate.login.owner, candidate.storageDigest) && live();
+          currentView() &&
+          !_disposed &&
+          !_changingOfficialAccount &&
+          _authGen == generation &&
+          mode == appMode &&
+          identical(store, _storeSlot);
+      Future<bool> current() async =>
+          live() &&
+          await candidate.currentPrefs() &&
+          await _auth.matchesReapprovalStorage(
+            candidate.login.owner,
+            candidate.storageDigest,
+            checkPending: candidate.isMaintenance,
+          ) &&
+          live();
       Future<void> requireCandidate() async {
         final observed = await PostBindReapproval.read(
-          store: store, auth: _auth, record: candidate.record,
-          username: candidate.username, personal: candidate.personal, reader: reader,
+          store: store,
+          auth: _auth,
+          record: candidate.record,
+          username: candidate.username,
+          personal: candidate.personal,
+          reader: reader,
         );
-        if (observed == null || !candidate.sameAttempt(observed) || !await current() ||
+        if (observed == null ||
+            !candidate.sameAttempt(observed) ||
+            !await current() ||
             !await evidence.attemptCurrent(candidate.attempt)) {
           throw stale;
         }
@@ -233,42 +263,160 @@ extension ReconfirmationGate on CommunityGate {
 
       if (await mayQuerySharingResult() != MayQueryResult.yes) throw stale;
       await requireCandidate();
-      stage = ReconfirmationStage.confirmOfficial;
+      stage = candidate.isMaintenance
+          ? ReconfirmationStage.maintenanceOfficial
+          : ReconfirmationStage.confirmOfficial;
       final official = await StandaloneAuthService.nativeCredentials();
       if (official == null || official.username != candidate.username) {
-        return const ReconfirmationResult(ReconfirmationOutcome.account).report(stage);
+        resultGroup(ReconfirmationReason.maintenanceMismatch);
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.account,
+        ).report(stage);
       }
       await StandaloneApiService.verifyCurrentOfficialAccount(official);
       await StandaloneAuthService.checkNativeScope(official);
       await requireCandidate();
+      resultGroup(ReconfirmationReason.maintenanceMatch);
       Future<bool> currentOfficialAndSharing() async {
         if (!await current()) return false;
         await StandaloneAuthService.checkNativeScope(official);
         return live();
       }
-      stage = ReconfirmationStage.refreshStatus;
+
+      stage = candidate.isMaintenance
+          ? ReconfirmationStage.maintenanceStatus
+          : ReconfirmationStage.refreshStatus;
       final permission = await _auth.readReconfirmationStatus(
-        login: candidate.login, postBindApproval: candidate, binding: candidate.binding,
+        login: candidate.login,
+        postBindApproval: candidate,
+        binding: candidate.binding,
         current: currentOfficialAndSharing,
       );
       final proof = permission.status;
       Future<bool> confirmedNow() async =>
-          live() && reconfirmationEvidenceIsFresh(
-            age: proof.age, expiresAt: permission.expiresAt, now: DateTime.now(),
-          ) && await permission.sessionCurrent() && live();
-      if (proof.serverTime.difference(proof.receivedAt).abs() >= communityGateFreshMaxAge ||
+          live() &&
+          reconfirmationEvidenceIsFresh(
+            age: proof.age,
+            expiresAt: permission.expiresAt,
+            now: DateTime.now(),
+          ) &&
+          await permission.sessionCurrent() &&
+          live();
+      if (proof.serverTime.difference(proof.receivedAt).abs() >=
+              communityGateFreshMaxAge ||
           !await confirmedNow()) {
         throw stale;
       }
       await requireCandidate();
+      resultGroup(ReconfirmationReason.maintenanceMatch);
 
       stage = ReconfirmationStage.refreshWriter;
       final status = proof.accountStatus;
       if (await _ensureWriterConnection(
-        status, '', await _readStoredConnection(), generation, mode,
-        retryWriterScope: null, reconfirmed: proof,
-      ) != null) {
-        return const ReconfirmationResult(ReconfirmationOutcome.device).report(stage);
+            status,
+            '',
+            await _readStoredConnection(),
+            generation,
+            mode,
+            retryWriterScope: null,
+            reconfirmed: proof,
+          ) !=
+          null) {
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.device,
+        ).report(stage);
+      }
+
+      if (candidate.isMaintenance) {
+        stage = ReconfirmationStage.refreshAccess;
+        final capture = await LocalDbService.withStorageExchange(
+          candidate.personal,
+          () async {
+            await requireCandidate();
+            Future<bool> publishingCurrent() async =>
+                await confirmedNow() &&
+                await candidate.maintenanceFilesCurrent(reader) &&
+                await confirmedNow();
+            final binding = await AccessBinding.current(
+              store,
+              candidate.prefs,
+              auth: _auth,
+              namespace: candidate.login.project,
+              dbOwner: () =>
+                  reader.readReconfirmationMember(candidate.personal),
+            );
+            if (binding == null ||
+                binding.sessionOwnerId != candidate.login.owner ||
+                binding.login != candidate.login.tag ||
+                binding.context['state'] != 'active' ||
+                binding.context['connection_id'] !=
+                    candidate.binding.connection ||
+                binding.context['writer_epoch'] != candidate.binding.epoch ||
+                binding.configuration != candidate.configuration ||
+                !await publishingCurrent()) {
+              throw stale;
+            }
+            final marker = await candidate.beginMaintenance(
+              store,
+              attemptId: attemptId,
+              successfulAt: proof.receivedAt,
+              current: publishingCurrent,
+            );
+            final verified = await evidence.confirm(
+              binding,
+              candidate.attempt,
+              proof.receivedAt,
+              current: publishingCurrent,
+              migration: false,
+              uploadVerified: true,
+              adoptLegacyQueue: candidate.queueOwner == binding.owner,
+              reconfirmationId: candidate.record.confirmationId,
+              reapprovalProgress: marker,
+              expectedMaintenanceIdentity: candidate.identityRaw,
+              verifySql: (tx) =>
+                  candidate.checkMaintenanceMarker(store, tx, marker),
+              onDenialCleared: (tx) async {
+                await candidate.checkMaintenanceMarker(store, tx, marker);
+                if (await tx.delete(
+                      'meta',
+                      where: 'key=? AND value=?',
+                      whereArgs: [reapprovalProgressKey, marker],
+                    ) !=
+                    1) {
+                  throw stale;
+                }
+              },
+            );
+            if (!verified || !await publishingCurrent()) throw stale;
+            await store.transaction(
+              (tx) => candidate.checkMaintenanceMarker(store, tx, null),
+            );
+            final installed = await evidence.valid(
+              binding,
+              DateTime.now(),
+              upload: true,
+            );
+            if (installed?['reconfirmation_id'] !=
+                    candidate.record.confirmationId ||
+                installed?['queue_owner'] != candidate.queueOwner ||
+                !await hasReconfirmedAccess(
+                  store,
+                  candidate.record,
+                  auth: _auth,
+                ) ||
+                !await confirmedNow()) {
+              throw stale;
+            }
+            return CaptureOriginConfirmation(
+              binding: binding,
+              attempt: candidate.attempt,
+              owner: candidate.login.owner,
+              current: confirmedNow,
+            );
+          },
+        );
+        _acceptPostBindWriter(capture, proof, mode);
+        return const ReconfirmationResult(ReconfirmationOutcome.saved);
       }
 
       final capture = await LocalDbService.withStorageExchange(
@@ -277,23 +425,34 @@ extension ReconfirmationGate on CommunityGate {
           await requireCandidate();
           if (!await confirmedNow()) throw stale;
           await _activateContext(
-            status, generation, mode, reconfirmed: proof,
+            status,
+            generation,
+            mode,
+            reconfirmed: proof,
             verifyRecoverySql: (tx) async {
               await candidate.checkSql(store, tx);
               if (!await confirmedNow()) throw stale;
             },
-            onContextWritten: (tx) => candidate.writeProgress(store, tx, attemptId),
+            onContextWritten: (tx) =>
+                candidate.writeProgress(store, tx, attemptId),
           );
 
           stage = ReconfirmationStage.refreshAccess;
-          final verifyActivation = await candidate.guardActivation(store, attemptId);
+          final verifyActivation = await candidate.guardActivation(
+            store,
+            attemptId,
+          );
           final binding = await AccessBinding.current(
-            store, candidate.prefs, auth: _auth,
+            store,
+            candidate.prefs,
+            auth: _auth,
             namespace: candidate.login.project,
             dbOwner: () => reader.readReconfirmationMember(candidate.personal),
           );
-          if (binding == null || binding.context['state'] != 'active' ||
-              binding.context['connection_id'] != candidate.binding.connection ||
+          if (binding == null ||
+              binding.context['state'] != 'active' ||
+              binding.context['connection_id'] !=
+                  candidate.binding.connection ||
               binding.context['writer_epoch'] != candidate.binding.epoch ||
               binding.database != candidate.attempt.database ||
               binding.configuration != candidate.configuration ||
@@ -303,64 +462,118 @@ extension ReconfirmationGate on CommunityGate {
             throw stale;
           }
           final verified = await evidence.confirm(
-            binding, candidate.attempt, proof.receivedAt, current: confirmedNow,
-            migration: false, uploadVerified: true,
+            binding,
+            candidate.attempt,
+            proof.receivedAt,
+            current: confirmedNow,
+            migration: false,
+            uploadVerified: true,
             reconfirmationId: candidate.record.confirmationId,
+            reapprovalProgress: await store.meta(reapprovalProgressKey),
+            expectedMaintenanceIdentity: candidate.identityRaw,
             verifySql: verifyActivation,
             onDenialCleared: (tx) async {
-              await tx.delete('meta', where: 'key=?', whereArgs: [reapprovalProgressKey]);
+              await tx.delete(
+                'meta',
+                where: 'key=?',
+                whereArgs: [reapprovalProgressKey],
+              );
             },
           );
-          if (!verified || !await confirmedNow() ||
-              (await evidence.valid(binding, DateTime.now(), upload: true))?['reconfirmation_id'] !=
+          if (!verified ||
+              !await confirmedNow() ||
+              (await evidence.valid(
+                    binding,
+                    DateTime.now(),
+                    upload: true,
+                  ))?['reconfirmation_id'] !=
                   candidate.record.confirmationId) {
             throw stale;
           }
           return CaptureOriginConfirmation(
-            binding: binding, attempt: candidate.attempt, owner: candidate.login.owner,
+            binding: binding,
+            attempt: candidate.attempt,
+            owner: candidate.login.owner,
             current: confirmedNow,
           );
         },
       );
       await recordLocalCaptureOrigin(
-        store: store, confirmation: capture, grantId: candidate.binding.grant,
+        store: store,
+        confirmation: capture,
+        grantId: candidate.binding.grant,
         legacyOnly: true,
       );
       if (!await confirmedNow() ||
           !await hasReconfirmedAccess(store, candidate.record, auth: _auth)) {
         throw stale;
       }
-      _captureOriginConfirmation = capture;
-      _lastStatus = status;
-      _verifiedAt = proof.receivedAt;
-      _passedMode = mode;
-      _invalidated = false;
-      _hardLocalBlock = null;
-      _notice = null;
-      _checked = true;
-      _apply(evaluateGate(
-        config: configStatus(), session: sessionStatus(),
-        status: status.toGateInput(), ageSeconds: 0,
-      ));
-      _notifyIfChanged();
-      CommunityUploadController.instance.wake('recovery');
+      _acceptPostBindWriter(capture, proof, mode);
       return const ReconfirmationResult(ReconfirmationOutcome.saved);
     } on CommunityAccountError catch (error) {
+      resultGroup(
+        error.serviceUnavailable
+            ? ReconfirmationReason.maintenanceUnreadable
+            : ReconfirmationReason.maintenanceMismatch,
+      );
       if (error.httpStatus == 401 || error.httpStatus == 403) {
-        return const ReconfirmationResult(ReconfirmationOutcome.account).report(stage);
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.account,
+        ).report(stage);
       }
-      return ReconfirmationResult.fromFailure(error).report(stage, error: error);
+      return ReconfirmationResult.fromFailure(
+        error,
+      ).report(stage, error: error);
     } catch (error) {
-      if (error is AuthFenceWait && error.code == 'reconfirmation_session_changed') {
-        return const ReconfirmationResult(ReconfirmationOutcome.account).report(stage);
+      resultGroup(
+        error is StateError ||
+                error is FormatException ||
+                (error is ReconfirmationStatusRejected &&
+                    error.reason == ReconfirmationStatusFailure.unavailable)
+            ? ReconfirmationReason.maintenanceUnreadable
+            : ReconfirmationReason.maintenanceMismatch,
+      );
+      if (error is AuthFenceWait &&
+          error.code == 'reconfirmation_session_changed') {
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.account,
+        ).report(stage);
       }
       if (error is ReconfirmationStatusRejected &&
           error.reason == ReconfirmationStatusFailure.unavailable &&
           !await candidate.currentPrefs()) {
-        return const ReconfirmationResult(ReconfirmationOutcome.changed).report(stage);
+        return const ReconfirmationResult(
+          ReconfirmationOutcome.changed,
+        ).report(stage);
       }
-      return ReconfirmationResult.fromFailure(error).report(stage, error: error);
+      return ReconfirmationResult.fromFailure(
+        error,
+      ).report(stage, error: error);
     }
   }
 
+  void _acceptPostBindWriter(
+    CaptureOriginConfirmation capture,
+    ReconfirmationStatus proof,
+    String mode,
+  ) {
+    _captureOriginConfirmation = capture;
+    _lastStatus = proof.accountStatus;
+    _verifiedAt = proof.receivedAt;
+    _passedMode = mode;
+    _invalidated = false;
+    _hardLocalBlock = null;
+    _notice = null;
+    _checked = true;
+    _apply(
+      evaluateGate(
+        config: configStatus(),
+        session: sessionStatus(),
+        status: proof.accountStatus.toGateInput(),
+        ageSeconds: 0,
+      ),
+    );
+    _notifyIfChanged();
+    CommunityUploadController.instance.wake('recovery');
+  }
 }

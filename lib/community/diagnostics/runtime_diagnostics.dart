@@ -101,6 +101,17 @@ enum ReconfirmationStage {
   refreshStatus,
   refreshWriter,
   refreshAccess,
+  maintenanceFiles,
+  maintenancePrefs,
+  maintenanceSecure,
+  maintenanceObligations,
+  maintenanceNative,
+  maintenanceBinding,
+  maintenanceOrigin,
+  maintenanceAccess,
+  maintenanceCurrentAccess,
+  maintenanceOfficial,
+  maintenanceStatus,
 }
 
 enum ReconfirmationReason {
@@ -143,6 +154,9 @@ enum ReconfirmationReason {
   recoveryHistory('evidence_recovery_history'),
   retainedReceipt('evidence_retained_receipt'),
   journal('evidence_journal'),
+  maintenanceMatch('maintenance_match'),
+  maintenanceMismatch('maintenance_mismatch'),
+  maintenanceUnreadable('maintenance_unreadable'),
   wait('wait');
 
   const ReconfirmationReason(this.code);

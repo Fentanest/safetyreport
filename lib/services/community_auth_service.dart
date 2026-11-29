@@ -1326,14 +1326,15 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
   Future<({
     LegacyOwnerLogin login, String connectionId, String dataset, int epoch,
-    String project, String storageDigest,
-  })?> readPostBindReapprovalSession() async {
+    String project, String storageDigest, String? consentGrant,
+  })?> readPostBindReapprovalSession({bool checkPending = false}) async {
     final revision = accountIdentityRevision;
     final entries = await _storage.readAll();
     final raw = entries['community_connection_v1'];
     final login = LegacyOwnerLogin.read(entries[sessionKey], config);
     if (login == null || login.tag == null || login.sessionId == null ||
         raw == null ||
+        (checkPending && DirectKakaoOwner.hasPreparedMarker(entries)) ||
         const {
           pendingLoginKey, 'community_kakao_unlink_probe_v1',
           'community_writer_registration_block_v1',
@@ -1363,6 +1364,13 @@ class CommunityAuthService implements SharedScopeSessionReader {
         revision != accountIdentityRevision) {
       return null;
     }
+    final g1 = consent['last_g1'];
+    final activeConsent =
+        (consent['local_revoke'] == null || consent['local_revoke'] is bool) &&
+        (consent['suspended'] == null || consent['suspended'] is bool) &&
+        (consent['consent_state'] == 'active' ||
+            (!consent.containsKey('consent_state') && g1 is Map &&
+                g1['member'] == login.member && g1['seeded'] != true));
     final connection = jsonDecode(raw);
     if (!reconfirmationKeys(connection, {
       'v', 'connection_id', 'dataset_key', 'writer_epoch',
@@ -1383,11 +1391,22 @@ class CommunityAuthService implements SharedScopeSessionReader {
       epoch: connection['writer_epoch'] as int,
       project: connection['project_namespace'] as String,
       storageDigest: reconfirmationDigest('reapproval_storage', [raw, rawConsent]),
+      consentGrant: activeConsent && consent['grant_id'] is String &&
+          (g1 is! Map || g1['dataset'] == null || g1['dataset'] == connection['dataset_key'])
+          ? consent['grant_id'] as String : null,
     );
   }
 
-  Future<bool> matchesReapprovalStorage(String owner, String digest) async {
+  Future<bool> matchesReapprovalStorage(
+    String owner, String digest, {bool checkPending = false}
+  ) async {
     final entries = await _storage.readAll();
+    if (checkPending && (DirectKakaoOwner.hasPreparedMarker(entries) || const {
+      pendingLoginKey, 'community_kakao_unlink_probe_v1',
+      'community_writer_registration_block_v1',
+    }.any(entries.containsKey))) {
+      return false;
+    }
     return reconfirmationDigest('reapproval_storage', [
       entries['community_connection_v1'],
       entries['community_consent_history_v1:${normalContributor(owner)}'],

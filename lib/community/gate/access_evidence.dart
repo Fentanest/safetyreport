@@ -13,6 +13,7 @@ import '../../services/local_db_service.dart';
 import '../community_store.dart';
 import '../update_requirement.dart';
 import '../client_notice.dart';
+import '../reconfirmation/reconfirmation_record.dart' show reapprovalProgressKey;
 import 'gate_state.dart' show datasetKeyForOfficialId;
 
 const processingIdentityKey = 'community_processing_identity_v1';
@@ -366,6 +367,8 @@ class AccessEvidence {
     bool migration = false,
     Future<void> Function(String)? publishIdentity,
     String? reconfirmationId,
+    String? reapprovalProgress,
+    String? expectedMaintenanceIdentity,
     Future<void> Function(Transaction)? verifySql,
     Future<void> Function(Transaction)? onDenialCleared,
   }) async {
@@ -375,6 +378,8 @@ class AccessEvidence {
     }
     return store.transaction((tx) async {
       Future<bool> guard() async {
+        final pending = await store.meta(reapprovalProgressKey, tx);
+        if (pending != reapprovalProgress) return false;
         if ((await store.meta(_revisionKey, tx) ?? '0') != attempt.denial ||
             (await store.meta('work_generation', tx) ?? '0') != attempt.work ||
             await store.meta('local_dataset_id', tx) != binding.local ||
@@ -402,6 +407,10 @@ class AccessEvidence {
         return false;
       }
       final hadPrevious = prefs.containsKey(processingIdentityKey);
+      if (reapprovalProgress != null &&
+          prefs.getString(processingIdentityKey) != expectedMaintenanceIdentity) {
+        return false;
+      }
       final stored = decode(prefs.getString(processingIdentityKey));
       final old = _queueFor(stored?['queue_owner'], stored?['owner'])
           ? stored
@@ -492,6 +501,10 @@ class AccessEvidence {
         if (onDenialCleared != null && (!await guard() || !await current())) {
           return false;
         }
+        if (reapprovalProgress != null &&
+            prefs.getString(processingIdentityKey) != value) {
+          return false;
+        }
         await tx.delete('meta', where: 'key=?', whereArgs: [_rejectionKey]);
         await onDenialCleared?.call(tx);
       }
@@ -518,6 +531,7 @@ class AccessEvidence {
       return null;
     }
     if (await store.meta(_rejectionKey) != null ||
+        await store.meta(reapprovalProgressKey) != null ||
         await store.meta('revoke_pending') != null ||
         prefs.getBool('user_action.writer_superseded') == true ||
         (await UpdateRequirement.load(prefs)).locked) {

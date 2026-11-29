@@ -342,6 +342,7 @@ Future<bool> hasReconfirmedAccess(
   await prefs.reload();
   final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey));
   if (proof?['reconfirmation_id'] != record.confirmationId ||
+      await store.meta(reapprovalProgressKey) != null ||
       proof?['upload_verified'] != true ||
       proof?['access_revision'] !=
           (prefs.getString(accessRevisionKey) ?? '0') ||

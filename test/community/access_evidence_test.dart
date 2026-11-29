@@ -9,7 +9,9 @@ import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'uploader_test.dart' as u;
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'fake_account.dart';
@@ -97,6 +99,24 @@ void main() {
     );
   });
   tearDown(() => u.closeStore(store));
+
+  test('partial reapproval blocks existing and new work despite fresh prefs', () async {
+    expect(await confirm(), isTrue);
+    final previous = prefs.getString(processingIdentityKey);
+    final admitted = (await SharingWorkAdmission.read(store))!;
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNotNull);
+
+    await store.setMeta(reapprovalProgressKey, '{"v":2}');
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNull);
+    expect(await SharingWorkAdmission.read(store), isNull);
+    expect(await admitted.current(store.db), isFalse);
+    expect(await confirm(), isFalse);
+    expect(prefs.getString(processingIdentityKey), previous);
+
+    await store.db.delete('meta', where: 'key=?', whereArgs: [reapprovalProgressKey]);
+    expect(await evidence.valid(binding, checkedAt, upload: true), isNotNull);
+    expect(await SharingWorkAdmission.read(store), isNotNull);
+  });
 
   test(
     'seven days of local access never becomes seven days of upload access',

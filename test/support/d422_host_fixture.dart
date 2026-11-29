@@ -134,11 +134,17 @@ class D422HostFixture {
   bool consentRevoked = false;
   bool ownershipBlocked = false;
   Future<void> Function()? onStatus;
+  int? maintenanceStatusCode;
+  String? echoConnection;
+  Map<String, String> statusHeaders = const {};
   Map<String, Object?>? statusNotice;
   final requests = <String>[];
   late final MockClient client = MockClient((request) async {
     final path = request.url.path;
     requests.add(path);
+    if (path == '/auth/v1/token' && maintenanceStatusCode == 401) {
+      return http.Response('{"error":"service_unavailable"}', 503);
+    }
     if (path == '/auth/v1/user') {
       return http.Response(
         jsonEncode({
@@ -174,6 +180,9 @@ class D422HostFixture {
       statusWithoutConnection ? null : respondingConnection);
 
     await onStatus?.call();
+    if (maintenanceStatusCode case final code?) {
+      return http.Response('{}', code, headers: statusHeaders);
+    }
     if (statusForbidden) {
       return http.Response('{"code":"kakao_required"}', 403);
     }
@@ -199,6 +208,7 @@ class D422HostFixture {
           'dataset_key': statusWithoutConnection ? null : respondingDataset ?? dataset,
         },
         'connection': statusWithoutConnection ? null : {
+          if (echoConnection != null) 'connection_id': echoConnection,
           'status': otherDevice ? 'superseded' : 'active',
           'writer_epoch': respondingEpoch,
           'bound_to_current_session': currentSessionBound,
@@ -244,7 +254,7 @@ class D422HostFixture {
         },
       }),
       200,
-      headers: const {'content-type': 'application/json; charset=utf-8'},
+      headers: {'content-type': 'application/json; charset=utf-8', ...statusHeaders},
     );
   });
   List<int> key = List<int>.generate(32, (i) => i);
