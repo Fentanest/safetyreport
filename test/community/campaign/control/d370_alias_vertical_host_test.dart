@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
+import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
@@ -20,6 +21,7 @@ import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/community_wiring.dart';
 import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/ownership/admission.dart';
 import 'package:safetyreport/community/upload/community_ingest_client.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart'
@@ -370,6 +372,7 @@ void main() {
 
   for (final (flow, held, loseSeal, fresh, cut, tamper, notice, activation) in [
     ('D422 S20 live context', false, false, false, null, null, null, null),
+    ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     (
       'D422 S20 open stores through continuation',
       false,
@@ -451,6 +454,8 @@ void main() {
       ),
   ]) {
     final liveContext = flow.startsWith('D422 S20');
+    final reportedS20 = flow.startsWith('D422 S20 live context');
+    final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
     final continueInPlace = flow.endsWith('through continuation');
     final competingCreation = flow.contains('competing creation hold');
     Future<void> run([WidgetTester? tester]) async {
@@ -523,7 +528,9 @@ void main() {
         'meta',
         where: "key IN ('creation_receipt','db_incarnation')",
       );
-      await shared.insert('meta', {'key': 'db_incarnation', 'value': _d});
+      if (!reportedS20) {
+        await shared.insert('meta', {'key': 'db_incarnation', 'value': _d});
+      }
       await shared.insert('meta', {
         'key': 'raw_backfill_unstick',
         'value': '2026-10-22.1',
@@ -750,6 +757,12 @@ void main() {
       if (d422 != null) {
         await d422.seed(store);
         await d422.seedPersonalSource(store);
+        if (reportedS20) await d422.seedS20MetaBeforeApproval(store);
+        if (promotedCaptureOrigin) {
+          await store.setMeta('sharing_capture_origin_v1', jsonEncode(
+            d422.s20CaptureOrigin(null, await store.localDatasetId()),
+          ));
+        }
         SharedScopeReader reader() => SharedScopeReader(
           store: store,
           sessions: d422.auth,
@@ -1465,10 +1478,19 @@ void main() {
         registerM1fAuthProduct(openStore: () async => store);
         d422.storage.stopAfterTag = interruptLogin;
         await d422.auth.recheckReconfirmedPreparation(approval);
+        final activatedDb = (await store.meta('db_incarnation'))!;
+        if (reportedS20) {
+          expect(approval.record.subject['db_incarnation'], isNull);
+          final receipt = jsonDecode((await store.meta('creation_receipt'))!) as Map;
+          expect(receipt['operation'], 'legacy_empty_exception');
+          expect(receipt['dbUuid'], activatedDb);
+        } else {
+          expect(activatedDb, _d);
+        }
         if (interruptLogin) {
           final inProgress = await AuthCommitFence(
             store: store,
-            dbUuid: _d,
+            dbUuid: activatedDb,
           ).readAuthority();
           expect(inProgress?.phase, AuthPhase.transitioning);
           expect(inProgress?.pendingOpId, approval.record.confirmationId);
@@ -1486,7 +1508,7 @@ void main() {
           expect(
             (await AuthCommitFence(
               store: store,
-              dbUuid: _d,
+              dbUuid: activatedDb,
             ).readAuthority())?.phase,
             AuthPhase.transitioning,
           );
@@ -1508,7 +1530,7 @@ void main() {
         }
         final native = await client.status();
         expect(native.code, 'Ready');
-        expect(native.data['boundDbUuid'], _d);
+        expect(native.data['boundDbUuid'], activatedDb);
         if (liveContext) {
           expect(sealChecked, isTrue);
           final slot = CreationScopeRecord.decode(await slotFile.readAsString())!;
@@ -1516,12 +1538,12 @@ void main() {
           final envelope = decodeD370OwnerEnvelope(
             jsonDecode(slot['intakeEvidence'] as String),
           );
-          expect(envelope['dbUuid'], _d);
+          expect(envelope['dbUuid'], activatedDb);
           expect((await store.activeContext())?['verified_at'], '2026-11-26T00:01:01.000Z');
         }
         final authority = await AuthCommitFence(
           store: store,
-          dbUuid: _d,
+          dbUuid: activatedDb,
         ).readAuthority();
         expect(authority?.phase, AuthPhase.stable);
         final login = await d422.auth.externalAuthSession();
@@ -1541,7 +1563,7 @@ void main() {
         AuthCommitFenceBindings.businessUnits = null;
         AuthControlWiring.invoker = host.invoke;
         await d422.auth.recheckPreparation();
-        expect((await client.status()).data['boundDbUuid'], _d);
+        expect((await client.status()).data['boundDbUuid'], activatedDb);
         expect(
           (await d422.auth.externalAuthSession())?.loginInstance,
           login?.loginInstance,
@@ -1615,6 +1637,108 @@ void main() {
             );
           }
           await store.setMeta(firstShareConfirmationKey, firstShare);
+        }
+        if (reportedS20) {
+          final key = ownershipUploadKey(activatedDb, D422HostFixture.owner);
+          final control = {
+            'state': 'allowed', 'reason': null, 'inquiry_id': null,
+            'revision': '0', 'blocked_at': null,
+          };
+          await store.setMeta(key, jsonEncode(control));
+          await store.setMeta('$key:snapshot', jsonEncode({
+            'revision': '0', 'exclusions': [], 'reuploads': [],
+          }));
+          await store.setMeta('$key:snapshot_meta', jsonEncode({
+            'at_ms': DateTime.parse(D422HostFixture.at).millisecondsSinceEpoch,
+            'control': '0',
+          }));
+          const originKey = 'sharing_capture_origin_v1';
+          final captureOrigin = d422.s20CaptureOrigin(
+            activatedDb,
+            await store.localDatasetId(),
+          );
+          await store.setMeta(originKey, jsonEncode(captureOrigin));
+          final liveMeta = {
+            for (final row in await store.db.query('meta'))
+              row['key'] as String: row['value'] as String,
+          };
+          expect(liveMeta.length, 2497);
+          expect(liveMeta.keys.where((k) => k.startsWith('raw_receipt:')).length, 2468);
+          expect(liveMeta.keys.where((k) => !k.startsWith('raw_receipt:')), unorderedEquals([
+            'access_denial_revision_v1', 'access_explicit_denial_v1', 'client_notice',
+            'creation_receipt', 'dataset_history', 'db_incarnation', 'fine_estimate_resend_done',
+            'ingest_status', 'last_status_work_at', 'local_dataset_id', 'manifest_scope',
+            'next_revision', D422HostFixture.receiptKey, reconfirmationKey, reconfirmationFenceKey,
+            key, '$key:snapshot', '$key:snapshot_meta', 'progress_report.last',
+            'progress_report.result', 'raw_backfill', 'raw_backfill_pace',
+            'raw_backfill_progress_call', 'raw_backfill_unstick', 'schema_version',
+            originKey, firstShareConfirmationKey, 'v3_activation:${D422HostFixture.owner}/${d422.dataset}',
+            'v3_status:${d422.fingerprint}',
+          ]));
+          final tables = [
+            for (final row in await store.db.rawQuery(
+              "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+            ))
+              row['name'] as String,
+          ];
+          expect(tables, unorderedEquals([
+            'auth_authority', 'auth_transition_preparation', 'context', 'detail_status',
+            'leases', 'meta', 'outbox', 'raw_backfill_items', 'raw_backfill_supplements',
+            'raw_body_blobs', 'rebuild_items', 'rebuild_jobs', 'report_latest',
+            'report_latest_staging', 'schedule_runs', 'server_completed',
+            'source_journal', 'upload_control', 'upload_runs', 'v3_client_state',
+            'v3_source_cursor', 'v3_source_queue',
+          ]));
+          expect(await store.db.query('leases'), isEmpty);
+          final approvalMeta = Map.of(liveMeta);
+          (await resumed.progress()).checkCreationSql(approvalMeta);
+          expect(approvalMeta['db_incarnation'], isNull);
+          LegacyProducerInventory inventory(Map<String, String> meta) =>
+              classifyLegacyProducerRows(
+                meta: meta,
+                knownMeta: liveMeta.containsKey,
+                leases: const [],
+                collectedSql: const {},
+                failedCollectedReads: const {},
+                knownLease: (_) => false,
+              );
+          expect(inventory(liveMeta).sharedAccessEvidence.name, 'present');
+          expect(inventory(approvalMeta).sharedAccessEvidence.name, 'malformed');
+          expect(inventory(liveMeta).writers.neutral.name, 'absent');
+          final requestsBefore = d422.requests.length;
+          final foreignCacheKey = ownershipUploadKey(_d, D422HostFixture.owner);
+          await store.setMeta(foreignCacheKey, jsonEncode(control));
+          await expectLater(
+            gate.refreshReconfirmedWriter(resumed),
+            throwsA(isA<ReconfirmationLocalRejected>().having(
+              (error) => error.reason, 'reason', ReconfirmationLocalFailure.pending,
+            )),
+          );
+          await store.db.delete('meta', where: 'key=?', whereArgs: [foreignCacheKey]);
+          await store.setMeta(key, jsonEncode({...control, 'revision': '1'}));
+          await expectLater(
+            gate.refreshReconfirmedWriter(resumed),
+            throwsA(isA<ReconfirmationLocalRejected>().having(
+              (error) => error.reason, 'reason', ReconfirmationLocalFailure.pending,
+            )),
+          );
+          await store.setMeta(key, jsonEncode(control));
+          await store.setMeta(originKey, jsonEncode({...captureOrigin, 'db_incarnation': _d}));
+          await expectLater(
+            gate.refreshReconfirmedWriter(resumed),
+            throwsA(isA<ReconfirmationLocalRejected>().having(
+              (error) => error.diagnostic, 'diagnostic', ReconfirmationReason.recoveryHistory,
+            )),
+          );
+          await store.setMeta(originKey, jsonEncode({...captureOrigin, 'revocation_revision': 1}));
+          await expectLater(
+            gate.refreshReconfirmedWriter(resumed),
+            throwsA(isA<AuthFenceWait>().having(
+              (error) => error.code, 'code', 'reconfirmation_changed',
+            )),
+          );
+          expect(d422.requests, hasLength(requestsBefore));
+          await store.setMeta(originKey, jsonEncode(captureOrigin));
         }
         final result = await gate.refreshReconfirmedWriter(resumed);
         expect(result.outcome, ReconfirmationOutcome.saved);

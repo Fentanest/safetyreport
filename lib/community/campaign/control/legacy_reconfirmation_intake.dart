@@ -164,6 +164,45 @@ Object _reconfirmationIngestEvidence(String raw) {
   return raw;
 }
 
+/// An activated approval may already have caused the ordinary status reader
+/// to cache the initial, empty ownership snapshot for this exact account.
+/// This cache records no restriction or work and supplies no upload proof.
+Set<String> _initialOwnershipCache(
+  Map<String, String> meta,
+  String database,
+  String owner,
+) {
+  final key = ownershipUploadKey(database, owner);
+  final snapshotKey = '$key:snapshot';
+  final stampKey = '$key:snapshot_meta';
+  final rawControl = meta[key];
+  final rawSnapshot = meta[snapshotKey];
+  final rawStamp = meta[stampKey];
+  if (rawControl == null || rawSnapshot == null || rawStamp == null) {
+    return const {};
+  }
+  try {
+    final control = AccountUploadControl.parse(jsonDecode(rawControl));
+    final snapshot = OwnershipSnapshot.fromStored(jsonDecode(rawSnapshot), null);
+    final stamp = jsonDecode(rawStamp);
+    if (!control.blocked &&
+        control.revision == BigInt.zero &&
+        snapshot.revision == '0' &&
+        snapshot.exclusions.isEmpty &&
+        snapshot.reuploads.isEmpty &&
+        reconfirmationKeys(stamp, {'at_ms', 'control'}) &&
+        stamp is Map &&
+        stamp['at_ms'] is int &&
+        (stamp['at_ms'] as int) >= 0 &&
+        stamp['control'] == '0') {
+      return {key, snapshotKey, stampKey};
+    }
+  } on FormatException {
+    // Invalid cache rows remain an outstanding ownership condition.
+  }
+  return const {};
+}
+
 Never _noReconfirmation([
   ReconfirmationLocalFailure reason = ReconfirmationLocalFailure.evidence,
   ReconfirmationReason? diagnostic,
@@ -575,14 +614,17 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     bool allowActive = false,
     bool allowConfirmed = false,
   }) async {
-    final meta = <String, String>{};
+    final liveMeta = <String, String>{};
     for (final row in await db.query('meta', columns: ['key', 'value'])) {
       final key = row['key'], value = row['value'];
-      if (key is! String || value is! String || meta.containsKey(key)) {
+      if (key is! String || value is! String || liveMeta.containsKey(key)) {
         _noReconfirmation();
       }
-      meta[key] = value;
+      liveMeta[key] = value;
     }
+    // Creation verification projects the new DB identifier back to the
+    // approval's original value. The inventory validates the live rows.
+    final meta = Map.of(liveMeta);
     if (progress != null) {
       if (meta[reconfirmationKey] != progress.record.encoded) {
         _noReconfirmation();
@@ -608,7 +650,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final leaseRows = await readLegacyProducerLeases(db);
     final inventory = await readLegacyProducerRows(
       db,
-      meta: meta,
+      meta: liveMeta,
       tables: tables,
       knownMeta: _knownAdoptionMeta,
       leases: leaseRows,
@@ -711,6 +753,11 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         _noReconfirmation(ReconfirmationLocalFailure.pending);
       }
     }
+    final hasActivatedLogin =
+        progress?.activated == true && login.tag != null && pendingTag == null;
+    final initialOwnershipCache = hasActivatedLogin && database != null
+        ? _initialOwnershipCache(meta, database, login.owner)
+        : const <String>{};
     if (meta.keys.any(
           (key) =>
               const {
@@ -725,7 +772,8 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
                 'control_creation_v1',
                 'client_upgrade_required',
               }.contains(key) ||
-              key.startsWith('ownership_upload:') ||
+              (key.startsWith('ownership_upload:') &&
+                  !initialOwnershipCache.contains(key)) ||
               key.startsWith('pc_import_current:') ||
               key.startsWith('deletion_pending:'),
         ) ||
@@ -877,18 +925,28 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       _noReconfirmation();
     }
     final captureOrigin = meta['sharing_capture_origin_v1'];
+    Map<String, Object?>? activatedCaptureOrigin;
     if (captureOrigin != null) {
-      final origin = LocalCaptureOrigin.tryParse(jsonDecode(captureOrigin));
+      final raw = jsonDecode(captureOrigin);
+      final origin = LocalCaptureOrigin.tryParse(raw);
+      final matchesActivatedDb = hasActivatedLogin &&
+          database != null &&
+          origin?.dbIncarnation == database &&
+          origin?.contributorFingerprint == fp &&
+          raw is Map<String, dynamic>;
       if (origin == null ||
           !origin.isKnownGrant ||
           origin.ownerId != login.owner ||
           origin.consentGrantId != grant ||
           origin.datasetKey != dataset ||
           origin.localDatasetId != local ||
-          origin.dbIncarnation != incarnation ||
+          (origin.dbIncarnation != incarnation && !matchesActivatedDb) ||
           (origin.connectionId != null && origin.connectionId != connection) ||
           (origin.writerEpoch != null && origin.writerEpoch != epoch)) {
         _noReconfirmation(ReconfirmationLocalFailure.pending);
+      }
+      if (matchesActivatedDb) {
+        activatedCaptureOrigin = raw as Map<String, Object?>;
       }
     }
     if (meta.keys
@@ -946,6 +1004,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final baselineMeta = {
       for (final entry in meta.entries)
         if (entry.key != reconfirmationKey &&
+            !initialOwnershipCache.contains(entry.key) &&
             !entry.key.startsWith('cloud_availability:'))
           entry.key: entry.value,
     };
@@ -988,14 +1047,6 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
           ) &&
           start.revocation == await readStoredRevocationRevision(db);
     }
-    final operationalMeta = {
-      for (final entry in baselineMeta.entries)
-        if (!_reconfirmationOperationalMeta.contains(entry.key) &&
-            !(entry.key == firstShareConfirmationKey && savedStartForSameScope))
-          entry.key: entry.key == 'ingest_status'
-              ? _reconfirmationIngestEvidence(entry.value)
-              : entry.value,
-    };
     final operationalLeases = [
       for (final row in baselineLeases)
         if (row['name'] != 'upload') row,
@@ -1010,15 +1061,78 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
       journal,
       leases,
     ]);
-    Map<String, Object> noticeProjection(String? version) => {
-      for (final entry in operationalMeta.entries)
-        if (!_reconfirmationNoticeTelemetry(
-          entry.key,
-          baselineMeta[entry.key]!,
-          appVersion: version,
-        ))
-          entry.key: entry.value,
-    };
+    ({
+      String current,
+      String? previousNotice,
+      String? previous,
+      String? legacy,
+    }) compareSql(Map<String, String> baseline) {
+      final operationalMeta = {
+        for (final entry in baseline.entries)
+          if (!_reconfirmationOperationalMeta.contains(entry.key) &&
+              !(entry.key == firstShareConfirmationKey && savedStartForSameScope))
+            entry.key: entry.key == 'ingest_status'
+                ? _reconfirmationIngestEvidence(entry.value)
+                : entry.value,
+      };
+      Map<String, Object> noticeProjection(String? version) => {
+        for (final entry in operationalMeta.entries)
+          if (!_reconfirmationNoticeTelemetry(
+            entry.key,
+            baseline[entry.key]!,
+            appVersion: version,
+          ))
+            entry.key: entry.value,
+      };
+      final retained = meta.containsKey(reconfirmationKey);
+      return (
+        current: digest(noticeProjection(AppVersion.value), operationalLeases),
+        // Preserve exact older comparison forms for retained approvals.
+        previousNotice: retained
+            ? digest(noticeProjection(null), operationalLeases)
+            : null,
+        previous: retained ? digest(operationalMeta, operationalLeases) : null,
+        legacy: retained ? digest(baseline, baselineLeases) : null,
+      );
+    }
+
+    var sql = compareSql(baselineMeta);
+    if (activatedCaptureOrigin case final origin?) {
+      const originKey = 'sharing_capture_origin_v1';
+      final sealedSql = (progress!.record.fields['baseline'] as Map)['sql'];
+      // The ordinary writer can fill in a missing D, or create its complete
+      // origin at revision zero. Each interpretation must reproduce the
+      // exact sealed snapshot. No stored row or signed field is rewritten.
+      final canBeFirstOrigin =
+          reconfirmationKeys(origin, {
+            'grant_id', 'owner_id', 'dataset_key', 'local_dataset_id',
+            'db_incarnation', 'revocation_revision', 'recorded_at',
+            'contributor_fingerprint', 'connection_id', 'writer_epoch',
+          }) &&
+          origin['revocation_revision'] == 0 &&
+          origin['connection_id'] == connection &&
+          origin['writer_epoch'] == epoch &&
+          (origin['recorded_at'] as String).length == 24;
+      for (final compare in [
+        () => sql,
+        if (canBeFirstOrigin)
+          () => compareSql({...baselineMeta}..remove(originKey)),
+        if (incarnation == null)
+          () => compareSql({
+            ...baselineMeta,
+            originKey: jsonEncode({...origin, 'db_incarnation': null}),
+          }),
+      ]) {
+        final candidate = compare();
+        if ([
+          candidate.current, candidate.previousNotice,
+          candidate.previous, candidate.legacy,
+        ].contains(sealedSql)) {
+          sql = candidate;
+          break;
+        }
+      }
+    }
     return ReconfirmationSqlSnapshot._(
       binding: (
         owner: login.owner,
@@ -1049,17 +1163,10 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
         'source_generation': rawSource,
         'journal': reconfirmationDigest('journal', row),
       },
-      digest: digest(noticeProjection(AppVersion.value), operationalLeases),
-      // Older projections remain available for exact sealed comparisons.
-      previousNoticeDigest: meta.containsKey(reconfirmationKey)
-          ? digest(noticeProjection(null), operationalLeases)
-          : null,
-      previousDigest: meta.containsKey(reconfirmationKey)
-          ? digest(operationalMeta, operationalLeases)
-          : null,
-      legacyDigest: meta.containsKey(reconfirmationKey)
-          ? digest(baselineMeta, baselineLeases)
-          : null,
+      digest: sql.current,
+      previousNoticeDigest: sql.previousNotice,
+      previousDigest: sql.previous,
+      legacyDigest: sql.legacy,
       approval: meta[reconfirmationKey],
       denialReason: denialReason!,
       loginTransitionPending: pendingTag != null,

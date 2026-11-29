@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
+import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/capture/raw_ingest.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
@@ -18,6 +19,8 @@ import 'package:safetyreport/services/raw_detail.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
@@ -388,6 +391,104 @@ class D422HostFixture {
     );
     await LocalDbService.closeDb();
   }
+
+  // DEVICE-B3-META-neon.md provides the stored key set and field shapes,
+  // but never the original values. Keep this cohort separate from the small
+  // protocol fixtures. The host still uploads just one representative report.
+  Future<void> seedS20MetaBeforeApproval(CommunityStore store) async {
+    for (final sql in backfillSchema) {
+      await store.db.execute(sql);
+    }
+    final local = await store.localDatasetId();
+    await SqlV3State(store.db, namespace).initialize();
+    await V3SourceQueue(
+      store.db,
+      namespace,
+      current: (_) async => true,
+    ).initialize();
+    final now = DateTime.parse(at).add(const Duration(microseconds: 123456));
+    await store.transaction((tx) async {
+      final batch = tx.batch();
+      for (final item in {
+        'client_notice': jsonEncode({
+          'level': 'info',
+          'message': 'fixture notice',
+          'min_version': <String, Object?>{},
+          'url': <String, Object?>{},
+          'deadline': null,
+        }),
+        'fine_estimate_resend_done': 'fixture-version',
+        'ingest_status': jsonEncode({'ingest': {'raw_policy_version': 'v3'}}),
+        'last_status_work_at': now.toIso8601String(),
+        'manifest_scope': '$dataset:5',
+        'next_revision': '2469',
+        'progress_report.last': jsonEncode({'at': at, 'blocks': <Object?>[]}),
+        'progress_report.result': jsonEncode({
+          'at': now.millisecondsSinceEpoch,
+          'status': 'skipped',
+          'detail': 'fixture',
+        }),
+        'raw_backfill': jsonEncode({
+          'run_id': '$at-fixture',
+          'state': 'holds',
+          'phase': 'finish',
+          'reason': null,
+          'contract': 3,
+          'dataset_key': dataset,
+          'contributor_fingerprint': fingerprint,
+          'local_dataset_id': local,
+          'connection_id': connection,
+          'consent_grant_id': grant,
+          'writer_epoch': 5,
+          'cursor': null,
+          'listing_complete': true,
+          'parser_target': 'fixture',
+          'next_attempt_at': null,
+          'run_started_at': 0,
+          'updated_at': 0,
+          'stats': <String, int>{},
+          'failure_counts': <String, int>{},
+          'failures': <String, Object?>{},
+          'holds': <String, Object?>{},
+          'transient_failures': 0,
+        }),
+        'raw_backfill_pace': jsonEncode({'day': '2026-11-26', 'fg': 1, 'bg': 2}),
+        'raw_backfill_progress_call': jsonEncode({
+          'day': '2026-11-26',
+          'at': now.millisecondsSinceEpoch ~/ 1000,
+          'key': jsonEncode(['holds', 'finish', null, 'ok', false, false, true]),
+        }),
+        'v3_status:$fingerprint': jsonEncode({
+          'context': await store.context(tx),
+          'counts': {'acked': 2468},
+          'acked_at': at,
+          'next_retry_at': null,
+        }),
+      }.entries) {
+        batch.insert('meta', {
+          'key': item.key,
+          'value': item.value,
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      }
+      for (var i = 0; i < 2468; i++) {
+        batch.insert('meta', {'key': 'raw_receipt:${newUuidV4()}', 'value': 'stored'});
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  Map<String, Object?> s20CaptureOrigin(String? database, String local) => {
+    'grant_id': grant,
+    'owner_id': owner,
+    'dataset_key': dataset,
+    'local_dataset_id': local,
+    'db_incarnation': database,
+    'revocation_revision': 0,
+    'recorded_at': at,
+    'contributor_fingerprint': fingerprint,
+    'connection_id': connection,
+    'writer_epoch': 5,
+  };
 
   Future<void> uploadRetainedSource(
     CommunityStore store,
