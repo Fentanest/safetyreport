@@ -221,6 +221,7 @@ Future<void> _mainWithoutWorkLog() async {
   await UpdateRequirement.load();
   if (communityStore != null) await UploadPause.read(communityStore);
   reportProvider.officialAccountNeedsReset = gate.officialAccountNeedsReset;
+  reportProvider.readOfficialAccountNeedsReset = gate.readOfficialAccountNeedsReset;
   reportProvider.releaseOfficialAccount = gate.releaseOfficialAccount;
   // 초기화 크롤링이 필요하거나 진행 중이면 일반 동기화(수동·공유 대기열 처리)를 시작하지 않는다(PC 크롤 시작 409 와 같음).
   // 초기화 화면보다 먼저 도는 게이트 통과 직후 처리도 여기서 막힌다.
@@ -241,7 +242,9 @@ Future<void> _mainWithoutWorkLog() async {
   };
   // 서버 연결은 루트에서 PC 버전 3 이상을 확인한 뒤 시작한다.
   // 모드 전환(Client·데모 → Standalone 등) 뒤에는 그 기기 DB 의 주인을 다시 확인한다.
-  reportProvider.addListener(gate.onAppModeChanged);
+  reportProvider.addListener(() => gate.onAppModeChanged(
+    reauthenticatedGeneration: reportProvider.reauthenticatedAccountEpoch,
+  ));
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   if (communityStore != null) {

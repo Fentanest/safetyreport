@@ -2294,6 +2294,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
     return kakaoId;
   }
 
+  /// Read-only bearer for a same-account settings check. Failure here does
+  /// not refresh or retire the shared session.
+  Future<String?> readCurrentAccessToken() async {
+    AuthCommitFence.requireOutsideSql();
+    final session = await _readSessionStrict();
+    if (!config.isConfigured || session == null || !session.isActive ||
+        !session.expiresAt.isAfter(_now()) || _hasForeignIssuer(session)) {
+      return null;
+    }
+    return session.accessToken;
+  }
+
   /// 유효한 access token. 60초 안에 만료되면 갱신한다(동시 호출은 갱신 한 번).
   ///
   /// 백그라운드 isolate 에서도 보안 저장소를 읽어 쓸 수 있다. 다만 세션이 있다고 해서

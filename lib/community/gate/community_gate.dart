@@ -1711,7 +1711,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 로컬 철회·로그아웃·401/403 수신 뒤 status 를 다시 받기 전까지 진입 불가.
   void invalidate(String reason) => unawaited(_invalidate(reason));
 
-  Future<void> _invalidate(String reason, {bool sharingOnly = false}) {
+  Future<void> _invalidate(
+    String reason, {
+    bool sharingOnly = false,
+    bool deactivateContext = true,
+  }) {
     StatusReadCache.shared.invalidate();
     if (!sharingOnly) _personalAllowed = false;
     if (reason == 'writer_superseded' || reason == 'connection_superseded') {
@@ -1724,20 +1728,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _localAllowed = false;
     _invalidated = true;
     _passedMode = null;
-    _apply(
-      evaluateGate(
-        config: configStatus(),
-        session: sessionStatus(),
-        status: _lastStatus?.toGateInput(),
-        ageSeconds: _ageSeconds(),
-        invalidated: true,
-      ),
+    final next = evaluateGate(
+      config: configStatus(),
+      session: sessionStatus(),
+      status: _lastStatus?.toGateInput(),
+      ageSeconds: _ageSeconds(),
+      invalidated: true,
     );
+    if (!deactivateContext) {
+      // A local settings save invalidates the in-memory check while retaining
+      // the durable gate cache and its denial for other engines.
+      _state = next;
+      return Future<void>.value();
+    }
+    _apply(next);
     return _deactivate(reason);
   }
 
   /// 실행 모드(Standalone·데모·Client)가 바뀌었을 수 있을 때(`ReportProvider` 변경 알림). 바뀌었으면 검사 중 화면을 보이고 다시 확인한다.
-  void onAppModeChanged() {
+  void onAppModeChanged({int? reauthenticatedGeneration}) {
     final modeChanged = _observedAppMode != appMode;
     _observedAppMode = appMode;
     // Client 계정 잠금은 그 모드·서버 범위의 판정이다: 모드가 바뀌면 버리고, 서버 주소·키가 바뀌었으면 버린다(R1-5).
@@ -1745,9 +1754,21 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     unawaited(_revalidateClientAccountLock());
     if (modeChanged && appMode != 'demo') startPolling();
     final generation = _datasetGeneration?.call();
-    final changed = generation != _observedDatasetGeneration;
+    final previousGeneration = _observedDatasetGeneration;
+    final changed = generation != previousGeneration;
     _observedDatasetGeneration = generation;
     if (changed) _changingOfficialAccount = false;
+    if (!modeChanged && changed && generation == reauthenticatedGeneration &&
+        previousGeneration != null && generation == previousGeneration + 1) {
+      _authGen++;
+      _captureOriginConfirmation = null;
+      unawaited(_invalidate('same_official_account',
+          sharingOnly: true, deactivateContext: false));
+      // The previous shared proof is not current for the new settings
+      // generation. A later normal check can read it again.
+      unawaited(refreshPersonal());
+      return;
+    }
     final passed = _passedMode;
     if (!changed && !modeChanged && (passed == null || passed == appMode)) {
       return;
@@ -2052,6 +2073,33 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     );
   }
 
+  Future<bool> readOfficialAccountNeedsReset(String username) async {
+    final generation = _authGen;
+    final mode = appMode;
+    final token = await _auth.readCurrentAccessToken();
+    final connection = (await _readStoredConnection())?['connection_id'];
+    if (token == null || connection is! String || connection.isEmpty) {
+      throw const AuthFenceWait('official_account_unverified');
+    }
+    _assertCurrent(generation, mode);
+    final status = await _client().status(
+      accessToken: token, connectionId: connection, liveConnectionProof: true,
+    );
+    _assertCurrent(generation, mode);
+    return _statusRequiresReset(status, username);
+  }
+
+  bool _statusRequiresReset(CommunityAccountStatus status, String username) {
+    if (status.hasOfficialAccount && !status.officialAccountValid) {
+      throw const CommunityAccountError(
+        code: 'invalid_response',
+        message: '서버의 계정 정보를 확인하지 못했어요. 다시 시도해 주세요.',
+      );
+    }
+    return status.officialDatasetKey != null &&
+        status.officialDatasetKey != datasetKeyForOfficialId(username);
+  }
+
   /// 로그인한 후보 ID를 새 설정으로 저장하기 전 확인한다. 아직 connections를 만들지 않는다.
   Future<bool> officialAccountNeedsReset(String username) async {
     final generation = _authGen;
@@ -2089,14 +2137,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         status = await client.status(accessToken: next);
       }
       _assertCurrent(generation, mode);
-      if (status.hasOfficialAccount && !status.officialAccountValid) {
-        throw const CommunityAccountError(
-          code: 'invalid_response',
-          message: '서버의 계정 정보를 확인하지 못했어요. 다시 시도해 주세요.',
-        );
-      }
-      return status.officialDatasetKey != null &&
-          status.officialDatasetKey != datasetKeyForOfficialId(username);
+      return _statusRequiresReset(status, username);
     } on CommunityAccountError catch (e) {
       if (e.serviceUnavailable) {
         await _cloudUnavailable(

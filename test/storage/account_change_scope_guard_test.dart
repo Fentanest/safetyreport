@@ -19,7 +19,8 @@ import 'package:safetyreport/community/campaign/control/legacy_owner_scope.dart'
 import 'package:safetyreport/community/campaign/control/legacy_producer_inventory.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/community_wiring.dart';
-import 'package:safetyreport/community/gate/gate_state.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -27,6 +28,8 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -100,8 +103,8 @@ void main() {
     dir.deleteSync(recursive: true);
   });
 
-  Future<void> writeStableAuthRow() async {
-    final community = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+  Future<void> writeStableAuthRow({CommunityStore? store}) async {
+    final community = store ?? await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     try {
       await community.db.execute('''CREATE TABLE IF NOT EXISTS auth_authority(
         id INTEGER PRIMARY KEY CHECK(id=1),format_version INTEGER NOT NULL,
@@ -128,7 +131,7 @@ void main() {
       });
       await community.setMeta('db_incarnation', 'test-incarnation');
     } finally {
-      await CommunityStore.closeForTest(community.path);
+      if (store == null) await CommunityStore.closeForTest(community.path);
     }
   }
 
@@ -306,6 +309,317 @@ void main() {
       );
     },
   );
+
+  group('authenticated same account settings save', () {
+    const account = 'same-account';
+    const member = '910001';
+    const owner = '550e8400-e29b-41d4-a716-446655440000';
+    const epoch = 'official-session';
+    late ReportProvider provider;
+    late CommunityStore store;
+    late CommunityGate gate;
+    late SharedPreferences prefs;
+    final config = CommunityAuthConfig.validate(url: 'https://fixture.example', key: 'fixture');
+
+    Future<void> open({bool knownAccount = true, bool legacySession = true,
+        bool pendingScopes = true}) async {
+      final oldAuth = CommunityAuthService.instance;
+      addTearDown(() => CommunityAuthService.instance = oldAuth);
+      final dataset = datasetKeyForOfficialId(account);
+      final namespace = projectNamespace(config.supabaseUrl);
+      final fingerprint = normalContributor(owner);
+      void installSession(bool legacy) {
+        CommunityAuthService.instance = _LegacySessionFixture(
+          SharedSessionInspection(
+            kind: legacy ? SharedSessionKind.legacy : SharedSessionKind.absent,
+            sourceStamp: legacy ? 'legacy-session' : 'no-session',
+            ownerId: legacy ? owner : null,
+            kakaoMemberId: legacy ? member : null,
+            projectNamespace: legacy ? namespace : null,
+            history: [
+              SharedHistoryEvidence(
+                accountFingerprint: fingerprint, localMemberId: member,
+                datasetKey: dataset, grantId: 'fixture-grant',
+              ),
+            ],
+          ), config,
+        );
+      }
+      installSession(true);
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        if (knownAccount) AppPrefsKeys.standaloneUsername: account,
+        AppPrefsKeys.officialSessionEpoch: epoch,
+        AppPrefsKeys.sharingSelected: true,
+        'native_config_generation': 7,
+        accessRevisionKey: '10',
+        processingIdentityKey: '{"fixture":"retained"}',
+        'community_gate_cache_v1': '{"state":"reauth_required","verified_at":1}',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        StandaloneAuthService.sessionStorageKey: const OfficialSession(
+          token: 'fixture-official', username: account, epoch: epoch,
+          cookies: {'JSESSIONID': 'session'},
+        ).encode(),
+      });
+      prefs = await SharedPreferences.getInstance();
+      SharingScope.install(SharingStatusService(
+        serverCheck: () async => fail('unexpected sharing status check'),
+      ));
+      addTearDown(SharingScope.resetForTest);
+      provider = ReportProvider();
+      addTearDown(provider.dispose);
+      await provider.init();
+      await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, member);
+      await (await LocalDbService.db).insert(
+        'reports', {'ID': 'retained', '신고내용': '개인 자료 보존'},
+      );
+      store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      await store.db.delete('meta', where: "key LIKE 'official_account_change_receipt:%'");
+      await store.setMeta('access_denial_revision_v1', '8');
+      await store.setMeta('sharing_capture_origin_v1', '{"fixture":"retained"}');
+      addTearDown(() => CommunityStore.closeForTest(store.path));
+      final epochs = pendingScopes ? [314, 315] : [315];
+      for (final writerEpoch in epochs) {
+        await store.setContext({
+          'contributor_fingerprint': fingerprint, 'dataset_key': dataset,
+          'connection_id': 'fixture-connection', 'consent_grant_id': 'fixture-grant',
+          'writer_epoch': writerEpoch,
+        });
+        if (pendingScopes) {
+          await LocalDbService.prepareOfficialAccountChange(
+            scopeRoot: '${dir.path}/scope', resetRequired: false, targetUsername: account,
+            scopeReader: (store) => CommunityWiring.sharedScopeReaderFor(
+              store, readLocal: LocalDbService.readLocalSharedEvidence,
+            ),
+          );
+        }
+      }
+      await store.deactivateContext('gate:writer_superseded');
+      installSession(legacySession);
+      gate = CommunityGate(
+        auth: CommunityAuthService.instance,
+        store: store,
+        configStatus: () => 'ok',
+        appMode: () => provider.appMode.name,
+        officialAccountId: () async => provider.standaloneUsername,
+        datasetGeneration: () => provider.accountConfigEpoch,
+      );
+      provider.officialAccountNeedsReset = (_) async => fail('unexpected reset query');
+      provider.readOfficialAccountNeedsReset = (_) async => fail('unexpected read-only reset query');
+      provider.releaseOfficialAccount = ({guard}) async => fail('unexpected release');
+      void listener() => gate.onAppModeChanged(
+        reauthenticatedGeneration: provider.reauthenticatedAccountEpoch,
+      );
+      provider.addListener(listener);
+      addTearDown(() {
+        provider.removeListener(listener);
+        gate.dispose();
+      });
+    }
+
+    Future<void> activateSharingSession() async {
+      const tag = 'a93e277c-3385-49d4-9f87-d6ea5dae22b8';
+      await writeStableAuthRow(store: store);
+      await store.db.update('auth_authority', {'owner_id': owner, 'login_instance': tag});
+      await store.db.update('context', {'state': 'active', 'inactive_reason': null});
+      CommunityAuthService.instance = _LegacySessionFixture(
+        SharedSessionInspection(
+          kind: SharedSessionKind.usable, sourceStamp: 'active-session',
+          ownerId: owner, loginInstance: tag, kakaoMemberId: member,
+          projectNamespace: projectNamespace(config.supabaseUrl),
+        ), config,
+      );
+    }
+
+    Future<List<Object?>> snapshot() async => [
+      await store.db.query('meta', orderBy: 'key'),
+      await store.context(),
+      await (await LocalDbService.db).query('reports'),
+      prefs.getString(accessRevisionKey),
+      prefs.getString(processingIdentityKey),
+      prefs.getString('community_gate_cache_v1'),
+    ];
+
+    Future<void> save({String username = account, Future<bool> Function()? confirm}) =>
+        provider.setStandaloneConfig(username, phoneNumber: '010-0000-0000',
+            confirmAccountReset: confirm);
+
+    for (final legacy in [true, false]) {
+      test('repeated settings login keeps two retained scopes and receipts (legacy=$legacy)', () async {
+        await open(legacySession: legacy);
+        final before = await snapshot();
+        final originalFence = jsonDecode((await store.meta(sharedScopeChangeRecordKey))!) as Map;
+        expect(originalFence['remote_scopes'], hasLength(2));
+        expect(await store.db.query('meta', where: "key LIKE 'official_account_change_receipt:%'"), hasLength(2));
+        expect(await store.meta('access_denial_revision_v1'), '10');
+        for (final revision in [8, 9]) {
+          await save(username: '  SAME-ACCOUNT  ');
+          await gate.idleForTest();
+          await gate.refreshPersonal();
+          await gate.persistForBackground();
+          expect(await snapshot(), before);
+          expect(prefs.getInt('native_config_generation'), revision);
+          expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), '01000000000');
+          expect(provider.standaloneUsername, account);
+          expect(provider.reauthenticatedAccountEpoch, provider.accountConfigEpoch);
+          expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
+        }
+      });
+    }
+
+    test('same normalized ID accepts the newly authenticated spelling', () async {
+      await open();
+      const authenticatedId = 'SAME-ACCOUNT';
+      await const FlutterSecureStorage().write(
+        key: StandaloneAuthService.sessionStorageKey,
+        value: const OfficialSession(
+          token: 'new-login', username: authenticatedId, epoch: epoch,
+          cookies: {'JSESSIONID': 'session'},
+        ).encode(),
+      );
+      final before = await snapshot();
+      await save(username: authenticatedId);
+      expect(await snapshot(), before);
+      expect(provider.standaloneUsername, authenticatedId);
+      expect((await StandaloneAuthService.storedSession())?.username, authenticatedId);
+    });
+
+    test('same settings login without retained scopes writes no fence or receipt', () async {
+      await open(pendingScopes: false);
+      final before = await snapshot();
+      await save();
+      expect(await snapshot(), before);
+      expect(await store.meta(sharedScopeChangeRecordKey), isNull);
+      expect(await store.db.query('meta', where: "key LIKE 'official_account_change_receipt:%'"), isEmpty);
+      expect(prefs.getInt('native_config_generation'), 8);
+    });
+
+    test('missing previous official ID and retained sharing state hold before writing', () async {
+      await open(knownAccount: false);
+      await activateSharingSession();
+      final before = await snapshot();
+      await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+      expect(prefs.getString(AppPrefsKeys.standaloneUsername), isNull);
+    });
+
+    test('current tagged session uses only the read-only remote check for the same account', () async {
+      await open();
+      await activateSharingSession();
+      final before = await snapshot();
+      var checks = 0;
+      provider.readOfficialAccountNeedsReset = (id) async {
+        expect(id, account);
+        if (++checks == 1) throw StateError('status unavailable');
+        return false;
+      };
+      await expectLater(save(), throwsStateError);
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+      await save();
+      await gate.persistForBackground();
+      expect(checks, 2);
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 8);
+    });
+
+    test('different official ID retains the real change confirmation', () async {
+      await open();
+      final before = await snapshot();
+      var asked = false;
+      await expectLater(save(username: 'different-account', confirm: () async {
+        asked = true;
+        return false;
+      }), throwsA(isA<ForeignDatabaseException>()));
+      expect(asked, isTrue);
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+    });
+
+    test('missing official authentication holds the same account save', () async {
+      await open();
+      await const FlutterSecureStorage().delete(key: StandaloneAuthService.sessionStorageKey);
+      final before = await snapshot();
+      await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+    });
+
+    test('unfinished personal phase remains in recovery instead of saving settings', () async {
+      await open();
+      await LocalDbService.setMeta(LocalDbService.officialChangePendingKey, 'true');
+      final before = await snapshot();
+      await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+      expect(await snapshot(), before);
+      expect(await LocalDbService.getMeta(LocalDbService.officialChangePendingKey), 'true');
+      expect(prefs.getInt('native_config_generation'), 7);
+    });
+
+    test('completed different target still asks for real account change', () async {
+      await open();
+      final phase = jsonEncode({
+        'v': 1, 'stage': 'completed',
+        'owner': member, 'fingerprint': 'fixture', 'connected_at': 'fixture',
+        'target': sha256.convert(utf8.encode('other-target')).toString(),
+        'operation_id': 'fixture', 'receipt_key': 'fixture',
+        'receipt_owner': 'fixture', 'receipt_generation': '0',
+        'backup': '${dir.path}/fixture-backup.db',
+        'from_dataset': 'other', 'to_dataset': await store.localDatasetId(),
+      });
+      await LocalDbService.setMeta(LocalDbService.officialChangePhaseKey, phase);
+      final before = await snapshot();
+      var asked = false;
+      await expectLater(save(confirm: () async {
+        asked = true;
+        return false;
+      }), throwsA(isA<ForeignDatabaseException>()));
+      expect(asked, isTrue);
+      expect(await snapshot(), before);
+      expect(await LocalDbService.getMeta(LocalDbService.officialChangePhaseKey), phase);
+      expect(prefs.getInt('native_config_generation'), 7);
+    });
+
+    test('different personal owner refuses the same account save without writing', () async {
+      await open();
+      LocalDbService.currentKakaoId = () async => '910002';
+      final before = await snapshot();
+      await expectLater(save(), throwsA(isA<ForeignDatabaseException>()));
+      expect(await snapshot(), before);
+      expect(prefs.getInt('native_config_generation'), 7);
+      expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), isNull);
+    });
+
+    for (final exchange in [false, true]) {
+      test('change under the account admission refuses settings writes (exchange=$exchange)', () async {
+        await open();
+        final before = await snapshot();
+        final marker = File('${await LocalDbService.getDbPath()}.exchange.json.tmp');
+        addTearDown(() async {
+          if (await marker.exists()) await marker.delete();
+        });
+        var changed = false;
+        LocalDbService.currentKakaoId = () async {
+          if (!changed && AccountChangeGuard.current != null) {
+            changed = true;
+            if (exchange) {
+              await marker.writeAsString('{}');
+            } else {
+              await prefs.setInt('native_config_generation', 9);
+            }
+          }
+          return member;
+        };
+        await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+        expect(changed, isTrue);
+        if (exchange) await marker.delete();
+        expect(await snapshot(), before);
+        expect(prefs.getInt('native_config_generation'), exchange ? 7 : 9);
+        expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), isNull);
+      });
+    }
+  });
 
   test('v1 shared scope and receipt cannot attest the official reset intent', () async {
     const username = 'fixture-account-b';

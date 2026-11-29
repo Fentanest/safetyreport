@@ -160,6 +160,7 @@ class _CutReapprovalPrefs extends InMemorySharedPreferencesStore {
 
   final bool afterWrite;
   bool armed = true;
+  void Function()? afterPublication;
 
   @override
   Future<bool> setValue(String type, String key, Object value) async {
@@ -168,7 +169,11 @@ class _CutReapprovalPrefs extends InMemorySharedPreferencesStore {
       if (afterWrite) await super.setValue(type, key, value);
       throw StateError('fixture interrupted during access publication');
     }
-    return super.setValue(type, key, value);
+    final saved = await super.setValue(type, key, value);
+    if (saved && key == 'flutter.$processingIdentityKey') {
+      afterPublication?.call();
+    }
+    return saved;
   }
 }
 
@@ -2108,6 +2113,7 @@ void main() {
           expect(d422.requests, hasLength(noRequests));
           expect(prefs.getString(processingIdentityKey), oldProof);
           for (final (enable, disable, outcome) in [
+            (() => d422.statusForbidden = true, () => d422.statusForbidden = false, ReconfirmationOutcome.account),
             (() => d422.currentSessionBound = false, () => d422.currentSessionBound = true, ReconfirmationOutcome.device),
             (() => d422.otherDevice = true, () => d422.otherDevice = false, ReconfirmationOutcome.device),
             (() => d422.consentRevoked = true, () => d422.consentRevoked = false, ReconfirmationOutcome.consent),
@@ -2240,6 +2246,22 @@ void main() {
           expect(prefs.getString(processingIdentityKey), beforeRace);
           expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
           expect(await store.meta(reapprovalProgressKey), isNull);
+          expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+
+          final closing = await confirmationFlow.candidate();
+          expect(closing?.isPostBindReapproval, isTrue);
+          var screenCurrent = true;
+          cut.afterPublication = () => screenCurrent = false;
+          final closed = await reapprove(closing!, viewCurrent: () => screenCurrent);
+          cut.afterPublication = null;
+          expect(closed.outcome, ReconfirmationOutcome.changed);
+          expect(screenCurrent, isFalse);
+          await prefs.reload();
+          final published = AccessEvidence.decode(prefs.getString(processingIdentityKey));
+          expect(published?['reconfirmation_denial'],
+              await store.meta('access_denial_revision_v1'));
+          expect(await store.meta('access_explicit_denial_v1'), 'kakao_required');
+          expect(await store.meta(reapprovalProgressKey), isNotNull);
           expect(await hasReconfirmedAccess(store, approval.record), isFalse);
           expect(await pin.readAsBytes(), original);
           expect(await slotFile.readAsBytes(), creationBefore);
@@ -2472,13 +2494,23 @@ void main() {
         timeout: timeout,
       );
     } else if (liveContext && !continueInPlace) {
-      testWidgets(name, (tester) async {
+      Future<void> widgetFlow(WidgetTester tester) async {
         try {
           await tester.runAsync(() => run(tester));
         } finally {
           debugDefaultTargetPlatformOverride = null;
         }
-      }, timeout: timeout);
+      }
+
+      if (reportedS20 && !promotedCaptureOrigin) {
+        testWidgets(
+          'D422 S20 live context keeps the pin and D across a new process',
+          widgetFlow,
+          timeout: timeout,
+        );
+      } else {
+        testWidgets(name, widgetFlow, timeout: timeout);
+      }
     } else {
       test(name, run, timeout: timeout);
     }

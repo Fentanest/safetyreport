@@ -100,6 +100,7 @@ class D422HostFixture {
     storage: storage,
   );
   bool otherDevice = false;
+  bool statusForbidden = false;
   bool currentSessionBound = true;
   bool consentRevoked = false;
   bool ownershipBlocked = false;
@@ -128,6 +129,9 @@ class D422HostFixture {
     expect(request.headers['cache-control'], 'no-cache, no-store');
     expect(jsonDecode(request.body)['connection_id'], connection);
     await onStatus?.call();
+    if (statusForbidden) {
+      return http.Response('{"code":"kakao_required"}', 403);
+    }
     return http.Response(
       jsonEncode({
         'protocol': 1,

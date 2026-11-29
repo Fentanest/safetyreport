@@ -324,7 +324,7 @@
     "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider._hasStoredOfficialSession#reach-catch#0#b584047e22c5",
+    "id": "lib/providers/report_provider.dart#ReportProvider._hasStoredOfficialSession#reach-catch#0#a39f30514edd",
     "disposition": "reviewed_owner",
     "reason": "로컬 보호 저장소를 읽을 수 없으면 같은 계정이라고 확인할 수 없다. 호출부가 후보를 정리하고 원래 계정 준비 오류를 다시 던진다.",
     "owner": "ReportProvider._hasStoredOfficialSession",
@@ -332,10 +332,10 @@
     "test": "failed preparation clears another account session"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider.prepareStandaloneAccount#reach-catch#0#508b090b819b",
+    "id": "lib/providers/report_provider.dart#ReportProvider._prepareStandaloneAccount#reach-catch#0#3f3616d9f626",
     "disposition": "reviewed_owner",
     "reason": "계정 준비 실패를 다시 던진다. 설정과 저장된 세션이 같은 계정을 가리킬 때만 세션을 보존하고, 나머지 후보 자격은 정리한다.",
-    "owner": "ReportProvider.prepareStandaloneAccount",
+    "owner": "ReportProvider._prepareStandaloneAccount",
     "testFile": "test/storage/official_account_binding_test.dart",
     "test": "failed preparation preserves the configured account session",
     "testFile2": "test/storage/official_account_binding_test.dart",
@@ -2278,15 +2278,23 @@
     "disposition": "reviewed_owner",
     "reason": "후속 접근 재승인에서 401·403은 계정 안내로, 서비스 장애는 확인 대기로 올린다. 기존 세션과 연결은 그대로 둔다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",
-    "testFile": "test/community/reconfirmation/view_test.dart",
-    "test": "same connection reapproval needs an explicit click and shows retry code"
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
     "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#1#2207b1e78606",
     "disposition": "reviewed_owner",
     "reason": "실제 재인증과 지정 연결 상태 확인 실패는 안내로 되돌리고, 세션이나 거절 개정이 달라졌으면 기존 공유는 계속 차단한다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",
-    "testFile": "test/community/reconfirmation/view_test.dart",
-    "test": "same connection reapproval needs an explicit click and shows retry code"
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#4ea107e1ce0a",
+    "disposition": "reviewed_owner",
+    "reason": "동일 계정 설정 저장 뒤 개인 접근을 로컬에서 다시 읽는다. 공유 저장소의 철회나 연결 변경을 실행하지 않는다.",
+    "owner": "CommunityGate.onAppModeChanged",
+    "testFile": "test/storage/account_change_scope_guard_test.dart",
+    "test": "authenticated same account settings save same settings login without retained scopes writes no fence or receipt"
   }
 ]

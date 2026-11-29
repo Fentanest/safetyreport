@@ -704,6 +704,30 @@ class StandaloneAuthService {
     _checkGeneration(generation);
   });
 
+  /// The login result can precede the settings save with a different
+  /// spelling of the same normalized ID. Keep the usual session reader exact.
+  static Future<OfficialSession?> readReauthenticationSession(String account) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (prefs.getString(AppPrefsKeys.appMode) != 'standalone' ||
+        prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
+      return null;
+    }
+    final session = OfficialSession.decode(
+      await _secureStorage.read(key: sessionStorageKey),
+    );
+    if (session == null ||
+        !session.ready ||
+        !session.cookieLive('JSESSIONID') ||
+        session.username.trim().toLowerCase() != account ||
+        session.epoch != (prefs.getString(_sessionEpochKey) ?? '') ||
+        (session.expiresAt != null &&
+            session.expiresAt! <= DateTime.now().millisecondsSinceEpoch)) {
+      return null;
+    }
+    return session;
+  }
+
   static Future<OfficialSession?> storedSession() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();

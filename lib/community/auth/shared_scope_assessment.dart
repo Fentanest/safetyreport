@@ -312,6 +312,17 @@ final class SharedScopeAssessment {
       (_sql.changeRecord?['remote_disposition'] != 'pending' ||
           canPreserveReconfirmedOfficialScope);
 
+  /// Pin the observation for a personal settings save. This grants no
+  /// permission to resume or alter the shared scope.
+  Future<void> requireUnchangedScope(Transaction tx) async {
+    if (_sql == null ||
+        !identical(tx.database, _reader.store.db) ||
+        _scopeStamp((await _reader._readSql(tx)).values) !=
+            _scopeStamp(_sql.values)) {
+      throw const AuthFenceWait('local_scope_changed');
+    }
+  }
+
   Future<void> requirePreservedOfficialScope(Transaction tx) async {
     if (!identical(tx.database, _reader.store.db) ||
         !canPreserveOfficialScope ||

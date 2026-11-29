@@ -1411,14 +1411,24 @@ class ReportProvider with ChangeNotifier {
   /// DB 복원·서버 DB 가져오기는 여기 얹지 않는다 — `CommunityStore.rotateDataset` 이 돌리는
   /// `local_dataset_id` 자체가 바뀌어 CommunityRebuild 의 scope 비교가 이미 따로 잡아낸다.
   int accountConfigEpoch = 0;
+  int? _reauthenticatedAccountEpoch;
+  int? get reauthenticatedAccountEpoch => _reauthenticatedAccountEpoch;
   bool _accountRestartPending = false;
   String? _preparedOfficialId;
   Future<bool> Function(String username)? officialAccountNeedsReset;
+  Future<bool> Function(String username)? readOfficialAccountNeedsReset;
   Future<void> Function({AccountChangeGuard? guard})? releaseOfficialAccount;
 
   Future<void> prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
+  }) => _prepareStandaloneAccount(username, confirmAccountReset: confirmAccountReset);
+
+  Future<void> _prepareStandaloneAccount(
+    String username, {
+    Future<bool> Function()? confirmAccountReset,
+    Future<void> Function(SharedPreferences prefs, int revision, String authenticatedId)?
+        saveReauthentication,
   }) async {
     SyncEngine.stop();
     DbOptimize.requestStop();
@@ -1456,13 +1466,50 @@ class ReportProvider with ChangeNotifier {
           saved?.trim().toLowerCase() == configured &&
           prefs.getString(AppPrefsKeys.appMode) == AppMode.standalone.name &&
           prefs.getBool(AppPrefsKeys.standaloneDemoMode) != true;
+      if (!wasDemo && _appMode == AppMode.standalone &&
+          configured.isNotEmpty && previous == candidate && !sameExistingAccount) {
+        throw const AccountChangeFailure('configuration_changed');
+      }
+      final expectedRevision = prefs.getInt('native_config_generation') ?? 0;
+      final expectedSession = sameExistingAccount
+          ? await StandaloneAuthService.readReauthenticationSession(candidate)
+          : null;
+      final verifyReauthentication = sameExistingAccount &&
+              (expectedSession?.ready == true || saveReauthentication != null)
+          ? () async {
+              checkScope();
+              await prefs.reload();
+              final current = await StandaloneAuthService.readReauthenticationSession(candidate);
+              checkScope();
+              if (StandaloneAuthService.credentialGeneration != credentials ||
+                  (prefs.getInt('native_config_generation') ?? 0) != expectedRevision ||
+                  prefs.getString(AppPrefsKeys.appMode) != AppMode.standalone.name ||
+                  prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
+                  prefs.getString(AppPrefsKeys.standaloneUsername) != saved ||
+                  _appMode != AppMode.standalone || _isStandaloneDemo ||
+                  _standaloneUsername.trim().toLowerCase() != candidate ||
+                  (_preparedOfficialId ?? configured) != previous ||
+                  expectedSession?.ready != true ||
+                  current?.ready != true ||
+                  current?.encode() != expectedSession?.encode() ||
+                  current?.username.trim().toLowerCase() != candidate) {
+                throw const AccountChangeFailure('configuration_changed');
+              }
+            }
+          : null;
       final attempt = RuntimeDiagnostics.nextCall();
       final restart = await LocalDbService.prepareOfficialAccountChange(
         diagnosticAttempt: attempt,
         resetRequired: localReset,
-        existingAccountRevision: sameExistingAccount
-            ? prefs.getInt('native_config_generation') ?? 0
-            : null,
+        existingAccountRevision: sameExistingAccount ? expectedRevision : null,
+        unknownPreviousAccount: !wasDemo && _appMode == AppMode.standalone && previous.isEmpty,
+        verifyReauthentication: verifyReauthentication,
+        saveReauthentication: saveReauthentication == null
+            ? null
+            : () => saveReauthentication(prefs, expectedRevision, expectedSession!.username),
+        readRemoteResetRequired: readOfficialAccountNeedsReset == null
+            ? null
+            : () => readOfficialAccountNeedsReset!(username),
         targetUsername: candidate,
         allowCompletedRecovery: localReset,
         requestRestart: _accountRestartPending,
@@ -1533,8 +1580,7 @@ class ReportProvider with ChangeNotifier {
 
   Future<bool> _hasStoredOfficialSession(String username) async {
     try {
-      final session = await StandaloneAuthService.storedSession();
-      return session?.username.trim().toLowerCase() == username;
+      return await StandaloneAuthService.readReauthenticationSession(username) != null;
     } catch (_) {
       // Unreadable credentials cannot be proved to belong to this account.
       return false;
@@ -1551,10 +1597,33 @@ class ReportProvider with ChangeNotifier {
     StandaloneAuthService.invalidateOperations();
     await PermissionService.stopWsService();
     if (!isDemoMode) {
-      await prepareStandaloneAccount(
+      final phone = phoneNumber.replaceAll(RegExp(r'[^0-9]'), '');
+      String? reauthenticated;
+      await _prepareStandaloneAccount(
         username,
         confirmAccountReset: confirmAccountReset,
+        saveReauthentication: (prefs, revision, authenticatedId) async {
+          if (!await prefs.setInt('native_config_generation', revision + 1) ||
+              !await prefs.setString(AppPrefsKeys.standalonePhoneNumber, phone) ||
+              (prefs.getString(AppPrefsKeys.standaloneUsername) != authenticatedId &&
+                  !await prefs.setString(AppPrefsKeys.standaloneUsername, authenticatedId))) {
+            throw const AccountChangeFailure('configuration_changed');
+          }
+          reauthenticated = authenticatedId;
+        },
       );
+      if (reauthenticated case final String account) {
+        _standaloneUsername = account;
+        _standalonePhoneNumber = phone;
+        _preparedOfficialId = null;
+        _accountRestartPending = false;
+        _datasetEpoch++;
+        accountConfigEpoch++;
+        _reauthenticatedAccountEpoch = accountConfigEpoch;
+        if (_gatePassed) StandaloneAuthService.startKeepAlive();
+        notifyListeners();
+        return;
+      }
     }
     final wasStandaloneLive =
         _appMode == AppMode.standalone && !_isStandaloneDemo;

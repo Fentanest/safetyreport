@@ -9,6 +9,10 @@ class _OfficialAccountChange {
     required bool resetRequired,
     required String targetUsername,
     int? existingAccountRevision,
+    bool unknownPreviousAccount = false,
+    Future<void> Function()? verifyReauthentication,
+    Future<void> Function()? saveReauthentication,
+    Future<bool> Function()? readRemoteResetRequired,
     required bool allowCompletedRecovery,
     required bool requestRestart,
     Future<bool> Function()? confirmReset,
@@ -36,12 +40,17 @@ class _OfficialAccountChange {
     }
     // 진입 게이트는 로컬 주인(직접 번호 + 폰 DB 표식)만 고정한다.
     // 실행 모드는 아래 SharedScopeAssessment가 정한다.
+    final path = await LocalDbService.getDbPath();
+    if (verifyReauthentication != null &&
+        (await LocalOwnerChange._hasJournal(path) ||
+            await LocalOwnerChange._hasExchange(path))) {
+      throw const AccountChangeFailure('identity_changed');
+    }
     final (:kakao, :identity, :snapshot) =
         await LocalDbService.requireLocalOwnerForChange();
     final auth = CommunityAuthService.instance;
     final authState = auth.state.value;
     final authRevision = auth.accountIdentityRevision;
-    final path = await LocalDbService.getDbPath();
     final target = crypto.sha256
         .convert(utf8.encode(targetUsername.trim().toLowerCase()))
         .toString();
@@ -76,11 +85,6 @@ class _OfficialAccountChange {
     if (retiredSessionError != null &&
         (sharedMode || !_sharingSessionRetired(auth))) {
       throw retiredSessionError;
-    }
-    if (sharedMode) {
-      // Retry a failed startup installation before admission/native protection.
-      // Installation must not wait for its own account-change unit to drain.
-      await AuthProductLifecycle.ensureInstalled();
     }
     // 미완료 personal의 재개 때만 기록된 changeId를 재사용한다. 그래야 fence가
     // 같은 변경의 적법한 재개로 보고 receipt를 검증한다. 새로 시작하는 시도는
@@ -117,6 +121,13 @@ class _OfficialAccountChange {
       LocalDbService.localOwnerChangeCommitKey,
     );
     final initialLocal = gateAssessment.local;
+    if (unknownPreviousAccount &&
+        initialPending == null &&
+        (initialPhase == null ||
+            (initialPhase['stage'] == 'completed' && initialPhase['target'] == target)) &&
+        gateAssessment.kind != SharedScopeKind.provenAbsent) {
+      throw const AccountChangeFailure('configuration_changed');
+    }
     // 업그레이드 전 미완료 변경(구 phase + fence 기록 없음)은 구 회복 경로로
     // 그대로 끝낸다. 새 fence는 personal pending을 wait하므로 구 작업을
     // 덮을 수 없고, 버리면 자료가 잠긴다. 신규 phase는 항상 fence_change_id를
@@ -130,6 +141,20 @@ class _OfficialAccountChange {
         await _noSharedChangeRecord(probeStore);
     // 새 변경은 fence가 먼저다. 구 미완료는 위 shim으로만 간다.
     final useFence = !legacyInflight;
+    final sameAccountWithoutPersonalChange =
+        existingAccountRevision != null &&
+        !resetRequired &&
+        initialPending == null &&
+        initialPhaseRaw == null;
+    if (sameAccountWithoutPersonalChange &&
+        verifyReauthentication != null &&
+        (initialOwner != kakao || initialOwnerChange != null ||
+            await LocalOwnerChange._hasJournal(path) ||
+            await LocalOwnerChange._hasExchange(path))) {
+      throw const AccountChangeFailure('identity_changed');
+    }
+    var reauthentication =
+        sameAccountWithoutPersonalChange && verifyReauthentication != null;
     var preserveLocalScope = false;
     void memory() {
       if (!identical(authState, auth.state.value) ||
@@ -141,7 +166,7 @@ class _OfficialAccountChange {
 
     Future<void> refresh() async {
       memory();
-      if (preserveLocalScope &&
+      if ((preserveLocalScope || reauthentication) &&
           (await LocalDbService.getDbPath() != path ||
               await DatabaseFiles.identity(File(path)) !=
                   initialLocal?.databaseIdentity ||
@@ -165,8 +190,14 @@ class _OfficialAccountChange {
         return;
       }
       final now = await readerFactory(probeStore).assess();
-      if (preserveLocalScope && now.scopeStamp != gateAssessment.scopeStamp) {
+      if ((preserveLocalScope || reauthentication) &&
+          now.scopeStamp != gateAssessment.scopeStamp) {
         throw const AccountChangeFailure('identity_changed');
+      }
+      if (reauthentication) {
+        await verifyReauthentication!();
+        memory();
+        return;
       }
       // 세션 자체가 바뀌어도 버린다. 판정 종류가 우연히 같아(presentStable 유지)
       // 종류 대조를 통과해도 주인·인스턴스가 다르면 다른 공유 상태다.
@@ -230,7 +261,21 @@ class _OfficialAccountChange {
     // 원격 binding 변경은 공유가 켜져 있을 때의 별도 의무다.
     // 로컬 revocation 경로는 서버에 묻지 않고 끝까지 간다.
     bool remote = false;
-    if (sharedMode) {
+    if (sharedMode && reauthentication) {
+      // The read-only check may discover a real server-side change. It does
+      // not retire a session or publish a sharing denial on lookup failure.
+      await refresh();
+      final readRemote = readRemoteResetRequired;
+      if (readRemote == null) {
+        throw const AccountChangeFailure('remote_scope_unverified');
+      }
+      remote = await readRemote();
+      await refresh();
+      reauthentication = !remote;
+      if (remote) await AuthProductLifecycle.ensureInstalled();
+    } else if (sharedMode) {
+      // Installation must not wait on its own account-change admission.
+      await AuthProductLifecycle.ensureInstalled();
       try {
         remote = await remoteResetRequired?.call() ?? false;
       } on CommunityAccountError catch (e) {
@@ -244,6 +289,11 @@ class _OfficialAccountChange {
         }
         return run(
           resetRequired: resetRequired,
+          existingAccountRevision: existingAccountRevision,
+          unknownPreviousAccount: unknownPreviousAccount,
+          verifyReauthentication: verifyReauthentication,
+          saveReauthentication: saveReauthentication,
+          readRemoteResetRequired: readRemoteResetRequired,
           targetUsername: targetUsername,
           allowCompletedRecovery: allowCompletedRecovery,
           requestRestart: requestRestart,
@@ -293,6 +343,14 @@ class _OfficialAccountChange {
         initialPending == null &&
         initialPhaseRaw == null &&
         gateAssessment.canPreserveOfficialScope;
+    if (!needsPreparation &&
+        !existingRecovery &&
+        sameAccountWithoutPersonalChange &&
+        !reauthentication &&
+        !preserveLocalScope &&
+        !sharedMode) {
+      throw const AccountChangeFailure('configuration_changed');
+    }
     AccountChangePreparation? preparation;
     File? privateBackup;
     AccountRecoveryAttempt? recoveryAttempt;
@@ -453,6 +511,33 @@ class _OfficialAccountChange {
 
       final result = await SyncOperationAdmission.runAccountChange<bool?>(
         (guard) async {
+          if (reauthentication) {
+            return LocalDbService._withFileExclusive(() async {
+              await guard.check();
+              final d = await LocalDbService.db;
+              if (!mapEquals((await LocalDbService.readLocalSharedEvidence()).values,
+                      initialLocal!.values) ||
+                  await LocalDbService.dbOwner() != initialOwner ||
+                  await _readMeta(d, LocalDbService.officialChangePendingKey) != null ||
+                  await _readMeta(d, LocalDbService.officialChangePhaseKey) != null ||
+                  await _readMeta(d, LocalDbService.localOwnerChangeCommitKey) != null) {
+                throw const AccountChangeFailure('identity_changed');
+              }
+              final restart = requestRestart ||
+                  await _readMeta(d, LocalDbService.officialRestartKey) == 'true';
+              await guard.write('same_official_account', (tx) async {
+                await gateAssessment.requireUnchangedScope(tx);
+                await verifyReauthentication!();
+                // Keep the existing restart acknowledgement contract.
+                if (requestRestart) {
+                  await d.transaction((personal) =>
+                      _meta(personal, LocalDbService.officialRestartKey, 'true'));
+                }
+                await saveReauthentication?.call();
+              });
+              return restart;
+            }, recoverOwnerChange: false);
+          }
           if (preserveLocalScope) {
             return LocalDbService._withFileExclusive(() async {
               await guard.check();
@@ -814,7 +899,7 @@ class _OfficialAccountChange {
           );
         },
         null,
-        openStore: preserveLocalScope ? () async => probeStore : null,
+        openStore: preserveLocalScope || reauthentication ? () async => probeStore : null,
         refreshScope: refresh,
         checkMemory: memory,
         heartbeatInterval: LocalDbService.accountChangeHeartbeatInterval,
