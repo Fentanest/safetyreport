@@ -163,8 +163,18 @@ Future<HeadlessGate> refreshGateHeadless(
   final cfg = config ?? CommunityAuthConfig.fromEnvironment;
   final clock = now ?? DateTime.now;
   final p = prefs ?? await SharedPreferences.getInstance();
-  if (tokens == null && cfg.isConfigured) {
-    CloudAvailability.shared ??= CloudAvailability(
+  final admission = await SharingWorkAdmission.read(store);
+  final recoverable = admission == null &&
+      !clientMode &&
+      await mayRecoverRetainedCloudWriter(store);
+  final cloud = CloudAvailability.shared;
+  if (tokens == null &&
+      (admission != null || recoverable) &&
+      cfg.isConfigured &&
+      (cloud == null ||
+          !identical(cloud.store, store) ||
+          projectNamespace(cloud.url) != projectNamespace(cfg.supabaseUrl))) {
+    CloudAvailability.shared = CloudAvailability(
       store, cfg.supabaseUrl, now: clock,
     );
   }
@@ -197,10 +207,9 @@ Future<HeadlessGate> refreshGateHeadless(
     return result;
   }
 
-  final admission = await SharingWorkAdmission.read(store);
   if (admission == null) {
     RuntimeDiagnostics.backgroundCheck('status_admission_wait', actualHttp: false);
-    if (!clientMode) {
+    if (recoverable) {
       final auth = CommunityAuthService.instance;
       final revision = auth.accountIdentityRevision;
       final recovered = await recoverRetainedCloudWriter(
@@ -622,6 +631,9 @@ Future<HeadlessGate> refreshGateHeadless(
   // AccessEvidence.confirm already published the success cache and replaced
   // the matching pending generation atomically with this status decision.
   if (binding == null) {
+    if (await hasPendingStatusVerification(store.db)) {
+      return finish(HeadlessGate.needsForeground);
+    }
     await verified(jsonEncode({
       'state': 'ok',
       'last_success_at': clock().millisecondsSinceEpoch,

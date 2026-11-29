@@ -1,3 +1,5 @@
+import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/upload/community_uploader.dart' show UploadRunResult;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -173,6 +175,13 @@ void main() {
     });
     final store = await fixture.openStore();
     addTearDown(() => fixture.closeStore(store));
+    await store.setContext({
+      'dataset_key': 'synthetic-dataset',
+      'connection_id': 'synthetic-connection',
+      'writer_epoch': 1,
+    });
+    await store.setMeta('local_dataset_id', 'synthetic-local');
+    await store.setMeta('db_incarnation', 'synthetic-db');
     var probes = 0;
     final result = await SharingScope.duringBackgroundRun(
       () => WorkLog.track(
@@ -180,8 +189,31 @@ void main() {
         WorkStage.schedule,
         () => runCommunityStatusTask(
           openStore: () async => store,
-          verifyGate: (_, _) async {
+          verifyGate: (store, prefs) async {
             probes++;
+            final evidence = AccessEvidence(store, prefs);
+            final binding = AccessBinding(
+              namespace: 'synthetic-project',
+              owner: 'synthetic-owner',
+              memberKey: 'synthetic-member',
+              dataset: 'synthetic-dataset',
+              local: 'synthetic-local',
+              database: 'synthetic-db',
+              login: 'synthetic-login',
+              configuration: 0,
+              context: (await store.activeContext())!,
+            );
+            expect(
+              await evidence.confirm(
+                binding,
+                await evidence.begin(),
+                DateTime.now(),
+                current: () async => true,
+                uploadVerified: true,
+                liveStatus: true,
+              ),
+              isTrue,
+            );
             return HeadlessGate.ok;
           },
           wakeUpload: () async {},
@@ -197,6 +229,46 @@ void main() {
       contains(diagnosticsTaskName),
     );
   });
+
+  for (final (result, errorCode) in [
+    ('blocked_gate', 'fresh_status_required'),
+    ('more_pending', null),
+    ('busy_other_run', null),
+  ]) {
+    test('upload worker durably schedules one successor after $result $errorCode', () async {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+      final store = await fixture.openStore();
+      addTearDown(() => fixture.closeStore(store));
+      final reservations = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+        if (call.method == 'scheduleWork') {
+          final args = Map<Object?, Object?>.of(call.arguments as Map);
+          if (args['unique'] == communityRecoveryUniqueName) reservations.add(args);
+        }
+        return {'registered': true};
+      });
+      var uploads = 0;
+      expect(
+        await runCommunityUploadTask(
+          communityRecoveryTaskName,
+          now: DateTime(2026, 11, 30, 12),
+          openStore: () async => store,
+          verifyGate: (_, _) async => HeadlessGate.ok,
+          recoveryCheck: (_, {now}) async => true,
+          upload: (_) async {
+            uploads++;
+            return UploadRunResult(runId: 'synthetic', result: result, errorCode: errorCode);
+          },
+        ),
+        isTrue,
+      );
+      expect(uploads, greaterThanOrEqualTo(1));
+      expect(reservations, hasLength(1));
+      expect(reservations.single['task'], communityRecoveryTaskName);
+      expect(reservations.single['delay_ms'], 30000);
+    });
+  }
 
   test('unselected phone skips the status probe without any gate check', () async {
     // 연동 선택·과거 동의·세션 없음: 206 요청 0.

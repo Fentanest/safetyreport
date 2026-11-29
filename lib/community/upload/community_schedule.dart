@@ -107,7 +107,7 @@ Future<bool> scheduleCloudRecovery(
       constraints: Constraints(networkType: NetworkType.connected),
       // A running recovery task can request its successor without cancelling
       // its own engine or mistaking KEEP of itself for a future reservation.
-      existingWorkPolicy: ExistingWorkPolicy.update,
+      existingWorkPolicy: ExistingWorkPolicy.replace,
     );
     return true;
   } catch (_) {

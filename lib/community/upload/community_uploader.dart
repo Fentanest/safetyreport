@@ -2912,9 +2912,10 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     if (await appMode() != AppMode.standalone || await _demoMode()) {
       return false;
     }
-    if (await hasPendingStatusVerification(store.db) || !await gate.requireFresh()) return false;
-    final current = await store.activeContext();
-    return _sameGeneration(ctx) &&
+    if (!await gate.requireFresh()) return false;
+    final (context: current, :pending) = await readSendContext(store.db);
+    return !pending &&
+        _sameGeneration(ctx) &&
         current != null &&
         _scopeFields.every((key) => current[key] == ctx[key]);
   }
@@ -2928,21 +2929,17 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final until = isoUtc(_now().add(uploadLeaseDuration));
     try {
       await store.transaction((tx) async {
-        final contexts = await tx.query(
-          'context',
-          where: 'id=1 AND state=?',
-          whereArgs: ['active'],
-        );
+        final (context: current, :pending) = await readSendContext(tx);
         final leases = await tx.query(
           'leases',
           where: 'name=? AND owner=? AND until>?',
           whereArgs: ['upload', owner, isoUtc(DateTime.now())],
         );
-        if (await hasPendingStatusVerification(tx) ||
+        if (pending ||
             !_sameGeneration(ctx) ||
-            contexts.isEmpty ||
+            current == null ||
             leases.isEmpty ||
-            !_scopeFields.every((key) => contexts.single[key] == ctx[key])) {
+            !_scopeFields.every((key) => current[key] == ctx[key])) {
           throw StateError('scope_changed');
         }
         for (final row in rows) {

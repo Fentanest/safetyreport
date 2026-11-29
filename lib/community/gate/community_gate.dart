@@ -1934,8 +1934,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       throw const AuthFreshSharingRequired();
     }
     final result = await refreshNow();
-    if (currentStore != null && await hasPendingStatusVerification(currentStore.db)) {
-      return const GateState(state: 'verification_required', canEnter: false);
+    if (result.canEnter &&
+        currentStore != null &&
+        await hasPendingStatusVerification(currentStore.db)) {
+      return GateState(
+        state: 'verification_required',
+        canEnter: false,
+        reasons: [_writerConnectionFailure?.code ?? 'writer_proof_missing'],
+      );
     }
     // 네트워크 실패는 _refresh에서 즉시 차단한다. 성공 결과도 새 작업의 maxAge를 넘으면 사용하지 않는다.
     final verifiedAge = _ageSeconds();
@@ -2052,7 +2058,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         rethrow;
       }
-      if (held == null) return;
+      if (held == null) {
+        // Another attempt won the compare-and-set. Do not overwrite its
+        // durable result or continue exposing this gate's stale verdict.
+        _assertCurrent(generation, mode);
+        _invalidated = true;
+        _checked = true;
+        _apply(const GateState(state: 'verification_required', canEnter: false));
+        _notifyIfChanged();
+        if (await hasPendingStatusVerification(currentStore.db)) {
+          _localCloudRetryAt ??= DateTime.now().add(const Duration(seconds: 30));
+          await _scheduleCloudRetry(generation, mode);
+        }
+        return;
+      }
     }
     var localAccountOk = false;
     try {
@@ -3179,7 +3198,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               uploadVerified: uploadVerified,
               liveStatus: liveConnectionProof,
             );
-            if (!confirmed) return _state;
+            // An ordinary account verdict can keep personal access open.
+            // Only published writer proof can settle the send barrier.
+            if (!confirmed) {
+              if (uploadVerified ||
+                  !statusVerificationPending(accessAttempt.statusGeneration)) {
+                return _state;
+              }
+              await checkAccessAttempt();
+            }
             final owner = binding.sessionOwnerId;
             final grant = binding.context['consent_grant_id'];
             if (uploadVerified &&
@@ -3225,7 +3252,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 }
               }
             }
-            await UserActionNotifier.setAccessAction(null);
+            if (confirmed) await UserActionNotifier.setAccessAction(null);
           }
         }
       }

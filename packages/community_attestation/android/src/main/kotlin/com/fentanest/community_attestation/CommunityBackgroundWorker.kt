@@ -35,6 +35,23 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         private const val legacyDiagnosticsRetry = "community-diagnostics-retry-v1"
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
+        private val recoveryScheduling = Any()
+
+        private fun scheduleRecovery(
+            manager: WorkManager, unique: String, request: OneTimeWorkRequest
+        ) = synchronized(recoveryScheduling) {
+            val work = manager.getWorkInfosForUniqueWork(unique).get()
+                .filterNot { it.state.isFinished }
+            val running = work.any { it.state == WorkInfo.State.RUNNING }
+            // Keep the existing successor. Moving its deadline on every
+            // foreground retry could postpone network-constrained work forever.
+            if (work.size == 1 && !running || running && work.size > 1) {
+                return@synchronized
+            }
+            val policy = if (running) ExistingWorkPolicy.APPEND_OR_REPLACE else ExistingWorkPolicy.REPLACE
+            manager.enqueueUniqueWork(unique, policy, request).result.get()
+            Unit
+        }
         /** Cancel this exact task tag, including deadline-specific unique work.
          * Completion acknowledges the WorkManager request, not an original body's actual end. */
         internal fun cancelDiagnostics(context: Context): Map<String,Boolean> {
@@ -113,7 +130,13 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                     val requested = if(task==DIAGNOSTICS_TASK) ExistingWorkPolicy.KEEP else when(policy) { "replace" -> ExistingWorkPolicy.REPLACE; "append" -> ExistingWorkPolicy.APPEND; "appendOrReplace", "update" -> ExistingWorkPolicy.APPEND_OR_REPLACE; else -> ExistingWorkPolicy.KEEP }
                     val request = OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java).setInputData(input).addTag("community-task:$task").setConstraints(constraints)
                         .setInitialDelay(effectiveDelay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
-                    manager.enqueueUniqueWork(unique, if(prefs.getInt("schema:$unique",0)<1 && requested==ExistingWorkPolicy.KEEP) ExistingWorkPolicy.REPLACE else requested, request).result.get()
+                    val recovery = (unique == "community-cloud-recovery-v1" && task == "community-cloud-recovery") ||
+                        (unique == "community-upload-wake-v3" && task == "community-upload-periodic")
+                    if (recovery) {
+                        scheduleRecovery(manager, unique, request)
+                    } else {
+                        manager.enqueueUniqueWork(unique, if(prefs.getInt("schema:$unique",0)<1 && requested==ExistingWorkPolicy.KEEP) ExistingWorkPolicy.REPLACE else requested, request).result.get()
+                    }
                 }
                 val infos = manager.getWorkInfosForUniqueWork(unique).get()
                 check(infos.isNotEmpty() && (frequency==null || infos.any { !it.state.isFinished })) { "schedule_not_confirmed" }

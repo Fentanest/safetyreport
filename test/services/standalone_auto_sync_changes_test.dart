@@ -716,6 +716,7 @@ void main() {
           prefs: prefs,
           readBinding: () async => binding,
           refresh: (observe) async {
+            expect(await evidence.markStatusUnknown(await evidence.begin()), isNotNull);
             observe(
               const HeadlessObservation(
                 HeadlessGate.transient,
@@ -760,7 +761,12 @@ void main() {
           expect(rows.first['dataset_key'], 'ds1');
           expect(
             (await store.context())!['state'],
-            'inactive',
+            'active',
+            reason: 'temporary status failure preserves the same writer',
+          );
+          expect(
+            await evidence.valid(binding, DateTime.now(), upload: true),
+            isNull,
             reason: 'collection does not grant upload authority',
           );
           expect(await evidence.lastSuccess(), before);

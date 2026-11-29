@@ -2,6 +2,7 @@ package com.fentanest.community_attestation
 
 import android.content.Context
 import androidx.work.*
+import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
@@ -105,6 +106,36 @@ class CommunityBackgroundWorkerTest {
         val next=manager.getWorkInfosForUniqueWork("other-task").get().single().nextScheduleTimeMillis
         assertTrue(next>=before+60000)
         assertTrue(next<before+TimeUnit.MINUTES.toMillis(2))
+    }
+    @Test fun recoveryAndUploadWakeKeepOneQueuedSuccessorWithoutCancellingRunningWork() {
+        val manager = WorkManager.getInstance(app) as WorkManagerImpl
+        val recoveries = listOf(
+            "community-cloud-recovery-v1" to "community-cloud-recovery",
+            "community-upload-wake-v3" to "community-upload-periodic",
+        )
+        for ((unique, task) in recoveries) {
+            fun register() = CommunityBackgroundWorker.schedule(
+                app, unique, task, null, 30_000, "replace", false
+            )
+            fun outstanding() = manager.getWorkInfosForUniqueWork(unique).get()
+                .filterNot { it.state.isFinished }
+
+            register()
+            val first = outstanding().single()
+            repeat(10) { register() }
+            assertEquals(first.id, outstanding().single().id)
+            assertEquals(first.nextScheduleTimeMillis, outstanding().single().nextScheduleTimeMillis)
+
+            manager.workDatabase.workSpecDao().setState(WorkInfo.State.RUNNING, first.id.toString())
+            register()
+            val successor = outstanding().single { it.id != first.id }
+            assertEquals(WorkInfo.State.BLOCKED, successor.state)
+            repeat(10) { register() }
+            assertEquals(
+                mapOf(first.id to WorkInfo.State.RUNNING, successor.id to WorkInfo.State.BLOCKED),
+                outstanding().associate { it.id to it.state },
+            )
+        }
     }
     @Test fun repeatedRegistrationPreservesWorkAndCancellationCanRecover() {
         val unique="test-${UUID.randomUUID()}"

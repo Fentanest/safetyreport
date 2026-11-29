@@ -77,6 +77,7 @@ void main() {
         at ?? checkedAt,
         current: () async => true,
         uploadVerified: true,
+        liveStatus: true,
         adoptLegacyQueue: true,
       );
 
@@ -121,8 +122,29 @@ void main() {
     expect(await store.meta('access_denial_revision_v1'), isNull);
     expect(await store.meta('access_explicit_denial_v1'), isNull);
     expect(await confirm(attempt: attempt), isFalse);
+    final pending = await store.meta(statusVerificationKey);
+    expect(await evidence.confirm(
+      binding, await evidence.begin(), checkedAt, current: () async => true,
+      uploadVerified: true,
+    ), isFalse);
+    expect(await store.meta(statusVerificationKey), pending);
     expect(await confirm(), isTrue);
     expect(await other.valid(binding, checkedAt, upload: true), isNotNull);
+  });
+
+  test('D422 publication settles an existing hold without adding a new intake key', () async {
+    Future<bool> approveWithStatus() async => evidence.confirm(
+      binding, await evidence.begin(), checkedAt,
+      current: () async => true,
+      uploadVerified: true,
+      liveStatus: true,
+      reconfirmationId: '11111111-1111-4111-8111-111111111111',
+    );
+    expect(await approveWithStatus(), isTrue);
+    expect(await store.meta(statusVerificationKey), isNull);
+    expect(await evidence.markStatusUnknown(await evidence.begin()), isNotNull);
+    expect(await approveWithStatus(), isTrue);
+    expect(await store.meta(statusVerificationKey), startsWith('confirmed:'));
   });
 
   test('a late unknown cannot replace a newer 200, even with equal clocks', () async {

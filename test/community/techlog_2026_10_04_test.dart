@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
@@ -117,6 +118,9 @@ void main() {
     test('status 일시 오류 → cloud_unavailable, 새 작업과 화면 진입 모두 차단', () async {
       var calls = 0;
       final server = FakeAccountServer(
+        // This account can browse but has not established a writer. The
+        // active-writer case is covered by the V3 recovery tests.
+        registerThrows: const {'code': 'busy', 'retryable': true},
         status: () {
           calls++;
           if (calls > 1) throw const SocketException('offline');
@@ -136,6 +140,7 @@ void main() {
       );
       addTearDown(gate.dispose);
       expect((await gate.refreshNow()).canEnter, isTrue);
+      expect(await store.activeContext(), isNull);
       await Future<void>.delayed(const Duration(milliseconds: 20));
 
       final fresh = await gate.requireFresh(maxAge: Duration.zero);
@@ -149,6 +154,31 @@ void main() {
         reason: '2026-10-06 확정 계약: 성공 캐시로 클라우드 대조 실패를 우회하지 않음',
       );
       expect(await store.activeContext(), isNull);
+    });
+
+    test('account status without writer proof cannot clear an upload hold', () async {
+      final server = FakeAccountServer(status: () => statusJson());
+      final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        accountClient: server.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'User@Example.com',
+      );
+      addTearDown(gate.dispose);
+      expect((await gate.refreshNow()).canEnter, isTrue);
+
+      const pending = 'pending:11111111-1111-4111-8111-111111111111';
+      await store.setMeta(statusVerificationKey, pending);
+      final fresh = await gate.requireFresh();
+      expect(gate.canEnter, isTrue);
+      expect(fresh.canEnter, isFalse);
+      expect(fresh.state, 'verification_required');
+      expect(await store.meta(statusVerificationKey), pending);
     });
   });
 }

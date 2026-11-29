@@ -29,3 +29,22 @@ Future<bool> hasPendingStatusVerification(DatabaseExecutor executor) async {
   return rows.isNotEmpty &&
       statusVerificationPending(rows.single['value'] as String?);
 }
+
+/// The active writer and its send fence are read from the same SQL snapshot.
+Future<({Map<String, Object?>? context, bool pending})> readSendContext(
+  DatabaseExecutor executor,
+) async {
+  final row = (await executor.rawQuery(
+    'SELECT c.*, m.value AS status_verification FROM (SELECT 1 AS id) seed '
+    'LEFT JOIN context c ON c.id=seed.id AND c.state=? '
+    'LEFT JOIN meta m ON m.key=?',
+    ['active', statusVerificationKey],
+  )).single;
+  final context = row['id'] == null
+      ? null
+      : (Map<String, Object?>.of(row)..remove('status_verification'));
+  return (
+    context: context,
+    pending: statusVerificationPending(row['status_verification'] as String?),
+  );
+}

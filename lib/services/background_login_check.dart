@@ -1,5 +1,7 @@
 import '../community/gate/status_verification.dart';
 import '../community/gate/access_evidence.dart';
+import '../community/reconfirmation/cloud_writer_recovery.dart'
+    show mayRecoverRetainedCloudWriter;
 import '../community/reconfirmation/reconfirmation_record.dart'
     show reapprovalProgressKey;
 import '../community/auth/shared_scope_assessment.dart'
@@ -302,6 +304,10 @@ Future<String> runCommunityStatusTask({
     final store = await (openStore ?? openCommunityStoreForBackground)();
     if (store == null) return 'bootstrap_failed';
     if (await _independentSharingHold(store)) return 'deferred';
+    final admission = await SharingWorkAdmission.read(store);
+    if (admission == null && !await mayRecoverRetainedCloudWriter(store)) {
+      return 'deferred';
+    }
     // 연동을 선택하지 않은 폰은 중앙 상태 확인을 시작하지 않는다(206 요청 0).
     // 판정을 읽지 못하면 "확인 못 함"으로 다음 기회에 다시 본다(deferred).
     final bool mayQuery;
@@ -327,7 +333,9 @@ Future<String> runCommunityStatusTask({
       DateTime.now().toUtc().toIso8601String(),
     );
     if (gate == HeadlessGate.ok &&
-        await SharingWorkAdmission.read(store) == null) {
+        !(admission == null
+            ? await SharingWorkAdmission.read(store) != null
+            : await admission.current(store.db))) {
       return 'deferred';
     }
     if (gate == HeadlessGate.ok || gate == HeadlessGate.blocked) {
@@ -342,7 +350,7 @@ Future<String> runCommunityStatusTask({
         'community-upload-wake-v3',
         communityPeriodicTaskName,
         constraints: Constraints(networkType: NetworkType.connected),
-        existingWorkPolicy: ExistingWorkPolicy.update,
+        existingWorkPolicy: ExistingWorkPolicy.keep,
       );
     }
     RuntimeDiagnostics.backgroundCheck('status_worker_wake');
@@ -392,7 +400,9 @@ Future<bool> runCommunityUploadTask(
   if (!await SecureStorageMigration.isDone(prefs)) return true;
   final store = await (openStore ?? openCommunityStoreForBackground)();
   if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
-  if (await _independentSharingHold(store)) return false;
+  // An independent hold is a completed no-op. Only unknown/incomplete
+  // recovery asks WorkManager for another attempt.
+  if (await _independentSharingHold(store)) return true;
   // 공유를 선택하지 않은 폰은 주기·자정·복구·재개·원본 보충·철회 재시도를
   // 시작하지 않는다(206 요청 0, P2-4b). 진단·상태 확인과 같은 문이다.
   // 읽기 실패(unknown)는 재시도 쪽으로 닫는다(false 반환 → deferred).
@@ -404,7 +414,13 @@ Future<bool> runCommunityUploadTask(
   }
   if (!mayQuery) return true;
   if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
-  // Inactive context must still get a bounded opportunity to recover.
+  // Only the retained cloud writer can reach status without ordinary
+  // admission. D422 approval and other independent holds still stop here.
+  final admission = await SharingWorkAdmission.read(store);
+  if (admission == null && !await mayRecoverRetainedCloudWriter(store)) {
+    RuntimeDiagnostics.backgroundCheck('status_admission_wait', actualHttp: false);
+    return true;
+  }
   final gate =
       await (verifyGate?.call(store, prefs) ??
           refreshGateHeadless(
@@ -414,7 +430,9 @@ Future<bool> runCommunityUploadTask(
                 SharingScope.service ?? backgroundPrecheckSharing(store: store),
           ));
   if (gate == HeadlessGate.ok &&
-      await SharingWorkAdmission.read(store) == null) {
+      !(admission == null
+          ? await SharingWorkAdmission.read(store) != null
+          : await admission.current(store.db))) {
     RuntimeDiagnostics.backgroundCheck(
       'status_admission_wait',
       actualHttp: false,

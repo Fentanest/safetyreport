@@ -3169,6 +3169,17 @@ void main() {
               communityStatusTaskName, openStore: () async => store, verifyGate: verify,
             ), 'deferred');
             expect(d422.requests, hasLength(before));
+            final changedSnapshot = AccessEvidence.decode(oldSnapshot)!;
+            changedSnapshot['context'] = {
+              ...changedSnapshot['context'] as Map,
+              'verified_at': '2026-11-26T12:00:00.000Z',
+            };
+            await store.setMeta('offline_capture', jsonEncode(changedSnapshot));
+            expect(await dispatchFixedBackgroundTask(
+              communityStatusTaskName, openStore: () async => store, verifyGate: verify,
+            ), 'deferred');
+            expect(d422.requests, hasLength(before));
+            expect(await store.activeContext(), isNull);
             await store.setMeta('offline_capture', oldSnapshot);
             await store.setMeta('access_explicit_denial_v1', 'consent_revoked');
             expect(await dispatchFixedBackgroundTask(

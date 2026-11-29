@@ -1,3 +1,5 @@
+import "package:shared_preferences/shared_preferences.dart";
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
 import '../optlink_sharing_fake.dart';
 import 'package:safetyreport/community/capture/community_capture.dart'
@@ -1284,6 +1286,10 @@ void main() {
         const official = 'synthetic-official';
         f.context['dataset_key'] = datasetKeyForOfficialId(official);
         f.context['policy_version'] = '2026-09-28.1';
+        f.context['consent_text_sha256'] = fakePolicyHash;
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+        await prefs.setString(AppPrefsKeys.standaloneUsername, official);
         f.state = SqlV3State(
           f.store.db,
           v3StateScope(
@@ -1322,9 +1328,9 @@ void main() {
         status['connection'] = {
           'status': 'active',
           'bound_to_current_session': true,
-          'connection_id': f.context['connection_id'],
           'writer_epoch': f.context['writer_epoch'],
         };
+        status['official_account'] = {'dataset_key': f.context['dataset_key']};
         final account = FakeAccountServer(status: () => status);
         final config = testAuthConfig();
         var cacheNow = DateTime.utc(2026, 11, 23);

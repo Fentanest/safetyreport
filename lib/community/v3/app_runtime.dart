@@ -876,7 +876,7 @@ class V3AppRuntime {
     Future<bool> renewInTx(DatabaseExecutor tx) =>
         store.renewLease('upload', leaseOwner, _uploadLeaseLength, tx);
     // The checks of "is this attempt still current" after the lease (unchanged).
-    Future<bool> stillCurrent() async {
+    Future<bool> stillCurrent({bool sending = false}) async {
       if (await auth.workLogIdentity() != identity) return false;
       final liveLocal = await store.localDatasetId();
       if (liveLocal != local) return false;
@@ -884,7 +884,9 @@ class V3AppRuntime {
       if (fixedRunScope != null && liveLocal != fixedRunScope.localDatasetId) {
         return false;
       }
-      final now = await store.activeContext();
+      final send = sending ? await readSendContext(store.db) : null;
+      if (send?.pending == true) throw const AuthFreshSharingRequired();
+      final now = send == null ? await store.activeContext() : send.context;
       final ok =
           now != null &&
           [
@@ -919,7 +921,7 @@ class V3AppRuntime {
     // [_uploadLeaseRenewBefore] is left (every send renews it anyway).
     // null: this attempt no longer owns the upload lease (another run took it
     // or it expired) — a different fact from "not current" (false).
-    Future<bool?> currentOrLeaseLost() async {
+    Future<bool?> currentOrLeaseLost({bool sending = false}) async {
       final lease = await writer.verifyRead(
         (tx) => store.leaseRow('upload', tx),
       );
@@ -937,7 +939,7 @@ class V3AppRuntime {
         V3AppRuntime.debugVerifyLeaseRenewals++;
         if (!await writer.atomic(renewInTx)) return null;
       }
-      return stillCurrent();
+      return stillCurrent(sending: sending);
     }
 
     Future<bool> current() async => await currentOrLeaseLost() ?? false;
@@ -947,12 +949,9 @@ class V3AppRuntime {
     // into OwnershipUnknown and the ownership-status read still left).
     // "Ownership not known yet" stays OwnershipUnknown (recovery reads go on).
     Future<bool> currentForSend() async {
-      final state = await currentOrLeaseLost();
+      final state = await currentOrLeaseLost(sending: true);
       if (state == null) {
         throw const V3Failure('context_mismatch', retryable: false);
-      }
-      if (await hasPendingStatusVerification(store.db)) {
-        throw const AuthFreshSharingRequired();
       }
       return state;
     }

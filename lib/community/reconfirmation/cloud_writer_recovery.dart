@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../services/app_prefs_keys.dart';
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
+import '../../services/db_failure.dart';
 import '../auth/auth_commit_fence.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
 import '../community_store.dart';
@@ -16,6 +17,16 @@ import 'reconfirmation_execution.dart';
 
 typedef CloudWriterRecovery = ({ReconfirmationStatus? status, bool retry});
 
+bool _retainedCloudContext(Map<String, Object?>? context) =>
+    context?['state'] == 'inactive' &&
+    context?['inactive_reason'] == 'cloud_unavailable';
+
+/// Cheap selection for the recovery reader. This does not authorize status or
+/// sending. The reader still verifies the entire retained writer scope.
+Future<bool> mayRecoverRetainedCloudWriter(CommunityStore store) async =>
+    _retainedCloudContext(await store.context()) &&
+    await retainedReconfirmation(store) != null;
+
 /// Only an already-authorized D422 writer paused by the legacy cloud writer
 /// can use this read port. It never replays the original approval.
 Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
@@ -25,11 +36,7 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
 }) async {
   const wait = (status: null, retry: true);
   const blocked = (status: null, retry: false);
-  final context = await store.context();
-  if (context?['state'] != 'inactive' ||
-      context?['inactive_reason'] != 'cloud_unavailable') {
-    return null;
-  }
+  if (!_retainedCloudContext(await store.context())) return null;
   final record = await retainedReconfirmation(store);
   if (record == null) return null;
   final prefs = await SharedPreferences.getInstance();
@@ -53,6 +60,12 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
   if (candidate == null || !live()) return null;
   final evidence = AccessEvidence(store, prefs);
   var publishing = false;
+  void recoveryDiagnostic(ReconfirmationReason reason) {
+    RuntimeDiagnostics.reconfirmation(
+      ReconfirmationStage.maintenanceStatus,
+      reason,
+    );
+  }
   Future<bool> current() async =>
       live() &&
       await candidate.currentPrefs() &&
@@ -162,6 +175,7 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
             await candidate.maintenanceFilesCurrent(reader) &&
             await verified(),
         uploadVerified: true,
+        liveStatus: true,
         reconfirmationId: record.confirmationId,
         expectedMaintenanceIdentity: candidate.identityRaw,
         restoreCloudContext: true,
@@ -181,16 +195,34 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
     });
   } on CommunityAccountError catch (error) {
     if (error.isAuth) await applyDenial('kakao_reauth_required');
+    recoveryDiagnostic(error.serviceUnavailable
+        ? ReconfirmationReason.maintenanceUnreadable
+        : ReconfirmationReason.maintenanceMismatch);
     return error.serviceUnavailable ? wait : blocked;
   } on ReconfirmationStatusRejected catch (error) {
     final denial = error.confirmedDenial;
     if (denial != null) await applyDenial(denial);
-    return error.reason == ReconfirmationStatusFailure.unavailable
-        ? wait
-        : blocked;
-  } on StateError {
-    return wait;
-  } on Exception {
-    return wait;
+    final unavailable = error.reason == ReconfirmationStatusFailure.unavailable;
+    recoveryDiagnostic(unavailable
+        ? ReconfirmationReason.maintenanceUnreadable
+        : ReconfirmationReason.maintenanceMismatch);
+    return unavailable ? wait : blocked;
+  } on AuthFenceWait catch (error) {
+    final busy = error is AuthStorageWait || error is AuthCapacityWait;
+    recoveryDiagnostic(busy
+        ? ReconfirmationReason.maintenanceUnreadable
+        : ReconfirmationReason.maintenanceMismatch);
+    return busy ? wait : blocked;
+  } catch (error) {
+    recoveryDiagnostic(ReconfirmationReason.maintenanceUnreadable);
+    final kind = classifyDbFailure(error);
+    if (kind == DbFailureKind.locked || kind == DbFailureKind.inUse) return wait;
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: 'sharing_recovery_blocked',
+      error: error,
+    );
+    return blocked;
   }
 }

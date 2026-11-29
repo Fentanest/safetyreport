@@ -502,10 +502,9 @@ class AccessEvidence {
                   'cloud_unavailable')) {
         return false;
       }
-      if (!uploadVerified &&
-          statusVerificationPending(
-            await store.meta(statusVerificationKey, tx),
-          )) {
+      final verification = await store.meta(statusVerificationKey, tx);
+      if (!(uploadVerified && liveStatus) &&
+          statusVerificationPending(verification)) {
         return false;
       }
       final cloud = CloudAvailability.shared;
@@ -657,8 +656,11 @@ class AccessEvidence {
             whereArgs: ['offline_capture'],
           );
         }
+        // Original D422 approval leaves the old intake footprint intact.
+        // A real status can settle an existing hold, including during approval.
         if (uploadVerified &&
-            (liveStatus || attempt.statusGeneration != null)) {
+            liveStatus &&
+            (verification != null || reconfirmationId == null)) {
           await store.setMeta(
             statusVerificationKey,
             'confirmed:${newUuidV4()}',

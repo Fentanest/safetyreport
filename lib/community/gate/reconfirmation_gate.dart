@@ -116,6 +116,7 @@ extension ReconfirmationGate on CommunityGate {
         proof.receivedAt,
         current: current,
         uploadVerified: true,
+        liveStatus: true,
         reconfirmationId: scope.record.confirmationId,
         adoptLegacyQueue: await evidence.canAdoptLegacyQueue(
           binding,
@@ -369,6 +370,7 @@ extension ReconfirmationGate on CommunityGate {
               current: publishingCurrent,
               migration: false,
               uploadVerified: true,
+              liveStatus: true,
               adoptLegacyQueue: candidate.queueOwner == binding.owner,
               reconfirmationId: candidate.record.confirmationId,
               reapprovalProgress: marker,
@@ -468,6 +470,7 @@ extension ReconfirmationGate on CommunityGate {
             current: confirmedNow,
             migration: false,
             uploadVerified: true,
+            liveStatus: true,
             reconfirmationId: candidate.record.confirmationId,
             reapprovalProgress: await store.meta(reapprovalProgressKey),
             expectedMaintenanceIdentity: candidate.identityRaw,
