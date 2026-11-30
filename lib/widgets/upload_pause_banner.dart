@@ -17,47 +17,45 @@ class UploadPauseBanner extends StatelessWidget {
     builder: (context, pause, _) {
       if (pause == null) return const SizedBox.shrink();
       final theme = Theme.of(context);
-      return SafeArea(
-        bottom: false,
-        child: Material(
-          key: const Key('uploadPauseBanner'),
-          color: theme.colorScheme.secondaryContainer,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(
-                  Icons.cloud_off_outlined,
-                  size: 18,
-                  color: theme.colorScheme.onSecondaryContainer,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+      // 위 여백은 메인 화면의 띠 묶음이 한 번만 둔다(B3). 여기서 두면 띠마다 쌓인다.
+      return Material(
+        key: const Key('uploadPauseBanner'),
+        color: theme.colorScheme.secondaryContainer,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.cloud_off_outlined,
+                size: 18,
+                color: theme.colorScheme.onSecondaryContainer,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      uploadPauseBannerText(pause, now: now?.call()),
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSecondaryContainer,
+                      ),
+                    ),
+                    if (pause.message != null) ...[
+                      const SizedBox(height: 4),
                       Text(
-                        uploadPauseBannerText(pause, now: now?.call()),
+                        pause.message!,
+                        key: const Key('uploadPauseMessage'),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: theme.colorScheme.onSecondaryContainer,
                         ),
                       ),
-                      if (pause.message != null) ...[
-                        const SizedBox(height: 4),
-                        Text(
-                          pause.message!,
-                          key: const Key('uploadPauseMessage'),
-                          style: theme.textTheme.bodySmall?.copyWith(
-                            color: theme.colorScheme.onSecondaryContainer,
-                          ),
-                        ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       );
