@@ -54,7 +54,12 @@ java = str(Path(os.environ['JAVA_HOME']) / 'bin/java')
 # not from a hand-filled offline directory.
 cp = str(jar) + os.pathsep + classpath.read_text()
 launcher = OUT / 'campaign-recovery-host'
-command = [java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',cp,'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
+command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m']
+# Verify starts a fresh JVM at each process boundary. Limit compilation to
+# C1 for this short-lived host; the Gradle processes above use their own JVM.
+if os.environ.get('SR_VERIFY_RECOVERY_HOST_C1') == 'true':
+    command.append('-XX:TieredStopAtLevel=1')
+command.extend(['-cp', cp, 'com.fentanest.community_attestation.ControlRecoveryNativeHostMain'])
 launcher.write_text('#!/usr/bin/env python3\nimport os,sys\n' + 'target=os.path.abspath(sys.argv[1])\n' + 'os.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) + ')\n' + 'command=' + repr(command) + '+[target,' + repr(str(OUT)) + ']\nos.execv(command[0],command)\n')
 launcher.chmod(0o755)
 print(launcher)

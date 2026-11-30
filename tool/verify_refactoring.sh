@@ -118,7 +118,8 @@ done
 host_build=(bash tool/build_native_control_hosts.sh all)
 if [[ -n "$verify_lane" ]]; then
   # Release the host export's smaller Gradle JVM before the lane's other checks.
-  host_build=(env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" "${host_build[@]}")
+  host_build=(env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
+    SR_VERIFY_RECOVERY_HOST_C1=true "${host_build[@]}")
 fi
 run_step native-hosts "${host_build[@]}"
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
