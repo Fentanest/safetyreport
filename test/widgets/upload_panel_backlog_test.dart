@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/ownership_pending.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:sqflite_common/sqflite.dart';
@@ -137,6 +139,176 @@ void main() {
       expect(after.completed, 1);
       expect(after.unconfirmed, 2);
       expect(after.pending, 2);
+    },
+  );
+
+  for (final marker in ['quarantined', 'superseded', 'repair', 'blocked']) {
+    test(
+      'the batched panel keeps the $marker marker ahead of a receipt',
+      () async {
+        await seedPanelBacklog(fixture, 2);
+        await fixture.state.write('$marker:panel-event-0', {'fixture': true});
+        final status = await read(fixture.store.db);
+        expect(
+          (
+            status.completed,
+            status.published,
+            status.unconfirmed,
+            status.pending,
+          ),
+          (1, 0, 0, 1),
+        );
+      },
+    );
+  }
+
+  const originalEvent = 'panel-event-0';
+  const originalSource = 'panel-00000';
+  Future<Map<String, Object?>> originalBody() async {
+    final head = (await fixture.state.read('head:$originalSource'))!;
+    return {
+      'protocol': 3,
+      'contract': 'community-ingest-v3',
+      'purpose': 'upload',
+      'request_id': 'synthetic-original-request',
+      'account_id': fixture.scope.ownerId,
+      'dataset_key': fixture.scope.datasetKey,
+      for (final key in ['connection_id', 'consent_grant_id', 'writer_epoch'])
+        key: fixture.context[key],
+      'events': [head['event']],
+    };
+  }
+
+  for (final renewal in [false, true]) {
+    test(
+      'the batched panel counts a recovered receipt using ${renewal ? 'renewal' : 'batch'}',
+      () async {
+        await seedPanelBacklog(fixture, 1);
+        final body = await originalBody();
+        final identity = v3WriteIdentity(originalEvent, body)!;
+        final receipt = (await fixture.state.read('receipt:$originalEvent'))!;
+        await fixture.state.remove('tracking:$originalEvent');
+        await fixture.state.remove('receipt:$originalEvent');
+        if (renewal) {
+          await fixture.state.write('renewal:$originalEvent', {
+            'code': 'ownership_refresh_required',
+            'body': body,
+          });
+          await fixture.state.write(
+            '$v3OwnershipUnconfirmed$originalEvent',
+            await v3OwnershipMarker(fixture.state, originalEvent, identity),
+          );
+        } else {
+          await fixture.state.write('batch:$originalEvent', body);
+        }
+        await fixture.state.write('binding_recovery:$originalEvent', {
+          ...identity,
+          'binding': {
+            for (final key in [
+              'connection_id',
+              'consent_grant_id',
+              'writer_epoch',
+            ])
+              key: body[key],
+          },
+          'event': {
+            'event_id': originalEvent,
+            'source_report_id': originalSource,
+            'source_revision': 1,
+            'raw_sha256': identity['raw_sha256'],
+            'supplement_sha256': identity['supplement_sha256'],
+          },
+          'receipt': receipt,
+        });
+        final status = await read(fixture.store.db);
+        expect(
+          (
+            status.completed,
+            status.published,
+            status.unconfirmed,
+            status.pending,
+          ),
+          (1, 1, 0, 0),
+        );
+      },
+    );
+  }
+
+  test(
+    'the batched panel counts an ownership hold as needing confirmation',
+    () async {
+      await seedPanelBacklog(fixture, 1);
+      final body = await originalBody();
+      final witness = (await fixture.state.read('observation:$originalEvent'))!;
+      await fixture.state.write('observation:$originalEvent', {
+        ...witness,
+        'source_report_id': originalSource,
+      });
+      await fixture.state.remove('tracking:$originalEvent');
+      await fixture.state.remove('receipt:$originalEvent');
+      await fixture.state.write('renewal:$originalEvent', {
+        'code': 'ownership_refresh_required',
+        'body': body,
+      });
+      await fixture.state.write(
+        '$v3OwnershipUnconfirmed$originalEvent',
+        await v3OwnershipMarker(
+          fixture.state,
+          originalEvent,
+          v3WriteIdentity(originalEvent, body)!,
+          awaitingRenewal: true,
+        ),
+      );
+      final status = await read(fixture.store.db);
+      expect(
+        (
+          status.completed,
+          status.published,
+          status.unconfirmed,
+          status.pending,
+        ),
+        (0, 0, 1, 0),
+      );
+    },
+  );
+
+  test(
+    'the writer accepts only a saved original observation for completion',
+    () async {
+      await seedPanelBacklog(fixture, 1);
+      final db = fixture.store.db;
+      final origin = (await db.query('source_journal')).single;
+      await db.insert('source_journal', {
+        ...origin,
+        'event_id': 'saved-latest',
+        'source_revision': 10010,
+      });
+      final latest = (await readNormalObservation(
+        db,
+        fixture.scope,
+        originalSource,
+      ))!;
+      expect(latest.eventId, 'saved-latest');
+      Future<Map<String, Object?>?> reference() => normalCompletionReference(
+        db: db,
+        state: fixture.state,
+        scope: fixture.scope,
+        observation: latest,
+      );
+      expect((await reference())?['origin_event_id'], originalEvent);
+      for (final state in ['pending', 'failed']) {
+        await db.update(
+          'source_journal',
+          {'personal_save_state': state},
+          where: 'event_id=?',
+          whereArgs: [origin['event_id']],
+        );
+        expect(
+          await reference(),
+          isNull,
+          reason: 'the original journal row is $state',
+        );
+      }
     },
   );
 

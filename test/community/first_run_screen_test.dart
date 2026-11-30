@@ -18,6 +18,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/first_run_mode.dart';
@@ -395,7 +396,7 @@ void main() {
           expect(retry.started, isFalse);
           expect(
             (await retry.startNotice())?.message,
-            '공유 준비를 마치지 못해 동기화를 미뤘어요. 잠시 뒤 이 앱으로 돌아오면 공유 준비를 다시 확인해요.',
+            '공유 준비를 마치지 못해 동기화를 시작하지 못했어요. 다른 앱으로 갔다가 이 앱으로 돌아오면 공유 준비를 다시 확인해요. 그 뒤에 다시 눌러 주세요.',
           );
           expect(retries, 0);
           gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
@@ -581,13 +582,29 @@ void main() {
         ReportProvider.drainAndRefreshHook = previousDrain;
       });
       final path = '${dbDir.path}/ready.db';
-      final store = (await tester.runAsync(
-        () => CommunityStore.open(
+      const message = '준비가 끝난 뒤 읽는 저장된 공지';
+      final previousNotice = ClientNotice.current.value;
+      final previousVersion = ClientNotice.versionProvider;
+      ClientNotice.current.value = null;
+      ClientNotice.versionProvider = () async => '1.0.0';
+      addTearDown(() {
+        ClientNotice.current.value = previousNotice;
+        ClientNotice.versionProvider = previousVersion;
+      });
+      final store = (await tester.runAsync(() async {
+        final opened = await CommunityStore.open(
           path: path,
           scopeRoot: '$path.scope',
           factory: databaseFactoryFfi,
-        ),
-      ))!;
+        );
+        await opened.setMeta('client_notice', jsonEncode({
+          ...ClientNotice.fallback,
+          'level': 'info',
+          'message': message,
+          'min_version': {'pc': null, 'mobile': '99.0.0'},
+        }));
+        return opened;
+      }))!;
       try {
         await pumpApp(
           tester,
@@ -605,6 +622,8 @@ void main() {
           captures.single?.reason,
           PersonalOnlyReason.sharingStartupWaiting,
         );
+        expect(ClientNotice.current.value, isNull);
+        expect(find.text(message), findsNothing);
         SharingScope.install(SharingStatusService());
         DbOptimize.startAllowed = () => false;
         await tester.runAsync(
@@ -616,6 +635,12 @@ void main() {
           () => captures.length == 2,
           reason: 'the root resumes deferred queue on ready',
         );
+        await pumpUntil(
+          tester,
+          () => find.text(message).evaluate().isNotEmpty,
+          reason: 'the root loads the stored notice after sharing is ready',
+        );
+        expect(ClientNotice.current.value?['message'], message);
         liveGate!.publishSharingStartup(SharingStartupPhase.ready);
         await tester.pump(const Duration(milliseconds: 100));
         expect(captures, hasLength(2));

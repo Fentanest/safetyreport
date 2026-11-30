@@ -2314,9 +2314,9 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#f538cdb56f08",
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#6d88cea5f88d",
     "disposition": "reviewed_owner",
-    "reason": "동일 계정 설정 저장 뒤 개인 접근을 로컬에서 다시 읽는다. 공유 저장소의 철회나 연결 변경을 실행하지 않는다.",
+    "reason": "자료 범위가 바뀌면 고정 인증 실패 관측을 비운다. 동일 계정 설정 저장 뒤의 비동기 작업은 개인 접근을 로컬에서 다시 읽고 기존 개인 서비스를 재개한다.",
     "owner": "CommunityGate.onAppModeChanged",
     "testFile": "test/storage/account_change_scope_guard_test.dart",
     "test": "authenticated same account settings save same account gate pass restarts personal background work"

@@ -445,141 +445,164 @@ void main() {
     'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
   };
   final measured = <String, Map<int, Map<String, num>>>{};
+  Future<({
+    int controlMs,
+    int mountedMs,
+    int controlSql,
+    int mountedSql,
+    int panelReads,
+  })> measureMountedPanel(WidgetTester tester) async {
+    late Zone real;
+    Future<({Duration elapsed, int statements, int panelReads})>
+    firstSubmission(int index, {Future<void> Function()? startPanel}) async {
+      await f.observe(index, 'panel benchmark $index');
+      final watch = Stopwatch()..start();
+      final before = tally.statements;
+      final beforePanel = tally.panelReads;
+      ({Duration elapsed, int statements, int panelReads})? first;
+      onRoute = (route) {
+        if (route == 'community-ingest-v3') {
+          first ??= (
+            elapsed: watch.elapsed,
+            statements: tally.statements - before,
+            panelReads: tally.panelReads - beforePanel,
+          );
+        }
+      };
+      try {
+        await startPanel?.call();
+        final result = await upload(runtime());
+        expect(result['acked'], 1);
+        expect(
+          first,
+          isNotNull,
+          reason: 'the real request reached the HTTP transport',
+        );
+        return first!;
+      } finally {
+        onRoute = null;
+      }
+    }
+
+    late ({Duration elapsed, int statements, int panelReads}) control;
+    await tester.runAsync(() async {
+      real = Zone.current;
+      await f.seed(4);
+      await seedPanelBacklog(f, 3000, includeAwaiting: false);
+      await firstSubmission(
+        1,
+      ); // Warm the same real uploader and SQLite connection.
+      control = await firstSubmission(2);
+    });
+    final admitted = Completer<void>.sync(), startRead = Completer<void>.sync();
+    final sqlStarted = Completer<void>.sync();
+    final panelWatch = Stopwatch();
+    final queryMicros = <String, int>{};
+    tally.onPanelRead = (event) {
+      final kind = event.sql.contains('w.origin')
+          ? 'lineage'
+          : event.sql.contains('WITH wanted(key, payload)')
+          ? 'state'
+          : event.sql.contains('source_journal')
+          ? 'journal'
+          : 'schema';
+      queryMicros.update(kind, (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
+          ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0);
+      if (!sqlStarted.isCompleted) sqlStarted.complete();
+    };
+    late Future<CommunityPanelData> panelRead;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommunityUploadPanelHost(
+            sharing: UploadPanelSharingReady(f.sharing),
+            loader: ({CommunityServerUploadClient? serverClient}) {
+              panelRead = real.run(() => runZoned(() async {
+                if (!admitted.isCompleted) admitted.complete();
+                await startRead.future;
+                panelWatch.start();
+                final data = await readNormalUploadBacklog(
+                  db: f.store.db,
+                  namespace: f.scope.projectNamespace,
+                  local: f.scope.localDatasetId,
+                  context: f.context,
+                  owner: f.scope.ownerId,
+                );
+                panelWatch.stop();
+                return CommunityPanelData(
+                  clientMode: false,
+                  pending: data.pending,
+                );
+              }, zoneValues: {_panelSql: true}));
+              return panelRead;
+            },
+          ),
+        ),
+      ),
+    );
+    late ({Duration elapsed, int statements, int panelReads}) withPanel;
+    try {
+      await tester.runAsync(() => admitted.future);
+      withPanel = (await tester.runAsync(
+          () => firstSubmission(3, startPanel: () async {
+            startRead.complete();
+            await sqlStarted.future;
+          }),
+      ))!;
+      final data = (await tester.runAsync(() => panelRead))!;
+      expect(data.pending, greaterThanOrEqualTo(500));
+    } finally {
+      if (!startRead.isCompleted) real.run(startRead.complete);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(() => panelRead);
+      await tester.pump();
+      tally.onPanelRead = null;
+    }
+    final after = (await tester.runAsync(() => firstSubmission(4)))!;
+    final controlMs = [
+      control.elapsed.inMilliseconds,
+      after.elapsed.inMilliseconds,
+    ].reduce((a, b) => a > b ? a : b);
+    final controlSql = control.statements > after.statements
+        ? control.statements
+        : after.statements;
+    // ignore: avoid_print
+    print(
+      '[PANEL] control=${control.elapsed.inMilliseconds}/${after.elapsed.inMilliseconds}ms '
+      'mounted=${withPanel.elapsed.inMilliseconds}ms; '
+      'statements=${control.statements}/${after.statements}/${withPanel.statements}; '
+      'panel before first post=${withPanel.panelReads}; '
+      'panel read=${panelWatch.elapsedMilliseconds}ms; db us=$queryMicros',
+    );
+    return (
+      controlMs: controlMs,
+      mountedMs: withPanel.elapsed.inMilliseconds,
+      controlSql: controlSql,
+      mountedSql: withPanel.statements,
+      panelReads: withPanel.panelReads,
+    );
+  }
+
+  testWidgets(
+    'a mounted 3,000-row panel stays within the first-submission SQL budget',
+    (tester) async {
+      final panel = await measureMountedPanel(tester);
+      // Three separately captured upload rows add one journal page.
+      expect(panel.panelReads, inInclusiveRange(1, 66));
+      expect(panel.mountedSql, lessThanOrEqualTo(panel.controlSql + 96));
+    },
+  );
+
   testWidgets(
     'a mounted 3,000-row panel keeps the first V3 submission in the control latency band',
     (tester) async {
-      late Zone real;
-      Future<({Duration elapsed, int statements, int panelReads})>
-      firstSubmission(int index, {Future<void> Function()? startPanel}) async {
-        await f.observe(index, 'panel benchmark $index');
-        final watch = Stopwatch()..start();
-        final before = tally.statements;
-        final beforePanel = tally.panelReads;
-        ({Duration elapsed, int statements, int panelReads})? first;
-        onRoute = (route) {
-          if (route == 'community-ingest-v3') {
-            first ??= (
-              elapsed: watch.elapsed,
-              statements: tally.statements - before,
-              panelReads: tally.panelReads - beforePanel,
-            );
-          }
-        };
-        try {
-          await startPanel?.call();
-          final result = await upload(runtime());
-          expect(result['acked'], 1);
-          expect(
-            first,
-            isNotNull,
-            reason: 'the real request reached the HTTP transport',
-          );
-          return first!;
-        } finally {
-          onRoute = null;
-        }
-      }
-
-      late ({Duration elapsed, int statements, int panelReads}) control;
-      await tester.runAsync(() async {
-        real = Zone.current;
-        await f.seed(4);
-        await seedPanelBacklog(f, 3000, includeAwaiting: false);
-        await firstSubmission(
-          1,
-        ); // Warm the same real uploader and SQLite connection.
-        control = await firstSubmission(2);
-      });
-      final admitted = Completer<void>.sync(), startRead = Completer<void>.sync();
-      final sqlStarted = Completer<void>.sync();
-      final panelWatch = Stopwatch();
-      final queryMicros = <String, int>{};
-      tally.onPanelRead = (event) {
-        final kind = event.sql.contains('w.origin')
-            ? 'lineage'
-            : event.sql.contains('WITH wanted(key, payload)')
-            ? 'state'
-            : event.sql.contains('source_journal')
-            ? 'journal'
-            : 'schema';
-        queryMicros.update(kind, (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
-            ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0);
-        if (!sqlStarted.isCompleted) sqlStarted.complete();
-      };
-      late Future<CommunityPanelData> panelRead;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: CommunityUploadPanelHost(
-              sharing: UploadPanelSharingReady(f.sharing),
-              loader: ({CommunityServerUploadClient? serverClient}) {
-                panelRead = real.run(() => runZoned(() async {
-                  if (!admitted.isCompleted) admitted.complete();
-                  await startRead.future;
-                  panelWatch.start();
-                  final data = await readNormalUploadBacklog(
-                    db: f.store.db,
-                    namespace: f.scope.projectNamespace,
-                    local: f.scope.localDatasetId,
-                    context: f.context,
-                    owner: f.scope.ownerId,
-                  );
-                  panelWatch.stop();
-                  return CommunityPanelData(
-                    clientMode: false,
-                    pending: data.pending,
-                  );
-                }, zoneValues: {_panelSql: true}));
-                return panelRead;
-              },
-            ),
-          ),
-        ),
-      );
-      late ({Duration elapsed, int statements, int panelReads}) withPanel;
-      try {
-        await tester.runAsync(() => admitted.future);
-        withPanel = (await tester.runAsync(
-            () => firstSubmission(3, startPanel: () async {
-              startRead.complete();
-              await sqlStarted.future;
-            }),
-        ))!;
-        final data = (await tester.runAsync(() => panelRead))!;
-        expect(data.pending, greaterThanOrEqualTo(500));
-      } finally {
-        if (!startRead.isCompleted) real.run(startRead.complete);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.runAsync(() => panelRead);
-        await tester.pump();
-        tally.onPanelRead = null;
-      }
-      final after = (await tester.runAsync(() => firstSubmission(4)))!;
-      final controlMs = [
-        control.elapsed.inMilliseconds,
-        after.elapsed.inMilliseconds,
-      ].reduce((a, b) => a > b ? a : b);
-      final controlSql = control.statements > after.statements
-          ? control.statements
-          : after.statements;
-      // ignore: avoid_print
-      print(
-        '[PANEL] control=${control.elapsed.inMilliseconds}/${after.elapsed.inMilliseconds}ms '
-        'mounted=${withPanel.elapsed.inMilliseconds}ms; '
-        'statements=${control.statements}/${after.statements}/${withPanel.statements}; '
-        'panel before first post=${withPanel.panelReads}; '
-        'panel read=${panelWatch.elapsedMilliseconds}ms; db us=$queryMicros',
-      );
-      // three separately captured upload rows add one journal page.
-      expect(withPanel.panelReads, inInclusiveRange(1, 66));
-      // SQL counts guard contention deterministically. Allow scheduler
-      // variation in the wall-clock comparison against the two adjacent runs.
+      final panel = await measureMountedPanel(tester);
       expect(
-        withPanel.elapsed.inMilliseconds,
-        lessThanOrEqualTo((controlMs * 1.35).ceil() + 100),
+        panel.mountedMs,
+        lessThanOrEqualTo((panel.controlMs * 1.35).ceil() + 100),
       );
-      expect(withPanel.statements, lessThanOrEqualTo(controlSql + 96));
     },
+    tags: ['perf'],
   );
 
   for (final mode in ['participating', 'independent']) {

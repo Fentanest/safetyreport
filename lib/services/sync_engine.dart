@@ -59,7 +59,7 @@ enum SyncSharingStartupBlock {
   ),
   retryOnResume(
     PersonalOnlyReason.sharingStartupUnavailable,
-    '공유 준비를 마치지 못해 동기화를 미뤘어요. 잠시 뒤 이 앱으로 돌아오면 공유 준비를 다시 확인해요.',
+    '공유 준비를 마치지 못해 동기화를 시작하지 못했어요. 다른 앱으로 갔다가 이 앱으로 돌아오면 공유 준비를 다시 확인해요. 그 뒤에 다시 눌러 주세요.',
   ),
   unavailable(
     PersonalOnlyReason.sharingStartupUnavailable,
