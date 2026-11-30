@@ -361,6 +361,42 @@ class SqlV3State implements AtomicV3State, SqlBacked {
     };
   }
 
+  /// Indexed multi-key inspection for one status page. Marker values are not
+  /// needed to prove presence. Payloads use the same decoder and cap as read.
+  Future<Map<String, Map<String, Object?>>> readStatusRows({
+    required Set<String> payloadKeys,
+    Set<String> presenceKeys = const {},
+  }) async {
+    if (payloadKeys.isEmpty && presenceKeys.isEmpty) return {};
+    final rows = await db.rawQuery(
+      '''WITH wanted(key, payload) AS (
+        SELECT value, 1 FROM json_each(?)
+        UNION ALL SELECT value, 0 FROM json_each(?)
+      )
+      SELECT s.key, s.rowid row_id,
+        CASE WHEN w.payload=1 THEN length(CAST(s.value AS BLOB)) END bytes,
+        CASE WHEN w.payload=1 AND length(CAST(s.value AS BLOB))<=? THEN s.value END value
+      FROM wanted w CROSS JOIN v3_client_state s
+      WHERE s.scope=? AND s.key=w.key''',
+      [
+        jsonEncode(payloadKeys.toList()),
+        jsonEncode(presenceKeys.toList()),
+        3 * 1024 * 1024,
+        scope,
+      ],
+    );
+    return {
+      for (final row in rows)
+        row['key'] as String: row['bytes'] == null
+            ? const {}
+            : _decodeState(
+                row['value'],
+                row['bytes'] as int,
+                row['row_id'] as int,
+              ),
+    };
+  }
+
   @override
   Future<Map<String, Map<String, Object?>>> entries(String prefix) =>
       _entries(prefix);

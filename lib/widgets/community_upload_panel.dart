@@ -318,10 +318,15 @@ class CommunityUploadPanelHost extends StatefulWidget {
 }
 
 class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
+  // The map can stay mounted under the standalone upload screen. They share
+  // the same foreground SQLite connection even during a route replacement.
+  static Future<void>? _activeRead;
   CommunityPanelData? _data;
   var _running = false;
   String? _notice;
   Timer? _refresh;
+  bool _reading = false;
+  bool _readAgain = false;
 
   SharingRestartService get _restart =>
       widget.restart ?? SharingRestartService.instance;
@@ -343,6 +348,10 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
 
   /// A marker change reloads the card (event based); there is no fixed-rate polling.
   void _onBackfillChanged() {
+    if (_reading) {
+      _readAgain = true;
+      return;
+    }
     if (_refresh?.isActive ?? false) return;
     _refresh = Timer(const Duration(seconds: 1), () => unawaited(_reload()));
   }
@@ -462,18 +471,47 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost> {
   }
 
   Future<void> _reload() async {
-    final data = await (widget.loader == loadCommunityPanelData
-        ? loadCommunityPanelData(
-            serverClient: widget.serverClient,
-            sharing: _serviceForUploader,
-          )
-        : widget.loader(serverClient: widget.serverClient));
     if (!mounted) return;
-    setState(() => _data = data);
+    if (_reading) {
+      _readAgain = true;
+      return;
+    }
+    _reading = true;
     _refresh?.cancel();
-    _refresh = _inProgress(data)
-        ? Timer(const Duration(seconds: 10), () => unawaited(_reload()))
-        : null;
+    _refresh = null;
+    Duration? nextRead;
+    Completer<void>? released;
+    try {
+      var previous = _activeRead;
+      while (previous != null) {
+        await previous;
+        if (!mounted) return;
+        previous = _activeRead;
+      }
+      released = Completer<void>();
+      _activeRead = released.future;
+      _readAgain = false;
+      final data = await (widget.loader == loadCommunityPanelData
+          ? loadCommunityPanelData(
+              serverClient: widget.serverClient,
+              sharing: _serviceForUploader,
+            )
+          : widget.loader(serverClient: widget.serverClient));
+      if (!mounted) return;
+      setState(() => _data = data);
+      if (_inProgress(data)) nextRead = const Duration(seconds: 10);
+    } finally {
+      if (released != null) {
+        _activeRead = null;
+        released.complete();
+      }
+      _reading = false;
+      if (_readAgain) nextRead = const Duration(seconds: 1);
+      _readAgain = false;
+      if (mounted && nextRead != null) {
+        _refresh = Timer(nextRead, () => unawaited(_reload()));
+      }
+    }
   }
 
   Future<void> _uploadNow() async {

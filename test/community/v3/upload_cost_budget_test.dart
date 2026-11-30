@@ -6,6 +6,7 @@ import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -14,8 +15,11 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
+import 'panel_backlog_fixture.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/auth/fence_facts.dart';
 import 'package:safetyreport/community/v3/product_authority.dart'
@@ -66,9 +70,11 @@ class CountingSharing extends SharingStatusService {
 /// Statement counter over the community store connection.
 class Tally {
   int statements = 0, writeTx = 0, readTx = 0, autocommitWrites = 0;
+  int panelReads = 0;
+  void Function(SqfliteLoggerSqlEvent)? onPanelRead;
   final _openWrites = <int, bool>{};
   void reset() {
-    statements = writeTx = readTx = autocommitWrites = 0;
+    statements = writeTx = readTx = autocommitWrites = panelReads = 0;
     _openWrites.clear();
   }
 
@@ -102,6 +108,10 @@ class Tally {
       return;
     }
     statements++;
+    if (Zone.current[_panelSql] == true) {
+      panelReads++;
+      onPanelRead?.call(e);
+    }
     final tx = e.transactionId;
     if (_isWrite(sql)) {
       if (tx == null) {
@@ -113,6 +123,7 @@ class Tally {
   }
 }
 
+final _panelSql = Object();
 
 class _Units implements AuthBusinessUnitProvider {
   _Units(this.port);
@@ -434,6 +445,143 @@ void main() {
     'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
   };
   final measured = <String, Map<int, Map<String, num>>>{};
+  testWidgets(
+    'a mounted 3,000-row panel keeps the first V3 submission in the control latency band',
+    (tester) async {
+      late Zone real;
+      Future<({Duration elapsed, int statements, int panelReads})>
+      firstSubmission(int index, {Future<void> Function()? startPanel}) async {
+        await f.observe(index, 'panel benchmark $index');
+        final watch = Stopwatch()..start();
+        final before = tally.statements;
+        final beforePanel = tally.panelReads;
+        ({Duration elapsed, int statements, int panelReads})? first;
+        onRoute = (route) {
+          if (route == 'community-ingest-v3') {
+            first ??= (
+              elapsed: watch.elapsed,
+              statements: tally.statements - before,
+              panelReads: tally.panelReads - beforePanel,
+            );
+          }
+        };
+        try {
+          await startPanel?.call();
+          final result = await upload(runtime());
+          expect(result['acked'], 1);
+          expect(
+            first,
+            isNotNull,
+            reason: 'the real request reached the HTTP transport',
+          );
+          return first!;
+        } finally {
+          onRoute = null;
+        }
+      }
+
+      late ({Duration elapsed, int statements, int panelReads}) control;
+      await tester.runAsync(() async {
+        real = Zone.current;
+        await f.seed(4);
+        await seedPanelBacklog(f, 3000, includeAwaiting: false);
+        await firstSubmission(
+          1,
+        ); // Warm the same real uploader and SQLite connection.
+        control = await firstSubmission(2);
+      });
+      final admitted = Completer<void>.sync(), startRead = Completer<void>.sync();
+      final sqlStarted = Completer<void>.sync();
+      final panelWatch = Stopwatch();
+      final queryMicros = <String, int>{};
+      tally.onPanelRead = (event) {
+        final kind = event.sql.contains('w.origin')
+            ? 'lineage'
+            : event.sql.contains('WITH wanted(key, payload)')
+            ? 'state'
+            : event.sql.contains('source_journal')
+            ? 'journal'
+            : 'schema';
+        queryMicros.update(kind, (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
+            ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0);
+        if (!sqlStarted.isCompleted) sqlStarted.complete();
+      };
+      late Future<CommunityPanelData> panelRead;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityUploadPanelHost(
+              sharing: UploadPanelSharingReady(f.sharing),
+              loader: ({CommunityServerUploadClient? serverClient}) {
+                panelRead = real.run(() => runZoned(() async {
+                  if (!admitted.isCompleted) admitted.complete();
+                  await startRead.future;
+                  panelWatch.start();
+                  final data = await readNormalUploadBacklog(
+                    db: f.store.db,
+                    namespace: f.scope.projectNamespace,
+                    local: f.scope.localDatasetId,
+                    context: f.context,
+                    owner: f.scope.ownerId,
+                  );
+                  panelWatch.stop();
+                  return CommunityPanelData(
+                    clientMode: false,
+                    pending: data.pending,
+                  );
+                }, zoneValues: {_panelSql: true}));
+                return panelRead;
+              },
+            ),
+          ),
+        ),
+      );
+      late ({Duration elapsed, int statements, int panelReads}) withPanel;
+      try {
+        await tester.runAsync(() => admitted.future);
+        withPanel = (await tester.runAsync(
+            () => firstSubmission(3, startPanel: () async {
+              startRead.complete();
+              await sqlStarted.future;
+            }),
+        ))!;
+        final data = (await tester.runAsync(() => panelRead))!;
+        expect(data.pending, greaterThanOrEqualTo(500));
+      } finally {
+        if (!startRead.isCompleted) real.run(startRead.complete);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() => panelRead);
+        await tester.pump();
+        tally.onPanelRead = null;
+      }
+      final after = (await tester.runAsync(() => firstSubmission(4)))!;
+      final controlMs = [
+        control.elapsed.inMilliseconds,
+        after.elapsed.inMilliseconds,
+      ].reduce((a, b) => a > b ? a : b);
+      final controlSql = control.statements > after.statements
+          ? control.statements
+          : after.statements;
+      // ignore: avoid_print
+      print(
+        '[PANEL] control=${control.elapsed.inMilliseconds}/${after.elapsed.inMilliseconds}ms '
+        'mounted=${withPanel.elapsed.inMilliseconds}ms; '
+        'statements=${control.statements}/${after.statements}/${withPanel.statements}; '
+        'panel before first post=${withPanel.panelReads}; '
+        'panel read=${panelWatch.elapsedMilliseconds}ms; db us=$queryMicros',
+      );
+      // three separately captured upload rows add one journal page.
+      expect(withPanel.panelReads, inInclusiveRange(1, 66));
+      // SQL counts guard contention deterministically. Allow scheduler
+      // variation in the wall-clock comparison against the two adjacent runs.
+      expect(
+        withPanel.elapsed.inMilliseconds,
+        lessThanOrEqualTo((controlMs * 1.35).ceil() + 100),
+      );
+      expect(withPanel.statements, lessThanOrEqualTo(controlSql + 96));
+    },
+  );
+
   for (final mode in ['participating', 'independent']) {
     for (final n in [1, 5]) {
       test('cost $mode n=$n', () async {

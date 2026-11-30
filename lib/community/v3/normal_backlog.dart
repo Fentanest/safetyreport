@@ -2,6 +2,7 @@ import 'wire.dart' show v3SourceKey;
 import 'package:sqflite/sqflite.dart';
 import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
+import 'ownership_pending.dart';
 import 'persistence.dart';
 
 class NormalUploadBacklog {
@@ -21,7 +22,8 @@ class NormalUploadBacklog {
 }
 
 /// Durable source obligations, not counts from the most recent HTTP run. A
-/// read error propagates. Only compact hashes/IDs leave SQL in bounded pages.
+/// read error propagates. Inspect only the latest obligations and their
+/// evidence, using bounded pages so the upload writer can enter between reads.
 /// Without a current authenticated owner, completion cannot be inferred.
 Future<NormalUploadBacklog> readNormalUploadBacklog({
   required DatabaseExecutor db,
@@ -92,6 +94,9 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     );
     if (rows.isEmpty) break;
     after = rows.last['source_report_id'] as String;
+    final evidence = state != null && scope != null
+        ? await _readStatusPage(state, scope, rows)
+        : const <String, _Status>{};
     for (final row in rows) {
       owed++;
       if (row['personal_save_state'] != 'saved') {
@@ -103,59 +108,13 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         continue;
       }
       final captured = row['captured_at'] as String;
-      var complete = false;
-      final observation = NormalObservation.tryRead(row);
-      if (state != null && scope != null && observation != null) {
-        final reference = await normalCompletionReference(
-          db: db,
-          state: state,
-          scope: scope,
-          observation: observation,
-        );
-        complete = reference != null;
-        if (reference != null) {
-          final stored = await state.read(reference['receipt_key'] as String);
-          final receipt =
-              reference['receipt_key'].toString().startsWith(
-                'binding_recovery:',
-              )
-              ? (stored?['receipt'])
-              : stored;
-          if (receipt is Map && receipt['state'] == 'published') published++;
-        }
-      }
-      if (!complete && state != null && scope != null) {
-        final pointer = await state.read(
-          'completion_ref:${normalObligationScope(scope)}:${v3SourceKey(row['source_report_id'] as String)}',
-        );
-        if ((pointer != null &&
-                pointer['journal_event_id'] == row['event_id'] &&
-                pointer['journal_revision'] == row['source_revision'] &&
-                pointer['raw_sha256'] == row['raw_sha256'] &&
-                pointer['supplement_sha256'] == row['supplement_sha256']) ||
-            (observation != null &&
-                (await normalSupersededEventForObservation(
-                          state,
-                          scope,
-                          observation,
-                        ) !=
-                        null ||
-                    await normalOwnershipHoldForObservation(
-                          state,
-                          scope,
-                          observation,
-                        ) !=
-                        null))) {
-          // The exact current observation once referenced evidence which can
-          // no longer be validated. Keep K and expose confirmation required;
-          // an obsolete pointer for a newer observation is just ordinary K.
-          unconfirmed++;
-        }
-      }
-      if (complete) {
+      final status = evidence[row['source_report_id']];
+      if (status == _Status.published || status == _Status.completed) {
         completed++;
-      } else if (oldest == null || captured.compareTo(oldest) < 0) {
-        oldest = captured;
+        if (status == _Status.published) published++;
+      } else {
+        if (status == _Status.unconfirmed) unconfirmed++;
+        if (oldest == null || captured.compareTo(oldest) < 0) oldest = captured;
       }
     }
   }
@@ -168,4 +127,178 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     unconfirmed: unconfirmed,
     oldest: oldest,
   );
+}
+
+enum _Status { completed, published, unconfirmed, pending }
+
+/// Only the keys of this page may participate in the status projection. A
+/// missing key is absent; it cannot start a read of the live writer store.
+class _StatusState extends SqlV3State {
+  _StatusState(SqlV3State sql, this.rows)
+    : super(sql.db, sql.scope, readOnly: true);
+
+  final Map<String, Map<String, Object?>> rows;
+
+  @override
+  Future<Map<String, Object?>?> read(String key) async => rows[key];
+}
+
+String? _eventId(Map<String, Object?>? head) {
+  final event = head?['event'];
+  final id = event is Map ? event['event_id'] : null;
+  return id is String ? id : null;
+}
+
+Future<Map<String, _Status>> _readStatusPage(
+  SqlV3State sql,
+  ShareUploadScope scope,
+  List<Map<String, Object?>> rows,
+) async {
+  final saved = rows.where(
+    (row) =>
+        row['personal_save_state'] == 'saved' && row['blocked_reason'] == null,
+  );
+  final obligation = normalObligationScope(scope);
+  final entries = [for (final row in saved) _StatusEntry(row, obligation)];
+  final cache = await sql.readStatusRows(
+    payloadKeys: {
+      for (final entry in entries) ...[
+        entry.pointerKey,
+        if (entry.observation != null) ...[
+          'head:${entry.source}',
+          'rev:${entry.source}',
+        ],
+      ],
+    },
+  );
+  final eventIds = <String>{};
+  for (final entry in entries) {
+    final id = _eventId(cache['head:${entry.source}']);
+    if (id != null) {
+      entry.eventId = id;
+      eventIds.add(id);
+    }
+  }
+  cache.addAll(
+    await sql.readStatusRows(
+      payloadKeys: {
+        for (final id in eventIds) ...[
+          'observation:$id',
+          'tracking:$id',
+          'receipt:$id',
+          'binding_recovery:$id',
+          '$v3OwnershipUnconfirmed$id',
+        ],
+      },
+      presenceKeys: {
+        for (final id in eventIds) ...[
+          'quarantined:$id',
+          'superseded:$id',
+          'repair:$id',
+          'blocked:$id',
+        ],
+      },
+    ),
+  );
+  final lineages = await NormalStatusLineages.read(sql.db, scope, [
+    for (final entry in entries)
+      if (entry.eventId case final id?)
+        if (cache.containsKey('receipt:$id') ||
+            cache.containsKey('binding_recovery:$id'))
+          (observation: entry.observation!, witness: cache['observation:$id']),
+  ]);
+  final state = _StatusState(sql, cache);
+  final fallback = <_StatusEntry>[];
+  final result = <String, _Status>{};
+  for (final entry in entries) {
+    final id = entry.eventId;
+    if (id != null &&
+        (cache.containsKey('$v3OwnershipUnconfirmed$id') ||
+            (!cache.containsKey('tracking:$id') &&
+                cache.containsKey('binding_recovery:$id')))) {
+      fallback.add(entry);
+    } else {
+      result[entry.source] = await entry.classify(state, scope, lineages);
+    }
+  }
+  // Only recovery and ownership can use the original request body. Fetch a
+  // few at a time and discard them before the next batch (up to 3 MiB each).
+  for (var start = 0; start < fallback.length; start += 8) {
+    final batch = fallback.skip(start).take(8);
+    final keys = {
+      for (final entry in batch) ...[
+        'batch:${entry.eventId}',
+        'renewal:${entry.eventId}',
+      ],
+    };
+    cache.addAll(await sql.readStatusRows(payloadKeys: keys));
+    for (final entry in batch) {
+      result[entry.source] = await entry.classify(state, scope, lineages);
+    }
+    for (final key in keys) {
+      cache.remove(key);
+    }
+  }
+  return result;
+}
+
+class _StatusEntry {
+  _StatusEntry(this.row, String obligation)
+    : source = row['source_report_id'] as String,
+      observation = NormalObservation.tryRead(row),
+      pointerKey =
+          'completion_ref:$obligation:${v3SourceKey(row['source_report_id'] as String)}';
+
+  final Map<String, Object?> row;
+  final String source, pointerKey;
+  final NormalObservation? observation;
+  String? eventId;
+
+  Future<_Status> classify(
+    _StatusState state,
+    ShareUploadScope scope,
+    NormalStatusLineages lineages,
+  ) async {
+    final observation = this.observation;
+    if (observation != null && eventId != null) {
+      final reference = await lineages.completionReference(
+        state,
+        scope,
+        observation,
+      );
+      if (reference != null) {
+        final key = reference['receipt_key'] as String;
+        final stored = state.rows[key];
+        final receipt = key.startsWith('binding_recovery:')
+            ? (stored?['receipt'])
+            : stored;
+        return receipt is Map && receipt['state'] == 'published'
+            ? _Status.published
+            : _Status.completed;
+      }
+    }
+    final pointer = state.rows[pointerKey];
+    if ((pointer != null &&
+            pointer['journal_event_id'] == row['event_id'] &&
+            pointer['journal_revision'] == row['source_revision'] &&
+            pointer['raw_sha256'] == row['raw_sha256'] &&
+            pointer['supplement_sha256'] == row['supplement_sha256']) ||
+        (observation != null &&
+            (await normalSupersededEventForObservation(
+                      state,
+                      scope,
+                      observation,
+                    ) !=
+                    null ||
+                await normalOwnershipHoldForObservation(
+                      state,
+                      scope,
+                      observation,
+                    ) !=
+                    null))) {
+      // Only evidence for the exact current observation makes it unconfirmed.
+      return _Status.unconfirmed;
+    }
+    return _Status.pending;
+  }
 }

@@ -354,6 +354,111 @@ Future<Map<String, Object?>?> normalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
+}) => _normalCompletionReference(
+  state: state,
+  scope: scope,
+  observation: observation,
+  reuploadRequired: reuploadRequired,
+  excluded: excluded,
+  requiredBinding: requiredBinding,
+  minimumJournalRevision: minimumJournalRevision,
+  savedLineage: (eventId, revision) => matchesNormalJournalLineage(
+    db,
+    scope,
+    observation,
+    eventId,
+    revision: revision,
+    requireSavedOrigin: true,
+    requiredBinding: requiredBinding,
+  ),
+);
+
+/// Status panels use batched journal facts. No send or write uses this
+/// snapshot. The receipt and the original evidence are still validated in
+/// the same reader as a writer uses for a live completion reference.
+final class NormalStatusLineages {
+  NormalStatusLineages._(this._origins);
+  final Map<String, (String, int)> _origins;
+
+  static Future<NormalStatusLineages> read(
+    DatabaseExecutor db,
+    ShareUploadScope scope,
+    Iterable<({NormalObservation observation, Map<String, Object?>? witness})>
+    candidates,
+  ) async {
+    final wanted = [
+      for (final (:observation, :witness) in candidates)
+        if (witness?['journal_event_id'] is String &&
+            witness?['journal_revision'] is int)
+          [
+            observation.sourceId,
+            observation.revision,
+            observation.rawSha,
+            observation.supplementSha,
+            witness!['journal_event_id'],
+            witness['journal_revision'],
+          ],
+    ];
+    if (wanted.isEmpty) return NormalStatusLineages._({});
+    final rows = await db.rawQuery(
+      '''WITH wanted AS (
+        SELECT json_extract(value,'\$[0]') source,
+          json_extract(value,'\$[1]') latest,
+          json_extract(value,'\$[2]') raw_sha,
+          json_extract(value,'\$[3]') supplement_sha,
+          json_extract(value,'\$[4]') origin, json_extract(value,'\$[5]') revision
+        FROM json_each(?)
+      )
+      SELECT w.source, w.origin, w.revision
+      FROM wanted w CROSS JOIN source_journal j
+      WHERE j.event_id=w.origin AND $normalJournalScope AND j.source_report_id=w.source
+        AND j.source_revision=w.revision AND j.source_revision<=w.latest
+        AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
+        AND $_journalRawSha=w.raw_sha AND $_journalSupplementSha=w.supplement_sha
+        AND NOT EXISTS (
+          SELECT 1 FROM source_journal j WHERE $normalJournalScope
+            AND j.source_report_id=w.source AND j.source_revision>w.revision
+            AND j.source_revision<=w.latest AND j.personal_save_state<>'failed'
+            AND ($_journalRawSha IS NOT w.raw_sha OR
+                 $_journalSupplementSha IS NOT w.supplement_sha)
+        )''',
+      [
+        jsonEncode(wanted),
+        ...normalJournalArgs(scope),
+        ...normalJournalArgs(scope),
+      ],
+    );
+    return NormalStatusLineages._({
+      for (final row in rows)
+        row['source'] as String: (
+          row['origin'] as String,
+          row['revision'] as int,
+        ),
+    });
+  }
+
+  Future<Map<String, Object?>?> completionReference(
+    V3State state,
+    ShareUploadScope scope,
+    NormalObservation observation,
+  ) => _normalCompletionReference(
+    state: state,
+    scope: scope,
+    observation: observation,
+    savedLineage: (id, revision) async =>
+        _origins[observation.sourceId] == (id, revision),
+  );
+}
+
+Future<Map<String, Object?>?> _normalCompletionReference({
+  required V3State state,
+  required ShareUploadScope scope,
+  required NormalObservation observation,
+  required Future<bool> Function(String eventId, int revision) savedLineage,
+  bool reuploadRequired = false,
+  bool excluded = false,
+  Map<String, Object?>? requiredBinding,
+  int? minimumJournalRevision,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -375,8 +480,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
   if (revision is! int || revision != event['source_revision']) return null;
   if (await v3IsInactive(state, id) ||
       await state.read('repair:$id') != null ||
-      await state.read('blocked:$id') != null ||
-      await normalLineageChanged(db, state, scope, observation, id)) {
+      await state.read('blocked:$id') != null) {
     return null;
   }
   final witness = await state.read('observation:$id');
@@ -386,36 +490,9 @@ Future<Map<String, Object?>?> normalCompletionReference({
       journalRevision is! int ||
       (minimumJournalRevision != null &&
           journalRevision < minimumJournalRevision) ||
-      (requiredBinding != null &&
-          !await matchesNormalJournalLineage(
-            db,
-            scope,
-            observation,
-            journalId,
-            revision: journalRevision,
-            requireSavedOrigin: true,
-            requiredBinding: requiredBinding,
-          ))) {
+      !await savedLineage(journalId, journalRevision)) {
     return null;
   }
-  // The old producer's namespace/owner/dataset/local/grant must be evidenced,
-  // not filled in from today's status. Exact binding is allowed to be older.
-  final journal = await db.rawQuery(
-    '''SELECT j.event_id FROM source_journal j WHERE
-    $normalJournalScope AND j.event_id=? AND j.source_revision=?
-    AND j.source_report_id=? AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
-    AND $_journalRawSha=?
-    AND $_journalSupplementSha=?''',
-    [
-      ...normalJournalArgs(scope),
-      journalId,
-      witness?['journal_revision'],
-      observation.sourceId,
-      observation.rawSha,
-      observation.supplementSha,
-    ],
-  );
-  if (journal.isEmpty) return null;
   Map<String, Object?>? receipt;
   String originKey, receiptKey;
   Map<String, Object?> binding;
