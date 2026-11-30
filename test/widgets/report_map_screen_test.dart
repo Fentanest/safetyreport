@@ -1437,6 +1437,103 @@ void main() {
     expect(find.text('공유 중'), findsNothing);
   });
 
+  testWidgets(
+    'the completed fixed startup failure opens sharing entry and stops automatic installation retries',
+    (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: jsonEncode({
+          'user_id': 'fixture-owner',
+          'login_instance': 'fixture-login',
+          'state': 'active',
+          'access_token': 'synthetic',
+          'refresh_token': 'synthetic',
+          'expires_at': 4102444800,
+        }),
+      });
+      final originalBootstrap = AuthCommitFenceBindings.productBootstrap;
+      final originalTransitions = AuthCommitFenceBindings.sessionTransitions;
+      AuthCommitFenceBindings.sessionTransitions = null;
+      final attempts = <Completer<AuthProductResources>>[];
+      AuthCommitFenceBindings.productBootstrap = () {
+        final result = Completer<AuthProductResources>();
+        attempts.add(result);
+        return result.future;
+      };
+      final auth = CommunityAuthService(
+        config: testAuthConfig(), storage: const FlutterSecureStorage(),
+      );
+      final gate = CommunityGate(
+        auth: auth,
+        appMode: () => 'standalone',
+        configStatus: () => 'ok',
+        sharingStartup: SharingStartupPhase.ready,
+      );
+      addTearDown(() {
+        gate.dispose();
+        auth.state.dispose();
+        AuthCommitFenceBindings.productBootstrap = originalBootstrap;
+        AuthCommitFenceBindings.sessionTransitions = originalTransitions;
+      });
+      const checking = '이 휴대폰의 공유 상태를 확인하고 있어요.';
+      const repair = '이 휴대폰의 예전 공유 기록을 정리해야 공유를 이어 갈 수 있어요.';
+      final mapButton = find.byKey(const ValueKey('map-share-setup-button'));
+      final settingsButton = find.widgetWithText(TextButton, '지도에 자료 공유하기');
+      final h = _Harness(mode: AppMode.standalone);
+      final pending = auth.load();
+      await h.pump(tester, communityGate: gate, empty: true);
+      expect(attempts, hasLength(1));
+      expect(mapButton, findsNothing);
+      expect(find.text(checking), findsOneWidget);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
+      ));
+      await tester.pumpAndSettle();
+      expect(settingsButton, findsNothing);
+      expect(find.text(checking), findsOneWidget);
+
+      attempts.single.completeError(
+        const AuthFenceWait('bootstrap_legacy_read_malformed'),
+      );
+      await pending;
+      await tester.pumpAndSettle();
+      expect(auth.verifiedGateSession, isNull);
+      expect(gate.state.state, 'verification_required');
+      expect(find.text(checking), findsNothing);
+      expect(find.text(repair), findsOneWidget);
+      expect(settingsButton, findsOneWidget);
+      final restored = _Harness(mode: AppMode.standalone);
+      await restored.pump(tester, communityGate: gate, empty: true);
+      expect(mapButton, findsOneWidget);
+      expect(find.text(repair), findsOneWidget);
+      expect(find.text(checking), findsNothing);
+
+      for (var i = 0; i < 4; i++) {
+        gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await restored.settle(tester);
+      }
+      expect(attempts, hasLength(1));
+      await tester.tap(mapButton);
+      await restored.settle(tester);
+      expect(find.byType(SharingSetupScreen), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      // An explicit recovery action still retries. Its transient result
+      // returns to checking and does not retain the prior fixed failure.
+      final retry = auth.load();
+      await tester.pump();
+      expect(attempts, hasLength(2));
+      attempts.last.completeError(const AuthStorageWait());
+      await retry;
+      expect(auth.fixedPreparationFailure, isNull);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text(checking), findsOneWidget);
+      expect(settingsButton, findsNothing);
+    },
+  );
+
   testWidgets('pending startup recovery keeps the map sharing entry and shows sign-in guidance', (tester) async {
     final fixture = FenceFixture();
     final before = await tester.runAsync(() async {

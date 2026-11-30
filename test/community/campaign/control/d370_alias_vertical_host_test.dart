@@ -1544,6 +1544,74 @@ void main() {
           expect(found, isNotNull);
           expect(found!.source.observations.length, greaterThanOrEqualTo(measured));
           expect(lookups, 0);
+          if (tester != null) {
+            final widget = tester;
+            final install = AuthCommitFenceBindings.productBootstrap;
+            var failedInstallations = 0;
+            AuthCommitFenceBindings.productBootstrap = () async {
+              failedInstallations++;
+              throw const AuthFenceWait('bootstrap_legacy_read_malformed');
+            };
+            try {
+              gate.publishSharingStartup(SharingStartupPhase.ready);
+              await d422.auth.load();
+              expect(d422.auth.verifiedGateSession, isNull);
+              expect(failedInstallations, 1);
+            } finally {
+              AuthCommitFenceBindings.productBootstrap = install;
+            }
+            Future<void> settleUntil(Finder target) async {
+              final watch = Stopwatch()..start();
+              while (target.evaluate().isEmpty &&
+                  watch.elapsed < const Duration(seconds: 20)) {
+                await widget.pump(const Duration(milliseconds: 80));
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+              expect(target, findsOneWidget);
+            }
+            try {
+              await widget.pumpWidget(
+                MultiProvider(
+                  providers: [
+                    ChangeNotifierProvider<ReportProvider>.value(value: provider),
+                    ChangeNotifierProvider<CommunityGate>.value(value: gate),
+                    Provider<OfficialAccountReconfirmation>.value(value: confirmationFlow),
+                  ],
+                  child: MaterialApp(
+                    theme: AppTheme.light(),
+                    home: ReportMapScreen(
+                      locationGateway: _ResumeLocation(),
+                      tileProvider: _BlankTileProvider(),
+                      payloadLoader: ({bounds, required zoom, year,
+                        required category, required pinBasis}) async =>
+                          ReportMapPayload.fromJson({}),
+                    ),
+                  ),
+                ),
+              );
+              final shareEntry = find.byKey(const ValueKey('map-share-setup-button'));
+              await settleUntil(shareEntry);
+              expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsNothing);
+              await widget.ensureVisible(shareEntry);
+              await widget.tap(shareEntry);
+              final check = find.text('기록 확인하기');
+              await settleUntil(check);
+              expect(lookups, 0);
+              await widget.pump(const Duration(milliseconds: 350));
+              await widget.ensureVisible(check);
+              await widget.tap(check);
+              final ownerLogin = find.text('카카오계정 직접 입력');
+              await settleUntil(ownerLogin);
+              await widget.pump(const Duration(milliseconds: 350));
+              await widget.tap(ownerLogin);
+              await settleUntil(find.text('이 계정으로 계속하기'));
+              expect(lookups, 1);
+              expect(await store.meta(sameAccountResolutionKey), isNull);
+            } finally {
+              await widget.pumpWidget(const SizedBox.shrink());
+            }
+          }
+          final priorLookups = lookups;
           final review = await confirmationFlow.checkPendingOfficialChange(
             viewCurrent: () => true, chooseMethod: (_) async => KakaoLoginMethod.account,
           );
@@ -1552,7 +1620,7 @@ void main() {
             review!, viewCurrent: () => false,
           ), isFalse);
           expect(await store.meta(sameAccountResolutionKey), isNull);
-          expect(lookups, 1);
+          expect(lookups, priorLookups + 1);
           await LocalDbService.closeDb();
           final observedDenial = (await store.meta('access_denial_revision_v1'))!;
           await store.setMeta('access_denial_revision_v1', '11');
@@ -1621,8 +1689,13 @@ void main() {
           expect(await store.meta(sameAccountResolutionKey), stored);
           expect(await store.meta('sharing_capture_origin_v1'), oldCapture);
           expect(await pin.readAsBytes(), priorPin);
-          expect(lookups, 1);
-          expect(d422.requests, ['/auth/v1/user', '/functions/v1/community-account/account-change-check']);
+          expect(lookups, priorLookups + 1);
+          expect(d422.requests, [
+            for (var lookup = 0; lookup <= priorLookups; lookup++) ...[
+              '/auth/v1/user',
+              '/functions/v1/community-account/account-change-check',
+            ],
+          ]);
           expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
           expect(await SharingWorkAdmission.read(
             store, foreground: true, startSameAccountSharing: true,
@@ -4438,7 +4511,8 @@ void main() {
         run,
         timeout: timeout,
       );
-    } else if (liveContext && !continueInPlace) {
+    } else if ((liveContext && !continueInPlace) ||
+        flow == 'D422 K20 same account three observations') {
       Future<void> widgetFlow(WidgetTester tester) async {
         try {
           await tester.runAsync(() => run(tester));
