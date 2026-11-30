@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart' show rawCanonicalHash;
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'package:safetyreport/community/v3/normal_due.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/community/v3/wire.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 
@@ -186,6 +188,47 @@ void main() {
       );
     },
   );
+
+  test('an old receipt cannot complete a journal with a mismatched stored supplement hash', () async {
+    final old = await sendLikeOldRelease();
+    final original = await journal(old.journalId);
+    final raw = jsonDecode(original['raw_event_json']! as String) as Map;
+    final unrelatedHash = rawCanonicalHash({'title': 'different content'});
+    expect(unrelatedHash, isNot(raw['supplement_sha256']));
+    expect(unrelatedHash, isNot(v3Hash(raw['supplement'])));
+    await f.store.db.update(
+      'source_journal',
+      {
+        'raw_event_json': jsonEncode({
+          ...raw,
+          'supplement_sha256': unrelatedHash,
+        }),
+      },
+      where: 'event_id=?',
+      whereArgs: [old.journalId],
+    );
+
+    final observation = (await readNormalObservation(
+      f.store.db,
+      f.scope,
+      f.id(1),
+    ))!;
+    expect(observation.eventId, old.journalId);
+    expect(observation.supplementSha, unrelatedHash);
+    expect(observation.alternateWireSupplementSha, isNull);
+    expect((await backlog()).completed, 0);
+    expect(
+      await normalCompletionReference(
+        db: f.store.db,
+        state: f.state,
+        scope: f.scope,
+        observation: observation,
+      ),
+      isNull,
+    );
+    expect(await f.state.read(f.bridge.completionKey(f.id(1))), isNull);
+    expect(await backfillReceipt(old.journalId), isNot('stored'));
+  });
 
   test(
     'an old mismatched handoff requeues and sends a new witnessed event',

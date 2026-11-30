@@ -703,9 +703,24 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          final syncButton = find.text('동기화').last;
+          if (!selection) {
+            final crawl = tester.state<CrawlScreenState>(
+              find.byType(CrawlScreen),
+            );
+            await pumpUntil(
+              tester,
+              () => crawl.infoLoadsIdleForTest,
+              reason: 'the sync screen finishes loading',
+            );
+            // The status log can shorten the scrollable controls area.
+            await tester.ensureVisible(syncButton);
+            await tester.pumpAndSettle();
+            expect(syncButton.hitTestable(), findsOneWidget);
+          }
           final priorOpens = probe.opens;
           final priorChecks = probe.transferChecks;
-          await tester.tap(find.text('동기화').last);
+          await tester.tap(syncButton);
           await pumpUntil(
             tester,
             () =>

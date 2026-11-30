@@ -229,6 +229,44 @@ void main() {
   });
 
   group('2-4 the filling slice wakes the uploader', () {
+    test(
+      'newly queued work wakes once; two receipt-only slices never wake',
+      () async {
+        final b = Backend();
+        final h = Harness(b);
+
+        final first = await h.run();
+        expect(first['phase'], 'uploading');
+        expect(first['stats']['queued'], 3);
+        expect(b.wakes, 1);
+        b.wakes = 0;
+
+        for (var i = 0; i < 2; i++) {
+          final waiting = await h.run();
+          expect(waiting['state'], 'uploading');
+          expect(waiting['stats']['queued'], 3);
+          expect(b.enqueued, ['A', 'B', 'C']);
+        }
+        expect(b.wakes, 0);
+      },
+    );
+
+    for (final receipt in ['rebind', 'retry']) {
+      test('$receipt returns work to filling and wakes once', () async {
+        final b = Backend();
+        final h = Harness(b);
+        await h.run();
+        b.wakes = 0;
+        b.receipts = {'A': receipt, 'B': receipt};
+
+        final rebinding = await h.run();
+        expect(rebinding['phase'], 'filling');
+        expect(rebinding['stats']['pending'], 2);
+        expect(rebinding['stats']['queued'], 1);
+        expect(b.wakes, 1);
+      });
+    }
+
     test('new queued reports in an unfinished filling slice → one wake', () async {
       final b = Backend();
       final h = Harness(b);

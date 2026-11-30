@@ -7,6 +7,7 @@ import 'dart:io';
 import 'fake_account.dart' show BoundWriterAuthFixture, pcGateOk;
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -14,6 +15,9 @@ import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'package:safetyreport/community/backfill_progress.dart';
+import 'package:safetyreport/community/backfill_store.dart';
+import 'package:safetyreport/community/capture/community_capture.dart' show mobileParserVersion;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
@@ -22,6 +26,8 @@ import 'package:safetyreport/community/gate/gate_state.dart'
     show datasetKeyForOfficialId;
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/raw_backfill_unstick.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
@@ -31,7 +37,10 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 
 final _dataset = 'd' * 64;
@@ -131,6 +140,7 @@ class CountingUploader extends CommunityUploader {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   databaseFactory = databaseFactoryFfi;
   final config = CommunityAuthConfig.validate(
@@ -925,6 +935,157 @@ void main() {
   });
 
   group('WorkManager task', () {
+    test(
+      'three headless runs with a pending raw receipt schedule no upload wake',
+      () async {
+        final previousAuth = CommunityAuthService.instance;
+        final previousCloud = CloudAvailability.shared;
+        final previousSharing = SharingScope.service;
+        final previousPath = await databaseFactory.getDatabasesPath();
+        final previousRebuildBlocks = SyncEngine.rebuildBlocks;
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final wakeRequests = <MethodCall>[];
+        messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+          call,
+        ) async {
+          if ((call.arguments as Map?)?['unique'] ==
+              'community-upload-wake-v3') {
+            wakeRequests.add(call);
+          }
+          return {'registered': true};
+        });
+        addTearDown(() async {
+          messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);
+          CommunityAuthService.instance = previousAuth;
+          if (!identical(CloudAvailability.shared, previousCloud)) {
+            CloudAvailability.shared?.dispose();
+          }
+          CloudAvailability.shared = previousCloud;
+          SharingScope.resetForTest();
+          if (previousSharing != null) SharingScope.install(previousSharing);
+          SyncEngine.rebuildBlocks = previousRebuildBlocks;
+          await LocalDbService.closeDb();
+          await databaseFactory.setDatabasesPath(previousPath);
+        });
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: AppMode.standalone.name,
+          AppPrefsKeys.standaloneUsername: 'fixture',
+          AppPrefsKeys.secureStorageV10Migrated: true,
+          AppPrefsKeys.sharingSelected: true,
+        });
+        final auth = BoundWriterAuthFixture(fingerprint: 'fp1');
+        CommunityAuthService.instance = auth;
+        await LocalDbService.closeDb();
+        await databaseFactory.setDatabasesPath(dir.path);
+        await LocalDbService.setMeta(
+          LocalDbService.kakaoMemberMetaKey,
+          auth.kakaoId!,
+        );
+        await DbOptimize.writeMeta({
+          'target': mobileParserVersion,
+          'done': true,
+        });
+        await seedBoundWriterAuthority(store);
+        final local = await store.localDatasetId();
+        final response = {
+          ...status(),
+          'ingest': {
+            'contracts': [2],
+            'raw_policy_version': '2026-09-28.1',
+          },
+        };
+        await ConsentHistory(store).event(
+          'fp1',
+          'active',
+          'server-status',
+          status: response,
+          grant: 'grant-1',
+        );
+        await store.setMeta(rawBackfillUnstickKey, rawBackfillUnstickVersion);
+        await store.setMeta(
+          'raw_backfill',
+          jsonEncode({
+            'contract': 'v2',
+            'run_id': 'raw-run',
+            'phase': 'uploading',
+            'state': 'uploading',
+            'listing_complete': true,
+            'local_dataset_id': local,
+            'contributor_fingerprint': 'fp1',
+            'dataset_key': _dataset,
+          }),
+        );
+        final items = SqliteBackfillItems(store, () async {});
+        await items.reset('raw-run', {
+          'report': {
+            'state': 'queued',
+            'attempts': 0,
+            'eligible': true,
+            'event_id': 'raw-event',
+          },
+        });
+        await store.db.insert('source_journal', {
+          'event_id': 'raw-event',
+          'source_report_id': 'report',
+          'project_namespace': projectNamespace(config.supabaseUrl),
+          'local_dataset_id': local,
+          'dataset_key': _dataset,
+          'source_revision': 1,
+          'event_type': 'report_observation',
+          'captured_at': isoUtc(DateTime.now()),
+          'capture_trigger': 'raw_backfill',
+          'schema_version': 2,
+          'parser_version': mobileParserVersion,
+          'payload_json': '{}',
+          'payload_sha256': '0' * 64,
+          'eligible': 1,
+          'personal_save_state': 'saved',
+        });
+        var checks = 0;
+        final account = client(() {
+          checks++;
+          return (200, response);
+        });
+        for (var run = 1; run <= 3; run++) {
+          expect(
+            await runCommunityUploadTask(
+              communityPeriodicTaskName,
+              openStore: () async => store,
+              verifyGate: (s, prefs) => refreshGateHeadless(
+                s,
+                prefs: prefs,
+                sharing: AllowedSharing(),
+                config: config,
+                client: account,
+                tokens: Tokens(
+                  const CommunityTokenResult(
+                    CommunityTokenStatus.ok,
+                    'synthetic',
+                  ),
+                ),
+                readBinding: bindingForCurrentWriter,
+              ),
+              recoveryCheck: (_, {now}) async => false,
+              upload: (_) async =>
+                  const UploadRunResult(runId: '', result: 'no_change'),
+            ),
+            isTrue,
+          );
+          expect(
+            jsonDecode((await store.meta(BackfillProgress.paceKey))!)['bg'],
+            run,
+          );
+          expect(
+            (await items.queued('raw-run', 10)).single.$2['event_id'],
+            'raw-event',
+          );
+        }
+        expect(checks, 3);
+        expect(wakeRequests, isEmpty);
+      },
+    );
+
     test('Client and demo modes do nothing and report success', () async {
       for (final prefs in [
         {AppPrefsKeys.appMode: AppMode.server.name},

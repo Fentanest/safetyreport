@@ -163,8 +163,9 @@ class _Units implements AuthBusinessUnitProvider {
 }
 
 class _RuntimeUploader implements CommunityUploader {
-  _RuntimeUploader(this.run);
+  _RuntimeUploader(this.run, {this.readNextDue});
   final Future<Map<String, int>> Function() run;
+  final Future<DateTime?> Function()? readNextDue;
   @override
   Future<UploadRunResult> requestCommunityUpload(String trigger) async {
     await run();
@@ -172,7 +173,7 @@ class _RuntimeUploader implements CommunityUploader {
   }
 
   @override
-  Future<DateTime?> nextDueAt() async => null;
+  Future<DateTime?> nextDueAt() async => await readNextDue?.call();
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -680,6 +681,98 @@ void main() {
       },
     );
   }
+
+  test(
+    'parse_pending wakes at the receipt deadline without another ingest',
+    () async {
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = _GateAuth(
+        f.context['contributor_fingerprint'] as String,
+      );
+      addTearDown(() => CommunityAuthService.instance = previousAuth);
+      await f.store.setMeta(
+        'v3_activation:${NormalSourceFixture.owner}/${f.scope.datasetKey}',
+        'active',
+      );
+      f.now = DateTime.fromMillisecondsSinceEpoch(
+        f.now.millisecondsSinceEpoch,
+        isUtc: true,
+      );
+      await f.seed(1);
+      await f.observe(1, 'retained report ready to send');
+      f.server.receiptState = 'parse_pending';
+      final uploader = CommunityUploader(
+        sharing: f.sharing,
+        gate: legacy.FakeGate(),
+        tokens: legacy.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: api.origin,
+        publishableKey: 'synthetic',
+        clientVersion: '2.7.5',
+        openStore: () async => f.store,
+      );
+      final timers = <_WakeTimer>[];
+      final delays = <Duration>[];
+      final controller = CommunityUploadController(
+        now: () => f.now,
+        makeTimer: (delay, wake) {
+          delays.add(delay);
+          final timer = _WakeTimer(wake);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+      controller.start(
+        () async => _RuntimeUploader(
+          () async => f.send(await f.collect()),
+          readNextDue: uploader.nextDueAt,
+        ),
+        sharing: f.sharing,
+      );
+      await controller.idle();
+      expect(f.server.sent, hasLength(1));
+      expect(f.server.receiptCalls, 1);
+      final event = (f.server.sent.single['events'] as List).single as Map;
+      final id = event['event_id'];
+      final due = f.now.add(const Duration(minutes: 15));
+      expect(
+        await f.state.read('receipt:$id'),
+        containsPair('state', 'parse_pending'),
+      );
+      expect(
+        await f.state.read('receipt_due:$id'),
+        containsPair('ms', due.millisecondsSinceEpoch),
+      );
+      expect(await uploader.nextDueAt(), due);
+      expect(controller.scheduledAt, due);
+      expect(delays, [const Duration(minutes: 15)]);
+
+      final justBefore = due.subtract(const Duration(milliseconds: 1));
+      expect(
+        await recoveryDue(f.store, now: justBefore, sharing: f.sharing),
+        isFalse,
+      );
+      expect(await recoveryDue(f.store, now: due, sharing: f.sharing), isTrue);
+      f.server.receiptState = 'published';
+      f.now = justBefore;
+      await f.send(await f.collect());
+      expect(f.server.receiptCalls, 1);
+
+      f.now = due;
+      timers.single.fire();
+      await controller.idle();
+      expect(f.server.receiptCalls, 2);
+      expect(f.server.sent, hasLength(1));
+      expect(
+        await f.state.read('receipt:$id'),
+        containsPair('state', 'published'),
+      );
+      expect(await f.state.read('receipt_due:$id'), isNull);
+      expect(await uploader.nextDueAt(), isNull);
+      expect(controller.scheduledAt, isNull);
+    },
+  );
 
   test(
     '197 journal and outbox enter the production v3 path with independent origin and raw checks',

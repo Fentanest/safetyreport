@@ -261,20 +261,65 @@ class OwnedCommunityWorkerTest {
         created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",completion(ready));result.get(10,TimeUnit.SECONDS)
         assertEquals(0,opens);assertEquals(0,actualGets)
     }
-    private fun invokePluginBudget(args:Map<String,Any?>?):Pair<String?,Any?> {
+    private fun invokePlugin(
+        method: String,
+        args: Map<String, Any?>?,
+        control: CampaignControlChannel? = created.control,
+    ): Pair<String?, Any?> {
         val plugin=CommunityAttestationPlugin()
-        for((field,value) in listOf("app" to app,"campaignChannel" to created.control)) {
+        for((field,value) in listOf("app" to app,"campaignChannel" to control)) {
             val declared=CommunityAttestationPlugin::class.java.getDeclaredField(field);declared.isAccessible=true;declared.set(plugin,value)
         }
         val response=java.util.concurrent.LinkedBlockingQueue<Pair<String?,Any?>>()
-        plugin.onMethodCall(MethodCall("admitDiagnostics",args),object:MethodChannel.Result {
+        plugin.onMethodCall(MethodCall(method,args),object:MethodChannel.Result {
             override fun success(result:Any?){response.add(null to result)}
             override fun error(code:String,message:String?,details:Any?){response.add(code to details)}
             override fun notImplemented(){response.add("Unsupported" to null)}
         })
         val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
         while(System.nanoTime()<deadline) {shadowOf(Looper.getMainLooper()).idle();response.poll(5,TimeUnit.MILLISECONDS)?.let {return it}}
-        throw AssertionError("plugin budget reply timeout")
+        throw AssertionError("plugin $method reply timeout")
+    }
+    private fun invokePluginBudget(args: Map<String, Any?>?) = invokePlugin("admitDiagnostics", args)
+
+    @Test fun uploadWakeIgnoresItsOwnEngineAndKeepsOneSuccessorForOtherEngines() {
+        initializeWorkManager()
+        val manager = WorkManager.getInstance(app)
+        val driver = checkNotNull(androidx.work.testing.WorkManagerTestInitHelper.getTestDriver(app))
+        val unique = "community-upload-wake-v3"
+        val task = "community-upload-periodic"
+        fun outstanding() = manager.getWorkInfosForUniqueWork(unique).get().filterNot { it.state.isFinished }
+        fun request(control: CampaignControlChannel?) {
+            val (error, reply) = invokePlugin("scheduleWork", mapOf(
+                "unique" to unique, "task" to task, "delay_ms" to 30_000, "policy" to "keep",
+            ), control)
+            assertNull(error)
+            assertEquals(true, (reply as Map<*, *>)["registered"])
+        }
+
+        for (externalWake in listOf(false, true)) {
+            request(null)
+            val first = outstanding().single()
+            driver.setInitialDelayMet(first.id)
+            driver.setAllConstraintsMet(first.id)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(WorkInfo.State.RUNNING, manager.getWorkInfoById(first.id).get()!!.state)
+            assertEquals(first.id.toString(), created.session.runId)
+            val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+            val sessionId = (ready["completionSession"] as Map<*, *>)["sessionId"]
+            assertEquals(true, created.messenger.call(
+                CommunityBackgroundWorker.CONTROL, "begin", mapOf("sessionId" to sessionId),
+            ))
+
+            if (externalWake) repeat(3) { request(null) }
+            request(created.control)
+            val successors = outstanding().filter { it.id != first.id }
+            assertEquals(if (externalWake) 1 else 0, successors.size)
+            created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(WorkInfo.State.SUCCEEDED, manager.getWorkInfoById(first.id).get()!!.state)
+            assertEquals(successors.map { it.id }, outstanding().map { it.id })
+        }
     }
     @Test fun standardPluginBudgetUsesOriginalSerialAndRejectsPolicyFlagsAndOtherWorkerTasks() {
         initializeWorkManager()
