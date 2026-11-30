@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/app_prefs_keys.dart';
 import '../../services/local_db_service.dart';
+import '../../services/local_owner/direct_kakao_owner.dart';
 import '../../services/standalone_auth_service.dart';
 import '../client_notice.dart';
 import '../update_requirement.dart';
@@ -64,7 +65,7 @@ Future<PersonalAccessResult> checkPersonalAccess({
   // 저장된 공식 세션이 설정 계정과 같은지 본다(읽기만, 갱신·연결 없음).
   // 세션이 없으면 개인 수집·알림을 돌릴 수 없으므로 로그인부터 한다.
   final session = await StandaloneAuthService.storedSession();
-  if (session == null || session.username.trim().isEmpty) {
+  if (session == null || session.username.trim().toLowerCase() != official.trim().toLowerCase()) {
     return const PersonalAccessResult(
       PersonalAccessStatus.noOfficialAccount,
     );
@@ -79,6 +80,10 @@ Future<PersonalAccessResult> checkPersonalAccess({
   final owner = await LocalDbService.dbOwner();
   if (owner == null || owner.isEmpty) {
     return const PersonalAccessResult(PersonalAccessStatus.ownerEmpty);
+  }
+  final confirmedMember = prefs.getString(DirectKakaoOwner.prefsMemberIdKey);
+  if (confirmedMember != null && confirmedMember.isNotEmpty && confirmedMember != owner) {
+    return const PersonalAccessResult(PersonalAccessStatus.ownerQuarantined);
   }
   return const PersonalAccessResult(PersonalAccessStatus.ok);
 }

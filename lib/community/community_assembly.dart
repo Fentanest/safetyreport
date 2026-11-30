@@ -21,6 +21,7 @@ import 'creation_scope_record.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_gate.dart';
 import 'sharing/sharing_assembly.dart';
+import 'sharing_restart_service.dart';
 import 'upload_pause.dart';
 
 /// 앱 안 회복의 결과.
@@ -103,18 +104,12 @@ abstract final class CommunityAssembly {
     return store;
   }
 
-  /// Open with the foreground's F6 decision. On recovery, only a changed
-  /// read-only snapshot may be rerun before opening the shared family.
+  /// Open with the foreground's recorded F6 decision.
   static Future<CommunityStore> openStartupStore({
     Future<CommunityStore> Function()? open,
-    Future<TransferIntakeOutcome> Function()? reobserveTransfer,
   }) async {
-    var transfer = MainProcessTransferEvidence.outcome ??
+    final transfer = MainProcessTransferEvidence.outcome ??
         (throw StateError('legacy_transfer_intake_unavailable'));
-    if (transfer.canReobserveAtStartup && reobserveTransfer != null) {
-      transfer = await reobserveTransfer();
-      MainProcessTransferEvidence.record(transfer);
-    }
     if (!transfer.communityAllowed) {
       throw transfer.failure ?? StateError('transfer_quarantine_open');
     }
@@ -196,27 +191,89 @@ abstract final class CommunityAssembly {
     required Future<void> Function() startSharingWork,
     Future<CommunityStore> Function()? open,
     bool refreshOnAttach = true,
-  }) => _recovering ??= _recover(
-    gate: gate,
-    startSharingWork: startSharingWork,
-    open: open,
-    refreshOnAttach: refreshOnAttach,
-  ).whenComplete(() => _recovering = null);
+  }) {
+    if (open == null && gate.sharingStartup != null && gate.readySharedStore == null) {
+      return Future.value(const CommunityStoreStillUnavailable());
+    }
+    return _recovering ??= _recover(
+      gate: gate,
+      startSharingWork: startSharingWork,
+      open: open,
+      refreshOnAttach: refreshOnAttach,
+    ).whenComplete(() => _recovering = null);
+  }
 
-  static Future<bool> recoverStartup({
+  /// Run only the shared startup path after the personal app is installed.
+  /// The gate's normal status polling never owns this retry.
+  static Future<void> startForeground({
     required CommunityGate gate,
     required Future<void> Function() startSharingWork,
+    Future<TransferIntakeOutcome> Function(void Function() waiting)? runTransfer,
     Future<CommunityStore> Function()? open,
-    Future<TransferIntakeOutcome> Function()? reobserveTransfer,
-  }) async => await recoverInApp(
-    gate: gate,
-    startSharingWork: startSharingWork,
-    refreshOnAttach: false,
-    open: () => openStartupStore(
-      open: open,
-      reobserveTransfer: reobserveTransfer ?? TransferIntakeRunner().run,
-    ),
-  ) is CommunityRecovered;
+  }) async {
+    var transferReady = false;
+    var mayRetry = true;
+    var phase = SharingStartupPhase.preparing;
+    void publish(SharingStartupPhase next) {
+      phase = next;
+      gate.publishSharingStartup(next);
+    }
+
+    Future<TransferIntakeOutcome> read() {
+      void waiting() => publish(SharingStartupPhase.waitingForWorker);
+      return (runTransfer?.call(waiting) ??
+          TransferIntakeRunner(onWorkerWait: waiting).run());
+    }
+
+    Future<CommunityStore> openAfterTransfer() async {
+      if (!transferReady) {
+        var transfer = await read();
+        if (transfer.canReobserveAtStartup) {
+          publish(SharingStartupPhase.changedFamily);
+          transfer = await read();
+        }
+        SharingRestartService.instance.loadStartup(transfer);
+        if (!transfer.communityAllowed) {
+          mayRetry = transfer.canReobserveAtStartup;
+          if (!mayRetry) gate.retrySharingStartup = null;
+          publish(mayRetry ? SharingStartupPhase.changedFamily : SharingStartupPhase.unavailable);
+          throw transfer.failure!;
+        }
+        MainProcessTransferEvidence.record(transfer);
+        transferReady = true;
+      }
+      return openStartupStore(open: open);
+    }
+
+    Future<void> attempt() async {
+      if (!mayRetry || _recovering != null || phase == SharingStartupPhase.ready) return;
+      publish(SharingStartupPhase.preparing);
+      try {
+        final result = await recoverInApp(
+          gate: gate,
+          startSharingWork: startSharingWork,
+          open: openAfterTransfer,
+          refreshOnAttach: false,
+        );
+        if (result is CommunityRecovered) {
+          gate.retrySharingStartup = null;
+          publish(SharingStartupPhase.ready);
+          await gate.refreshNow(silent: true);
+        } else if (phase != SharingStartupPhase.changedFamily) {
+          publish(SharingStartupPhase.unavailable);
+        }
+      } catch (error) {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.channel, RuntimeDiagStage.error,
+          code: 'community_recovery_failed', error: error,
+        );
+        publish(SharingStartupPhase.unavailable);
+      }
+    }
+
+    gate.retrySharingStartup = attempt;
+    await attempt();
+  }
 
   static Future<CommunityRecovery> _recover({
     required CommunityGate gate,

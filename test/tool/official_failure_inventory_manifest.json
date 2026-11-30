@@ -2122,7 +2122,7 @@
     "test2": "Android video queue retains the original thirty-second slot timeout"
   },
   {
-    "id": "lib/community/gate/community_gate.dart#CommunityGate.refreshPersonal#reach-catch#0#343c1eabd544",
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.refreshPersonal#reach-catch#0#5b715c3a55bd",
     "disposition": "no_official_transport",
     "reason": "로컬 계정·주인·DB 접근 판정이다. 공식 연결을 열지 않고 확인이 실패하면 개인 접근을 닫는다.",
     "owner": "CommunityGate.refreshPersonal",

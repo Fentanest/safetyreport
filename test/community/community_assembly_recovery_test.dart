@@ -126,6 +126,98 @@ void main() {
   Future<CommunityStore> broken() async =>
       throw const FileSystemException('disk fixture');
 
+  CommunityGate startupGate() {
+    final gate = CommunityGate(
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      auth: StubAuthService()..setPhase(CommunityAccountPhase.disconnected),
+      sharingStartup: SharingStartupPhase.preparing,
+    );
+    addTearDown(gate.dispose);
+    return gate;
+  }
+
+  for (final (name, failure) in <(String, Object)>[
+    ('unsafe path', PlatformException(code: 'RECOVERY_SOURCE', details: 'unsafePath')),
+    ('quarantine', StateError('fixture_quarantine_moving')),
+  ]) {
+    test('$name closes only the shared startup and preserves the original failure', () async {
+      final gate = startupGate();
+      var runs = 0;
+      var opens = 0;
+      await CommunityAssembly.startForeground(
+        gate: gate,
+        runTransfer: (_) async {
+          runs++;
+          return TransferIntakeOutcome(const TransferUnresolved('failed'), failure: failure);
+        },
+        open: () async { opens++; return CommunityStore.open(); },
+        startSharingWork: () async => fail('closed sharing cannot start work'),
+      );
+      await gate.refreshPersonal();
+      expect(gate.personalChecked, isTrue);
+      expect(gate.isChecked, isFalse);
+      expect(gate.sharingStartup, SharingStartupPhase.unavailable);
+      expect(gate.readySharedStore, isNull);
+      expect(MainProcessTransferEvidence.outcome, isNull);
+      await gate.retrySharingStartup?.call();
+      expect(runs, 1);
+      expect(opens, 0);
+    });
+  }
+
+  test('a changed family resumes the original assembly once', () async {
+    final gate = startupGate();
+    var runs = 0;
+    var opens = 0;
+    var starts = 0;
+    await CommunityAssembly.startForeground(
+      gate: gate,
+      runTransfer: (_) async {
+        if (++runs == 1) {
+          return TransferIntakeOutcome(
+            const TransferUnresolved('changed'),
+            failure: PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily'),
+          );
+        }
+        expect(gate.sharingStartup, SharingStartupPhase.changedFamily);
+        return const TransferIntakeOutcome(NotTransferred('original family'));
+      },
+      open: () async { opens++; return CommunityStore.open(); },
+      startSharingWork: () async { starts++; },
+    );
+    expect(gate.sharingStartup, SharingStartupPhase.ready);
+    expect(gate.readySharedStore, isNotNull);
+    expect(runs, 2);
+    expect(opens, 1);
+    expect(starts, 1);
+  });
+
+  test('repeated DB open failure leaves personal startup independently checked', () async {
+    final gate = startupGate();
+    var reads = 0;
+    var opens = 0;
+    await CommunityAssembly.startForeground(
+      gate: gate,
+      runTransfer: (_) async {
+        reads++;
+        return const TransferIntakeOutcome(NotTransferred('original family'));
+      },
+      open: () async { opens++; return broken(); },
+      startSharingWork: () async => fail('unopened sharing cannot start work'),
+    );
+    await gate.refreshPersonal();
+    expect(gate.personalChecked, isTrue);
+    expect(gate.readySharedStore, isNull);
+    expect(gate.sharingStartup, SharingStartupPhase.unavailable);
+    await gate.refreshNow(silent: true);
+    expect(opens, 1, reason: 'ordinary polling does not own startup');
+    await gate.retrySharingStartup?.call();
+    expect(opens, 2);
+    expect(reads, 1);
+    expect(gate.sharingStartup, SharingStartupPhase.unavailable);
+  });
+
   test('startup only rereads an interrupted source snapshot', () async {
     final rejected = <TransferIntakeOutcome>[
       TransferIntakeOutcome(
@@ -141,56 +233,41 @@ void main() {
       ),
     ];
     var opens = 0;
-    var reobservations = 0;
     for (final outcome in rejected) {
+      expect(outcome.canReobserveAtStartup, isFalse);
       MainProcessTransferEvidence.record(outcome);
       await expectLater(
         CommunityAssembly.openStartupStore(
           open: () { opens++; return CommunityStore.open(); },
-          reobserveTransfer: () async {
-            reobservations++;
-            return const TransferIntakeOutcome(TransferUnresolved('no evidence'));
-          },
         ),
         throwsA(same(outcome.failure)),
       );
       expect(MainProcessTransferEvidence.outcome, same(outcome));
     }
     expect(opens, 0);
-    expect(reobservations, 0);
   });
 
-  test('ordinary startup gate checks rebuild sharing after a temporary store failure', () async {
-    MainProcessTransferEvidence.record(
-      const TransferIntakeOutcome(NotTransferred('original local family')),
-    );
+  test('a safe new startup attempt rebuilds sharing after a temporary store failure', () async {
+    final gate = startupGate();
     var opens = 0;
     var works = 0;
     Future<CommunityStore> openStore() async {
       if (++opens == 1) return broken();
       return CommunityStore.open();
     }
-    expect(await CommunityAssembly.openStore(
-      open: () => CommunityAssembly.openStartupStore(open: openStore),
-    ), isNull);
-    final gate = CommunityGate(
-      auth: StubAuthService()..setPhase(CommunityAccountPhase.disconnected),
-      configStatus: () => 'ok',
-      appMode: () => 'standalone',
-      recoverStartupStore: (gate) => CommunityAssembly.recoverStartup(
-        gate: gate,
-        open: openStore,
-        startSharingWork: () async {
-          expect(SharingScope.service, isNotNull);
-          works++;
-        },
-      ),
+    await CommunityAssembly.startForeground(
+      gate: gate,
+      runTransfer: (_) async => const TransferIntakeOutcome(NotTransferred('original local family')),
+      open: openStore,
+      startSharingWork: () async {
+        expect(SharingScope.service, isNotNull);
+        works++;
+      },
     );
-    addTearDown(gate.dispose);
     expect(opens, 1);
     expect(gate.hasStore, isFalse);
     expect(SharingScope.service, isNull);
-    await gate.refreshNow();
+    await gate.retrySharingStartup?.call();
     expect(opens, 2);
     expect(gate.hasStore, isTrue);
     expect(gate.isChecked, isTrue);

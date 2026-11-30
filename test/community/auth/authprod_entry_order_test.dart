@@ -64,7 +64,7 @@ String _code(String source) {
 String _body(String source, String name) {
   final code = _code(source);
   final declaration = RegExp(
-    r'\b(?:Future\s*<\s*void\s*>|void)\s+' + RegExp.escape(name) + r'\s*\(',
+    r'\b(?:Future\s*<\s*(?:void|Future<void> Function\(\)\?)\s*>|void)\s+' + RegExp.escape(name) + r'\s*\(',
   ).firstMatch(code);
   if (declaration == null) throw StateError('missing entry $name');
   var i = declaration.end, depth = 1;
@@ -102,10 +102,11 @@ void _productionOrder(String source) {
   final main = _body(source, 'main');
   // 새 구조: 앱 진입은 공통 원 delegate(registerM1fAuthProduct) 하나만 등록한다. 소비자
   // (businessUnits·sessionTransitions)는 그 bootstrap 결과로 설치된다(auth_product_lifecycle).
-  _before(main, 'registerM1fAuthProduct(', 'awaitWorkLog.track<void>(');
-  expect(main, contains('_mainWithoutWorkLog,'));
+  _before(main, 'registerM1fAuthProduct(', 'await_mainWithoutWorkLog()');
+  _before(main, 'await_mainWithoutWorkLog()', 'unawaited(startSharing())');
   final startup = _body(source, '_mainWithoutWorkLog');
-  _before(startup, 'awaitFuture.wait<void>([', 'communityAuth.load()');
+  _before(startup, 'runApp(constStartupLoadingApp())', 'awaitreportProvider.init()');
+  _before(startup, 'child:constSafetyReportApp()', 'return()=>CommunityAssembly.startForeground(');
 }
 
 void _stagingOrder(String source) {
@@ -155,8 +156,8 @@ void main() {
       final moved = production
           .replaceFirst(call, '')
           .replaceFirst(
-            'result: (_) => _bootstrapLogResult,\n  );',
-            'result: (_) => _bootstrapLogResult,\n  );\n  $call',
+            'final startSharing = await _mainWithoutWorkLog();',
+            'final startSharing = await _mainWithoutWorkLog();\n  $call',
           );
       // Valid Dart order regression: registration runs after the awaited startup.
       expect(() => _productionOrder(moved), throwsA(isA<TestFailure>()));

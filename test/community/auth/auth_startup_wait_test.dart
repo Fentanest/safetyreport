@@ -743,25 +743,16 @@ void main() {
   );
 
   test(
-    'main production startup still joins the actual load future before continuing',
+    'shared startup joins the actual auth load after installing the personal root',
     () {
       final main = File('lib/main.dart').readAsStringSync();
       final registration = main.indexOf('registerM1fAuthProduct(');
-      final startup = RegExp(
-        r'if \(communityStore != null\) \{'
-        r'(?:\s*//[^\n]*\n)*\s*'
-        r'await CommunityAssembly\.assembleSharing\('
-        r'\s*store: communityStore,\s*gate: gate,?\s*\);\s*'
-        r'\} else \{(?:\s*//[^\n]*\n)*\s*'
-        r'await communityAuth\.load\(\);\s*\}',
-      ).firstMatch(main);
+      final startup = main.indexOf('return () => CommunityAssembly.startForeground(');
       expect(registration, isNonNegative);
-      expect(startup, isNotNull, reason: 'both startup branches await auth');
-      expect(registration, lessThan(startup!.start));
-      final root = main.indexOf('child: const SafetyReportApp()', startup.end);
-      expect(root, greaterThan(startup.end));
-      final runApp = main.lastIndexOf('runApp(', root);
-      expect(runApp, greaterThan(startup.end));
+      final root = main.indexOf('child: const SafetyReportApp()');
+      expect(root, greaterThan(registration));
+      expect(startup, greaterThan(root));
+      expect(main.substring(root, startup), contains('unawaited(gate.refreshPersonal())'));
 
       final assembly = File('lib/community/community_assembly.dart').readAsStringSync();
       final wiring = assembly.indexOf('CommunityWiring.wire(');
@@ -770,6 +761,10 @@ void main() {
       expect(wiring, isNonNegative);
       expect(restore, greaterThan(wiring));
       expect(background, greaterThan(restore));
+      final recover = assembly.indexOf('static Future<CommunityRecovery> _recover(');
+      expect(assembly.indexOf('await startSharingWork();', recover), greaterThan(
+        assembly.indexOf('await assembleSharing(store: store, gate: gate);', recover),
+      ));
       final gate = File('lib/community/gate/community_gate.dart').readAsStringSync();
       expect(gate, contains('Future<void> restoreStartupAuthentication() => _auth.load();'));
     },

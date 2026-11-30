@@ -111,6 +111,24 @@ void main() {
     expect(result.allowed, isTrue);
   });
 
+  test('a DB belonging to a different locally confirmed member stays closed', () async {
+    await _configureOfficial();
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('local_owner_kakao_member_id_v1', 'different-member');
+    final result = await check();
+    expect(result.status, PersonalAccessStatus.ownerQuarantined);
+    expect(result.allowed, isFalse);
+  });
+
+  test('a retained session for another official account stays closed', () async {
+    await _configureOfficial();
+    expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.standaloneUsername, 'other-official');
+    expect((await check()).status, PersonalAccessStatus.noOfficialAccount);
+  });
+
   test('messages are plain language', () {
     expect(personalAccessMessage(PersonalAccessStatus.ok), isEmpty);
     for (final status in PersonalAccessStatus.values) {

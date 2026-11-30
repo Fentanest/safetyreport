@@ -430,39 +430,25 @@ void main() {
     'main runs T2/T3 before every shared consumer and closes the community side when it did not finish',
     () {
       final main = File('lib/main.dart').readAsStringSync();
-      final body = main.substring(
-        main.indexOf('Future<void> _mainWithoutWorkLog()'),
-      );
-      final runner = body.indexOf('TransferIntakeRunner().run()');
+      final body = main.substring(main.indexOf('_mainWithoutWorkLog() async'));
+      final personal = body.indexOf('await reportProvider.init()');
+      final firstFrame = body.indexOf('runApp(const StartupLoadingApp())');
+      final shared = body.indexOf('return () => CommunityAssembly.startForeground(');
       expect(
-        runner,
+        firstFrame,
         greaterThan(body.indexOf('SecureStorageMigration.checkReady()')),
       );
-      final recorded = body.indexOf('MainProcessTransferEvidence.record(transfer)');
-      expect(recorded, greaterThan(runner));
+      expect(personal, greaterThan(firstFrame));
+      expect(shared, greaterThan(personal));
+      expect(body.indexOf('unawaited(gate.refreshPersonal())'), inInclusiveRange(personal, shared));
       // D204: main no longer reserves the sharing status check for every phone; it follows the sharing judgment.
       expect(body, isNot(contains('NativeWorkScheduler.ensureStatusCheck()')));
-      for (final consumer in [
-        // The startup store open (same function as in-app recovery since the
-        // integration merge); the later `CommunityStore.open()` fallbacks
-        // in main.dart stay behind the storage-level F6 fence.
-        'CommunityAssembly.openStore(',
-        'communityAuth.load()',
-      ]) {
-        expect(body.indexOf(consumer), greaterThan(recorded), reason: consumer);
-      }
-      // The guarded opener applies the recorded outcome. The assembly tests
-      // exercise the actual failure and readiness paths on this same opener.
-      final normalized = body.replaceAll(RegExp(r'\s+'), ' ');
-      expect(
-        normalized,
-        contains(
-          'CommunityAssembly.openStore( open: CommunityAssembly.openStartupStore, )',
-        ),
-      );
-      expect(normalized, contains(
-        'recoverStartupStore: communityStore == null ? (gate) => CommunityAssembly.recoverStartup(',
-      ));
+      expect(body.substring(0, shared), isNot(contains('CommunityStore.open()')));
+      final assembly = File('lib/community/community_assembly.dart').readAsStringSync();
+      final startup = assembly.substring(assembly.indexOf('static Future<void> startForeground('));
+      final recorded = startup.indexOf('MainProcessTransferEvidence.record(transfer)');
+      expect(recorded, greaterThan(startup.indexOf('if (!transfer.communityAllowed)')));
+      expect(startup.indexOf('return openStartupStore('), greaterThan(recorded));
     },
   );
 

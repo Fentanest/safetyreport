@@ -73,6 +73,8 @@ import 'package:sqflite/sqflite.dart' show Transaction;
 
 part 'reconfirmation_gate.dart';
 
+enum SharingStartupPhase { preparing, waitingForWorker, changedFamily, unavailable, ready }
+
 /// writer 연결 충돌 (`connections` 409 `writer_conflict`).
 /// 한 번의 게이트 확인이 카카오 끊김을 이미 물었는가.
 class _KakaoUnlinkAsk {
@@ -130,11 +132,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     Future<String> Function(String? kakaoId)? checkDataOwner,
     Future<CommunityGateLinkResult> Function()? serverGate,
     Future<bool> Function()? mayQuerySharingOverride,
-    Future<bool> Function(CommunityGate)? recoverStartupStore,
+    SharingStartupPhase? sharingStartup,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _storeSlot = store,
-       _recoverStartupStore = recoverStartupStore,
+       _sharingStartup = sharingStartup,
        _secureStorage =
            secureStorage ??
            const FlutterSecureStorage(
@@ -292,6 +294,19 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 공용 저장소가 붙어 있는가(시작 때 열지 못했으면 false).
   bool get hasStore => _storeSlot != null;
+  CommunityStore? get readySharedStore =>
+      _sharingStartup == null || _sharingStartup == SharingStartupPhase.ready
+      ? _storeSlot : null;
+
+  SharingStartupPhase? _sharingStartup;
+  SharingStartupPhase? get sharingStartup => _sharingStartup;
+  Future<void> Function()? retrySharingStartup;
+
+  void publishSharingStartup(SharingStartupPhase phase) {
+    if (_disposed) return;
+    _sharingStartup = phase;
+    _notifyIfChanged();
+  }
 
   /// 시작 때 공용 저장소를 열지 못해 저장소 없이 만들어진 게이트에, 앱 안 회복이 연 저장소를
   /// 한 번 붙인다(검수 3회차 P2). 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
@@ -414,7 +429,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _state.canEnter,
       _localAllowed,
       _personalAllowed,
+      personalChecked,
       _personalStatus.name,
+      _sharingStartup?.name,
       nextCloudAttempt?.toIso8601String(),
       _state.reasons,
       _passedMode,
@@ -553,8 +570,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   final CommunityAuthConfig _config;
   final CommunityAuthService? _authOverride;
   CommunityStore? _storeSlot;
-  Future<bool> Function(CommunityGate)? _recoverStartupStore;
-  bool _recoveringStartupStore = false;
   final FlutterSecureStorage _secureStorage;
   final http.Client? _httpClient;
   final CommunityAccountClient? _accountClientOverride;
@@ -591,6 +606,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 서버 확인·공유 상태와 별도로 로컬 판정만으로 갱신한다.
   bool _personalAllowed = false;
   PersonalAccessStatus _personalStatus = PersonalAccessStatus.locked;
+  (String, int?, int)? _personalCheckStamp;
+  (String, int?, int) get _personalScope =>
+      (appMode, _datasetGeneration?.call(), StandaloneAuthService.credentialGeneration);
+  bool get personalChecked => _personalCheckStamp == _personalScope;
 
   bool get personalAllowed => _personalAllowed;
   PersonalAccessStatus get personalStatus => _personalStatus;
@@ -598,12 +617,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// 개인 접근을 로컬 판정으로 갱신한다(네트워크 0). 실패하면 허용하지 않는다.
   Future<bool> refreshPersonal() async {
-    final mode = appMode;
-    final generation = _datasetGeneration?.call();
-    final credentials = StandaloneAuthService.credentialGeneration;
-    bool current() => !_disposed && appMode == mode &&
-        _datasetGeneration?.call() == generation &&
-        StandaloneAuthService.credentialGeneration == credentials;
+    final scope = _personalScope;
+    bool current() => !_disposed && _personalScope == scope;
     try {
       final result = await checkPersonalAccess(
         officialAccountId: () async => _officialAccountId?.call(),
@@ -614,7 +629,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {
       if (!current()) return false;
       _personalAllowed = false;
+      _personalStatus = PersonalAccessStatus.locked;
     }
+    _personalCheckStamp = scope;
     _notifyIfChanged();
     return _personalAllowed;
   }
@@ -1734,6 +1751,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(retrySharingStartup?.call());
       unawaited(_readServerLock());
       unawaited(refreshNow(silent: true));
     }
@@ -2434,44 +2452,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<GateState> refreshNow({bool silent = false}) {
-    final recover = _recoverStartupStore;
-    if (recover != null && !_disposed && appMode == 'standalone') {
-      if (!_recoveringStartupStore) {
-        return _refreshAfterStartupStore(recover, silent);
-      }
-      // An auth notification can reenter after wiring. Before wiring, no
-      // saved-session decision can be published for this startup.
-      if (!hasStore || SharingScope.service == null) {
-        return Future.value(_holdUnpublishedSession());
-      }
+    if (_sharingStartup != null && _sharingStartup != SharingStartupPhase.ready &&
+        (!hasStore || SharingScope.service == null)) {
+      return refreshPersonal().then((_) => _holdUnpublishedSession());
     }
     if (_awaitingSavedSession &&
         _auth.state.value.phase == CommunityAccountPhase.preparing) {
       unawaited(_auth.recheckPreparation());
     }
     return _startRefresh(silent: silent);
-  }
-
-  Future<GateState> _refreshAfterStartupStore(
-    Future<bool> Function(CommunityGate) recover,
-    bool silent,
-  ) async {
-    _recoveringStartupStore = true;
-    try {
-      if (!await recover(this)) return _holdUnpublishedSession();
-      _recoverStartupStore = null;
-    } catch (error) {
-      RuntimeDiagnostics.emit(
-        RuntimeDiagEvent.channel,
-        RuntimeDiagStage.error,
-        code: 'community_recovery_failed',
-        error: error,
-      );
-      return _holdUnpublishedSession();
-    } finally {
-      _recoveringStartupStore = false;
-    }
-    return refreshNow(silent: silent);
   }
 
   Future<GateState> _startRefresh({
@@ -4352,6 +4341,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   FutureOr<GateState> _readDeviceSharing(int revision) {
     const checking = GateState(state: 'verification_required', canEnter: false);
+    if (_sharingStartup == SharingStartupPhase.unavailable) {
+      return const GateState(state: 'sharing_startup_unavailable', canEnter: false);
+    }
+    if (_sharingStartup != null && _sharingStartup != SharingStartupPhase.ready) return checking;
     if (isWriter && _auth.startupRecoveryNeedsLogin) {
       return const GateState(state: 'kakao_reauth_required', canEnter: false);
     }

@@ -18,14 +18,18 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/first_run_mode.dart';
+import 'package:safetyreport/community/gate/personal_access.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/secure_storage_recovery_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
+import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/secure_storage_migration.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -91,8 +95,10 @@ void main() {
   /// main.dart와 같은 배선의 실제 게이트로 앱 루트를 띄운다.
   Future<ReportProvider> pumpApp(
     WidgetTester tester,
-    Map<String, Object> prefs,
-  ) async {
+    Map<String, Object> prefs, {
+    SharingStartupPhase? sharingStartup,
+    bool personalHome = false,
+  }) async {
     SharedPreferences.setMockInitialValues(prefs);
     final provider = ReportProvider();
     await tester.runAsync(provider.init);
@@ -105,6 +111,7 @@ void main() {
       config: testAuthConfig(),
       auth: auth,
       store: null,
+      sharingStartup: sharingStartup,
       accountClient: server.accountClient(),
       configStatus: () => 'ok',
       datasetGeneration: () => provider.accountConfigEpoch,
@@ -133,15 +140,17 @@ void main() {
         ),
       ),
     );
+    final root = personalHome ? find.byType(MainNavigationScreen) : find.byType(SetupScreen);
     await pumpUntil(
       tester,
-      () => find.byType(SetupScreen).evaluate().isNotEmpty && gate.isChecked,
+      () => root.evaluate().isNotEmpty &&
+          (sharingStartup == null ? gate.isChecked : gate.personalChecked),
       reason: 'first screen chosen',
     );
     // 게이트의 개인 판정이 끝난 뒤 화면을 한 번 더 고르게 한다.
     await pumpUntil(
       tester,
-      () => find.byType(SetupScreen).evaluate().isNotEmpty,
+      () => root.evaluate().isNotEmpty,
       reason: 'settled first screen',
     );
     return provider;
@@ -208,4 +217,59 @@ void main() {
       await closeApp(tester);
     },
   );
+
+  testWidgets('personal owner mismatch does not enter home while sharing waits', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      StandaloneAuthService.sessionStorageKey: const OfficialSession(
+        username: 'user1', token: 'fixture', cookies: {'JSESSIONID': 'fixture'}, epoch: 'fixture',
+      ).encode(),
+    });
+    await tester.runAsync(() => LocalDbService.adoptOwnerIfEmpty('old-owner'));
+    await pumpApp(tester, {
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'user1',
+      AppPrefsKeys.standalonePhoneNumber: '01000000000',
+      AppPrefsKeys.officialSessionEpoch: 'fixture',
+      'local_owner_kakao_member_id_v1': 'different-owner',
+    }, sharingStartup: SharingStartupPhase.waitingForWorker);
+    expect(liveGate!.personalAllowed, isFalse);
+    expect(liveGate!.personalStatus, PersonalAccessStatus.ownerQuarantined);
+    expect(liveGate!.isChecked, isFalse);
+    expect(find.byType(MainNavigationScreen), findsNothing);
+    expect(setup(tester).accountRecovery, isTrue);
+    await closeApp(tester);
+  });
+
+  for (final phase in [SharingStartupPhase.waitingForWorker, SharingStartupPhase.changedFamily, SharingStartupPhase.unavailable]) {
+    testWidgets('checked personal data opens independently of shared ${phase.name}', (tester) async {
+      FlutterSecureStorage.setMockInitialValues({
+        StandaloneAuthService.sessionStorageKey: const OfficialSession(
+          username: 'user1', token: 'fixture', cookies: {'JSESSIONID': 'fixture'}, epoch: 'fixture',
+        ).encode(),
+      });
+      await tester.runAsync(() => LocalDbService.adoptOwnerIfEmpty('local-owner'));
+      await pumpApp(tester, {
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'user1',
+        AppPrefsKeys.standalonePhoneNumber: '01000000000',
+        AppPrefsKeys.officialSessionEpoch: 'fixture',
+      }, sharingStartup: phase, personalHome: true);
+      expect(liveGate!.personalAllowed, isTrue);
+      expect(liveGate!.isChecked, isFalse);
+      expect(liveGate!.canEnter, isFalse);
+      expect(liveGate!.readySharedStore, isNull);
+      await closeApp(tester);
+    });
+  }
+
+  testWidgets('secure storage recovery renders only the recovery screen', (tester) async {
+    var recovered = false;
+    await tester.pumpWidget(SecureStorageRecoveryApp(
+      readiness: SecureStorageReadiness.unavailable,
+      onRecovered: () async { recovered = true; },
+    ));
+    expect(find.byType(SecureStorageRecoveryScreen), findsOneWidget);
+    expect(find.byType(MainNavigationScreen), findsNothing);
+    expect(recovered, isFalse);
+  });
 }

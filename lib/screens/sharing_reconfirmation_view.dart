@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../community/gate/community_gate.dart';
 import '../community/reconfirmation/official_account_reconfirmation.dart';
 import '../providers/report_provider.dart';
 import 'sharing_setup_screen.dart';
@@ -29,23 +30,27 @@ class _SharingReconfirmationCardState extends State<SharingReconfirmationCard> {
   int? _epoch;
   Future<ReconfirmationCandidate?>? _candidate;
   bool _setupOpen = false;
+  bool? _sharingReady;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     final provider = context.watch<ReportProvider?>();
     final service = context.watch<OfficialAccountReconfirmation?>();
+    final startup = context.watch<CommunityGate?>()?.sharingStartup;
+    final ready = startup == null || startup == SharingStartupPhase.ready;
     if (!identical(_provider, provider) ||
         _epoch != provider?.accountConfigEpoch ||
-        !identical(_providedService, service)) {
+        !identical(_providedService, service) || _sharingReady != ready) {
       _provider = provider;
       _providedService = service;
+      _sharingReady = ready;
       _epoch = provider?.accountConfigEpoch;
       _service = service ??
           (provider == null
               ? null
               : OfficialAccountReconfirmation(provider: provider));
-      if (!_setupOpen) _candidate = _service?.candidate();
+      if (!_setupOpen) _candidate = ready ? _service?.candidate() : null;
     }
   }
 
