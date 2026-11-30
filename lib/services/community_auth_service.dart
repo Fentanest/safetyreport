@@ -141,6 +141,13 @@ class CommunityAuthState {
       : null;
 }
 
+enum CommunityPreparationFailure {
+  legacyReadMalformed('bootstrap_legacy_read_malformed');
+
+  const CommunityPreparationFailure(this.code);
+  final String code;
+}
+
 // Keep the public ValueNotifier API; only its own subclass inspects listener
 // ownership, avoiding protected ChangeNotifier state outside the notifier.
 class _PresentationStateNotifier extends ValueNotifier<CommunityAuthState> {
@@ -685,6 +692,27 @@ class CommunityAuthService implements SharedScopeSessionReader {
   int _preparationScopeRevision = 0;
   int _sessionChanges = 0;
   _GateSessionPublication? _gateSession;
+  ({
+    int identity,
+    int scope,
+    AuthSessionTransitions? producer,
+    CommunityPreparationFailure failure,
+  })? _fixedPreparation;
+
+  /// A completed failure of the original startup input, not a gate session
+  /// or authorization to change sharing.
+  CommunityPreparationFailure? get fixedPreparationFailure {
+    final fixed = _fixedPreparation;
+    if (fixed == null ||
+        _sessionChanges != 0 ||
+        state.value.phase != CommunityAccountPhase.preparing ||
+        fixed.identity != _accountIdentityRevision ||
+        fixed.scope != _preparationScopeRevision ||
+        !identical(fixed.producer, sessionTransitions)) {
+      return null;
+    }
+    return fixed.failure;
+  }
 
   /// A saved-session decision for the current scope. UI phases by themselves
   /// do not prove that secure storage was read or recovery settled.
@@ -732,6 +760,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// result cannot publish into the new scope; no credential is changed here.
   void invalidatePreparation() {
     _preparationScopeRevision++;
+    _fixedPreparation = null;
     final watch = _installationWatch;
     _installationWatch = null;
     if (watch != null) unawaited(watch.cancel());
@@ -808,6 +837,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
       return running;
     }
     _gateSession = null;
+    final hadFixedFailure = fixedPreparationFailure != null;
+    _fixedPreparation = null;
     _flightIdentityRevision = revision;
     _flightScopeRevision = scopeRevision;
     _flightProducer = producer;
@@ -820,6 +851,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
     }();
     _preparationFlight = flight;
+    if (hadFixedFailure) {
+      _emit(CommunityAccountPhase.preparing, account: state.value.account);
+    }
     return flight;
   }
 
@@ -1156,6 +1190,16 @@ class CommunityAuthService implements SharedScopeSessionReader {
         }
       }
       return;
+    }
+    if (readIdentity &&
+        session != null &&
+        wait?.code == CommunityPreparationFailure.legacyReadMalformed.code) {
+      _fixedPreparation = (
+        identity: _accountIdentityRevision,
+        scope: _preparationScopeRevision,
+        producer: sessionTransitions,
+        failure: CommunityPreparationFailure.legacyReadMalformed,
+      );
     }
     _emit(
       config.isConfigured

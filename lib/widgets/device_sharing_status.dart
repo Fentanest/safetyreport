@@ -3,11 +3,15 @@ import 'package:flutter/material.dart';
 import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_status.dart';
 
+const sharingRepairGuidance =
+    '이 휴대폰의 예전 공유 기록을 정리해야 공유를 이어 갈 수 있어요.';
+
 bool deviceSharingChecking(GateState verdict) =>
     !verdict.canEnter &&
     verdict.state != 'sharing_unselected' &&
     verdict.state != 'mode_unselected' &&
     verdict.state != 'sharing_startup_unavailable' &&
+    verdict.state != sharingRepairRequiredState &&
     sharingDecisionForBlockedGate(verdict.state) ==
         SharingServerDecision.unknown;
 

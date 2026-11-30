@@ -191,7 +191,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         widget.auth == null && widget.officialUsername == null) {
       final provider = context.read<ReportProvider?>();
       if (provider != null) {
-        _reconfirmation = OfficialAccountReconfirmation(provider: provider);
+        _reconfirmation = context.read<OfficialAccountReconfirmation?>() ??
+            OfficialAccountReconfirmation(provider: provider);
         _reconfirmationCandidate = await _reconfirmation?.candidate();
         if (_reconfirmationCandidate == null && mounted) {
           try {

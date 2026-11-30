@@ -9,6 +9,7 @@ import '../community/gate/community_account_client.dart';
 // import '../community/upload_hooks.dart';
 import '../community/gate/community_gate.dart';
 import '../community/gate/community_device_label.dart';
+import '../screens/sharing_setup_screen.dart';
 import '../services/community_auth_service.dart';
 import 'community_card_parts.dart';
 import 'writer_reconnect_notice.dart';
@@ -117,12 +118,19 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                             ? '확인이 끝나면 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요.'
                             : sharing.state == 'sharing_startup_unavailable'
                             ? '이 휴대폰의 공유 준비를 마치지 못했어요.'
+                            : sharing.state == sharingRepairRequiredState
+                            ? sharingRepairGuidance
                             : sharing.state == 'writer_superseded' ||
                                   sharing.state == 'writer_conflict'
                             ? '다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 보내려면 지도 탭에서 공유를 연결해 주세요.'
                             : '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요. 공유하지 않아도 앱을 계속 쓸 수 있어요.',
                         style: guidanceStyle,
                       ),
+                      if (sharing.state == sharingRepairRequiredState)
+                        TextButton(
+                          onPressed: () => SharingSetupScreen.open(context),
+                          child: const Text('지도에 자료 공유하기'),
+                        ),
                     ],
                   ],
                 );

@@ -113,6 +113,8 @@ class WriterConflict {
 /// - Standalone 이고 status active 면 `CommunityStore.setContext(...)`, 게이트 상실이면 `deactivateContext`.
 /// - writer 연결(Standalone 만): 등록·rebind·takeover 직후 T6 `refreshServerCompleted()` 호출.
 /// - 네트워크 없이 동작하도록 전부 주입 가능하다.
+const sharingRepairRequiredState = 'sharing_repair_required';
+
 class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   CommunityGate({
     CommunityAuthConfig? config,
@@ -458,6 +460,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _revokeAccountMismatch,
       _revokeAccountName,
       _auth.startupRecoveryNeedsLogin,
+      _auth.fixedPreparationFailure?.code,
       status(),
     ]);
   }
@@ -1809,6 +1812,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final previousGeneration = _observedDatasetGeneration;
     final changed = generation != previousGeneration;
     _observedDatasetGeneration = generation;
+    if ((changed || modeChanged) && _auth.fixedPreparationFailure != null) {
+      _auth.invalidatePreparation();
+    }
     if (changed) _changingOfficialAccount = false;
     if (!modeChanged && changed && generation == reauthenticatedGeneration &&
         previousGeneration != null && generation == previousGeneration + 1) {
@@ -2457,7 +2463,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return refreshPersonal().then((_) => _holdUnpublishedSession());
     }
     if (_awaitingSavedSession &&
-        _auth.state.value.phase == CommunityAccountPhase.preparing) {
+        _auth.state.value.phase == CommunityAccountPhase.preparing &&
+        _auth.fixedPreparationFailure == null) {
       unawaited(_auth.recheckPreparation());
     }
     return _startRefresh(silent: silent);
@@ -4353,6 +4360,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         state: writerSuperseded ? 'writer_superseded' : 'writer_conflict',
         canEnter: false,
       );
+    }
+    if (_sharingStartup == SharingStartupPhase.ready &&
+        isWriter &&
+        _awaitingSavedSession &&
+        _auth.fixedPreparationFailure != null) {
+      return const GateState(state: sharingRepairRequiredState, canEnter: false);
     }
     final snapshot = state;
     if (!snapshot.canEnter) return snapshot;

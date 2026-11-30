@@ -1324,6 +1324,8 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       ? '이 휴대폰의 공유 상태를 확인하고 있어요.'
                       : unavailable
                       ? '이 휴대폰의 공유 준비를 마치지 못했어요.'
+                      : sharing.state == sharingRepairRequiredState
+                      ? sharingRepairGuidance
                       : sharing.state == 'kakao_reauth_required'
                       ? '공유하려면 다시 로그인해 주세요.'
                       : '공유하지 않아도 앱을 계속 쓸 수 있어요.',
