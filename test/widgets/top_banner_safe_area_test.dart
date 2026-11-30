@@ -1,6 +1,8 @@
 // B3: 상단 안내 띠는 상태 표시줄과 겹치지 않고, 띠 아래에 빈칸을 두지 않는다.
+// B3 후속: 화면 맨 위의 상태 표시줄 아이콘 색은 테마 값으로 잡는다.
 // 실제 제품 경로(MainNavigationScreen + 실제 띠 위젯 + 실제 알림 상태)로 그려 확인한다.
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -99,6 +101,19 @@ void main() {
   }
 
   Finder appBar() => find.byType(AppBar).first;
+
+  /// 상태 표시줄 한복판(위쪽 여백의 절반 높이)에 닿는 SystemUiOverlayStyle 주석.
+  /// 프레임워크(RenderView.updateSystemChrome)가 같은 자리에서 같은 방식으로 읽는다.
+  SystemUiOverlayStyle? topOverlayStyle(WidgetTester tester) {
+    // ignore: invalid_use_of_protected_member
+    final Layer? root = tester.binding.renderViews.first.layer;
+    expect(root, isNotNull, reason: '레이어 트리가 아직 그려지지 않았다');
+    final Size size =
+        tester.view.physicalSize / tester.view.devicePixelRatio;
+    return root!.find<SystemUiOverlayStyle>(
+      Offset(size.width / 2, tester.view.padding.top / 2),
+    );
+  }
 
   testWidgets('B3: 띠가 보이면 글자가 상태 표시줄 아래에 있고 탭 화면에 빈칸이 없다', (tester) async {
     await pumpMain(tester);
@@ -212,5 +227,36 @@ void main() {
       reason: '가로 화면에서도 띠 글자가 상태 표시줄과 겹치면 안 된다',
     );
     expect(tester.getRect(appBar()).height, lessThan(60));
+  });
+
+  testWidgets('B3 후속: 띠가 있어도 화면 맨 위의 상태 표시줄 스타일은 테마 값이다', (
+    tester,
+  ) async {
+    await pumpMain(tester);
+    UserActionNotifier.items.value = const [
+      UserActionItem(UserActionNotifier.reasonOfficialLogin),
+    ];
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.byKey(const Key('user_action_banner_text')), findsOneWidget);
+    expect(
+      topOverlayStyle(tester),
+      AppTheme.light().appBarTheme.systemOverlayStyle,
+      reason: '화면 맨 위에서도 앱바 테마와 같은 상태 표시줄 스타일이 잡혀야 한다',
+    );
+  });
+
+  testWidgets('B3 후속: 띠가 없어도 화면 맨 위의 상태 표시줄 스타일은 테마 값이다', (
+    tester,
+  ) async {
+    await pumpMain(tester);
+
+    expect(find.byKey(const Key('user_action_banner_text')), findsNothing);
+    expect(
+      topOverlayStyle(tester),
+      AppTheme.light().appBarTheme.systemOverlayStyle,
+      reason: '띠가 없을 때 빈 상단 자리에서도 테마 스타일이 잡혀야 한다',
+    );
   });
 }

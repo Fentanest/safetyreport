@@ -2576,8 +2576,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     }
 
     final screen = Scaffold(
-      body: Column(
-        children: [
+      // 화면 맨 위가 AppBar 가 아니라 띠 묶음(띠가 없으면 빈 상자)이므로,
+      // 상태 표시줄 아이콘 색은 여기서 테마 값으로 잡는다. 다크 모드도 테마 값을 그대로 쓴다.
+      body: AnnotatedRegion<SystemUiOverlayStyle>(
+        value:
+            Theme.of(context).appBarTheme.systemOverlayStyle ??
+            SystemUiOverlayStyle.dark,
+        child: Column(
+          children: [
           // 상단 안내 띠 네 개. 상태 표시줄 여백은 이 바깥 SafeArea 에서 한 번만 둔다.
           // 각 띠가 따로 여백을 두면 띠가 겹칠 때 여백이 쌓이고,
           // 아래 탭 화면(AppBar)이 두는 여백과 겹쳐 빈칸이 생긴다.
@@ -2627,7 +2633,8 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
               ),
             ),
           ),
-        ],
+          ],
+        ),
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
