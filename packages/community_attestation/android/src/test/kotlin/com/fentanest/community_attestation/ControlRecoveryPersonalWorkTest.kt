@@ -115,6 +115,16 @@ class ControlRecoveryPersonalWorkTest {
         assertEquals(NativeHistoryRead.ABSENT, producer)
     }
 
+    @Test fun notificationJobsAlonePermitGenesisBeforeTheFirstLoginCheck() = world().use { w ->
+        seedWork(w, personal.filter { it.worker == notification })
+        assertTrue(prefs(w).all.isEmpty())
+        val (audit, producer) = capture(w)
+        assertFresh(audit, producer)
+        assertEquals("idle", observe(w).text("state"))
+        assertNotNull(CampaignControl.get(w.app))
+        assertNull(w.journal())
+    }
+
     @Test fun actualPersonalJobsPermitGenesisAndHealthyReopen() {
         for (outcome in listOf("executed", "started", "schedule_registration_failed")) world().use { w ->
             seedWork(w)
