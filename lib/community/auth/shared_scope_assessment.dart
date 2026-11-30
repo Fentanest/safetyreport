@@ -66,6 +66,10 @@ bool _unsharedContext(Map context) =>
     _emptyInactiveContext(context) &&
     (context['inactive_reason'] == null ||
         _preSharingGateReasons.contains(context['inactive_reason']) ||
+        (const {'mode_change', 'dataset_change'}.contains(
+              context['inactive_reason'],
+            ) &&
+            _contextScopeColumns.every(context.containsKey)) ||
         context['inactive_reason'] == 'official_account_change');
 
 Map<String, Object?>? _readSharedChangeRecord(String? raw) {
@@ -143,14 +147,17 @@ final _officialChangeId = RegExp(
 );
 final _officialChangeStamp = RegExp(r'^[0-9a-f]{64}$');
 
-/// A receipt without remote obligations for this official account. This
-/// describes local setup and provides no authority for sharing or recovery.
-bool isPersonalOnlyOfficialChangeReceipt(String raw, String targetDigest) {
+/// A receipt without remote obligations, tied to the official account once
+/// it is configured. This describes local setup and grants no sharing access.
+bool isPersonalOnlyOfficialChangeReceipt(
+  String raw, {
+  String? expectedTargetDigest,
+}) {
   try {
     final record = _readSharedChangeRecord(raw)!;
+    final targetDigest = record['target_digest'] as String;
     return _officialChangeStamp.hasMatch(targetDigest) &&
-        record['target_digest'] == targetDigest &&
-        record['remote_disposition'] == 'not_applicable' &&
+        (expectedTargetDigest == null || targetDigest == expectedTargetDigest) &&
         _privateOfficialReceipt(record) &&
         _officialChangeId.hasMatch(record['change_id'] as String) &&
         _officialChangeStamp.hasMatch(record['external_stamp'] as String) &&

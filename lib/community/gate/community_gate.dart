@@ -2587,14 +2587,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (store == null) return false;
     final raw = await store.meta(sharedScopeChangeRecordKey);
     if (raw == null) return false;
-    final official = isWriter ? await _officialAccountId?.call() : null;
-    return official == null ||
-        official.trim().isEmpty ||
-        !isPersonalOnlyOfficialChangeReceipt(
-          raw,
-          officialChangeTargetDigest(official),
-        ) ||
-        await store.meta(officialAccountChangeCompletionKey) != null;
+    if (!isWriter ||
+        await store.meta(officialAccountChangeCompletionKey) != null) {
+      return true;
+    }
+    final official = await _officialAccountId?.call();
+    return !isPersonalOnlyOfficialChangeReceipt(
+      raw,
+      expectedTargetDigest: official == null || official.trim().isEmpty
+          ? null
+          : officialChangeTargetDigest(official),
+    );
   }
 
   Future<GateState> _refresh({

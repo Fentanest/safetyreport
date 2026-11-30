@@ -27,6 +27,7 @@ import 'dart:io' show exit;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -65,6 +66,7 @@ import 'community/sharing/sharing_recovery.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
+import 'services/support_device_info.dart';
 import 'services/support_links.dart';
 import 'community/raw_backfill_runtime.dart';
 import 'widgets/sr_snack_bar.dart';
@@ -930,6 +932,27 @@ class _SetupUnavailable extends StatelessWidget {
   final Future<void> Function()? retry;
   final VoidCallback back;
 
+  Future<void> _openBugReport(BuildContext context) async {
+    final package = await PackageInfo.fromPlatform()
+        .then<PackageInfo?>((info) => info)
+        .onError((_, _) => null);
+    final device = await SupportDeviceInfo.read().onError(
+      (_, _) => SupportDeviceInfo(platform: SupportDeviceInfo.platformLabel()),
+    );
+    if (!context.mounted) return;
+    await openExternalOrCopy(
+      context,
+      SupportLinks.bugReport(
+        appVersion: package?.version ?? AppVersion.value ?? '',
+        buildNumber: package?.buildNumber ?? '',
+        modeLabel: 'Standalone 모드',
+        platformLabel: device.platform,
+        osLabel: device.osLabel,
+        deviceModel: device.model,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('앱 설정')),
@@ -959,15 +982,7 @@ class _SetupUnavailable extends StatelessWidget {
                   child: const Text('다시 확인'),
                 ),
               TextButton(
-                onPressed: () => openExternalOrCopy(
-                  context,
-                  SupportLinks.bugReport(
-                    appVersion: AppVersion.value ?? '',
-                    buildNumber: '',
-                    modeLabel: '',
-                    osLabel: '',
-                  ),
-                ),
+                onPressed: () => _openBugReport(context),
                 child: const Text('문의하기'),
               ),
               TextButton(onPressed: back, child: const Text('로그인 화면으로')),
