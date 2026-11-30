@@ -249,7 +249,10 @@ class NormalSourceFixture {
     );
   }
 
-  Future<V3UploadResult> send(V3OutboxDrain drain) async {
+  Future<V3UploadResult> send(
+    V3OutboxDrain drain, {
+    Future<Map<String, Object?>?> Function(Map<String, Object?>)? journalEvidence,
+  }) async {
     final result =
         await V3Upload(
           api: server,
@@ -273,7 +276,7 @@ class NormalSourceFixture {
           current: () => source.current(),
           now: () => now,
           runId: () async => '11111111-1111-4111-8111-111111111111',
-          journalEvidence: bridge.journalEvidence,
+          journalEvidence: journalEvidence ?? bridge.journalEvidence,
         ).run(
           inputs: drain.inputs,
           observations: drain.observations,
