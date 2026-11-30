@@ -762,9 +762,12 @@ void main() {
       expect(restore, greaterThan(wiring));
       expect(background, greaterThan(restore));
       final recover = assembly.indexOf('static Future<CommunityRecovery> _recover(');
-      expect(assembly.indexOf('await startSharingWork();', recover), greaterThan(
+      expect(assembly.indexOf('await startSharingWork?.call();', recover), greaterThan(
         assembly.indexOf('await assembleSharing(store: store, gate: gate);', recover),
       ));
+      final ready = assembly.indexOf('publish(SharingStartupPhase.ready);');
+      expect(ready, greaterThan(assembly.indexOf('final result = await recoverInApp(')));
+      expect(assembly.indexOf('await startSharingWork();', ready), greaterThan(ready));
       final gate = File('lib/community/gate/community_gate.dart').readAsStringSync();
       expect(gate, contains('Future<void> restoreStartupAuthentication() => _auth.load();'));
     },

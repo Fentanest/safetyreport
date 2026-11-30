@@ -8,10 +8,12 @@
 //   끝낸다(같은 저장소가 붙은 게이트는 모순이 아니다).
 // - 붙인 뒤 확인은 진행 중 확인(저장소 없이 시작)에 합류하지 않는 새 확인이고, 업로드 일시정지
 //   기록과 서버 대기 알림도 회복이 다시 잇는다(검수 4회차 P3).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -31,7 +33,9 @@ import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
@@ -136,6 +140,85 @@ void main() {
     addTearDown(gate.dispose);
     return gate;
   }
+
+  test('an unselected fresh install reaches ready while upload cancellation is still pending', () async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final auth = CommunityAuthService(
+      config: testAuthConfig(),
+      storage: const FlutterSecureStorage(),
+    );
+    final previousAuth = CommunityAuthService.instance;
+    CommunityAuthService.instance = auth;
+    addTearDown(() => CommunityAuthService.instance = previousAuth);
+    final provider = ReportProvider();
+    await provider.init();
+    addTearDown(provider.dispose);
+    expect(provider.isConfigured, isFalse);
+    final gate = CommunityGate(
+      config: testAuthConfig(),
+      configStatus: () => 'ok',
+      appMode: () => 'unselected',
+      auth: auth,
+      sharingStartup: SharingStartupPhase.preparing,
+    );
+    addTearDown(gate.dispose);
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final cancellationEntered = Completer<void>();
+    final release = Completer<void>();
+    final workCalls = <String>[];
+    messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+      call,
+    ) async {
+      if (call.method == 'cancelWork') {
+        workCalls.add(call.method);
+        if (!cancellationEntered.isCompleted) cancellationEntered.complete();
+        await release.future;
+        return null;
+      }
+      if (call.method == 'scheduleWork') workCalls.add(call.method);
+      throw MissingPluginException();
+    });
+    addTearDown(
+      () =>
+          messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null),
+    );
+    final startup = CommunityAssembly.startForeground(
+      gate: gate,
+      runTransfer: (_) async =>
+          const TransferIntakeOutcome(NotTransferred('no shared files')),
+      startSharingWork: provider.startSharingWork,
+    );
+    try {
+      await Future.any([
+        cancellationEntered.future,
+        startup.then(
+          (_) => fail('startup finished without cancelling upload work'),
+        ),
+      ]);
+      expect(gate.hasStore, isTrue);
+      expect(gate.sharingStartup, SharingStartupPhase.ready);
+      expect(gate.readySharedStore, isNotNull);
+      expect(gate.isChecked, isTrue);
+      expect(
+        lines.where(
+          (line) =>
+              line.contains('"code":"sharing_startup"') &&
+              line.contains('"phase":"ready"'),
+        ),
+        hasLength(1),
+      );
+      expect(await SharingScope.mayQueryServer(), isFalse);
+    } finally {
+      release.complete();
+      await startup;
+    }
+    expect(gate.sharingStartup, SharingStartupPhase.ready);
+    expect(gate.readySharedStore, isNotNull);
+    expect(gate.state.state, 'mode_unselected');
+    expect(gate.canEnter, isFalse);
+    expect(workCalls, ['cancelWork', 'cancelWork', 'cancelWork']);
+  });
 
   for (final (name, failure) in <(String, Object)>[
     ('unsafe path', PlatformException(code: 'RECOVERY_SOURCE', details: 'unsafePath')),

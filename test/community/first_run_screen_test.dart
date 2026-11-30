@@ -32,6 +32,7 @@ import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/secure_storage_recovery_screen.dart';
 import 'package:safetyreport/screens/crawl_screen.dart';
+import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/screens/update_required_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -73,8 +74,16 @@ class _PersonalStartProvider extends ReportProvider {
       .whenComplete(() => settled = true);
 }
 
+// Run the real settings save and root routing. Keep post-entry background
+// maintenance out of the setup test's storage lifetime.
+class _InitialSetupProvider extends ReportProvider {
+  @override
+  Future<void> onPersonalGatePassed() async {}
+}
+
 class _SharedOpenProbe {
   int opens = 0, transferChecks = 0;
+  bool transferComplete = false;
   final methods = <String>[];
 
   void install() {
@@ -92,14 +101,20 @@ class _SharedOpenProbe {
           return {'path': path, 'family': path};
         case 'transferCommunityOpenAllowed':
           transferChecks++;
-          return false;
+          return transferComplete;
         case 'dbConnect':
+        case 'dbBorrow':
+        case 'dbDrain':
+        case 'dbExchange':
         case 'dbWrite':
           return 'fixture-lease-${++nextLease}';
         case 'dbCheck':
+        case 'dbCheckExclusiveOpen':
         case 'dbTag':
         case 'dbRelease':
           return null;
+        case 'dbEnsureDatabaseParent':
+          return Directory((call.arguments as Map)['path'] as String).existsSync();
         default:
           throw StateError('unexpected storage call: ${call.method}');
       }
@@ -195,6 +210,8 @@ void main() {
     Finder? expectedRoot,
     ReportProvider? personalProvider,
     Future<void> Function()? beforeMount,
+    CommunityStore? sharedStore,
+    bool wireModeChanges = false,
   }) async {
     SharedPreferences.setMockInitialValues(prefs);
     final provider = personalProvider ?? ReportProvider();
@@ -207,7 +224,7 @@ void main() {
     final gate = CommunityGate(
       config: testAuthConfig(),
       auth: auth,
-      store: null,
+      store: sharedStore,
       sharingStartup: sharingStartup,
       accountClient: server.accountClient(),
       configStatus: () => 'ok',
@@ -222,6 +239,17 @@ void main() {
       ),
     );
     addTearDown(gate.dispose);
+    if (wireModeChanges) {
+      FirstRunMode.choice.addListener(gate.onAppModeChanged);
+      addTearDown(() => FirstRunMode.choice.removeListener(gate.onAppModeChanged));
+      void accountChanged() => gate.onAppModeChanged(
+        reauthenticatedGeneration: provider.reauthenticatedAccountEpoch,
+        onPersonalReauthenticated: provider.onPersonalGatePassed,
+      );
+      provider.addListener(accountChanged);
+      addTearDown(() => provider.removeListener(accountChanged));
+      unawaited(gate.refreshPersonal());
+    }
     liveGate = gate;
     if (beforeMount != null) await tester.runAsync(beforeMount);
     await tester.pumpWidget(
@@ -280,6 +308,203 @@ void main() {
     expectFirstLogin(tester);
     await closeApp(tester);
   });
+
+  Future<void> submitOfficialLogin(WidgetTester tester, String user) async {
+    await tester.enterText(find.widgetWithText(TextField, '아이디'), user);
+    await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'synthetic');
+    await tester.enterText(
+      find.widgetWithText(TextField, '휴대폰번호'),
+      '01012345678',
+    );
+    await tester.tap(find.text('로그인'));
+    await pumpUntil(
+      tester,
+      () => FirstRunMode.choice.value != null,
+      reason: 'official login and personal owner finish',
+    );
+    expect(await tester.runAsync(LocalDbService.dbOwner), 'k1');
+  }
+
+  Future<void> finishFirstSetup(
+    WidgetTester tester,
+    ReportProvider provider,
+    String user,
+  ) async {
+    final proceed = find.descendant(
+      of: find.byType(PermissionScreen),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is Text &&
+            (widget.data == '완료' || widget.data == '나중에 설정하기'),
+      ),
+    );
+    await pumpUntil(
+      tester,
+      () => proceed.evaluate().isNotEmpty,
+      reason:
+          'the setup permissions open after readiness and owner confirmation',
+    );
+    await tester.ensureVisible(proceed);
+    await tester.tap(proceed);
+    await pumpUntil(
+      tester,
+      () =>
+          provider.isConfigured &&
+          find.byType(MainNavigationScreen).evaluate().isNotEmpty,
+      reason: 'the existing settings save and dashboard opens',
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(AppPrefsKeys.standaloneUsername), user);
+    expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), '01012345678');
+    expect(liveGate!.canEnter, isFalse);
+  }
+
+  for (final (phase, reset) in [
+    (SharingStartupPhase.waitingForWorker, false),
+    (SharingStartupPhase.unavailable, false),
+    (SharingStartupPhase.changedFamily, false),
+    (SharingStartupPhase.ready, false),
+    (SharingStartupPhase.ready, true),
+  ]) {
+    testWidgets(
+      '${reset ? 'login after settings reset' : 'first login'} with sharing startup ${phase.name}',
+      (tester) async {
+        final probe = _SharedOpenProbe();
+        final loginAttempts = <String>[];
+        SetupScreen.standaloneLoginOverride = (user, _) async {
+          loginAttempts.add(user);
+          StandaloneAuthService.invalidateOperations();
+          final prefs = await SharedPreferences.getInstance();
+          final sessionEpoch = 'fixture-login-${loginAttempts.length}';
+          await prefs.setString(
+            AppPrefsKeys.officialSessionEpoch,
+            sessionEpoch,
+          );
+          await const FlutterSecureStorage().write(
+            key: StandaloneAuthService.sessionStorageKey,
+            value: OfficialSession(
+              username: user,
+              token: 'fixture',
+              cookies: const {'JSESSIONID': 'fixture'},
+              epoch: sessionEpoch,
+            ).encode(),
+          );
+        };
+        addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+        final oldOwner = LocalDbService.currentKakaoId;
+        LocalDbService.currentKakaoId = () async => 'k1';
+        addTearDown(() => LocalDbService.currentKakaoId = oldOwner);
+        final oldSchedule = ReportProvider.scheduleLoginCheckHook;
+        ReportProvider.scheduleLoginCheckHook = () async {};
+        addTearDown(() => ReportProvider.scheduleLoginCheckHook = oldSchedule);
+        DbOptimize.resetForTest();
+        MaintenanceService.resetForTest();
+        addTearDown(DbOptimize.resetForTest);
+        addTearDown(MaintenanceService.resetForTest);
+        DbOptimize.startAllowed = () => false;
+        SharingScope.resetForTest();
+        addTearDown(SharingScope.resetForTest);
+        final path = '${dbDir.path}/community.db';
+        probe.install();
+        Future<CommunityStore?> openPreparedStore() => tester.runAsync(
+          () =>
+              CommunityStore.open(path: path, scopeRoot: '${dbDir.path}/scope'),
+        );
+        CommunityStore? store;
+        if (phase == SharingStartupPhase.ready) {
+          probe.transferComplete = true;
+          store = await openPreparedStore();
+          SharingScope.install(SharingStatusService());
+        }
+        try {
+          final provider = _InitialSetupProvider();
+          await pumpApp(
+            tester,
+            {},
+            sharingStartup: phase,
+            sharedStore: store,
+            wireModeChanges: true,
+            personalProvider: provider,
+          );
+          expectFirstLogin(tester);
+          await submitOfficialLogin(tester, 'user1');
+          if (phase != SharingStartupPhase.ready) {
+            expect(provider.isConfigured, isFalse);
+            expect(probe.opens, 0);
+            expect(probe.transferChecks, 0);
+            expect(liveGate!.readySharedStore, isNull);
+            expect(liveGate!.canEnter, isFalse);
+            expect(find.byType(PermissionScreen), findsNothing);
+            expect(find.byType(MainNavigationScreen), findsNothing);
+          }
+          if (phase == SharingStartupPhase.unavailable) {
+            expect(
+              find.text('이 휴대폰에서 지도 공유 준비를 마치지 못해 앱 설정을 저장하지 못했어요.'),
+              findsOneWidget,
+            );
+            expect(find.byType(StartupLoadingScreen), findsNothing);
+            expect(find.text('문의하기'), findsOneWidget);
+            expect(find.text('다시 확인'), findsNothing);
+            expect(
+              (await SharedPreferences.getInstance()).getString(
+                AppPrefsKeys.standaloneUsername,
+              ),
+              isNull,
+            );
+            await tester.tap(find.text('로그인 화면으로'));
+            await pumpUntil(
+              tester,
+              () => find.byType(SetupScreen).evaluate().isNotEmpty,
+              reason: 'return to the initial login from a closed setup',
+            );
+            expectFirstLogin(tester);
+            expect(probe.opens, 0);
+            return;
+          }
+          if (phase != SharingStartupPhase.ready) {
+            expect(find.byType(StartupLoadingScreen), findsOneWidget);
+            // The foreground assembly owns the open after successful F6.
+            probe.transferComplete = true;
+            store = await openPreparedStore();
+            SharingScope.install(SharingStatusService());
+            await liveGate!.attachStore(store!, refresh: false);
+            liveGate!.publishSharingStartup(SharingStartupPhase.ready);
+            unawaited(liveGate!.refreshNow());
+          }
+          await finishFirstSetup(tester, provider, 'user1');
+          expect(loginAttempts, ['user1']);
+          if (reset) {
+            var resetFinished = false;
+            unawaited(provider.resetConfig().then((_) => resetFinished = true));
+            await pumpUntil(
+              tester,
+              () =>
+                  resetFinished &&
+                  find.byType(SetupScreen).evaluate().isNotEmpty,
+              reason: 'settings reset returns to the first login',
+            );
+            expectFirstLogin(tester);
+            await submitOfficialLogin(tester, 'user2');
+            await finishFirstSetup(tester, provider, 'user2');
+            expect(loginAttempts, ['user1', 'user2']);
+          }
+        } finally {
+          await closeApp(tester);
+          await pumpUntil(
+            tester,
+            () =>
+                !LocalDbService.hasBackgroundWork &&
+                !LocalDbService.fileOperationInProgress,
+            reason: 'personal screen database work has drained',
+          );
+          await tester.runAsync(LocalDbService.closeDb);
+          if (store != null) {
+            await tester.runAsync(() => CommunityStore.closeForTest(path));
+          }
+        }
+      },
+    );
+  }
 
   testWidgets(
     '② 2.7.5를 로그인 없이 쓰다 올라옴: 평소의 첫 로그인 화면',
