@@ -138,6 +138,28 @@ bool _privateOfficialReceipt(Map<String, Object?> record) {
   };
 }
 
+final _officialChangeId = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+final _officialChangeStamp = RegExp(r'^[0-9a-f]{64}$');
+
+/// A receipt without remote obligations for this official account. This
+/// describes local setup and provides no authority for sharing or recovery.
+bool isPersonalOnlyOfficialChangeReceipt(String raw, String targetDigest) {
+  try {
+    final record = _readSharedChangeRecord(raw)!;
+    return _officialChangeStamp.hasMatch(targetDigest) &&
+        record['target_digest'] == targetDigest &&
+        record['remote_disposition'] == 'not_applicable' &&
+        _privateOfficialReceipt(record) &&
+        _officialChangeId.hasMatch(record['change_id'] as String) &&
+        _officialChangeStamp.hasMatch(record['external_stamp'] as String) &&
+        _officialChangeStamp.hasMatch(record['fenced_sql_stamp'] as String);
+  } on AuthFenceWait {
+    return false;
+  }
+}
+
 /// Only a recorded remote obligation can enter the confirmation reader.
 bool hasPendingSharedAccountChange(String? raw) {
   final change = _readSharedChangeRecord(raw);

@@ -1,4 +1,11 @@
-import '../auth/shared_scope_assessment.dart' show SharingWorkAdmission;
+import '../auth/official_account_change_completion.dart'
+    show officialAccountChangeCompletionKey;
+import '../auth/pending_account_change.dart' show officialChangeTargetDigest;
+import '../auth/shared_scope_assessment.dart'
+    show
+        SharingWorkAdmission,
+        isPersonalOnlyOfficialChangeReceipt,
+        sharedScopeChangeRecordKey;
 import '../reconfirmation/reconfirmation_record.dart';
 import '../reconfirmation/post_bind_reapproval.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
@@ -2554,6 +2561,42 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       appMode != 'demo' && appMode != 'unselected' &&
       configStatus() == 'ok' && _auth.verifiedGateSession == null;
 
+  // The adoption reader recognizes these three pre-login placeholder reasons.
+  static const _neutralContextReasons = {
+    'mode_unselected',
+    'demo_mode',
+    'gate:kakao_required',
+  };
+
+  static bool _isEmptyInactiveContext(Map<String, Object?> row) =>
+      row['state'] == 'inactive' &&
+      row.containsKey('verified_at') &&
+      row['verified_at'] == null &&
+      contextFields.every((field) => row.containsKey(field) && row[field] == null);
+
+  static bool _hasPriorSharingContext(Map<String, Object?>? row) =>
+      row != null &&
+      !(_isEmptyInactiveContext(row) &&
+          const {
+            ..._neutralContextReasons,
+            'mode_change',
+            'dataset_change',
+          }.contains(row['inactive_reason']));
+
+  Future<bool> _hasPriorSharedAccountChange(CommunityStore? store) async {
+    if (store == null) return false;
+    final raw = await store.meta(sharedScopeChangeRecordKey);
+    if (raw == null) return false;
+    final official = isWriter ? await _officialAccountId?.call() : null;
+    return official == null ||
+        official.trim().isEmpty ||
+        !isPersonalOnlyOfficialChangeReceipt(
+          raw,
+          officialChangeTargetDigest(official),
+        ) ||
+        await store.meta(officialAccountChangeCompletionKey) != null;
+  }
+
   Future<GateState> _refresh({
     bool silent = false,
     String? retryWriterScope,
@@ -2600,9 +2643,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (_auth.verifiedGateSession?.storageOnly == true) {
         // A strict absence with an unfinished native startup is enough to
         // render a new unselected phone. It never authorizes a denial write.
-        if (await currentStore?.context() != null ||
+        if (_hasPriorSharingContext(await currentStore?.context()) ||
             await currentStore?.meta('auth_transition_preparation') != null ||
-            await currentStore?.meta('official_account_change_shared_scope_v1') != null ||
+            await _hasPriorSharedAccountChange(currentStore) ||
             await mayQuerySharingResult() != MayQueryResult.no) {
           return _holdUnpublishedSession();
         }
@@ -3931,11 +3974,26 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _localAllowed = false;
       }
       await currentStore?.transaction((tx) async {
-        if (_disposed ||
-            generation != _authGen ||
-            mode != appMode ||
-            !identical(state, _state)) {
-          return;
+        bool current() =>
+            !_disposed &&
+            generation == _authGen &&
+            mode == appMode &&
+            identical(state, _state);
+        if (!current()) return;
+        if (const {
+          'mode_unselected',
+          'demo_mode',
+          'mode_change',
+          'dataset_change',
+        }.contains(reason)) {
+          final existing = await currentStore.context(tx);
+          if (!current() ||
+              existing == null ||
+              ((reason == 'mode_change' || reason == 'dataset_change') &&
+                  _isEmptyInactiveContext(existing) &&
+                  _neutralContextReasons.contains(existing['inactive_reason']))) {
+            return;
+          }
         }
         await currentStore.deactivateContext(reason, executor: tx);
       });
