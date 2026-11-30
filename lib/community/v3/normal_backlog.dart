@@ -1,5 +1,7 @@
 import 'wire.dart' show v3SourceKey;
+
 import 'package:sqflite/sqflite.dart';
+
 import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
 import 'ownership_pending.dart';
@@ -200,12 +202,64 @@ Future<Map<String, _Status>> _readStatusPage(
       },
     ),
   );
+  final unlinked = <String, ({String queueScope, String link})>{};
+  for (final entry in entries) {
+    final id = entry.eventId;
+    final observation = entry.observation;
+    if (id == null || observation == null) continue;
+    final witness = cache['observation:$id'];
+    if (witness == null ||
+        witness['journal_event_id'] != null ||
+        witness['journal_revision'] != null) {
+      continue;
+    }
+    final queueScope = unlinkedNormalQueueScope(scope, observation);
+    if (queueScope != null) {
+      unlinked[entry.source] = (
+        queueScope: queueScope,
+        link: normalCaptureLinkKey(queueScope, observation.eventId),
+      );
+    }
+  }
+  if (unlinked.isNotEmpty) {
+    cache.addAll(
+      await sql.readStatusRows(
+        payloadKeys: {for (final keys in unlinked.values) keys.link},
+      ),
+    );
+    cache.addAll(
+      await sql.readStatusRows(
+        payloadKeys: {
+          for (final entry in entries)
+            if (unlinked[entry.source] case final keys?)
+              if (cache[keys.link]?['queue_item_id'] case String item) ...[
+                'ack:${entry.eventId}',
+                ...UnlinkedNormalKeys(
+                  keys.queueScope,
+                  item,
+                  entry.eventId!,
+                ).all,
+              ],
+        },
+      ),
+    );
+  }
   final lineages = await NormalStatusLineages.read(sql.db, scope, [
     for (final entry in entries)
       if (entry.eventId case final id?)
         if (cache.containsKey('receipt:$id') ||
             cache.containsKey('binding_recovery:$id'))
-          (observation: entry.observation!, witness: cache['observation:$id']),
+          (
+            observation: entry.observation!,
+            // Prove the current journal row in SQL. The reader still has
+            // to validate the original item, settlement and ACK.
+            witness: unlinked.containsKey(entry.source)
+                ? {
+                    'journal_event_id': entry.observation!.eventId,
+                    'journal_revision': entry.observation!.revision,
+                  }
+                : cache['observation:$id'],
+          ),
   ]);
   final state = _StatusState(sql, cache);
   final fallback = <_StatusEntry>[];

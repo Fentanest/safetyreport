@@ -1,9 +1,48 @@
 import 'package:sqflite/sqflite.dart';
+
 import '../upload/share_upload_service.dart';
 import 'normal_observation.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
 import 'ownership_pending.dart';
+
+/// Only old delivered links with a stored control-character supplement need
+/// this check. The write path revalidates the journal and original settlement.
+const normalClosedHashCandidates =
+    '''
+FROM source_journal j
+JOIN v3_client_state l ON l.scope=? AND l.key=?||j.event_id
+JOIN v3_source_queue q ON q.scope=? AND q.item_id=
+  json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.queue_item_id')
+LEFT JOIN v3_client_state h ON h.scope=l.scope AND h.key='head:'||j.source_report_id
+LEFT JOIN v3_client_state w ON w.scope=l.scope AND w.key='observation:'||
+  json_extract(CASE WHEN json_valid(h.value) THEN h.value END,'\$.event.event_id')
+LEFT JOIN v3_client_state r ON r.scope=l.scope AND r.key=?||j.event_id
+WHERE $normalJournalScope
+AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
+AND q.source_id=j.source_report_id AND q.source_state='ready' AND q.delivery='delivered'
+AND json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.wire_hash_checked') IS NULL
+AND json_extract(CASE WHEN json_valid(w.value) THEN w.value END,'\$.journal_event_id') IS NULL
+AND json_extract(CASE WHEN json_valid(w.value) THEN w.value END,'\$.journal_revision') IS NULL
+AND ($normalJournalContainsControls)
+AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
+  newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
+  AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
+  AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
+  AND newer.source_revision>j.source_revision)
+''';
+
+List<Object?> normalClosedHashArgs(
+  String stateScope,
+  String queueScope,
+  ShareUploadScope scope,
+) => [
+  stateScope,
+  'capture_link:$queueScope:',
+  queueScope,
+  'capture_retry:${normalObligationScope(scope)}:',
+  ...normalJournalArgs(scope),
+];
 
 /// Local durable wake, including a crash before queue/head publication. Reads
 /// only compact SQL aggregates; it neither loads raw bodies nor creates work.
@@ -59,6 +98,16 @@ Future<DateTime?> normalJournalNextDue({
     );
     final candidate = queued.single['due'] as int?;
     if (candidate != null && (ms == null || candidate < ms)) ms = candidate;
+    if (hasState && (ms == null || ms > now.millisecondsSinceEpoch)) {
+      final old =
+          (await db.rawQuery(
+                "SELECT MIN(COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)) due "
+                '$normalClosedHashCandidates',
+                normalClosedHashArgs(stateScope, queueScope, scope),
+              )).single['due']
+              as int?;
+      if (old != null && (ms == null || old < ms)) ms = old;
+    }
   }
   final pendingMerge = await db.rawQuery(
     '''SELECT 1 FROM report_latest_staging s JOIN rebuild_jobs job ON job.run_id=s.run_id

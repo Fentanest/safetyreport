@@ -2,12 +2,15 @@ import 'dart:convert';
 
 import '../capture/rebuild_helpers.dart' show mergeNormalRebuildStaging;
 import 'normal_personal_commit.dart';
+
 import 'package:sqflite/sqflite.dart';
+
 import '../capture/raw_capture_source.dart';
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import 'client.dart';
 import 'normal_observation.dart';
+import 'normal_due.dart';
 import 'metadata.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
@@ -26,6 +29,7 @@ class NormalCaptureBridge {
     required this.context,
     required this.sharing,
     this.reuploadRequiredSourceKeys = const {},
+    this.excludedSourceKeys = const {},
   }) {
     if (queue.writeExecutor == null) {
       throw ArgumentError('normal_queue_writer_required');
@@ -48,6 +52,7 @@ class NormalCaptureBridge {
   final Map<String, Object?> context;
   final SharingStatusService sharing;
   final Set<String> reuploadRequiredSourceKeys;
+  final Set<String> excludedSourceKeys;
   String get linkPrefix => 'capture_link:${queue.scope}:';
   String get retryPrefix => 'capture_retry:${normalObligationScope(scope)}:';
   String completionKey(String id) =>
@@ -269,7 +274,7 @@ class NormalCaptureBridge {
           sourceId: latest.sourceId,
           state: 'ready',
           rawSha256: latest.rawSha,
-          supplementSha256: latest.supplementSha,
+          supplementSha256: latest.wireSupplementSha,
         );
         if (identity != p.row['identity']) continue;
         final changed = await tx.rawUpdate(
@@ -307,7 +312,8 @@ class NormalCaptureBridge {
     }
     final at = now ?? DateTime.now();
     await recoverPending(now: at);
-    var linked = await recoverCompletionAliases();
+    var linked = await _recoverClosedHashAliases(at);
+    linked += await recoverCompletionAliases();
     for (var page = 0; page < pageBudget; page++) {
       final rows = await candidates(nowMs: at.millisecondsSinceEpoch);
       if (rows.isEmpty) break;
@@ -393,6 +399,8 @@ class NormalCaptureBridge {
           final Map<String, Object?> link = {
             ...normalCaptureLinkObservationFields(observation),
             'scope': normalObligationScope(scope),
+            if (observation.alternateWireSupplementSha != null)
+              'wire_hash_checked': true,
             if (observation.clientObservationSha != null)
               'client_observation_sha256': observation.clientObservationSha,
           };
@@ -470,6 +478,165 @@ class NormalCaptureBridge {
       if (rows.length < 20) break;
     }
     return linked;
+  }
+
+  /// Older releases delivered the wire event without its journal witness.
+  /// Reuse only matching frozen evidence. A failed match gets a new queue item
+  /// from the exact still-saved personal bytes, never a rewritten old receipt.
+  Future<int> _recoverClosedHashAliases(DateTime at) async {
+    final rows = await queue.db.rawQuery(
+      '''SELECT $normalObservationColumns,q.item_id $normalClosedHashCandidates
+      AND COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?
+      ORDER BY j.source_revision LIMIT 20''',
+      [
+        ...normalClosedHashArgs(state.scope, queue.scope, scope),
+        at.millisecondsSinceEpoch,
+      ],
+    );
+    var count = 0;
+    for (final row in rows) {
+      final original = NormalObservation.tryRead(row);
+      if (original == null) continue;
+      final loaded = await source.load(original.sourceId);
+      final snapshot = loaded.snapshot;
+      count += await _write<int>((tx) async {
+        final durable = stateIn(tx);
+        final latest = await readNormalObservation(
+          tx,
+          scope,
+          original.sourceId,
+        );
+        if (latest == null ||
+            latest.eventId != original.eventId ||
+            latest.revision != original.revision ||
+            latest.wireSupplementSha != original.wireSupplementSha) {
+          return 0;
+        }
+        final key = '$linkPrefix${latest.eventId}';
+        final link = await durable.read(key);
+        if (link == null ||
+            link['wire_hash_checked'] != null ||
+            link['queue_item_id'] != row['item_id'] ||
+            link['scope'] != normalObligationScope(scope) ||
+            link['client_observation_sha256'] != latest.clientObservationSha ||
+            normalCaptureLinkObservationFields(latest).entries.any(
+              (field) => v3Hash(link[field.key]) != v3Hash(field.value),
+            )) {
+          return 0;
+        }
+        final queued = await tx.query(
+          'v3_source_queue',
+          columns: ['source_id', 'delivery'],
+          where: 'scope=? AND item_id=?',
+          whereArgs: [queue.scope, row['item_id']],
+        );
+        if (queued.isEmpty ||
+            queued.single['source_id'] != latest.sourceId ||
+            queued.single['delivery'] != 'delivered') {
+          return 0;
+        }
+        if (latest.alternateWireSupplementSha == null) {
+          await durable.write(key, {...link, 'wire_hash_checked': true});
+          return 0;
+        }
+        if (excludedSourceKeys.contains(v3SourceKey(latest.sourceId))) {
+          await _hold(
+            durable,
+            latest.sourceId,
+            latest.eventId,
+            'ownership_excluded',
+            at,
+          );
+          return 0;
+        }
+        if (loaded.state != RawSnapshotState.ready ||
+            snapshot == null ||
+            (snapshot['raw'] as Map)['sha256'] != latest.rawSha ||
+            v3Hash(snapshot['supplement']) != latest.wireSupplementSha ||
+            !await _samePersonal(tx, latest)) {
+          await _hold(
+            durable,
+            latest.sourceId,
+            latest.eventId,
+            'personal_snapshot_changed',
+            at,
+          );
+          return 0;
+        }
+        final reupload = reuploadRequiredSourceKeys.contains(
+          v3SourceKey(latest.sourceId),
+        );
+        final complete = await normalCompletionReference(
+          db: tx,
+          state: durable,
+          scope: scope,
+          observation: latest,
+          reuploadRequired: reupload,
+        );
+        final updated = {...link, 'wire_hash_checked': true};
+        if (complete != null) {
+          final completion = completionKey(latest.sourceId);
+          await durable.write(completion, complete);
+          updated['completion_key'] = completion;
+        } else {
+          final superseded = reupload
+              ? null
+              : await normalSupersededEventForObservation(
+                  durable,
+                  scope,
+                  latest,
+                );
+          if (superseded != null) {
+            if (await validatedV3ServerSuperseded(durable, superseded) ==
+                null) {
+              await _hold(
+                durable,
+                latest.sourceId,
+                latest.eventId,
+                'original_ack_unconfirmed',
+                at,
+              );
+              return 0;
+            }
+          } else {
+            final oldSettlement = await durable.read(
+              'settlement:${v3Hash(queue.scope)}:${row['item_id']}',
+            );
+            if (!reupload && oldSettlement?['kind'] == 'serverSuperseded') {
+              await _hold(
+                durable,
+                latest.sourceId,
+                latest.eventId,
+                'original_ack_unconfirmed',
+                at,
+              );
+              return 0;
+            }
+            final item = V3SourceItem(
+              latest.sourceId,
+              'ready',
+              v3ReadyInput(
+                latest.sourceId,
+                snapshot,
+                DateTime.parse(latest.capturedAt),
+              ),
+            );
+            final retry = await queue.enqueueIn(
+              tx,
+              item,
+              priority: latest.revision,
+              retryDelivered: true,
+            );
+            updated['queue_item_id'] = retry.itemId;
+            updated.remove('completion_key');
+          }
+        }
+        await durable.write(key, updated);
+        await durable.remove('$retryPrefix${latest.eventId}');
+        return 1;
+      });
+    }
+    return count;
   }
 
   /// Exact raw recovery of the personal-save -> saved marker crash cut.
@@ -676,7 +843,7 @@ class NormalCaptureBridge {
     }
     if (observation == null ||
         observation.rawSha != (input['raw'] as Map)['sha256'] ||
-        observation.supplementSha != input['supplement_sha256']) {
+        observation.wireSupplementSha != input['supplement_sha256']) {
       return null;
     }
     final head = await state.read('head:${observation.sourceId}');
@@ -685,7 +852,7 @@ class NormalCaptureBridge {
       'journal_event_id': observation.eventId,
       'journal_revision': observation.revision,
       'raw_sha256': observation.rawSha,
-      'supplement_sha256': observation.supplementSha,
+      'supplement_sha256': observation.wireSupplementSha,
       '_lineage_changed':
           id is String &&
           await normalLineageChanged(queue.db, state, scope, observation, id),

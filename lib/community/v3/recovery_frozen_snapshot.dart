@@ -1807,7 +1807,7 @@ class _FrozenInspector {
             witness?['journal_event_id'] != observation.eventId ||
             witness?['journal_revision'] != observation.revision ||
             witness?['raw_sha256'] != observation.rawSha ||
-            witness?['supplement_sha256'] != observation.supplementSha) {
+            witness?['supplement_sha256'] != observation.wireSupplementSha) {
           issue('ownership_capture_original_invalid');
         }
         return true;
@@ -1875,7 +1875,7 @@ class _FrozenInspector {
                         sourceId: observation.sourceId,
                         state: 'ready',
                         rawSha256: observation.rawSha,
-                        supplementSha256: observation.supplementSha,
+                        supplementSha256: observation.wireSupplementSha,
                       ))) {
             issue('server_superseded_capture_invalid');
           }
@@ -1912,7 +1912,7 @@ class _FrozenInspector {
                       sourceId: observation.sourceId,
                       state: 'ready',
                       rawSha256: observation.rawSha,
-                      supplementSha256: observation.supplementSha,
+                      supplementSha256: observation.wireSupplementSha,
                     ))) {
           issue('capture_queue_invalid');
         }

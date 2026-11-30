@@ -1,10 +1,14 @@
 import 'dart:convert';
+
 import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
+
+import '../capture/raw_ingest.dart' show rawCanonicalHash;
 import '../upload/share_upload_service.dart';
 import 'metadata.dart';
 import 'ownership_pending.dart';
 import 'persistence.dart';
+import 'source_queue.dart' show v3NormalQueueScope, v3SourceIdentity;
 import 'wire.dart';
 
 String normalObligationScope(ShareUploadScope scope) => v3Hash({
@@ -35,6 +39,102 @@ bool sameNormalBinding(Map evidence, Map current) => _bindingKeys.every(
   (key) => current[key] != null && evidence[key] == current[key],
 );
 
+String? unlinkedNormalQueueScope(
+  ShareUploadScope scope,
+  NormalObservation observation,
+) {
+  if (observation.alternateWireSupplementSha == null) return null;
+  try {
+    return v3NormalQueueScope(
+      namespace: scope.projectNamespace,
+      owner: scope.ownerId,
+      local: scope.localDatasetId,
+      context: {...observation.binding, 'dataset_key': scope.datasetKey},
+    );
+  } on ArgumentError {
+    return null;
+  }
+}
+
+String normalCaptureLinkKey(String queueScope, String journalId) =>
+    'capture_link:$queueScope:$journalId';
+
+class UnlinkedNormalKeys {
+  UnlinkedNormalKeys(String queueScope, String itemId, String eventId)
+    : intent = 'intent_item:${v3Hash(queueScope)}:$itemId',
+      settlement = 'settlement:${v3Hash(queueScope)}:$itemId',
+      handoff = 'handoff:$eventId:${v3Hash(queueScope)}:$itemId';
+
+  final String intent, settlement, handoff;
+  Iterable<String> get all => [intent, settlement, handoff];
+}
+
+/// The closed queue item already links the saved journal observation to the
+/// original V3 event. Do not edit its frozen tracking, witness or receipt.
+Future<bool> _matchesUnlinkedSettlement(
+  V3State state,
+  ShareUploadScope scope,
+  NormalObservation observation,
+  Map witness,
+  String id,
+  String kind, {
+  required Map trackingBinding,
+  required Object? revision,
+}) async {
+  final queueScope = unlinkedNormalQueueScope(scope, observation);
+  if (queueScope == null ||
+      witness['journal_event_id'] != null ||
+      witness['journal_revision'] != null ||
+      witness['source_report_id'] != observation.sourceId ||
+      witness['source_revision'] != revision ||
+      witness['raw_sha256'] != observation.rawSha ||
+      witness['supplement_sha256'] != observation.wireSupplementSha ||
+      !sameNormalBinding(trackingBinding, observation.binding)) {
+    return false;
+  }
+  final binding = witness['binding'];
+  if (binding is! Map ||
+      !sameNormalBinding(binding, observation.binding) ||
+      witness['created_at_ms'] is! int) {
+    return false;
+  }
+  final capture = await state.read(
+    normalCaptureLinkKey(queueScope, observation.eventId),
+  );
+  final item = capture?['queue_item_id'];
+  if (item is! String ||
+      capture?['scope'] != normalObligationScope(scope) ||
+      capture?['client_observation_sha256'] !=
+          observation.clientObservationSha ||
+      normalCaptureLinkObservationFields(observation).entries.any(
+        (field) => v3Hash(capture?[field.key]) != v3Hash(field.value),
+      )) {
+    return false;
+  }
+  final identity = v3SourceIdentity(
+    sourceId: observation.sourceId,
+    state: 'ready',
+    rawSha256: observation.rawSha,
+    supplementSha256: observation.wireSupplementSha,
+  );
+  final keys = UnlinkedNormalKeys(queueScope, item, id);
+  final intent = await state.read(keys.intent);
+  final settled = await state.read(keys.settlement);
+  bool matches(Map? row) =>
+      row?['scope'] == queueScope &&
+      row?['item_id'] == item &&
+      row?['event_id'] == id &&
+      row?['source_id'] == observation.sourceId &&
+      row?['state'] == 'ready' &&
+      row?['identity'] == identity;
+  return matches(intent) &&
+      intent?['source_revision'] == revision &&
+      matches(settled) &&
+      settled?['kind'] == kind &&
+      settled?['reference'] == 'tracking:$id' &&
+      v3Hash(await state.read(keys.handoff)) == v3Hash(settled);
+}
+
 const fineEstimateResendTrigger = 'fine_estimate_resend';
 
 /// Hashes and original observation facts only; raw JSON remains in personal DB.
@@ -45,6 +145,7 @@ class NormalObservation {
     required this.revision,
     required this.rawSha,
     required this.supplementSha,
+    required this.alternateWireSupplementSha,
     required this.capturedAt,
     required this.trigger,
     required this.binding,
@@ -52,6 +153,11 @@ class NormalObservation {
     required this.clientObservationSha,
   });
   final String sourceId, eventId, rawSha, supplementSha, capturedAt, trigger;
+
+  /// Journal lineage uses [supplementSha]. V3 sends the same object with the
+  /// wire codec's control character escapes.
+  final String? alternateWireSupplementSha;
+  String get wireSupplementSha => alternateWireSupplementSha ?? supplementSha;
   final int revision;
   // The normal wire omits the comparison observation except on explicit
   // estimate resends, where it is part of what must actually be stored.
@@ -109,6 +215,10 @@ class NormalObservation {
       revision: revision,
       rawSha: rawSha,
       supplementSha: supplementSha,
+      alternateWireSupplementSha: _alternateWireHash(
+        row['supplement_json'],
+        supplementSha,
+      ),
       capturedAt: capturedAt,
       trigger: trigger,
       binding: binding,
@@ -117,6 +227,23 @@ class NormalObservation {
           ? row['payload_sha256'] as String?
           : null,
     );
+  }
+
+  static String? _alternateWireHash(Object? encoded, String journalSha) {
+    if (encoded is! String) return null;
+    try {
+      final supplement = jsonDecode(encoded);
+      if (supplement is! Map<String, dynamic> ||
+          rawCanonicalHash(supplement) != journalSha) {
+        return null;
+      }
+      final wireSha = v3Hash(supplement);
+      return wireSha == journalSha ? null : wireSha;
+    } on FormatException {
+      return null;
+    } on ArgumentError {
+      return null;
+    }
   }
 }
 
@@ -142,6 +269,16 @@ const _journalRaw =
 const _journalRawSha = "json_extract($_journalRaw,'\$.raw.sha256')";
 const _journalSupplementSha =
     "json_extract($_journalRaw,'\$.supplement_sha256')";
+const _journalSupplement = "json_extract($_journalRaw,'\$.supplement')";
+// A JSON-encoded supplement only needs transcoding if it contains an escaped
+// control character. False positives (a literal backslash) keep their digest.
+const normalJournalMayNeedWireHash =
+    "($_journalSupplement GLOB '*'||char(92)||'[btnfru]*')";
+const normalJournalContainsControls =
+    '''CASE WHEN $normalJournalMayNeedWireHash THEN EXISTS(
+      SELECT 1 FROM json_tree($_journalSupplement)
+      WHERE type='text' AND atom GLOB '*['||char(1)||'-'||char(31)||']*'
+    ) ELSE 0 END''';
 
 Future<String?> normalOwnershipHoldForObservation(
   V3State state,
@@ -151,7 +288,8 @@ Future<String?> normalOwnershipHoldForObservation(
   final head = await state.read('head:${observation.sourceId}');
   final event = head?['event'];
   final id = event is Map ? event['event_id'] : null;
-  if (event is! Map || id is! String ||
+  if (event is! Map ||
+      id is! String ||
       !_matchesClientObservation(observation, event)) {
     return null;
   }
@@ -163,7 +301,7 @@ Future<String?> normalOwnershipHoldForObservation(
       marker?['journal_event_id'] != observation.eventId ||
       marker?['journal_revision'] != observation.revision ||
       marker?['raw_sha256'] != observation.rawSha ||
-      marker?['supplement_sha256'] != observation.supplementSha) {
+      marker?['supplement_sha256'] != observation.wireSupplementSha) {
     return null;
   }
   return await v3HeldOriginal(state, id, includeAwaiting: true) == null
@@ -191,7 +329,7 @@ Future<String?> normalSupersededEventForObservation(
       (headEvent is! Map ||
           headEvent['source_report_id'] != observation.sourceId ||
           (headEvent['raw'] as Map?)?['sha256'] != observation.rawSha ||
-          headEvent['supplement_sha256'] != observation.supplementSha ||
+          headEvent['supplement_sha256'] != observation.wireSupplementSha ||
           headEvent['source_revision'] != head?['revision'] ||
           (await state.read('rev:${observation.sourceId}'))?['max'] !=
               head?['revision'])) {
@@ -219,12 +357,24 @@ Future<String?> normalSupersededEventForObservation(
       originalEventId == null &&
           original['source_revision'] != head?['revision'] ||
       (original['raw'] as Map?)?['sha256'] != observation.rawSha ||
-      original['supplement_sha256'] != observation.supplementSha ||
+      original['supplement_sha256'] != observation.wireSupplementSha ||
       !_matchesClientObservation(observation, original) ||
-      witness['journal_event_id'] != observation.eventId ||
-      witness['journal_revision'] != observation.revision ||
       witness['raw_sha256'] != observation.rawSha ||
-      witness['supplement_sha256'] != observation.supplementSha) {
+      witness['supplement_sha256'] != observation.wireSupplementSha) {
+    return null;
+  }
+  if ((witness['journal_event_id'] != observation.eventId ||
+          witness['journal_revision'] != observation.revision) &&
+      !await _matchesUnlinkedSettlement(
+        state,
+        scope,
+        observation,
+        witness,
+        id,
+        'serverSuperseded',
+        trackingBinding: binding,
+        revision: original['source_revision'],
+      )) {
     return null;
   }
   return id;
@@ -237,7 +387,8 @@ const normalObservationColumns =
   $_journalRawSha raw_sha256,
   json_extract($_journalRaw,'\$.raw.fetched_at') raw_fetched_at,
   json_extract($_journalRaw,'\$.raw.source') raw_source,
-  $_journalSupplementSha supplement_sha256''';
+  $_journalSupplementSha supplement_sha256,
+  CASE WHEN $normalJournalMayNeedWireHash THEN $_journalSupplement END supplement_json''';
 
 Future<Map<String, Object?>?> readNormalJournalRow(
   DatabaseExecutor db,
@@ -468,7 +619,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
       event['raw'] is! Map ||
       event['source_report_id'] != observation.sourceId ||
       (event['raw'] as Map)['sha256'] != observation.rawSha ||
-      event['supplement_sha256'] != observation.supplementSha ||
+      event['supplement_sha256'] != observation.wireSupplementSha ||
       !_matchesClientObservation(observation, event) ||
       event['source_revision'] != head?['revision']) {
     return null;
@@ -484,8 +635,17 @@ Future<Map<String, Object?>?> _normalCompletionReference({
     return null;
   }
   final witness = await state.read('observation:$id');
-  final journalId = witness?['journal_event_id'];
-  final journalRevision = witness?['journal_revision'];
+  final unlinked =
+      witness != null &&
+      witness['journal_event_id'] == null &&
+      witness['journal_revision'] == null;
+  if (unlinked && observation.alternateWireSupplementSha == null) return null;
+  final journalId = unlinked
+      ? observation.eventId
+      : witness?['journal_event_id'];
+  final journalRevision = unlinked
+      ? observation.revision
+      : witness?['journal_revision'];
   if (journalId is! String ||
       journalRevision is! int ||
       (minimumJournalRevision != null &&
@@ -507,11 +667,25 @@ Future<Map<String, Object?>?> _normalCompletionReference({
       return null;
     }
     binding = (tracking['binding'] as Map).cast<String, Object?>();
+    if (unlinked &&
+        (tracking['head_namespace'] != '' ||
+            !await _matchesUnlinkedSettlement(
+              state,
+              scope,
+              observation,
+              witness,
+              id,
+              'delivered',
+              trackingBinding: binding,
+              revision: event['source_revision'],
+            ))) {
+      return null;
+    }
     final original = tracking['event'] as Map;
     if (original['event_id'] != id ||
         original['source_report_id'] != observation.sourceId ||
         (original['raw'] as Map?)?['sha256'] != observation.rawSha ||
-        original['supplement_sha256'] != observation.supplementSha ||
+        original['supplement_sha256'] != observation.wireSupplementSha ||
         !_matchesClientObservation(observation, original) ||
         original['source_revision'] != event['source_revision']) {
       return null;
@@ -530,6 +704,13 @@ Future<Map<String, Object?>?> _normalCompletionReference({
         (ack['results'] as List).length != 1) {
       return null;
     }
+    if (unlinked) {
+      final persisted = await state.read('ack:$id');
+      if (persisted?['results'] is! List ||
+          v3Hash(compactV3Ack(persisted!)) != v3Hash(ack)) {
+        return null;
+      }
+    }
     final row = (ack['results'] as List).single;
     if (row is! Map ||
         row['event_id'] != id ||
@@ -546,12 +727,13 @@ Future<Map<String, Object?>?> _normalCompletionReference({
             event['source_revision'] ||
         (row['content'] as Map)['raw_sha256'] != observation.rawSha ||
         (row['content'] as Map)['supplement_sha256'] !=
-            observation.supplementSha ||
+            observation.wireSupplementSha ||
         (row['content'] as Map)['source_report_key'] !=
             v3SourceKey(observation.sourceId)) {
       return null;
     }
   } else {
+    if (unlinked) return null;
     // C may have no ACK/tracking. The actual discovered receipt and immutable
     // original batch together are its origin evidence, never a synthetic ACK.
     final recovered = await state.read('binding_recovery:$id');
@@ -604,7 +786,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
       content is! Map ||
       content['source_report_key'] != v3SourceKey(observation.sourceId) ||
       content['raw_sha256'] != observation.rawSha ||
-      content['supplement_sha256'] != observation.supplementSha ||
+      content['supplement_sha256'] != observation.wireSupplementSha ||
       content['content_revision'] != event['source_revision']) {
     return null;
   }

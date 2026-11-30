@@ -50,7 +50,7 @@ import 'upload/community_schedule.dart' show reserveCommunityUploadWake;
 import 'ownership/upload_gate.dart';
 import 'v3/normal_observation.dart';
 import 'v3/normal_personal_commit.dart';
-import 'v3/wire.dart' show v3SourceKey;
+import 'v3/wire.dart' show v3Hash, v3SourceKey;
 import 'v3/persistence.dart';
 
 const _answered = ['수용', '일부수용', '불수용', '답변완료', '기타'];
@@ -1428,7 +1428,7 @@ class RawBackfillRuntimeBackend
       if (observation == null ||
           !sameNormalBinding(observation.binding, current) ||
           observation.rawSha != (snapshot['raw'] as Map)['sha256'] ||
-          observation.supplementSha != snapshot['supplement_sha256']) {
+          observation.wireSupplementSha != v3Hash(snapshot['supplement'])) {
         return false;
       }
       int? minimumOrigin;
