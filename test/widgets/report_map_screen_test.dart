@@ -30,7 +30,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/ui_harness.dart' show loadGoldenFonts;
 import '../community/auth/auth_fence_fixture.dart';
-import '../community/fake_account.dart' show testAuthConfig;
+import '../community/fake_account.dart' show StubAuthService, testAuthConfig;
 
 /// 지도 화면(WP5: SQ-U03·U10·U11·P05·U24) 회귀 테스트. 네트워크·위치 플러그인 없이 주입한 가짜로 돈다.
 
@@ -1407,6 +1407,34 @@ void main() {
     expect(find.byType(MapCommunityMapButton), findsOneWidget);
     expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
     expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+  });
+
+  testWidgets('unavailable sharing startup is shown on the map and in settings', (tester) async {
+    final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+    final gate = CommunityGate(
+      auth: auth,
+      appMode: () => 'standalone',
+      configStatus: () => 'ok',
+      sharingStartup: SharingStartupPhase.waitingForWorker,
+    );
+    addTearDown(gate.dispose);
+    final h = _Harness(mode: AppMode.standalone);
+    await h.pump(tester, communityGate: gate, empty: true);
+    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+
+    gate.publishSharingStartup(SharingStartupPhase.unavailable);
+    await h.settle(tester);
+    final unavailable = find.text('이 휴대폰의 공유 준비를 마치지 못했어요.');
+    expect(unavailable, findsOneWidget);
+    expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
+    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsNothing);
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
+    ));
+    await tester.pumpAndSettle();
+    expect(unavailable, findsOneWidget);
+    expect(find.text('공유 중'), findsNothing);
   });
 
   testWidgets('pending startup recovery keeps the map sharing entry and shows sign-in guidance', (tester) async {

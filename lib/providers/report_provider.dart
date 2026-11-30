@@ -1086,12 +1086,14 @@ class ReportProvider with ChangeNotifier {
   /// 테스트 주입용 훅. null 이면 실제 서비스를 부른다.
   /// F18: 게이트 전에는 이 훅들이 호출되지 않아야 한다.
   static Future<void> Function()? scheduleLoginCheckHook;
-  static Future<void> Function()? drainAndRefreshHook;
+  static Future<void> Function(PersonalOnlyCapture? startupCapture)?
+  drainAndRefreshHook;
   static Future<bool> Function()? startWsServiceHook;
 
   String ratingCauseDraft = '';
   final _ratingInFlight = <String>{};
   bool _gatePassed = false;
+  bool _sharedMaintenanceDeferred = false;
 
   final _serverPageInFlight =
       <(int, int, bool, String, int, int, String), _PageRead>{};
@@ -1171,11 +1173,28 @@ class ReportProvider with ChangeNotifier {
 
   Future<void> onPersonalGatePassed() => _onGatePassed(personalOnly: true);
 
-  Future<void> _onGatePassed({bool personalOnly = false}) async {
-    if (_gatePassed) return;
-    _gatePassed = true;
+  Future<void> onSharingStartupReady() =>
+      _onGatePassed(personalOnly: true, resumeMaintenance: true);
+
+  Future<void> _onGatePassed({
+    bool personalOnly = false,
+    bool resumeMaintenance = false,
+  }) async {
+    if (resumeMaintenance) {
+      if (!_gatePassed || !_sharedMaintenanceDeferred) return;
+    } else {
+      if (_gatePassed) return;
+      _gatePassed = true;
+    }
+    _sharedMaintenanceDeferred = false;
+    final epoch = _datasetEpoch;
     try {
       if (!isConfigured) return;
+      if (resumeMaintenance) {
+        await _drainAndRefresh();
+        if (epoch == _datasetEpoch) _startDbOptimizeIfNeeded();
+        return;
+      }
       if (_appMode == AppMode.standalone) {
         if (!_isStandaloneDemo) {
           await StandaloneAuthService.reloadStatus();
@@ -1192,11 +1211,11 @@ class ReportProvider with ChangeNotifier {
           } catch (_) {
             // 로컬 표시 갱신 실패는 drain·예약을 막지 않는다.
           }
-          if (!_isStandaloneDemo) {
+          if (epoch == _datasetEpoch && !_isStandaloneDemo) {
             await _drainAndRefresh();
             // DB 최적화(상세 원본 기반 재파싱, 명세 3절): Standalone 만. done 이면 아무 것도 안 함.
             // fine_estimate 재전송(resendFineEstimateNow)과 별개로 돈다.
-            _startDbOptimizeIfNeeded();
+            if (epoch == _datasetEpoch) _startDbOptimizeIfNeeded();
           }
         } else {
           try {
@@ -1281,7 +1300,9 @@ class ReportProvider with ChangeNotifier {
     StandaloneAuthService.startKeepAlive();
     await StandaloneAuthService.refreshSessionIfNeeded();
     // 앱 복귀: 재시도 시각이 지난 공유 업로드를 바로 이어서(초기화 중에도 — 업로드는 수집과 별개).
-    CommunityUploadHooks.wakeUploadNow('recovery');
+    if (SyncEngine.sharingStartupBlock == null) {
+      CommunityUploadHooks.wakeUploadNow('recovery');
+    }
     if (CommunityRebuildGuard.active) return;
     await _drainAndRefresh();
   }
@@ -1289,15 +1310,22 @@ class ReportProvider with ChangeNotifier {
   /// drain 트리거 + UI 갱신. onGatePassed() 와 checkAutoSyncOnResume 공통.
   /// 큐가 비어있으면 drainIfPending 첫 iteration 에서 즉시 break 하므로 비용 거의 없음.
   Future<void> _drainAndRefresh() async {
+    final startupBlock = SyncEngine.sharingStartupBlock;
+    final startupCapture = startupBlock == null
+        ? null
+        : PersonalOnlyCapture(startupBlock.captureReason);
+    if (startupCapture != null) _sharedMaintenanceDeferred = true;
     if (drainAndRefreshHook != null) {
-      await drainAndRefreshHook!();
+      await drainAndRefreshHook!(startupCapture);
       return;
     }
     // 수집 판정은 이 isolate의 공유 판정 서비스(D235). 연동한 폰의 자동 수집도 공유 관측을 만든다.
     await StandaloneAutoSyncService.drainIfPending(
-      sharing: await collectionCaptureJudge(),
+      sharing: startupCapture ?? await collectionCaptureJudge(),
     );
-    if (_appMode == AppMode.standalone) await refreshAll();
+    if (startupCapture == null && _appMode == AppMode.standalone) {
+      await refreshAll();
+    }
   }
 
   /// DB 교체(백업 복원·서버 DB 가져오기) 완료 뒤 최적화 재판단
@@ -1331,18 +1359,28 @@ class ReportProvider with ChangeNotifier {
   Future<void>? _stoppingDbOptimize;
 
   void _startDbOptimizeIfNeeded() {
-    if (_appMode != AppMode.standalone || _isStandaloneDemo) return;
+    if (_appMode != AppMode.standalone ||
+        _isStandaloneDemo ||
+        SyncEngine.sharingStartupBlock != null) {
+      return;
+    }
     // 화면 밖 시작 경로(재시도 타이머·동기화 성공 재판단)가 현재 모드를 다시 확인한다.
     DbOptimize.startAllowed ??= () =>
-        _appMode == AppMode.standalone && !_isStandaloneDemo;
+        _appMode == AppMode.standalone &&
+        !_isStandaloneDemo &&
+        SyncEngine.sharingStartupBlock == null;
     // 보류 starter 는 미리 등록한다 — 앱 재시작 뒤(정적 상태 초기화)에도 기동 경로에서
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
-    DbOptimize.manualStarter ??= () async =>
-        SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
-    DbOptimize.drainStarter ??= () async =>
-        StandaloneAutoSyncService.runDeferredDrain(
-          sharing: await collectionCaptureJudge(),
-        );
+    DbOptimize.manualStarter ??= () async {
+      if (SyncEngine.sharingStartupBlock != null) return false;
+      return SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
+    };
+    DbOptimize.drainStarter ??= () async {
+      if (SyncEngine.sharingStartupBlock != null) return false;
+      return StandaloneAutoSyncService.runDeferredDrain(
+        sharing: await collectionCaptureJudge(),
+      );
+    };
     if (!_dbOptimizeWired) {
       _dbOptimizeWired = true;
       DbOptimize.addAfterFinishHook(() async {
@@ -1355,7 +1393,7 @@ class ReportProvider with ChangeNotifier {
     unawaited(() async {
       await stopping;
       if (identical(_stoppingDbOptimize, stopping)) _stoppingDbOptimize = null;
-      if (epoch != _datasetEpoch) return;
+      if (epoch != _datasetEpoch || SyncEngine.sharingStartupBlock != null) return;
       final sharing = await collectionCaptureJudge();
       if (epoch != _datasetEpoch) return;
       await DbOptimize.maybeStart(
@@ -2279,7 +2317,7 @@ class ReportProvider with ChangeNotifier {
       if (_duplicateReports.isNotEmpty) await fetchDuplicateReports();
       await fetchWatchlistNumbers();
       // 업데이트 뒤 한 번 훑기: 촬영 시각을 아직 못 읽은 주정차 사진(6개월 이내). 대상이 없으면 바로 끝난다.
-      if (!_isStandaloneDemo) {
+      if (!_isStandaloneDemo && SyncEngine.sharingStartupBlock == null) {
         unawaited(
           MaintenanceService.startPhotoBackfill(
             share: PhotoShareGate.of(SharingScope.service),

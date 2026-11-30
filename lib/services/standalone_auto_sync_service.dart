@@ -319,6 +319,9 @@ class StandaloneAutoSyncService {
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
   }) async {
+    // The foreground startup supplies this guard. Leave the durable queue for
+    // the first admission that can verify the sharing database.
+    if (SyncEngine.sharingStartupBlock != null) return false;
     _requested.addAll(prefer);
     // Another drain of this engine owns the run: it takes the requests (see above).
     if (_active != null) return false;

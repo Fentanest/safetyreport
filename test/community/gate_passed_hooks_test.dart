@@ -10,6 +10,7 @@ import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<ReportProvider> _providerWith(Map<String, Object> prefs) async {
@@ -45,7 +46,7 @@ void main() {
     ReportProvider.scheduleLoginCheckHook = () async {
       scheduleCalls++;
     };
-    ReportProvider.drainAndRefreshHook = () async {
+    ReportProvider.drainAndRefreshHook = (_) async {
       drainCalls++;
     };
     ReportProvider.startWsServiceHook = () async {
@@ -65,6 +66,34 @@ void main() {
     await provider.onGatePassed();
     expect(scheduleCalls, 1, reason: '게이트 통과 훅은 1회만');
     expect(drainCalls, 1);
+  });
+
+  test('sharing readiness resumes the queue without restarting personal services', () async {
+    SyncSharingStartupBlock? startup = SyncSharingStartupBlock.waiting;
+    final original = SyncEngine.readSharingStartupBlock;
+    SyncEngine.readSharingStartupBlock = () => startup;
+    addTearDown(() => SyncEngine.readSharingStartupBlock = original);
+    SharingScope.resetForTest();
+    SharingScope.install(SharingStatusService());
+    addTearDown(SharingScope.resetForTest);
+
+    var schedules = 0;
+    final captures = <PersonalOnlyCapture?>[];
+    ReportProvider.scheduleLoginCheckHook = () async => schedules++;
+    ReportProvider.drainAndRefreshHook = (capture) async => captures.add(capture);
+    final provider = await _providerWith({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'user1',
+    });
+    await provider.onPersonalGatePassed();
+    expect(captures.single?.reason, PersonalOnlyReason.sharingStartupWaiting);
+
+    startup = null;
+    await provider.onSharingStartupReady();
+    await provider.onSharingStartupReady();
+    expect(captures, hasLength(2));
+    expect(captures.last, isNull);
+    expect(schedules, 1);
   });
 
   test('F18: server mode starts WsService on gate pass, not before', () async {
@@ -128,7 +157,7 @@ void main() {
     addTearDown(SharingScope.resetForTest);
     // 개인 시작의 다른 단계(동기화 예약·대기열 처리)는 이 시험 밖이라 훅으로 둔다.
     ReportProvider.scheduleLoginCheckHook = () async {};
-    ReportProvider.drainAndRefreshHook = () async {};
+    ReportProvider.drainAndRefreshHook = (_) async {};
     final diagnostics = <String>[];
     RuntimeDiagnostics.sink = diagnostics.add;
     addTearDown(() => RuntimeDiagnostics.sink = null);

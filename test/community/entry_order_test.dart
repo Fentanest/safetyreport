@@ -520,7 +520,7 @@ void main() {
       addTearDown(gate.dispose);
       var serviceStarts = 0;
       ReportProvider.scheduleLoginCheckHook = () async => serviceStarts++;
-      ReportProvider.drainAndRefreshHook = () async => serviceStarts++;
+      ReportProvider.drainAndRefreshHook = (_) async => serviceStarts++;
       ReportProvider.startWsServiceHook = () async {
         serviceStarts++;
         return true;

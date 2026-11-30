@@ -7,6 +7,7 @@ bool deviceSharingChecking(GateState verdict) =>
     !verdict.canEnter &&
     verdict.state != 'sharing_unselected' &&
     verdict.state != 'mode_unselected' &&
+    verdict.state != 'sharing_startup_unavailable' &&
     sharingDecisionForBlockedGate(verdict.state) ==
         SharingServerDecision.unknown;
 

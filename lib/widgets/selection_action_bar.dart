@@ -13,6 +13,7 @@ import '../models/report.dart';
 import '../services/rating_service.dart';
 import '../services/standalone_auto_sync_service.dart';
 import '../services/standalone_pending_queue_store.dart';
+import '../services/sync_engine.dart';
 
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
@@ -70,6 +71,11 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
 
   Future<void> _sync() async {
     if (_busy) return;
+    final startupBlock = SyncEngine.sharingStartupBlock;
+    if (startupBlock != null) {
+      _snack(startupBlock.message, icon: Icons.sync);
+      return;
+    }
     setState(() => _busy = true);
     final provider = context.read<ReportProvider>();
     try {

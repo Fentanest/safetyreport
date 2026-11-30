@@ -19,6 +19,7 @@ import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/first_run_mode.dart';
 import 'package:safetyreport/community/gate/personal_access.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
@@ -32,6 +33,7 @@ import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/sync_engine.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -90,6 +92,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     liveGate?.stopPolling();
     liveGate = null;
+    StandaloneAuthService.stopKeepAlive();
   }
 
   /// main.dart와 같은 배선의 실제 게이트로 앱 루트를 띄운다.
@@ -242,13 +245,23 @@ void main() {
 
   for (final phase in [SharingStartupPhase.waitingForWorker, SharingStartupPhase.changedFamily, SharingStartupPhase.unavailable]) {
     testWidgets('checked personal data opens independently of shared ${phase.name}', (tester) async {
+      var scheduled = 0;
+      final drainCaptures = <PersonalOnlyCapture?>[];
+      final previousSchedule = ReportProvider.scheduleLoginCheckHook;
+      final previousDrain = ReportProvider.drainAndRefreshHook;
+      addTearDown(() {
+        ReportProvider.scheduleLoginCheckHook = previousSchedule;
+        ReportProvider.drainAndRefreshHook = previousDrain;
+      });
+      ReportProvider.scheduleLoginCheckHook = () async => scheduled++;
+      ReportProvider.drainAndRefreshHook = (capture) async => drainCaptures.add(capture);
       FlutterSecureStorage.setMockInitialValues({
         StandaloneAuthService.sessionStorageKey: const OfficialSession(
           username: 'user1', token: 'fixture', cookies: {'JSESSIONID': 'fixture'}, epoch: 'fixture',
         ).encode(),
       });
       await tester.runAsync(() => LocalDbService.adoptOwnerIfEmpty('local-owner'));
-      await pumpApp(tester, {
+      final provider = await pumpApp(tester, {
         AppPrefsKeys.appMode: 'standalone',
         AppPrefsKeys.standaloneUsername: 'user1',
         AppPrefsKeys.standalonePhoneNumber: '01000000000',
@@ -258,6 +271,30 @@ void main() {
       expect(liveGate!.isChecked, isFalse);
       expect(liveGate!.canEnter, isFalse);
       expect(liveGate!.readySharedStore, isNull);
+      await pumpUntil(tester, () => drainCaptures.isNotEmpty, reason: 'personal services started');
+      expect(scheduled, 1);
+      expect(drainCaptures.single?.reason, phase == SharingStartupPhase.unavailable
+          ? PersonalOnlyReason.sharingStartupUnavailable
+          : PersonalOnlyReason.sharingStartupWaiting);
+
+      var openAttempts = 0;
+      final previousOpen = SyncEngine.openCommunityStoreForTest;
+      addTearDown(() => SyncEngine.openCommunityStoreForTest = previousOpen);
+      SyncEngine.openCommunityStoreForTest = () async {
+        openAttempts++;
+        throw StateError('sync tried to read the shared store before F6');
+      };
+      await tester.runAsync(() async {
+        final capture = drainCaptures.single!;
+        final result = await SyncEngine.start(sharing: capture);
+        expect(result.started, isFalse);
+        final notice = await result.startNotice();
+        expect(notice?.message, phase == SharingStartupPhase.unavailable
+            ? '이 휴대폰의 공유 준비를 마치지 못해 동기화를 시작할 수 없어요.'
+            : '공유 준비를 확인하는 중이라 동기화를 잠시 미뤘어요. 확인이 끝나면 다시 눌러 주세요.');
+        expect(openAttempts, 0);
+        await provider.fetchSummary();
+      });
       await closeApp(tester);
     });
   }

@@ -51,6 +51,22 @@ import 'sync_operation_admission.dart';
 /// 동기화 이벤트 타입
 enum SyncEventType { log, progress, done, error }
 
+/// A foreground sync whose admission needs the sharing store must wait for F6.
+enum SyncSharingStartupBlock {
+  waiting(
+    PersonalOnlyReason.sharingStartupWaiting,
+    '공유 준비를 확인하는 중이라 동기화를 잠시 미뤘어요. 확인이 끝나면 다시 눌러 주세요.',
+  ),
+  unavailable(
+    PersonalOnlyReason.sharingStartupUnavailable,
+    '이 휴대폰의 공유 준비를 마치지 못해 동기화를 시작할 수 없어요.',
+  );
+
+  const SyncSharingStartupBlock(this.captureReason, this.message);
+  final PersonalOnlyReason captureReason;
+  final String message;
+}
+
 /// 신고 변경 종류 — pending_crawl_changes / 알림 / 카드 시트 공통 식별자.
 /// 모든 곳에서 magic string 대신 이 상수 참조 (오타 방지 + 일관성).
 class ChangeType {
@@ -117,6 +133,7 @@ class SyncRunResult {
     this.cancelled = false,
     this.busy = false,
     this.admissionReason,
+    this.sharingStartupBlock,
     this.httpStatuses = const {},
   });
 
@@ -129,6 +146,9 @@ class SyncRunResult {
   /// 시작 거절의 의미와 안내를 한 곳에서 정한다. 실행 후 결과는 기존 이벤트가 알린다.
   Future<SyncStartNotice?> startNotice() async {
     if (started) return null;
+    if (sharingStartupBlock case final block?) {
+      return SyncStartNotice(block.message);
+    }
     if (admissionReason == SyncAdmissionReason.ownershipBlocked) {
       return const SyncStartNotice(SyncAdmissionDenied.ownershipMessage);
     }
@@ -168,6 +188,7 @@ class SyncRunResult {
   /// rebuild 모드에서 목록에 없어 삭제하지 않고 남긴 행 수.
   final int orphans;
   final String? rebuildRunId;
+  final SyncSharingStartupBlock? sharingStartupBlock;
   final bool failed;
   final bool listComplete;
   final bool cancelled;
@@ -387,6 +408,9 @@ class SyncEngine {
   /// 확인이 실패하면 막는다(fail-closed). 초기화 run 자신(rebuildRunId)은 막지 않는다.
   static Future<bool> Function()? rebuildBlocks;
   static Future<bool> Function()? localAccessAllowed;
+  static SyncSharingStartupBlock? Function()? readSharingStartupBlock;
+  static SyncSharingStartupBlock? get sharingStartupBlock =>
+      readSharingStartupBlock?.call();
 
   /// D316 승인 문구(글자 그대로). 앱이 그 신고의 응답을 읽지 못한 실패의 신고별 로그.
   static const unreadableDetailMessage =
@@ -450,6 +474,16 @@ class SyncEngine {
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
   }) async {
+    final startupBlock = sharingStartupBlock;
+    if (startupBlock != null) {
+      return SyncRunResult(
+        done: 0,
+        errors: 0,
+        failed: true,
+        errorMessage: startupBlock.message,
+        sharingStartupBlock: startupBlock,
+      );
+    }
     // DB 최적화가 실제로 신고를 처리하는 동안만 수동 동기화를 하나로 합쳐 영속한다(명세 7-3).
     // 쉬는 동안(login_required·outage·partial·대기)에는 바로 실행한다.
     // 초기화 run 은 막지 않는다(초기화 우선). 소유권을 잡기 전에 판단해 큐를 막지 않는다.
@@ -566,7 +600,11 @@ class SyncEngine {
       sharing: sharing,
     );
     // 소유권 경쟁으로 시작하지 못했으면(sync_busy) 보류를 유지하고 다음 기회에 다시.
-    if (result.busy || result.admissionReason != null) return false;
+    if (result.busy ||
+        result.admissionReason != null ||
+        result.sharingStartupBlock != null) {
+      return false;
+    }
     // 중지·소유권 상실로 시작하지 못했으면 보류를 유지한다.
     if (result.cancelled) return false;
     // 게이트·초기화 대기·저장소 확인 실패로 실행하지 못했으면 보류를 유지한다.

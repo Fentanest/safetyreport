@@ -642,7 +642,7 @@ void main() {
       final firstOptimize = Completer<void>();
       final nextOptimize = Completer<void>();
       ReportProvider.scheduleLoginCheckHook = () async { schedules++; };
-      ReportProvider.drainAndRefreshHook = () async { drains++; };
+      ReportProvider.drainAndRefreshHook = (_) async { drains++; };
       DbOptimize.startAllowed = () {
         if (++optimizationChecks == 1) firstOptimize.complete();
         if (optimizationChecks == 2) nextOptimize.complete();

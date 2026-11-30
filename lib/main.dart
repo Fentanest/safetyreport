@@ -80,7 +80,8 @@ import 'services/pending_changes_store.dart';
 import 'services/secure_storage_migration.dart';
 import 'screens/secure_storage_recovery_screen.dart';
 import 'services/review_prompt_service.dart';
-import 'services/sync_engine.dart' show ChangeType, SyncEngine;
+import 'services/sync_engine.dart'
+    show ChangeType, SyncEngine, SyncSharingStartupBlock;
 import 'server_palette.dart';
 import 'navigation/app_routes.dart';
 import 'navigation/main_tabs.dart';
@@ -273,6 +274,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
   bool _gateWasOpen = false;
   bool _gateWasBrowsable = false;
   SharingStartupPhase? _lastSharingStartup;
+  SyncSharingStartupBlock? Function()? _readSharingStartupBlock;
 
   /// 첫 실행에서 고른 모드. 게이트도 같은 값을 읽는다([FirstRunMode], 2-5).
   AppMode? get _initialModeChoice => FirstRunMode.choice.value;
@@ -382,7 +384,8 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     final wasOpen = _gateWasOpen;
     final wasBrowsable = _gateWasBrowsable;
     final shared = _gate.sharingStartup;
-    final startupBecameReady = shared == SharingStartupPhase.ready && _lastSharingStartup != shared;
+    final startupBecameReady =
+        shared == SharingStartupPhase.ready && _lastSharingStartup != shared;
     _lastSharingStartup = shared;
     _gateWasOpen = canEnter;
     _gateWasBrowsable = _gate.canBrowse;
@@ -392,11 +395,18 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         !provider.isStandaloneDemo) {
       provider.onGateBlocked();
     }
-    if ((!wasBrowsable || startupBecameReady) &&
+    if (shared != null) {
+      if (provider.appMode == AppMode.standalone &&
+          _gate.canBrowse &&
+          _gate.personalChecked &&
+          _gate.personalAllowed) {
+        unawaited(provider.onPersonalGatePassed());
+        if (startupBecameReady) unawaited(provider.onSharingStartupReady());
+      }
+    } else if (!wasBrowsable &&
         _gate.canBrowse &&
         !canEnter &&
-        provider.appMode == AppMode.standalone &&
-        (shared == null || shared == SharingStartupPhase.ready)) {
+        provider.appMode == AppMode.standalone) {
       final reauthenticated =
           provider.reauthenticatedAccountEpoch == provider.accountConfigEpoch;
       unawaited(
@@ -429,12 +439,30 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     _gateWasOpen = _gate.canEnter;
     _gateWasBrowsable = _gate.canBrowse;
     _lastSharingStartup = _gate.sharingStartup;
+    if (_lastSharingStartup != null) {
+      final provider = context.read<ReportProvider>();
+      SyncSharingStartupBlock? readBlock() {
+        if (!rebuildAppliesOnDevice(provider) || _gate.readySharedStore != null) {
+          return null;
+        }
+        return switch (_gate.sharingStartup) {
+          SharingStartupPhase.unavailable || SharingStartupPhase.ready =>
+            SyncSharingStartupBlock.unavailable,
+          _ => SyncSharingStartupBlock.waiting,
+        };
+      }
+
+      _readSharingStartupBlock = readBlock;
+      SyncEngine.readSharingStartupBlock = readBlock;
+    }
     _gate.addListener(_onGateChanged);
     WidgetsBinding.instance.addObserver(this);
     ClientCompatibility.failure.addListener(_onCompatibilityFailure);
     _gate.startPolling();
     UpdateRequirement.current.addListener(_onUpdateRequirementChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_gate.sharingStartup != null) _onGateChanged();
       unawaited(_gate.refreshNow());
     });
   }
@@ -472,6 +500,9 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     _pendingCredentials.clear();
     WidgetsBinding.instance.removeObserver(this);
     _gate.removeListener(_onGateChanged);
+    if (identical(SyncEngine.readSharingStartupBlock, _readSharingStartupBlock)) {
+      SyncEngine.readSharingStartupBlock = null;
+    }
     UpdateRequirement.current.removeListener(_onUpdateRequirementChanged);
     ClientCompatibility.failure.removeListener(_onCompatibilityFailure);
     super.dispose();

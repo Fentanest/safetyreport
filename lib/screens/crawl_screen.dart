@@ -300,7 +300,8 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     if (SyncEngine.isRunning) return;
     // 신고 내역 다시 불러오기(1회)가 진행 중이거나 끝나지 않았으면 일반 동기화는 시작하지 않는다 — 이유를 먼저 보인다
     // (시작해도 SyncEngine 이 같은 판정으로 거절한다).
-    final blocked = StandaloneRebuildRunner.instance.syncBlockReason();
+    final blocked = SyncEngine.sharingStartupBlock?.message ??
+        StandaloneRebuildRunner.instance.syncBlockReason();
     if (blocked != null) {
       showSrSnack(context, blocked);
       return;

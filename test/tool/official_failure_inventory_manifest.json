@@ -316,12 +316,12 @@
     "test": "shared PC/mobile backfill traces"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider._onGatePassed#reach-catch#0#8ca845758dae",
+    "id": "lib/providers/report_provider.dart#ReportProvider._onGatePassed#reach-catch#0#99e8eca30398",
     "disposition": "reviewed_owner",
-    "reason": "gate terminal은 받은 오류의 안전한 toString 안내. 계정 준비 try는 로컬 DB/보안 저장 및 커뮤니티 바인딩만, 공식 cancelAll은 try 밖에서 자체 _iosDrain owner가 관찰하므로 이 catch의 typed 전송 경로가 아니다.",
+    "reason": "개인 서비스 조립의 실패 안내. 시작과 준비 완료 후 재개가 같은 경계를 쓴다. 동기화의 공식 연결 오류는 하위 drain 또는 SyncEngine이 처리하고, 이 catch는 로컬 준비·갱신 실패를 앱 시작 안내로 게시한다.",
     "owner": "ReportProvider._onGatePassed",
-    "testFile": "test/community/auth/auth_session_producer_test.dart",
-    "test": "A27 confirmed login tags saved with tokens after begin; logout and mode clear close first"
+    "testFile": "test/community/gate_passed_hooks_test.dart",
+    "test": "sharing readiness resumes the queue without restarting personal services"
   },
   {
     "id": "lib/providers/report_provider.dart#ReportProvider._hasStoredOfficialSession#reach-catch#0#a39f30514edd",

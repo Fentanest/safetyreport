@@ -335,6 +335,9 @@ enum PersonalOnlyReason {
   /// 공용 저장소(community.db)를 열지 못해 이 isolate에서 판정 원천을 만들 수 없다.
   storeUnavailable('community_db_open_failed'),
 
+  sharingStartupWaiting('sharing_startup_waiting'),
+  sharingStartupUnavailable('sharing_startup_unavailable'),
+
   /// 전체 재동기화가 공유 사본을 새로 만들지 못했다. 이번 실행의 개인 저장은
   /// 계속하고, 공유 관측은 남기지 않는다(재시도 의도는 남는다).
   datasetRotationFailed('dataset_rotation_failed');
