@@ -118,7 +118,8 @@ done
 host_build=(bash tool/build_native_control_hosts.sh all)
 if [[ -n "$verify_lane" ]]; then
   # Release the host export's smaller Gradle JVM before the lane's other checks.
-  host_build=(env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" "${host_build[@]}")
+  host_build=(env "GRADLE_OPTS=${GRADLE_OPTS:-} -Dorg.gradle.daemon=false"
+    SR_VERIFY_RECOVERY_HOST_C1=true "${host_build[@]}")
 fi
 run_step native-hosts "${host_build[@]}"
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
@@ -141,7 +142,20 @@ step_flutter_test() {
     return
   fi
   local suites="$verify_root/flutter-files" expected="$verify_root/flutter-expected"
-  local paths=()
+  local heavy="$verify_root/flutter-heavy" shards="$verify_root/flutter-shards"
+  local paths=() heavy_paths=() total index
+  python3 tool/verify_shards.py flutter-files "$verify_lane" --sharded > "$heavy"
+  python3 tool/verify_shards.py flutter-shards "$verify_lane" > "$shards"
+  mapfile -d '' -t heavy_paths < "$heavy"
+  while read -r total index; do
+    echo "== Flutter host suites shard $index of $total (zero-based)"
+    flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$heavy" --no-pub \
+      "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
+    touch "$verify_root/flutter-first-host-shard-complete"
+  done < "$shards"
+  touch "$verify_root/flutter-host-suites-complete"
+
+  echo '== Flutter unsharded suites'
   python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
   mapfile -d '' -t paths < "$suites"
   "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
@@ -260,13 +274,39 @@ run_kakao_key_gate() {
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
   run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
 }
-dart_host_lane() {
-  run_host_scripts
-  run_dart_host_integrations
+wait_for_flutter_shards() {
+  local completed=$1
+  until [[ -f "$verify_root/$completed" || -f "$verify_parallel_dir/stop" ]]; do
+    sleep 1
+  done
 }
-gradle_lane() {
+
+gradle_lane_235() {
+  # Keep Gradle compilation out of the longest case61 shard while Python
+  # host checks are already competing with Flutter for host processes.
+  wait_for_flutter_shards flutter-first-host-shard-complete
+  run_gradle_build_checks
   run_gradle_attestation
   run_kakao_key_gate
+}
+
+gradle_lane_234() {
+  # P2 starts many JVMs. Overlap it with the ordinary Flutter checks after
+  # the host-heavy shards finish.
+  wait_for_flutter_shards flutter-host-suites-complete
+  run_gradle_attestation
+}
+
+flutter_lane_235() {
+  run_flutter_suite
+  run_dart_host_integrations
+  run_int14_golden
+}
+
+flutter_lane_234() {
+  run_flutter_suite
+  run_int14_golden
+  run_flutter_perf
 }
 
 case "$verify_lane" in
@@ -284,15 +324,9 @@ case "$verify_lane" in
     ;;
   235)
     run_prefs_inventory
-    run_flutter_suite
-    run_gradle_build_checks
-    run_parallel_lanes "$verify_root/integration-lanes" dart_host_lane gradle_lane
-    run_int14_golden
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_235 run_host_scripts gradle_lane_235
     ;;
   234)
-    run_flutter_suite
-    run_gradle_attestation
-    run_int14_golden
-    run_flutter_perf
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_234 gradle_lane_234
     ;;
 esac
