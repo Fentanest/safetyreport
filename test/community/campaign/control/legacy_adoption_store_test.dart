@@ -697,40 +697,58 @@ void main() {
     await refused(() => adopt(path, _inputs()), 'creation_binding_mismatch');
   });
 
-  test('2.7.6 입양 기록은 같은 판독값으로 이어가고 기록 원문을 보존한다', () async {
-    _Inputs input({bool history = false}) => (
-      row: NativeLegacyRow.none,
-      native: _cleanNative(),
-      owner: OwnerLegacyIntake(
-        reads: {
-          ..._cleanOwner().reads,
-          if (history) 'sharedJournal': RecoveryIntakeReadStatus.present,
-        },
-        incarnation: null,
-        sameAndroidOwner: true,
-      ),
-      transfer: _inputs().transfer,
-    );
-    final path = await freshDb();
-    final d = await adopt(path, input());
-    final canonical = await canonicalOf(path);
-    final file = recordFileOf(canonical);
-    final original = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-    final currentEvidence = original['intakeEvidence'] as String;
-    final oldEvidence = currentEvidence.replaceFirst(
-      RegExp(r'"ownerCatalogSha256":"[0-9a-f]{64}"'),
-      '"ownerCatalogSha256":"a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1"',
-    );
-    expect(oldEvidence, isNot(currentEvidence));
-    original['intakeEvidence'] = oldEvidence;
-    original['intakeDigest'] = sha256.convert(utf8.encode(oldEvidence)).toString();
-    final stored = jsonEncode(original);
-    await file.writeAsString(stored);
+  for (final catalog in const [
+    'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1',
+    '755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539',
+    '1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed',
+    '366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd',
+  ]) {
+    test('옛 카탈로그의 입양은 같은 판독에서만 이어지고 원문을 보존한다 ${catalog.substring(0, 8)}', () async {
+      _Inputs input({bool history = false}) => (
+        row: NativeLegacyRow.none,
+        native: _cleanNative(),
+        owner: OwnerLegacyIntake(
+          reads: {
+            ..._cleanOwner().reads,
+            if (history) 'sharedJournal': RecoveryIntakeReadStatus.present,
+          },
+          incarnation: null,
+          sameAndroidOwner: true,
+        ),
+        transfer: _inputs().transfer,
+      );
+      final path = await freshDb();
+      final d = await adopt(path, input());
+      final canonical = await canonicalOf(path);
+      final file = recordFileOf(canonical);
+      final original = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final currentEvidence = original['intakeEvidence'] as String;
+      final oldEvidence = currentEvidence.replaceFirst(
+        RegExp(r'"ownerCatalogSha256":"[0-9a-f]{64}"'),
+        '"ownerCatalogSha256":"$catalog"',
+      );
+      expect(oldEvidence, isNot(currentEvidence));
+      original['intakeEvidence'] = oldEvidence;
+      original['intakeDigest'] = sha256.convert(utf8.encode(oldEvidence)).toString();
+      final stored = jsonEncode(original);
+      await file.writeAsString(stored);
 
-    await refused(() => adopt(path, input(history: true)), 'creation_binding_mismatch');
-    expect(await adopt(path, input()), d);
-    expect(await file.readAsString(), stored);
-  });
+      final changedReadSet = _judgeOf(input(history: true)).readSet;
+      final originalReadSet = _judgeOf(input()).readSet;
+      expect(changedReadSet['reads'], {
+        ...(originalReadSet['reads'] as Map),
+        'sharedJournal': 'present',
+      });
+      expect(changedReadSet, isNot(originalReadSet));
+      await refused(
+        () => adopt(path, input(history: true)),
+        'creation_binding_mismatch',
+      );
+      expect(await file.readAsString(), stored);
+      expect(await adopt(path, input()), d);
+      expect(await file.readAsString(), stored);
+    });
+  }
 
   for (final sqlPhase in ['before SQL', 'after SQL']) {
     test('v1 alias slot resumes canonical publication $sqlPhase', () async {
