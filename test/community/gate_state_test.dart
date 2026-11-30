@@ -37,6 +37,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
 import 'sharing_fixture.dart';
+import '../support/legacy_unshared_owner_change.dart';
 
 class _BackgroundToken implements CommunityTokenSource {
   @override
@@ -237,6 +238,128 @@ void main() {
           expect(server.statusCalls, 0);
         },
       );
+    }
+
+    for (final savedOfficial in [null, '']) {
+      for (final (name, raw, allowed) in [
+        ('private receipt', jsonEncode(personalReceipt), true),
+        ('damaged JSON', '{', false),
+        (
+          'receipt with extra fields',
+          jsonEncode({...personalReceipt, 'extra': true}),
+          false,
+        ),
+        (
+          'invalid target digest',
+          jsonEncode({...personalReceipt, 'target_digest': 'invalid'}),
+          false,
+        ),
+        (
+          'actual pending sharing change',
+          jsonEncode({
+            ...personalReceipt,
+            'remote_disposition': 'pending',
+            'remote_scopes': [
+              {'owner': 'fixture-owner'},
+            ],
+          }),
+          false,
+        ),
+        (
+          'completed sharing change',
+          jsonEncode({...personalReceipt, 'remote_disposition': 'confirmed'}),
+          false,
+        ),
+      ]) {
+        test(
+          '$name with ${savedOfficial == null ? 'no' : 'an empty'} configured official ID',
+          () async {
+            final gate = await makeStorageOnlyGate(
+              officialAccountId: () async => savedOfficial,
+            );
+            await store.setMeta(sharedScopeChangeRecordKey, raw);
+            final verdict = await gate.refreshNow();
+            expect(gate.isChecked, allowed);
+            expect(gate.canEnter, isFalse);
+            expect(
+              verdict.state,
+              allowed ? 'kakao_required' : 'verification_required',
+            );
+            expect(await store.meta(sharedScopeChangeRecordKey), raw);
+            expect(await store.context(), isNull);
+            expect(server.statusCalls, 0);
+          },
+        );
+      }
+    }
+
+    test(
+      'private receipt still holds the check in a non-writer mode',
+      () async {
+        final gate = await makeStorageOnlyGate(
+          appMode: () => 'server',
+          officialAccountId: () async => official,
+        );
+        final raw = jsonEncode(personalReceipt);
+        await store.setMeta(sharedScopeChangeRecordKey, raw);
+        expect(
+          (await gate.refreshNow()).reasons,
+          contains('auth_preparation_pending'),
+        );
+        expect(gate.isChecked, isFalse);
+        expect(gate.canEnter, isFalse);
+        expect(await store.meta(sharedScopeChangeRecordKey), raw);
+        expect(server.statusCalls, 0);
+      },
+    );
+
+    for (final savedOfficial in [official, null]) {
+      for (final private in [true, false]) {
+        test(
+          'legacy ${private ? 'private' : 'shared'} pending receipt with ${savedOfficial == null ? 'no' : 'a matching'} official ID',
+          () async {
+            final gate = await makeStorageOnlyGate(
+              officialAccountId: () async => savedOfficial,
+            );
+            var raw = await seedLegacyUnsharedOwnerChange(
+              store,
+              targetDigest: officialChangeTargetDigest(official),
+            );
+            final before = await store.context();
+            if (!private) {
+              final record = jsonDecode(raw) as Map;
+              final scope = (record['remote_scopes'] as List).single as Map;
+              scope['owner'] = 'fixture-owner';
+              raw = jsonEncode(record);
+              await store.setMeta(sharedScopeChangeRecordKey, raw);
+            }
+            final verdict = await gate.refreshNow();
+            expect(gate.isChecked, private);
+            expect(gate.canEnter, isFalse);
+            expect(
+              verdict.state,
+              private ? 'kakao_required' : 'verification_required',
+            );
+            expect(await store.meta(sharedScopeChangeRecordKey), raw);
+            expect(await store.context(), before);
+            expect(server.statusCalls, 0);
+          },
+        );
+      }
+    }
+
+    for (final reason in ['mode_change', 'dataset_change']) {
+      test('empty $reason context allows the signed-out check', () async {
+        final gate = await makeStorageOnlyGate();
+        await store.deactivateContext(reason);
+        final before = await store.context();
+        final verdict = await gate.refreshNow();
+        expect(gate.isChecked, isTrue);
+        expect(gate.canEnter, isFalse);
+        expect(verdict.state, 'kakao_required');
+        expect(await store.context(), before);
+        expect(server.statusCalls, 0);
+      });
     }
 
     for (final (name, context) in <(String, Map<String, Object?>)>[

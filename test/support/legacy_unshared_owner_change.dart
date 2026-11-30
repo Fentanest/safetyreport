@@ -28,12 +28,15 @@ Future<void> seedUnsharedStartup(CommunityStore store) async {
 /// The S20 export's 2.7.6 row shape and key set. Identifiers, hashes, times and
 /// values omitted from the export are synthetic. The storage test also runs
 /// the real official login preparation writer.
-Future<String> seedLegacyUnsharedOwnerChange(CommunityStore store) async {
+Future<String> seedLegacyUnsharedOwnerChange(
+  CommunityStore store, {
+  String? targetDigest,
+}) async {
   await seedUnsharedStartup(store);
   final raw = jsonEncode({
     'v': 1,
     'change_id': _change,
-    'target_digest': 'a' * 64,
+    'target_digest': targetDigest ?? 'a' * 64,
     'remote_disposition': 'pending',
     'remote_scopes': [
       {

@@ -147,6 +147,41 @@ void main() {
     },
   );
 
+  for (final reason in ['mode_change', 'dataset_change']) {
+    test(
+      'empty $reason context records no remote obligation or denial',
+      () async {
+        await f.store.deactivateContext(reason);
+        final before = await f.store.context();
+        final assessment = await reader.assess();
+        expect(assessment.kind, SharedScopeKind.provenAbsent);
+        final receipt = await fence(assessment);
+        expect(
+          receipt?.remoteDisposition,
+          RemoteBindingDisposition.notApplicable,
+        );
+        final raw = (await f.store.meta(sharedScopeChangeRecordKey))!;
+        expect(
+          jsonDecode(raw),
+          containsPair('remote_disposition', 'not_applicable'),
+        );
+        expect(jsonDecode(raw), containsPair('remote_scopes', isEmpty));
+        expect(await f.store.meta('access_explicit_denial_v1'), isNull);
+        expect(await f.store.meta('access_denial_revision_v1'), isNull);
+        expect(await f.store.context(), before);
+      },
+    );
+
+    test(
+      '$reason with a saved identity still counts as shared evidence',
+      () async {
+        await f.store.setContext({'dataset_key': 'fixture-dataset'});
+        await f.store.deactivateContext(reason);
+        expect((await reader.assess()).kind, SharedScopeKind.presentStable);
+      },
+    );
+  }
+
   for (final kind in [
     SharedSessionKind.legacy,
     SharedSessionKind.inactive,

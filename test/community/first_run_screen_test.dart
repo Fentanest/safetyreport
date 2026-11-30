@@ -20,6 +20,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart'
+    show sharedScopeChangeRecordKey;
 import 'package:safetyreport/community/client_notice.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_assembly.dart';
@@ -42,12 +44,14 @@ import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/screens/update_required_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/app_version.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/permission_service.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
@@ -60,6 +64,10 @@ import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/widgets/selection_action_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+// ignore: depend_on_referenced_packages
+import 'package:url_launcher_platform_interface/link.dart';
 
 import '../support/pump_until.dart';
 import 'fake_account.dart';
@@ -88,6 +96,19 @@ class _PersonalStartProvider extends ReportProvider {
 class _InitialSetupProvider extends ReportProvider {
   @override
   Future<void> onPersonalGatePassed() async {}
+}
+
+class _InquiryLauncher extends UrlLauncherPlatform {
+  final opened = <Uri>[];
+
+  @override
+  LinkDelegate? get linkDelegate => null;
+
+  @override
+  Future<bool> launchUrl(String url, LaunchOptions options) async {
+    opened.add(Uri.parse(url));
+    return true;
+  }
 }
 
 class _SharedOpenProbe {
@@ -395,6 +416,116 @@ void main() {
     LocalDbService.currentKakaoId = () async => 'k1';
     addTearDown(() => LocalDbService.currentKakaoId = oldOwner);
   }
+
+  testWidgets(
+    'unavailable setup offers a real retry and opens the inquiry with available metadata',
+    (tester) async {
+      final launcher = _InquiryLauncher();
+      final oldLauncher = UrlLauncherPlatform.instance;
+      UrlLauncherPlatform.instance = launcher;
+      final previousVersion = AppVersion.value;
+      final previousPlatform = PermissionService.platformOverrideForTest;
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const packageChannel = MethodChannel(
+        'dev.fluttercommunity.plus/package_info',
+      );
+      const deviceChannel = MethodChannel(
+        'com.fentanest.mysafetyreport/permissions',
+      );
+      var metadataAvailable = false;
+      messenger.setMockMethodCallHandler(packageChannel, (_) async {
+        if (!metadataAvailable) {
+          throw PlatformException(code: 'metadata_unavailable');
+        }
+        return {'version': '2.8.0', 'buildNumber': '282'};
+      });
+      messenger.setMockMethodCallHandler(deviceChannel, (call) async {
+        if (call.method != 'getDeviceModel') return null;
+        if (!metadataAvailable) {
+          throw PlatformException(code: 'metadata_unavailable');
+        }
+        return {
+          'model': 'Fixture Phone',
+          'release': '15',
+          'name': 'Private name',
+        };
+      });
+      addTearDown(() {
+        UrlLauncherPlatform.instance = oldLauncher;
+        AppVersion.value = previousVersion;
+        PermissionService.platformOverrideForTest = previousPlatform;
+        messenger.setMockMethodCallHandler(packageChannel, null);
+        messenger.setMockMethodCallHandler(deviceChannel, null);
+      });
+      mockFirstSetupLogin([]);
+      final probe = _SharedOpenProbe();
+      try {
+        final provider = await pumpApp(
+          tester,
+          {},
+          sharingStartup: SharingStartupPhase.unavailable,
+          wireModeChanges: true,
+          beforeMount: () async => probe.install(),
+        );
+        var retries = 0;
+        final gate = liveGate!;
+        gate.retrySharingStartup = () async {
+          retries++;
+          gate.publishSharingStartup(SharingStartupPhase.preparing);
+        };
+        await submitOfficialLogin(tester, 'user1');
+        expect(find.text('다시 확인'), findsOneWidget);
+        expect(find.byType(StartupLoadingScreen), findsNothing);
+
+        AppVersion.value = '2.7.9';
+        PermissionService.platformOverrideForTest = TargetPlatform.android;
+        final contact = find.text('문의하기');
+        await tester.tap(contact);
+        await pumpUntil(
+          tester,
+          () => launcher.opened.length == 1,
+          reason: 'open inquiry with fallback metadata',
+        );
+        expect(launcher.opened.first.queryParameters, {
+          'template': 'bug_report.yml',
+          'title': '[버그] ',
+          'app-version': '2.7.9',
+          'mode': 'Standalone 모드',
+          'platform': 'Android',
+        });
+        metadataAvailable = true;
+        await tester.tap(contact);
+        await pumpUntil(
+          tester,
+          () => launcher.opened.length == 2,
+          reason: 'open inquiry with available metadata',
+        );
+        expect(launcher.opened.last.host, 'github.com');
+        expect(
+          launcher.opened.last.path,
+          '/Fentanest/safetyreport-mobile/issues/new',
+        );
+        expect(launcher.opened.last.queryParameters, {
+          'template': 'bug_report.yml',
+          'title': '[버그] ',
+          'app-version': '2.8.0 (빌드 282)',
+          'mode': 'Standalone 모드',
+          'platform': 'Android',
+          'os-version': 'Android 15',
+          'device-model': 'Fixture Phone',
+        });
+        expect(retries, 0);
+        await tester.tap(find.text('다시 확인'));
+        await tester.pump();
+        expect(retries, 1);
+        expect(gate.sharingStartup, SharingStartupPhase.preparing);
+        expect(provider.isConfigured, isFalse);
+        expect(probe.opens, 0);
+      } finally {
+        await closeApp(tester);
+      }
+    },
+  );
 
   for (final (phase, reset) in [
     (SharingStartupPhase.waitingForWorker, false),
@@ -982,9 +1113,13 @@ void main() {
     );
   }
 
-  for (final retainedPlaceholder in [false, true]) {
+  for (final (name, retainedPlaceholder, reset) in [
+    ('reaches first setup with an empty store', false, false),
+    ('reaches first setup with a 280/281 placeholder', true, false),
+    ('reaches setup again after resetting settings', false, true),
+  ]) {
     testWidgets(
-      'storage-only auth reaches first setup with ${retainedPlaceholder ? 'a 280/281 placeholder' : 'an empty store'}',
+      'storage-only auth $name',
       (tester) async {
         final loginAttempts = <String>[];
         mockFirstSetupLogin(loginAttempts);
@@ -1082,6 +1217,59 @@ void main() {
             () async => gate.deviceSharingVerdict,
           );
           expect(verdict?.state, isNot('verification_required'));
+          if (reset) {
+            Future<String?> readReceipt() async {
+              var done = false;
+              String? raw;
+              unawaited(
+                store!.meta(sharedScopeChangeRecordKey).then((value) {
+                  raw = value;
+                  done = true;
+                }),
+              );
+              await pumpUntil(
+                tester,
+                () => done,
+                reason: 'read the scope receipt',
+              );
+              return raw;
+            }
+
+            final receipt = await readReceipt();
+            expect(receipt, isNotNull);
+            var resetFinished = false;
+            unawaited(provider.resetConfig().then((_) => resetFinished = true));
+            await pumpUntil(
+              tester,
+              () =>
+                  resetFinished && find.byType(SetupScreen).evaluate().isNotEmpty,
+              reason: 'settings reset returns to the first login',
+            );
+            expectFirstLogin(tester);
+            expect(provider.standaloneUsername, isEmpty);
+            expect(await readReceipt(), receipt);
+            // Restore the real signed-out session again, as on reopening the
+            // app. resetConfig itself has just published an explicit logout.
+            var restored = false;
+            unawaited(
+              gate.restoreStartupAuthentication().then((_) => restored = true),
+            );
+            await pumpUntil(
+              tester,
+              () => restored,
+              reason: 'restore the signed-out session',
+            );
+            expect(auth.verifiedGateSession?.storageOnly, isTrue);
+            await submitOfficialLogin(tester, 'user1');
+            await finishFirstSetup(tester, provider, 'user1');
+            expect(find.byType(StartupLoadingScreen), findsNothing);
+            expect(loginAttempts, ['user1', 'user1']);
+            await pumpUntil(
+              tester,
+              () => gate.isChecked,
+              reason: 'verification settles after signing in again',
+            );
+          }
         } finally {
           await closeApp(tester);
           RawBackfillRuntime.stop();
