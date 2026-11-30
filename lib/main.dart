@@ -447,7 +447,9 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         }
         return switch (_gate.sharingStartup) {
           SharingStartupPhase.unavailable || SharingStartupPhase.ready =>
-            SyncSharingStartupBlock.unavailable,
+            _gate.retrySharingStartup == null
+                ? SyncSharingStartupBlock.unavailable
+                : SyncSharingStartupBlock.retryOnResume,
           _ => SyncSharingStartupBlock.waiting,
         };
       }

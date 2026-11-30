@@ -290,8 +290,22 @@ void main() {
         expect(result.started, isFalse);
         final notice = await result.startNotice();
         expect(notice?.message, phase == SharingStartupPhase.unavailable
-            ? '이 휴대폰의 공유 준비를 마치지 못해 동기화를 시작할 수 없어요.'
+            ? "공유 준비를 마치지 못해 동기화를 시작할 수 없어요. 설정의 '버그 제보하기'로 알려 주세요."
             : '공유 준비를 확인하는 중이라 동기화를 잠시 미뤘어요. 확인이 끝나면 다시 눌러 주세요.');
+        if (phase == SharingStartupPhase.unavailable) {
+          var retries = 0;
+          final gate = liveGate!;
+          gate.retrySharingStartup = () async => retries++;
+          final retry = await SyncEngine.start(sharing: capture);
+          expect(retry.started, isFalse);
+          expect(
+            (await retry.startNotice())?.message,
+            '공유 준비를 마치지 못해 동기화를 미뤘어요. 잠시 뒤 이 앱으로 돌아오면 공유 준비를 다시 확인해요.',
+          );
+          expect(retries, 0);
+          gate.didChangeAppLifecycleState(AppLifecycleState.resumed);
+          expect(retries, 1);
+        }
         expect(openAttempts, 0);
         await provider.fetchSummary();
       });

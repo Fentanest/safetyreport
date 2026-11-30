@@ -57,9 +57,13 @@ enum SyncSharingStartupBlock {
     PersonalOnlyReason.sharingStartupWaiting,
     '공유 준비를 확인하는 중이라 동기화를 잠시 미뤘어요. 확인이 끝나면 다시 눌러 주세요.',
   ),
+  retryOnResume(
+    PersonalOnlyReason.sharingStartupUnavailable,
+    '공유 준비를 마치지 못해 동기화를 미뤘어요. 잠시 뒤 이 앱으로 돌아오면 공유 준비를 다시 확인해요.',
+  ),
   unavailable(
     PersonalOnlyReason.sharingStartupUnavailable,
-    '이 휴대폰의 공유 준비를 마치지 못해 동기화를 시작할 수 없어요.',
+    "공유 준비를 마치지 못해 동기화를 시작할 수 없어요. 설정의 '버그 제보하기'로 알려 주세요.",
   );
 
   const SyncSharingStartupBlock(this.captureReason, this.message);
