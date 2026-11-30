@@ -19,6 +19,12 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 
 /**
  * S20 device defect (DEVICE-S20-PREVIEW-E2E): `transferFenceCommunity` sent with no arguments made the plugin cast null
@@ -53,21 +59,103 @@ class PluginTransferDispatchTest {
     @After fun reset() { TransferQuarantine.processFence = false; RestartControl.port = null }
 
     /** Sends one call through the plugin handler; returns the success value or throws the decoded FlutterException. */
-    private fun invoke(method: String, arguments: Any?): Any? {
-        var reply: ByteBuffer? = null
-        var replied = false
+    private fun send(method: String, arguments: Any?): CompletableFuture<ByteBuffer?> {
+        val reply = CompletableFuture<ByteBuffer?>()
         // The codec leaves the position at the end; the engine delivers messages from position 0.
         val message = StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method, arguments)).apply { flip() }
-        handler!!.onMessage(message) {
-            reply = it; replied = true
-        }
+        handler!!.onMessage(message) { reply.complete(it) }
+        return reply
+    }
+
+    private fun receive(reply: CompletableFuture<ByteBuffer?>): Any? {
         val deadline = System.currentTimeMillis() + 10_000
-        while (!replied && System.currentTimeMillis() < deadline) {
+        while (!reply.isDone && System.currentTimeMillis() < deadline) {
             shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(5)
         }
-        assertTrue("$method replied", replied)
-        return StandardMethodCodec.INSTANCE.decodeEnvelope(reply!!.apply { rewind() })
+        assertTrue("channel replied", reply.isDone)
+        return StandardMethodCodec.INSTANCE.decodeEnvelope(reply.get()!!.apply { rewind() })
+    }
+
+    private fun invoke(method: String, arguments: Any?): Any? = receive(send(method, arguments))
+
+    @Test fun foregroundWaitDoesNotOccupyFileQueueOrFinishBeforeActualIo() {
+        val admission = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        val joined = admission.constructEngine { checkNotNull(TransferQuarantine.trackConstructingWorkerDrain()) }
+        val release = CountDownLatch(1)
+        val opened = CountDownLatch(1)
+        val io = Executors.newSingleThreadExecutor()
+        val file = java.io.File(app.cacheDir, "worker-transfer-drain")
+        val work = io.submit {
+            try {
+                java.io.RandomAccessFile(file, "rw").use {
+                    it.writeByte(1)
+                    opened.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                    it.writeByte(2)
+                    it.fd.sync()
+                }
+            } finally { joined() }
+        }
+        try {
+            assertTrue(opened.await(10, TimeUnit.SECONDS))
+            val ticket = invoke("transferFenceCommunity", null) as Map<*, *>
+            val waiting = send("transferAwaitCommunityFence", ticket)
+            admission.close() // The terminal request cannot settle the open writer.
+            assertNotNull(invoke("dbOwner", emptyMap<String, Any>()))
+            assertFalse(waiting.isDone)
+            assertEquals(false, invoke("transferCommunityOpenAllowed", null))
+            assertEquals(null, TransferQuarantine.tryAdmitWorker())
+            release.countDown()
+            work.get(10, TimeUnit.SECONDS)
+            assertEquals("ready", receive(waiting))
+            assertEquals(null, invoke("transferFenceCommunity", null))
+            assertEquals(null, TransferQuarantine.tryAdmitWorker())
+            invoke("transferReleaseCommunityFence", null)
+            checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
+        } finally {
+            release.countDown()
+            work.get(10, TimeUnit.SECONDS)
+            admission.close()
+            io.shutdown()
+            file.delete()
+        }
+    }
+
+    @Test fun waitingPriorityAndWakeStayWithTheCurrentEngineGeneration() {
+        val firstWorker = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        val secondWorker = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        val old = Any()
+        val foreground = Any()
+        val competing = Any()
+        fun fence(engine: Any) = TransferQuarantine.call(app, "transferFenceCommunity", null, engine)
+        val oldTicket = fence(old)
+        val obsolete = mutableListOf<String>()
+        TransferQuarantine.awaitCommunityFence(foreground, oldTicket, obsolete::add)
+        assertEquals(listOf("detached"), obsolete)
+        obsolete.clear()
+        TransferQuarantine.awaitCommunityFence(old, oldTicket, obsolete::add)
+        secondWorker.close()
+        assertTrue(obsolete.isEmpty())
+        TransferQuarantine.detachForeground(old, fileQueueDrained = true)
+        assertEquals(listOf("detached"), obsolete)
+        val newTicket = fence(foreground)
+        val wake = mutableListOf<String>()
+        TransferQuarantine.awaitCommunityFence(foreground, oldTicket, obsolete::add)
+        TransferQuarantine.awaitCommunityFence(foreground, newTicket, wake::add)
+        assertTrue(wake.isEmpty())
+        firstWorker.close()
+        firstWorker.close()
+        assertEquals(listOf("ready"), wake)
+        assertEquals(listOf("detached", "detached"), obsolete)
+        assertEquals(null, TransferQuarantine.tryAdmitWorker())
+        assertTrue(fence(competing) is Map<*, *>)
+        assertEquals(null, fence(foreground))
+        TransferQuarantine.detachForeground(old, fileQueueDrained = true)
+        assertTrue(TransferQuarantine.processFence)
+        TransferQuarantine.call(app, "transferReleaseCommunityFence", null, foreground)
+        TransferQuarantine.detachForeground(competing, fileQueueDrained = true)
+        checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
     }
 
     @Test fun argumentFreeTransferMethodsAcceptNoArguments() {

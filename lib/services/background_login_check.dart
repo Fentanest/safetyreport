@@ -106,28 +106,44 @@ Future<bool> runLegacyBackgroundTask(String task) async {
 const communityCampaignWakeTaskName = 'community-campaign-wake';
 
 Future<void> runFixedCommunityBackground() async {
-  WidgetsFlutterBinding.ensureInitialized();
-  DartPluginRegistrant.ensureInitialized();
   const channel = MethodChannel('com.fentanest.mysafetyreport/community_work');
-  final broker = OwnershipBroker.engine;
+  late final OwnershipBroker broker;
+  late final WorkerSession session;
+  late final String task;
   // Retries belong to sendWorkerFinish's original session progress listener.
   // A new engine cannot inherit another isolate's pending memory packet.
-  Map<String, Object?> input;
   try {
-    input = await readWorkerReady(channel);
-  } catch (_) {
-    // The sole encoder recorded the exact failed ready call. No finish proof.
+    WidgetsFlutterBinding.ensureInitialized();
+    DartPluginRegistrant.ensureInitialized();
+    final input = await readWorkerReady(channel);
+    task = input['task']?.toString() ?? 'unknown';
+    if (isRetiredCommunityWork(task)) {
+      await channel.invokeMethod<void>('entryFailed');
+      return;
+    }
+    broker = OwnershipBroker.engine;
+    registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
+    broker.observeWorkerReady(input);
+    final bound = broker.bindWorkerSession(WorkerMode.legacy);
+    // A duplicate entry observes the original, which retains its finish.
+    if (bound == null) return;
+    session = bound;
+    final binding = input['completionSession'] as Map;
+    if (await channel.invokeMethod<bool>('begin', {'sessionId': binding['sessionId']}) != true) {
+      throw StateError('worker_begin_unconfirmed');
+    }
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      channel: RuntimeDiagChannel.communityWork,
+      code: 'dispatch_exception',
+      error: error,
+    );
+    // This requests retirement. Native seals ingress and proves the drain.
+    await channel.invokeMethod<void>('entryFailed');
     return;
   }
-  final task = input['task']?.toString() ?? 'unknown';
-  // The updated native worker retires these before creating an engine. Keep
-  // this Dart compatibility entry equally inert if an old payload is injected.
-  if (isRetiredCommunityWork(task)) return;
-  registerM1fAuthProduct(openStore: openCommunityStoreForBackground);
-  broker.observeWorkerReady(input);
-  final session = broker.bindWorkerSession(WorkerMode.legacy);
-  // 같은 engine의 두 번째 호출은 관찰자다: 별도 finish를 보내지 않는다.
-  if (session == null) return;
   DispatchResult result;
   try {
     final outcome = await broker.runOwnedSource(

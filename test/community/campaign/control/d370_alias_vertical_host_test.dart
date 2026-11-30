@@ -671,7 +671,8 @@ void main() {
       var holdRefusals = 0;
       Future<Object?> Function(MethodCall)? foregroundFence;
       messenger.setMockMethodCallHandler(_files, (call) async {
-        if (call.method == 'transferFenceCommunity' && foregroundFence != null) {
+        if (const {'transferFenceCommunity', 'transferAwaitCommunityFence'}.contains(call.method) &&
+            foregroundFence != null) {
           return foregroundFence!(call);
         }
         if (call.method == 'holdExclusiveLock') lockAttempts++;
@@ -3460,9 +3461,17 @@ void main() {
                       final testedFence = Completer<void>();
                       foregroundFence = (call) async {
                         try {
+                          if (call.method == 'transferFenceCommunity') {
+                            final reply = await host.command({
+                              'op': 'storage_call', 'sessionId': frontSession,
+                              'method': call.method, 'args': <String, Object?>{},
+                            });
+                            if (!workerDrained.isCompleted) expect(reply['value'], contains('ticket'));
+                            return reply['value'];
+                          }
                           final sent = await host.command({
                             'op': 'storage_async_send', 'sessionId': frontSession,
-                            'method': call.method, 'args': <String, Object?>{},
+                            'method': call.method, 'args': call.arguments,
                           });
                           final request = {'sessionId': frontSession, 'id': sent['id']};
                           final beforeDrain = await host.command({
@@ -3477,7 +3486,7 @@ void main() {
                           testedFence.complete();
                           await workerDrained.future;
                           final reply = await host.command({'op': 'storage_async_await', ...request});
-                          expect(reply, {'value': null});
+                          expect(reply, {'value': 'ready'});
                           return reply['value'];
                         } catch (error, stack) {
                           if (!testedFence.isCompleted) testedFence.completeError(error, stack);

@@ -36,7 +36,21 @@ internal object DatabaseBridge {
     private fun kind(value:Closeable)=when(value){is DatabaseCoordinator.Connection->"connection";is DatabaseCoordinator.Write->"write";is DatabaseCoordinator.Drain->"drain";is DatabaseCoordinator.Exchange->"exchange";else->"other"}
     /** Each live owner's engine BinaryMessenger object (identity), the first-admission proof of ENGINE-ORPHAN B1. */
     private val bindings=mutableMapOf<String,Any>()
-    @Synchronized fun attach(owner:String,engineBinding:Any?=null) { attached.add(owner);engineBinding?.let { bindings[owner]=it } }
+    private val workerDrains = mutableMapOf<String, () -> Unit>()
+    @Synchronized fun attach(owner:String,engineBinding:Any?=null,workerDrained: (() -> Unit)? = null) {
+        attached.add(owner)
+        engineBinding?.let { bindings[owner]=it }
+        workerDrained?.let { workerDrains[owner] = it }
+    }
+
+    private fun checkWorkerDrained(owner: String) {
+        if (owner !in attached && held.values.none { it.owner == owner }) {
+            workerDrains.remove(owner)?.let { drained ->
+                TransferQuarantine.workerStorageReclaimed(owner)
+                drained()
+            }
+        }
+    }
     /** The engine is being destroyed. Nothing is released (no close ACK); returns how many
      * leases it leaves behind, which later Busy diagnostics report as `*_detached`. A reclaim claim it
      * held stays (its operation id is handed over to the next claimant). */
@@ -44,7 +58,10 @@ internal object DatabaseBridge {
         attached.remove(owner)
         bindings.remove(owner)
         detaching.remove(owner)
-        return held.values.count { it.owner==owner }
+        val remaining = held.values.count { it.owner==owner }
+        if (remaining != 0 && owner in workerDrains) TransferQuarantine.workerStorageOrphaned(owner)
+        checkWorkerDrained(owner)
+        return remaining
     }
     /** Engines destroyed whose detach still waits behind their queued file/DB calls ([detachAfterQueue]). */
     private val detaching=mutableSetOf<String>()
@@ -179,6 +196,7 @@ internal object DatabaseBridge {
         val leases=held.filterValues { it.owner==target && it.path==family }
         if(leases.values.none { it.value is DatabaseCoordinator.Exchange })
             for((id,h) in leases) if(h.value is DatabaseCoordinator.Drain) { h.value.close();held.remove(id);released++ }
+        checkWorkerDrained(target)
         return released
     }
     /** B2-3: hand a dead owner's exchange (drain + exchange leases) over to [claimant] instead of releasing it,
@@ -196,6 +214,7 @@ internal object DatabaseBridge {
         val drain=held[drainId] ?: throw IllegalStateException("database_no_drain")
         check(mine.size==2){"database_orphan_unprovable"}
         exchange.value.owner=claimant;drain.owner=claimant
+        checkWorkerDrained(target)
         return mapOf("drain" to drainId,"exchange" to exchange.key)
     }
     /** ENGINE-ORPHAN 3.3: report an admissible release to the gate that admitted it. A source lease
@@ -302,7 +321,7 @@ internal object DatabaseBridge {
                 }
             }
             "dbResolve" -> {
-                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null || args["controlRecoverySource"]!=null)
+                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null || args["controlRecoverySource"]!=null || owner in workerDrains)
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
             "dbConnect" -> {
@@ -311,8 +330,15 @@ internal object DatabaseBridge {
                 if(hasBootstrap && hasSource) throw IllegalStateException("database_bootstrap_unprovable")
                 if(hasSource) sourceRecord(context,args,owner)
                 else if(hasBootstrap) bootstrapRecord(context,args,owner)
-                else {val p=family(context,path().path)?:error("database_scope");val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
+                else {val p=family(context,path().path,control=owner in workerDrains)?:error("database_scope")
+                if (p.name in controlNames) {
+                    // The community connection has no personal exchange lock. Its actual helper must
+                    // still close before this worker can stop fencing the foreground's byte snapshot.
+                    add(p, Borrowed()).also { held[it]!!.tag = if (args["role"] == "activity") activityTag(args) else pendingTag(args) }
+                } else {
+                val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
                 try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) } } catch(e:Exception){connection.close();throw e}}
+                }
             }
             "dbTag" -> {val t=token();val role=args["role"] as String? ?: "handle"
                 // An open's pending tag becomes its handle tag (same helper) once the reply names the handle.
@@ -400,14 +426,16 @@ internal object DatabaseBridge {
                 check(decision.status in setOf("clean","clean_with_archive")){decision.status};null}
             "dbDrain" -> {val p=family(context,path().path)?:error("database_scope");add(p,NativeStorage.personalDatabaseCoordinator(context,p.name).beginDrain())}
             "dbExchange" -> {val t=token();add(t.path,(t.value as DatabaseCoordinator.Drain).tryExchange(),args["token"] as String)}
-            "dbWrite" -> {val t=token();add(t.path,if(args["exclusive"]==true)(t.value as DatabaseCoordinator.Connection).exclusiveWrites() else (t.value as DatabaseCoordinator.Connection).beginWrite(),args["token"] as String)}
+            "dbWrite" -> {val t=token()
+                if (t.value is Borrowed && t.parent == null && t.owner == owner && owner in workerDrains && t.bootstrap == null && t.path.name in controlNames) null
+                else add(t.path,if(args["exclusive"]==true)(t.value as DatabaseCoordinator.Connection).exclusiveWrites() else (t.value as DatabaseCoordinator.Connection).beginWrite(),args["token"] as String)}
             "dbCheck" -> {val t=token();when(val v=t.value){is DatabaseCoordinator.Connection->v.checkFor(t.path);is DatabaseCoordinator.Exchange->v.checkFor(t.path);
-                is Borrowed->check(t.bootstrap!=null && t.owner==owner){"database_check_kind"};else->error("database_check_kind")};null}
+                is Borrowed->check(t.owner==owner && (t.bootstrap!=null || (t.parent == null && t.path.name in controlNames && owner in workerDrains))){"database_check_kind"};else->error("database_check_kind")};null}
             "dbRelease" -> {val id=args["token"] as String;val t=held[id];if(t!=null){
-                if(t.recoverySource && t.owner!=owner) throw IllegalStateException("database_bootstrap_foreign")
+                if((t.recoverySource || (t.value is Borrowed && t.parent == null && t.owner in workerDrains)) && t.owner!=owner) throw IllegalStateException("database_bootstrap_foreign")
                 t.value.close();held.remove(id)
                 // The live original consumer released it after its raw body joined (ENGINE-ORPHAN 3.3.1).
-                notifyReleased(t,id)};null}
+                notifyReleased(t,id);checkWorkerDrained(t.owner)};null}
             "dbValidateFile" -> {
                 val requested=path();val roots=StoragePaths.privateRoots(context)+listOf(context.getDatabasePath(names.first()).parentFile!!)
                 val file=if(args["read"]==true)requested.canonicalFile.also { require(it.isFile) }else StoragePaths.withinAny(roots,requested)

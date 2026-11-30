@@ -2,6 +2,8 @@ package com.fentanest.community_attestation
 
 import org.json.JSONObject
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /** Original engine/worker memory binding. Its serial is shared by both native channels. */
@@ -16,7 +18,7 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         private set
     @Volatile var detached=false
         private set
-    var rootWasEverAttached=false
+    @Volatile var rootWasEverAttached=false
         private set
     internal var boundLedger:CampaignLedger?=null
         private set
@@ -173,4 +175,15 @@ internal class NativeCompletionSession private constructor(val engineId:String,v
         boundLedger?.let {l ->submit {l.v2.sourceLostDispositionFor(engineId)}}
     }
     fun releaseSerialIfTerminal() {if(scopeClosed || !rootWasEverAttached)serial.shutdown()}
+
+    /** A reclaimed DB lease may enqueue its last ledger callback after plugin detach. */
+    fun afterInputDrain(waitForShutdown: java.util.concurrent.Executor, done: () -> Unit) {
+        try {
+            submitBookkeeping(done)
+        } catch (_: RejectedExecutionException) {
+            waitForShutdown.execute {
+                if (serial.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)) done()
+            }
+        }
+    }
 }

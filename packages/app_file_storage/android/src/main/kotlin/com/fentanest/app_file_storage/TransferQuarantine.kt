@@ -8,8 +8,6 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
-import java.util.concurrent.locks.ReentrantLock
-import kotlin.concurrent.withLock
 
 /* optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248/D251) — Android side of the transferred-in decision.
  *
@@ -131,54 +129,173 @@ object TransferQuarantine {
 
     // Admission is separate from the file inspection monitor. A waiting foreground
     // entry must allow already admitted workers to finish their reads and writes.
-    private val workerAdmission = ReentrantLock()
-    private val workersDrained = workerAdmission.newCondition()
-    private var foregroundWaiters = 0
-    private var activeWorkers = 0
+    private val workerAdmission = Any()
+    private val activeWorkers = mutableSetOf<WorkerAdmission>()
+    private val constructingWorker = ThreadLocal<WorkerAdmission>()
+    private class FenceWaiter(val engine: Any, val ticket: String = UUID.randomUUID().toString()) {
+        var wake: ((String) -> Unit)? = null
+        var reclaimSeen = 0L
+    }
+    private val foregroundWaiters = mutableListOf<FenceWaiter>()
+    private var fenceOwner: Any? = null
+    private var orphanStorageRevision = 0L
+    private val orphanedStorageOwners = mutableSetOf<String>()
 
     class WorkerAdmission internal constructor() : AutoCloseable {
         private var closed = false
+        private var drains = 0
+        private var releaseStarted = false
+        private var nativeTail: ((() -> Unit) -> Unit)? = null
+
+        fun <T> constructEngine(body: () -> T): T {
+            check(constructingWorker.get() == null)
+            constructingWorker.set(this)
+            return try { body() } finally { constructingWorker.remove() }
+        }
+
+        internal fun trackDrain(): () -> Unit = synchronized(this) {
+            check(!closed)
+            drains++
+            var pending = true
+            val finished: () -> Unit = {
+                synchronized(this) {
+                    if (pending) {
+                        pending = false
+                        drains--
+                        releaseIfDrained()
+                    }
+                }
+            }
+            finished
+        }
 
         fun whileActive(action: () -> Unit) = synchronized(this) {
             if (!closed) action()
         }
 
-        override fun close() = synchronized(this) {
+        override fun close() = closeAfterNativeTail { drained -> drained() }
+
+        fun closeAfterNativeTail(waitForTail: (() -> Unit) -> Unit) = synchronized(this) {
             if (!closed) {
                 closed = true
-                workerAdmission.withLock {
-                    activeWorkers--
-                    if (activeWorkers == 0) workersDrained.signalAll()
+                nativeTail = waitForTail
+                releaseIfDrained()
+            }
+        }
+
+        private fun releaseIfDrained() {
+            if (closed && drains == 0 && !releaseStarted) {
+                releaseStarted = true
+                checkNotNull(nativeTail).invoke {
+                    if (synchronized(workerAdmission) { activeWorkers.remove(this) }) wakeForeground()
                 }
             }
         }
     }
 
+    fun trackConstructingWorkerDrain(): (() -> Unit)? = constructingWorker.get()?.trackDrain()
+
     /** Admits an actual native worker before it can create a Flutter engine. */
-    fun tryAdmitWorker(): WorkerAdmission? = workerAdmission.withLock {
-        if (foregroundWaiters != 0 || processFence) return null
-        activeWorkers++
-        WorkerAdmission()
+    fun tryAdmitWorker(): WorkerAdmission? = synchronized(workerAdmission) {
+        if (foregroundWaiters.isNotEmpty() || processFence) return null
+        WorkerAdmission().also { activeWorkers.add(it) }
     }
 
-    internal fun wakeDetachedForeground() = workerAdmission.withLock { workersDrained.signalAll() }
+    private fun ready(waiter: FenceWaiter): Boolean = activeWorkers.isEmpty() &&
+        fenceOwner == null && foregroundWaiters.firstOrNull() === waiter
 
-    private fun fenceCommunity(engine: Any?, isAttached: () -> Boolean) {
-        workerAdmission.withLock { foregroundWaiters++ }
-        try {
-            workerAdmission.withLock {
-                while (activeWorkers != 0 && isAttached()) workersDrained.await()
-            }
-            synchronized(lock) {
-                check(isAttached()) { "transfer_foreground_detached" }
-                processFence = true
-                startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
-                startupObservation = null
-                releasedObservation = null
-            }
-        } finally {
-            workerAdmission.withLock { foregroundWaiters-- }
+    private fun nextWake(waiter: FenceWaiter): String? = when {
+        ready(waiter) -> "ready"
+        foregroundWaiters.firstOrNull() === waiter && orphanedStorageOwners.isNotEmpty() &&
+            waiter.reclaimSeen != orphanStorageRevision -> {
+            waiter.reclaimSeen = orphanStorageRevision
+            "reclaim"
         }
+        else -> null
+    }
+
+    internal fun workerStorageOrphaned(owner: String) {
+        synchronized(workerAdmission) {
+            if (orphanedStorageOwners.add(owner)) orphanStorageRevision++
+        }
+        wakeForeground()
+    }
+
+    internal fun workerStorageReclaimed(owner: String) {
+        synchronized(workerAdmission) { orphanedStorageOwners.remove(owner) }
+    }
+
+    private fun wakeForeground() {
+        val wake = synchronized(workerAdmission) {
+            val head = foregroundWaiters.firstOrNull()
+            val callback = head?.wake
+            val result = if (head != null && callback != null) nextWake(head) else null
+            if (head != null && callback != null && result != null) {
+                head.wake = null
+                callback to result
+            } else {
+                null
+            }
+        }
+        wake?.let { (callback, result) -> callback(result) }
+    }
+
+    internal fun detachForeground(engine: Any, fileQueueDrained: Boolean = false) {
+        val abandoned = synchronized(workerAdmission) {
+            if (fileQueueDrained && fenceOwner === engine) fenceOwner = null // incomplete F6 stays fenced
+            foregroundWaiters.firstOrNull { it.engine === engine }?.also { foregroundWaiters.remove(it) }
+        }
+        abandoned?.wake?.invoke("detached")
+        wakeForeground()
+    }
+
+    internal fun awaitCommunityFence(engine: Any, arguments: Any?, wake: (String) -> Unit) {
+        val args = requireArgumentMap("transferAwaitCommunityFence", arguments)
+        if (args.keys != setOf("ticket") || args["ticket"] !is String) {
+            throw ChannelArgumentsInvalid("transferAwaitCommunityFence", "ticket")
+        }
+        val answer = synchronized(workerAdmission) {
+            val waiter = foregroundWaiters.firstOrNull { it.engine === engine && it.ticket == args["ticket"] }
+            if (waiter == null || waiter.wake != null) "detached"
+            else nextWake(waiter) ?: run { waiter.wake = wake; null }
+        }
+        if (answer != null) wake(answer)
+    }
+
+    private fun fenceCommunity(engine: Any?, isAttached: () -> Boolean): Any? = synchronized(lock) {
+        synchronized(workerAdmission) {
+            check(isAttached()) { "transfer_foreground_detached" }
+            val waiter = foregroundWaiters.firstOrNull { it.engine === engine }
+            val occupied = fenceOwner != null && fenceOwner !== engine
+            if (activeWorkers.isNotEmpty() || occupied ||
+                (foregroundWaiters.isNotEmpty() && foregroundWaiters.first() !== waiter)) {
+                checkNotNull(engine)
+                val pending = waiter ?: FenceWaiter(engine).also { foregroundWaiters.add(it) }
+                return mapOf("ticket" to pending.ticket)
+            }
+            if (waiter != null) foregroundWaiters.remove(waiter)
+            fenceOwner = engine
+            processFence = true
+            startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
+            startupObservation = null
+            releasedObservation = null
+            null
+        }
+    }
+
+    private fun releaseCommunityFence(engine: Any?) {
+        synchronized(lock) {
+            synchronized(workerAdmission) {
+                check(fenceOwner === engine) { "transfer_foreground_foreign" }
+                if (processFence && engine != null && startupEngine?.get() === engine) {
+                    releasedObservation = startupObservation
+                }
+                startupObservation = null
+                fenceOwner = null
+                processFence = false
+            }
+        }
+        wakeForeground()
     }
 
     /** A community family open is allowed only with no unfinished quarantine on disk and no process fence.
@@ -872,6 +989,7 @@ object TransferQuarantine {
         "transferQuarantineRecordKeys" to setOf("id", "keys"),
         "transferQuarantineComplete" to setOf("id"),
         "transferFenceCommunity" to emptySet(),
+        "transferAwaitCommunityFence" to setOf("ticket"),
         "transferReleaseCommunityFence" to emptySet(),
         "transferCommunityOpenAllowed" to emptySet(),
         "transferManifestIncarnations" to emptySet(),
@@ -910,16 +1028,12 @@ object TransferQuarantine {
                 recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null
             }
             "transferQuarantineComplete" -> { complete(context, text("id")); null }
-            "transferFenceCommunity" -> { fenceCommunity(engine, isAttached); null }
-            "transferReleaseCommunityFence" -> synchronized(lock) {
-                if (processFence && engine != null && startupEngine?.get() === engine) {
-                    releasedObservation = startupObservation
-                }
-                startupObservation = null
-                processFence = false
-                null
+            "transferFenceCommunity" -> fenceCommunity(engine, isAttached)
+            "transferReleaseCommunityFence" -> { releaseCommunityFence(engine); null }
+            "transferCommunityOpenAllowed" -> {
+                val waiting = synchronized(workerAdmission) { foregroundWaiters.any { it.engine === engine } }
+                !waiting && communityOpenAllowed(context)
             }
-            "transferCommunityOpenAllowed" -> communityOpenAllowed(context)
             "transferManifestIncarnations" -> plain(manifestIncarnationWires(context))
             else -> throw IllegalArgumentException("transfer_method")
         }

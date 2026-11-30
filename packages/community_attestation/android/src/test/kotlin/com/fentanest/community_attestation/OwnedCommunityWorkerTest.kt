@@ -29,20 +29,27 @@ class OwnedCommunityWorkerTest {
     private lateinit var db:SQLiteDatabase
     private lateinit var ledger:CampaignLedger
     private lateinit var created:Engine
+    private val engines = mutableListOf<Engine>()
     private var opens=0
     private var actualGets=0
+    private var throwOnEntry = false
     private var previousGet:(()->Unit)?=null
     @Before fun setup() {
         previousGet=CampaignControl.beforeGetForTest;CampaignControl.beforeGetForTest={actualGets++;previousGet?.invoke()}
         app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit().clear().commit()
         db=SQLiteDatabase.create(null);ledger=CampaignLedger(db,uuid(),{1000L},{1000000L})
-        CommunityBackgroundWorker.engineFactoryForTest={context ->Engine(context).also {created=it}}
+        CommunityBackgroundWorker.engineFactoryForTest={context ->Engine(context).also {created=it; engines.add(it)}}
     }
     @After fun cleanup() {
         CommunityBackgroundWorker.engineFactoryForTest=null
         CampaignControl.beforeGetForTest=previousGet
-        if(::created.isInitialized) {
-            created.control.detach();created.session.serial.shutdownNow();CampaignControl.runningWorkers.remove(created.session.engineId)
+        for (engine in engines) {
+            engine.control.detach()
+            if (!engine.session.serial.awaitTermination(5, TimeUnit.SECONDS)) {
+                engine.session.serial.shutdownNow()
+                fail("original test engine did not drain")
+            }
+            CampaignControl.runningWorkers.remove(engine.session.engineId)
         }
         db.close()
     }
@@ -74,6 +81,54 @@ class OwnedCommunityWorkerTest {
         created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
         assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
     }
+    @Test fun deadlineRetiresAnEngineThatNeverBecameReady() {
+        val (_, result) = start()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(8))
+        assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+        assertEquals(1, created.destroyed)
+        checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
+    }
+
+    @Test fun rejectedReadyRetiresWithoutInventingFinish() {
+        val (_, result) = start()
+        try {
+            created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", mapOf("foreign" to true))
+            fail("ready should refuse a foreign envelope")
+        } catch (error: FlutterException) {
+            assertEquals("Invalid", error.code)
+        }
+        assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+        assertEquals(1, created.destroyed)
+        assertFalse(created.session.rootWasEverAttached)
+        checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
+    }
+
+    @Test fun entryExceptionAndWorkManagerStopBeforeReadyBothRetireTheirOriginalEngines() {
+        throwOnEntry = true
+        val (_, failed) = start()
+        assertTrue(failed.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+        assertEquals(1, created.destroyed)
+        throwOnEntry = false
+        val (worker, _) = start()
+        worker.onStopped()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(1, created.destroyed)
+        checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
+    }
+
+    @Test fun secondColdWorkerIsAdmittedWithNoForeground() {
+        val (_, firstResult) = start()
+        val first = created
+        val (_, secondResult) = start()
+        val second = created
+        assertNotSame(first, second)
+        for ((engine, result) in listOf(second to secondResult, first to firstResult)) {
+            val ready = engine.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+            engine.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+            assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
+            assertEquals(1, engine.destroyed)
+        }
+    }
     @Test fun neverAttachedWorkerReadyAndFinishUseOneNativeSessionWithZeroControlGet() {
         val (worker,result)=start();val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
         val descriptor=ready["completionSession"] as Map<*,*>
@@ -85,6 +140,8 @@ class OwnedCommunityWorkerTest {
     }
     @Test fun legacyFinishAndStoppedWorkerNeverDestroyUntilOriginalUnusedCompletionArrives() {
         val (worker,result)=start();val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)
+        val sessionId = (ready["completionSession"] as Map<*, *>)["sessionId"]
+        created.messenger.call(CommunityBackgroundWorker.CONTROL, "begin", mapOf("sessionId" to sessionId))
         try {created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"finish",mapOf("outcome" to "executed","resourcesEnded" to true));fail()}catch(e:FlutterException){assertEquals("CompletionRequired",e.code);assertNull((e.details as Map<*,*>)["accepted"])}
         assertFalse(result.isDone);assertEquals(0,created.destroyed)
         worker.onStopped();shadowOf(Looper.getMainLooper()).idle();assertEquals(0,created.destroyed)
@@ -207,7 +264,16 @@ class OwnedCommunityWorkerTest {
         val session=CampaignControl.completionContext.get() ?: throw AssertionError("worker identity was not injected")
         val control=CampaignControlChannel(context,messenger).also {it.ledgerForTest={opens++;ledger}}
         var started=false;var destroyed=0
-        override fun start(){started=true}
+        var bodyEntered=false
+        override fun start(){started=true; if (throwOnEntry) error("fixture_entry_failed")}
+        override fun beginInputs() { bodyEntered = true }
+        override fun onEngineLoss(action: () -> Unit) { lost = action }
+        lateinit var lost: () -> Unit
+        override fun sealInputs(onlyUnused: Boolean, drained: () -> Unit): Boolean {
+            if (onlyUnused && bodyEntered) return false
+            drained()
+            return true
+        }
         override fun destroy(){messenger.lastReplyPrecededDestroy=messenger.replied;destroyed++;control.detach()}
     }
     private class Messenger:BinaryMessenger {
@@ -217,12 +283,13 @@ class OwnedCommunityWorkerTest {
         override fun send(channel:String,message:ByteBuffer?){fail()}
         override fun send(channel:String,message:ByteBuffer?,callback:BinaryMessenger.BinaryReply?){progress.receive(message,callback)}
         override fun setMessageHandler(channel:String,handler:BinaryMessenger.BinaryMessageHandler?){if(handler==null)handlers.remove(channel)else handlers[channel]=handler}
-        @Suppress("UNCHECKED_CAST") fun invoke(channel:String,method:String,args:Map<String,Any?>?):Map<String,Any?> {
+        @Suppress("UNCHECKED_CAST") fun invoke(channel:String,method:String,args:Map<String,Any?>?):Map<String,Any?> = call(channel, method, args) as Map<String,Any?>
+        fun call(channel:String,method:String,args:Map<String,Any?>?):Any? {
             progress.remember(method,args)
             val input=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,args));input.flip();val responses=LinkedBlockingQueue<ByteBuffer>();replied=false
             handlers.getValue(channel).onMessage(input) {reply ->reply!!.flip();replied=true;responses.add(reply)}
             val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
-            while(System.nanoTime()<deadline) {shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {return StandardMethodCodec.INSTANCE.decodeEnvelope(it) as Map<String,Any?>}}
+            while(System.nanoTime()<deadline) {shadowOf(Looper.getMainLooper()).idle();responses.poll(5,TimeUnit.MILLISECONDS)?.let {return StandardMethodCodec.INSTANCE.decodeEnvelope(it)}}
             throw AssertionError("native Worker reply timed out")
         }
     }

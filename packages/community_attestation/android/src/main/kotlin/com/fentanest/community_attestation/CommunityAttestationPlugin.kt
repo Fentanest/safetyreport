@@ -15,6 +15,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     private val engineId=java.util.UUID.randomUUID().toString()
     private var channel: MethodChannel? = null
     private var campaignChannel: CampaignControlChannel? = null
+    private var workerDrain: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     companion object {
         const val CHANNEL = "com.fentanest.mysafetyreport/attestation"
@@ -50,6 +51,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         app = binding.applicationContext
+        workerDrain = com.fentanest.app_file_storage.TransferQuarantine.trackConstructingWorkerDrain()
         campaignChannel = CampaignControlChannel(app, binding.binaryMessenger)
         channel = MethodChannel(binding.binaryMessenger, CHANNEL).also { it.setMethodCallHandler(this) }
         TransferDecisiveEvidence.install()
@@ -58,9 +60,15 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         // The decisive reader is process lifetime: detaching one engine must not clear it.
-        campaignChannel?.detach(); campaignChannel = null
+        val control = campaignChannel
+        val drain = workerDrain
+        control?.detach(); campaignChannel = null
+        workerDrain = null
         channel?.setMethodCallHandler(null); channel = null
-        logIo.execute { runCatching { NativeWorkLogStore.detached(engineId) } }
+        logIo.execute {
+            runCatching { NativeWorkLogStore.detached(engineId) }
+            if (drain != null && control != null) control.afterDetachDrain(drain)
+        }
     }
     override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
         if(call.method=="admitDiagnostics") {
@@ -164,10 +172,10 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<Number>("cloud_project_number")?.toLong()).toString()
                     else -> null
                 }
-                main.post { if(channel!=null) result.success(value) }
+                main.post { result.success(value) }
             } catch (e: Exception) {
                 // Never forward exception text, token, request bytes or key material.
-                main.post { if(channel!=null) result.error(if(call.method in logMethods) "work_log_unavailable" else errorCode(e), if(call.method in logMethods) "작업 로그를 처리하지 못했습니다." else "앱 증명을 준비하지 못했습니다.", null) }
+                main.post { result.error(if(call.method in logMethods) "work_log_unavailable" else errorCode(e), if(call.method in logMethods) "작업 로그를 처리하지 못했습니다." else "앱 증명을 준비하지 못했습니다.", null) }
             }
         }
     }

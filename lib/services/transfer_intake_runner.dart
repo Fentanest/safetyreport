@@ -28,6 +28,7 @@ import '../community/installation_identity_port.dart';
 import '../community/sharing_restart_state.dart';
 import 'app_storage_scope.dart';
 import 'control_bootstrap_inspection.dart';
+import 'orphan_db_recovery.dart';
 import 'sharing_restart_facts.dart';
 import 'sharing_restart_judge.dart';
 import 'sharing_restart_native.dart';
@@ -149,6 +150,7 @@ class TransferIntakeRunner {
     Future<String> Function()? communityKey,
     Future<InstallationIdentityRead> Function()? installationIdentity,
     Future<CreationRecordRead> Function()? creationRecord,
+    void Function()? onWorkerWait,
   }) : _channel =
            channel ??
            const MethodChannel('com.fentanest.app_file_storage/files'),
@@ -168,7 +170,8 @@ class TransferIntakeRunner {
        _communityKey = communityKey ?? _defaultCommunityKey,
        _installationIdentity =
            installationIdentity ?? InstallationIdentityPort.inspectExisting,
-       _creationRecord = creationRecord ?? _defaultCreationRecord;
+       _creationRecord = creationRecord ?? _defaultCreationRecord,
+       _onWorkerWait = onWorkerWait;
 
   final MethodChannel _channel;
   final FlutterSecureStorage _secure;
@@ -180,6 +183,7 @@ class TransferIntakeRunner {
   final Future<String> Function() _communityKey;
   final Future<InstallationIdentityRead> Function() _installationIdentity;
   final Future<CreationRecordRead> Function() _creationRecord;
+  final void Function()? _onWorkerWait;
 
   static Future<CreationRecordRead> _defaultCreationRecord() async =>
       creationRecordRead(await _communityPath());
@@ -277,7 +281,7 @@ class TransferIntakeRunner {
     Set<TransferFailure> failures,
   ) async {
     try {
-      await _transfer(TransferChannel.fenceCommunity);
+      await _acquireCommunityFence();
     } catch (error) {
       failures.add(TransferFailure.fenceAcquire);
       return TransferIntakeOutcome(
@@ -312,6 +316,26 @@ class TransferIntakeRunner {
       );
     }
     return outcome;
+  }
+
+  Future<void> _acquireCommunityFence() async {
+    while (true) {
+      final disposition = await _transfer(TransferChannel.fenceCommunity);
+      if (disposition == null) return;
+      if (disposition is! Map || disposition['ticket'] is! String) {
+        throw const FormatException('transfer_fence_reply');
+      }
+      final ticket = disposition['ticket'] as String;
+      _onWorkerWait?.call();
+      while (true) {
+        final wake = await _transfer(TransferChannel.awaitCommunityFence, {
+          'ticket': ticket,
+        });
+        if (wake == 'ready') break;
+        if (wake != 'reclaim') throw StateError('transfer_fence_unavailable');
+        await OrphanDbRecovery.reclaimAtEngineStart();
+      }
+    }
   }
 
   Future<TransferEvidence> _readEvidence(SharedPreferences prefs) async {

@@ -25,7 +25,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     private val engineDestroyed=AtomicBoolean(false)
     private var engine:OwnedWorkerEngine?=null
     private var completionSession:NativeCompletionSession?=null
-    private var entryMayHaveStarted=false
+    private var requestRetirement: (() -> Unit)? = null
     @Volatile private var transferAdmission: TransferQuarantine.WorkerAdmission? = null
     companion object {
         internal var recordObserverForTest:(()->Unit)?=null
@@ -156,6 +156,10 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             return@getFuture "retired-campaign"
         }
         val session=NativeCompletionSession.worker(id.toString(),task);completionSession=session
+        var ready = false
+        var entered = false
+        var stopping = false
+        var engineLost = false
         fun report(outcome:String) {
             if(!workResultSent.compareAndSet(false,true))return
             // This prefs file is part of the foreground's transfer inputs.
@@ -166,18 +170,39 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                 else->Result.success(Data.Builder().putString("outcome",outcome).build())
             })
         }
-        fun destroyConfirmed() {
+        fun destroyConfirmed(alreadyLost: Boolean = false) {
             if(!engineDestroyed.compareAndSet(false,true))return
-            engine?.let {MethodChannel(it.messenger,CONTROL).setMethodCallHandler(null);it.destroy()};engine=null
+            engine?.let {
+                MethodChannel(it.messenger,CONTROL).setMethodCallHandler(null)
+                if (!alreadyLost) it.destroy()
+            }
+            engine=null
             CampaignControl.runningWorkers.remove(session.engineId)
             val admission = transferAdmission
             transferAdmission = null
-            admission?.close()
+            admission?.closeAfterNativeTail { done -> session.afterInputDrain(CampaignControl.io, done) }
         }
+        fun retire(onlyUnused: Boolean) {
+            val original = engine
+            if (original == null) {
+                destroyConfirmed()
+                session.releaseSerialIfTerminal()
+            } else {
+                original.sealInputs(onlyUnused) { destroyConfirmed(alreadyLost = engineLost) }
+            }
+        }
+        fun stopOriginal() {
+            if (stopping) return
+            stopping = true
+            if (!session.detached && !session.serial.isShutdown) session.submit { session.stopAdmission() }
+            report("bootstrap_failed")
+            if (!session.rootWasEverAttached) retire(onlyUnused = true)
+        }
+        requestRetirement = ::stopOriginal
         fun launchEngine() {
             main.post {
                 try {
-                    if(isStopped) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
+                    if(isStopped || stopping) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
                     transferAdmission = TransferQuarantine.tryAdmitWorker()
                     if (transferAdmission == null) {
                         report("bootstrap_required")
@@ -186,10 +211,42 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                     }
                     record(applicationContext,task,id.toString(),"started")
                     CampaignControl.completionContext.set(session)
-                    val created=try {(engineFactoryForTest ?: ::FlutterOwnedWorkerEngine)(applicationContext)}finally {CampaignControl.completionContext.remove()}
+                    val created=try {
+                        checkNotNull(transferAdmission).constructEngine {
+                            (engineFactoryForTest ?: ::FlutterOwnedWorkerEngine)(applicationContext)
+                        }
+                    } finally { CampaignControl.completionContext.remove() }
                     engine=created
+                    created.onEngineLoss {
+                        if (!engineDestroyed.get()) {
+                            engineLost = true
+                            // Flutter reports real engine teardown, independent of the work result.
+                            // Keep the admission until accepted requests and detached plugin/SQLite
+                            // resources all drain. Nothing manufactures a worker finish receipt here.
+                            created.sealInputs(onlyUnused = false) {
+                                report("bootstrap_failed")
+                                destroyConfirmed(alreadyLost = true)
+                            }
+                        }
+                    }
                     CampaignControl.runningWorkers[session.engineId]=this
                     MethodChannel(created.messenger,CONTROL).setMethodCallHandler {call,reply ->
+                        if (call.method == "entryFailed") {
+                            reply.success(null)
+                            stopOriginal()
+                            return@setMethodCallHandler
+                        }
+                        if (call.method == "begin") {
+                            val expected = mapOf("sessionId" to session.sessionId)
+                            if (stopping || !ready || entered || call.arguments != expected) {
+                                reply.error("CompletionUnavailable", null, null)
+                            } else {
+                                created.beginInputs()
+                                entered = true
+                                reply.success(true)
+                            }
+                            return@setMethodCallHandler
+                        }
                         if(call.method !in setOf("ready","finish","admitDiagnostics")) {reply.notImplemented();return@setMethodCallHandler}
                         session.submit {
                             try {
@@ -213,6 +270,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                                     }
                                 }
                                 main.post {
+                                    if (call.method == "ready") ready = true
                                     reply.success(codec(value))
                                     if(call.method=="finish") {
                                         val args=call.arguments as Map<*,*>
@@ -220,27 +278,27 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                                         // engine/result alive until its fixed result is actually ACKed.
                                         session.whenCompletionResultReceived {main.post {
                                             report(args["outcome"] as String)
-                                            destroyConfirmed()
+                                            retire(onlyUnused = false)
                                         }}
                                     }
                                 }
                             }catch(e:Exception) {
                                 val code=(e as? ControlError)?.code ?: "Fault"
-                                main.post {reply.error(code,code,codec(controlV2ErrorEnvelope(code,true)))}
+                                main.post {
+                                    reply.error(code,code,codec(controlV2ErrorEnvelope(code,true)))
+                                    if (call.method == "ready" && !entered) stopOriginal()
+                                }
                             }
                         }
                     }
-                    entryMayHaveStarted=true;created.start()
+                    created.start()
                     main.postDelayed({
                         if(!session.scopeClosed) {
-                            session.submit {session.stopAdmission()}
-                            report("bootstrap_failed") // result does not end raw work or destroy the engine
+                            stopOriginal()
                         }
                     },8*60*1000L)
                 }catch(_:Exception) {
-                    report("bootstrap_failed")
-                    if(!entryMayHaveStarted && !session.rootWasEverAttached) {destroyConfirmed();session.releaseSerialIfTerminal()}
-                    // Otherwise retain the original engine/session until real completion or ProcessGone.
+                    stopOriginal()
                 }
             }
         }
@@ -255,7 +313,8 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         val session=completionSession
         if(session?.scopeClosed==true) {super.onStopped();return}
         transferAdmission?.whileActive { record(applicationContext,task,id.toString(),"interrupted") }
-        session?.let {if(!(it.detached && !it.rootWasEverAttached))it.submit {it.stopAdmission()}}
+        if (Looper.myLooper() == Looper.getMainLooper()) requestRetirement?.invoke()
+        else main.post { requestRetirement?.invoke() }
         // Neither WM stop nor engine destruction is a completion source.
         super.onStopped()
     }

@@ -38,10 +38,20 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         channel = MethodChannel(binding.binaryMessenger, "com.fentanest.app_file_storage/files")
         databaseChannels.add(channel)
         // ENGINE-ORPHAN B1: the engine's own BinaryMessenger object proves which control attachment this owner is.
-        DatabaseBridge.attach(databaseOwner, binding.binaryMessenger)
+        DatabaseBridge.attach(databaseOwner, binding.binaryMessenger, TransferQuarantine.trackConstructingWorkerDrain())
         OwnerTransferEvidence.install()
         channel.setMethodCallHandler { call, result ->
             if (call.method == "getAndroidSdkInt") { result.success(Build.VERSION.SDK_INT); return@setMethodCallHandler }
+            if (call.method == "transferAwaitCommunityFence") {
+                try {
+                    TransferQuarantine.awaitCommunityFence(binding.binaryMessenger, call.arguments) { state ->
+                        main.post { result.success(if (detached) "detached" else state) }
+                    }
+                } catch (error: ChannelArgumentsInvalid) {
+                    result.error("CHANNEL_ARGUMENTS", null, error.key)
+                }
+                return@setMethodCallHandler
+            }
             if (call.method == "beginPrivateActivity" || call.method == "endPrivateActivity") {
                 try {
                     if (call.method == "beginPrivateActivity") {
@@ -184,7 +194,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         detached = true
-        TransferQuarantine.wakeDetachedForeground()
+        TransferQuarantine.detachForeground(binding.binaryMessenger)
         databaseChannels.remove(channel)
         channel.setMethodCallHandler(null)
         ownedActivities.forEach { PrivateFiles.endActivity(it) }
@@ -195,6 +205,7 @@ class AppFileStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activi
         // behind, after any DB call it already queued, so the next Busy names the holder.
         DatabaseBridge.detachAfterQueue(worker, databaseOwner) { orphaned ->
             if (orphaned != 0) android.util.Log.i("SR_U2", "{\"v\":1,\"event\":\"dbLease\",\"stage\":\"engine_detached\",\"orphaned\":$orphaned}")
+            TransferQuarantine.detachForeground(binding.binaryMessenger, fileQueueDrained = orphaned >= 0)
         }
         worker.shutdown()
     }

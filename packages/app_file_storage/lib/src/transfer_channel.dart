@@ -9,6 +9,7 @@ abstract final class TransferChannel {
   static const quarantineRecordKeys = 'transferQuarantineRecordKeys';
   static const quarantineComplete = 'transferQuarantineComplete';
   static const fenceCommunity = 'transferFenceCommunity';
+  static const awaitCommunityFence = 'transferAwaitCommunityFence';
   static const releaseCommunityFence = 'transferReleaseCommunityFence';
   static const communityOpenAllowed = 'transferCommunityOpenAllowed';
   static const manifestIncarnations = 'transferManifestIncarnations';
@@ -35,6 +36,7 @@ abstract final class TransferChannel {
     quarantineRecordKeys: {'id', 'keys'},
     quarantineComplete: {'id'},
     fenceCommunity: {},
+    awaitCommunityFence: {'ticket'},
     releaseCommunityFence: {},
     communityOpenAllowed: {},
     manifestIncarnations: {},

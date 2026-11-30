@@ -372,6 +372,8 @@ internal class CampaignControlChannel(private val app:Context, private val messe
     private val channel=MethodChannel(messenger,"com.fentanest.mysafetyreport/campaign_control_v2")
     private val main=Handler(Looper.getMainLooper())
     @Volatile private var detached=false
+    private val detachDrain = java.util.concurrent.CompletableFuture<Unit>()
+    fun afterDetachDrain(action: () -> Unit) { detachDrain.thenRun(action) }
     private var attachment:CampaignAttachment?=null
     internal var ledgerForTest:(()->CampaignLedger)?=null
     private fun ledger()=ledgerForTest?.invoke() ?: CampaignControl.get(app)
@@ -453,6 +455,7 @@ internal class CampaignControlChannel(private val app:Context, private val messe
         completionSession.submit {
             completionSession.sealDetached()
             CampaignControl.releaseSession(messenger,completionSession)
+            completionSession.submitBookkeeping { detachDrain.complete(Unit) }
             completionSession.releaseSerialIfTerminal()
         }
     }

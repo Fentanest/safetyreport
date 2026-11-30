@@ -35,7 +35,8 @@ void main() {
 
   test('the Dart and Kotlin argument tables are the same', () {
     final kotlin = _kotlinTable();
-    expect(kotlin, hasLength(13));
+    expect(kotlin, hasLength(14));
+    expect(kotlin[TransferChannel.awaitCommunityFence], {'ticket'});
     expect(kotlin, TransferChannel.argumentKeys);
   });
 

@@ -205,7 +205,10 @@ class ControlRecoveryNativeHostFixture {
                             val plugin=com.fentanest.app_file_storage.AppFileStoragePlugin();plugin.onAttachedToEngine(binding)
                             current().storage=plugin;current().storageBinding=binding;obj("attached" to true)
                         }
-                        "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args")).also {afterStorageCall?.invoke(command.text("method"))}
+                        "storage_call"->(command.optString("sessionId").takeIf { it.isNotEmpty() }
+                            ?.let { sessions.getValue(it) } ?: current()).messenger
+                            .invokeStorage(command.text("method"),command.getJSONObject("args"))
+                            .also {afterStorageCall?.invoke(command.text("method"))}
                         "storage_async_send" -> obj("id" to sessions.getValue(command.text("sessionId")).messenger
                             .sendStorageAsync(command.text("method"), command.getJSONObject("args")))
                         "storage_async_result", "storage_async_await" -> sessions.getValue(command.text("sessionId")).messenger
