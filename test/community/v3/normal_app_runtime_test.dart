@@ -23,6 +23,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/campaign/control/control_channel.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_transport.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/status_verification.dart';
@@ -2743,14 +2744,18 @@ void main() {
   );
 
 
-  for (final (cold, writerChanged, resetPending) in [
-    (false, false, false),
-    (true, false, false),
-    (false, true, false),
-    (true, false, true),
+  for (final (cold, writerChanged, hold) in [
+    (false, false, null),
+    (true, false, null),
+    (false, true, null),
+    (true, false, 'reset pending'),
+    (true, false, 'different D'),
+    (true, false, 'recovery in progress'),
+    (true, false, 'unbound'),
+    (true, false, 'D changed at verification'),
   ]) {
     test(
-      'Android upload worker uses its own bound units (cold=$cold, writerChanged=$writerChanged, resetPending=$resetPending)',
+      'Android upload worker uses its own bound units (cold=$cold, writerChanged=$writerChanged, hold=$hold)',
       () async {
         const official = 'synthetic-official';
         const member = '901234';
@@ -2826,8 +2831,14 @@ void main() {
         });
 
         OwnershipBroker.resetEngineForTest();
+        final otherD = '40000000-0000-4000-8000-000000000009';
+        final boundD = switch (hold) {
+          'different D' => otherD,
+          'unbound' => null,
+          _ => dbUuid,
+        };
         final native = await AuthProductRestartFixture.create(
-          androidChannel: true, database: dbUuid,
+          androidChannel: true, database: boundD ?? dbUuid, bind: boundD != null,
         );
         addTearDown(native.dispose);
         final front = await native.hostCommand({'op': 'snapshot'});
@@ -2847,7 +2858,47 @@ void main() {
         SharingScope.resetForTest();
         AuthCommitFenceBindings.businessUnits = null;
         AuthCommitFenceBindings.sessionTransitions = null;
-        AuthControlWiring.invoker = native.invoke;
+        final observation = CampaignControlClient(
+          native.invoke, newRequestId: controlV2NewNonce, broker: OwnershipBroker(),
+        );
+        if (hold != null) {
+          final initial = await observation.status();
+          expect(initial.code, 'Recovering');
+          expect(initial.data['boundDbUuid'], boundD);
+        }
+        final nativeCommands = native.staged.keys.toSet();
+        int stagedDuringWorker(String command) => native.staged.entries.where(
+          (entry) =>
+              !nativeCommands.contains(entry.key) &&
+              entry.value['business'] == command,
+        ).length;
+        var changedObservation = false;
+        AuthControlWiring.invoker = (method, args) async {
+          final reply = await native.invoke(method, args);
+          if (hold == 'recovery in progress' &&
+              method == 'recoverControl' && args['action'] == 'observe') {
+            expect(reply?['state'], 'idle');
+            changedObservation = true;
+            return {
+              ...reply!,
+              'state': 'recovering',
+              'phase': 'awaiting_pending',
+              'origin': 'verified_control_only',
+              'recoveryId': controlV2NewNonce(),
+              'candidateEpoch': controlV2NewNonce(),
+              'challenge': controlV2NewNonce(),
+              'recoveryConsumerOwner': controlV2NewNonce(),
+              'sourceCheckId': controlV2NewNonce(),
+            };
+          }
+          if (hold == 'D changed at verification' && method == 'status' &&
+              !changedObservation && stagedDuringWorker('beginBootstrap') == 1) {
+            expect(reply?['code'], 'Recovering');
+            changedObservation = true;
+            return {...reply!, 'boundDbUuid': otherD};
+          }
+          return reply;
+        };
         registerM1fAuthProduct(openStore: () => throw StateError('broad bootstrap'));
         final status = statusJson(
           fingerprint: f.context['contributor_fingerprint'] as String,
@@ -2889,14 +2940,17 @@ void main() {
           legacyUnit((_) async => fail('legacy handoff entered without a native provider')),
           throwsA(isA<V3Failure>().having((e) => e.code, 'reason', 'legacy_native_execution_unavailable')),
         );
-        if (resetPending) {
+        if (hold == 'reset pending') {
           native.statusReplies.add((reply) {
             expect(reply['code'], 'Recovering');
             return {...reply, 'resetState': 'InProgress'};
           });
         }
+        final journalBefore = await f.store.db.query('source_journal');
+        final queueBefore = await f.store.db.query('v3_source_queue');
+        final receiptsBefore = await f.store.db.query('v3_client_state', where: "key GLOB 'receipt:*'");
         var protectedCalls = 0;
-        await runCommunityUploadTask(
+        final ran = await runCommunityUploadTask(
           communityPeriodicTaskName,
           openStore: () async => f.store,
           verifyGate: verify,
@@ -2939,9 +2993,9 @@ void main() {
         expect(account.statusCalls, 2);
         expect(AuthCommitFenceBindings.businessUnits, isNull);
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
-        expect(protectedCalls, resetPending ? 0 : 1);
-        expect(f.server.sent, hasLength(resetPending || writerChanged ? 0 : 1));
-        if (!resetPending && !writerChanged) {
+        expect(protectedCalls, hold == null ? 1 : 0);
+        expect(f.server.sent, hasLength(hold != null || writerChanged ? 0 : 1));
+        if (hold == null && !writerChanged) {
           final event = (f.server.sent.single['events'] as List).single as Map;
           final receipts = await f.store.db.query(
             'v3_client_state', where: 'key=?', whereArgs: ["receipt:${event['event_id']}"],
@@ -2950,13 +3004,27 @@ void main() {
           expect((jsonDecode(receipts.single['value'] as String) as Map)['_validated'], isTrue);
           expect(await f.store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
         }
-        if (resetPending || writerChanged) expect(reservations, isNotEmpty);
+        if (hold != null || writerChanged) expect(reservations, isNotEmpty);
         expect(account.requests.every((request) => !request.body.contains('"action":"connections"')), isTrue);
-        final commands = native.staged.values.map((row) => row['business']);
-        // Native opens the same existing D in a clean new process. A reset
-        // still in progress never enters the R1 readiness check.
-        expect(commands.where((method) => method == 'beginBootstrap'),
-          hasLength(cold && !resetPending ? 2 : 1));
+        expect(stagedDuringWorker('beginBootstrap'),
+          cold && (hold == null || hold == 'D changed at verification') ? 1 : 0);
+        expect(stagedDuringWorker('bootstrapDbVerified'), cold && hold == null ? 1 : 0);
+        if (hold != null) {
+          expect(ran, isFalse);
+          expect(await f.store.db.query('source_journal'), journalBefore);
+          expect(await f.store.db.query('v3_source_queue'), queueBefore);
+          expect(await f.store.db.query('v3_client_state', where: "key GLOB 'receipt:*'"), receiptsBefore);
+          final finalStatus = await observation.status();
+          expect(finalStatus.data['boundDbUuid'], boundD);
+          expect(finalStatus.code, 'Recovering');
+          final schedule = await f.store.db.query('schedule_runs');
+          expect(schedule.single['state'], 'deferred');
+          expect(schedule.single['deferred_reason'],
+            hold == 'D changed at verification' ? 'bootstrap_failed' : 'native_Recovering');
+          if (hold == 'recovery in progress' || hold == 'D changed at verification') {
+            expect(changedObservation, isTrue);
+          }
+        }
       },
       skip: Platform.environment['SR_CONTROL_RECOVERY_HOST'] == null
           ? 'requires actual Android channel host'

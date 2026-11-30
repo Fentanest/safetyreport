@@ -91,6 +91,24 @@ class _ChangingWriterAuth extends BoundWriterAuthFixture {
       const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic');
 }
 
+class _SessionArrivalAuth extends CommunityAuthService {
+  _SessionArrivalAuth({
+    required super.config,
+    required super.storage,
+    required this.afterAbsence,
+  });
+
+  final Future<void> Function() afterAbsence;
+
+  @override
+  Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async {
+    final result = await super.getAccessTokenResult(rejected: rejected);
+    expect(result.status, CommunityTokenStatus.notConnected);
+    await afterAbsence();
+    return result;
+  }
+}
+
 class CountingUploader extends CommunityUploader {
   CountingUploader(this.onRun)
     : super(sharing: AllowedSharing(),
@@ -187,6 +205,77 @@ void main() {
   );
 
   group('headless gate refresh (stale cache in the background)', () {
+    for (final state in ['strict session arrived', 'authority transitioning', 'confirmed absence']) {
+      test('notConnected is checked against $state before writing a denial', () async {
+        const secure = FlutterSecureStorage();
+        final previous = CommunityAuthService.instance;
+        final oldAvailability = CloudAvailability.shared;
+        addTearDown(() {
+          CommunityAuthService.instance = previous;
+          final activeAvailability = CloudAvailability.shared;
+          if (!identical(activeAvailability, oldAvailability)) activeAvailability?.dispose();
+          CloudAvailability.shared = oldAvailability;
+        });
+        await seedBoundWriterAuthority(store);
+        await store.setMeta('access_denial_revision_v1', '7');
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(accessRevisionKey, '7');
+        final before = await store.context();
+        final auth = _SessionArrivalAuth(
+          config: config,
+          storage: secure,
+          afterAbsence: () async {
+            if (state == 'strict session arrived') {
+              await secure.write(
+                key: CommunityAuthService.sessionKey,
+                value: jsonEncode({
+                  'user_id': 'fixture-owner',
+                  'login_instance': 'fixture-login',
+                  'access_token': 'synthetic-access',
+                  'refresh_token': 'synthetic-refresh',
+                  'expires_at': 4102444800,
+                  'state': 'active',
+                }),
+              );
+            }
+            if (state == 'authority transitioning') {
+              final logout = AuthTransitionTarget.logout();
+              await store.db.update('auth_authority', {
+                'phase': 'transitioning',
+                'pending_op_id': 'fixture-logout',
+                'transition_kind': logout.kind.name,
+                'target_descriptor': logout.descriptor,
+              });
+              final fence = AuthCommitFence(
+                store: store, dbUuid: (await store.meta('db_incarnation'))!,
+              );
+              expect((await fence.readAuthority())?.phase, AuthPhase.transitioning);
+            }
+          },
+        );
+        CommunityAuthService.instance = auth;
+        final observations = <HeadlessObservation>[];
+        final confirmed = state == 'confirmed absence';
+        expect(
+          await refreshGateHeadless(
+            store,
+            sharing: AllowedSharing(),
+            config: config,
+            client: client(() => fail('Kakao absence must be decided without HTTP')),
+            observe: observations.add,
+          ),
+          confirmed ? HeadlessGate.blocked : HeadlessGate.transient,
+        );
+        expect(observations.single.actualHttp, isFalse);
+        expect(await store.meta('access_explicit_denial_v1'), confirmed ? 'kakao_required' : isNull);
+        expect(await store.meta('access_denial_revision_v1'), confirmed ? '8' : '7');
+        expect(prefs.getString(accessRevisionKey), confirmed ? '8' : '7');
+        expect(await store.context(), confirmed
+            ? {...before!, 'state': 'inactive', 'inactive_reason': 'gate:kakao_required'}
+            : before);
+      });
+    }
+
     test('headless current server consent for a different grant or policy awaits the foreground', () async {
       for (final key in ['grant_id', 'policy_version', 'consent_text_sha256']) {
         final prior = (await store.context())!;
