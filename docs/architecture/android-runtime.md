@@ -513,7 +513,7 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
    main에서 빌드할 SHA와 같은지, 검사 13단계가 모두 성공했는지, `staging_contracts=false`로 실행했는지 확인한다.
    Preview 빌드에 사용한 검증도 SHA가 같고 결과 파일이 유효하면 정식 출시에서 재사용할 수 있다.
 3. **next-version-code**(environment: play). 검증 성공 뒤 Play 최대 versionCode에 1을 더한다.
-4. **build-aab**(self-hosted): AAB만 빌드(`SKIP_APK_BUILD=1`). versionName 은 VERSION 파일이 아니라 입력
+4. **build-aab**(자체 러너 234): AAB만 빌드(`SKIP_APK_BUILD=1`). versionName 은 VERSION 파일이 아니라 입력
    `version`을 `ANDROID_VERSION_NAME` 으로, versionCode 는 3단계 값을 `ANDROID_VERSION_CODE` 로 전달한다 —
    VERSION 파일은 아직 건드리지 않는다(6단계가 마지막에 갱신). artifact(AAB·mapping) 보관 1일.
 5. **play-production**(environment: play): Google Play **production** 트랙에 업로드(alpha 가 아니다).
@@ -591,7 +591,7 @@ Client 연결을 재개한다. 지속 알림 갱신은 `setOnlyAlertOnce(true)`�
 - 잘못된 Flutter List 원문은 앱 전용 quarantine 파일에 flush·sync·rename으로 보존한 뒤에만 원래 키를 정리한다. 해석 실패나 저장 실패는 recovery flag를 남기며 빈 큐로 완료시키지 않는다. 이 flag와 격리 자료의 복구·소유권 확인은 검증된 별도 복구 경로가 필요하다.
 - native FGS 시작은 `startForeground` 성공 receipt 이후 true다. Flutter의 작업 실행 상태와 실제 FGS 상태를 별도로 표시하고 native timeout·종료를 owner에 전달한다. 새 headless 엔진은 만들지 않는다. 서비스가 Activity 소유 엔진보다 오래 살아 동기화를 이어 간다고 가정하지 않는다.
 - 알림 builder·channel·device name은 실제 최소 API24/25에서 사용할 수 있는 분기로 나눈다. producer별 notification tag와 PendingIntent data URI를 쓰고 기존 nav5/6 매핑은 보존한다.
-- `verify.yml`/`tool/verify_refactoring.sh`는 고정 Flutter 버전·lockfile, 분석·fixture 테스트·Kotlin 단위 테스트·Android lint를 서명/패키징 전에 검사한다. 외부 fork PR은 개인 self-hosted runner에서 실행하지 않는다. 정식 mapping 보관은 90일이며 APK/AAB 보관 1일, dev 산출물 30일과 구분한다. CI를 새로 실행하거나 릴리즈를 발행했다는 뜻은 아니다.
+- `verify.yml`/`tool/verify_refactoring.sh`는 고정 Flutter 버전·lockfile, 분석·fixture 테스트·Kotlin 단위 테스트·Android lint를 서명/패키징 전에 검사한다. 외부 fork PR은 개인 self-hosted runner에서 실행하지 않는다. 정식 mapping 보관은 90일이며 APK/AAB 보관 1일, dev 산출물 30일과 구분한다. 모바일 사전 검사와 dev APK·alpha AAB·production AAB 빌드는 모두 자체 러너 234에서 실행한다. 사전 검사는 한 job 안의 두 분리된 checkout에서 병렬 실행한다. [러너 운영 절차](../../tool/ci_runner/README.md)
 
 ### 보안 저장소 미이관 설치의 확인형 복구
 

@@ -50,6 +50,9 @@ cleanup() {
   if [[ -n "$verify_lane" ]]; then
     local receipt_code=0
     verify_steps_proof_rows > "$verify_root/lane-steps.tsv" &&
+      for step in "${verify_step_names[@]}"; do
+        printf '%s\t%s\n' "$step" "${verify_step_secs[$step]:-}"
+      done > "$verify_root/lane-times.tsv" &&
       python3 tool/verify_shards.py receipt "$verify_lane" "$verify_root" "$final" > "$VERIFY_LANE_RESULT" || receipt_code=$?
     if (( final == 0 )); then final=$receipt_code; fi
   fi
@@ -83,7 +86,7 @@ if int(sys.argv[2]) not in (0, 1):
     raise SystemExit('Analyzer process failed')
 PY
 }
-if [[ "$verify_lane" != 234 ]]; then
+if [[ "$verify_lane" != extended ]]; then
   run_step analyze step_analyze
 fi
 # Gradle's settings read flutter.sdk from an ignored local file. Temporarily
@@ -125,7 +128,9 @@ run_step native-hosts "${host_build[@]}"
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
 test_args=()
-if [[ -n "$verify_lane" || "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
+if [[ -n "$verify_lane" ]]; then
+  test_args+=(--concurrency=6)
+elif [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
   test_args+=(--concurrency=4)
 fi
 # D315's receipt-source defects are run explicitly by tag, apart from the regular gate.
@@ -178,7 +183,7 @@ run_prefs_inventory() {
 # - Real Kotlin host scripts (actual Android channel / JDBC hosts built above), one at a time.
 step_host_scripts() {
 # The restore gate stages its race probes in disposable projects and checks
-# the Flutter result there. Lane 235 runs this host check for both CI lanes.
+# the Flutter result there. Lane core runs this host check for both CI lanes.
 python3 -B tool/verify_restore_regression.py --flutter "$flutter_cli"
 # Restore gate host safety checks use fake adb/manifest tools.
 python3 --version
@@ -281,7 +286,7 @@ wait_for_flutter_shards() {
   done
 }
 
-gradle_lane_235() {
+gradle_lane_core() {
   # Keep Gradle compilation out of the longest case61 shard while Python
   # host checks are already competing with Flutter for host processes.
   wait_for_flutter_shards flutter-first-host-shard-complete
@@ -290,20 +295,20 @@ gradle_lane_235() {
   run_kakao_key_gate
 }
 
-gradle_lane_234() {
+gradle_lane_extended() {
   # P2 starts many JVMs. Overlap it with the ordinary Flutter checks after
   # the host-heavy shards finish.
   wait_for_flutter_shards flutter-host-suites-complete
   run_gradle_attestation
 }
 
-flutter_lane_235() {
+flutter_lane_core() {
   run_flutter_suite
   run_dart_host_integrations
   run_int14_golden
 }
 
-flutter_lane_234() {
+flutter_lane_extended() {
   run_flutter_suite
   run_int14_golden
   run_flutter_perf
@@ -322,11 +327,11 @@ case "$verify_lane" in
     run_gradle_attestation
     run_kakao_key_gate
     ;;
-  235)
+  core)
     run_prefs_inventory
-    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_235 run_host_scripts gradle_lane_235
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_core run_host_scripts gradle_lane_core
     ;;
-  234)
-    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_234 gradle_lane_234
+  extended)
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_extended gradle_lane_extended
     ;;
 esac

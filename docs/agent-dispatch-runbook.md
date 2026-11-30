@@ -67,7 +67,7 @@
 4. 어려운 작업은 Neon이 직접 고칠 수 있다. 이유를 보고서에 적고, `opus-review-<작업>`(`claude/claude-opus-5-5`, `bypassPermissions`)을 고정 커밋·별도 worktree에서 띄워 검수받는다.
 5. 같은 오류를 구현자가 5회 고쳐도 안 되면 Neon이 한 번 직접 고치고 Opus가 검수한다. 그래도 안 되면 멈추고 총괄에게 보고한다. 총괄이 Astra에게 넘긴다.
 6. 기기 시험이 필요하면 `neon-device`에게 빌드와 SHA, 설치 방법, 점검할 부분, 통과 기준을 보낸다.
-7. 묶음 브랜치를 CI용으로 원격에 올리고(D439), CI를 직접 실행한다(D447). CI는 push만으로는 돌지 않는다. 모바일 `gh workflow run verify.yml --ref <묶음 브랜치> -f distributed_verify=true`, map `gh workflow run product-check.yml --ref <묶음 브랜치>`, auth `gh workflow run check.yml --ref <묶음 브랜치>`. 검사 워크플로가 없는 레포(ops-console 등)는 고정 커밋에서 `npm ci && npm test` 같은 그 레포의 시험 명령을 돌린다. 여러 레포를 건드렸으면 레포마다 돌린다. 결과는 그 실행의 커밋 SHA가 올린 SHA와 같은지 먼저 보고, 레포별 실행 번호와 SHA를 보고서에 적는다. 통과한 CI가 없는 SHA는 통합을 요청하지 않는다.
+7. 묶음 브랜치를 CI용으로 원격에 올리고(D439), CI를 직접 실행한다(D447). CI는 push만으로는 돌지 않는다. 모바일 `gh workflow run verify.yml --ref <묶음 브랜치>`, map `gh workflow run product-check.yml --ref <묶음 브랜치>`, auth `gh workflow run check.yml --ref <묶음 브랜치>`. 모바일 verify는 234의 한 Actions job에서 두 검사 묶음을 병렬로 실행한다. 기존 `-f distributed_verify=true` 호출도 같은 경로를 쓴다. 검사 워크플로가 없는 레포(ops-console 등)는 고정 커밋에서 `npm ci && npm test` 같은 그 레포의 시험 명령을 돌린다. 여러 레포를 건드렸으면 레포마다 돌린다. 결과는 그 실행의 커밋 SHA가 올린 SHA와 같은지 먼저 보고, 레포별 실행 번호와 SHA를 보고서에 적는다. 통과한 CI가 없는 SHA는 통합을 요청하지 않는다.
 8. 하위 작업자를 archive하고 그 작업 공간을 `archive_workspace`로 정리한 뒤(D451), worktree와 임시 파일을 지우고 보고서를 마무리해 총괄에게 알린다.
 
 **기기 전용 Neon(`neon-device`)**

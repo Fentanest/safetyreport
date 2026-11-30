@@ -19,7 +19,7 @@ jobs:
   build-dev-apk:
     if: ${{ github.ref == 'refs/heads/dev' }}
     needs: verify
-    runs-on: [self-hosted, Linux, X64, 235]
+    runs-on: [self-hosted, Linux, X64, "234"]
     permissions:
       contents: read
 

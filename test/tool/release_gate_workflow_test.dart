@@ -88,34 +88,22 @@ void main() {
     _expectGateBefore(
       '.github/workflows/verify.yml',
       'verify',
-      (s) => s.contains('bash tool/verify_refactoring.sh'),
+      (s) => s.contains('python3 tool/verify_shards.py run'),
       'verify_refactoring',
     );
   });
 
-  test('default and distributed verification use the same tool setup and preflight', () {
-    List<String> preflight(String path, String job, String verificationStep) =>
-        _steps(File(path).readAsStringSync(), job)
-            .takeWhile((step) => !step.contains(verificationStep))
-            .map((step) => step
-                .split('\n')
-                .where((line) => !line.trimLeft().startsWith('#'))
-                .join('\n')
-                .trim())
-            .toList();
-
-    final defaultSteps = preflight(
-      '.github/workflows/verify.yml', 'verify', 'Verify with pinned SDK and fixtures',
+  test('verify preflight pins Python before both local lanes', () {
+    final steps = _steps(
+      File('.github/workflows/verify.yml').readAsStringSync(), 'verify',
     );
-    final laneSteps = preflight(
-      '.github/workflows/verify-lane.yml', 'lane', 'Execute verification lane',
-    );
-    expect(laneSteps, defaultSteps);
-    final python = laneSteps.singleWhere((step) => step.contains('actions/setup-python@'));
-    expect(python, contains("python-version: '3.14'"));
-    expect(RegExp(r'^\s*if:', multiLine: true).hasMatch(python), isFalse);
-    final version = laneSteps.singleWhere((step) => step.contains('Show verification Python version'));
-    expect(version, contains('run: python3 --version'));
+    final python = _indexOf(steps, (step) => step.contains('actions/setup-python@'), 'Python setup');
+    final version = _indexOf(steps, (step) => step.contains('run: python3 --version'), 'Python version');
+    final verify = _indexOf(steps, (step) => step.contains('python3 tool/verify_shards.py run'), 'the local lanes');
+    expect(steps[python], contains("python-version: '3.14'"));
+    expect(RegExp(r'^\s*if:', multiLine: true).hasMatch(steps[python]), isFalse);
+    expect(python, lessThan(version));
+    expect(version, lessThan(verify));
   });
 
   test('the gate passes on this tree (first bind only through creation activation)', () async {
@@ -136,7 +124,7 @@ void main() {
     final step = _steps(
       workflow,
       'verify',
-    ).singleWhere((step) => step.contains('bash tool/verify_refactoring.sh'));
+    ).singleWhere((step) => step.contains('python3 tool/verify_shards.py run'));
     expect(step, contains("inputs.staging_contracts && 'true' || 'false'"));
     expect(
       step,

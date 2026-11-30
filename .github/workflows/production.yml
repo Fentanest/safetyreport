@@ -211,7 +211,7 @@ jobs:
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
           needs.next-version-code.result == 'success' &&
           (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
-    runs-on: [self-hosted, Linux, X64, 235]
+    runs-on: [self-hosted, Linux, X64, "234"]
     permissions:
       contents: read
     outputs:
