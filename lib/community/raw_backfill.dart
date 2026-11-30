@@ -401,8 +401,7 @@ class RawBackfill {
     if (marker['state'] == 'done' && !retryHolds) {
       return marker;
     }
-    // Reports newly queued by this slice: the uploader is woken once when the filling slice ends.
-    var newQueued = 0;
+    var uploadWorkChanged = false;
     try {
       final pause = await maintenance?.call();
       if (pause != null) {
@@ -545,7 +544,7 @@ class RawBackfill {
                   throw StateError('raw_event_not_created');
                 }
                 item['state'] = 'queued';
-                newQueued++;
+                uploadWorkChanged = true;
               }
               // 진행했다: run 의 연속 횟수와 이 신고의 연속 일시적 횟수를 0 으로(보류 이력은 stored 때만 지운다, D2).
               item.remove(transientAttemptsKey);
@@ -649,11 +648,6 @@ class RawBackfill {
         }
         if (marker['cursor'] >= await repo.size(run)) {
           marker.addAll({'phase': 'uploading', 'state': 'uploading'});
-        } else if (newQueued > 0) {
-          // The filling slice ends with new queued reports: wake the uploader once (CLIENT-RULES 3).
-          // When the slice moves on to the receipt stage, that stage's wake below covers it.
-          await b.wakeUpload();
-          newQueued = 0;
         }
       }
       if (marker['phase'] == 'uploading') {
@@ -707,6 +701,7 @@ class RawBackfill {
             } else if (result == 'rebind') {
               item.addAll({'state': 'pending', 'attempts': 0});
               marker.addAll({'phase': 'filling', 'cursor': 0});
+              uploadWorkChanged = true;
             } else if (result == 'retry') {
               item['attempts'] = (item['attempts'] as int) + 1;
               if (item['attempts'] >= 3) {
@@ -716,6 +711,7 @@ class RawBackfill {
               } else {
                 item['state'] = 'pending';
                 marker.addAll({'phase': 'filling', 'cursor': 0});
+                uploadWorkChanged = true;
               }
             } else {
               // 영수증이 그대로(pending 등)면 바뀐 게 없어 쓸 것도 없다.
@@ -743,11 +739,10 @@ class RawBackfill {
             : stats['holds']! > 0
             ? 'holds'
             : marker['phase'];
-        if (!complete) {
-          await b.wakeUpload();
-        }
       }
       await publish();
+      // Pending receipts are checked by the existing scheduled runs.
+      if (uploadWorkChanged) await b.wakeUpload();
       return marker;
     } on BackfillPaused catch (e) {
       int retry;
@@ -775,8 +770,8 @@ class RawBackfill {
           marker.remove('official_failure_kind');
         }
       }
-      if (newQueued > 0) await b.wakeUpload();
       await publish();
+      if (uploadWorkChanged) await b.wakeUpload();
       return marker;
     } on BackfillCancelled {
       return null;

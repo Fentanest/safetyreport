@@ -88,6 +88,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
         if (call.method !in setOf("inspectExistingInstallation", "ensureInstallationForAdoption", "readReconfirmationOriginPin", "sealOfficialAccountReconfirmation", "verifyOfficialAccountReconfirmation", "key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
             result.notImplemented(); return
         }
+        val requesterWorkId = campaignChannel?.completionSession?.runId
         (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
             try {
                 val runtime by lazy { AttestationRuntime.get(app) }
@@ -124,7 +125,8 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                     "scheduleWork" -> CommunityBackgroundWorker.schedule(app,
                         call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
-                        call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false)
+                        call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false,
+                        requesterWorkId)
                     "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
                     "cancelDiagnostics" -> {
                         val args=call.arguments

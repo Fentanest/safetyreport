@@ -37,13 +37,19 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         private const val legacyDiagnosticsRetry = "community-diagnostics-retry-v1"
         const val STATUS_TASK = "community-status-check-v3"
         private const val PREFS = "community_native_work"
+        private const val UPLOAD_WAKE = "community-upload-wake-v3"
         private val recoveryScheduling = Any()
 
         private fun scheduleRecovery(
-            manager: WorkManager, unique: String, request: OneTimeWorkRequest
+            manager: WorkManager, unique: String, request: OneTimeWorkRequest, requesterWorkId: String?
         ) = synchronized(recoveryScheduling) {
             val work = manager.getWorkInfosForUniqueWork(unique).get()
                 .filterNot { it.state.isFinished }
+            // The upload wake is already running in this engine. Explicit
+            // cloud recovery retries still need their persisted successor.
+            if (unique == UPLOAD_WAKE && work.any {
+                    it.state == WorkInfo.State.RUNNING && it.id.toString() == requesterWorkId
+                }) return@synchronized
             val running = work.any { it.state == WorkInfo.State.RUNNING }
             // Keep the existing successor. Moving its deadline on every
             // foreground retry could postpone network-constrained work forever.
@@ -108,7 +114,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             val next=runCatching {WorkManager.getInstance(context).getWorkInfosByTag(CommunityBackgroundWorker::class.java.name).get().filter {!it.state.isFinished&&it.nextScheduleTimeMillis<Long.MAX_VALUE}.minOfOrNull {it.nextScheduleTimeMillis}}.getOrNull()
             return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
-        fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean): Map<String, Any> {
+        fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean, requesterWorkId: String? = null): Map<String, Any> {
             require(!RetiredCampaignWork.isRetiredRegistration(unique,task)) { "feature_retired" }
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
@@ -133,9 +139,9 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                     val request = OneTimeWorkRequest.Builder(CommunityBackgroundWorker::class.java).setInputData(input).addTag("community-task:$task").setConstraints(constraints)
                         .setInitialDelay(effectiveDelay,TimeUnit.MILLISECONDS).setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,TimeUnit.SECONDS).build()
                     val recovery = (unique == "community-cloud-recovery-v1" && task == "community-cloud-recovery") ||
-                        (unique == "community-upload-wake-v3" && task == "community-upload-periodic")
+                        (unique == UPLOAD_WAKE && task == "community-upload-periodic")
                     if (recovery) {
-                        scheduleRecovery(manager, unique, request)
+                        scheduleRecovery(manager, unique, request, requesterWorkId)
                     } else {
                         manager.enqueueUniqueWork(unique, if(prefs.getInt("schema:$unique",0)<1 && requested==ExistingWorkPolicy.KEEP) ExistingWorkPolicy.REPLACE else requested, request).result.get()
                     }
