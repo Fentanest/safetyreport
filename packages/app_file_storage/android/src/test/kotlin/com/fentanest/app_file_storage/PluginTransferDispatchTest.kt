@@ -1,6 +1,7 @@
 package com.fentanest.app_file_storage
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.BinaryMessenger
@@ -156,6 +157,93 @@ class PluginTransferDispatchTest {
         TransferQuarantine.call(app, "transferReleaseCommunityFence", null, foreground)
         TransferQuarantine.detachForeground(competing, fileQueueDrained = true)
         checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
+    }
+
+    @Test fun lastWorkerCanReleaseBetweenTicketAndAwait() {
+        val admission = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        try {
+            val ticket = invoke("transferFenceCommunity", null) as Map<*, *>
+            admission.close()
+            assertEquals("ready", invoke("transferAwaitCommunityFence", ticket))
+        } finally {
+            admission.close()
+            assertEquals(null, invoke("transferFenceCommunity", null))
+            invoke("transferReleaseCommunityFence", null)
+        }
+    }
+
+    @Test fun lateDetachDoesNotCancelTheReplacementEnginesWaitingTicket() {
+        val admission = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        val old = Any()
+        val replacement = Any()
+        fun fence(engine: Any) = TransferQuarantine.call(app, "transferFenceCommunity", null, engine)
+        try {
+            val oldWake = mutableListOf<String>()
+            TransferQuarantine.awaitCommunityFence(old, fence(old), oldWake::add)
+            TransferQuarantine.detachForeground(old)
+            assertEquals(listOf("detached"), oldWake)
+
+            val newWake = mutableListOf<String>()
+            TransferQuarantine.awaitCommunityFence(replacement, fence(replacement), newWake::add)
+            TransferQuarantine.detachForeground(old, fileQueueDrained = true)
+            assertTrue("the old engine's file-queue callback must leave the new waiter alone", newWake.isEmpty())
+            admission.close()
+            assertEquals(listOf("ready"), newWake)
+        } finally {
+            admission.close()
+            TransferQuarantine.detachForeground(old, fileQueueDrained = true)
+            TransferQuarantine.detachForeground(replacement, fileQueueDrained = true)
+        }
+    }
+
+    @Test fun detachedWorkersDatabaseHandleMustBeClosedBeforeForegroundCanRead() {
+        val workerOwner = "transfer-drain-worker"
+        val claimant = "transfer-drain-foreground"
+        val host = "abcdef01"
+        val handle = 41
+        val database = app.getDatabasePath("community.db").canonicalFile
+        check(database.parentFile!!.isDirectory || database.parentFile!!.mkdirs())
+        val admission = checkNotNull(TransferQuarantine.tryAdmitWorker())
+        admission.constructEngine {
+            DatabaseBridge.attach(workerOwner, workerDrained = checkNotNull(TransferQuarantine.trackConstructingWorkerDrain()))
+        }
+        DatabaseBridge.attach(claimant)
+        val token = DatabaseBridge.call(app, "dbConnect", mapOf(
+            "path" to database.path, "role" to "pending", "hostId" to host, "reservation" to 1,
+        ), workerOwner) as String
+        val sql = SQLiteDatabase.openOrCreateDatabase(database, null)
+        val foreground = Any()
+        fun fence() = TransferQuarantine.call(app, "transferFenceCommunity", null, foreground)
+        val claim = DatabaseBridge.claim(database, claimant).getValue("claimId") as String
+        try {
+            DatabaseBridge.call(app, "dbTag", mapOf("token" to token, "hostId" to host, "sqliteId" to handle), workerOwner)
+            val ticket = fence() as Map<*, *>
+            val wake = mutableListOf<String>()
+            TransferQuarantine.awaitCommunityFence(foreground, ticket, wake::add)
+            assertEquals(1, DatabaseBridge.detach(workerOwner))
+            admission.close()
+            assertEquals("detached DB is eligible only for reclaim", listOf("reclaim"), wake)
+            assertEquals("the detached handle still fences the snapshot", ticket, fence())
+
+            TransferQuarantine.awaitCommunityFence(foreground, ticket, wake::add)
+            assertEquals(0, DatabaseBridge.finish(claim, workerOwner, database, host, listOf(handle + 1)))
+            assertEquals(listOf("reclaim"), wake)
+            assertTrue(sql.isOpen)
+
+            sql.close()
+            assertEquals(1, DatabaseBridge.finish(claim, workerOwner, database, host, listOf(handle)))
+            assertEquals(listOf("reclaim", "ready"), wake)
+            assertEquals(null, fence())
+        } finally {
+            sql.close()
+            DatabaseBridge.detach(workerOwner)
+            DatabaseBridge.call(app, "dbRelease", mapOf("token" to token), workerOwner)
+            DatabaseBridge.claimDone(claim, -1)
+            DatabaseBridge.detach(claimant)
+            admission.close()
+            TransferQuarantine.detachForeground(foreground, fileQueueDrained = true)
+            SQLiteDatabase.deleteDatabase(database)
+        }
     }
 
     @Test fun argumentFreeTransferMethodsAcceptNoArguments() {

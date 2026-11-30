@@ -89,6 +89,39 @@ class OwnedCommunityWorkerTest {
         checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
     }
 
+    @Test fun deadlineAndStopKeepForegroundFencedUntilTheEnteredWorkerFinishes() {
+        val (worker, result) = start()
+        val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+        val sessionId = (ready["completionSession"] as Map<*, *>)["sessionId"]
+        assertEquals(true, created.messenger.call(CommunityBackgroundWorker.CONTROL, "begin", mapOf("sessionId" to sessionId)))
+        val foreground = Any()
+        fun fence() = TransferQuarantine.call(app, "transferFenceCommunity", null, foreground)
+        val ticket = fence() as Map<*, *>
+        try {
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMinutes(8))
+            assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+            assertEquals(0, created.destroyed)
+            assertEquals("work result does not authorize a snapshot", ticket, fence())
+
+            worker.onStopped()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, created.destroyed)
+            assertEquals("WorkManager stop does not authorize a snapshot", ticket, fence())
+        } finally {
+            created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+            assertEquals(1, created.destroyed)
+            val limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            var awaiting = fence()
+            while (awaiting != null && System.nanoTime() < limit) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+                awaiting = fence()
+            }
+            assertNull("original finish and native drain release the foreground", awaiting)
+            TransferQuarantine.call(app, "transferReleaseCommunityFence", null, foreground)
+        }
+    }
+
     @Test fun rejectedReadyRetiresWithoutInventingFinish() {
         val (_, result) = start()
         try {
