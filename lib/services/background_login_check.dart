@@ -191,7 +191,10 @@ Future<String> dispatchFixedBackgroundTask(
             upload: upload,
             recoveryCheck: recoveryCheck,
           );
-          if (task == diagnosticsTaskName) return dispatch();
+          if (task == diagnosticsTaskName ||
+              task == BackgroundLoginCheck.taskName) {
+            return dispatch();
+          }
           return WorkLog.track(
             WorkCategory.schedule,
             WorkStage.schedule,

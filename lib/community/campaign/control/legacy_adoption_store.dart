@@ -120,11 +120,14 @@ String legacyAdoptionIntakeCanonical({
   });
 }
 
-// An interrupted 2.7.6 adoption must match the same reads under its exact
+// An interrupted adoption must match the same reads under its exact
 // previous catalog. Only the catalog field differs in this comparison.
 bool _matchesPreviousCatalog(String? recorded, String intake) {
   final evidence = jsonDecode(intake) as Map<String, Object?>;
   for (final hash in const [
+    '1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed',
+    '366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd',
+    '44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03',
     '755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539',
     'a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1',
     'b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee',

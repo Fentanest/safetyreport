@@ -304,14 +304,31 @@ Neutral ONLY (catalog `intakeValueRules.nativeWork`):
   CommunityBackgroundWorker, tags `community-task:<task>` and the worker class only;
 - native work logs (S2, S20 measured): `schedule/schedule` rows whose result is started, not_eligible, deferred,
   bootstrap_failed or interrupted (the status task's own run record, `background_login_check.dart:326-338`); a
-  `completed` schedule row (= executed) is a trace;
+  `completed` or `request_failed` schedule row is a trace;
 - community.db meta `last_status_work_at` = an ISO-8601 UTC timestamp (written by a v2.7.5 status run that got past
   the app-mode check, before its gate result, `background_login_check.dart:403`; a fresh install with no app mode
   returns not_eligible first, :389-393, and never writes it).
 - (S2, orchestrator decision) secure `community_pending_login_v1` present: pressing "connect Kakao" creates it
   even when the Kakao login never finishes (S20 measured); it means no consent or link.
-An `executed` outcome (gate ok = linked), any other unique name/task (upload, campaign, attestation, retry chains),
-an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
+D251 stage 1 additionally recognizes the exact personal startup producers (catalog
+`intakeValueRules.nativeWork.personalStartupWork`):
+- Each notification job (`notification-processing`, `notification-processing-recovery`) has
+  the `com.fentanest.mysafetyreport.NotificationWork` class, that class as its sole tag,
+  and the serialized empty WorkManager Data in `WorkSpec.input`.
+- `standalone-daily-login-check` has the `com.fentanest.community_attestation.CommunityBackgroundWorker`
+  class, exactly the class tag and `community-task:standaloneDailyLoginCheck`, and the
+  serialized WorkManager Data containing only `task: standaloneDailyLoginCheck`.
+  Each personal WorkSpec must have exactly one name and a present, valid, exact input BLOB.
+- The personal login definition is `fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true`
+  with a schema marker of integer 1. Its last-result object has exactly `task`, `run_id`,
+  `outcome`, and `at_ms`. It requires the matching task, a nonempty run ID, a nonnegative
+  integer time, and one of the neutral outcomes above or `executed`.
+  A registration failure requires `run_id: registration`.
+- The personal login check stays outside the shared schedule work log. Shared schedule
+  `completed`, `request_failed`, and unbound retention gaps still block fresh genesis.
+
+An `executed` outcome for the shared status or diagnostics task, any other unique name/task
+(upload, campaign, attestation, retry chains), an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
 (the D244/D246 population) would still be rejected by its own app start.
 
 (D252, user decision) A v2.7.5 user who signed in with Kakao and accepted the sharing consent but never

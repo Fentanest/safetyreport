@@ -177,7 +177,29 @@ for k in ['CS21','CS31']: assert cs[k]['serverOnlyConnectionLinkedByWriterConfli
 assert not any('user-only' in g for g in a['remainingGates'])
 # S2 round 1 (S20 measured): app-start values that are not traces; executed/completed stays a trace.
 assert any(p.startswith('community-diagnostics-next-v2:') for p in _iv['nativeWork']['workdbUniqueNamePatterns'])
-assert _iv['nativeWork']['workLogs']['traceResults']==['completed'] and 'completed' not in _iv['nativeWork']['workLogs']['neutralResults']
+nw = _iv['nativeWork']
+assert nw['workLogs']['traceResults'] == ['completed', 'request_failed']
+assert not set(nw['workLogs']['traceResults']) & set(nw['workLogs']['neutralResults'])
+personal_work = nw['personalStartupWork']
+notification = 'com.fentanest.mysafetyreport.NotificationWork'
+community = 'com.fentanest.community_attestation.CommunityBackgroundWorker'
+login = 'standaloneDailyLoginCheck'
+assert personal_work['workdb']['rows'] == [
+    dict(name=name, workerClass=notification, tags=[notification], inputData={})
+    for name in ['notification-processing', 'notification-processing-recovery']
+] + [
+    dict(name='standalone-daily-login-check', workerClass=community,
+         tags=[f'community-task:{login}', community], inputData={'task': login})
+]
+prefs = personal_work['prefs']
+assert prefs['definition:standalone-daily-login-check'] == f'fixed-entry-v1|{login}|86400000|21600000|true'
+assert type(prefs['schema:standalone-daily-login-check']) is int and prefs['schema:standalone-daily-login-check'] == 1
+last_login = prefs[f'last:{login}']
+assert last_login['fields'] == ['task', 'run_id', 'outcome', 'at_ms'] and last_login['task'] == login
+assert last_login['run_id'] == 'nonempty string' and last_login['at_ms'] == 'nonnegative integer'
+assert last_login['outcomes'] == nw['neutralRunOutcomes'] + ['executed']
+assert last_login['registrationFailure'] == nw['neutralRegistrationFailure']
+assert nw['traceRunOutcomes'] == ['executed']
 assert _iv['pendingLogin']['key']=='secure:community_pending_login_v1'
 for k in ['CS21','CS31']: assert cs[k]['acceptedWithMeasuredAppStartValues'] is True
 for k in ['CS22','CS32']: assert cs[k]['acceptedWithCompletedScheduleRowCount']==0

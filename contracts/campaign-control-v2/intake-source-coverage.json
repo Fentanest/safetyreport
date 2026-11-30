@@ -938,8 +938,8 @@
       "readKey": "activationTrace",
       "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
       "readerOwner": "Kotlin native inventory",
-      "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
-      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs",
+      "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed shared run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
+      "neutral": "empty prefs; (D251) ONLY the exact values in creationScope49.intakeValueRules.nativeWork (v2.7.5 shared startup registrations and no-op outcomes, plus exact personal startup registrations, payloads and prefs); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
@@ -977,7 +977,7 @@
       "locator": "work_logs/state.json(+bak/new),YYYY-MM-DD.jsonl:explicit sharing/attestation/task categories only",
       "readerOwner": "Kotlin native inventory",
       "positive": "actual explicit shared/attestation task/issued operation row; parse original RO,not loader-repair",
-      "neutral": "generic personal work-log rows/initialized stream headers alone not sharing evidence; unknown/unreadable domain rejects; (S2) schedule/schedule rows with result in intakeValueRules.nativeWork.workLogs.neutralResults (completed = trace)",
+      "neutral": "generic personal work-log rows/initialized stream headers alone not sharing evidence; unknown/unreadable domain rejects; (S2) schedule/schedule rows with result in intakeValueRules.nativeWork.workLogs.neutralResults (completed and request_failed are traces)",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:45",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/NativeWorkLogStore.kt:156"
@@ -1395,7 +1395,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "9a22140a859b7d8c3cdb2104fba79cf0cb16abb5821d11c15909c017ce342226",
+    "documentSha256": "bab8d92d880f222a9942bdc77b1c8eed112b3d1de28222a1ce1ef91bb20464f7",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1823,7 +1823,7 @@
         "communityMeta": {
           "last_status_work_at": "ISO-8601 UTC timestamp; written only by a status run past the app-mode check (V275 background_login_check.dart:389-393 returns not_eligible first on a fresh install); absence is not a trace"
         },
-        "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace; (S2 round 2) community-diagnostics-retry-v2 is neutral ONLY under consentedNotLinked.loginResidue.diagnosticsRetry",
+        "rule": "anything else (another unique name/task, an executed shared outcome, an unknown definition/outcome/key, a read failure) is a trace; (S2 round 2) community-diagnostics-retry-v2 is neutral ONLY under consentedNotLinked.loginResidue.diagnosticsRetry",
         "v275Sources": [
           "V275:lib/main.dart:137",
           "V275:lib/services/native_work_scheduler.dart:93",
@@ -1845,6 +1845,69 @@
         "workdbUniqueNamePatterns": [
           "community-diagnostics-next-v2:<decimal ms> (task community-diagnostics-v1, any WorkManager state; V275:...CommunityBackgroundWorker.kt:64)"
         ],
+        "personalStartupWork": {
+          "workdb": {
+            "rule": "Each WorkSpec has exactly one listed name, matching class, exact tag set and a present WorkManager Data BLOB matching the fixed serialized inputData. Missing, malformed and mismatched input is a trace.",
+            "rows": [
+              {
+                "name": "notification-processing",
+                "workerClass": "com.fentanest.mysafetyreport.NotificationWork",
+                "tags": [
+                  "com.fentanest.mysafetyreport.NotificationWork"
+                ],
+                "inputData": {}
+              },
+              {
+                "name": "notification-processing-recovery",
+                "workerClass": "com.fentanest.mysafetyreport.NotificationWork",
+                "tags": [
+                  "com.fentanest.mysafetyreport.NotificationWork"
+                ],
+                "inputData": {}
+              },
+              {
+                "name": "standalone-daily-login-check",
+                "workerClass": "com.fentanest.community_attestation.CommunityBackgroundWorker",
+                "tags": [
+                  "community-task:standaloneDailyLoginCheck",
+                  "com.fentanest.community_attestation.CommunityBackgroundWorker"
+                ],
+                "inputData": {
+                  "task": "standaloneDailyLoginCheck"
+                }
+              }
+            ]
+          },
+          "prefs": {
+            "definition:standalone-daily-login-check": "fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true",
+            "schema:standalone-daily-login-check": 1,
+            "last:standaloneDailyLoginCheck": {
+              "fields": [
+                "task",
+                "run_id",
+                "outcome",
+                "at_ms"
+              ],
+              "task": "standaloneDailyLoginCheck",
+              "run_id": "nonempty string",
+              "at_ms": "nonnegative integer",
+              "outcomes": [
+                "started",
+                "deferred",
+                "not_eligible",
+                "bootstrap_required",
+                "bootstrap_failed",
+                "interrupted",
+                "executed"
+              ],
+              "registrationFailure": {
+                "run_id": "registration",
+                "outcome": "schedule_registration_failed"
+              }
+            }
+          },
+          "workLogs": "The private login check runs outside shared schedule tracking. Existing completed and request_failed rows and unbound retention gaps remain rejecting."
+        },
         "workLogs": {
           "category": "schedule",
           "stage": "schedule",
@@ -1856,7 +1919,8 @@
             "interrupted"
           ],
           "traceResults": [
-            "completed"
+            "completed",
+            "request_failed"
           ],
           "v275Sources": [
             "V275:lib/services/background_login_check.dart:326",
@@ -2097,7 +2161,7 @@
           "workLogOwner": {
             "source": "native.shared_work",
             "with": "owner = the authAuthority owner_id",
-            "exact": "schedule/schedule rows with the neutral results of nativeWork.workLogs whose owner is that account (NativeWorkLogStore.kt:278) instead of unbound; completed stays a trace"
+            "exact": "schedule/schedule rows with the neutral results of nativeWork.workLogs whose owner is that account (NativeWorkLogStore.kt:278) instead of unbound; completed and request_failed stay traces"
           },
           "controlRows": {
             "source": "native.original_control_rows",
