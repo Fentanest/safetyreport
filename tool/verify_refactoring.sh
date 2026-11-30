@@ -9,9 +9,10 @@ source tool/verify_steps.sh
 verify_steps_declare pub-get analyze native-hosts flutter-test flutter-test-perf prefs-inventory host-scripts \
   dart-host-integrations int14-golden gradle-app gradle-file-storage gradle-attestation kakao-key-gate
 verify_lane=${VERIFY_LANE:-}
+verify_worktrees=${VERIFY_LANE_WORKTREES:-}
 if [[ -n "$verify_lane" ]]; then
-  if [[ -z "${VERIFY_LANE_RESULT:-}" || -n "${VERIFY_REUSE_PROOF:-}" ]]; then
-    echo 'Verification lanes require VERIFY_LANE_RESULT and cannot publish a reuse proof.' >&2
+  if [[ -z "$verify_worktrees" || -z "${VERIFY_LANE_RESULT:-}" || -n "${VERIFY_REUSE_PROOF:-}" ]]; then
+    echo 'Verification lanes require isolated worktrees and a local receipt.' >&2
     exit 2
   fi
   if [[ "$(git rev-parse HEAD)" != "${GITHUB_SHA:-}" ]]; then
@@ -21,6 +22,7 @@ if [[ -n "$verify_lane" ]]; then
   declared_steps=$(python3 tool/verify_shards.py steps "$verify_lane")
   mapfile -t lane_steps <<< "$declared_steps"
   verify_steps_declare "${lane_steps[@]}"
+  flutter_shards=$(python3 tool/verify_shards.py flutter-shards "$verify_lane")
 fi
 # SDK 36 Robolectric tests need Java 21+, independently of the JVM 17 bytecode target.
 # Respect an explicit JAVA_HOME: fail rather than silently replacing an incompatible JDK.
@@ -66,7 +68,17 @@ cleanup() {
 trap cleanup EXIT
 trap 'verify_steps_on_signal TERM 143' TERM
 trap 'verify_steps_on_signal INT 130' INT
-run_step pub-get "$flutter_cli" pub get --enforce-lockfile
+step_pub_get() {
+  "$flutter_cli" pub get --enforce-lockfile
+  if [[ -n "$verify_lane" ]]; then
+    local total index
+    while read -r total index; do
+      (cd "$verify_worktrees/flutter-$index"; "$flutter_cli" pub get --offline --enforce-lockfile)
+    done <<< "$flutter_shards"
+    (cd "$verify_worktrees/$verify_lane-int14"; "$flutter_cli" pub get --offline --enforce-lockfile)
+  fi
+}
+run_step pub-get step_pub_get
 step_analyze() {
 analyze_exit=0
 "$flutter_cli" analyze --no-pub > "$verify_root/analyze.log" 2>&1 || analyze_exit=$?
@@ -128,9 +140,7 @@ run_step native-hosts "${host_build[@]}"
 export SR_CONTROL_V2_HOST="$PWD/.agent-runs/control-v2-host/campaign-v2-host"
 export SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host"
 test_args=()
-if [[ -n "$verify_lane" ]]; then
-  test_args+=(--concurrency=6)
-elif [[ "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
+if [[ -z "$verify_lane" && "${VERIFY_STAGING_CONTRACTS:-false}" == true ]]; then
   test_args+=(--concurrency=4)
 fi
 # D315's receipt-source defects are run explicitly by tag, apart from the regular gate.
@@ -147,25 +157,37 @@ step_flutter_test() {
     return
   fi
   local suites="$verify_root/flutter-files" expected="$verify_root/flutter-expected"
-  local heavy="$verify_root/flutter-heavy" shards="$verify_root/flutter-shards"
-  local paths=() heavy_paths=() total index
+  local heavy="$verify_root/flutter-heavy"
+  local paths=() heavy_paths=() pids=() total index pid code=0
   python3 tool/verify_shards.py flutter-files "$verify_lane" --sharded > "$heavy"
-  python3 tool/verify_shards.py flutter-shards "$verify_lane" > "$shards"
   mapfile -d '' -t heavy_paths < "$heavy"
   while read -r total index; do
-    echo "== Flutter host suites shard $index of $total (zero-based)"
-    flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$heavy" --no-pub \
-      "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
-    touch "$verify_root/flutter-first-host-shard-complete"
-  done < "$shards"
-  touch "$verify_root/flutter-host-suites-complete"
+    (
+      cd "$verify_worktrees/flutter-$index"
+      echo "== Flutter host suites shard $index of $total (zero-based)"
+      local report="$verify_root/flutter-shard-$index.json"
+      flutter_test_checked "$report" --suite-list "$heavy" --no-pub --concurrency=1 \
+        "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
+      touch "$report.complete"
+    ) &
+    pids+=("$!")
+  done <<< "$flutter_shards"
 
-  echo '== Flutter unsharded suites'
-  python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
-  mapfile -d '' -t paths < "$suites"
-  "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
-    expected-loaded "$suites" "${excluded_tags[@]}" > "$expected"
-  flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$expected" --no-pub "${test_args[@]}" "${paths[@]}"
+  (
+    echo '== Flutter unsharded suites'
+    python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
+    mapfile -d '' -t paths < "$suites"
+    "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
+      expected-loaded "$suites" "${excluded_tags[@]}" > "$expected"
+    flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$expected" --no-pub \
+      --concurrency=8 "${test_args[@]}" "${paths[@]}"
+    touch "$verify_root/flutter-test.json.complete"
+  ) &
+  pids+=("$!")
+  for pid in "${pids[@]}"; do
+    wait "$pid" || code=$?
+  done
+  return "$code"
 }
 step_flutter_perf() {
   local suites="$verify_root/perf-files"
@@ -194,6 +216,12 @@ for host_test in test/native/android_campaign_host/test_*.py; do
 done
 }
 run_flutter_suite() {
+  if [[ -n "$verify_lane" ]]; then
+    local total index
+    while read -r total index; do
+      verify_watch_extra+=("$verify_root/flutter-shard-$index.json")
+    done <<< "$flutter_shards"
+  fi
   run_step_watched flutter-test "$verify_root/flutter-test.json" step_flutter_test
 }
 run_flutter_perf() {
@@ -279,39 +307,21 @@ run_kakao_key_gate() {
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
   run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
 }
-wait_for_flutter_shards() {
-  local completed=$1
-  until [[ -f "$verify_root/$completed" || -f "$verify_parallel_dir/stop" ]]; do
-    sleep 1
-  done
-}
-
 gradle_lane_core() {
-  # Keep Gradle compilation out of the longest case61 shard while Python
-  # host checks are already competing with Flutter for host processes.
-  wait_for_flutter_shards flutter-first-host-shard-complete
+  # The longest Gradle step can start as soon as the native hosts exist.
+  run_gradle_attestation
   run_gradle_build_checks
-  run_gradle_attestation
   run_kakao_key_gate
-}
-
-gradle_lane_extended() {
-  # P2 starts many JVMs. Overlap it with the ordinary Flutter checks after
-  # the host-heavy shards finish.
-  wait_for_flutter_shards flutter-host-suites-complete
-  run_gradle_attestation
 }
 
 flutter_lane_core() {
   run_flutter_suite
   run_dart_host_integrations
-  run_int14_golden
 }
 
-flutter_lane_extended() {
-  run_flutter_suite
+int14_lane() {
+  cd "$verify_worktrees/$verify_lane-int14"
   run_int14_golden
-  run_flutter_perf
 }
 
 case "$verify_lane" in
@@ -329,9 +339,12 @@ case "$verify_lane" in
     ;;
   core)
     run_prefs_inventory
-    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_core run_host_scripts gradle_lane_core
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_core run_host_scripts gradle_lane_core int14_lane
     ;;
   extended)
-    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_extended gradle_lane_extended
+    run_parallel_lanes "$verify_root/integration-lanes" run_flutter_suite run_gradle_attestation int14_lane
+    # Wall-time assertions run after both lanes have finished their other tests.
+    until [[ -e "$verify_worktrees/core.done" ]]; do sleep 1; done
+    run_flutter_perf
     ;;
 esac

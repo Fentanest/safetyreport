@@ -31,8 +31,9 @@ declare -A verify_step_code=()
 declare -A verify_step_stall=()
 declare -A verify_step_secs=()
 verify_current_step=""
-verify_watch_pid=""
+verify_watch_pids=()
 verify_watch_file=""
+verify_watch_extra=()
 verify_stall_marks=""
 verify_steps_root=${verify_steps_root:-$PWD}
 verify_parallel_dir=""
@@ -77,9 +78,15 @@ run_step() {
     else
       verify_stall_marks=$(mktemp -t verify-stall-marks-XXXXXX)
     fi
-    verify_stall_watch "$name" "$verify_watch_file" "$owner" &
-    verify_watch_pid=$!
+    local file label
+    for file in "$verify_watch_file" "${verify_watch_extra[@]}"; do
+      label=$name
+      if [[ "$file" != "$verify_watch_file" ]]; then label=${file##*/}; label=${label%.json}; fi
+      verify_stall_watch "$label" "$file" "$owner" &
+      verify_watch_pids+=("$!")
+    done
     verify_watch_file=""
+    verify_watch_extra=()
   fi
   local code=0
   # Not in an `||`/`if` context: bash would switch `set -e` off inside the step. The subshell keeps it on.
@@ -235,6 +242,7 @@ verify_stall_watch() {
   since=$SECONDS
   while kill -0 "$owner" 2>/dev/null && (( dumps < 3 )); do
     sleep "$poll"
+    [[ ! -e "$file.complete" ]] || return 0
     size=$(stat -c %s "$file" 2>/dev/null || echo 0)
     if [[ "$size" != "$last" ]]; then last=$size; since=$SECONDS; continue; fi
     if (( SECONDS - since >= limit )); then
@@ -248,12 +256,12 @@ verify_stall_watch() {
 verify_stall_stop() {
   # Stops the watcher of the step that just ended and records STALL_DUMPED(folders) if it wrote any.
   local name=$1
-  [[ -n "$verify_watch_pid" ]] || return 0
-  kill "$verify_watch_pid" 2>/dev/null || true
+  (( ${#verify_watch_pids[@]} )) || return 0
+  kill "${verify_watch_pids[@]}" 2>/dev/null || true
   # Its own status (143 after the kill) is not the step's. Without `|| true`, `set -e` ended verify here with 143
   # and the EXIT trap printed a FAIL row for a step that had passed.
-  wait "$verify_watch_pid" 2>/dev/null || true
-  verify_watch_pid=""
+  wait "${verify_watch_pids[@]}" 2>/dev/null || true
+  verify_watch_pids=()
   if [[ -s "$verify_stall_marks" ]]; then
     verify_step_stall[$name]="STALL_DUMPED($(paste -sd, "$verify_stall_marks"))"
   fi

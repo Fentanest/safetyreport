@@ -17,15 +17,14 @@ from check_int14_golden_run import EXPECTED_NOT_RUN
 from verify_run_reuse import STEPS
 
 LANES = ('core', 'extended')
-# Keep the two longest case61 actions (683s and 633s at 2a91c98c4) on
-# separate lanes. Lane extended also takes a short quarter because core owns
-# the Python host, app Gradle and Dart integration stages.
-FLUTTER_SHARD_COUNT = 4
-FLUTTER_SHARD_INDICES = {'core': (0, 3), 'extended': (1, 2)}
+# Each slice has its own checkout and runs concurrently. List the sharing
+# restart suite first because it contains the longest individual cases.
+FLUTTER_SHARD_COUNT = 6
+FLUTTER_SHARD_INDICES = {'core': (0, 2, 4), 'extended': (1, 3, 5)}
 SHARDED_FLUTTER_FILES = (
-    'community/campaign/control/d370_alias_vertical_host_test.dart',
-    'native/android_campaign_host/dart_recovery_golden_test.dart',
     'native/android_campaign_host/dart_sharing_restart_golden_test.dart',
+    'native/android_campaign_host/dart_recovery_golden_test.dart',
+    'community/campaign/control/d370_alias_vertical_host_test.dart',
 )
 SHARED_STEPS = {
     'pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation',
@@ -277,27 +276,33 @@ def run_local_lanes():
         env = os.environ.copy()
         proof_path = env.pop('VERIFY_REUSE_PROOF', None)
         stall_dir = Path(env.get('VERIFY_STALL_DIR') or root / '.agent-runs/verify-stalls').resolve()
-        env['GRADLE_OPTS'] = f"{env.get('GRADLE_OPTS', '')} -Dorg.gradle.workers.max=6"
+        env['GRADLE_OPTS'] = f"{env.get('GRADLE_OPTS', '')} -Dorg.gradle.workers.max=4"
         try:
-            for lane in LANES:
+            names = [*LANES, *(f'flutter-{index}' for index in range(FLUTTER_SHARD_COUNT)),
+                     *(f'{lane}-int14' for lane in LANES)]
+            for name in names:
                 if interrupted:
                     return 128 + interrupted
-                worktree = scratch / lane
+                worktree = scratch / name
                 subprocess.run(['git', 'worktree', 'add', '--quiet', '--detach',
                                 str(worktree), identity[3]], check=True)
                 worktrees.append(worktree)
-            for lane, worktree in zip(LANES, worktrees):
+            for lane in LANES:
                 if interrupted:
                     return 128 + interrupted
                 children[lane] = subprocess.Popen(
-                    ['bash', 'tool/verify_refactoring.sh'], cwd=worktree, start_new_session=True,
+                    ['bash', 'tool/verify_refactoring.sh'], cwd=scratch / lane, start_new_session=True,
                     env={**env, 'VERIFY_LANE': lane,
                          'VERIFY_LANE_RESULT': str(scratch / f'{lane}.json'),
+                         'VERIFY_LANE_WORKTREES': str(scratch),
                          'VERIFY_STALL_DIR': str(stall_dir / lane)},
                 )
                 if interrupted:
                     stop(interrupted)
-            codes = {lane: child.wait() for lane, child in children.items()}
+            codes = {}
+            for lane, child in children.items():
+                codes[lane] = child.wait()
+                (scratch / f'{lane}.done').touch()
             receipts = {lane: json.loads(path.read_text()) for lane in LANES
                         if (path := scratch / f'{lane}.json').is_file()}
         finally:

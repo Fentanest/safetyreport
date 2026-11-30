@@ -68,7 +68,7 @@ better0101 ALL=(root) NOPASSWD: /usr/bin/python3 -I /usr/local/libexec/safetyrep
 
 ## 워크플로 job별 임시 디렉터리
 
-234의 verify, dev APK, alpha·production AAB job은 checkout 직후 `<runner work>/sr-ci-scratch/job-…`를 만든다. GitHub가 job 경계마다 비우는 `RUNNER_TEMP`와 같은 상위 디렉터리에 두므로 중단 잔재에는 다음 job의 보호 검사를 적용할 수 있다. verify는 그 안에 같은 SHA의 worktree 두 개를 만들고 기존 Flutter 4개 shard, INT14, Gradle 테스트를 나눠 실행한다. 두 묶음의 작업 디렉터리와 산출물은 분리하며 Git 객체·태그와 의존성 캐시는 공유한다. 묶음별 Flutter 동시성은 6이고 Gradle worker 상한은 6이다. 기존 Flutter perf와 호스트 통합 시험은 동시성 1을 유지한다. job 로그에는 묶음별 시간과 통합 13단계 결과가 남는다.
+234의 verify, dev APK, alpha·production AAB job은 checkout 직후 `<runner work>/sr-ci-scratch/job-…`를 만든다. GitHub가 job 경계마다 비우는 `RUNNER_TEMP`와 같은 상위 디렉터리에 두므로 중단 잔재에는 다음 job의 보호 검사를 적용할 수 있다. verify는 같은 SHA에서 두 기본 worktree, Flutter 호스트 시험 6개 shard 전용 worktree, INT14 두 worktree를 준비한다. 기본 worktree의 일반 Flutter 시험은 묶음당 동시성 8, 호스트 shard는 묶음당 동시성 1로 여섯 개가 함께 돈다. 네이티브 호스트가 준비되면 Flutter, INT14, Gradle과 호스트 스크립트가 시작한다. Gradle worker는 묶음당 4다. 성능 시험은 두 묶음의 다른 작업이 끝난 뒤 동시성 1로 실행한다. Git 객체·태그와 의존성 캐시는 공유한다. job 로그는 묶음별 시간, 통합 13단계 결과, 60초 단위 CPU 사용률과 메모리·디스크 최저 여유를 남긴다.
 
 Flutter·Dart·셸은 `TMPDIR`, SQLite는 `SQLITE_TMPDIR`, JVM은 `JAVA_TOOL_OPTIONS`의 `java.io.tmpdir`를 사용한다. Gradle은 필요할 때 그 실행에서만 쓰는 daemon을 띄우고, Kotlin 컴파일은 Gradle 프로세스에서 실행한다. 자식 JVM을 의도적으로 종료하는 시험은 job 디렉터리 아래에 전용 하위 폴더를 만들고 자식이 종료되면 정리한다.
 

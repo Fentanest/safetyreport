@@ -591,7 +591,7 @@ Client 연결을 재개한다. 지속 알림 갱신은 `setOnlyAlertOnce(true)`�
 - 잘못된 Flutter List 원문은 앱 전용 quarantine 파일에 flush·sync·rename으로 보존한 뒤에만 원래 키를 정리한다. 해석 실패나 저장 실패는 recovery flag를 남기며 빈 큐로 완료시키지 않는다. 이 flag와 격리 자료의 복구·소유권 확인은 검증된 별도 복구 경로가 필요하다.
 - native FGS 시작은 `startForeground` 성공 receipt 이후 true다. Flutter의 작업 실행 상태와 실제 FGS 상태를 별도로 표시하고 native timeout·종료를 owner에 전달한다. 새 headless 엔진은 만들지 않는다. 서비스가 Activity 소유 엔진보다 오래 살아 동기화를 이어 간다고 가정하지 않는다.
 - 알림 builder·channel·device name은 실제 최소 API24/25에서 사용할 수 있는 분기로 나눈다. producer별 notification tag와 PendingIntent data URI를 쓰고 기존 nav5/6 매핑은 보존한다.
-- `verify.yml`/`tool/verify_refactoring.sh`는 고정 Flutter 버전·lockfile, 분석·fixture 테스트·Kotlin 단위 테스트·Android lint를 서명/패키징 전에 검사한다. 외부 fork PR은 개인 self-hosted runner에서 실행하지 않는다. 정식 mapping 보관은 90일이며 APK/AAB 보관 1일, dev 산출물 30일과 구분한다. 모바일 사전 검사와 dev APK·alpha AAB·production AAB 빌드는 모두 자체 러너 234에서 실행한다. 사전 검사는 한 job 안의 두 분리된 checkout에서 병렬 실행한다. [러너 운영 절차](../../tool/ci_runner/README.md)
+- `verify.yml`/`tool/verify_refactoring.sh`는 고정 Flutter 버전·lockfile, 분석·fixture 테스트·Kotlin 단위 테스트·Android lint를 서명/패키징 전에 검사한다. 외부 fork PR은 개인 self-hosted runner에서 실행하지 않는다. 정식 mapping 보관은 90일이며 APK/AAB 보관 1일, dev 산출물 30일과 구분한다. 모바일 사전 검사와 dev APK·alpha AAB·production AAB 빌드는 모두 자체 러너 234에서 실행한다. 사전 검사는 한 job 안에서 병렬 실행하고, 동시에 실행하는 Flutter 프로세스는 별도 checkout을 쓴다. [러너 운영 절차](../../tool/ci_runner/README.md)
 
 ### 보안 저장소 미이관 설치의 확인형 복구
 

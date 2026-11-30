@@ -281,7 +281,7 @@ run_step last true
       };
   const watchedSteps = 'run_step first true\n'
       'run_step_watched middle "\${_tmpPath}/r.json" flutter_test_checked "\${_tmpPath}/r.json" --no-pub\n'
-      'echo "jobs_after=\$(jobs -p | wc -l) watch_pid=[\${verify_watch_pid}]"\n'
+      'echo "jobs_after=\$(jobs -p | wc -l) watchers=\${#verify_watch_pids[@]}"\n'
       'run_step last true';
   String steps() => watchedSteps.replaceAll(r'${_tmpPath}', _tmp.path);
   List<Directory> dumps() {
@@ -295,7 +295,7 @@ run_step last true
     expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
-    expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
+    expect(r.stdout, contains('jobs_after=0 watchers=0'), reason: 'the watcher is gone after the step');
     final d = dumps();
     expect(d, isNotEmpty);
     final first = d.first.path;
@@ -308,6 +308,32 @@ run_step last true
     expect(names.where((n) => n.startsWith('fd-')), isNotEmpty, reason: '$names');
     final threads = names.firstWhere((n) => n.startsWith('threads-'));
     expect(File('$first/$threads').readAsStringSync(), contains('flutter_tester'));
+  });
+
+  test('a quiet shard still dumps while another reporter makes progress', () async {
+    final script = r'''
+run_step first true
+verify_watch_extra=("$LANE_TEST_DIR/flutter-shard-0.json")
+progress() {
+  : > "$LANE_TEST_DIR/flutter-shard-0.json"
+  for i in {1..8}; do
+    echo "$i" >> "$LANE_TEST_DIR/active.json"
+    sleep .4
+  done
+  touch "$LANE_TEST_DIR/flutter-shard-0.json.complete"
+}
+run_step_watched middle "$LANE_TEST_DIR/active.json" progress
+run_step last true
+''';
+    final r = await _run(script, env: {
+      ...stallEnv('stall-then-pass'),
+      'LANE_TEST_DIR': _tmp.path,
+    });
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), contains('STALL_DUMPED('));
+    expect(dumps(), isNotEmpty);
+    expect(dumps().map((dir) => dir.uri.pathSegments.where((s) => s.isNotEmpty).last),
+        everyElement(startsWith('flutter-shard-0-')));
   });
 
   test('a stalled step that fails keeps its exit code and FAIL; later steps stay NOT_RUN', () async {
@@ -432,7 +458,7 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
   });
 
   test('local lanes preserve the stage plan and use identical Flutter filters', () async {
-    final root = Directory('${_tmp.path}/verify-distributed');
+    final root = Directory('${_tmp.path}/verify-parallel');
     File fixture(String path, String text) => File('${root.path}/$path')
       ..createSync(recursive: true)
       ..writeAsStringSync(text);
@@ -470,7 +496,8 @@ fixture_step() {
   if [[ "$stage" == "$FIXTURE_FAIL" ]]; then return 9; fi
   case "$stage" in
     gradle-*|kakao-key-gate) group=gradle ;;
-    flutter-*|dart-host-integrations|int14-golden) group=flutter ;;
+    flutter-*|dart-host-integrations) group=flutter ;;
+    int14-golden) [[ "${PWD##*/}" == "$VERIFY_LANE-int14" ]] || return 11 ;;
   esac
   if [[ -n "$group" ]]; then
     mkdir "$FIXTURE_EVENTS.$group" || return 10
@@ -481,18 +508,27 @@ fixture_step() {
   if [[ "$stage" == flutter-test ]]; then "$@"; fi
 }
 flutter_test_checked() {
-  local filter="" index="" total=""
+  local filter="" index="" total="" concurrency=""
   while (( $# )); do
     case "$1" in
       --exclude-tags=*) filter=${1#--exclude-tags=} ;;
       --total-shards) total=$2; shift ;;
       --shard-index) index=$2; shift ;;
+      --concurrency=*) concurrency=${1#--concurrency=} ;;
     esac
     shift
   done
-  printf '%s\t%s\t%s\n' "$filter" "$total" "$index" >> "$FIXTURE_FILTERS"
+  printf '%s\t%s\t%s\t%s\n' "$filter" "$total" "$index" "$concurrency" >> "$FIXTURE_FILTERS"
   if [[ -n "$index" ]]; then
+    [[ "${PWD##*/}" == "flutter-$index" ]] || return 12
     printf '@shard-%s\n' "$index" >> "$FIXTURE_EVENTS"
+    touch "$VERIFY_LANE_WORKTREES/flutter-$index.ready"
+    # Each shard must start while the others are still running.
+    for attempt in {1..100}; do
+      if (( $(find "$VERIFY_LANE_WORKTREES" -name 'flutter-*.ready' | wc -l) == 3 )); then break; fi
+      sleep .02
+    done
+    (( attempt < 100 )) || return 13
     if [[ "$FIXTURE_FAIL" == flutter-host-shard ]]; then return 9; fi
   fi
 }
@@ -512,6 +548,11 @@ flutter_test_checked() {
           final receipt = File('${root.path}/receipt-$id');
           final events = File('${root.path}/events-$id');
           final filters = File('${root.path}/filters-$id');
+          final worktrees = '${root.path}/worktrees-$id';
+          for (final name in ['core-int14', 'extended-int14', for (var i = 0; i < 6; i++) 'flutter-$i']) {
+            Directory('$worktrees/$name').createSync(recursive: true);
+          }
+          File('$worktrees/core.done').createSync();
           final result = await Process.run(
             'bash', ['tool/verify_refactoring.sh'], workingDirectory: root.path,
             environment: {
@@ -521,6 +562,7 @@ flutter_test_checked() {
               'GITHUB_SHA': 'fixture-sha',
               'VERIFY_LANE': lane,
               'VERIFY_LANE_RESULT': receipt.path,
+              'VERIFY_LANE_WORKTREES': worktrees,
               'VERIFY_REUSE_PROOF': '',
               'VERIFY_STAGING_CONTRACTS': '$staging',
               'VERIFY_STALL_POLL': '0.1',
@@ -546,27 +588,23 @@ flutter_test_checked() {
           if (failure == 'flutter-host-shard') {
             expect(result.exitCode, 9, reason: reason);
             expect(rows['flutter-test'], 'FAIL', reason: reason);
-            for (final stage in [
-              'gradle-attestation', 'int14-golden',
-              lane == 'core' ? 'gradle-app' : 'flutter-test-perf',
-            ]) {
-              expect(rows[stage], 'NOT_RUN', reason: reason);
-              expect(stages, isNot(contains(stage)), reason: reason);
-            }
+            final dependent = lane == 'core' ? 'dart-host-integrations' : 'flutter-test-perf';
+            expect(rows[dependent], 'NOT_RUN', reason: reason);
+            expect(stages, isNot(contains(dependent)), reason: reason);
             continue;
           }
           expect(result.exitCode, 0, reason: reason);
           expect(stages, unorderedEquals(assigned[lane]!), reason: reason);
           expect(rows.values, everyElement('PASS'), reason: reason);
           final filter = 'perf || known_defect_d315${staging ? '' : ' || v3-external'}';
-          final indices = lane == 'core' ? [0, 3] : [1, 2];
-          expect(filters.readAsLinesSync(), [
-            for (final index in indices) '$filter\t4\t$index',
-            '$filter\t\t',
-          ], reason: reason);
-          final gradle = lane == 'core' ? 'gradle-app' : 'gradle-attestation';
-          final prerequisite = lane == 'core' ? '@shard-0' : '@shard-2';
-          expect(observed.indexOf(gradle), greaterThan(observed.indexOf(prerequisite)), reason: reason);
+          final indices = lane == 'core' ? [0, 2, 4] : [1, 3, 5];
+          expect(filters.readAsLinesSync(), unorderedEquals([
+            for (final index in indices) '$filter\t6\t$index\t1',
+            '$filter\t\t\t8',
+          ]), reason: reason);
+          if (lane == 'core') {
+            expect(observed.indexOf('gradle-attestation'), lessThan(observed.indexOf('gradle-app')), reason: reason);
+          }
         }
       }
     }
