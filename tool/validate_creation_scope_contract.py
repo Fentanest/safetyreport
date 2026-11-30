@@ -247,6 +247,29 @@ nw=iv['nativeWork']
 assert nw['decision']=='D251' and nw['workdbUniqueNames']==['community-status-check-v3','community-diagnostics-periodic-v1','community-diagnostics-v1']
 assert nw['traceRunOutcomes']==['executed'] and 'executed' not in nw['neutralRunOutcomes']
 assert nw['neutralExact']['definition:community-status-check-v3']=='fixed-entry-v1|community-status-check-v3|900000|0|false'
+personal=nw['personalStartupWork']
+notification='com.fentanest.mysafetyreport.NotificationWork'
+community='com.fentanest.community_attestation.CommunityBackgroundWorker'
+assert personal['workdbRows']==[
+    {'uniqueName':name,'workerClass':notification,'exactTags':[notification]}
+    for name in ['notification-processing','notification-processing-recovery']
+]+[{'uniqueName':'standalone-daily-login-check','workerClass':community,
+     'exactTags':['community-task:standaloneDailyLoginCheck',community]}]
+assert personal['prefs']=={
+    'definition:standalone-daily-login-check':'fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true',
+    'schema:standalone-daily-login-check':1,
+    'last:standaloneDailyLoginCheck':{
+        'exactFields':['task','run_id','outcome','at_ms'],'task':'standaloneDailyLoginCheck',
+        'run_id':'nonempty string','at_ms':'nonnegative integer',
+        'neutralOutcomes':nw['neutralRunOutcomes']+['executed'],
+        'neutralRegistrationFailure':nw['neutralRegistrationFailure'],
+    },
+}
+cleanup=nw['historicalFalsePositiveCleanup']
+assert cleanup['historicalPresentSource']=='native.shared_work' and cleanup['historicalOtherSources']=='absent'
+assert cleanup['requiredLiveSources']=='all absent, including producer work logs'
+assert cleanup['excludedOwnJournalSources']==['file.control_history','native.creation','native.current_generation']
+assert cleanup['durableRemovalOrder']==['campaign_control_recovery_v1.json','native_origin_audit_v1.json']
 assert all(x.startswith('V275:') for x in nw['v275Sources']) and any('CommunityBackgroundWorker.kt:133' in x for x in nw['v275Sources'])
 assert 'D251' in srcs['native.shared_work']['positive'] and 'D251' in srcs['native.shared_work']['neutral']
 assert any(e['locator'].startswith('community.meta:last_status_work_at') for e in c['exclusions'])

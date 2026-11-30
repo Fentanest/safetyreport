@@ -23,14 +23,74 @@ internal object ControlFamilyVerdict {
 
     /** Root names that claim native control history (journal, archive, stage, manifest, publication). Transient probe
      * copies and the owner lock are not history. */
-    fun historyNamePresent(app:Context):Boolean {
+    fun historyNamePresent(app:Context,ignoreOwnJournal:Boolean=false):Boolean {
         val names=try {app.noBackupFilesDir.list() ?: throw java.io.IOException("native inventory unavailable")}catch(_:SecurityException){throw ControlError("Fault")}
-        return names.any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it.contains(".corrupt.") ||
-            it.contains(".manifest.json") || it in ControlPublishNames.ALL || it.startsWith(ControlPublishNames.STAGE) || it == D370AliasReceipt.FILE_NAME}
+        return names.any {
+            !(ignoreOwnJournal && it == ControlRecoveryJournal.FILE_NAME) &&
+                (it.startsWith(ControlRecoveryJournal.FILE_NAME) || it.contains(".stage-") || it.contains(".corrupt.") ||
+                    it.contains(".manifest.json") || it in ControlPublishNames.ALL || it.startsWith(ControlPublishNames.STAGE) ||
+                    it == D370AliasReceipt.FILE_NAME)
+        }
     }
     private fun allAbsent(audit:NativeRecoveryAudit):Boolean {
         val sources=audit.json().getJSONObject("sources")
         return sources.keys().asSequence().all {sources.getString(it)=="absent"}
+    }
+
+    private fun onlyWorkWasPresent(audit:NativeRecoveryAudit):Boolean {
+        audit.intake() // Validate the catalog and exact source-key set before judging the vector.
+        val sources=audit.json().getJSONObject("sources")
+        return sources.keys().asSequence().all {key ->
+            sources.text(key)==if(key=="native.shared_work") "present" else "absent"
+        }
+    }
+
+    /** Clear an untouched false-positive plan. Callers hold the CampaignControl monitor and the
+     * process owner lock. A refusal leaves both files to the original recovery path. */
+    fun clearPersonalWorkFalsePositive(app:Context,io:ControlRecoveryIo) {
+        val journal=ControlRecoveryJournal(io)
+        val pins=ControlRecoveryOriginAudit(io)
+
+        fun cleanNamespace():Boolean {
+            if(historyNamePresent(app,ignoreOwnJournal=true))return false
+            if(RecoveryFamilyPart.SUFFIXES.any {io.file("campaign_control_v1.db$it").exists()})return false
+            val staging=io.file(ControlRecoveryIo.STAGING)
+            if(staging.exists() && staging.list()?.isEmpty()!=true)return false
+            return quarantineClean(app) && !TransferQuarantine.hasUserRestartHistory(app)
+        }
+        val retained:RecoveryPlan?
+        try {
+            if(!io.file(ORIGIN_PIN).exists() || !cleanNamespace())return
+            val stored=pins.load() ?: return
+            if(stored.legacyRow!=null || !onlyWorkWasPresent(stored.audit) ||
+                (stored.producerWorkLogs!=null && stored.producerWorkLogs!=NativeHistoryRead.ABSENT))return
+            retained=journal.read(promote=false)
+            if(retained!=null && (retained.origin!=RecoveryOrigin.NONE ||
+                    retained.phase!=RecoveryJournalPhase.PLANNED || retained.continuity!=null ||
+                    retained.inventory.any {it.present} || retained.candidateHash!=null ||
+                    retained.approvalNonce!=null || retained.legacyEvidence!=null || retained.legacyProgram!=null ||
+                    retained.publication!=null || retained.controlProgram!=null ||
+                    retained.nativeAudit!=stored.audit.encoded))return
+            val preProbe=ControlRecoveryProbe(io).inspect()
+            if(preProbe.kind!=RecoveryProbeKind.NEEDS_SOURCE || preProbe.inventory.any {it.present})return
+            val (live,producerWorkLogs)=ControlRecoveryInventory(app,io,preProbe)
+                .captureWithProducerReads(ignoreOwnJournal=true)
+            if(!allAbsent(live) || producerWorkLogs!=NativeHistoryRead.ABSENT)return
+            if(!cleanNamespace() || journal.read(promote=false)!=retained || pins.load()!=stored)return
+        }catch(_:Exception) {
+            // A failed proof is never absence. The usual path handles the retained files.
+            return
+        }
+        if(retained!=null) {
+            io.check()
+            io.recovery.removeOwned(io.file(ControlRecoveryJournal.FILE_NAME))
+            io.syncDirectory()
+            io.step("personal_work_plan_removed")
+        }
+        // The pin alone remains a resumable proof if the process dies after the first fsync.
+        io.check()
+        io.recovery.removeOwned(io.file(ORIGIN_PIN))
+        io.syncDirectory()
     }
 
     /** §2.5 `freshGenesisAllowed`, the same for get(), observe and the port. [audit] is the stored pin's audit, or the

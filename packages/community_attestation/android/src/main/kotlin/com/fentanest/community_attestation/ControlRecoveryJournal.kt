@@ -80,7 +80,7 @@ internal class ControlRecoveryIo(private val app:Context,directory:File,private 
 }
 /** Journal phases are durable facts, never a proof that the current source remains verified. */
 internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
-    private val base get()=io.file("campaign_control_recovery_v1.json")
+    private val base get()=io.file(FILE_NAME)
     private val fresh get()=io.file("campaign_control_recovery_v1.json.new")
     private fun decode(file:File):RecoveryPlan=try {RecoveryPlan.parse(ControlRecoveryJson.objectFrom(io.read(file)))}catch(_:Exception){throw ControlError("Fault")}
     private fun sameOperation(a:RecoveryPlan,b:RecoveryPlan):Boolean = a.format==b.format && a.recoveryId==b.recoveryId && a.candidateEpoch==b.candidateEpoch && a.stageBasename==b.stageBasename && a.archiveOperation==b.archiveOperation && a.inventory==b.inventory && a.continuity==b.continuity
@@ -132,7 +132,10 @@ internal class ControlRecoveryJournal(private val io:ControlRecoveryIo) {
     }
     /** One lock for every journal reader/writer of this process (get() and observe hold different monitors), so a
      * read's discard of an uncommitted `.new` never meets a commit that is writing it. */
-    companion object {private val journalLock=Any()}
+    companion object {
+        const val FILE_NAME="campaign_control_recovery_v1.json"
+        private val journalLock=Any()
+    }
     /** A format-1 control-only plan (only unreleased builds wrote one) is still at planned with
      * nothing moved or staged: it continues as the same operation under format 2 (fixed OWNER
      * stage name). Any other format-1 control-only plan is not resumable. */

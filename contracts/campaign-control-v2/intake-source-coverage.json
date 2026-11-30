@@ -938,8 +938,8 @@
       "readKey": "activationTrace",
       "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
       "readerOwner": "Kotlin native inventory",
-      "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
-      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs",
+      "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed run outside the exact personal login check, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
+      "neutral": "empty prefs; (D251) ONLY the exact v2.7.5 app-start values in creationScope49.intakeValueRules.nativeWork (three task registrations, their definitions/schema markers, retire flag, diagnostics admission time, no-op run outcomes); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs; K20 exact private WorkSpec tuples and login prefs in nativeWork.personalStartupWork",
       "references": [
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
         "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
@@ -1395,7 +1395,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "9a22140a859b7d8c3cdb2104fba79cf0cb16abb5821d11c15909c017ce342226",
+    "documentSha256": "30b41af62de4b84ff1f61a2b2d1f49d55c3ae7e7306f33e9ba068b59f5ec7f4e",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1823,7 +1823,7 @@
         "communityMeta": {
           "last_status_work_at": "ISO-8601 UTC timestamp; written only by a status run past the app-mode check (V275 background_login_check.dart:389-393 returns not_eligible first on a fresh install); absence is not a trace"
         },
-        "rule": "anything else (another unique name/task, an executed outcome, an unknown definition/outcome/key, a read failure) is a trace; (S2 round 2) community-diagnostics-retry-v2 is neutral ONLY under consentedNotLinked.loginResidue.diagnosticsRetry",
+        "rule": "anything else (another unique name/task, an executed outcome other than the exact personal login check below, an unknown definition/outcome/key, a read failure) is a trace; (S2 round 2) community-diagnostics-retry-v2 is neutral ONLY under consentedNotLinked.loginResidue.diagnosticsRetry",
         "v275Sources": [
           "V275:lib/main.dart:137",
           "V275:lib/services/native_work_scheduler.dart:93",
@@ -1864,7 +1864,79 @@
           ],
           "measured": "S20: schedule/schedule started·not_eligible rows, owner unbound, every status check"
         },
-        "measuredNoConnection": "S20 consent-dump 2: with no app mode no status run passes the app-mode check (not_eligible every cycle), so no executed outcome, no community-upload-wake-v3 and no last_status_work_at appear even after Kakao login + consent"
+        "measuredNoConnection": "S20 consent-dump 2: with no app mode no status run passes the app-mode check (not_eligible every cycle), so no executed outcome, no community-upload-wake-v3 and no last_status_work_at appear even after Kakao login + consent",
+        "personalStartupWork": {
+          "workdbRows": [
+            {
+              "uniqueName": "notification-processing",
+              "workerClass": "com.fentanest.mysafetyreport.NotificationWork",
+              "exactTags": [
+                "com.fentanest.mysafetyreport.NotificationWork"
+              ]
+            },
+            {
+              "uniqueName": "notification-processing-recovery",
+              "workerClass": "com.fentanest.mysafetyreport.NotificationWork",
+              "exactTags": [
+                "com.fentanest.mysafetyreport.NotificationWork"
+              ]
+            },
+            {
+              "uniqueName": "standalone-daily-login-check",
+              "workerClass": "com.fentanest.community_attestation.CommunityBackgroundWorker",
+              "exactTags": [
+                "community-task:standaloneDailyLoginCheck",
+                "com.fentanest.community_attestation.CommunityBackgroundWorker"
+              ]
+            }
+          ],
+          "prefs": {
+            "definition:standalone-daily-login-check": "fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true",
+            "schema:standalone-daily-login-check": 1,
+            "last:standaloneDailyLoginCheck": {
+              "exactFields": [
+                "task",
+                "run_id",
+                "outcome",
+                "at_ms"
+              ],
+              "task": "standaloneDailyLoginCheck",
+              "run_id": "nonempty string",
+              "at_ms": "nonnegative integer",
+              "neutralOutcomes": [
+                "started",
+                "deferred",
+                "not_eligible",
+                "bootstrap_required",
+                "bootstrap_failed",
+                "interrupted",
+                "executed"
+              ],
+              "neutralRegistrationFailure": {
+                "run_id": "registration",
+                "outcome": "schedule_registration_failed"
+              }
+            }
+          }
+        },
+        "historicalFalsePositiveCleanup": {
+          "entries": [
+            "ordinary get",
+            "recovery observe"
+          ],
+          "historicalPresentSource": "native.shared_work",
+          "historicalOtherSources": "absent",
+          "requiredLiveSources": "all absent, including producer work logs",
+          "excludedOwnJournalSources": [
+            "file.control_history",
+            "native.creation",
+            "native.current_generation"
+          ],
+          "durableRemovalOrder": [
+            "campaign_control_recovery_v1.json",
+            "native_origin_audit_v1.json"
+          ]
+        }
       },
       "intakeTiming": {
         "rule": "(Q3) the initial intake snapshot is fixed at the first selection BEFORE this installation's own server query/Kakao login/consent/gate writes; those own writes are the SAME adoption's expected transitions, never re-read as traces against the immutable initial vector",

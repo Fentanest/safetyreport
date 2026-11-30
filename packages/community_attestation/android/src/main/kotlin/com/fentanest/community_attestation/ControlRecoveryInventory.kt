@@ -58,12 +58,19 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             }
         }
         val originalRecords = if (ignoreOwnJournal) records.filterNot {
-            it in setOf("campaign_control_recovery_v1.json", "campaign_control_recovery_v1.json.new")
+            it == ControlRecoveryJournal.FILE_NAME ||
+                (inspectAliases && it == "${ControlRecoveryJournal.FILE_NAME}.new")
         } else records
         if (originalRecords.isNotEmpty()) noteAlias("file.control_history", D370AliasRole.NO_BACKUP)
         return found(originalRecords.isNotEmpty() || com.fentanest.app_file_storage.TransferQuarantine.hasUserRestartHistory(app))
     }
-    private fun creation():NativeHistoryRead=found(metadata?.has("recoveryCandidate")==true || lineage().any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it in ControlPublishNames.ALL})
+    private fun creation(ignoreOwnJournal: Boolean):NativeHistoryRead=found(
+        metadata?.has("recoveryCandidate")==true || lineage().any {
+            (it.startsWith("campaign_control_recovery_v1.json") &&
+                !(ignoreOwnJournal && it == ControlRecoveryJournal.FILE_NAME)) ||
+                it.contains(".stage-") || it in ControlPublishNames.ALL
+        }
+    )
     private fun activation():NativeHistoryRead {
         val stamp=metadata?.optJSONObject("recoveryCandidate")
         return found(stamp?.has("approvalNonce")==true || metadata?.has("recoveryApproval")==true)
@@ -89,15 +96,24 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             when {
                 key=="diagnostics_retry_chain_retired_v2"->require(value is Boolean)
                 key=="diagnostics_last_engine"->require(value is Number && value.toLong()>=0)
+                key=="definition:$personalLoginWork"->require(value==personalLoginDefinition)
+                // SharedPreferences stores the production schema with putInt.
+                key=="schema:$personalLoginWork"->require(value==1 || value==1L)
                 key in neutralWorkDefinitions->require(value==neutralWorkDefinitions.getValue(key))
                 key in neutralWorkSchemas->require((value as? Number)?.toLong()==1L)
-                key in neutralWorkLast->{
+                key in neutralWorkLast || key==personalLoginLast->{
                     require(value is String)
                     val row=ControlRecoveryJson.objectFrom(value.toByteArray())
                     require(row.text("task")==key.removePrefix("last:"))
                     require(row.number("at_ms")>=0)
                     val outcome=row.text("outcome")
-                    if(outcome !in neutralWorkOutcomes && !(outcome=="schedule_registration_failed" && row.optString("run_id")=="registration"))positive=true
+                    val personal=key==personalLoginLast
+                    if(personal) {
+                        require(row.keys().asSequence().toSet()==setOf("task","run_id","outcome","at_ms"))
+                        require(row.text("run_id").isNotEmpty())
+                    }
+                    if(outcome !in neutralWorkOutcomes && !(personal && outcome=="executed") &&
+                        !(outcome=="schedule_registration_failed" && row.optString("run_id")=="registration"))positive=true
                 }
                 else->positive=true
             }
@@ -246,8 +262,8 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     }
     fun capture():NativeRecoveryAudit = captureWithProducerReads().first
 
-    internal fun captureWithProducerReads(): Pair<NativeRecoveryAudit, NativeHistoryRead> =
-        captureInventory(ignoreOwnJournal = false, inspectAliases = false).let { it.ordinary to it.producerWorkLogs }
+    internal fun captureWithProducerReads(ignoreOwnJournal: Boolean = false): Pair<NativeRecoveryAudit, NativeHistoryRead> =
+        captureInventory(ignoreOwnJournal, inspectAliases = false).let { it.ordinary to it.producerWorkLogs }
 
     internal fun captureForD370(ignoreOwnJournal: Boolean): D370NativeInventory =
         captureInventory(ignoreOwnJournal, inspectAliases = true)
@@ -259,11 +275,13 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         producerWorkLogs = NativeHistoryRead.UNREADABLE
         val required=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation").getJSONObject("byReadKey")
         val readers=linkedMapOf<String,()->NativeHistoryRead>(
-            "file.control_history" to { history(ignoreOwnJournal) },"native.creation" to ::creation,"native.activation" to ::activation,
+            "file.control_history" to { history(ignoreOwnJournal) },
+            // D370 keeps its original creation evidence when rechecking an alias.
+            "native.creation" to { creation(ignoreOwnJournal && !inspectAliases) },"native.activation" to ::activation,
             "native.attestation_key" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryKeyHistory()}},
             "native.sequence_inventory" to {NativeHistoryRead.entries.single {it.wire==AttestationRuntime.forRecoveryInventory(app).inspectRecoveryCounterHistory()}},
             "native.issuance_probe" to ::issuance,"native.shared_work" to ::sharedWork,"native.shared_worklogs" to ::workLogs,
-            "native.current_generation" to ::creation,
+            "native.current_generation" to { creation(ignoreOwnJournal && !inspectAliases) },
             "native.control_valid_row" to {if(original.continuity!=null) {if(original.legacyRow=="v275_never_bound")NativeHistoryRead.ABSENT else NativeHistoryRead.PRESENT} else if(original.kind==RecoveryProbeKind.NEEDS_SOURCE)NativeHistoryRead.ABSENT else NativeHistoryRead.MALFORMED},
             "native.original_control_rows" to {NativeHistoryRead.entries.single {it.wire==original.priorRowsStatus}},"native.unclassified" to ::unclassified)
         val expected=required.keys().asSequence().flatMap {key ->required.getJSONArray(key).let {a ->(0 until a.length()).map {a.getString(it)}}.asSequence()}.toSet()
@@ -303,6 +321,12 @@ private val neutralWorkLogResults=setOf("started","not_eligible","deferred","boo
 private val neutralWorkNames=setOf("community-status-check-v3","community-diagnostics-periodic-v1","community-diagnostics-v1")
 private val neutralWorkTags=setOf("community-task:community-status-check-v3","community-task:community-diagnostics-v1","com.fentanest.community_attestation.CommunityBackgroundWorker")
 private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
+private const val notificationWorkClass="com.fentanest.mysafetyreport.NotificationWork"
+private val notificationWorkNames=setOf("notification-processing","notification-processing-recovery")
+private const val personalLoginWork="standalone-daily-login-check"
+private const val personalLoginTask="standaloneDailyLoginCheck"
+private const val personalLoginDefinition="fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true"
+private const val personalLoginLast="last:standaloneDailyLoginCheck"
 private val communityDiagnosticsNext=Regex("^community-diagnostics-next-v2:[0-9]+$")
 internal fun readWorkSnapshots(
     source: RecoveryReadStorage,
@@ -332,11 +356,33 @@ internal fun readCommunityWorkDbTagsFiles(files:List<File>):Boolean {
             require(tables.containsAll(setOf("WorkSpec","WorkTag","Dependency","WorkName","SystemIdInfo","WorkProgress","Preference","room_master_table")))
             db.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42",null).use {require(it.moveToFirst() && it.getString(0) in setOf("08b926448d86528e697981ddd30459f7","149fd8ad55885d3fe3549a37a0163243"))}
             db.rawQuery("PRAGMA foreign_key_check",null).use {require(!it.moveToFirst())}
-            val nameToSpec=db.rawQuery("SELECT name,work_spec_id FROM WorkName",null).use {c ->buildList<Pair<String,String>> {while(c.moveToNext())add(c.getString(0) to c.getString(1))}}
-            if(nameToSpec.any {it.first !in neutralWorkNames && !communityDiagnosticsNext.matches(it.first)})found=true
-            val neutralIds=nameToSpec.filter {it.first in neutralWorkNames || communityDiagnosticsNext.matches(it.first)}.map {it.second}.toSet()
-            db.rawQuery("SELECT id,worker_class_name FROM WorkSpec",null).use {c ->while(c.moveToNext()) {if(c.getString(0) !in neutralIds || c.getString(1)!=neutralWorkClass)found=true}}
-            db.rawQuery("SELECT tag,work_spec_id FROM WorkTag",null).use {c ->while(c.moveToNext()) {if(c.getString(0) !in neutralWorkTags || c.getString(1) !in neutralIds)found=true}}
+            fun entries(table:String, column:String):Map<String,Set<String>> =
+                db.rawQuery("SELECT work_spec_id,$column FROM $table",null).use {c ->
+                    val result=mutableMapOf<String,MutableSet<String>>()
+                    while(c.moveToNext()) result.getOrPut(c.getString(0)) {mutableSetOf()}.add(c.getString(1))
+                    result
+                }
+            val namesById=entries("WorkName","name")
+            val tagsById=entries("WorkTag","tag")
+            val ids=mutableSetOf<String>()
+            db.rawQuery("SELECT id,worker_class_name FROM WorkSpec",null).use {c ->
+                while(c.moveToNext()) {
+                    val id=c.getString(0)
+                    ids.add(id)
+                    val worker=c.getString(1)
+                    val names=namesById[id].orEmpty()
+                    val tags=tagsById[id].orEmpty()
+                    val neutral=when(names.singleOrNull()) {
+                        in notificationWorkNames->worker==notificationWorkClass && tags==setOf(notificationWorkClass)
+                        personalLoginWork->worker==neutralWorkClass && tags==setOf("community-task:$personalLoginTask",neutralWorkClass)
+                        else->worker==neutralWorkClass && names.isNotEmpty() &&
+                            names.all {it in neutralWorkNames || communityDiagnosticsNext.matches(it)} &&
+                            tags.all {it in neutralWorkTags}
+                    }
+                    if(!neutral)found=true
+                }
+            }
+            if(!ids.containsAll(namesById.keys) || !ids.containsAll(tagsById.keys))found=true
         }
     }
     return found
@@ -368,6 +414,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     }
     companion object {
         private val previousOwnerCatalogHashes = setOf(
+            "1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed",
             "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539", // 2.7.9 retained writer catalog
             "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
             "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",

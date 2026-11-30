@@ -205,6 +205,9 @@ internal class ControlRecoveryCoordinator(private val app:Context,private val ow
         // Same directory verdict as CampaignControl.get(): with no retained plan of our own (whose interrupted move
         // observe resumes), a disputed quarantine directory is refused before any probe or pin write touches it.
         try {
+            synchronized(CampaignControl) {
+                if(published()==null)ControlFamilyVerdict.clearPersonalWorkFalsePositive(app,io)
+            }
             journal.discardUncommitted()
             val planRetained=io.file("campaign_control_recovery_v1.json").exists() || io.file("campaign_control_recovery_v1.json.new").exists()
             if(!planRetained && !ControlFamilyVerdict.quarantineClean(app)){failure=RecoveryReason.ARCHIVE_MISMATCH;return reply(session)}

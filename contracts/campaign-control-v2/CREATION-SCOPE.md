@@ -310,9 +310,35 @@ Neutral ONLY (catalog `intakeValueRules.nativeWork`):
   returns not_eligible first, :389-393, and never writes it).
 - (S2, orchestrator decision) secure `community_pending_login_v1` present: pressing "connect Kakao" creates it
   even when the Kakao login never finishes (S20 measured); it means no consent or link.
-An `executed` outcome (gate ok = linked), any other unique name/task (upload, campaign, attestation, retry chains),
+An `executed` outcome for a shared status or diagnostics task, any other unique name/task (upload, campaign, attestation, retry chains),
 an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
 (the D244/D246 population) would still be rejected by its own app start.
+
+Personal startup work measured on K20 also leaves WorkManager rows before sharing:
+- A row named exactly `notification-processing` or `notification-processing-recovery` is neutral only with
+  worker class `com.fentanest.mysafetyreport.NotificationWork` and exactly that class as its sole tag.
+- A row named exactly `standalone-daily-login-check` is neutral only with worker class
+  `com.fentanest.community_attestation.CommunityBackgroundWorker` and exactly the two tags
+  `community-task:standaloneDailyLoginCheck` and `com.fentanest.community_attestation.CommunityBackgroundWorker`.
+  Match the name, class and complete tag set on the same WorkSpec. No prefix or wildcard matches either rule.
+- In `community_native_work` the exact personal login definition is
+  `definition:standalone-daily-login-check=fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true`.
+  Its `schema:standalone-daily-login-check` must be the integer 1. Its `last:standaloneDailyLoginCheck` is a
+  JSON object with exactly `task`, `run_id`, `outcome`, and `at_ms`, with the exact task, a nonempty run
+  ID and a nonnegative integer time. D251 neutral outcomes and `executed` are neutral for this task;
+  `schedule_registration_failed` is neutral only for run ID `registration`. The `executed` extension
+  does not apply to status or diagnostics work.
+
+An already pinned false-positive plan may be cleared under the campaign owner lock only for an absent
+control family, a clean quarantine with no user-restart history, and no other history, staging, archive,
+manifest, publication or D370 files. The retained journal must be an untouched `NONE / PLANNED` plan
+with no inventory members, continuity, candidate, approval or legacy evidence/program. Its audit and the
+original pin must agree exactly, with only `native.shared_work` present and the other eleven sources absent.
+For a cut after removal of the journal, that same pin alone is the retained proof. The pin has no legacy
+row verdict, and any producer work-log proof must be absent. Re-read all twelve native sources and the
+producer work log. They must all read absent when excluding just the plan's own journal from history
+and creation. Durably remove the journal first, then durably remove the pin. Normal fresh genesis can
+then pin the new all-absent audit. Ordinary open and recovery observe apply the same cleanup proof.
 
 (D252, user decision) A v2.7.5 user who signed in with Kakao and accepted the sharing consent but never
 registered a connection and never uploaded is ALSO accepted, strictly: the values below are neutral ONLY while

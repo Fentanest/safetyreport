@@ -174,6 +174,7 @@ internal object CampaignControl {
                 if(!lock.valid())throw ControlError("Fault")
                 ControlRecoveryProbe.sweepDeadProcessCopies(recoveryIo)
             }
+            ControlFamilyVerdict.clearPersonalWorkFalsePositive(app,recoveryIo)
             // A retained recovery plan owns the original family and its own archive operation:
             // route to observe BEFORE any read of the original or of a quarantine manifest. Even a
             // read-only open rewrites SQLite's -shm, which the plan's recorded inventory must still
