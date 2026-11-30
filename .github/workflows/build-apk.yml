@@ -195,7 +195,7 @@ jobs:
            (inputs.unverified_test_build && inputs.profile == 'alpha' &&
             inputs.reuse_run_id == '' && inputs.verified_run_id == '' &&
             needs.verify.result == 'skipped' && needs.validate-verify-reuse.result == 'skipped')) }}
-    runs-on: [self-hosted, Linux, X64, 235]
+    runs-on: [self-hosted, Linux, X64, "234"]
     permissions:
       contents: read
     outputs:

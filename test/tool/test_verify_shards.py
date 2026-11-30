@@ -1,7 +1,9 @@
 import copy
 import io
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -27,10 +29,10 @@ class VerifyShardsTest(unittest.TestCase):
                 'int14': {},
                 'gradle': {'discovery': 'fixture', 'total': 3, 'selected': size},
             }
-            for lane, size in (('235', 2), ('234', 1))
+            for lane, size in (('core', 2), ('extended', 1))
         }
-        self.receipts['235']['int14'] = {'case12 reduced soak': True, 'case13 success': False}
-        self.receipts['234']['int14'] = {
+        self.receipts['core']['int14'] = {'case12 reduced soak': True, 'case13 success': False}
+        self.receipts['extended']['int14'] = {
             **{f'case{case} fixture': True for case in shards.EXPECTED_NOT_RUN if case != 12},
             'case44 separate pass': False,
         }
@@ -43,6 +45,54 @@ class VerifyShardsTest(unittest.TestCase):
         reuse.check_proof(lambda *_: (data.getvalue(), 200), 'local', self.identity[0],
                           self.identity[3], self.identity[1], int(self.identity[2]), False)
 
+    def test_local_lanes_get_separate_checkouts_and_only_success_publishes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'repo'
+            scratch = Path(directory) / 'scratch'
+            root.mkdir()
+            scratch.mkdir()
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            git('init', '--quiet')
+            (root / 'tool').mkdir()
+            (root / 'tool/verify_refactoring.sh').write_text('''set -eu
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+test "${PWD##*/}" = "$VERIFY_LANE"
+test -z "${VERIFY_REUSE_PROOF:-}"
+touch build-output
+cp "$FIXTURE_RECEIPTS/$VERIFY_LANE.json" "$VERIFY_LANE_RESULT"
+test "$VERIFY_LANE" != "$FAIL_LANE"
+''')
+            git('add', '.')
+            git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
+                'commit', '--quiet', '-m', 'fixture')
+            sha = git('rev-parse', 'HEAD')
+            proof = Path(directory) / reuse.PROOF_FILE
+            for lane, receipt in self.receipts.items():
+                receipt['run'][3] = sha
+                receipt['seconds'] = {name: 1 for name in shards.step_names(lane)}
+                receipt['flutter'] = shards.digest([
+                    ('shard', path, total, index)
+                    for path in shards.sharded_flutter_files()
+                    for total, index in shards.flutter_shards(lane)
+                ])
+                (Path(directory) / f'{lane}.json').write_text(json.dumps(receipt))
+            for failing_lane in ('extended', ''):
+                run = subprocess.run(
+                    [sys.executable, '-B', str(ROOT / 'tool/verify_shards.py'), 'run'],
+                    cwd=root, capture_output=True, text=True, timeout=20,
+                    env={**os.environ, 'GITHUB_REPOSITORY': self.identity[0],
+                         'GITHUB_RUN_ID': '42', 'GITHUB_RUN_ATTEMPT': '1', 'GITHUB_SHA': sha,
+                         'VERIFY_STAGING_CONTRACTS': 'false', 'VERIFY_REUSE_PROOF': str(proof),
+                         'FIXTURE_RECEIPTS': directory, 'FAIL_LANE': failing_lane, 'TMPDIR': str(scratch)},
+                )
+                self.assertEqual(run.returncode, int(bool(failing_lane)), run.stdout + run.stderr)
+                self.assertEqual(proof.exists(), not failing_lane)
+                self.assertEqual(git('worktree', 'list', '--porcelain').count('worktree '), 1)
+                self.assertEqual(list(scratch.iterdir()), [])
+
     def test_rejects_missing_step_stale_run_and_discovery_mismatch(self):
         for field, value in [
             ('steps', []),
@@ -52,28 +102,28 @@ class VerifyShardsTest(unittest.TestCase):
         ]:
             with self.subTest(field=field):
                 receipts = copy.deepcopy(self.receipts)
-                receipts['234'][field] = value
+                receipts['extended'][field] = value
                 with self.assertRaises(ValueError):
                     shards.merge(receipts, self.identity)
 
     def test_int14_checks_partition_and_existing_skip_contract(self):
         bad = copy.deepcopy(self.receipts)
-        bad['234']['int14']['case13 success'] = False
+        bad['extended']['int14']['case13 success'] = False
         with self.assertRaises(ValueError):
             shards.merge(bad, self.identity)
-        del bad['234']['int14']['case13 success']
-        del bad['235']['int14']['case12 reduced soak']
+        del bad['extended']['int14']['case13 success']
+        del bad['core']['int14']['case12 reduced soak']
         with self.assertRaises(ValueError):
             shards.merge(bad, self.identity)
 
     def test_failed_or_missing_lane_cannot_make_a_shared_step_pass(self):
         partial = copy.deepcopy(self.receipts)
-        row = next(row for row in partial['235']['steps'] if row[0] == 'flutter-test')
+        row = next(row for row in partial['core']['steps'] if row[0] == 'flutter-test')
         row[1:] = ['FAIL', '137 (signal 9 KILL)']
         combined = list(shards.failed_rows(partial, self.identity))
         self.assertEqual(len(combined), 13)
         self.assertIn('flutter-test\tFAIL\t137 (signal 9 KILL)', combined)
-        combined = list(shards.failed_rows({'235': partial['235']}, self.identity))
+        combined = list(shards.failed_rows({'core': partial['core']}, self.identity))
         self.assertIn('native-hosts\tNOT_RUN\t-', combined)
         self.assertIn('flutter-test-perf\tNOT_RUN\t-', combined)
         self.assertIn('analyze\tPASS\t0', combined)
@@ -84,11 +134,11 @@ class VerifyShardsTest(unittest.TestCase):
             root.mkdir()
             for name in ('b_test.dart', 'c space_test.dart', 'a_test.dart', 'helper.dart'):
                 (root / name).touch()
-            left, right = map(lambda lane: set(shards.flutter_files(lane, root)), shards.RUNNERS)
+            left, right = map(lambda lane: set(shards.flutter_files(lane, root)), shards.LANES)
             self.assertFalse(left & right)
             self.assertEqual(left | right, set(map(str, root.glob('*_test.dart'))))
             (root / 'new_test.dart').touch()
-            found = [p for lane in shards.RUNNERS for p in shards.flutter_files(lane, root)]
+            found = [p for lane in shards.LANES for p in shards.flutter_files(lane, root)]
             self.assertEqual(sorted(found), sorted(map(str, root.glob('*_test.dart'))))
 
     def test_checkout_partition_covers_default_suites_and_restore_host_stage(self):
@@ -102,7 +152,7 @@ class VerifyShardsTest(unittest.TestCase):
         left, right = (
             {Path(path).relative_to(ROOT).as_posix()
              for path in shards.flutter_files(lane, test_root)}
-            for lane in shards.RUNNERS
+            for lane in shards.LANES
         )
         self.assertFalse(left & right)
         sharded = {Path(path).relative_to(ROOT).as_posix()
@@ -110,7 +160,7 @@ class VerifyShardsTest(unittest.TestCase):
         self.assertEqual(left | right, expected - sharded)
         self.assertFalse((left | right) & sharded)
         self.assertLessEqual(sharded, expected)
-        slices = [shards.flutter_shards(lane) for lane in shards.RUNNERS]
+        slices = [shards.flutter_shards(lane) for lane in shards.LANES]
         totals = {total for lane in slices for total, _ in lane}
         self.assertEqual(len(totals), 1)
         total, = totals
@@ -125,7 +175,7 @@ class VerifyShardsTest(unittest.TestCase):
             'test/integration_support/restore_gate_protocol_host_test.dart',
             'test/services/official_ios_identity_fixture_test.dart',
         }, expected)
-        stages = [set(shards.step_names(lane)) for lane in shards.RUNNERS]
+        stages = [set(shards.step_names(lane)) for lane in shards.LANES]
         self.assertEqual(stages[0] | stages[1], set(reuse.STEPS))
         self.assertEqual(stages[0] & stages[1], shards.SHARED_STEPS)
         self.assertIn('host-scripts', stages[0])
@@ -145,15 +195,15 @@ class VerifyShardsTest(unittest.TestCase):
                    f'<testcase classname="{p2}" name="real"><skipped/></testcase>'
                    '<testcase classname="example.Other" name="other"><skipped/></testcase>')
             report(actual, f'<testcase classname="{p2}" name="real"/>')
-            self.assertEqual(shards.gradle_coverage('234', discovery, actual)['selected'], 1)
+            self.assertEqual(shards.gradle_coverage('extended', discovery, actual)['selected'], 1)
             with self.assertRaises(ValueError):
-                shards.gradle_coverage('235', discovery, actual)
+                shards.gradle_coverage('core', discovery, actual)
             report(actual, f'<testcase classname="{p2}" name="real"><skipped/></testcase>')
             with self.assertRaises(ValueError):
-                shards.gradle_coverage('234', discovery, actual)
+                shards.gradle_coverage('extended', discovery, actual)
             report(actual, f'<testcase classname="{p2}" name="other"/>')
             with self.assertRaises(ValueError):
-                shards.gradle_coverage('234', discovery, actual)
+                shards.gradle_coverage('extended', discovery, actual)
 
 
 if __name__ == '__main__':

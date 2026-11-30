@@ -20,6 +20,7 @@ void main() {
         if (!RegExp(r'self-hosted|\b23[45]\b').hasMatch(runsOn)) continue;
         final where = '${file.uri.pathSegments.last}/${entry.key}';
         checked.add(where);
+        expect(job['runs-on'], ['self-hosted', 'Linux', 'X64', '234'], reason: where);
         final steps = (job['steps'] as YamlList).cast<YamlMap>();
         final checkout = steps.indexWhere(
           (step) => '${step['uses']}'.startsWith('actions/checkout@'),
@@ -51,8 +52,7 @@ void main() {
 
     expect(
       checked,
-      containsAll([
-        'verify-lane.yml/lane',
+      unorderedEquals([
         'verify.yml/verify',
         'build-apk.yml/build-aab',
         'build-dev-apk.yml/build-dev-apk',

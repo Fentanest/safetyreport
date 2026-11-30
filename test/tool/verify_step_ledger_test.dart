@@ -431,7 +431,7 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
     }
   });
 
-  test('distributed entry point preserves the stage plan and uses identical Flutter filters', () async {
+  test('local lanes preserve the stage plan and use identical Flutter filters', () async {
     final root = Directory('${_tmp.path}/verify-distributed');
     File fixture(String path, String text) => File('${root.path}/$path')
       ..createSync(recursive: true)
@@ -500,9 +500,9 @@ flutter_test_checked() {
 
     const shared = ['pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation'];
     const assigned = {
-      '235': [...shared, 'analyze', 'prefs-inventory', 'host-scripts',
+      'core': [...shared, 'analyze', 'prefs-inventory', 'host-scripts',
         'dart-host-integrations', 'gradle-app', 'gradle-file-storage', 'kakao-key-gate'],
-      '234': [...shared, 'flutter-test-perf'],
+      'extended': [...shared, 'flutter-test-perf'],
     };
     expect(assigned.values.expand((steps) => steps).toSet(), hasLength(13));
     for (final staging in [false, true]) {
@@ -548,7 +548,7 @@ flutter_test_checked() {
             expect(rows['flutter-test'], 'FAIL', reason: reason);
             for (final stage in [
               'gradle-attestation', 'int14-golden',
-              lane == '235' ? 'gradle-app' : 'flutter-test-perf',
+              lane == 'core' ? 'gradle-app' : 'flutter-test-perf',
             ]) {
               expect(rows[stage], 'NOT_RUN', reason: reason);
               expect(stages, isNot(contains(stage)), reason: reason);
@@ -559,13 +559,13 @@ flutter_test_checked() {
           expect(stages, unorderedEquals(assigned[lane]!), reason: reason);
           expect(rows.values, everyElement('PASS'), reason: reason);
           final filter = 'perf || known_defect_d315${staging ? '' : ' || v3-external'}';
-          final indices = lane == '235' ? [0, 3] : [1, 2];
+          final indices = lane == 'core' ? [0, 3] : [1, 2];
           expect(filters.readAsLinesSync(), [
             for (final index in indices) '$filter\t4\t$index',
             '$filter\t\t',
           ], reason: reason);
-          final gradle = lane == '235' ? 'gradle-app' : 'gradle-attestation';
-          final prerequisite = lane == '235' ? '@shard-0' : '@shard-2';
+          final gradle = lane == 'core' ? 'gradle-app' : 'gradle-attestation';
+          final prerequisite = lane == 'core' ? '@shard-0' : '@shard-2';
           expect(observed.indexOf(gradle), greaterThan(observed.indexOf(prerequisite)), reason: reason);
         }
       }

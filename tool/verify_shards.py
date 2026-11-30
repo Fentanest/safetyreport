@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Check same-run verification lanes and assemble the existing 13-row proof."""
+"""Run isolated verification lanes and assemble the existing 13-row proof."""
 
 import argparse
-import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 
 from check_int14_golden_run import EXPECTED_NOT_RUN
 from verify_run_reuse import STEPS
 
-RUNNERS = ('235', '234')
+LANES = ('core', 'extended')
 # Keep the two longest case61 actions (683s and 633s at 2a91c98c4) on
-# separate runners. Lane 234 also takes a short quarter because 235 owns
+# separate lanes. Lane extended also takes a short quarter because core owns
 # the Python host, app Gradle and Dart integration stages.
 FLUTTER_SHARD_COUNT = 4
-FLUTTER_SHARD_INDICES = {'235': (0, 3), '234': (1, 2)}
+FLUTTER_SHARD_INDICES = {'core': (0, 3), 'extended': (1, 2)}
 SHARDED_FLUTTER_FILES = (
     'community/campaign/control/d370_alias_vertical_host_test.dart',
     'native/android_campaign_host/dart_recovery_golden_test.dart',
@@ -28,12 +30,12 @@ SHARDED_FLUTTER_FILES = (
 SHARED_STEPS = {
     'pub-get', 'native-hosts', 'flutter-test', 'int14-golden', 'gradle-attestation',
 }
-RUNNER_STEPS = {
-    '235': {
+LANE_STEPS = {
+    'core': {
         'analyze', 'prefs-inventory', 'host-scripts', 'dart-host-integrations', 'gradle-app',
         'gradle-file-storage', 'kakao-key-gate',
     },
-    '234': {'flutter-test-perf'},
+    'extended': {'flutter-test-perf'},
 }
 INT14_FIRST_CASES = r'case(?:12|13)\b'
 P2_CLASS = 'com.fentanest.community_attestation.P2StartupObservationTest'
@@ -41,14 +43,14 @@ GRADLE_XML = Path('build/community_attestation/test-results/testDebugUnitTest')
 
 
 def step_names(lane):
-    return [name for name in STEPS if name in SHARED_STEPS | RUNNER_STEPS[lane]]
+    return [name for name in STEPS if name in SHARED_STEPS | LANE_STEPS[lane]]
 
 
 def flutter_files(lane, root=Path('test')):
     sharded = {root / path for path in SHARDED_FLUTTER_FILES}
     files = sorted(path.as_posix() for path in root.rglob('*_test.dart')
                    if path.is_file() and path not in sharded)
-    return files[RUNNERS.index(lane)::len(RUNNERS)]
+    return files[LANES.index(lane)::len(LANES)]
 
 
 def flutter_shards(lane):
@@ -71,7 +73,7 @@ def flutter_digest(lane):
 
 
 def int14_pattern(lane):
-    if lane == '235':
+    if lane == 'core':
         return f'^{INT14_FIRST_CASES}'
     return f'^(?!{INT14_FIRST_CASES})'
 
@@ -97,7 +99,7 @@ def gradle_tests(directory):
 
 
 def gradle_selection(lane, discovered):
-    return {test for test in discovered if (test[0] == P2_CLASS) == (lane == '234')}
+    return {test for test in discovered if (test[0] == P2_CLASS) == (lane == 'extended')}
 
 
 def gradle_coverage(lane, discovery_dir, results_dir=GRADLE_XML):
@@ -165,6 +167,11 @@ def report_identity(lane, run_dir, exit_code):
         'lane': lane,
         'run': run_identity(),
         'steps': steps,
+        'seconds': {
+            name: int(seconds) for name, seconds in
+            (line.split('\t') for line in (run_dir / 'lane-times.tsv').read_text().splitlines())
+            if seconds
+        },
     }
     if exit_code == 0:
         if steps != [[name, 'PASS', '0'] for name in step_names(lane)]:
@@ -179,7 +186,7 @@ def report_identity(lane, run_dir, exit_code):
 
 def failed_rows(receipts, identity):
     rows = {}
-    for lane in RUNNERS:
+    for lane in LANES:
         receipt = receipts.get(lane)
         if (receipt is None or receipt['format'] != 'verify-shard-v1' or
                 receipt['lane'] != lane or receipt['run'] != identity or
@@ -188,7 +195,7 @@ def failed_rows(receipts, identity):
         else:
             rows[lane] = {name: (status, code) for name, status, code in receipt['steps']}
     for name in STEPS:
-        states = [rows[lane].get(name, ('NOT_RUN', '-')) for lane in RUNNERS
+        states = [rows[lane].get(name, ('NOT_RUN', '-')) for lane in LANES
                   if name in step_names(lane)]
         failure = next((code for status, code in states if status == 'FAIL'), None)
         if failure is not None:
@@ -203,7 +210,7 @@ def merge(receipts, identity):
     int14 = {}
     gradle = []
     coverage = set()
-    for lane in RUNNERS:
+    for lane in LANES:
         result = receipts[lane]
         expected_steps = [[name, 'PASS', '0'] for name in step_names(lane)]
         if (result['format'] != 'verify-shard-v1' or result['lane'] != lane or
@@ -240,20 +247,101 @@ def print_paths(paths):
     sys.stdout.buffer.write(b'\0'.join(os.fsencode(path) for path in paths) + b'\0')
 
 
+def run_local_lanes():
+    identity = run_identity()
+    root = Path.cwd()
+    if subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() != identity[3]:
+        raise ValueError('verification checkout does not match GITHUB_SHA')
+
+    children = {}
+    worktrees = []
+    interrupted = 0
+
+    def stop(number, _frame=None):
+        nonlocal interrupted
+        interrupted = interrupted or number
+        for child in children.values():
+            if child.poll() is None:
+                try:
+                    os.killpg(child.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+
+    for number in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(number, stop)
+
+    # Separate Flutter test assets, Gradle project outputs and native host
+    # builds. Git objects, fixture tags and dependency caches are shared.
+    with tempfile.TemporaryDirectory(prefix='verify-lanes-') as directory:
+        scratch = Path(directory)
+        env = os.environ.copy()
+        proof_path = env.pop('VERIFY_REUSE_PROOF', None)
+        stall_dir = Path(env.get('VERIFY_STALL_DIR') or root / '.agent-runs/verify-stalls').resolve()
+        env['GRADLE_OPTS'] = f"{env.get('GRADLE_OPTS', '')} -Dorg.gradle.workers.max=6"
+        try:
+            for lane in LANES:
+                if interrupted:
+                    return 128 + interrupted
+                worktree = scratch / lane
+                subprocess.run(['git', 'worktree', 'add', '--quiet', '--detach',
+                                str(worktree), identity[3]], check=True)
+                worktrees.append(worktree)
+            for lane, worktree in zip(LANES, worktrees):
+                if interrupted:
+                    return 128 + interrupted
+                children[lane] = subprocess.Popen(
+                    ['bash', 'tool/verify_refactoring.sh'], cwd=worktree, start_new_session=True,
+                    env={**env, 'VERIFY_LANE': lane,
+                         'VERIFY_LANE_RESULT': str(scratch / f'{lane}.json'),
+                         'VERIFY_STALL_DIR': str(stall_dir / lane)},
+                )
+                if interrupted:
+                    stop(interrupted)
+            codes = {lane: child.wait() for lane, child in children.items()}
+            receipts = {lane: json.loads(path.read_text()) for lane in LANES
+                        if (path := scratch / f'{lane}.json').is_file()}
+        finally:
+            for child in children.values():
+                if child.poll() is None:
+                    stop(signal.SIGTERM)
+                    break
+            for child in children.values():
+                child.wait()
+            for worktree in reversed(worktrees):
+                subprocess.run(['git', 'worktree', 'remove', '--force', str(worktree)], check=True)
+
+    print('== verify step results (NOT_RUN is not a pass)')
+    if interrupted or any(codes.values()):
+        print('\n'.join(failed_rows(receipts, identity)))
+        print(f'== verify: FAIL (lane exit codes: {codes}, signal: {interrupted or "-"})')
+        return 128 + interrupted if interrupted else 1
+    proof = merge(receipts, identity)
+    print(f'{"step":28} {"result":8} {"core":8} extended')
+    for name in STEPS:
+        core, extended = (receipts[lane]['seconds'].get(name) for lane in LANES)
+        core_time = '-' if core is None else f'{core}s'
+        extended_time = '-' if extended is None else f'{extended}s'
+        print(f'{name:28} {"PASS":8} {core_time:8} {extended_time}')
+    if proof_path:
+        Path(proof_path).write_text(proof)
+    print(f'== verify: PASS (all {len(STEPS)} steps ran and passed)')
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='operation', required=True)
     for operation in ('steps', 'flutter-files', 'flutter-shards', 'int14-pattern', 'int14-check',
                       'gradle-filters', 'gradle-check', 'receipt'):
         command = commands.add_parser(operation)
-        command.add_argument('lane', choices=RUNNERS)
+        command.add_argument('lane', choices=LANES)
         if operation == 'flutter-files':
             command.add_argument('--sharded', action='store_true')
         if operation in ('int14-check', 'gradle-filters', 'gradle-check', 'receipt'):
             command.add_argument('directory', type=Path)
         if operation == 'receipt':
             command.add_argument('exit_code', type=int)
-    commands.add_parser('merge')
+    commands.add_parser('run')
     args = parser.parse_args()
     if args.operation == 'steps':
         print('\n'.join(step_names(args.lane)))
@@ -273,26 +361,13 @@ def main():
         print_paths(sorted({class_name for class_name, _ in selected}))
     elif args.operation == 'receipt':
         receipt = report_identity(args.lane, args.directory, args.exit_code)
-        print(base64.b64encode(json.dumps(receipt, sort_keys=True).encode()).decode())
+        print(json.dumps(receipt, sort_keys=True))
     else:
-        receipts = {
-            lane: json.loads(base64.b64decode(encoded, validate=True))
-            for lane in RUNNERS if (encoded := os.environ.get(f'VERIFY_LANE_{lane}'))
-        }
-        identity = run_identity()
-        if any(os.environ.get(f'VERIFY_LANE_{lane}_RESULT') != 'success' for lane in RUNNERS):
-            print('== verify step results (NOT_RUN is not a pass)')
-            print('\n'.join(failed_rows(receipts, identity)))
-            raise ValueError('both verification jobs must finish successfully')
-        proof = merge(receipts, identity)
-        if os.environ.get('VERIFY_REUSE_PROOF'):
-            Path(os.environ['VERIFY_REUSE_PROOF']).write_text(proof)
-        print('\n'.join(proof.splitlines()[1:]))
-        print(f'== verify: PASS (all {len(STEPS)} steps ran and passed)')
+        return run_local_lanes()
 
 
 if __name__ == '__main__':
     try:
-        main()
-    except (KeyError, TypeError, ValueError, OSError, ET.ParseError) as error:
+        sys.exit(main())
+    except (KeyError, TypeError, ValueError, OSError, ET.ParseError, subprocess.CalledProcessError) as error:
         sys.exit(f'verify shards: {error}')
