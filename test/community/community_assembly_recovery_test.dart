@@ -141,7 +141,14 @@ void main() {
     return gate;
   }
 
-  test('an unselected fresh install reaches ready while upload cancellation is still pending', () async {
+  Iterable<String> startupPhases() => lines
+      .where((line) => line.contains('"code":"sharing_startup"'))
+      .map((line) {
+        final record = jsonDecode(line.substring('SR_U2 '.length)) as Map;
+        return record['phase'] as String;
+      });
+
+  test('an unselected fresh install publishes preparing then ready after startup work', () async {
     FlutterSecureStorage.setMockInitialValues({});
     final auth = CommunityAuthService(
       config: testAuthConfig(),
@@ -197,17 +204,9 @@ void main() {
         ),
       ]);
       expect(gate.hasStore, isTrue);
-      expect(gate.sharingStartup, SharingStartupPhase.ready);
-      expect(gate.readySharedStore, isNotNull);
-      expect(gate.isChecked, isTrue);
-      expect(
-        lines.where(
-          (line) =>
-              line.contains('"code":"sharing_startup"') &&
-              line.contains('"phase":"ready"'),
-        ),
-        hasLength(1),
-      );
+      expect(gate.sharingStartup, SharingStartupPhase.preparing);
+      expect(gate.readySharedStore, isNull);
+      expect(startupPhases(), ['preparing']);
       expect(await SharingScope.mayQueryServer(), isFalse);
     } finally {
       release.complete();
@@ -218,6 +217,24 @@ void main() {
     expect(gate.state.state, 'mode_unselected');
     expect(gate.canEnter, isFalse);
     expect(workCalls, ['cancelWork', 'cancelWork', 'cancelWork']);
+    expect(startupPhases(), ['preparing', 'ready']);
+  });
+
+  test('startup work failure publishes unavailable and leaves sharing closed', () async {
+    final gate = startupGate();
+    await CommunityAssembly.startForeground(
+      gate: gate,
+      runTransfer: (_) async =>
+          const TransferIntakeOutcome(NotTransferred('no shared files')),
+      startSharingWork: () async => throw StateError('startup work failed'),
+    );
+
+    expect(gate.hasStore, isTrue);
+    expect(gate.sharingStartup, SharingStartupPhase.unavailable);
+    expect(gate.readySharedStore, isNull);
+    expect(gate.canEnter, isFalse);
+    expect(startupPhases(), ['preparing', 'unavailable']);
+    expect(errorsWithCode('community_recovery_failed'), hasLength(1));
   });
 
   for (final (name, failure) in <(String, Object)>[

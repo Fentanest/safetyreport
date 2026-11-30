@@ -18,13 +18,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/client_notice.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/first_run_mode.dart';
 import 'package:safetyreport/community/gate/personal_access.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/update_requirement.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart' show SharingScope;
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/models/report.dart';
@@ -42,12 +48,15 @@ import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/widgets/selection_action_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -212,13 +221,15 @@ void main() {
     Future<void> Function()? beforeMount,
     CommunityStore? sharedStore,
     bool wireModeChanges = false,
+    CommunityAuthService? authService,
   }) async {
     SharedPreferences.setMockInitialValues(prefs);
     final provider = personalProvider ?? ReportProvider();
     await tester.runAsync(provider.init);
-    final auth = StubAuthService()
-      ..setPhase(CommunityAccountPhase.disconnected)
-      ..kakaoId = null;
+    final auth = authService ??
+        (StubAuthService()
+          ..setPhase(CommunityAccountPhase.disconnected)
+          ..kakaoId = null);
     CommunityAuthService.instance = auth;
     final server = FakeAccountServer();
     final gate = CommunityGate(
@@ -359,6 +370,32 @@ void main() {
     expect(liveGate!.canEnter, isFalse);
   }
 
+  void mockFirstSetupLogin(List<String> loginAttempts) {
+    SetupScreen.standaloneLoginOverride = (user, _) async {
+      loginAttempts.add(user);
+      StandaloneAuthService.invalidateOperations();
+      final prefs = await SharedPreferences.getInstance();
+      final sessionEpoch = 'fixture-login-${loginAttempts.length}';
+      await prefs.setString(
+        AppPrefsKeys.officialSessionEpoch,
+        sessionEpoch,
+      );
+      await const FlutterSecureStorage().write(
+        key: StandaloneAuthService.sessionStorageKey,
+        value: OfficialSession(
+          username: user,
+          token: 'fixture',
+          cookies: const {'JSESSIONID': 'fixture'},
+          epoch: sessionEpoch,
+        ).encode(),
+      );
+    };
+    addTearDown(() => SetupScreen.standaloneLoginOverride = null);
+    final oldOwner = LocalDbService.currentKakaoId;
+    LocalDbService.currentKakaoId = () async => 'k1';
+    addTearDown(() => LocalDbService.currentKakaoId = oldOwner);
+  }
+
   for (final (phase, reset) in [
     (SharingStartupPhase.waitingForWorker, false),
     (SharingStartupPhase.unavailable, false),
@@ -371,29 +408,7 @@ void main() {
       (tester) async {
         final probe = _SharedOpenProbe();
         final loginAttempts = <String>[];
-        SetupScreen.standaloneLoginOverride = (user, _) async {
-          loginAttempts.add(user);
-          StandaloneAuthService.invalidateOperations();
-          final prefs = await SharedPreferences.getInstance();
-          final sessionEpoch = 'fixture-login-${loginAttempts.length}';
-          await prefs.setString(
-            AppPrefsKeys.officialSessionEpoch,
-            sessionEpoch,
-          );
-          await const FlutterSecureStorage().write(
-            key: StandaloneAuthService.sessionStorageKey,
-            value: OfficialSession(
-              username: user,
-              token: 'fixture',
-              cookies: const {'JSESSIONID': 'fixture'},
-              epoch: sessionEpoch,
-            ).encode(),
-          );
-        };
-        addTearDown(() => SetupScreen.standaloneLoginOverride = null);
-        final oldOwner = LocalDbService.currentKakaoId;
-        LocalDbService.currentKakaoId = () async => 'k1';
-        addTearDown(() => LocalDbService.currentKakaoId = oldOwner);
+        mockFirstSetupLogin(loginAttempts);
         final oldSchedule = ReportProvider.scheduleLoginCheckHook;
         ReportProvider.scheduleLoginCheckHook = () async {};
         addTearDown(() => ReportProvider.scheduleLoginCheckHook = oldSchedule);
@@ -962,6 +977,132 @@ void main() {
           expect(find.text(_syncWaiting), findsOneWidget);
         } finally {
           await closeApp(tester);
+        }
+      },
+    );
+  }
+
+  for (final retainedPlaceholder in [false, true]) {
+    testWidgets(
+      'storage-only auth reaches first setup with ${retainedPlaceholder ? 'a 280/281 placeholder' : 'an empty store'}',
+      (tester) async {
+        final loginAttempts = <String>[];
+        mockFirstSetupLogin(loginAttempts);
+        final auth = CommunityAuthService(
+          config: testAuthConfig(),
+          storage: const FlutterSecureStorage(),
+        );
+        final previousBootstrap = AuthCommitFenceBindings.productBootstrap;
+        var bootstrapCalls = 0;
+        AuthCommitFenceBindings.productBootstrap = () async {
+          bootstrapCalls++;
+          throw const AuthFenceWait('sharing_not_allowed');
+        };
+        addTearDown(() {
+          AuthCommitFenceBindings.productBootstrap = previousBootstrap;
+          auth.state.dispose();
+        });
+
+        CommunityAssembly.resetForTest();
+        MainProcessTransferEvidence.resetForTest();
+        SharingScope.resetForTest();
+        final probe = _SharedOpenProbe()..install();
+        final provider = _InitialSetupProvider();
+        final path = '${dbDir.path}/community.db';
+        CommunityStore? store;
+        try {
+          await pumpApp(
+            tester,
+            {},
+            sharingStartup: SharingStartupPhase.preparing,
+            authService: auth,
+            personalProvider: provider,
+            wireModeChanges: true,
+          );
+          final gate = liveGate!;
+          await tester.runAsync(
+            () => CommunityAssembly.startForeground(
+              gate: gate,
+              runTransfer: (_) async => const TransferIntakeOutcome(
+                NotTransferred('no shared files'),
+              ),
+              open: () async {
+                probe.transferComplete = true;
+                final opened = await CommunityStore.open(
+                  path: path,
+                  scopeRoot: '${dbDir.path}/scope',
+                );
+                store = opened;
+                if (retainedPlaceholder) {
+                  await opened.deactivateContext('mode_change');
+                }
+                return opened;
+              },
+              startSharingWork: provider.startSharingWork,
+            ),
+          );
+          expect(bootstrapCalls, greaterThan(0));
+          expect(auth.verifiedGateSession?.storageOnly, isTrue);
+          expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
+          expect(gate.sharingStartup, SharingStartupPhase.ready);
+          expect(gate.state.state, 'mode_unselected');
+
+          for (final state in [
+            AppLifecycleState.inactive,
+            AppLifecycleState.hidden,
+            AppLifecycleState.paused,
+            AppLifecycleState.hidden,
+            AppLifecycleState.inactive,
+            AppLifecycleState.resumed,
+          ]) {
+            tester.binding.handleAppLifecycleStateChanged(state);
+            await tester.pump();
+          }
+          await submitOfficialLogin(tester, 'user1');
+          await finishFirstSetup(tester, provider, 'user1');
+          expect(provider.isConfigured, isTrue);
+          expect(find.byType(StartupLoadingScreen), findsNothing);
+          expect(loginAttempts, ['user1']);
+          final context = await tester.runAsync(store!.context);
+          if (retainedPlaceholder) {
+            expect(context?['state'], 'inactive');
+            expect([
+              for (final key in [...contextFields, 'verified_at'])
+                context?[key],
+            ], everyElement(isNull));
+          } else {
+            expect(context, isNull);
+          }
+          await pumpUntil(
+            tester,
+            () => gate.isChecked,
+            reason: 'verification settles again after saving personal settings',
+          );
+          final verdict = await tester.runAsync(
+            () async => gate.deviceSharingVerdict,
+          );
+          expect(verdict?.state, isNot('verification_required'));
+        } finally {
+          await closeApp(tester);
+          RawBackfillRuntime.stop();
+          CommunityUploadController.instance.stop();
+          AuthControlSharing.unbind();
+          SharingScope.resetForTest();
+          CommunityAssembly.resetForTest();
+          MainProcessTransferEvidence.resetForTest();
+          CloudAvailability.shared?.dispose();
+          CloudAvailability.shared = null;
+          await pumpUntil(
+            tester,
+            () =>
+                !LocalDbService.hasBackgroundWork &&
+                !LocalDbService.fileOperationInProgress,
+            reason: 'first setup database work has drained',
+          );
+          await tester.runAsync(LocalDbService.closeDb);
+          if (store != null) {
+            await tester.runAsync(() => CommunityStore.closeForTest(path));
+          }
         }
       },
     );

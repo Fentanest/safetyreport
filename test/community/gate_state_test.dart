@@ -6,7 +6,14 @@ import 'dart:io';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_wiring.dart';
-import 'package:safetyreport/community/auth/auth_commit_fence.dart' show ExternalAuthSession;
+import 'package:safetyreport/community/auth/auth_commit_fence.dart'
+    show AuthCommitFenceBindings, AuthFenceWait, ExternalAuthSession;
+import 'package:safetyreport/community/auth/official_account_change_completion.dart'
+    show officialAccountChangeCompletionKey;
+import 'package:safetyreport/community/auth/pending_account_change.dart'
+    show officialChangeTargetDigest;
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart'
+    show sharedScopeChangeRecordKey;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
@@ -98,6 +105,224 @@ void main() {
     addTearDown(gate.dispose);
     return gate;
   }
+
+  group('storage-only signed-out gate', () {
+    Future<CommunityGate> makeStorageOnlyGate({
+      String Function()? appMode,
+      int Function()? datasetGeneration,
+      Future<String?> Function()? officialAccountId,
+    }) async {
+      final oldBootstrap = AuthCommitFenceBindings.productBootstrap;
+      AuthCommitFenceBindings.productBootstrap = () async =>
+          throw const AuthFenceWait('sharing_not_allowed');
+      addTearDown(
+        () => AuthCommitFenceBindings.productBootstrap = oldBootstrap,
+      );
+      final service = CommunityAuthService(
+        config: testAuthConfig(),
+        storage: const FlutterSecureStorage(),
+      );
+      addTearDown(service.state.dispose);
+      await service.load();
+      expect(service.verifiedGateSession?.storageOnly, isTrue);
+      final gate = CommunityGate(
+        config: testAuthConfig(),
+        auth: service,
+        store: store,
+        accountClient: server.accountClient(),
+        appMode: appMode ?? () => 'standalone',
+        datasetGeneration: datasetGeneration,
+        officialAccountId: officialAccountId,
+      );
+      addTearDown(gate.dispose);
+      return gate;
+    }
+
+    const official = 'fixture-official';
+    final personalReceipt = <String, Object?>{
+      'v': 1,
+      'change_id': '11111111-2222-4333-8444-555555555555',
+      'target_digest': officialChangeTargetDigest(official),
+      'remote_disposition': 'not_applicable',
+      'remote_scopes': <Object?>[],
+      'external_stamp': '1' * 64,
+      'fenced_sql_stamp': '2' * 64,
+    };
+
+    for (final (name, raw, completed, allowed) in [
+      (
+        'personal setup receipt for this account',
+        jsonEncode(personalReceipt),
+        false,
+        true,
+      ),
+      (
+        'pending sharing change',
+        jsonEncode({...personalReceipt, 'remote_disposition': 'pending'}),
+        false,
+        false,
+      ),
+      (
+        'confirmed sharing change',
+        jsonEncode({...personalReceipt, 'remote_disposition': 'confirmed'}),
+        false,
+        false,
+      ),
+      (
+        'a separate shared completion',
+        jsonEncode(personalReceipt),
+        true,
+        false,
+      ),
+      (
+        'personal receipt for another account',
+        jsonEncode({
+          ...personalReceipt,
+          'target_digest': officialChangeTargetDigest('another-account'),
+        }),
+        false,
+        false,
+      ),
+      ('unparseable receipt', '{', false, false),
+      (
+        'receipt with a remote scope',
+        jsonEncode({
+          ...personalReceipt,
+          'remote_scopes': [
+            {'owner': 'old-owner'},
+          ],
+        }),
+        false,
+        false,
+      ),
+      (
+        'receipt with extra fields',
+        jsonEncode({...personalReceipt, 'extra': true}),
+        false,
+        false,
+      ),
+      (
+        'receipt with an invalid stamp',
+        jsonEncode({...personalReceipt, 'external_stamp': 'invalid'}),
+        false,
+        false,
+      ),
+      (
+        'receipt with an invalid change ID',
+        jsonEncode({...personalReceipt, 'change_id': 'invalid'}),
+        false,
+        false,
+      ),
+    ]) {
+      test(
+        '$name ${allowed ? 'settles the check' : 'holds the unpublished session'}',
+        () async {
+          final gate = await makeStorageOnlyGate(
+            officialAccountId: () async => official,
+          );
+          await store.setMeta(sharedScopeChangeRecordKey, raw);
+          if (completed) {
+            await store.setMeta(officialAccountChangeCompletionKey, '{}');
+          }
+          final state = await gate.refreshNow();
+          expect(gate.isChecked, allowed);
+          expect(gate.canEnter, isFalse);
+          if (allowed) {
+            expect(state.state, 'kakao_required');
+          } else {
+            expect(state.reasons, contains('auth_preparation_pending'));
+          }
+          expect(await store.meta(sharedScopeChangeRecordKey), raw);
+          expect(await store.context(), isNull);
+          expect(server.statusCalls, 0);
+        },
+      );
+    }
+
+    for (final (name, context) in <(String, Map<String, Object?>)>[
+      ('active context', {'state': 'active'}),
+      (
+        'saved dataset',
+        {
+          'state': 'inactive',
+          'inactive_reason': 'mode_change',
+          'dataset_key': 'fixture-dataset',
+        },
+      ),
+      (
+        'saved verification time',
+        {
+          'state': 'inactive',
+          'inactive_reason': 'dataset_change',
+          'verified_at': '2026-12-01T00:00:00.000Z',
+        },
+      ),
+      for (final reason in [
+        'consent_revoked',
+        'cloud_unavailable',
+        'official_account_change',
+        'database_exchange',
+        'gate:suspended',
+        null,
+      ])
+        (
+          'inactive reason $reason',
+          {'state': 'inactive', 'inactive_reason': reason},
+        ),
+    ]) {
+      test('$name still holds the unpublished session', () async {
+        final gate = await makeStorageOnlyGate();
+        await store.db.insert('context', {'id': 1, ...context});
+        final before = await store.context();
+        final result = await gate.refreshNow();
+        expect(result.reasons, contains('auth_preparation_pending'));
+        expect(gate.isChecked, isFalse);
+        expect(gate.canEnter, isFalse);
+        expect(await store.context(), before);
+        expect(server.statusCalls, 0);
+      });
+    }
+
+    for (final reason in ['mode_change', 'dataset_change']) {
+      for (final retainedIdentity in [false, true]) {
+        test(
+          '$reason preserves ${retainedIdentity ? 'shared identity' : 'a neutral placeholder'}',
+          () async {
+            var mode = reason == 'mode_change' ? 'unselected' : 'standalone';
+            var dataset = 0;
+            final gate = await makeStorageOnlyGate(
+              appMode: () => mode,
+              datasetGeneration: () => dataset,
+            );
+            if (retainedIdentity) {
+              await store.setContext({
+                for (final key in contextFields)
+                  key: key == 'writer_epoch' ? 7 : 'fixture-$key',
+              });
+            } else {
+              await store.deactivateContext('gate:kakao_required');
+            }
+            final before = (await store.context())!;
+            if (reason == 'mode_change') {
+              mode = 'standalone';
+            } else {
+              dataset++;
+            }
+            gate.onAppModeChanged();
+            await gate.refreshNow();
+            await pumpEventQueue();
+            expect(await store.context(), {
+              ...before,
+              'state': 'inactive',
+              if (retainedIdentity) 'inactive_reason': reason,
+            });
+            expect(gate.isChecked, !retainedIdentity);
+            expect(server.statusCalls, 0);
+          },
+        );
+      }
+    }
+  });
 
   test('F13: fresh cache needs no re-login and no extra HTTP', () async {
     final gate = makeGate();
