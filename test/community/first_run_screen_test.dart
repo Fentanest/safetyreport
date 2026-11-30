@@ -9,6 +9,8 @@
 //    "다시 로그인" 안내 없음).
 // ③ 예전에 로그인했다가 공식 세션이 사라진 사람만 계정 복구 화면과
 //    "안전신문고에 다시 로그인해 주세요." 안내를 본다.
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -16,24 +18,35 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/first_run_mode.dart';
 import 'package:safetyreport/community/gate/personal_access.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
+import 'package:safetyreport/community/update_requirement.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart' show SharingScope;
 import 'package:safetyreport/main.dart';
+import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/secure_storage_recovery_screen.dart';
+import 'package:safetyreport/screens/crawl_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
+import 'package:safetyreport/screens/update_required_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/db_optimize.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
+import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/widgets/selection_action_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -41,6 +54,83 @@ import '../support/pump_until.dart';
 import 'fake_account.dart';
 
 const _relogin = '안전신문고에 다시 로그인해 주세요.';
+const _syncWaiting = '공유 준비를 확인하는 중이라 동기화를 잠시 미뤘어요. 확인이 끝나면 다시 눌러 주세요.';
+const _starterPrefs = <String, Object>{
+  AppPrefsKeys.appMode: 'standalone',
+  AppPrefsKeys.standaloneUsername: 'user1',
+  AppPrefsKeys.standalonePhoneNumber: '01000000000',
+  AppPrefsKeys.officialSessionEpoch: 'fixture',
+};
+
+class _PersonalStartProvider extends ReportProvider {
+  Future<void>? _first;
+  bool settled = false;
+
+  @override
+  Future<void> onPersonalGatePassed() => _first ??= super
+      .onPersonalGatePassed()
+      .whenComplete(() => settled = true);
+}
+
+class _SharedOpenProbe {
+  int opens = 0, transferChecks = 0;
+  final methods = <String>[];
+
+  void install() {
+    final old = DatabaseStorage.debugNativeBridge;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    DatabaseStorage.debugNativeBridge = true;
+    var nextLease = 0;
+    messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
+      methods.add(call.method);
+      switch (call.method) {
+        case 'dbResolve':
+          final path = (call.arguments as Map)['path'] as String;
+          if (path.endsWith('/community.db')) opens++;
+          return {'path': path, 'family': path};
+        case 'transferCommunityOpenAllowed':
+          transferChecks++;
+          return false;
+        case 'dbConnect':
+        case 'dbWrite':
+          return 'fixture-lease-${++nextLease}';
+        case 'dbCheck':
+        case 'dbTag':
+        case 'dbRelease':
+          return null;
+        default:
+          throw StateError('unexpected storage call: ${call.method}');
+      }
+    });
+    addTearDown(() {
+      DatabaseStorage.debugNativeBridge = old;
+      messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+    });
+  }
+}
+
+Report _parkingFixture() => Report(
+  id: 'fixture-parking',
+  reportNumber: 'SPP-2611-0000031',
+  name: '불법주정차신고',
+  date: DateTime.now().toIso8601String().substring(0, 10),
+  responseDate: '',
+  agency: '',
+  manager: '',
+  status: '처리중',
+  result: '처리중',
+  fineInfo: '',
+  penaltyPoints: '',
+  carNumber: '',
+  law: '',
+  location: '',
+  occurrenceDate: '',
+  occurrenceTime: '',
+  reportContent: '',
+  processContent: '',
+  attachedPhotos: 'https://example.invalid/photo.jpg',
+);
 
 Future<void> _resetDb() async {
   await LocalDbService.closeDb();
@@ -101,9 +191,12 @@ void main() {
     Map<String, Object> prefs, {
     SharingStartupPhase? sharingStartup,
     bool personalHome = false,
+    Finder? expectedRoot,
+    ReportProvider? personalProvider,
+    Future<void> Function()? beforeMount,
   }) async {
     SharedPreferences.setMockInitialValues(prefs);
-    final provider = ReportProvider();
+    final provider = personalProvider ?? ReportProvider();
     await tester.runAsync(provider.init);
     final auth = StubAuthService()
       ..setPhase(CommunityAccountPhase.disconnected)
@@ -129,6 +222,7 @@ void main() {
     );
     addTearDown(gate.dispose);
     liveGate = gate;
+    if (beforeMount != null) await tester.runAsync(beforeMount);
     await tester.pumpWidget(
       MultiProvider(
         providers: [
@@ -143,7 +237,8 @@ void main() {
         ),
       ),
     );
-    final root = personalHome ? find.byType(MainNavigationScreen) : find.byType(SetupScreen);
+    final root = expectedRoot ??
+        (personalHome ? find.byType(MainNavigationScreen) : find.byType(SetupScreen));
     await pumpUntil(
       tester,
       () => root.evaluate().isNotEmpty &&
@@ -311,6 +406,300 @@ void main() {
       });
       await closeApp(tester);
     });
+  }
+
+  Future<void> preparePersonalStartup(WidgetTester tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      StandaloneAuthService.sessionStorageKey: const OfficialSession(
+        username: 'user1',
+        token: 'fixture',
+        cookies: {'JSESSIONID': 'fixture'},
+        epoch: 'fixture',
+      ).encode(),
+    });
+    await tester.runAsync(
+      () => LocalDbService.adoptOwnerIfEmpty('local-owner'),
+    );
+    SharingScope.resetForTest();
+    DbOptimize.resetForTest();
+    MaintenanceService.resetForTest();
+    addTearDown(SharingScope.resetForTest);
+    addTearDown(DbOptimize.resetForTest);
+    addTearDown(MaintenanceService.resetForTest);
+  }
+
+  testWidgets('stored mandatory update locks the real root while sharing waits', (tester) async {
+    await preparePersonalStartup(tester);
+    final previous = UpdateRequirement.current.value;
+    final version = UpdateRequirement.versionForTest;
+    UpdateRequirement.versionForTest = '1.0.0';
+    addTearDown(() {
+      UpdateRequirement.current.value = previous;
+      UpdateRequirement.versionForTest = version;
+    });
+    final probe = _SharedOpenProbe();
+    try {
+      await pumpApp(
+        tester,
+        {
+          ..._starterPrefs,
+          UpdateRequirement.prefsKey: jsonEncode(
+            const UpdateRequirement(locked: true, minVersion: '2.0.0').toJson(),
+          ),
+        },
+        sharingStartup: SharingStartupPhase.waitingForWorker,
+        expectedRoot: find.byType(UpdateRequiredScreen),
+        beforeMount: () async {
+          probe.install();
+          expect((await UpdateRequirement.load()).locked, isTrue);
+        },
+      );
+      expect(liveGate!.readySharedStore, isNull);
+      expect(find.byType(UpdateRequiredScreen), findsOneWidget);
+      expect(find.byType(MainNavigationScreen), findsNothing);
+      expect(probe.opens, 0);
+      expect(probe.transferChecks, 0);
+    } finally {
+      await closeApp(tester);
+    }
+  });
+
+  for (final phase in [
+    SharingStartupPhase.waitingForWorker,
+    SharingStartupPhase.unavailable,
+  ]) {
+    testWidgets('real personal startup does no shared I/O in ${phase.name}', (
+      tester,
+    ) async {
+      final provider = _PersonalStartProvider();
+      final report = _parkingFixture();
+      final probe = _SharedOpenProbe();
+      await preparePersonalStartup(tester);
+      var schedules = 0;
+      var photoStarts = 0;
+      void observePhoto() {
+        if (MaintenanceService.photoJob.value?.state == 'running') {
+          photoStarts++;
+        }
+      }
+
+      MaintenanceService.photoJob.addListener(observePhoto);
+      final original = ReportProvider.scheduleLoginCheckHook;
+      ReportProvider.scheduleLoginCheckHook = () async => schedules++;
+      addTearDown(() {
+        ReportProvider.scheduleLoginCheckHook = original;
+        MaintenanceService.photoJob.removeListener(observePhoto);
+      });
+      try {
+        expect(ReportProvider.drainAndRefreshHook, isNull);
+        await pumpApp(
+          tester,
+          _starterPrefs,
+          sharingStartup: phase,
+          personalHome: true,
+          personalProvider: provider,
+          beforeMount: () async {
+            await LocalDbService.upsertReport(
+              report,
+              'parking',
+              '불법주정차신고-기타 불법주정차',
+            );
+            expect(await LocalDbService.pendingPhotoCount(), 1);
+            await StandalonePendingQueueStore.append([report.reportNumber]);
+            probe.install();
+            final access = await checkPersonalAccess(
+              officialAccountId: () async => 'user1',
+            );
+            expect(
+              access.status,
+              PersonalAccessStatus.ok,
+              reason: '${probe.methods}',
+            );
+          },
+        );
+        await pumpUntil(
+          tester,
+          () => provider.settled,
+          reason: 'real personal start and drain finished',
+        );
+        await tester.runAsync(() => LocalDbService.pendingPhotoCount());
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(schedules, 1);
+        expect(
+          DbOptimize.manualStarter,
+          isNull,
+          reason: 'optimization is not installed before F6',
+        );
+        expect(DbOptimize.drainStarter, isNull);
+        expect(
+          photoStarts,
+          0,
+          reason: 'the eligible report does not start photo backfill before F6',
+        );
+        expect(
+          StandalonePendingQueueStore.read(
+            (await tester.runAsync(SharedPreferences.getInstance))!,
+          ),
+          [report.reportNumber],
+        );
+        expect(probe.opens, 0, reason: 'no CommunityStore.open before F6');
+        expect(
+          probe.transferChecks,
+          0,
+          reason: 'no native open checks before F6',
+        );
+      } finally {
+        await closeApp(tester);
+        MaintenanceService.stopForAccount();
+        try {
+          await pumpUntil(
+            tester,
+            () => !MaintenanceService.isRunning,
+            reason: 'photo maintenance is idle before fixture teardown',
+          );
+        } finally {
+          MaintenanceService.resumeForAccount();
+        }
+      }
+    });
+  }
+
+  testWidgets(
+    'ready on the real root resumes deferred work once without rescheduling login',
+    (tester) async {
+      await preparePersonalStartup(tester);
+      final start = _PersonalStartProvider();
+      final captures = <PersonalOnlyCapture?>[];
+      var schedules = 0;
+      final previousSchedule = ReportProvider.scheduleLoginCheckHook;
+      final previousDrain = ReportProvider.drainAndRefreshHook;
+      ReportProvider.scheduleLoginCheckHook = () async => schedules++;
+      ReportProvider.drainAndRefreshHook = (capture) async =>
+          captures.add(capture);
+      addTearDown(() {
+        ReportProvider.scheduleLoginCheckHook = previousSchedule;
+        ReportProvider.drainAndRefreshHook = previousDrain;
+      });
+      final path = '${dbDir.path}/ready.db';
+      final store = (await tester.runAsync(
+        () => CommunityStore.open(
+          path: path,
+          scopeRoot: '$path.scope',
+          factory: databaseFactoryFfi,
+        ),
+      ))!;
+      try {
+        await pumpApp(
+          tester,
+          _starterPrefs,
+          sharingStartup: SharingStartupPhase.waitingForWorker,
+          personalHome: true,
+          personalProvider: start,
+        );
+        await pumpUntil(
+          tester,
+          () => start.settled,
+          reason: 'personal startup completes once',
+        );
+        expect(
+          captures.single?.reason,
+          PersonalOnlyReason.sharingStartupWaiting,
+        );
+        SharingScope.install(SharingStatusService());
+        DbOptimize.startAllowed = () => false;
+        await tester.runAsync(
+          () => liveGate!.attachStore(store, refresh: false),
+        );
+        liveGate!.publishSharingStartup(SharingStartupPhase.ready);
+        await pumpUntil(
+          tester,
+          () => captures.length == 2,
+          reason: 'the root resumes deferred queue on ready',
+        );
+        liveGate!.publishSharingStartup(SharingStartupPhase.ready);
+        await tester.pump(const Duration(milliseconds: 100));
+        expect(captures, hasLength(2));
+        expect(captures.last, isNull);
+        expect(schedules, 1);
+      } finally {
+        await closeApp(tester);
+        var optimized = false;
+        final stop = DbOptimize.requestStop();
+        if (stop != null) {
+          unawaited(stop.whenComplete(() => optimized = true));
+          await pumpUntil(
+            tester,
+            () => optimized,
+            reason: 'optimization admission settles',
+          );
+        }
+        await tester.runAsync(() => CommunityStore.closeForTest(path));
+      }
+    },
+  );
+
+  for (final selection in [false, true]) {
+    testWidgets(
+      '${selection ? 'selection' : 'manual'} sync checks startup before opening the shared store',
+      (tester) async {
+        final provider = _PersonalStartProvider();
+        final probe = _SharedOpenProbe();
+        await preparePersonalStartup(tester);
+        final original = ReportProvider.scheduleLoginCheckHook;
+        ReportProvider.scheduleLoginCheckHook = () async {};
+        addTearDown(() => ReportProvider.scheduleLoginCheckHook = original);
+        try {
+          await pumpApp(
+            tester,
+            _starterPrefs,
+            sharingStartup: SharingStartupPhase.waitingForWorker,
+            personalHome: true,
+            personalProvider: provider,
+            beforeMount: () async => probe.install(),
+          );
+          await pumpUntil(
+            tester,
+            () => provider.settled,
+            reason: 'personal startup settles',
+          );
+          final nav = Navigator.of(
+            tester.element(find.byType(MainNavigationScreen)),
+          );
+          nav.push(
+            MaterialPageRoute<void>(
+              builder: (_) => selection
+                  ? Scaffold(
+                      body: SelectionActionBar(
+                        selectedReports: [_parkingFixture()],
+                        onCancel: () {},
+                      ),
+                    )
+                  : const CrawlScreen(),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final priorOpens = probe.opens;
+          final priorChecks = probe.transferChecks;
+          await tester.tap(find.text('동기화').last);
+          await pumpUntil(
+            tester,
+            () =>
+                probe.opens > priorOpens ||
+                find.text(_syncWaiting).evaluate().isNotEmpty,
+            reason: 'user sees sync wait guidance',
+          );
+          expect(
+            probe.opens,
+            priorOpens,
+            reason: 'sync action does not open the shared store',
+          );
+          expect(probe.transferChecks, priorChecks);
+          expect(find.text(_syncWaiting), findsOneWidget);
+        } finally {
+          await closeApp(tester);
+        }
+      },
+    );
   }
 
   testWidgets('secure storage recovery renders only the recovery screen', (tester) async {
