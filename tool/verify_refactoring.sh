@@ -158,7 +158,8 @@ step_flutter_test() {
   fi
   local suites="$verify_root/flutter-files" expected="$verify_root/flutter-expected"
   local heavy="$verify_root/flutter-heavy"
-  local paths=() heavy_paths=() pids=() total index pid code=0
+  local paths=() heavy_paths=() total index pid code=0
+  local -A pids=()
   python3 tool/verify_shards.py flutter-files "$verify_lane" --sharded > "$heavy"
   mapfile -d '' -t heavy_paths < "$heavy"
   while read -r total index; do
@@ -170,21 +171,40 @@ step_flutter_test() {
         "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
       touch "$report.complete"
     ) &
-    pids+=("$!")
+    pids[$!]=1
   done <<< "$flutter_shards"
 
-  (
-    echo '== Flutter unsharded suites'
-    python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
-    mapfile -d '' -t paths < "$suites"
-    "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
-      expected-loaded "$suites" "${excluded_tags[@]}" > "$expected"
-    flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$expected" --no-pub \
-      --concurrency=8 "${test_args[@]}" "${paths[@]}"
-    touch "$verify_root/flutter-test.json.complete"
-  ) &
-  pids+=("$!")
-  for pid in "${pids[@]}"; do
+  # The ordinary suites include database work with a 30-second timeout.
+  # Give the host-heavy jobs a head start and overlap at most one shard in
+  # this lane with the ordinary suites.
+  while (( ${#pids[@]} > 1 )); do
+    local shard_code=0
+    wait -n -p pid "${!pids[@]}" || shard_code=$?
+    if [[ -z "${pid:-}" ]]; then
+      # Bash can reap a completed child before seeing it in wait -n.
+      local remaining=("${!pids[@]}")
+      pid=${remaining[0]}
+      shard_code=0
+      wait "$pid" || shard_code=$?
+    fi
+    unset 'pids[$pid]'
+    if (( shard_code != 0 )); then code=$shard_code; fi
+  done
+  if (( code == 0 )); then
+    (
+      rm -- "$verify_root/flutter-test.json.waiting"
+      echo '== Flutter unsharded suites'
+      python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
+      mapfile -d '' -t paths < "$suites"
+      "$flutter_sdk/bin/cache/dart-sdk/bin/dart" tool/perf_test_files.dart \
+        expected-loaded "$suites" "${excluded_tags[@]}" > "$expected"
+      flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$expected" --no-pub \
+        --concurrency=4 "${test_args[@]}" "${paths[@]}"
+      touch "$verify_root/flutter-test.json.complete"
+    ) &
+    pids[$!]=1
+  fi
+  for pid in "${!pids[@]}"; do
     wait "$pid" || code=$?
   done
   return "$code"
@@ -218,6 +238,7 @@ done
 run_flutter_suite() {
   if [[ -n "$verify_lane" ]]; then
     local total index
+    touch "$verify_root/flutter-test.json.waiting"
     while read -r total index; do
       verify_watch_extra+=("$verify_root/flutter-shard-$index.json")
     done <<< "$flutter_shards"

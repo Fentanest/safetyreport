@@ -530,6 +530,9 @@ flutter_test_checked() {
     done
     (( attempt < 100 )) || return 13
     if [[ "$FIXTURE_FAIL" == flutter-host-shard ]]; then return 9; fi
+    touch "$VERIFY_LANE_WORKTREES/flutter-$index.finished"
+  else
+    (( $(find "$VERIFY_LANE_WORKTREES" -name 'flutter-*.finished' | wc -l) >= 2 )) || return 14
   fi
 }
 ''');
@@ -600,7 +603,7 @@ flutter_test_checked() {
           final indices = lane == 'core' ? [0, 2, 4] : [1, 3, 5];
           expect(filters.readAsLinesSync(), unorderedEquals([
             for (final index in indices) '$filter\t6\t$index\t1',
-            '$filter\t\t\t8',
+            '$filter\t\t\t4',
           ]), reason: reason);
           if (lane == 'core') {
             expect(observed.indexOf('gradle-attestation'), lessThan(observed.indexOf('gradle-app')), reason: reason);

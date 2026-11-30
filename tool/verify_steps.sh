@@ -243,6 +243,7 @@ verify_stall_watch() {
   while kill -0 "$owner" 2>/dev/null && (( dumps < 3 )); do
     sleep "$poll"
     [[ ! -e "$file.complete" ]] || return 0
+    if [[ -e "$file.waiting" ]]; then since=$SECONDS; continue; fi
     size=$(stat -c %s "$file" 2>/dev/null || echo 0)
     if [[ "$size" != "$last" ]]; then last=$size; since=$SECONDS; continue; fi
     if (( SECONDS - since >= limit )); then

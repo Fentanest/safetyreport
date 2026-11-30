@@ -276,7 +276,7 @@ def run_local_lanes():
         env = os.environ.copy()
         proof_path = env.pop('VERIFY_REUSE_PROOF', None)
         stall_dir = Path(env.get('VERIFY_STALL_DIR') or root / '.agent-runs/verify-stalls').resolve()
-        env['GRADLE_OPTS'] = f"{env.get('GRADLE_OPTS', '')} -Dorg.gradle.workers.max=4"
+        env['GRADLE_OPTS'] = f"{env.get('GRADLE_OPTS', '')} -Dorg.gradle.workers.max=3"
         try:
             names = [*LANES, *(f'flutter-{index}' for index in range(FLUTTER_SHARD_COUNT)),
                      *(f'{lane}-int14' for lane in LANES)]
