@@ -150,7 +150,9 @@ step_flutter_test() {
     echo "== Flutter host suites shard $index of $total (zero-based)"
     flutter_test_checked "$verify_root/flutter-test.json" --suite-list "$heavy" --no-pub \
       "${test_args[@]}" --total-shards "$total" --shard-index "$index" "${heavy_paths[@]}"
+    touch "$verify_root/flutter-first-host-shard-complete"
   done < "$shards"
+  touch "$verify_root/flutter-host-suites-complete"
 
   echo '== Flutter unsharded suites'
   python3 tool/verify_shards.py flutter-files "$verify_lane" > "$suites"
@@ -271,10 +273,33 @@ run_kakao_key_gate() {
   # app packaging (bundle/assemble Release, assembleDebug) stops without one, a dummy key passes.
   run_step kakao-key-gate python3 tool/check_kakao_key_packaging_gate.py
 }
-gradle_lane() {
+wait_for_flutter_shards() {
+  local completed=$1
+  until [[ -f "$verify_root/$completed" || -f "$verify_parallel_dir/stop" ]]; do
+    sleep 1
+  done
+}
+
+gradle_lane_235() {
+  # Keep Gradle compilation out of the longest case61 shard while Python
+  # host checks are already competing with Flutter for host processes.
+  wait_for_flutter_shards flutter-first-host-shard-complete
   run_gradle_build_checks
   run_gradle_attestation
   run_kakao_key_gate
+}
+
+gradle_lane_234() {
+  # P2 starts many JVMs. Overlap it with the ordinary Flutter checks after
+  # the host-heavy shards finish.
+  wait_for_flutter_shards flutter-host-suites-complete
+  run_gradle_attestation
+}
+
+flutter_lane_235() {
+  run_flutter_suite
+  run_dart_host_integrations
+  run_int14_golden
 }
 
 flutter_lane_234() {
@@ -298,11 +323,9 @@ case "$verify_lane" in
     ;;
   235)
     run_prefs_inventory
-    run_parallel_lanes "$verify_root/integration-lanes" run_flutter_suite run_host_scripts gradle_lane
-    run_dart_host_integrations
-    run_int14_golden
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_235 run_host_scripts gradle_lane_235
     ;;
   234)
-    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_234 run_gradle_attestation
+    run_parallel_lanes "$verify_root/integration-lanes" flutter_lane_234 gradle_lane_234
     ;;
 esac

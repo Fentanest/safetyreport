@@ -15,11 +15,11 @@ from check_int14_golden_run import EXPECTED_NOT_RUN
 from verify_run_reuse import STEPS
 
 RUNNERS = ('235', '234')
-# The 2a91c98c4 CI timings put the two longest case61 actions (683s and
-# 633s) in different quarters. Index 1 also contains the slow D422 cases,
-# so give it to the lane with fewer other verification stages.
+# Keep the two longest case61 actions (683s and 633s at 2a91c98c4) on
+# separate runners. Lane 234 also takes a short quarter because 235 owns
+# the Python host, app Gradle and Dart integration stages.
 FLUTTER_SHARD_COUNT = 4
-FLUTTER_SHARD_INDICES = {'235': (0, 2, 3), '234': (1,)}
+FLUTTER_SHARD_INDICES = {'235': (0, 3), '234': (1, 2)}
 SHARDED_FLUTTER_FILES = (
     'community/campaign/control/d370_alias_vertical_host_test.dart',
     'native/android_campaign_host/dart_recovery_golden_test.dart',
@@ -52,7 +52,10 @@ def flutter_files(lane, root=Path('test')):
 
 
 def flutter_shards(lane):
-    return [(FLUTTER_SHARD_COUNT, index) for index in FLUTTER_SHARD_INDICES[lane]]
+    indices = FLUTTER_SHARD_INDICES[lane]
+    if not indices:
+        raise ValueError(f'Flutter lane {lane} has no host shard indices')
+    return [(FLUTTER_SHARD_COUNT, index) for index in indices]
 
 
 def sharded_flutter_files(root=Path('test')):

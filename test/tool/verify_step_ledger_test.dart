@@ -491,6 +491,10 @@ flutter_test_checked() {
     shift
   done
   printf '%s\t%s\t%s\n' "$filter" "$total" "$index" >> "$FIXTURE_FILTERS"
+  if [[ -n "$index" ]]; then
+    printf '@shard-%s\n' "$index" >> "$FIXTURE_EVENTS"
+    if [[ "$FIXTURE_FAIL" == flutter-host-shard ]]; then return 9; fi
+  fi
 }
 ''');
 
@@ -503,7 +507,7 @@ flutter_test_checked() {
     expect(assigned.values.expand((steps) => steps).toSet(), hasLength(13));
     for (final staging in [false, true]) {
       for (final lane in assigned.keys) {
-        for (final failure in ['', 'pub-get']) {
+        for (final failure in ['', 'pub-get', 'flutter-host-shard']) {
           final id = '$staging-$lane-$failure';
           final receipt = File('${root.path}/receipt-$id');
           final events = File('${root.path}/events-$id');
@@ -529,23 +533,40 @@ flutter_test_checked() {
           final rows = {for (final line in receipt.readAsLinesSync())
             line.split('\t')[0]: line.split('\t')[1]};
           expect(rows.keys, unorderedEquals(assigned[lane]!), reason: reason);
-          if (failure.isNotEmpty) {
+          final observed = events.readAsLinesSync();
+          final stages = observed.where((event) => !event.startsWith('@'));
+          if (failure == 'pub-get') {
             expect(result.exitCode, 9, reason: reason);
-            expect(events.readAsLinesSync(), [failure], reason: reason);
+            expect(stages, [failure], reason: reason);
             expect(rows[failure], 'FAIL', reason: reason);
             expect(rows.entries.where((row) => row.key != failure).map((row) => row.value),
                 everyElement('NOT_RUN'), reason: reason);
             continue;
           }
+          if (failure == 'flutter-host-shard') {
+            expect(result.exitCode, 9, reason: reason);
+            expect(rows['flutter-test'], 'FAIL', reason: reason);
+            for (final stage in [
+              'gradle-attestation', 'int14-golden',
+              lane == '235' ? 'gradle-app' : 'flutter-test-perf',
+            ]) {
+              expect(rows[stage], 'NOT_RUN', reason: reason);
+              expect(stages, isNot(contains(stage)), reason: reason);
+            }
+            continue;
+          }
           expect(result.exitCode, 0, reason: reason);
-          expect(events.readAsLinesSync(), unorderedEquals(assigned[lane]!), reason: reason);
+          expect(stages, unorderedEquals(assigned[lane]!), reason: reason);
           expect(rows.values, everyElement('PASS'), reason: reason);
           final filter = 'perf || known_defect_d315${staging ? '' : ' || v3-external'}';
-          final indices = lane == '235' ? [0, 2, 3] : [1];
+          final indices = lane == '235' ? [0, 3] : [1, 2];
           expect(filters.readAsLinesSync(), [
             for (final index in indices) '$filter\t4\t$index',
             '$filter\t\t',
           ], reason: reason);
+          final gradle = lane == '235' ? 'gradle-app' : 'gradle-attestation';
+          final prerequisite = lane == '235' ? '@shard-0' : '@shard-2';
+          expect(observed.indexOf(gradle), greaterThan(observed.indexOf(prerequisite)), reason: reason);
         }
       }
     }
