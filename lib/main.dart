@@ -65,6 +65,7 @@ import 'community/sharing/sharing_recovery.dart';
 import 'community/gate/first_run_mode.dart';
 import 'community/update_requirement.dart';
 import 'services/app_version.dart';
+import 'services/support_links.dart';
 import 'community/raw_backfill_runtime.dart';
 import 'widgets/sr_snack_bar.dart';
 import 'community/notify/user_action_notifier.dart';
@@ -96,6 +97,7 @@ import 'widgets/community_account_card.dart';
 import 'theme/sr_tokens.dart';
 import 'services/app_exit.dart';
 import 'widgets/app_exit_cleanup_overlay.dart';
+import 'widgets/external_link.dart';
 import 'community/diagnostics/runtime_diagnostics.dart';
 
 @pragma('vm:entry-point')
@@ -618,6 +620,14 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
+    if (!provider.isConfigured &&
+        _initialModeChoice == AppMode.standalone &&
+        gate.sharingStartup == SharingStartupPhase.unavailable) {
+      return _SetupUnavailable(
+        retry: gate.retrySharingStartup,
+        back: () => setState(() => _initialModeChoice = null),
+      );
+    }
     if (provider.isConfigured && provider.appMode == AppMode.standalone &&
         gate.sharingStartup != null &&
         (gate.sharingStartup != SharingStartupPhase.ready || !gate.isChecked)) {
@@ -912,6 +922,61 @@ class _StartupLoadingScreenState extends State<StartupLoadingScreen> {
       },
     );
   }
+}
+
+class _SetupUnavailable extends StatelessWidget {
+  const _SetupUnavailable({required this.retry, required this.back});
+
+  final Future<void> Function()? retry;
+  final VoidCallback back;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('앱 설정')),
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                '이 휴대폰에서 지도 공유 준비를 마치지 못해 앱 설정을 저장하지 못했어요.',
+                style: Theme.of(context).textTheme.titleLarge,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                retry == null
+                    ? '아래 문의하기를 눌러 이 화면이 나왔다고 알려 주세요.'
+                    : '다시 확인을 눌러 주세요. 같은 화면이 나오면 문의해 주세요.',
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 16),
+              if (retry case final retry?)
+                FilledButton(
+                  onPressed: retry,
+                  child: const Text('다시 확인'),
+                ),
+              TextButton(
+                onPressed: () => openExternalOrCopy(
+                  context,
+                  SupportLinks.bugReport(
+                    appVersion: AppVersion.value ?? '',
+                    buildNumber: '',
+                    modeLabel: '',
+                    osLabel: '',
+                  ),
+                ),
+                child: const Text('문의하기'),
+              ),
+              TextButton(onPressed: back, child: const Text('로그인 화면으로')),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// 게이트 통과 뒤 신규 설치 흐름: 모드 무관 권한(common) → 기존 SetupScreen.

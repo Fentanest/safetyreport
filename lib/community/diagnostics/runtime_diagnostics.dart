@@ -601,6 +601,7 @@ class RuntimeDiagnostics {
     'upload_pause_malformed',
     'community_recovery_gate_store_present',
     'community_recovery_failed',
+    'sharing_startup',
     'sharing_recovery_blocked',
     'sharing_status_unknown',
     'startSharingWork',
@@ -782,6 +783,10 @@ class RuntimeDiagnostics {
 
   static const _bootstrapPhases = {
     ..._codes,
+    'preparing',
+    'waitingForWorker',
+    'changedFamily',
+    'ready',
     'nativeValidControlRow',
     'creatorReceipt',
     'activationTrace',

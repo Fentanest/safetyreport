@@ -188,7 +188,7 @@ abstract final class CommunityAssembly {
   /// 아니라 멈춘 회복의 흔적이다(붙인 값 자체는 맞으므로 되돌리지 않는다).
   static Future<CommunityRecovery> recoverInApp({
     required CommunityGate gate,
-    required Future<void> Function() startSharingWork,
+    required Future<void> Function()? startSharingWork,
     Future<CommunityStore> Function()? open,
     bool refreshOnAttach = true,
   }) {
@@ -211,11 +211,21 @@ abstract final class CommunityAssembly {
     Future<TransferIntakeOutcome> Function(void Function() waiting)? runTransfer,
     Future<CommunityStore> Function()? open,
   }) async {
+    // First setup needs the prepared store for the existing configuration
+    // save. Scheduling and cancellation are follow-on work, even if the
+    // user finishes choosing a mode while the store is being prepared.
+    final firstSetup = gate.appMode == 'unselected';
     var transferReady = false;
     var mayRetry = true;
     var phase = SharingStartupPhase.preparing;
     void publish(SharingStartupPhase next) {
       phase = next;
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.bootstrap,
+        RuntimeDiagStage.observed,
+        code: 'sharing_startup',
+        phase: next.name,
+      );
       gate.publishSharingStartup(next);
     }
 
@@ -251,7 +261,7 @@ abstract final class CommunityAssembly {
       try {
         final result = await recoverInApp(
           gate: gate,
-          startSharingWork: startSharingWork,
+          startSharingWork: firstSetup ? null : startSharingWork,
           open: openAfterTransfer,
           refreshOnAttach: false,
         );
@@ -269,6 +279,16 @@ abstract final class CommunityAssembly {
         );
         publish(SharingStartupPhase.unavailable);
       }
+      if (firstSetup && phase == SharingStartupPhase.ready) {
+        try {
+          await startSharingWork();
+        } catch (error) {
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel, RuntimeDiagStage.error,
+            code: 'deferred_start_failed', error: error,
+          );
+        }
+      }
     }
 
     gate.retrySharingStartup = attempt;
@@ -277,7 +297,7 @@ abstract final class CommunityAssembly {
 
   static Future<CommunityRecovery> _recover({
     required CommunityGate gate,
-    required Future<void> Function() startSharingWork,
+    required Future<void> Function()? startSharingWork,
     Future<CommunityStore> Function()? open,
     required bool refreshOnAttach,
   }) async {
@@ -308,7 +328,7 @@ abstract final class CommunityAssembly {
     } else {
       await gate.restoreStartupAuthentication();
     }
-    await startSharingWork();
+    await startSharingWork?.call();
     _recoveryUnfinished = false;
     return const CommunityRecovered();
   }
