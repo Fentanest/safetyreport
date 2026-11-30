@@ -2578,33 +2578,53 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     final screen = Scaffold(
       body: Column(
         children: [
-          if (!p.isStandaloneDemo)
-            CloudDelayBanner(gate: context.read<CommunityGate>()),
-          // 서버 점검(업로드 일시 중지) 안내 — 이 기기가 직접 올리는 Standalone 만.
-          if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
-            const UploadPauseBanner(),
-          // 사용자 조치 안내(8절): 공식 로그인 필요·앱을 열어 달라는 안내·올리지 못한 신고(없으면 높이 0).
-          if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
-            UserActionBanner(
-              onLogin: _openOfficialLogin,
-              onRetry: () => unawaited(_retryHeldReports()),
+          // 상단 안내 띠 네 개. 상태 표시줄 여백은 이 바깥 SafeArea 에서 한 번만 둔다.
+          // 각 띠가 따로 여백을 두면 띠가 겹칠 때 여백이 쌓이고,
+          // 아래 탭 화면(AppBar)이 두는 여백과 겹쳐 빈칸이 생긴다.
+          // 띠가 하나도 없을 때는 빈 상자라서 탭 화면이 여백을 스스로 두던 지금과 같다.
+          SafeArea(
+            bottom: false,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!p.isStandaloneDemo)
+                  CloudDelayBanner(gate: context.read<CommunityGate>()),
+                // 서버 점검(업로드 일시 중지) 안내 — 이 기기가 직접 올리는 Standalone 만.
+                if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
+                  const UploadPauseBanner(),
+                // 사용자 조치 안내(8절): 공식 로그인 필요·앱을 열어 달라는 안내·올리지 못한 신고(없으면 높이 0).
+                if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
+                  UserActionBanner(
+                    onLogin: _openOfficialLogin,
+                    onRetry: () => unawaited(_retryHeldReports()),
+                  ),
+                if (p.appMode == AppMode.server && !p.isStandaloneDemo)
+                  ClientServerWaitingBanner(
+                    gate: context.read<CommunityGate>(),
+                  ),
+              ],
             ),
-          if (p.appMode == AppMode.server && !p.isStandaloneDemo)
-            ClientServerWaitingBanner(gate: context.read<CommunityGate>()),
+          ),
           Expanded(
-            child: IndexedStack(
-              index: _selectedIndex,
-              children: List<Widget>.generate(_tabCount, (index) {
-                final cached = _screenCache[index];
-                if (cached != null || index == _selectedIndex) {
-                  // 숨은 탭은 TickerMode false — 애니메이션 정지 + SelectionBackScope 가 뒤로가기를 가로채지 않게 한다.
-                  return TickerMode(
-                    enabled: index == _selectedIndex,
-                    child: _buildScreen(index),
-                  );
-                }
-                return const SizedBox.shrink();
-              }),
+            // 띠 묶음이 위 여백을 이미 뒀으니 탭 화면은 위 여백을 다시 두지 않는다.
+            // 띠가 없으면 위 SafeArea 의 빈 상자가 같은 자리를 둬서 그대로 보인다.
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: IndexedStack(
+                index: _selectedIndex,
+                children: List<Widget>.generate(_tabCount, (index) {
+                  final cached = _screenCache[index];
+                  if (cached != null || index == _selectedIndex) {
+                    // 숨은 탭은 TickerMode false — 애니메이션 정지 + SelectionBackScope 가 뒤로가기를 가로채지 않게 한다.
+                    return TickerMode(
+                      enabled: index == _selectedIndex,
+                      child: _buildScreen(index),
+                    );
+                  }
+                  return const SizedBox.shrink();
+                }),
+              ),
             ),
           ),
         ],
