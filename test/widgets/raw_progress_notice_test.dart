@@ -106,6 +106,30 @@ void main() {
     ClientNotice.current.value = null;
   });
   testWidgets(
+    'a mandatory in-memory notice stays visible while sharing has no store',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      ClientNotice.current.value = {
+        ...ClientNotice.fallback,
+        'level': 'required',
+        'message': '공유 준비 전 필수 안내',
+      };
+      addTearDown(() => ClientNotice.current.value = null);
+      await tester.pumpWidget(MaterialApp(
+        navigatorKey: communityAuthNavigatorKey,
+        builder: (context, child) => ClientNoticeHost(
+          openStoreWhenMissing: false,
+          child: child!,
+        ),
+        home: const Scaffold(body: Text('신고내역')),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('공유 준비 전 필수 안내'), findsOneWidget);
+      expect(find.text('스토어 열기'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+  testWidgets(
     'required notice from the store opens exactly one dialog and is not repeated that day',
     (tester) async {
       sqfliteFfiInit();
@@ -141,10 +165,14 @@ void main() {
           await tmp.delete(recursive: true);
         });
       });
+      var sharingReady = false;
       Widget app() => MaterialApp(
         navigatorKey: communityAuthNavigatorKey,
-        builder: (context, child) =>
-            ClientNoticeHost(store: store, child: child!),
+        builder: (context, child) => ClientNoticeHost(
+          store: sharingReady ? store : null,
+          openStoreWhenMissing: false,
+          child: child!,
+        ),
         home: const Scaffold(body: Text('신고내역')),
       );
       // Wait on conditions, not on a fixed real-time window: the host reads the
@@ -159,6 +187,10 @@ void main() {
         expect(done(), isTrue, reason: 'never reached: $what');
       }
 
+      await tester.pumpWidget(app());
+      expect(ClientNotice.current.value, isNull);
+      expect(find.byType(AlertDialog), findsNothing);
+      sharingReady = true;
       await tester.pumpWidget(app());
       await settleUntil(
         () =>

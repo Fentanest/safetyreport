@@ -524,19 +524,31 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       // 커뮤니티 로그인 복귀 뒤 계정 확인 창·안내를 어느 화면에서든 띄우기 위한 루트 키.
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
-      builder: (context, child) => SrSnackHost(
-        owner: _snackOwner,
-        // Keep the app's notice binding while the exit overlay opens or closes.
-        child: AppExitCleanupOverlay(
-          child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
-              ? (child ?? const SizedBox.shrink())
-              : ClientNoticeHost(
-                  child: CommunityAuthPrompt(
-                    child: child ?? const SizedBox.shrink(),
+      builder: (context, child) {
+        final (legacyStartup, noticeStore) = context.select<
+          CommunityGate,
+          (bool, CommunityStore?)
+        >(
+          (gate) => gate.sharingStartup == null
+              ? (true, null)
+              : (false, gate.readySharedStore),
+        );
+        return SrSnackHost(
+          owner: _snackOwner,
+          // Keep the app's notice binding while the exit overlay opens or closes.
+          child: AppExitCleanupOverlay(
+            child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+                ? (child ?? const SizedBox.shrink())
+                : ClientNoticeHost(
+                    store: noticeStore,
+                    openStoreWhenMissing: legacyStartup,
+                    child: CommunityAuthPrompt(
+                      child: child ?? const SizedBox.shrink(),
+                    ),
                   ),
-                ),
-        ),
-      ),
+          ),
+        );
+      },
       theme: AppTheme.light(),
       darkTheme: AppTheme.dark(),
       themeMode: themeMode,

@@ -9,11 +9,19 @@ import 'community_account_card.dart' show communityAuthNavigatorKey;
 /// Shows the applicable [ClientNotice]: `required` as a dialog, `info`/`warning` as a banner.
 /// A notice is shown at most once a day (history is persisted by notice hash).
 class ClientNoticeHost extends StatefulWidget {
-  const ClientNoticeHost({super.key, required this.child, this.store});
+  const ClientNoticeHost({
+    super.key,
+    required this.child,
+    this.store,
+    this.openStoreWhenMissing = true,
+  });
   final Widget child;
 
-  /// Test hook; production opens the shared community store lazily.
+  /// The store already opened by sharing startup, when the root owns startup.
   final CommunityStore? store;
+
+  /// The root with staged sharing supplies its store only after F6.
+  final bool openStoreWhenMissing;
   @override
   State<ClientNoticeHost> createState() => _ClientNoticeHostState();
 }
@@ -40,6 +48,15 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
     unawaited(_load());
   }
 
+  @override
+  void didUpdateWidget(covariant ClientNoticeHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.store, widget.store) ||
+        oldWidget.openStoreWhenMissing != widget.openStoreWhenMissing) {
+      unawaited(_load());
+    }
+  }
+
   void _showStorageNotice() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final current = communityAuthNavigatorKey.currentContext;
@@ -55,8 +72,9 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   }
 
   Future<CommunityStore?> _store() async {
+    if (widget.store != null || !widget.openStoreWhenMissing) return widget.store;
     try {
-      return widget.store ?? await CommunityStore.open();
+      return await CommunityStore.open();
     } catch (_) {
       return null;
     }
