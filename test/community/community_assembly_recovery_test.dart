@@ -32,6 +32,9 @@ import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
 
 import 'fake_account.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -82,6 +85,7 @@ void main() {
     await CommunityStore.open(scopeRoot: '${dir.path}/creation-scope');
     lines = [];
     RuntimeDiagnostics.sink = lines.add;
+    MainProcessTransferEvidence.resetForTest();
     SharingScope.resetForTest();
     CommunityAssembly.resetForTest();
     CloudAvailability.shared = null;
@@ -96,6 +100,7 @@ void main() {
     // 조립(wire)이 띄운 백그라운드 확인이 끝난 뒤에 판정 연결을 푼다.
     await pumpEventQueue();
     RuntimeDiagnostics.sink = null;
+    MainProcessTransferEvidence.resetForTest();
     RawBackfillRuntime.stop();
     CommunityUploadController.instance.stop();
     AuthControlSharing.unbind();
@@ -121,8 +126,85 @@ void main() {
   Future<CommunityStore> broken() async =>
       throw const FileSystemException('disk fixture');
 
+  test('startup only rereads an interrupted source snapshot', () async {
+    final rejected = <TransferIntakeOutcome>[
+      TransferIntakeOutcome(
+        const TransferUnresolved('unsafe source'),
+        failure: PlatformException(code: 'RECOVERY_SOURCE', details: 'unsafePath'),
+      ),
+      TransferIntakeOutcome(
+        const TransferUnresolved('user restart failed'),
+        failure: PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily'),
+        restart: const RestartStepFailed(
+          SharingRestartStepFailure(SharingRestartStepFailure.stepFailed),
+        ),
+      ),
+    ];
+    var opens = 0;
+    var reobservations = 0;
+    for (final outcome in rejected) {
+      MainProcessTransferEvidence.record(outcome);
+      await expectLater(
+        CommunityAssembly.openStartupStore(
+          open: () { opens++; return CommunityStore.open(); },
+          reobserveTransfer: () async {
+            reobservations++;
+            return const TransferIntakeOutcome(TransferUnresolved('no evidence'));
+          },
+        ),
+        throwsA(same(outcome.failure)),
+      );
+      expect(MainProcessTransferEvidence.outcome, same(outcome));
+    }
+    expect(opens, 0);
+    expect(reobservations, 0);
+  });
+
+  test('ordinary startup gate checks rebuild sharing after a temporary store failure', () async {
+    MainProcessTransferEvidence.record(
+      const TransferIntakeOutcome(NotTransferred('original local family')),
+    );
+    var opens = 0;
+    var works = 0;
+    Future<CommunityStore> openStore() async {
+      if (++opens == 1) return broken();
+      return CommunityStore.open();
+    }
+    expect(await CommunityAssembly.openStore(
+      open: () => CommunityAssembly.openStartupStore(open: openStore),
+    ), isNull);
+    final gate = CommunityGate(
+      auth: StubAuthService()..setPhase(CommunityAccountPhase.disconnected),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
+      recoverStartupStore: (gate) => CommunityAssembly.recoverStartup(
+        gate: gate,
+        open: openStore,
+        startSharingWork: () async {
+          expect(SharingScope.service, isNotNull);
+          works++;
+        },
+      ),
+    );
+    addTearDown(gate.dispose);
+    expect(opens, 1);
+    expect(gate.hasStore, isFalse);
+    expect(SharingScope.service, isNull);
+    await gate.refreshNow();
+    expect(opens, 2);
+    expect(gate.hasStore, isTrue);
+    expect(gate.isChecked, isTrue);
+    expect(works, 1);
+    await gate.refreshNow(silent: true);
+    expect(opens, 2);
+    expect(works, 1);
+  });
+
   test('closed installed cloud stops HTTP until recovery binds the new store', () async {
     final cfg = testAuthConfig();
+    final priorAuth = CommunityAuthService.instance;
+    CommunityAuthService.instance = StubAuthService();
+    addTearDown(() => CommunityAuthService.instance = priorAuth);
     final old = await CommunityStore.open();
     final cloud = CloudAvailability(old, cfg.supabaseUrl);
     CloudAvailability.shared = cloud;
@@ -152,6 +234,11 @@ void main() {
       isA<CommunityRecovered>(),
     );
     expect(CloudAvailability.shared?.store, same(next));
+    expect(CloudAvailability.shared?.url, cfg.supabaseUrl);
+    // The replacement handle sees the same durable 503 hold.
+    final waiting = await client.get(Uri.parse('${cfg.supabaseUrl}/auth/v1/user'));
+    expect(waiting.statusCode, 503);
+    expect(rawRequests, 0);
   });
 
   test('start-up open failure recovers in the app: store attached, judge '

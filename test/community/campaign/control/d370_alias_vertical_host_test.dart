@@ -669,7 +669,11 @@ void main() {
       var exchangeRefusals = 0;
       var firstHoldRefusal = Completer<void>();
       var holdRefusals = 0;
+      Future<Object?> Function(MethodCall)? foregroundFence;
       messenger.setMockMethodCallHandler(_files, (call) async {
+        if (call.method == 'transferFenceCommunity' && foregroundFence != null) {
+          return foregroundFence!(call);
+        }
         if (call.method == 'holdExclusiveLock') lockAttempts++;
         final r = await host.command({
           'op': 'storage_call',
@@ -684,7 +688,7 @@ void main() {
             holdRefusals++;
             if (!firstHoldRefusal.isCompleted) firstHoldRefusal.complete();
           }
-          throw PlatformException(code: code);
+          throw PlatformException(code: code, details: r['details']);
         }
         if (call.method == 'verifyExclusiveLock' ||
             call.method == 'releaseExclusiveLock') {
@@ -736,11 +740,12 @@ void main() {
         return r['value'];
       });
       DatabaseStorage.debugNativeBridge = true;
-      Future<void> startupF6() async {
-        final f6 = await TransferIntakeRunner(
+      Future<TransferIntakeOutcome> readStartupF6() => TransferIntakeRunner(
           android: true,
           restartRequests: SharingRestartRequestStore(noBackupRoot: noBackup),
         ).run();
+      Future<void> startupF6() async {
+        final f6 = await readStartupF6();
         expect(f6.failure, isNull);
         expect(f6.decision, isA<NotTransferred>());
         MainProcessTransferEvidence.record(f6);
@@ -973,10 +978,15 @@ void main() {
         await prefs.reload();
         expect(prefs.containsKey(AppPrefsKeys.sharingSelected), isFalse);
         expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
-        CommunityGate makeGate({CommunityAuthService? auth}) => CommunityGate(
+        CommunityGate makeGate({
+          CommunityAuthService? auth,
+          bool withStore = true,
+          Future<bool> Function(CommunityGate)? recoverStartupStore,
+        }) => CommunityGate(
           config: d422.config,
           auth: auth ?? d422.auth,
-          store: store,
+          store: withStore ? store : null,
+          recoverStartupStore: recoverStartupStore,
           httpClient: d422.client,
           configStatus: () => 'ok',
           appMode: () => 'standalone',
@@ -3416,6 +3426,13 @@ void main() {
               await host.command({'op': 'worker.ready'});
               await host.command({'op': 'storage_attach'});
               await startupF6();
+              final workerSession = (background['currentSession'] as Map)['sessionId'];
+              String? frontSession;
+              Future<void>? foregroundStartup;
+              final workerDrained = Completer<void>();
+              if (cold) {
+                expect(await host.command({'op': 'transfer_admit_worker'}), {'admitted': true});
+              }
               store = await CommunityStore.open(path: path, scopeRoot: scope);
               freshEngine();
               OwnershipBroker.resetEngineForTest();
@@ -3433,6 +3450,44 @@ void main() {
                 protectedUpload: (_, sharing) async {
                   await d422.uploadRetainedSource(
                     store, reopened, initialOwnership: true, workerSharing: sharing,
+                    beforeSubmit: cold ? () async {
+                      expect(frontSession, isNull);
+                      final front = await host.command({'op': 'new_session', 'kind': 'engine'});
+                      expect(front['hostPid'], background['hostPid']);
+                      frontSession = (front['currentSession'] as Map)['sessionId'] as String;
+                      await host.command({'op': 'storage_attach'});
+                      await host.command({'op': 'use_session', 'sessionId': workerSession});
+                      final testedFence = Completer<void>();
+                      foregroundFence = (call) async {
+                        try {
+                          final sent = await host.command({
+                            'op': 'storage_async_send', 'sessionId': frontSession,
+                            'method': call.method, 'args': <String, Object?>{},
+                          });
+                          final request = {'sessionId': frontSession, 'id': sent['id']};
+                          final beforeDrain = await host.command({
+                            'op': 'storage_async_result', ...request,
+                          });
+                          expect(beforeDrain, {'pending': true}, reason: 'the cold worker still owns the submit unit');
+                          expect(await host.command({
+                            'op': 'storage_call',
+                            'method': 'transferCommunityOpenAllowed',
+                            'args': <String, Object?>{},
+                          }), {'value': true});
+                          testedFence.complete();
+                          await workerDrained.future;
+                          final reply = await host.command({'op': 'storage_async_await', ...request});
+                          expect(reply, {'value': null});
+                          return reply['value'];
+                        } catch (error, stack) {
+                          if (!testedFence.isCompleted) testedFence.completeError(error, stack);
+                          rethrow;
+                        }
+                      };
+                      foregroundStartup = startupF6();
+                      unawaited(foregroundStartup!.then<void>((_) {}, onError: (Object _) {}));
+                      await testedFence.future;
+                    } : null,
                   );
                   acks++;
                   return const UploadRunResult(
@@ -3445,6 +3500,18 @@ void main() {
               expect(await store.meta('access_explicit_denial_v1'), isNull);
               expect(await store.meta('access_denial_revision_v1'), revision);
               expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+              if (cold) {
+                await LocalDbService.closeDb();
+                await CommunityStore.closeForTest(path);
+                await host.command({'op': 'storage_detach'});
+                expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
+                expect(await host.command({'op': 'transfer_worker_drained'}), {'drained': true});
+                await host.command({'op': 'use_session', 'sessionId': frontSession});
+                workerDrained.complete();
+                await foregroundStartup;
+                foregroundFence = null;
+                store = await CommunityStore.open(path: path, scopeRoot: scope);
+              }
               return (ran: ran, acks: acks);
             }
 
@@ -3456,13 +3523,27 @@ void main() {
 
             final activeBeforeReopen = await store.activeContext();
             expect(activeBeforeReopen, isNotNull);
-            await LocalDbService.closeDb();
-            await CommunityStore.closeForTest(path);
-            await restart();
-            await host.command({'op': 'storage_attach'});
-            await startupF6();
-            store = await CommunityStore.open(path: path, scopeRoot: scope);
             freshEngine();
+            await CommunityStore.closeForTest(path);
+            expect(await host.command({'op': 'transfer_touch_community_during_copy'}), {'armed': true});
+            final firstTransfer = await readStartupF6();
+            expect(
+              firstTransfer.failure,
+              isA<PlatformException>()
+                  .having((error) => error.code, 'code', 'RECOVERY_SOURCE')
+                  .having((error) => error.details, 'details', 'changedFamily'),
+            );
+            MainProcessTransferEvidence.record(firstTransfer);
+            var openAttempts = 0;
+            Future<CommunityStore> openStore() async {
+              openAttempts++;
+              return store = await CommunityStore.open(path: path, scopeRoot: scope);
+            }
+            expect(await CommunityAssembly.openStore(
+              open: () => CommunityAssembly.openStartupStore(open: openStore),
+            ), isNull);
+            expect(openAttempts, 0);
+            OwnershipBroker.resetEngineForTest();
             CommunityAssembly.resetForTest();
             addTearDown(CommunityAssembly.resetForTest);
             AuthControlWiring.invoker = host.invoke;
@@ -3470,8 +3551,24 @@ void main() {
               config: d422.config, client: d422.client, storage: d422.storage,
             );
             CommunityAuthService.instance = restored;
-            final newFront = makeGate(auth: restored);
+            var startupChecks = 0;
+            var startedWork = 0;
+            final newFront = makeGate(
+              auth: restored,
+              withStore: false,
+              recoverStartupStore: (gate) => CommunityAssembly.recoverStartup(
+                gate: gate,
+                startSharingWork: () async { startedWork++; },
+                open: openStore,
+                reobserveTransfer: () async {
+                  startupChecks++;
+                  return readStartupF6();
+                },
+              ),
+            );
             addTearDown(newFront.dispose);
+            expect(newFront.hasStore, isFalse);
+            expect(SharingScope.service, isNull);
             final began = Completer<void>();
             final restoreRead = Completer<void>();
             d422.storage.beforeSessionRead = () async {
@@ -3479,9 +3576,16 @@ void main() {
               began.complete();
               await restoreRead.future;
             };
-            final assembling = CommunityAssembly.assembleSharing(store: store, gate: newFront);
-            await began.future;
+            final assembling = newFront.refreshNow();
+            await Future.any<void>([
+              began.future,
+              assembling.then<void>((_) {
+                expect(began.isCompleted, isTrue,
+                  reason: 'the first gate check must reach authentication recovery');
+              }),
+            ]);
             try {
+              expect(MainProcessTransferEvidence.outcome?.decision, isA<NotTransferred>());
               expect((await newFront.refreshNow()).state, 'verification_required');
               expect((await newFront.requireFreshSharing()).canEnter, isFalse);
               expect(await store.context(), activeBeforeReopen);
@@ -3492,7 +3596,21 @@ void main() {
               restoreRead.complete();
               await assembling;
             }
-            expect((await newFront.requireFreshSharing()).canEnter, isTrue);
+            expect(restored.verifiedGateSession?.phase, CommunityAccountPhase.connected);
+            expect(AuthCommitFenceBindings.businessUnits, isNotNull);
+            expect(newFront.isChecked, isTrue);
+            expect(startedWork, 1);
+            expect(startupChecks, 1);
+            expect(openAttempts, 1);
+            final freshAfterStartup = await newFront.requireFreshSharing();
+            final retainedAccess = await hasReconfirmedAccess(
+              store, approval.record, auth: restored,
+            );
+            expect(freshAfterStartup.canEnter, isTrue,
+              reason: 'Startup sharing ${freshAfterStartup.state} ${freshAfterStartup.reasons}; '
+                  'gate ${newFront.state.state}, retained access $retainedAccess, '
+                  'active context ${await store.activeContext() != null}, '
+                  'query ${await newFront.mayQuerySharingResult()}');
             expect(await confirmationFlow.candidate(), isNull);
             await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000010');
             await d422.uploadRetainedSource(

@@ -42,16 +42,23 @@ class _StatusGate extends CommunityGate {
 
 /// 게이트 판정만 주입하는 가짜. 새 카드가 게이트 상태를 그대로 보이는지 본다.
 class _StateGate extends CommunityGate {
-  _StateGate(this._label, this._canEnter) : super(configStatus: () => 'ok');
+  _StateGate(this._label, this._canEnter, {bool sharing = false})
+    : _sharing = sharing,
+      super(configStatus: () => 'ok');
 
   final String _label;
   final bool _canEnter;
+  final bool _sharing;
 
   @override
   GateState get state => GateState(state: _label, canEnter: _canEnter);
 
   @override
   bool get canEnter => _canEnter;
+
+  @override
+  GateState get deviceSharingVerdict =>
+      GateState(state: _label, canEnter: _sharing);
 
   @override
   Future<GateState> refreshNow({bool silent = false}) async => state;
@@ -113,17 +120,17 @@ void main() {
 
   // D219: 카드는 게이트 판정을 따라간다 — 연동 중이면 공유 상태 표시+철회만,
   // 아니면 안내만. 공유 상태 표시('동의 상태' 값)는 아래 시험이 값으로 본다.
-  for (final (state, canEnter) in [
-    ('ok', true),
-    ('consent_required', false),
-    ('verification_required', false),
-    ('cloud_unavailable', false),
-    ('suspended', false),
-    ('kakao_required', false),
+  for (final (state, canEnter, sharing) in [
+    ('ok', true, true),
+    ('consent_required', false, false),
+    ('verification_required', false, false),
+    ('cloud_unavailable', false, false),
+    ('suspended', false, false),
+    ('kakao_required', false, false),
   ]) {
     testWidgets('share card follows gate decision: $state', (tester) async {
       server = FakeAccountServer(status: () => statusJson());
-      final g = _StateGate(state, canEnter);
+      final g = _StateGate(state, canEnter, sharing: sharing);
       addTearDown(g.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -139,7 +146,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      if (canEnter) {
+      if (sharing) {
         expect(find.text('공유 중'), findsOneWidget);
         expect(find.text('동의 철회'), findsOneWidget);
         expect(find.text('카카오 계정으로 연결'), findsNothing);
@@ -213,7 +220,7 @@ void main() {
   ]) {
     testWidgets('no legacy consent entry on card: $state', (tester) async {
       server = FakeAccountServer(status: () => statusJson());
-      final g = _StateGate(state, state == 'ok');
+      final g = _StateGate(state, state == 'ok', sharing: state == 'ok');
       addTearDown(g.dispose);
       await tester.pumpWidget(
         MaterialApp(

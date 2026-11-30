@@ -2,6 +2,7 @@ package com.fentanest.community_attestation
 
 import android.content.Context
 import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.TransferQuarantine
 import android.content.ContextWrapper
 import android.os.Looper
 import io.flutter.plugin.common.*
@@ -205,6 +206,34 @@ class ControlRecoveryNativeHostFixture {
                             current().storage=plugin;current().storageBinding=binding;obj("attached" to true)
                         }
                         "storage_call"->current().messenger.invokeStorage(command.text("method"),command.getJSONObject("args")).also {afterStorageCall?.invoke(command.text("method"))}
+                        "storage_async_send" -> obj("id" to sessions.getValue(command.text("sessionId")).messenger
+                            .sendStorageAsync(command.text("method"), command.getJSONObject("args")))
+                        "storage_async_result", "storage_async_await" -> sessions.getValue(command.text("sessionId")).messenger
+                            .storageAsyncResult(command.number("id").toInt(), op == "storage_async_await")
+                        "transfer_admit_worker" -> {
+                            val worker = current()
+                            check(worker.task != null && worker.transferAdmission == null)
+                            worker.transferAdmission = TransferQuarantine.tryAdmitWorker()
+                            obj("admitted" to (worker.transferAdmission != null))
+                        }
+                        "transfer_worker_drained" -> {
+                            val worker = current()
+                            check(worker.session.detached && worker.storage == null)
+                            checkNotNull(worker.transferAdmission).close()
+                            worker.transferAdmission = null
+                            obj("drained" to true)
+                        }
+                        "transfer_touch_community_during_copy" -> {
+                            val seam = TransferQuarantine::class.java.getDeclaredField("afterIncarnationCopyForTest")
+                                .apply { isAccessible = true }
+                            val file = File(directory, "databases/community.db")
+                            val change: () -> Unit = {
+                                seam.set(null, null)
+                                check(file.setLastModified(file.lastModified() - 2000))
+                            }
+                            seam.set(null, change)
+                            obj("armed" to true)
+                        }
                         // D274 D2+ request 1: the attestation plugin attached through the product entry
                         // (CommunityAttestationPlugin.onAttachedToEngine: TransferDecisiveEvidence.install() and the
                         // restart port), on its own messenger so the host's control channel keeps its session.
@@ -298,6 +327,7 @@ class ControlRecoveryNativeHostFixture {
         // ENGINE-ORPHAN: the same engine's real app_file_storage plugin on the SAME messenger object.
         var storage:com.fentanest.app_file_storage.AppFileStoragePlugin?=null
         var storageBinding:io.flutter.embedding.engine.plugins.FlutterPlugin.FlutterPluginBinding?=null
+        var transferAdmission: TransferQuarantine.WorkerAdmission? = null
     }
     private class Messenger(private val capture:(JSONObject,(JSONObject?)->Unit)->Unit):BinaryMessenger {
         private val handlers=mutableMapOf<String,BinaryMessenger.BinaryMessageHandler>()
@@ -328,10 +358,26 @@ class ControlRecoveryNativeHostFixture {
         val asyncReplies=java.util.concurrent.ConcurrentHashMap<Int,ByteBuffer>()
         var nextAsync=0
         fun sendAsync(method:String,args:JSONObject):Int {
+            return sendAsyncOn("com.fentanest.mysafetyreport/campaign_control_v2", method, args)
+        }
+        fun sendStorageAsync(method: String, args: JSONObject): Int =
+            sendAsyncOn("com.fentanest.app_file_storage/files", method, args)
+
+        private fun sendAsyncOn(channel: String, method: String, args: JSONObject): Int {
             val id=++nextAsync
             val encoded=StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method,codec(args)));encoded.flip()
-            handlers.getValue("com.fentanest.mysafetyreport/campaign_control_v2").onMessage(encoded){reply ->reply!!.flip();asyncReplies[id]=reply}
+            handlers.getValue(channel).onMessage(encoded){reply ->reply!!.flip();asyncReplies[id]=reply}
             return id
+        }
+        fun storageAsyncResult(id: Int, await: Boolean): JSONObject {
+            val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(if (await) 20_000 else 100)
+            while (asyncReplies[id] == null && System.nanoTime() < until) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            val reply = asyncReplies[id] ?: return if (await) obj("timeout" to true) else obj("pending" to true)
+            return try { obj("value" to StandardMethodCodec.INSTANCE.decodeEnvelope(reply.duplicate())) }
+            catch (error: FlutterException) { obj("storageError" to error.code, "details" to error.details) }
         }
         fun asyncResult(id:Int):JSONObject {
             repeat(20) {shadowOf(Looper.getMainLooper()).idle();Thread.sleep(5)}

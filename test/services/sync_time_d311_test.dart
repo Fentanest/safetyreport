@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // D311(2026-11-17 사용자 결정): 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 "마지막 동기화"
 // 시각을 남기고, 승인 문구 "[주의] 신고 N건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요."를
 // 보인다. 목록 실패·중지·연도 한정·다시 불러오기(rebuild)는 지금 규칙 그대로.
@@ -60,6 +61,7 @@ void main() {
     dir = await Directory.systemTemp.createTemp('sr_d311_');
     await databaseFactory.setDatabasesPath(dir.path);
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     store = await CommunityStore.open(
       scopeRoot: '${dir.path}/community.db.scope',
       path: '${dir.path}/community.db',

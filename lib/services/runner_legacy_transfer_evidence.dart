@@ -41,7 +41,8 @@ final class MainProcessTransferEvidence
 
   static TransferIntakeOutcome? _outcome;
 
-  /// Called once by main with the runner's outcome (failure included; [RunnerLegacyTransferEvidence] refuses it).
+  /// The foreground records its original outcome, or the result of rereading
+  /// an incomplete read-only snapshot before sharing consumers are assembled.
   static void record(TransferIntakeOutcome outcome) => _outcome = outcome;
 
   /// The recorded outcome of this process's start (null until main recorded it). D274: the restart step result

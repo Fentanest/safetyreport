@@ -599,6 +599,7 @@ class D422HostFixture {
     int expectedEpoch = 5,
     int expectedReports = 1,
     SharingStatusService? workerSharing,
+    Future<void> Function()? beforeSubmit,
   }) async {
     final sharing = workerSharing ?? SharingStatusService(
       serverCheck: () async => (await gate.requireFreshSharing()).canEnter
@@ -625,7 +626,10 @@ class D422HostFixture {
         return http.Response(jsonEncode(ownership), 200);
       }
       final isBatch = route == 'community-ingest-v3';
-      if (isBatch) packets.add(request);
+      if (isBatch) {
+        await beforeSubmit?.call();
+        packets.add(request);
+      }
       final body =
           jsonDecode(
                 utf8.decode(

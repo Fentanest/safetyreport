@@ -10,9 +10,9 @@ import 'dart:async';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../services/community_auth_config.dart';
 import '../services/file_storage.dart' show TransferQuarantinePending;
-import '../services/transfer_intake_runner.dart' show SharingRestartStepFailure;
+import '../services/runner_legacy_transfer_evidence.dart';
+import '../services/transfer_intake_runner.dart';
 import 'backfill_progress.dart';
 import 'cloud_availability.dart';
 import 'community_store.dart';
@@ -103,12 +103,30 @@ abstract final class CommunityAssembly {
     return store;
   }
 
+  /// Open with the foreground's F6 decision. On recovery, only a changed
+  /// read-only snapshot may be rerun before opening the shared family.
+  static Future<CommunityStore> openStartupStore({
+    Future<CommunityStore> Function()? open,
+    Future<TransferIntakeOutcome> Function()? reobserveTransfer,
+  }) async {
+    var transfer = MainProcessTransferEvidence.outcome ??
+        (throw StateError('legacy_transfer_intake_unavailable'));
+    if (transfer.canReobserveAtStartup && reobserveTransfer != null) {
+      transfer = await reobserveTransfer();
+      MainProcessTransferEvidence.record(transfer);
+    }
+    if (!transfer.communityAllowed) {
+      throw transfer.failure ?? StateError('transfer_quarantine_open');
+    }
+    return (open ?? CommunityStore.open)();
+  }
+
   /// 저장소에 기대는 앱 전역 준비: 서버 대기 판정. 기록된 대기 시각을 읽은 뒤에 설치한다
   /// (읽기가 실패하면 설치하지 않아, 앱 안 회복이 다시 시도한다).
   static Future<void> prepareStoreServices(CommunityStore store) async {
     final cloud = CloudAvailability(
       store,
-      CommunityAuthConfig.fromEnvironment.supabaseUrl,
+      CommunityAuthService.instance.config.supabaseUrl,
     );
     await cloud.deadline();
     CloudAvailability.shared = cloud;
@@ -177,16 +195,34 @@ abstract final class CommunityAssembly {
     required CommunityGate gate,
     required Future<void> Function() startSharingWork,
     Future<CommunityStore> Function()? open,
+    bool refreshOnAttach = true,
   }) => _recovering ??= _recover(
     gate: gate,
     startSharingWork: startSharingWork,
     open: open,
+    refreshOnAttach: refreshOnAttach,
   ).whenComplete(() => _recovering = null);
+
+  static Future<bool> recoverStartup({
+    required CommunityGate gate,
+    required Future<void> Function() startSharingWork,
+    Future<CommunityStore> Function()? open,
+    Future<TransferIntakeOutcome> Function()? reobserveTransfer,
+  }) async => await recoverInApp(
+    gate: gate,
+    startSharingWork: startSharingWork,
+    refreshOnAttach: false,
+    open: () => openStartupStore(
+      open: open,
+      reobserveTransfer: reobserveTransfer ?? TransferIntakeRunner().run,
+    ),
+  ) is CommunityRecovered;
 
   static Future<CommunityRecovery> _recover({
     required CommunityGate gate,
     required Future<void> Function() startSharingWork,
     Future<CommunityStore> Function()? open,
+    required bool refreshOnAttach,
   }) async {
     if (_sharingAssembled && !_recoveryUnfinished) {
       return const CommunityRecovered();
@@ -196,6 +232,7 @@ abstract final class CommunityAssembly {
     _recoveryUnfinished = true;
     switch (await gate.attachStore(
       store,
+      refresh: refreshOnAttach,
       prepare: () async {
         if (!identical(CloudAvailability.shared?.store, store)) {
           await prepareStoreServices(store);

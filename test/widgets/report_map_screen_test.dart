@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,13 +19,18 @@ import 'package:safetyreport/screens/report_map_screen.dart';
 import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
+import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/ui_harness.dart' show loadGoldenFonts;
+import '../community/auth/auth_fence_fixture.dart';
+import '../community/fake_account.dart' show testAuthConfig;
 
 /// 지도 화면(WP5: SQ-U03·U10·U11·P05·U24) 회귀 테스트. 네트워크·위치 플러그인 없이 주입한 가짜로 돈다.
 
@@ -282,6 +288,7 @@ class _Harness {
     double bottomInset = 0,
     bool empty = false,
     bool fail = false,
+    CommunityGate? communityGate,
   }) async {
     SharedPreferences.setMockInitialValues({});
     tester.view.physicalSize = size;
@@ -296,7 +303,7 @@ class _Harness {
       MultiProvider(
         providers: [
           ChangeNotifierProvider<ReportProvider>.value(value: provider),
-          ChangeNotifierProvider<CommunityGate>.value(value: gate),
+          ChangeNotifierProvider<CommunityGate>.value(value: communityGate ?? gate),
         ],
         child: ValueListenableBuilder<Brightness>(
           valueListenable: brightness,
@@ -1400,6 +1407,77 @@ void main() {
     expect(find.byType(MapCommunityMapButton), findsOneWidget);
     expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
     expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+  });
+
+  testWidgets('pending startup recovery keeps the map sharing entry and shows sign-in guidance', (tester) async {
+    final fixture = FenceFixture();
+    final before = await tester.runAsync(() async {
+      await fixture.open();
+      final target = AuthTransitionTarget.officialScope('A', 'A-1', 'a' * 64);
+      await fixture.store.db.update('auth_authority', {
+        'phase': 'transitioning',
+        'pending_op_id': 'fixture-change',
+        'transition_kind': target.kind.name,
+        'target_descriptor': target.descriptor,
+      });
+      await fixture.store.setContext({'dataset_key': 'a' * 64});
+      await fixture.store.setMeta('access_denial_revision_v1', '7');
+      return await fixture.store.context();
+    });
+    addTearDown(fixture.close);
+    FlutterSecureStorage.setMockInitialValues({
+      CommunityAuthService.sessionKey: jsonEncode({
+        'user_id': 'A',
+        'login_instance': 'A-1',
+        'state': 'active',
+        'access_token': 'synthetic',
+        'refresh_token': 'synthetic',
+        'expires_at': 4102444800,
+      }),
+    });
+    final auth = CommunityAuthService(
+      config: testAuthConfig(),
+      storage: const FlutterSecureStorage(),
+      sessionTransitions: ControllerSessionTransitions(fixture.controller),
+    );
+    final gate = CommunityGate(
+      auth: auth,
+      store: fixture.store,
+      appMode: () => 'standalone',
+      configStatus: () => 'ok',
+    );
+    addTearDown(() {
+      gate.dispose();
+      auth.state.dispose();
+    });
+    final h = _Harness(mode: AppMode.standalone);
+    await h.pump(tester, communityGate: gate, empty: true);
+    final shareEntry = find.byKey(const ValueKey('map-share-setup-button'));
+    expect(shareEntry, findsNothing, reason: 'storage has not been read yet');
+
+    await tester.runAsync(() async {
+      await auth.load();
+      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+      expect(auth.verifiedGateSession, isNull);
+      expect((await gate.requireFreshSharing()).canEnter, isFalse);
+      expect(await fixture.store.meta('access_explicit_denial_v1'), isNull);
+      expect(await fixture.store.meta('access_denial_revision_v1'), '7');
+      expect(await fixture.store.context(), before);
+    });
+    await h.settle(tester);
+    final mapEntryVisible = shareEntry.evaluate().isNotEmpty;
+    final mapExplainsLogin = find.text('공유하려면 다시 로그인해 주세요.').evaluate().isNotEmpty;
+
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
+    ));
+    await tester.pumpAndSettle();
+    expect(
+      (mapEntryVisible, mapExplainsLogin, find.text('다시 로그인 필요').evaluate().isNotEmpty),
+      (true, true, true),
+    );
+    expect(find.textContaining('지도 탭의 "지도에 자료 공유하기"'), findsOneWidget);
+    expect(find.text('공유 중'), findsNothing);
   });
 
 }

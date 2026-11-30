@@ -100,6 +100,13 @@ void main() {
               appMode: () => mode,
             );
             try {
+              await auth.load();
+              expect(
+                auth.verifiedGateSession?.phase,
+                initial == 'new'
+                    ? CommunityAccountPhase.disconnected
+                    : CommunityAccountPhase.reauthRequired,
+              );
               await gate.refreshNow();
               expect(await CloudAvailability.shared!.coolingDown(), false);
               await auth.startLogin();

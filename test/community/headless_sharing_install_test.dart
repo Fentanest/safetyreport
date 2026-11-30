@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // worker isolate 진입용 공유 service 설치 단일 접점.
 // 순서: mayQuery(로컬만) → 될 때만 headless gate 서버 판정 → 실제 service 설치.
 // 미연동은 첫 단계에서 끝나 206 요청 0. 판정 실패·서버 장애는 비활성이 아니라
@@ -20,6 +21,7 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     SharingScope.resetForTest();
     dir = await Directory.systemTemp.createTemp('headless-sharing-');
     await databaseFactory.setDatabasesPath(dir.path);

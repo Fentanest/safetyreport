@@ -130,9 +130,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     Future<String> Function(String? kakaoId)? checkDataOwner,
     Future<CommunityGateLinkResult> Function()? serverGate,
     Future<bool> Function()? mayQuerySharingOverride,
+    Future<bool> Function(CommunityGate)? recoverStartupStore,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _storeSlot = store,
+       _recoverStartupStore = recoverStartupStore,
        _secureStorage =
            secureStorage ??
            const FlutterSecureStorage(
@@ -299,6 +301,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateStoreAttach> attachStore(
     CommunityStore store, {
     Future<void> Function()? prepare,
+    bool refresh = true,
   }) async {
     final current = _storeSlot;
     if (current != null && !identical(current, store)) {
@@ -308,7 +311,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (current != null) return GateStoreAttach.sameStore;
     _storeSlot = store;
     CloudAvailability.shared?.addListener(_cloudChanged);
-    if (!_disposed) await _refreshAfterPending(silent: true);
+    if (refresh && !_disposed) await _refreshAfterPending(silent: true);
     return GateStoreAttach.attached;
   }
 
@@ -437,6 +440,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _clientWaiting,
       _revokeAccountMismatch,
       _revokeAccountName,
+      _auth.startupRecoveryNeedsLogin,
       status(),
     ]);
   }
@@ -454,7 +458,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         phase == CommunityAccountPhase.disconnected ||
         phase == CommunityAccountPhase.reauthRequired;
     final verified = _auth.verifiedGateSession;
-    if (!settled || verified?.phase != phase) return;
+    if (!settled || verified?.phase != phase) {
+      _notifyIfChanged();
+      return;
+    }
     final stamp = authState.settledSessionStamp;
     final firstRestore = _settledAuthPhase == null && verified!.restored;
     final sameSession = phase == _settledAuthPhase &&
@@ -469,7 +476,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       unawaited(refreshNow(silent: true));
       return;
     }
-    if (sameSession) return;
+    if (sameSession) {
+      _notifyIfChanged();
+      return;
+    }
     // 이 기기에서 카카오 로그인을 직접 마쳤다(브라우저·교환·계정 확인 단계를 거쳐 연결됨) — 앱 시작 때 세션 복원과 구분한다.
     if (phase == CommunityAccountPhase.connected &&
         authState.claimDeviceOnConnect != false &&
@@ -543,6 +553,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   final CommunityAuthConfig _config;
   final CommunityAuthService? _authOverride;
   CommunityStore? _storeSlot;
+  Future<bool> Function(CommunityGate)? _recoverStartupStore;
+  bool _recoveringStartupStore = false;
   final FlutterSecureStorage _secureStorage;
   final http.Client? _httpClient;
   final CommunityAccountClient? _accountClientOverride;
@@ -2422,11 +2434,44 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<GateState> refreshNow({bool silent = false}) {
+    final recover = _recoverStartupStore;
+    if (recover != null && !_disposed && appMode == 'standalone') {
+      if (!_recoveringStartupStore) {
+        return _refreshAfterStartupStore(recover, silent);
+      }
+      // An auth notification can reenter after wiring. Before wiring, no
+      // saved-session decision can be published for this startup.
+      if (!hasStore || SharingScope.service == null) {
+        return Future.value(_holdUnpublishedSession());
+      }
+    }
     if (_awaitingSavedSession &&
         _auth.state.value.phase == CommunityAccountPhase.preparing) {
       unawaited(_auth.recheckPreparation());
     }
     return _startRefresh(silent: silent);
+  }
+
+  Future<GateState> _refreshAfterStartupStore(
+    Future<bool> Function(CommunityGate) recover,
+    bool silent,
+  ) async {
+    _recoveringStartupStore = true;
+    try {
+      if (!await recover(this)) return _holdUnpublishedSession();
+      _recoverStartupStore = null;
+    } catch (error) {
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'community_recovery_failed',
+        error: error,
+      );
+      return _holdUnpublishedSession();
+    } finally {
+      _recoveringStartupStore = false;
+    }
+    return refreshNow(silent: silent);
   }
 
   Future<GateState> _startRefresh({
@@ -2435,7 +2480,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool startSharing = false,
   }) async {
     AuthCommitFence.requireOutsideSql();
-    if (_awaitingSavedSession) return _holdUnpublishedSession();
     final pending = _inFlight;
     if (pending != null) return pending;
 
@@ -4308,6 +4352,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   FutureOr<GateState> _readDeviceSharing(int revision) {
     const checking = GateState(state: 'verification_required', canEnter: false);
+    if (isWriter && _auth.startupRecoveryNeedsLogin) {
+      return const GateState(state: 'kakao_reauth_required', canEnter: false);
+    }
     if (writerSuperseded || writerConflict != null) {
       return GateState(
         state: writerSuperseded ? 'writer_superseded' : 'writer_conflict',

@@ -438,6 +438,8 @@ void main() {
         runner,
         greaterThan(body.indexOf('SecureStorageMigration.checkReady()')),
       );
+      final recorded = body.indexOf('MainProcessTransferEvidence.record(transfer)');
+      expect(recorded, greaterThan(runner));
       // D204: main no longer reserves the sharing status check for every phone; it follows the sharing judgment.
       expect(body, isNot(contains('NativeWorkScheduler.ensureStatusCheck()')));
       for (final consumer in [
@@ -447,19 +449,20 @@ void main() {
         'CommunityAssembly.openStore(',
         'communityAuth.load()',
       ]) {
-        expect(body.indexOf(consumer), greaterThan(runner), reason: consumer);
+        expect(body.indexOf(consumer), greaterThan(recorded), reason: consumer);
       }
-      // Not finished: the startup open is handed the transfer failure itself,
-      // never the store opener.
+      // The guarded opener applies the recorded outcome. The assembly tests
+      // exercise the actual failure and readiness paths on this same opener.
+      final normalized = body.replaceAll(RegExp(r'\s+'), ' ');
       expect(
-        body.replaceAll(RegExp(r'\s+'), ' '),
+        normalized,
         contains(
-          'CommunityAssembly.openStore( open: transfer.communityAllowed '
-          '? CommunityStore.open '
-          ': () => Future<CommunityStore>.error( '
-          "transfer.failure ?? StateError('transfer_quarantine_open'), ), )",
+          'CommunityAssembly.openStore( open: CommunityAssembly.openStartupStore, )',
         ),
       );
+      expect(normalized, contains(
+        'recoverStartupStore: communityStore == null ? (gate) => CommunityAssembly.recoverStartup(',
+      ));
     },
   );
 

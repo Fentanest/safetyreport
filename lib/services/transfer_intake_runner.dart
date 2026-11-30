@@ -124,6 +124,17 @@ class TransferIntakeOutcome {
 
   /// False while a transfer quarantine could not finish: the community side stays closed this session.
   bool get communityAllowed => failure == null;
+
+  /// A changed read-only snapshot never published evidence or started a move.
+  /// A foreground start may read it again. Restart and quarantine failures
+  /// retain their original boundaries.
+  bool get canReobserveAtStartup =>
+      restart is RestartStepNone &&
+      evidence == null &&
+      switch (failure) {
+        PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily') => true,
+        _ => false,
+      };
 }
 
 class TransferIntakeRunner {

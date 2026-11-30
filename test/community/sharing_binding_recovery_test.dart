@@ -323,6 +323,9 @@ void main() {
         const failure = OfficialIosTransportException('network');
         var refreshes = 0;
         await seedLegacyUnsharedOwnerChange(store);
+        final denial = await store.meta('access_explicit_denial_v1');
+        final revision = await store.meta('access_denial_revision_v1');
+        final savedContext = await store.context();
         if (afterCapture) {
           await begin(tester);
           await _until(tester, find.text('연결한 계정으로 로그인'));
@@ -352,6 +355,12 @@ void main() {
           expect(find.text('자료 주인 변경'), findsNothing);
           await checkA(tester);
           await unmount(tester);
+          expect(auth.verifiedGateSession, isNull);
+          await tester.runAsync(() async {
+            expect(await store.meta('access_explicit_denial_v1'), denial);
+            expect(await store.meta('access_denial_revision_v1'), revision);
+            expect(await store.context(), savedContext);
+          });
         } finally {
           StandaloneAuthService.passwordReaderOverride = null;
           StandaloneAuthService.loginOverride = null;

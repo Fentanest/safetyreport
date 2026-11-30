@@ -161,11 +161,7 @@ Future<void> _mainWithoutWorkLog() async {
   // 공용 저장소 열기는 앱 안 회복과 같은 함수(실패 진단·시작 실패 표시 포함). F6 전송 격리가
   // 끝나지 않은 세션은 그 실패를 그대로 넘겨 열지 않는다(저장소 계층 fence도 같은 이유로 막는다).
   final communityStoreFuture = CommunityAssembly.openStore(
-    open: transfer.communityAllowed
-        ? CommunityStore.open
-        : () => Future<CommunityStore>.error(
-            transfer.failure ?? StateError('transfer_quarantine_open'),
-          ),
+    open: CommunityAssembly.openStartupStore,
   ).then((store) {
     if (store == null) _bootstrapLogResult = WorkResult.bootstrapFailed;
     return store;
@@ -196,6 +192,12 @@ Future<void> _mainWithoutWorkLog() async {
   final gate = CommunityGate(
     auth: communityAuth,
     store: communityStore,
+    recoverStartupStore: communityStore == null
+        ? (gate) => CommunityAssembly.recoverStartup(
+            gate: gate,
+            startSharingWork: reportProvider.startSharingWork,
+          )
+        : null,
     datasetGeneration: () => reportProvider.accountConfigEpoch,
     checkAccountChangeComplete: () async {
       if (reportProvider.isConfigured) {

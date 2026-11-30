@@ -227,6 +227,16 @@ class CommunityDisconnectResult {
   });
 }
 
+typedef _GateSessionPublication = ({
+  CommunityAccountPhase phase,
+  bool restored,
+  bool storageOnly,
+  bool recoveryNeedsLogin,
+  int identity,
+  int scope,
+  AuthSessionTransitions? producer,
+});
+
 /// Standalone 모드의 커뮤니티 계정(Supabase Auth, 카카오) — 이 앱이 인증·세션의 주인이다.
 ///
 /// - PKCE(S256) + 외부 브라우저(RFC 8252). 앱 WebView 에서 카카오 비밀번호를 받지 않는다.
@@ -674,14 +684,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   AuthSessionTransitions? _flightProducer;
   int _preparationScopeRevision = 0;
   int _sessionChanges = 0;
-  ({
-    CommunityAccountPhase phase,
-    bool restored,
-    bool storageOnly,
-    int identity,
-    int scope,
-    AuthSessionTransitions? producer,
-  })? _gateSession;
+  _GateSessionPublication? _gateSession;
 
   /// A saved-session decision for the current scope. UI phases by themselves
   /// do not prove that secure storage was read or recovery settled.
@@ -694,6 +697,16 @@ class CommunityAuthService implements SharedScopeSessionReader {
         storageOnly: false,
       );
     }
+    final session = _currentGateSession;
+    if (session == null || session.recoveryNeedsLogin) return null;
+    return (
+      phase: session.phase,
+      restored: session.restored,
+      storageOnly: session.storageOnly,
+    );
+  }
+
+  _GateSessionPublication? get _currentGateSession {
     final session = _gateSession;
     if (session == null ||
         _sessionChanges != 0 ||
@@ -702,12 +715,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
         !identical(session.producer, sessionTransitions)) {
       return null;
     }
-    return (
-      phase: session.phase,
-      restored: session.restored,
-      storageOnly: session.storageOnly,
-    );
+    return session;
   }
+
+  /// A recovery entry point for the user while the saved-session verdict
+  /// remains unpublished. This observation grants no sharing or denial write.
+  bool get startupRecoveryNeedsLogin =>
+      _currentGateSession?.recoveryNeedsLogin == true;
+
   bool _installationRecheckPending = false;
   StreamSubscription<AuthProductInstallation>? _installationWatch;
   int? _watchIdentityRevision;
@@ -901,11 +916,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
             !identical(verifiedProducer, sessionTransitions)) {
           return;
         }
-        _emit(
-          CommunityAccountPhase.reauthRequired,
-          account: session?.info,
-          notice: '이전 계정 변경을 확인하지 못했어요. 다시 로그인하거나 연결을 해제해 주세요.',
-        );
+        _emitPendingRecovery(session);
         return;
       }
       if (verifiedProducer is ControllerSessionTransitions &&
@@ -927,11 +938,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
           if (!current() || !identical(verifiedProducer, sessionTransitions)) {
             return;
           }
-          _emit(
-            CommunityAccountPhase.reauthRequired,
-            account: original.info,
-            notice: '이전 계정 변경을 확인하지 못했어요. 다시 로그인하거나 연결을 해제해 주세요.',
-          );
+          _emitPendingRecovery(original);
           return;
         }
       }
@@ -1233,6 +1240,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     bool? claimDeviceOnConnect,
     bool restored = false,
     bool storageOnly = false,
+    bool publishGateSession = true,
   }) {
     if (!config.isConfigured) {
       _emit(CommunityAccountPhase.unconfigured, notice: notice);
@@ -1243,20 +1251,42 @@ class CommunityAuthService implements SharedScopeSessionReader {
         : session.reauthRequired || _hasForeignIssuer(session)
             ? CommunityAccountPhase.reauthRequired
             : CommunityAccountPhase.connected;
-    _gateSession = (
-      phase: phase,
-      restored: restored,
-      storageOnly: storageOnly,
-      identity: _accountIdentityRevision,
-      scope: _preparationScopeRevision,
-      producer: sessionTransitions,
-    );
+    if (publishGateSession) {
+      _publishGateSession(phase, restored: restored, storageOnly: storageOnly);
+    }
     _emit(
       phase,
       account: session?.info,
       notice: notice,
       settledSessionStamp: session == null ? 'absent' : _sessionStamp(session),
       claimDeviceOnConnect: claimDeviceOnConnect,
+    );
+  }
+
+  void _emitPendingRecovery(_StoredSession? session) {
+    const phase = CommunityAccountPhase.reauthRequired;
+    _publishGateSession(phase, restored: true, recoveryNeedsLogin: true);
+    _emit(
+      phase,
+      account: session?.info,
+      notice: '이전 계정 변경을 확인하지 못했어요. 다시 로그인하거나 연결을 해제해 주세요.',
+    );
+  }
+
+  void _publishGateSession(
+    CommunityAccountPhase phase, {
+    required bool restored,
+    bool storageOnly = false,
+    bool recoveryNeedsLogin = false,
+  }) {
+    _gateSession = (
+      phase: phase,
+      restored: restored,
+      storageOnly: storageOnly,
+      recoveryNeedsLogin: recoveryNeedsLogin,
+      identity: _accountIdentityRevision,
+      scope: _preparationScopeRevision,
+      producer: sessionTransitions,
     );
   }
 
@@ -2302,7 +2332,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
       if (revision == _accountIdentityRevision &&
           (identical(state.value, before) ||
               identical(state.value.candidate, visible))) {
-        _emitBaseSession(session);
+        // Discarding a candidate can restore the presentation of a known
+        // session. It cannot settle an unfinished startup or synthesize logout.
+        _emitBaseSession(session, publishGateSession: verifiedGateSession != null);
       }
     }
     if (discarded != null) await _logoutLocal(discarded.tokens.access);
@@ -2431,6 +2463,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       _emitBaseSession(
         old,
         notice: old == null ? '연결을 취소했어요.' : '연결을 취소했어요. 기존 연결은 그대로예요.',
+        publishGateSession: verifiedGateSession != null,
       );
     }
   }

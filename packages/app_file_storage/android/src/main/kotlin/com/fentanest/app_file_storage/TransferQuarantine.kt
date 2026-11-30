@@ -8,6 +8,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /* optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248/D251) — Android side of the transferred-in decision.
  *
@@ -126,6 +128,58 @@ object TransferQuarantine {
     /** Process-wide (every engine of this process): the startup T2/T3 step has not finished normally. Set
      * fail-closed BEFORE T2 and cleared only after a completed (or no-op) decision. */
     @Volatile internal var processFence = false
+
+    // Admission is separate from the file inspection monitor. A waiting foreground
+    // entry must allow already admitted workers to finish their reads and writes.
+    private val workerAdmission = ReentrantLock()
+    private val workersDrained = workerAdmission.newCondition()
+    private var foregroundWaiters = 0
+    private var activeWorkers = 0
+
+    class WorkerAdmission internal constructor() : AutoCloseable {
+        private var closed = false
+
+        fun whileActive(action: () -> Unit) = synchronized(this) {
+            if (!closed) action()
+        }
+
+        override fun close() = synchronized(this) {
+            if (!closed) {
+                closed = true
+                workerAdmission.withLock {
+                    activeWorkers--
+                    if (activeWorkers == 0) workersDrained.signalAll()
+                }
+            }
+        }
+    }
+
+    /** Admits an actual native worker before it can create a Flutter engine. */
+    fun tryAdmitWorker(): WorkerAdmission? = workerAdmission.withLock {
+        if (foregroundWaiters != 0 || processFence) return null
+        activeWorkers++
+        WorkerAdmission()
+    }
+
+    internal fun wakeDetachedForeground() = workerAdmission.withLock { workersDrained.signalAll() }
+
+    private fun fenceCommunity(engine: Any?, isAttached: () -> Boolean) {
+        workerAdmission.withLock { foregroundWaiters++ }
+        try {
+            workerAdmission.withLock {
+                while (activeWorkers != 0 && isAttached()) workersDrained.await()
+            }
+            synchronized(lock) {
+                check(isAttached()) { "transfer_foreground_detached" }
+                processFence = true
+                startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
+                startupObservation = null
+                releasedObservation = null
+            }
+        } finally {
+            workerAdmission.withLock { foregroundWaiters-- }
+        }
+    }
 
     /** A community family open is allowed only with no unfinished quarantine on disk and no process fence.
      * An unreadable quarantine inventory is not "none": it refuses. */
@@ -823,7 +877,10 @@ object TransferQuarantine {
         "transferManifestIncarnations" to emptySet(),
     )
 
-    fun call(context: Context, method: String, arguments: Any?, engine: Any? = null): Any? {
+    fun call(
+        context: Context, method: String, arguments: Any?, engine: Any? = null,
+        isAttached: () -> Boolean = { true },
+    ): Any? {
         val keys = argumentKeys[method] ?: throw IllegalArgumentException("transfer_method")
         val args: Map<*, *> = when (arguments) {
             null -> emptyMap<Any, Any>()
@@ -853,13 +910,7 @@ object TransferQuarantine {
                 recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null
             }
             "transferQuarantineComplete" -> { complete(context, text("id")); null }
-            "transferFenceCommunity" -> synchronized(lock) {
-                processFence = true
-                startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
-                startupObservation = null
-                releasedObservation = null
-                null
-            }
+            "transferFenceCommunity" -> { fenceCommunity(engine, isAttached); null }
             "transferReleaseCommunityFence" -> synchronized(lock) {
                 if (processFence && engine != null && startupEngine?.get() === engine) {
                     releasedObservation = startupObservation

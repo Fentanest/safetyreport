@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/capture/capture_retry_store.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -470,6 +471,7 @@ void main() {
           reason: '전송·업로드 경로에 넘길 수 없다');
       // 고르지 않은 폰: 공유 흔적 0, 의도 지움.
       SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
       final none = await LocalCaptureDraft.beforeFetch(
         sharing: judge,
         store: f.store,

@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import androidx.work.*
 import androidx.work.testing.TestListenableWorkerBuilder
+import com.fentanest.app_file_storage.TransferQuarantine
 import io.flutter.plugin.common.*
 import org.json.JSONObject
 import org.junit.*
@@ -54,6 +55,24 @@ class OwnedCommunityWorkerTest {
     private fun completion(ready:Map<String,Any?>,id:String=uuid(),revision:Long=0L,control:String="unused"):Map<String,Any?> {
         val session=ready["completionSession"] as Map<*,*>
         return mapOf("outcome" to "not_eligible","completion" to mapOf("sessionId" to session["sessionId"],"engineId" to session["engineId"],"runId" to session["runId"],"completionId" to id,"ownerRevision" to revision,"control" to control))
+    }
+    @Test fun workerRetriesWithoutOpeningEngineOrWritingTransferInputsWhileForegroundInspects() {
+        TransferQuarantine.call(app, "transferFenceCommunity", null)
+        try {
+            val worker = TestListenableWorkerBuilder.from(app, CommunityBackgroundWorker::class.java)
+                .setInputData(Data.Builder().putString("task", "community-upload-periodic").build()).build()
+            val result = worker.startWork()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertFalse(::created.isInitialized)
+            assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+            assertTrue(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).all.isEmpty())
+        } finally {
+            TransferQuarantine.call(app, "transferReleaseCommunityFence", null)
+        }
+        val (_, result) = start()
+        val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+        created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+        assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
     }
     @Test fun neverAttachedWorkerReadyAndFinishUseOneNativeSessionWithZeroControlGet() {
         val (worker,result)=start();val ready=created.messenger.invoke(CommunityBackgroundWorker.CONTROL,"ready",null)

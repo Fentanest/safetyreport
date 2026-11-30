@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 
 class _Poison implements Exception {
@@ -37,6 +38,17 @@ void main() {
   Map<String, Object?> record(String line) =>
       (jsonDecode(line.substring('SR_U2 '.length)) as Map)
           .cast<String, Object?>();
+
+  test('a coalesced native upload driver has a distinct closed reason', () {
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.nativeEntry,
+      error: const AuthFenceWait('driver_Coalesced'),
+    );
+    expect(record(lines.single), containsPair('code', 'driver_Coalesced'));
+    expect(record(lines.single), containsPair('phase', 'nativeEntry'));
+    expect(record(lines.single), containsPair('error', 'auth_fence_wait'));
+  });
 
   test(
     'failure locations keep only the first app frame and share the upload run',

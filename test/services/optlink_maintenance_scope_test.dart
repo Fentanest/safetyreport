@@ -1,3 +1,4 @@
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // OPTLINK-BACKFILL-SCOPE: 개인 사진 저장은 공유 결과와 무관하게 확정된다.
 //
 // 공유 쪽은 사진 채움 진입의 필수 인자(PhotoShareGate)로만 정해진다.
@@ -245,6 +246,7 @@ void main() {
   test('서비스 없는 isolate: 기본 선택 판정(로컬 기록)으로 연동 안 한 폰을 가린다', () async {
     // 시험 주입 없이 제품 기본 판정(mayQuerySharingBackground)을 탄다.
     SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     await _seed();
     final w = watchShare();
     final result = await MaintenanceService.backfillMissing(

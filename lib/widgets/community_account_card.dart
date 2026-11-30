@@ -75,6 +75,12 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
             child: DeviceSharingStatusBuilder(
               gate: widget.gate,
               builder: (context, sharing) {
+                final checking = deviceSharingChecking(sharing);
+                final guidanceStyle = TextStyle(
+                  color: muted,
+                  fontSize: 12.5,
+                  height: 1.5,
+                );
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -94,18 +100,26 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                         style: TextStyle(color: muted, fontSize: 12.5),
                       ),
                     ] else ...[
+                      if (sharing.state == 'kakao_reauth_required') ...[
+                        const CommunityStatusLine(
+                          label: '다시 로그인 필요',
+                          tone: CommunityTone.attention,
+                        ),
+                        const SizedBox(height: 4),
+                      ],
+                      if (checking)
+                        Text(
+                          '이 휴대폰의 공유 상태를 확인하고 있어요.',
+                          style: guidanceStyle,
+                        ),
                       Text(
-                        deviceSharingChecking(sharing)
-                            ? '이 휴대폰의 공유 상태를 확인하고 있어요.'
+                        checking
+                            ? '확인이 끝나면 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요.'
                             : sharing.state == 'writer_superseded' ||
                                   sharing.state == 'writer_conflict'
                             ? '다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 보내려면 지도 탭에서 공유를 연결해 주세요.'
                             : '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요. 공유하지 않아도 앱을 계속 쓸 수 있어요.',
-                        style: TextStyle(
-                          color: muted,
-                          fontSize: 12.5,
-                          height: 1.5,
-                        ),
+                        style: guidanceStyle,
                       ),
                     ],
                   ],
@@ -186,6 +200,7 @@ class _CommunityAuthPromptState extends State<CommunityAuthPrompt> {
       WidgetsBinding.instance.addPostFrameCallback(
         (_) => _showConfirm(candidate),
       );
+      WidgetsBinding.instance.ensureVisualUpdate();
     }
   }
 

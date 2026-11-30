@@ -880,6 +880,7 @@ class RuntimeDiagnostics {
     'driver_StorageWait',
     'driver_Busy',
     'driver_Stopped',
+    'driver_Coalesced',
     'unit_StorageWait',
     'unit_Busy',
     'unit_Stopped',

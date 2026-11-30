@@ -188,7 +188,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#9fb45ed2adb5",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntime.run#reach-catch#0#77ec2b8d1fb6",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntime.run",
@@ -772,7 +772,31 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#2652c897fce7",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#0#ddd540141af8",
+    "disposition": "reviewed_owner",
+    "reason": "공유 실행 권한의 AuthFenceWait만 잡아 같은 worker를 보류한다. 공식 조회의 전송 오류는 호출자에게 전파된다.",
+    "owner": "<library>.runCommunityUploadTask.backfill",
+    "testFile": "test/community/optlink_backfill_scope_test.dart",
+    "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
+  },
+  {
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#1#ddd540141af8",
+    "disposition": "reviewed_owner",
+    "reason": "공용 DB 임대 경합(DatabaseStorageBusy)만 보류하고 기존 worker를 예약한다. 공식 조회의 전송 오류는 호출자에게 전파된다.",
+    "owner": "<library>.runCommunityUploadTask.backfill",
+    "testFile": "test/community/optlink_backfill_scope_test.dart",
+    "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
+  },
+  {
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#2#ddd540141af8",
+    "disposition": "reviewed_owner",
+    "reason": "파일 발행 기록 파손(PublicationJournalCorrupt)을 진단한 뒤 원래 예외를 다시 던진다.",
+    "owner": "<library>.runCommunityUploadTask.backfill",
+    "testFile": "test/community/optlink_backfill_scope_test.dart",
+    "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
+  },
+  {
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#7bcda350a08d",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -780,7 +804,7 @@
     "test": "scope change prevents POST"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#2652c897fce7",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#7bcda350a08d",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",

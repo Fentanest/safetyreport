@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.work.*
+import com.fentanest.app_file_storage.TransferQuarantine
 import com.google.common.util.concurrent.ListenableFuture
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
@@ -25,6 +26,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     private var engine:OwnedWorkerEngine?=null
     private var completionSession:NativeCompletionSession?=null
     private var entryMayHaveStarted=false
+    @Volatile private var transferAdmission: TransferQuarantine.WorkerAdmission? = null
     companion object {
         internal var recordObserverForTest:(()->Unit)?=null
         internal var engineFactoryForTest:((Context)->OwnedWorkerEngine)?=null
@@ -156,7 +158,8 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         val session=NativeCompletionSession.worker(id.toString(),task);completionSession=session
         fun report(outcome:String) {
             if(!workResultSent.compareAndSet(false,true))return
-            record(applicationContext,task,id.toString(),outcome)
+            // This prefs file is part of the foreground's transfer inputs.
+            transferAdmission?.whileActive { record(applicationContext,task,id.toString(),outcome) }
             completion.set(when(outcome) {
                 "bootstrap_failed","bootstrap_required"->Result.retry()
                 "unknown_task"->Result.failure()
@@ -167,12 +170,21 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             if(!engineDestroyed.compareAndSet(false,true))return
             engine?.let {MethodChannel(it.messenger,CONTROL).setMethodCallHandler(null);it.destroy()};engine=null
             CampaignControl.runningWorkers.remove(session.engineId)
+            val admission = transferAdmission
+            transferAdmission = null
+            admission?.close()
         }
         fun launchEngine() {
-            record(applicationContext,task,id.toString(),"started")
             main.post {
                 try {
                     if(isStopped) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
+                    transferAdmission = TransferQuarantine.tryAdmitWorker()
+                    if (transferAdmission == null) {
+                        report("bootstrap_required")
+                        session.releaseSerialIfTerminal()
+                        return@post
+                    }
+                    record(applicationContext,task,id.toString(),"started")
                     CampaignControl.completionContext.set(session)
                     val created=try {(engineFactoryForTest ?: ::FlutterOwnedWorkerEngine)(applicationContext)}finally {CampaignControl.completionContext.remove()}
                     engine=created
@@ -242,7 +254,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         workResultSent.set(true)
         val session=completionSession
         if(session?.scopeClosed==true) {super.onStopped();return}
-        record(applicationContext,task,id.toString(),"interrupted")
+        transferAdmission?.whileActive { record(applicationContext,task,id.toString(),"interrupted") }
         session?.let {if(!(it.detached && !it.rootWasEverAttached))it.submit {it.stopAdmission()}}
         // Neither WM stop nor engine destruction is a completion source.
         super.onStopped()
