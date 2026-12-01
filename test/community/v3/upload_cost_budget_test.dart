@@ -585,53 +585,109 @@ void main() {
     );
   }
 
-  test('S20 panel reads 3258 large observations with exact completion totals', () async {
-    await seedPanelBacklog(f, 3258, realisticCompletedCount: 867);
-    final snapshot = (await f.store.db.rawQuery(
-      'SELECT MIN(length(CAST(raw_event_json AS BLOB))) n FROM source_journal',
-    )).single['n']! as int;
-    expect(snapshot, greaterThan(3000));
-    final plan = await f.store.db.rawQuery('''
-      EXPLAIN QUERY PLAN SELECT j.event_id,j.source_report_id,j.source_revision,
-        j.captured_at,j.personal_save_state,j.blocked_reason
-      FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
-      AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
-      AND j.source_report_id>? AND NOT EXISTS(SELECT 1 FROM source_journal newer
-        WHERE newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
-        AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
-        AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
-        AND newer.source_revision>j.source_revision)
-      ORDER BY j.source_report_id COLLATE BINARY LIMIT 256
-    ''', [
-      f.scope.projectNamespace, f.scope.localDatasetId, f.scope.datasetKey,
-      f.context['contributor_fingerprint'], f.scope.consentGrantId, '',
-    ]);
-    expect(plan.where((row) => (row['detail'] as String).contains('normal_journal_source')), hasLength(2));
-    final clock = Stopwatch()..start();
-    final readings = <int>[];
-    for (var i = 0; i < 3; i++) {
-      clock.reset();
-      final result = await readNormalUploadBacklog(
-        db: f.store.db, namespace: f.scope.projectNamespace,
-        local: f.scope.localDatasetId, context: f.context, owner: f.scope.ownerId,
-      );
-      readings.add(clock.elapsedMilliseconds);
-      expect(
-        (result.owed, result.pending, result.completed, result.published,
-          result.awaitingPersonalSave, result.blocked, result.unconfirmed, result.oldest),
-        (3258, 2391, 867, 867, 0, 0, 0, '2026-11-20T12:00:00.000Z'),
-      );
-    }
-    clock.reset();
-    final last = await readV3LastStorageConfirmation(
-      f.store.db, owner: f.scope.ownerId, local: f.scope.localDatasetId, context: f.context,
+  for (final completed in [867, 3258]) {
+    test(
+      'S20 panel reads 3258 large observations with $completed completed',
+      () async {
+        await seedPanelBacklog(f, 3258, realisticCompletedCount: completed);
+        final snapshot =
+            (await f.store.db.rawQuery(
+                  'SELECT MIN(length(CAST(raw_event_json AS BLOB))) n FROM source_journal',
+                )).single['n']!
+                as int;
+        expect(snapshot, greaterThanOrEqualTo(6700));
+        final plan = await f.store.db.rawQuery(
+          '''
+        EXPLAIN QUERY PLAN SELECT j.event_id,j.source_report_id,j.source_revision,
+          j.captured_at,j.personal_save_state,j.blocked_reason
+        FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
+        AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
+        AND j.source_report_id>? AND NOT EXISTS(SELECT 1 FROM source_journal newer
+          WHERE newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
+          AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
+          AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
+          AND newer.source_revision>j.source_revision)
+        ORDER BY j.source_report_id COLLATE BINARY LIMIT 256
+      ''',
+          [
+            f.scope.projectNamespace,
+            f.scope.localDatasetId,
+            f.scope.datasetKey,
+            f.context['contributor_fingerprint'],
+            f.scope.consentGrantId,
+            '',
+          ],
+        );
+        expect(
+          plan.where(
+            (row) =>
+                (row['detail'] as String).contains('normal_journal_source'),
+          ),
+          hasLength(2),
+        );
+        final clock = Stopwatch()..start();
+        final readings = <int>[];
+        for (var i = 0; i < 3; i++) {
+          clock.reset();
+          final result = await readNormalUploadBacklog(
+            db: f.store.db,
+            namespace: f.scope.projectNamespace,
+            local: f.scope.localDatasetId,
+            context: f.context,
+            owner: f.scope.ownerId,
+          );
+          readings.add(clock.elapsedMilliseconds);
+          expect(
+            (
+              result.owed,
+              result.pending,
+              result.completed,
+              result.published,
+              result.awaitingPersonalSave,
+              result.blocked,
+              result.unconfirmed,
+              result.oldest,
+            ),
+            (
+              3258,
+              3258 - completed,
+              completed,
+              completed,
+              0,
+              0,
+              0,
+              completed == 3258 ? null : '2026-11-20T12:00:00.000Z',
+            ),
+          );
+        }
+        clock.reset();
+        final last = await readV3LastStorageConfirmation(
+          f.store.db,
+          owner: f.scope.ownerId,
+          local: f.scope.localDatasetId,
+          context: f.context,
+        );
+        final lastStorageMs = clock.elapsedMilliseconds;
+        expect(
+          last,
+          isoUtc(
+            DateTime.fromMillisecondsSinceEpoch(
+              1795176000000 + completed - 1,
+              isUtc: true,
+            ),
+          ),
+        );
+        final median = (readings.toList()..sort())[1];
+        // ignore: avoid_print
+        print(
+          'S20 completed=$completed backlogMs=$readings medianMs=$median '
+          'lastStorageMs=$lastStorageMs minimumBodyBytes=$snapshot plan=$plan',
+        );
+        expect(median, lessThanOrEqualTo(1000));
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
     );
-    final lastStorageMs = clock.elapsedMilliseconds;
-    expect(last, isoUtc(DateTime.fromMillisecondsSinceEpoch(1795176000866, isUtc: true)));
-    // ignore: avoid_print
-    print('S20 backlogMs=$readings lastStorageMs=$lastStorageMs minimumBodyBytes=$snapshot plan=$plan');
-    expect(readings, everyElement(lessThan(5000)));
-  }, timeout: const Timeout(Duration(minutes: 2)));
+  }
 
   testWidgets(
     'a mounted 3,000-row panel stays within the first-submission SQL budget',

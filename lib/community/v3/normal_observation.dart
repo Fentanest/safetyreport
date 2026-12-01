@@ -171,7 +171,29 @@ class NormalObservation {
 
   static final _sha256 = RegExp(r'^[0-9a-f]{64}$');
 
-  static NormalObservation? tryRead(Map<String, Object?> row) {
+  static NormalObservation? tryRead(Map<String, Object?> row) =>
+      _tryRead(row, _alternateWireHash);
+
+  /// A status page can share a hash only for exactly the same stored bytes
+  /// and journal digest. Discard the lookup with the page.
+  static List<NormalObservation?> readStatusPage(
+    List<Map<String, Object?>> rows,
+  ) {
+    final hashes = <(String, String), String?>{};
+    String? alternateHash(String encoded, String journalSha) =>
+        hashes.putIfAbsent(
+          (encoded, journalSha),
+          () => _alternateWireHash(encoded, journalSha),
+        );
+    return [
+      for (final row in rows) _tryRead(row, alternateHash),
+    ];
+  }
+
+  static NormalObservation? _tryRead(
+    Map<String, Object?> row,
+    String? Function(String, String) alternateHash,
+  ) {
     final sourceId = row['source_report_id'], eventId = row['event_id'];
     final revision = row['source_revision'], trigger = row['capture_trigger'];
     final capturedAt = row['captured_at'];
@@ -209,16 +231,16 @@ class NormalObservation {
     } else {
       return null;
     }
+    final supplement = row['supplement_json'];
     return NormalObservation._(
       sourceId: sourceId,
       eventId: eventId,
       revision: revision,
       rawSha: rawSha,
       supplementSha: supplementSha,
-      alternateWireSupplementSha: _alternateWireHash(
-        row['supplement_json'],
-        supplementSha,
-      ),
+      alternateWireSupplementSha: supplement is String
+          ? alternateHash(supplement, supplementSha)
+          : null,
       capturedAt: capturedAt,
       trigger: trigger,
       binding: binding,
@@ -229,8 +251,7 @@ class NormalObservation {
     );
   }
 
-  static String? _alternateWireHash(Object? encoded, String journalSha) {
-    if (encoded is! String) return null;
+  static String? _alternateWireHash(String encoded, String journalSha) {
     try {
       final supplement = jsonDecode(encoded);
       if (supplement is! Map<String, dynamic> ||
@@ -382,35 +403,40 @@ Future<String?> normalSupersededEventForObservation(
 const _observationMetadata = '''j.event_id,j.source_report_id,j.source_revision,
   j.captured_at,j.capture_trigger,j.payload_sha256,j.connection_id,j.consent_grant_id,j.writer_epoch''';
 
-String _observationColumns(String raw) {
-  final supplement = "json_extract($raw,'\$.supplement')";
-  return '''$_observationMetadata,
+String _observationScalars(String raw) =>
+    '''$_observationMetadata,
     json_type($raw,'\$.compact') raw_compact_type,
     json_extract($raw,'\$.raw.sha256') raw_sha256,
     json_extract($raw,'\$.raw.fetched_at') raw_fetched_at,
     json_extract($raw,'\$.raw.source') raw_source,
-    json_extract($raw,'\$.supplement_sha256') supplement_sha256,
-    CASE WHEN $supplement GLOB '*'||char(92)||'[btnfru]*'
-      THEN $supplement END supplement_json''';
-}
+    json_extract($raw,'\$.supplement_sha256') supplement_sha256''';
 
-final normalObservationColumns = _observationColumns(_journalRaw);
+final normalObservationColumns = '''${_observationScalars(_journalRaw)},
+    CASE WHEN $normalJournalMayNeedWireHash THEN $_journalSupplement END supplement_json''';
 
-/// For a status page, only journal IDs with existing evidence need parsing.
-/// Materialization guarantees that JSON validity is evaluated once per row.
+/// Read the saved, unblocked and scoped observations of a status page.
+/// Materialize their JSONB once so path projections can reuse the parse.
+/// Check for possible escapes in the full JSON so the supplement is extracted
+/// at most once. A match elsewhere can only trigger redundant hash validation.
 Future<List<Map<String, Object?>>> readNormalObservationsById(
   DatabaseExecutor db,
+  ShareUploadScope scope,
   List<Object?> eventIds,
 ) async {
   if (eventIds.isEmpty) return const [];
   final slots = List.filled(eventIds.length, '?').join(',');
   return db.rawQuery(
     '''WITH validated AS MATERIALIZED (
-      SELECT $_observationMetadata, $_journalRaw AS valid_raw
+      SELECT $_observationMetadata,
+        CASE WHEN json_valid(j.raw_event_json) THEN jsonb(j.raw_event_json) END AS valid_raw,
+        CAST(j.raw_event_json AS TEXT) GLOB '*'||char(92)||'[btnfru]*' AS may_need_wire_hash
       FROM source_journal j WHERE j.event_id IN ($slots)
+        AND $normalJournalScope AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
     )
-    SELECT ${_observationColumns('j.valid_raw')} FROM validated j''',
-    eventIds,
+    SELECT ${_observationScalars('j.valid_raw')},
+      CASE WHEN j.may_need_wire_hash THEN json_extract(j.valid_raw,'\$.supplement')
+      END supplement_json FROM validated j''',
+    [...eventIds, ...normalJournalArgs(scope)],
   );
 }
 
@@ -552,29 +578,41 @@ Future<Map<String, Object?>?> normalCompletionReference({
 /// snapshot. The receipt and the original evidence are still validated in
 /// the same reader as a writer uses for a live completion reference.
 final class NormalStatusLineages {
-  NormalStatusLineages._(this._origins);
+  NormalStatusLineages._(this._origins, this._scope);
   final Map<String, (String, int)> _origins;
+  final ShareUploadScope _scope;
+  late final String _obligation = normalObligationScope(_scope);
 
   static Future<NormalStatusLineages> read(
     DatabaseExecutor db,
-    ShareUploadScope scope,
-    Iterable<({NormalObservation observation, Map<String, Object?>? witness})>
-    candidates,
-  ) async {
-    final wanted = [
-      for (final (:observation, :witness) in candidates)
-        if (witness?['journal_event_id'] is String &&
-            witness?['journal_revision'] is int)
-          [
-            observation.sourceId,
-            observation.revision,
-            observation.rawSha,
-            observation.supplementSha,
-            witness!['journal_event_id'],
-            witness['journal_revision'],
-          ],
-    ];
-    if (wanted.isEmpty) return NormalStatusLineages._({});
+    ShareUploadScope scope, {
+    // The observations come from readNormalObservationsById, which checks
+    // save state, block state, scope and reads the hashes from the same row.
+    required Iterable<
+      ({NormalObservation observation, Map<String, Object?>? witness})
+    >
+    savedCurrentCandidates,
+  }) async {
+    final origins = <String, (String, int)>{};
+    final wanted = <List<Object>>[];
+    for (final (:observation, :witness) in savedCurrentCandidates) {
+      final id = witness?['journal_event_id'];
+      final revision = witness?['journal_revision'];
+      if (id is! String || revision is! int) continue;
+      if (id == observation.eventId && revision == observation.revision) {
+        origins[observation.sourceId] = (id, revision);
+      } else if (revision < observation.revision) {
+        wanted.add([
+          observation.sourceId,
+          observation.revision,
+          observation.rawSha,
+          observation.supplementSha,
+          id,
+          revision,
+        ]);
+      }
+    }
+    if (wanted.isEmpty) return NormalStatusLineages._(origins, scope);
     final rows = await db.rawQuery(
       '''WITH wanted AS (
         SELECT json_extract(value,'\$[0]') source,
@@ -604,22 +642,23 @@ final class NormalStatusLineages {
       ],
     );
     return NormalStatusLineages._({
+      ...origins,
       for (final row in rows)
         row['source'] as String: (
           row['origin'] as String,
           row['revision'] as int,
         ),
-    });
+    }, scope);
   }
 
   Future<Map<String, Object?>?> completionReference(
     V3State state,
-    ShareUploadScope scope,
     NormalObservation observation,
   ) => _normalCompletionReference(
     state: state,
-    scope: scope,
+    scope: _scope,
     observation: observation,
+    obligation: _obligation,
     savedLineage: (id, revision) async =>
         _origins[observation.sourceId] == (id, revision),
   );
@@ -634,6 +673,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
+  String? obligation,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -681,6 +721,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
   String originKey, receiptKey;
   Map<String, Object?> binding;
   String? requestId, digest;
+  final sourceKey = v3SourceKey(observation.sourceId);
   final tracking = await state.read('tracking:$id');
   if (tracking != null) {
     if (tracking['purpose'] != 'upload' ||
@@ -752,8 +793,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
         (row['content'] as Map)['raw_sha256'] != observation.rawSha ||
         (row['content'] as Map)['supplement_sha256'] !=
             observation.wireSupplementSha ||
-        (row['content'] as Map)['source_report_key'] !=
-            v3SourceKey(observation.sourceId)) {
+        (row['content'] as Map)['source_report_key'] != sourceKey) {
       return null;
     }
   } else {
@@ -808,14 +848,14 @@ Future<Map<String, Object?>?> _normalCompletionReference({
       receipt?['event_id'] != id ||
       receipt?['receipt_id'] is! String ||
       content is! Map ||
-      content['source_report_key'] != v3SourceKey(observation.sourceId) ||
+      content['source_report_key'] != sourceKey ||
       content['raw_sha256'] != observation.rawSha ||
       content['supplement_sha256'] != observation.wireSupplementSha ||
       content['content_revision'] != event['source_revision']) {
     return null;
   }
   return {
-    'scope': normalObligationScope(scope),
+    'scope': obligation ?? normalObligationScope(scope),
     'source_id': observation.sourceId,
     'journal_event_id': observation.eventId,
     'journal_revision': observation.revision,

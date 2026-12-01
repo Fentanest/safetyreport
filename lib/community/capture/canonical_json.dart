@@ -29,16 +29,35 @@ int _compareUtf16(String a, String b) {
 }
 
 String _escape(String s) {
-  final out = StringBuffer();
-  for (final rune in s.runes) {
-    if (rune == 0x22) {
-      out.write('\\"');
-    } else if (rune == 0x5C) {
-      out.write('\\\\');
+  StringBuffer? out;
+  var start = 0;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    final String replacement;
+    if (c == 0x22) {
+      replacement = r'\"';
+    } else if (c == 0x5c) {
+      replacement = r'\\';
+    } else if (c >= 0xd800 && c <= 0xdfff) {
+      if (c <= 0xdbff && i + 1 < s.length) {
+        final next = s.codeUnitAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          i++;
+          continue;
+        }
+      }
+      // String.runes replaced unpaired UTF-16 units with U+FFFD.
+      replacement = '\uFFFD';
     } else {
-      out.writeCharCode(rune);
+      continue;
     }
+    (out ??= StringBuffer())
+      ..write(s.substring(start, i))
+      ..write(replacement);
+    start = i + 1;
   }
+  if (out == null) return s;
+  out.write(s.substring(start));
   return out.toString();
 }
 

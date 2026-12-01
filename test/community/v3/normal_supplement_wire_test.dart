@@ -11,6 +11,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 
 import '../fake_account.dart';
 import 'normal_source_fixture.dart';
+import 'panel_backlog_fixture.dart';
 import 'upload_test.dart' as wire;
 
 class _Auth extends StubAuthService {
@@ -229,6 +230,36 @@ void main() {
     expect(await f.state.read(f.bridge.completionKey(f.id(1))), isNull);
     expect(await backfillReceipt(old.journalId), isNot('stored'));
   });
+
+  test(
+    'a page only shares a supplement hash for identical bytes and digest',
+    () async {
+      await seedPanelBacklog(f, 3, realisticCompletedCount: 3);
+      Future<void> replace(int index, Map<String, Object?> changes) async {
+        final eventId = 'panel-journal-$index';
+        final row = await journal(eventId);
+        final raw = jsonDecode(row['raw_event_json']! as String) as Map;
+        await f.store.db.update(
+          'source_journal',
+          {
+            'raw_event_json': jsonEncode({...raw, ...changes}),
+          },
+          where: 'event_id=?',
+          whereArgs: [eventId],
+        );
+      }
+
+      expect((await backlog()).completed, 3);
+      await replace(1, {
+        'supplement': {'result': 'changed body\nsecond line'},
+      });
+      await replace(2, {
+        'supplement_sha256': rawCanonicalHash({'result': 'other'}),
+      });
+      final changed = await backlog();
+      expect((changed.completed, changed.pending), (1, 2));
+    },
+  );
 
   test(
     'an old mismatched handoff requeues and sends a new witnessed event',

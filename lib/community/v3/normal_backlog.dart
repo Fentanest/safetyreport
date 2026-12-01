@@ -7,10 +7,8 @@ import 'normal_observation.dart';
 import 'ownership_pending.dart';
 import 'persistence.dart';
 
-// Cheap metadata can advance more rows per round trip. Keep the expensive
-// JSON projection bounded independently at the original page size.
-const _metadataPageSize = 256;
-const _observationPageSize = 200;
+// Both the metadata query and its body projection are bounded to one page.
+const _pageSize = 256;
 
 class NormalUploadBacklog {
   const NormalUploadBacklog({
@@ -88,7 +86,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
         AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
         AND newer.source_revision>j.source_revision)
-      ORDER BY j.source_report_id COLLATE BINARY LIMIT $_metadataPageSize''',
+      ORDER BY j.source_report_id COLLATE BINARY LIMIT $_pageSize''',
       [
         namespace,
         local,
@@ -125,6 +123,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         if (oldest == null || captured.compareTo(oldest) < 0) oldest = captured;
       }
     }
+    if (rows.length < _pageSize) break;
     // Yield between independent pages so delivery can acquire the same DB.
     await Future<void>.delayed(Duration.zero);
   }
@@ -165,40 +164,43 @@ Future<Map<String, _Status>> _readStatusPage(
   List<Map<String, Object?>> rows,
 ) async {
   final obligation = normalObligationScope(scope);
-  final candidates = [
+  final candidates = {
     for (final row in rows)
       if (row['personal_save_state'] == 'saved' && row['blocked_reason'] == null)
-        (
+        row['source_report_id'] as String: (
           event: row['event_id'],
-          source: row['source_report_id'] as String,
           pointer: _completionPointer(obligation, row['source_report_id'] as String),
         ),
-  ];
+  };
   final cache = await sql.readStatusRows(
     payloadKeys: {
-      for (final candidate in candidates) ...[
+      for (final MapEntry(key: source, value: candidate)
+          in candidates.entries) ...[
         candidate.pointer,
-        'head:${candidate.source}',
-        'rev:${candidate.source}',
+        'head:$source',
+        'rev:$source',
       ],
     },
   );
   // A row without either a head or a completion pointer is pending. Keep
   // its journal body off this read path.
   final evidenced = [
-    for (final candidate in candidates)
+    for (final MapEntry(key: source, value: candidate) in candidates.entries)
       if (cache.containsKey(candidate.pointer) ||
-          cache.containsKey('head:${candidate.source}'))
+          cache.containsKey('head:$source'))
         candidate.event,
   ];
-  final details = <Map<String, Object?>>[];
-  for (var i = 0; i < evidenced.length; i += _observationPageSize) {
-    details.addAll(await readNormalObservationsById(
-      sql.db,
-      evidenced.skip(i).take(_observationPageSize).toList(),
-    ));
-  }
-  final entries = [for (final row in details) _StatusEntry(row, obligation)];
+  final details = await readNormalObservationsById(sql.db, scope, evidenced);
+  final observations = NormalObservation.readStatusPage(details);
+  final entries = [
+    for (var i = 0; i < details.length; i++)
+      _StatusEntry(
+        details[i],
+        obligation,
+        observations[i],
+        candidates[details[i]['source_report_id']]?.pointer,
+      ),
+  ];
   final eventIds = <String>{};
   for (final entry in entries) {
     if (entry.observation == null) continue;
@@ -271,23 +273,27 @@ Future<Map<String, _Status>> _readStatusPage(
       ),
     );
   }
-  final lineages = await NormalStatusLineages.read(sql.db, scope, [
-    for (final entry in entries)
-      if (entry.eventId case final id?)
-        if (cache.containsKey('receipt:$id') ||
-            cache.containsKey('binding_recovery:$id'))
-          (
-            observation: entry.observation!,
-            // Prove the current journal row in SQL. The reader still has
-            // to validate the original item, settlement and ACK.
-            witness: unlinked.containsKey(entry.source)
-                ? {
-                    'journal_event_id': entry.observation!.eventId,
-                    'journal_revision': entry.observation!.revision,
-                  }
-                : cache['observation:$id'],
-          ),
-  ]);
+  final lineages = await NormalStatusLineages.read(
+    sql.db,
+    scope,
+    savedCurrentCandidates: [
+      for (final entry in entries)
+        if (entry.eventId case final id?)
+          if (cache.containsKey('receipt:$id') ||
+              cache.containsKey('binding_recovery:$id'))
+            (
+              observation: entry.observation!,
+              // The status projection already proved the saved, scoped row.
+              // The reader still validates the original item, settlement and ACK.
+              witness: unlinked.containsKey(entry.source)
+                  ? {
+                      'journal_event_id': entry.observation!.eventId,
+                      'journal_revision': entry.observation!.revision,
+                    }
+                  : cache['observation:$id'],
+            ),
+    ],
+  );
   final state = _StatusState(sql, cache);
   final fallback = <_StatusEntry>[];
   final result = <String, _Status>{};
@@ -327,10 +333,11 @@ String _completionPointer(String obligation, String source) =>
     'completion_ref:$obligation:${v3SourceKey(source)}';
 
 class _StatusEntry {
-  _StatusEntry(this.row, String obligation)
+  _StatusEntry(this.row, String obligation, this.observation, String? pointer)
     : source = row['source_report_id'] as String,
-      observation = NormalObservation.tryRead(row),
-      pointerKey = _completionPointer(obligation, row['source_report_id'] as String);
+      pointerKey =
+          pointer ??
+          _completionPointer(obligation, row['source_report_id'] as String);
 
   final Map<String, Object?> row;
   final String source, pointerKey;
@@ -346,7 +353,6 @@ class _StatusEntry {
     if (observation != null && eventId != null) {
       final reference = await lineages.completionReference(
         state,
-        scope,
         observation,
       );
       if (reference != null) {
