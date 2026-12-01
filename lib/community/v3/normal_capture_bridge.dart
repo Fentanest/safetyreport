@@ -8,12 +8,14 @@ import 'package:sqflite/sqflite.dart';
 import '../capture/raw_capture_source.dart';
 import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
+import '../upload/upload_policy.dart' show isReceiptUuid;
 import 'client.dart';
 import 'normal_observation.dart';
 import 'normal_due.dart';
 import 'metadata.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
+import 'upload.dart' show maxV3SourceRevision;
 import 'wire.dart';
 
 /// Saved normal journal -> the one v3 queue, before any historical ID scan.
@@ -92,6 +94,49 @@ class NormalCaptureBridge {
       );
       await mergeNormalRebuildStaging(tx, scope);
     });
+  }
+
+  /// Legacy receipt evidence bounds new revisions for this writer. It never
+  /// completes a V3 observation.
+  Future<int> legacyRevisionFloor(
+    String sourceId,
+    Map<String, Object?> binding, {
+    DatabaseExecutor? executor,
+  }) async {
+    final connection = binding['connection_id'];
+    final grant = binding['consent_grant_id'];
+    final epoch = binding['writer_epoch'];
+    if (!isReceiptUuid(connection) ||
+        !isReceiptUuid(grant) ||
+        epoch is! int ||
+        epoch < 1 ||
+        epoch > maxV3SourceRevision ||
+        grant != scope.consentGrantId ||
+        !sameNormalBinding(binding, context)) {
+      return 0;
+    }
+    final rows = await (executor ?? queue.db).rawQuery(
+      '''SELECT j.source_revision,j.receipt_id FROM source_journal j
+      WHERE $normalJournalScope AND j.source_report_id=?
+        AND j.connection_id=? AND j.writer_epoch=?
+        AND (j.ack_status IN ('stored','accepted','transferred','no_change','stale_ignored')
+          OR (j.ack_status='duplicate' AND EXISTS (
+            SELECT 1 FROM meta m WHERE m.key='raw_receipt:'||j.event_id
+              AND m.value IN ('stored','accepted','transferred','no_change'))))
+        AND typeof(j.source_revision)='integer' AND j.source_revision BETWEEN 1 AND ?
+      ORDER BY j.source_revision DESC''',
+      [
+        ...normalJournalArgs(scope),
+        sourceId,
+        connection,
+        epoch,
+        maxV3SourceRevision,
+      ],
+    );
+    for (final row in rows) {
+      if (isReceiptUuid(row['receipt_id'])) return row['source_revision'] as int;
+    }
+    return 0;
   }
 
   Future<List<Map<String, Object?>>> candidates({

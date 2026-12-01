@@ -1218,6 +1218,7 @@ class V3AppRuntime {
           legacyCurrent: (tx) async =>
               await localFence(tx) && await writer.currentInTx(tx),
           journalEvidence: bridge.journalEvidence,
+          legacyRevisionFloor: bridge.legacyRevisionFloor,
           current: current,
           currentWithPermit: currentWithPermit,
           renewUploadLease: renewInTx,

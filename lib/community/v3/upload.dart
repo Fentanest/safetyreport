@@ -29,6 +29,9 @@ import 'ownership_pending.dart';
 import '../ownership/upload_gate.dart';
 export 'settlement.dart';
 
+// contracts/community-ingest-v3/event.schema.json
+const maxV3SourceRevision = 9007199254740991;
+
 /// 복구 batch의 소유 lane·generation namespace (P2-A handoff).
 ///
 /// namespace는 현재 전송 worker가 아니라 검증된 원본 batch에서 복원한다.
@@ -60,6 +63,7 @@ class V3Upload {
     this.headNamespace = '',
     this.renewRejectedSession = false,
     this.journalEvidence,
+    this.legacyRevisionFloor,
     this.legacyCurrent,
     // Historical source compatibility only. No product object is retained or
     // consumed; CONTROL removes its callers with the retired product runners.
@@ -76,6 +80,11 @@ class V3Upload {
   final Future<void> Function()? freshnessCheckpoint;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
+  final Future<int> Function(
+    String sourceReportId,
+    Map<String, Object?> binding, {
+    DatabaseExecutor? executor,
+  })? legacyRevisionFloor;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
 
   final LegacySelectionExecutor? legacySelection;
@@ -255,7 +264,7 @@ class V3Upload {
         ? head
         : await state.read('head:${rawEvent['source_report_id']}');
     final normalRev = (normalHead?['revision'] as int?) ?? 0;
-    final floor = sharedMax > normalRev ? sharedMax : normalRev;
+    var floor = sharedMax > normalRev ? sharedMax : normalRev;
     final headRev = (head?['revision'] as int?) ?? 0;
     final bindingHash = binding == null ? null : v3Hash(binding);
     // Only the current observation can be reused: A -> B -> A is revision 3.
@@ -363,6 +372,15 @@ class V3Upload {
       // 기존 head와 다른 revision·content: 덮어쓰지 않는다.
       throw StateError('campaign_head_conflict');
     }
+    if (headNamespace.isEmpty && revisionOverride == null && binding != null) {
+      final backing = state;
+      final legacy = await legacyRevisionFloor?.call(
+        sourceId,
+        binding,
+        executor: backing is SqlBacked ? (backing as SqlBacked).executor : null,
+      ) ?? 0;
+      if (legacy > floor) floor = legacy;
+    }
     int revision;
     if (revisionOverride != null) {
       if (revisionOverride < floor) {
@@ -374,7 +392,13 @@ class V3Upload {
     } else {
       revision = (floor > headRev ? floor : headRev) + 1;
       if (owed != null && BigInt.from(revision) < owed.floor) {
+        if (owed.floor > BigInt.from(maxV3SourceRevision)) {
+          throw StateError('unresolved');
+        }
         revision = owed.floor.toInt();
+      }
+      if (revision > maxV3SourceRevision) {
+        throw StateError('unresolved');
       }
     }
     final row = {
@@ -503,6 +527,7 @@ class V3Upload {
             headNamespace: headNamespace,
             now: now,
             journalEvidence: (_) async => evidence,
+            legacyRevisionFloor: legacyRevisionFloor,
             legacyCurrent: legacyCurrent,
           ).._reuploadOwed = _reuploadOwed;
           selector._retiredOrigins = _retiredOrigins;
@@ -587,6 +612,7 @@ class V3Upload {
           headNamespace: headNamespace,
           now: now,
           journalEvidence: (_) async => evidence,
+          legacyRevisionFloor: legacyRevisionFloor,
           legacyCurrent: authority.current,
         ).._reuploadOwed = _reuploadOwed;
         selector._retiredOrigins = _retiredOrigins;
