@@ -803,7 +803,10 @@ class CommunityStore {
   }) => transaction((tx) async {
     final now = DateTime.now();
     // Status probes already use CloudAvailability's own liveness source.
-    final recoverDeadOwner = name == 'upload' || name == 'personal_sync';
+    final recoverDeadOwner =
+        name == 'upload' ||
+        name == 'personal_sync' ||
+        name == 'v3-attestation';
     final rows = await tx.rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
       [name],

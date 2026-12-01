@@ -11,10 +11,13 @@ import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
 import 'auth/auth_fence_fixture.dart';
+import 'status_lease_dead_owner_test.dart' show statLine;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const dead = 'p1:999999:12345:11111111-1111-4111-8111-111111111111';
+  const liveOther = 'p1:200:12345:11111111-1111-4111-8111-111111111111';
+  const reusedPid = 'p1:200:12344:11111111-1111-4111-8111-111111111111';
   const legacy = 'run:11111111-1111-4111-8111-111111111111:manual';
   const unknown = 'p1:999998:12345:11111111-1111-4111-8111-111111111111';
   const duration = Duration(minutes: 5);
@@ -22,8 +25,8 @@ void main() {
     ownPid: 100,
     ownStart: '45678',
     platform: LeasePlatform.proc,
-    readProcStat: (_) => null,
-    procDirExists: (pid) => pid == 999998,
+    readProcStat: (pid) => pid == 200 ? statLine(200, '12345') : null,
+    procDirExists: (pid) => pid == 200 || pid == 999998,
   );
   late FenceFixture fixture;
   late CommunityStore store;
@@ -35,22 +38,28 @@ void main() {
   });
   tearDown(() => fixture.close());
 
-  for (final name in ['upload', 'personal_sync']) {
+  for (final name in ['upload', 'personal_sync', 'v3-attestation']) {
     test('$name can take over only from a proven dead process', () async {
       final claimant = liveness.mint();
+      expect(liveness.judge(liveOther), LeaseOwnerLiveness.alive);
+      expect(liveness.judge(reusedPid), LeaseOwnerLiveness.dead);
       for (final (holder, canTakeOver) in [
         (dead, true),
         (liveness.mint(), false),
+        (liveOther, false),
+        (reusedPid, true),
         (legacy, false),
         (unknown, false),
       ]) {
         expect(await store.acquireLease(name, holder, duration), isTrue);
-        expect(await store.acquireLease(name, claimant, duration), canTakeOver);
-        await store.releaseLease(name, holder);
-        if (canTakeOver) {
-          expect((await store.leaseRow(name))?['owner'], claimant);
-          await store.releaseLease(name, claimant);
-        }
+        final acquired = await store.transaction(
+          (tx) => store.acquireLease(name, claimant, duration, executor: tx),
+        );
+        expect(acquired, canTakeOver, reason: 'previous holder: $holder');
+        if (canTakeOver) await store.releaseLease(name, holder);
+        final expectedOwner = canTakeOver ? claimant : holder;
+        expect((await store.leaseRow(name))?['owner'], expectedOwner);
+        await store.releaseLease(name, expectedOwner);
       }
     });
   }
