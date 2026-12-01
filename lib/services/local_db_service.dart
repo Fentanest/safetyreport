@@ -1141,7 +1141,7 @@ class LocalDbService {
     if (thenOwner != null &&
         !sameLocalOwner(thenOwner, await currentKakaoId())) {
       throw ForeignDatabaseException(
-        '자료 주인으로 확인한 카카오 계정으로 로그인해 주세요.',
+        '이 휴대폰에 연결된 카카오 계정으로 로그인해 주세요.',
       );
     }
     // Sweep copies before any destructive step. A failed sweep leaves both stores intact.

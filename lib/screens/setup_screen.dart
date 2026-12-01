@@ -183,7 +183,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (!mounted) return;
     final identity = _ownerIdentity;
     if (identity is! DirectKakaoOwner) {
-      setState(() => _interruptedError = '자료 주인을 확인하지 못했어요. 다시 시도해 주세요.');
+      setState(() => _interruptedError = '카카오 계정을 확인하지 못했어요. 다시 시도해 주세요.');
       return;
     }
     final route = ModalRoute.of(context);
@@ -218,10 +218,10 @@ class _SetupScreenState extends State<SetupScreen> {
     } on OwnerChangeRejected catch (error) {
       if (!current()) return;
       setState(() => _interruptedError = error.failure == OwnerChangeFailure.wrongAccount
-          ? '변경할 때 확인한 카카오 계정과 달라요. 자료 주인 계정으로 다시 로그인해 주세요.'
+          ? '변경할 때 확인한 카카오 계정과 달라요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'
           : error.toString());
     } catch (_) {
-      if (current()) setState(() => _interruptedError = '자료 주인 변경을 마치지 못했어요. 다시 확인해 주세요.');
+      if (current()) setState(() => _interruptedError = '연결 계정 변경을 마치지 못했어요. 다시 확인해 주세요.');
     }
   }
 
@@ -645,7 +645,7 @@ class _SetupScreenState extends State<SetupScreen> {
           if (mounted) {
             setState(
               () => _ownerError =
-                  '카카오 로그인을 취소했어요. 자료 주인을 확인해야 앱을 쓸 수 있어요. 다시 확인해 주세요.',
+                  '카카오 로그인을 취소했어요. 카카오 계정을 확인해야 앱을 쓸 수 있어요. 다시 확인해 주세요.',
             );
           }
           return null;
@@ -657,7 +657,7 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _ownerError = '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.');
+        setState(() => _ownerError = '카카오 계정을 확인하지 못했어요. 다시 확인해 주세요.');
       }
       return null;
     } finally {
@@ -704,7 +704,7 @@ class _SetupScreenState extends State<SetupScreen> {
       case 'unknown':
         return '카카오 로그인 정보를 읽지 못했어요. 다시 확인해 주세요.';
       default:
-        return '자료 주인을 기록하지 못했어요. 다시 확인해 주세요.';
+        return '카카오 계정을 저장하지 못했어요. 다시 시도해 주세요.';
     }
   }
 
@@ -786,7 +786,7 @@ class _SetupScreenState extends State<SetupScreen> {
           ownerUnconfirmed = true;
           note = e.kind == LocalOwnerFailureKind.network
               ? '카카오에 연결하지 못했어요. 다음 로그인에서 다시 시도해 주세요.'
-              : '자료 주인을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
+              : '카카오 계정을 확인하지 못했어요. 다음 로그인에서 다시 시도해 주세요.';
           return null;
         } catch (e) {
           verifyError = e;
@@ -1066,11 +1066,11 @@ class _SetupScreenState extends State<SetupScreen> {
   Widget _buildInterruptedOwnerChange() => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      const Text('자료 주인 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
+      const Text('연결 계정 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
       const SizedBox(height: 8),
       Text(_interruptedOfficialReady
-          ? '변경을 마치려면 자료 주인 카카오 계정을 확인해 주세요.'
-          : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 자료 주인 계정을 확인해 주세요.'),
+          ? '변경을 마치려면 연결할 카카오 계정을 확인해 주세요.'
+          : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 연결할 카카오 계정을 확인해 주세요.'),
       if (_interruptedError case final message?) ...[
         const SizedBox(height: 8),
         Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error)),
@@ -1080,7 +1080,7 @@ class _SetupScreenState extends State<SetupScreen> {
         FilledButton(
           key: const Key('resumeInterruptedOwnerChange'),
           onPressed: _loading ? null : _startInterruptedOwnerConfirmation,
-          child: Text(_interruptedError == null ? '자료 주인 확인' : '로그인 방법 선택'),
+          child: Text(_interruptedError == null ? '카카오 계정 확인' : '로그인 방법 선택'),
         ),
       ],
       const SizedBox(height: 20),
@@ -1300,7 +1300,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    _verifyingOwner ? '카카오로 자료 주인을 확인하고 있어요.' : error ?? '',
+                    _verifyingOwner ? '카카오 계정을 확인하고 있어요.' : error ?? '',
                     style: TextStyle(
                       fontSize: 13,
                       color: context.sr.textSecondary,

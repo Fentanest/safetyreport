@@ -352,7 +352,7 @@ void main() {
           }
           await _until(tester, find.text(failure.userMessage));
           expect(refreshes, 1);
-          expect(find.text('자료 주인 변경'), findsNothing);
+          expect(find.text('연결 계정 변경'), findsNothing);
           await checkA(tester);
           await unmount(tester);
           expect(auth.verifiedGateSession, isNull);
@@ -376,7 +376,7 @@ void main() {
       final receipt = await seedLegacyUnsharedOwnerChange(store);
       await begin(tester);
       await chooseB(tester);
-      await _tap(tester, find.text('자료 주인 변경'));
+      await _tap(tester, find.text('연결 계정 변경'));
       await _until(tester, find.byType(CheckboxListTile));
       expect(await tester.runAsync(LocalDbService.dbOwner), _b);
       expect(
@@ -396,7 +396,7 @@ void main() {
       await seedLegacyUnsharedOwnerChange(store);
       await store.db.update('context', {'connection_id': 'fixture-connection'});
       await begin(tester);
-      await _until(tester, find.text('이미 공유한 기록이 있어 이 휴대폰의 자료 주인을 바꿀 수 없어요.'));
+      await _until(tester, find.text('이미 공유한 기록이 있어 이 휴대폰의 연결 계정을 바꿀 수 없어요.'));
       expect(find.text(_hint), findsNothing);
       expect(find.text('연결한 계정으로 로그인'), findsNothing);
       expect(find.text('연결 정보 확인'), findsNothing);
@@ -412,7 +412,7 @@ void main() {
     await seedLegacyUnsharedOwnerChange(store);
     await store.db.update('rebuild_jobs', {'state': 'running'});
     await begin(tester);
-    await _until(tester, find.text('동기화나 복원이 끝난 뒤에 자료 주인을 바꿀 수 있어요.'));
+    await _until(tester, find.text('동기화나 복원이 끝난 뒤에 연결 계정을 바꿀 수 있어요.'));
     expect(find.text('연결한 계정으로 로그인'), findsNothing);
     await tester.runAsync(
       () => store.db.update('rebuild_jobs', {'state': 'completed'}),
@@ -430,10 +430,10 @@ void main() {
       server.conflictUnlessTakeover = true;
       await begin(tester);
       await chooseB(tester);
-      await _until(tester, find.text('자료 주인 변경'));
+      await _until(tester, find.text('연결 계정 변경'));
       expect(bReads, 1);
       await checkA(tester);
-      await _tap(tester, find.text('자료 주인 변경'));
+      await _tap(tester, find.text('연결 계정 변경'));
       await _until(tester, find.byType(CheckboxListTile));
       expect(bReads, 2);
       expect(await tester.runAsync(LocalDbService.dbOwner), _b);
@@ -477,12 +477,29 @@ void main() {
     useExistingConsent = true;
     await begin(tester);
     await chooseB(tester);
-    await _tap(tester, find.text('자료 주인 변경'));
+    await _tap(tester, find.text('연결 계정 변경'));
     await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
     await _until(tester, find.text('공유하고 있어요.'));
     expect(server.count('/consent'), 0);
     expect(starts.length, 1);
     expect(await tester.runAsync(LocalDbService.dbOwner), _b);
+    await unmount(tester);
+  });
+
+  testWidgets('owner change dialog never renders the real-name nickname', (
+    tester,
+  ) async {
+    backend.nickname = '홍길동';
+    backend.maskedEmail = 'bet***@n***.com';
+    await begin(tester);
+    await chooseB(tester);
+    await _until(tester, find.text('연결 계정 변경'));
+    expect(find.textContaining('홍길동'), findsNothing);
+    expect(find.textContaining('bet***@n***.com'), findsOneWidget);
+    expect(
+      find.textContaining('이 휴대폰에 연결된 카카오 계정을 아래 계정으로 바꿉니다.'),
+      findsOneWidget,
+    );
     await unmount(tester);
   });
 
@@ -502,7 +519,7 @@ void main() {
     };
     await begin(tester);
     await chooseB(tester);
-    await _tap(tester, find.text('자료 주인 변경'));
+    await _tap(tester, find.text('연결 계정 변경'));
     await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
     await _until(
       tester,
@@ -526,7 +543,7 @@ void main() {
       await chooseB(tester);
       await _until(tester, find.text(_wrong));
       expect(find.text(_localMismatch), findsNothing);
-      expect(find.text('자료 주인 변경'), findsNothing);
+      expect(find.text('연결 계정 변경'), findsNothing);
       expect(find.text('다시 로그인'), findsOneWidget);
       expect(retired, [_b]);
       await checkA(tester);
@@ -553,7 +570,7 @@ void main() {
   ) async {
     await begin(tester);
     await chooseB(tester);
-    await _until(tester, find.text('자료 주인 변경'));
+    await _until(tester, find.text('연결 계정 변경'));
     await tester.binding.handlePopRoute();
     await tester.pump(const Duration(milliseconds: 350));
     await _until(tester, find.text('다시 로그인'));
@@ -570,7 +587,7 @@ void main() {
     changeDuringConfirmation = true;
     await begin(tester);
     await chooseB(tester);
-    await _tap(tester, find.text('자료 주인 변경'));
+    await _tap(tester, find.text('연결 계정 변경'));
     await _until(tester, find.text('로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.'));
     expect(find.text('연결 정보 확인'), findsOneWidget);
     expect(bReads, 2);
@@ -592,10 +609,10 @@ void main() {
       });
       await begin(tester);
       await _tap(tester, find.text('카카오계정 직접 입력'));
-      await _until(tester, find.text('이 카카오 계정을 자료 주인으로 사용할까요?'));
+      await _until(tester, find.text('이 카카오 계정을 이 휴대폰에 연결할까요?'));
       expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
       expect(server.requests, isEmpty);
-      await _tap(tester, find.text('이 계정을 자료 주인으로 사용'));
+      await _tap(tester, find.text('이 계정 연결하기'));
       await _until(tester, find.text('연결 정보를 확인하지 못했어요. 다시 시도해 주세요.'));
       expect(await tester.runAsync(LocalDbService.dbOwner), _a);
       expect(server.count('/binding-check'), 1);
@@ -638,8 +655,8 @@ void main() {
       addTearDown(() => LocalOwnerChange.afterCheckpoint = null);
       await begin(tester);
       await chooseB(tester);
-      await _tap(tester, find.text('자료 주인 변경'));
-      await _until(tester, find.text('자료 주인 변경을 확인하지 못했어요. 다시 시도해 주세요.'));
+      await _tap(tester, find.text('연결 계정 변경'));
+      await _until(tester, find.text('연결 계정 변경을 확인하지 못했어요. 다시 시도해 주세요.'));
       await unmount(tester);
       LocalOwnerChange.afterCheckpoint = null;
 
@@ -682,7 +699,7 @@ void main() {
       );
       await _until(
         tester,
-        find.text('자료 주인 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
+        find.text('연결 계정 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
       );
       await tester.enterText(
         find.widgetWithText(TextField, '아이디'),
@@ -700,10 +717,10 @@ void main() {
       await tester.enterText(find.widgetWithText(TextField, '아이디'), _official);
       await _tap(tester, find.widgetWithText(FilledButton, '로그인'));
       await _tap(tester, find.text('카카오계정 직접 입력'));
-      await _tap(tester, find.text('이 계정을 자료 주인으로 사용'));
+      await _tap(tester, find.text('이 계정 연결하기'));
       await _until(
         tester,
-        find.text('변경할 때 확인한 카카오 계정과 달라요. 자료 주인 계정으로 다시 로그인해 주세요.'),
+        find.text('변경할 때 확인한 카카오 계정과 달라요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'),
       );
       expect(officialLogins, 1);
       expect(await local.currentKakaoId(), _a);
@@ -715,7 +732,7 @@ void main() {
       backend.memberId = int.parse(_b);
       await _tap(tester, find.byKey(const Key('resumeInterruptedOwnerChange')));
       await _tap(tester, find.text('카카오계정 직접 입력'));
-      await _tap(tester, find.text('이 계정을 자료 주인으로 사용'));
+      await _tap(tester, find.text('이 계정 연결하기'));
       final elapsed = Stopwatch()..start();
       while (find
               .byKey(const Key('resumeInterruptedOwnerChange'))

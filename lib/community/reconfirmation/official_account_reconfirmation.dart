@@ -171,6 +171,19 @@ final class ReconfirmationResult {
   }
 }
 
+/// 표시 전용 안전신문고 아이디 가림. 저장·대조·서버 전송에 쓰지 않는다.
+/// trim 기준 글자(runes) 길이 2자 이하 `***`, 3~4자 앞 2글자+`***`,
+/// 5자 이상 앞 3글자+`***`.
+String maskOfficialUsername(String username) {
+  final trimmed = username.trim();
+  final length = trimmed.runes.length;
+  if (length <= 2) return '***';
+  final shown = String.fromCharCodes(
+    trimmed.runes.take(length <= 4 ? 2 : 3),
+  );
+  return '$shown***';
+}
+
 final class ReconfirmationCandidate {
   const ReconfirmationCandidate._({
     required ReconfirmationLocalSnapshot local,
@@ -205,10 +218,7 @@ final class ReconfirmationCandidate {
   final int providerEpoch;
   final String nativePin;
 
-  String get maskedUsername {
-    final chars = _username.trim().runes;
-    return chars.length < 3 ? '**' : '${String.fromCharCode(chars.first)}**';
-  }
+  String get maskedUsername => maskOfficialUsername(_username);
 
   ReconfirmationReason? _difference(
     ReconfirmationCandidate other, {

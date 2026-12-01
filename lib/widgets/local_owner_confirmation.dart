@@ -8,7 +8,7 @@ LocalOwnerInteraction localOwnerInteraction(BuildContext context) => (
     return showDialog<KakaoLoginMethod>(
       context: context,
       builder: (dialog) => AlertDialog(
-        title: const Text('이 휴대폰 자료의 주인을 확인해 주세요.'),
+        title: const Text('이 휴대폰에 연결할 카카오 계정을 확인해 주세요.'),
         content: Text(
           talkAvailable
               ? '사용할 카카오 계정으로 로그인해 주세요.'
@@ -34,11 +34,11 @@ LocalOwnerInteraction localOwnerInteraction(BuildContext context) => (
   },
   confirm: (account) async {
     if (!context.mounted) return LocalOwnerConfirmation.cancel;
-    final profile = [?account.nickname, ?account.maskedEmail];
+    final profile = [?account.maskedEmail];
     return await showDialog<LocalOwnerConfirmation>(
           context: context,
           builder: (dialog) => AlertDialog(
-            title: const Text('이 카카오 계정을 자료 주인으로 사용할까요?'),
+            title: const Text('이 카카오 계정을 이 휴대폰에 연결할까요?'),
             content: Text(
               profile.isNotEmpty
                   ? profile.join('\n')
@@ -59,7 +59,7 @@ LocalOwnerInteraction localOwnerInteraction(BuildContext context) => (
               FilledButton(
                 onPressed: () =>
                     Navigator.pop(dialog, LocalOwnerConfirmation.accept),
-                child: const Text('이 계정을 자료 주인으로 사용'),
+                child: const Text('이 계정 연결하기'),
               ),
             ],
           ),

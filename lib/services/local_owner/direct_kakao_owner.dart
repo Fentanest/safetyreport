@@ -30,6 +30,41 @@ abstract class DirectKakaoBackend {
   );
 }
 
+/// 표시 전용 카카오 이메일 가림. 저장·주인/계정 대조·서버 전송에 쓰지 않는다.
+/// 규칙: 정규식 불일치 시 null. 로컬부 2자 이하 `***`, 3~4자 앞 2글자+`***`,
+/// 5자 이상 앞 3글자+`***`. 도메인은 마지막 `.` 기준 host 1자 이하면 `***`+tld,
+/// 2자 이상이면 첫 글자+`***`+tld. 원문·전체 도메인은 노출하지 않는다.
+String? maskKakaoEmail(String? email) {
+  if (email == null) return null;
+  if (!RegExp(
+    r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$',
+  ).hasMatch(email)) {
+    return null;
+  }
+  final at = email.lastIndexOf('@');
+  final local = email.substring(0, at);
+  final domain = email.substring(at + 1);
+  final String maskedLocal;
+  if (local.length <= 2) {
+    maskedLocal = '***';
+  } else if (local.length <= 4) {
+    maskedLocal = '${local.substring(0, 2)}***';
+  } else {
+    maskedLocal = '${local.substring(0, 3)}***';
+  }
+  final dot = domain.lastIndexOf('.');
+  if (dot < 0) return null;
+  final host = domain.substring(0, dot);
+  final tld = domain.substring(dot);
+  final String maskedDomain;
+  if (host.length <= 1) {
+    maskedDomain = '***$tld';
+  } else {
+    maskedDomain = '${host[0]}***$tld';
+  }
+  return '$maskedLocal@$maskedDomain';
+}
+
 /// 실제 카카오 SDK 뒷면.
 final class KakaoSdkBackend implements DirectKakaoBackend {
   bool _ready = false;
@@ -86,35 +121,22 @@ final class KakaoSdkBackend implements DirectKakaoBackend {
   ) async {
     final user = await kakao.UserApi(
       client: _KakaoSessionClient(token.accessToken),
-    ).me(properties: const ['kakao_account.profile', 'kakao_account.email']);
+    ).me(properties: const ['kakao_account.email']);
     final account = user.kakaoAccount;
-    final nickname = account?.profileNicknameNeedsAgreement == true
-        ? null
-        : account?.profile?.nickname
-              ?.replaceAll(
-                RegExp(r'[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'),
-                '',
-              )
-              .trim();
     final email =
         account?.emailNeedsAgreement == true ||
             account?.isEmailValid == false ||
             account?.isEmailVerified == false
         ? null
         : account?.email;
-    final safeEmail =
-        email != null &&
-            RegExp(
-              r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$',
-            ).hasMatch(email)
-        ? '${email.indexOf('@') > 1 ? email[0] : ''}**@***'
-        : null;
+    // 실명은 UI로 새어 나가지 않도록 저장하지 않는다. nickname은 항상 null이며
+    // maskedEmail·memberId만 확인 대화상자에 쓴다. 둘 다 저장·주인/계정 대조·
+    // 서버 전송에 쓰지 않고 표시 전용이다(대조는 memberId 숫자 문자열만 사용).
+    final safeEmail = maskKakaoEmail(email);
     return LocalOwnerAccount(
       memberId: '${user.id}',
       method: method,
-      nickname: nickname == null || nickname.isEmpty
-          ? null
-          : String.fromCharCodes(nickname.runes.take(40)),
+      nickname: null,
       maskedEmail: safeEmail,
     );
   }

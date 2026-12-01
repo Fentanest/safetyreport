@@ -587,7 +587,7 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     );
     await tester.tap(method);
     final owner = find
-        .widgetWithText(FilledButton, '이 계정을 자료 주인으로 사용')
+        .widgetWithText(FilledButton, '이 계정 연결하기')
         .hitTestable();
     await waitForRestoreWidget(
       tester,

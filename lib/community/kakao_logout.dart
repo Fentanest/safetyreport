@@ -162,7 +162,7 @@ class KakaoLogout {
     }
     if (kakao == null) return '카카오 로그인이 필요해요.';
     if (!sameLocalOwner(kakao, confirmed)) {
-      return '자료 주인으로 확인한 카카오 계정으로 로그인해 주세요.';
+      return '이 휴대폰에 연결된 카카오 계정으로 로그인해 주세요.';
     }
     try {
       await (wipe ?? (r, o) => LocalDbService.wipeReportData(r, thenOwner: o))(

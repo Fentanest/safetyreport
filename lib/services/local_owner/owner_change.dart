@@ -16,15 +16,15 @@ final class OwnerChangeRejected implements Exception {
 
   @override
   String toString() => switch (failure) {
-    OwnerChangeFailure.busy => '동기화나 복원이 끝난 뒤에 자료 주인을 바꿀 수 있어요.',
+    OwnerChangeFailure.busy => '동기화나 복원이 끝난 뒤에 연결 계정을 바꿀 수 있어요.',
     OwnerChangeFailure.bindingChanged => '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.',
     OwnerChangeFailure.wrongAccount => '방금 로그인한 계정은 이 아이디에 연결한 계정과 달라요.',
     OwnerChangeFailure.scopeChanged => '확인하는 동안 계정이나 자료가 바뀌었어요. 다시 확인해 주세요.',
     OwnerChangeFailure.officialLoginRequired =>
       '안전신문고 로그인이 만료됐어요. 설정에서 안전신문고에 다시 로그인해 주세요.',
     OwnerChangeFailure.sharingHistory =>
-      '이미 공유한 기록이 있어 이 휴대폰의 자료 주인을 바꿀 수 없어요.',
-    OwnerChangeFailure.unavailable => '자료 주인 변경을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+      '이미 공유한 기록이 있어 이 휴대폰의 연결 계정을 바꿀 수 없어요.',
+    OwnerChangeFailure.unavailable => '연결 계정 변경을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
   };
 }
 

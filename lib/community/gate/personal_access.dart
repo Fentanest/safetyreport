@@ -100,7 +100,7 @@ String personalAccessMessage(PersonalAccessStatus status) {
     case PersonalAccessStatus.accountChangePending:
       return LocalDbService.officialResetMessage;
     case PersonalAccessStatus.ownerEmpty:
-      return '자료 주인을 확인해야 해요. 안전신문고에 로그인하고 카카오로 주인을 확인해 주세요.';
+      return '카카오 계정을 확인해야 해요. 안전신문고에 로그인하고 카카오 계정을 확인해 주세요.';
     case PersonalAccessStatus.ownerQuarantined:
       return '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 백업에서 복원하거나 문의하기로 알려 주세요.';
   }

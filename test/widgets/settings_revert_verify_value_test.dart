@@ -219,7 +219,7 @@ void main() {
   }
 
   Future<void> chooseAndAcceptKakao(WidgetTester tester) async {
-    for (final label in ['카카오톡으로 로그인', '이 계정을 자료 주인으로 사용']) {
+    for (final label in ['카카오톡으로 로그인', '이 계정 연결하기']) {
       final action = label == '카카오톡으로 로그인'
           ? find.widgetWithText(TextButton, label)
           : find.widgetWithText(FilledButton, label);

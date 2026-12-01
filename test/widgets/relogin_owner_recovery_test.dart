@@ -147,14 +147,14 @@ void main() {
     await tester.tap(find.text('카카오계정 직접 입력'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 350));
-    await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+    await tester.tap(find.text('이 계정 연결하기'));
     await tester.pumpAndSettle();
   }
 
   Future<void> failOwnerCheck(WidgetTester tester, {required bool cancel}) async {
     if (cancel) {
       final choose = find.ancestor(
-        of: find.text('이 휴대폰 자료의 주인을 확인해 주세요.'),
+        of: find.text('이 휴대폰에 연결할 카카오 계정을 확인해 주세요.'),
         matching: find.byType(AlertDialog),
       );
       await tester.tap(find.descendant(of: choose, matching: find.text('취소')));
@@ -177,7 +177,7 @@ void main() {
       await open(tester);
       await tester.tap(find.text('로그인'));
       await tester.pump();
-      expect(find.text('카카오로 자료 주인을 확인하고 있어요.'), findsOneWidget);
+      expect(find.text('카카오 계정을 확인하고 있어요.'), findsOneWidget);
       await tester.pump(const Duration(milliseconds: 300));
       expect(reports.applied, 0);
       await confirm(tester);
@@ -349,10 +349,10 @@ void main() {
       await tester.tap(find.text('카카오계정 직접 입력'));
       await pumpUntil(
         tester,
-        () => find.text('이 계정을 자료 주인으로 사용').hitTestable().evaluate().isNotEmpty,
+        () => find.text('이 계정 연결하기').hitTestable().evaluate().isNotEmpty,
         reason: 'the direct account confirmation',
       );
-      await tester.runAsync(() => tester.tap(find.text('이 계정을 자료 주인으로 사용')));
+      await tester.runAsync(() => tester.tap(find.text('이 계정 연결하기')));
       await pumpUntil(
         tester,
         () =>

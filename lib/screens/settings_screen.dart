@@ -487,7 +487,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     required bool Function() current,
     required VoidCallback onVerifying,
   }) async {
-    const retry = '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.';
+    const retry = '카카오 계정을 확인하지 못했어요. 다시 확인해 주세요.';
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
     final config = prefs.getInt('native_config_generation') ?? 0;
@@ -540,7 +540,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (!await sameScope()) return retry;
     switch (result) {
       case LocalOwnerCancelled():
-        return '카카오 로그인을 취소했어요. 자료 주인을 확인해야 재로그인을 마칠 수 있어요. 다시 확인해 주세요.';
+        return '카카오 로그인을 취소했어요. 카카오 계정을 확인해야 재로그인을 마칠 수 있어요. 다시 확인해 주세요.';
       case LocalOwnerFailure(:final kind):
         return reportOwnerFailure(kind);
       case LocalOwnerVerified(:final memberId):
@@ -727,7 +727,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 }
                 recoverSharing = e is CommunityAccountError && e.isAuth;
                 err = ownerCheckFailed && !dbFailure
-                    ? '자료 주인을 확인하지 못했어요. 다시 확인해 주세요.'
+                    ? '카카오 계정을 확인하지 못했어요. 다시 확인해 주세요.'
                     : describeLoginFailure(e);
               } finally {
                 if (ctx.mounted) {
@@ -789,7 +789,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       keyboardType: TextInputType.phone,
                       autocorrect: false,
                     ),
-                    if (verifying) const Text('카카오로 자료 주인을 확인하고 있어요.'),
+                    if (verifying) const Text('카카오 계정을 확인하고 있어요.'),
                     if (err != null) ...[
                       const SizedBox(height: 10),
                       Text(
@@ -1005,7 +1005,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       return null;
     }
     if (ticket == null && mounted) {
-      showSrSnack(context, '카카오 로그인을 취소했어요. 자료 주인을 확인해야 복원할 수 있어요.');
+      showSrSnack(context, '카카오 로그인을 취소했어요. 카카오 계정을 확인해야 복원할 수 있어요.');
     }
     return ticket;
   }

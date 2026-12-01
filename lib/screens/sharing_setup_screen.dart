@@ -826,20 +826,19 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ),
       );
       if (!mounted || !current()) return;
-      final name = review.account.nickname ??
-          review.account.maskedEmail ??
+      final accountLabel = review.account.maskedEmail ??
           '앱 회원번호 ${review.account.memberId}';
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (dialog) => AlertDialog(
           content: Text(
-            '이 폰 자료의 주인을 $name 계정으로 바꿉니다. 신고와 메모는 그대로 남아요. 변경 전 백업은 이전 주인 계정으로만 복원할 수 있어요.',
+            '이 휴대폰에 연결된 카카오 계정을 아래 계정으로 바꿉니다.\n$accountLabel\n\n신고와 메모는 그대로 남아요. 변경 전 백업은 이전 카카오 계정으로만 복원할 수 있어요.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(dialog, false), child: const Text('취소')),
             FilledButton(
               onPressed: () => Navigator.pop(dialog, true),
-              child: const Text('자료 주인 변경'),
+              child: const Text('연결 계정 변경'),
             ),
           ],
         ),
@@ -875,7 +874,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (current()) _showBindingError(error);
     } catch (error) {
       if (current()) {
-        const fallback = '자료 주인 변경을 확인하지 못했어요. 다시 시도해 주세요.';
+        const fallback = '연결 계정 변경을 확인하지 못했어요. 다시 시도해 주세요.';
         setState(() => _error = isOfficialIosFailure(error)
             ? officialFailureMessage(error, fallback: fallback)
             : fallback);
@@ -1645,7 +1644,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               ],
               if (_ownerReauthRequired) ...[
                 const SizedBox(height: 16),
-                const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 자료 주인 계정으로 다시 로그인해 주세요.'),
+                const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'),
               ],
               if (_error != null) ...[
                 const SizedBox(height: 16),
@@ -1695,7 +1694,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           onPressed: _busy ? null : () => _startLogin(),
           child: Text(
             _busy
-                ? '자료 주인 계정으로 공유를 준비하고 있어요.'
+                ? '연결된 카카오 계정으로 공유를 준비하고 있어요.'
                 : _retryBinding
                 ? '연결 정보 확인'
                 : _ownerVerificationNeeded || _retryLoginMethod
@@ -1787,7 +1786,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             onPressed: _busy ? null : () => _startLogin(),
             child: Text(
               _busy
-                  ? '자료 주인 계정으로 공유를 준비하고 있어요.'
+                  ? '연결된 카카오 계정으로 공유를 준비하고 있어요.'
                   : _ownerReauthRequired
                   ? '다시 로그인'
                   : '공유 설정 계속하기',

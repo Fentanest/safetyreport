@@ -188,16 +188,17 @@ void main() {
         expect(db.owner, isNull);
         expect(await owner.currentKakaoId(), isNull);
         if (!alreadyAuthorized) {
-          expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsNothing);
+          expect(find.text('이 카카오 계정을 이 휴대폰에 연결할까요?'), findsNothing);
           authorization.complete();
           await tester.pump();
           await tester.pump(const Duration(milliseconds: 300));
         }
-        expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsOneWidget);
-        expect(find.text('같은 이름'), findsOneWidget);
+        expect(find.text('이 카카오 계정을 이 휴대폰에 연결할까요?'), findsOneWidget);
+        expect(find.text('같은 이름'), findsNothing);
+        expect(find.textContaining('앱 회원번호 $testKakaoId'), findsOneWidget);
         expect(db.owner, isNull);
         expect(await owner.currentKakaoId(), isNull);
-        await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+        await tester.tap(find.text('이 계정 연결하기'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         expect(db.owner, testKakaoId);
@@ -221,7 +222,7 @@ void main() {
       await tester.tap(find.text('카카오톡으로 로그인'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+      await tester.tap(find.text('이 계정 연결하기'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(db.owner, isNull);
@@ -235,7 +236,7 @@ void main() {
       await tester.tap(find.text('카카오계정 직접 입력'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      await tester.tap(find.text('이 계정을 자료 주인으로 사용'));
+      await tester.tap(find.text('이 계정 연결하기'));
       await tester.pumpAndSettle();
       expect(db.owner, '${backend.memberId}');
       expect(await owner.currentKakaoId(), db.owner);
@@ -290,7 +291,7 @@ void main() {
     await tester.tap(find.text('카카오톡으로 로그인'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.text('이 카카오 계정을 자료 주인으로 사용할까요?'), findsOneWidget);
+    expect(find.text('이 카카오 계정을 이 휴대폰에 연결할까요?'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     expect(db.owner, isNull);

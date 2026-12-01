@@ -233,7 +233,7 @@ void main() {
       localKakao: () async => '910002',
       wipe: (_, _) async => fail('data must stay intact'),
     );
-    expect(error, contains('자료 주인으로 확인한 카카오 계정'));
+    expect(error, contains('이 휴대폰에 연결된 카카오 계정으로'));
   });
 
   testWidgets('onboarding shows the mismatch box with adopt and keep-data logout', (tester) async {
