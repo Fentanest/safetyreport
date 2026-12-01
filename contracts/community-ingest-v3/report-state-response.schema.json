@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/report-state-response.schema.json",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": 3
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "source_report_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "decision": {
+                "const": "adopt_receipt"
+              },
+              "receipt": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "event_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "receipt_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+                  },
+                  "state": {
+                    "enum": [
+                      "parse_pending",
+                      "published",
+                      "not_public"
+                    ]
+                  },
+                  "attested": {
+                    "const": true
+                  },
+                  "not_public_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "content": {
+                    "$ref": "content-key.schema.json"
+                  },
+                  "client_observation_sha256": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "event_id",
+                  "receipt_id",
+                  "state",
+                  "attested",
+                  "not_public_reason",
+                  "content",
+                  "client_observation_sha256"
+                ]
+              }
+            },
+            "required": [
+              "source_report_key",
+              "decision",
+              "receipt"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "source_report_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "decision": {
+                "const": "reissue_allowed"
+              },
+              "min_source_revision": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "cas_token": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "source_report_key",
+              "decision",
+              "min_source_revision",
+              "cas_token"
+            ]
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "source_report_key": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "decision": {
+                "const": "hold"
+              }
+            },
+            "required": [
+              "source_report_key",
+              "decision"
+            ]
+          }
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 20
+    },
+    "ownership_block_version": {
+      "const": 1
+    },
+    "account_upload": {
+      "$ref": "account-upload.schema.json"
+    }
+  },
+  "required": [
+    "protocol",
+    "results"
+  ]
+}

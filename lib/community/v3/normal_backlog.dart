@@ -1,3 +1,5 @@
+import '../../services/local_db_service.dart';
+import 'normal_personal_commit.dart';
 import 'wire.dart' show v3SourceKey;
 
 import 'package:sqflite/sqflite.dart';
@@ -24,7 +26,8 @@ class NormalUploadBacklog {
   final int owed, completed, published, blocked, awaitingPersonalSave;
   final int unconfirmed, serverProcessing;
   final String? oldest;
-  int get pending => owed - completed - blocked - unconfirmed - serverProcessing;
+  int get pending =>
+      owed - completed - blocked - unconfirmed - serverProcessing;
 }
 
 class NormalUploadBacklogCancelled implements Exception {
@@ -188,10 +191,14 @@ Future<Map<String, _Status>> _readStatusPage(
   final obligation = normalObligationScope(scope);
   final candidates = {
     for (final row in rows)
-      if (row['personal_save_state'] == 'saved' && row['blocked_reason'] == null)
+      if (row['personal_save_state'] == 'saved' &&
+          row['blocked_reason'] == null)
         row['source_report_id'] as String: (
           event: row['event_id'],
-          pointer: _completionPointer(obligation, row['source_report_id'] as String),
+          pointer: _completionPointer(
+            obligation,
+            row['source_report_id'] as String,
+          ),
         ),
   };
   final cache = await sql.readStatusRows(
@@ -244,6 +251,8 @@ Future<Map<String, _Status>> _readStatusPage(
           'binding_recovery:$id',
           '$v3OwnershipUnconfirmed$id',
         ],
+        for (final entry in entries)
+          if (entry.eventId != null) entry.adoptionKey,
       },
       presenceKeys: {
         for (final id in eventIds) ...[
@@ -256,6 +265,28 @@ Future<Map<String, _Status>> _readStatusPage(
     ),
   );
   checkCancelled();
+  final adoptedIds = {
+    for (final entry in entries)
+      if (cache[entry.adoptionKey]?['receipt']
+            case {'event_id': final String id})
+          id,
+  };
+  if (adoptedIds.isNotEmpty) {
+    cache.addAll(
+      await sql.readStatusRows(
+        payloadKeys: const {},
+        presenceKeys: {
+          for (final id in adoptedIds) ...[
+            'blocked:$id',
+            'repair:$id',
+            'quarantined:$id',
+            'superseded:$id',
+          ],
+        },
+      ),
+    );
+    checkCancelled();
+  }
   final unlinked = <String, ({String queueScope, String link})>{};
   for (final entry in entries) {
     final id = entry.eventId;
@@ -306,14 +337,16 @@ Future<Map<String, _Status>> _readStatusPage(
     savedCurrentCandidates: [
       for (final entry in entries)
         if (entry.eventId case final id?)
-          if (cache.containsKey('receipt:$id') ||
+          if (cache.containsKey('tracking:$id') ||
+              cache.containsKey('receipt:$id') ||
               cache.containsKey('binding_recovery:$id') ||
-              cache.containsKey('tracking:$id'))
+              cache.containsKey(entry.adoptionKey))
             (
               observation: entry.observation!,
               // Before the first receipt arrives, require an ACK linked to
               // the exact current journal. This uses only the existing page.
-              allowHistorical: cache.containsKey('receipt:$id') ||
+              allowHistorical:
+                  cache.containsKey('receipt:$id') ||
                   cache.containsKey('binding_recovery:$id'),
               // The status projection already proved the saved, scoped row.
               // The reader still validates the original item, settlement and ACK.
@@ -338,7 +371,12 @@ Future<Map<String, _Status>> _readStatusPage(
                 cache.containsKey('binding_recovery:$id')))) {
       fallback.add(entry);
     } else {
-      result[entry.source] = await entry.classify(state, scope, lineages, context);
+      result[entry.source] = await entry.classify(
+        state,
+        scope,
+        lineages,
+        context,
+      );
     }
   }
   // Only recovery and ownership can use the original request body. Fetch a
@@ -355,7 +393,12 @@ Future<Map<String, _Status>> _readStatusPage(
     cache.addAll(await sql.readStatusRows(payloadKeys: keys));
     checkCancelled();
     for (final entry in batch) {
-      result[entry.source] = await entry.classify(state, scope, lineages, context);
+      result[entry.source] = await entry.classify(
+        state,
+        scope,
+        lineages,
+        context,
+      );
     }
     for (final key in keys) {
       cache.remove(key);
@@ -370,12 +413,13 @@ String _completionPointer(String obligation, String source) =>
 class _StatusEntry {
   _StatusEntry(this.row, String obligation, this.observation, String? pointer)
     : source = row['source_report_id'] as String,
+      adoptionKey = normalAdoptionKey(obligation, row['event_id'] as String),
       pointerKey =
           pointer ??
           _completionPointer(obligation, row['source_report_id'] as String);
 
   final Map<String, Object?> row;
-  final String source, pointerKey;
+  final String source, pointerKey, adoptionKey;
   final NormalObservation? observation;
   String? eventId;
 
@@ -387,14 +431,30 @@ class _StatusEntry {
   ) async {
     final observation = this.observation;
     var serverProcessing = false;
+    final hasAdoption = state.rows.containsKey(adoptionKey);
     if (observation != null && eventId != null) {
-      final status = await lineages.storageStatus(state, observation, context);
+      final status = await lineages.storageStatus(
+        state,
+        observation,
+        context,
+        hasAdoption: hasAdoption,
+        matchesPersonal: () async =>
+            await normalRecoveryOwnershipAllows(state.db, scope, observation) &&
+            await matchesPersonalObservation(
+              await LocalDbService.db,
+              observation,
+              journal: state.db,
+              scope: scope,
+            ),
+      );
       final reference = status?.reference;
       serverProcessing = status?.serverProcessing ?? false;
       if (reference != null) {
         final key = reference['receipt_key'] as String;
         final stored = state.rows[key];
-        final receipt = key.startsWith('binding_recovery:')
+        final receipt =
+            key.startsWith('binding_recovery:') ||
+                key.startsWith('superseded_adopted:')
             ? (stored?['receipt'])
             : stored;
         return receipt is Map && receipt['state'] == 'published'
@@ -402,6 +462,7 @@ class _StatusEntry {
             : _Status.completed;
       }
     }
+    if (serverProcessing && hasAdoption) return _Status.serverProcessing;
     final pointer = state.rows[pointerKey];
     if ((pointer != null &&
             pointer['journal_event_id'] == row['event_id'] &&

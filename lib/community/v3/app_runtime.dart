@@ -1180,12 +1180,15 @@ class V3AppRuntime {
     );
     await bridge.initialize();
     if (slice?.bridgePrepared != true ||
-        await queue.pendingActionableCount(DateTime.now().millisecondsSinceEpoch) < 20) {
+        await queue.pendingActionableCount(
+              DateTime.now().millisecondsSinceEpoch,
+            ) <
+            20) {
       await bridge.link(pageBudget: slice == null ? 5 : 1);
       slice?.bridgePrepared = true;
     }
     await checkpoint?.call();
-    final drain = await collectV3OutboxInputs(
+    Future<V3OutboxDrain> collect() => collectV3OutboxInputs(
       discoverStored: false,
       inputFor: bridge.inputFor,
       holdLinkedCompact: bridge.holdLinkedCompact,
@@ -1193,6 +1196,7 @@ class V3AppRuntime {
       queue: queue,
       excludedSourceKeys: rules?.excluded ?? const {},
     );
+    var drain = await collect();
     // B2 run_id source: one durable id per
     // (account, dataset_key, local dataset identity, campaign_generation).
     // P2-C: the caller (uploader) fixes this inside the upload lease and
@@ -1219,6 +1223,15 @@ class V3AppRuntime {
           legacyCurrent: (tx) async =>
               await localFence(tx) && await writer.currentInTx(tx),
           journalEvidence: bridge.journalEvidence,
+          recoverSuperseded: (at) async {
+            final reserved = await bridge.recoverSuperseded(
+              api,
+              now: at,
+              checkpoint: checkpoint,
+            );
+            if (reserved == 0) return null;
+            return drain = await collect();
+          },
           legacyRevisionFloor: bridge.legacyRevisionFloor,
           current: current,
           currentWithPermit: currentWithPermit,

@@ -8,6 +8,7 @@ import '../attestation/handshake.dart';
 import '../attestation/upload_session_cache.dart';
 import 'persistence.dart' show SecureAttestationPending;
 import 'wire.dart' show v3HashForRequest;
+import 'report_state.dart' show v3ReportStateRoute;
 import 'ownership_pending.dart' show v3RefusalRevision;
 import '../attestation/session_contract.dart';
 import '../attestation/attestation_issue.dart';
@@ -335,6 +336,7 @@ class V3Http
         Zone.current[_normalCloudRole] == true ||
             route == 'community-ingest-v3' ||
             route == 'community-ingest-v3/receipts' ||
+            route == v3ReportStateRoute ||
             (route.startsWith('community-ingest-v3/attestation/') &&
                 body['purpose'] == 'upload')
         ? CloudWriteRequirement.normalV3
@@ -645,7 +647,28 @@ class V3Http
         }
         final response = completed.response;
         final responseBytes = completed.bytes;
-        final canRefreshBearer = response.statusCode == 401 && attempt == 0;
+        final canRefreshBearer =
+            response.statusCode == 401 &&
+            attempt == 0 &&
+            route != v3ReportStateRoute;
+        if (route == v3ReportStateRoute && response.statusCode == 401) {
+          statusReads?.invalidate();
+          throw V3Failure(
+            'report_state_denied',
+            retryable: false,
+            httpStatus: response.statusCode,
+          );
+        }
+        if (route == v3ReportStateRoute &&
+            (response.statusCode == 429 || response.statusCode >= 500)) {
+          final seconds = int.tryParse(response.headers['retry-after'] ?? '');
+          throw V3Failure(
+            'report_state_unavailable',
+            retryable: true,
+            httpStatus: response.statusCode,
+            retryAfter: Duration(seconds: (seconds ?? 30).clamp(1, 86400)),
+          );
+        }
         if (response.statusCode == 401 || response.statusCode == 403) {
           statusReads?.invalidate();
         }
@@ -704,11 +727,12 @@ class V3Http
         }
         final controlSource = route == 'community-account/status'
             ? OwnershipControlSource.status
-            : route.endsWith('/receipts')
+            : (route.endsWith('/receipts') || route == v3ReportStateRoute)
             ? OwnershipControlSource.receipts
             : OwnershipControlSource.denial;
         if ((route == 'community-account/status' ||
                 route.endsWith('/receipts') ||
+                route == v3ReportStateRoute ||
                 response.statusCode == 403) &&
             value.containsKey('account_upload')) {
           try {

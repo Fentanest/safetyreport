@@ -317,6 +317,7 @@ abstract final class RoutePolicy {
     'community-ingest-v3/campaign/manifest/commit': EgressKind.manifestCommit,
     'community-ingest-v3/campaign/reconcile': EgressKind.reconcile,
     'community-ingest-v3/receipts': EgressKind.readControl,
+    'community-ingest-v3/report-state': EgressKind.readControl,
     'community-ingest-v3/ownership-status': EgressKind.readControl,
     'community-ingest-v3/ownership-support-summary': EgressKind.readControl,
     'community-account/status': EgressKind.readControl,

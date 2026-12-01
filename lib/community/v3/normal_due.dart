@@ -1,6 +1,8 @@
 import 'package:sqflite/sqflite.dart';
 
 import '../upload/share_upload_service.dart';
+import '../../services/local_db_service.dart';
+import 'normal_personal_commit.dart';
 import 'normal_observation.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
@@ -118,6 +120,57 @@ Future<DateTime?> normalJournalNextDue({
     AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.local_dataset_id=j.local_dataset_id AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision) LIMIT 1''',
     normalJournalArgs(scope),
   );
+  if (hasState && (ms == null || ms > now.millisecondsSinceEpoch)) {
+    final recovery = await normalSupersededWork(db, scope, context, stateScope);
+    final state = SqlV3State.readOnly(db, stateScope);
+    for (final row in recovery) {
+      final id = row['adoption_head_id'];
+      if (id is String) {
+        final sourceId = row['source_report_id'] as String;
+        final latest = await readNormalObservation(db, scope, sourceId);
+        final revision = row['adoption_head_revision'];
+        if (latest == null ||
+            latest.eventId != row['event_id'] ||
+            revision is! int ||
+            (await state.read('rev:$sourceId'))?['max'] != revision ||
+            await readNormalAdoption(
+                  state,
+                  normalAdoptionKey(normalObligationScope(scope), latest.eventId),
+                  latest,
+                  headId: id,
+                  headRevision: revision,
+                  requiredBinding: context,
+                  savedLineage: (id, rev) => matchesNormalJournalLineage(
+                    db,
+                    scope,
+                    latest,
+                    id,
+                    revision: rev,
+                    requireSavedOrigin: true,
+                    requiredBinding: context,
+                  ),
+                  matchesPersonal: () async =>
+                      await normalRecoveryOwnershipAllows(
+                        db,
+                        scope,
+                        latest,
+                      ) &&
+                      await matchesPersonalObservation(
+                        await LocalDbService.db,
+                        latest,
+                        journal: db,
+                        scope: scope,
+                      ),
+                ) ==
+                null) {
+          continue;
+        }
+      }
+      final due = row['due'] as int;
+      if (ms == null || due < ms) ms = due;
+      break;
+    }
+  }
   if (pendingMerge.isNotEmpty) ms = now.millisecondsSinceEpoch;
   if (ms == null) return null;
   if (hasState) {
@@ -129,4 +182,77 @@ Future<DateTime?> normalJournalNextDue({
   }
   if (ms < now.millisecondsSinceEpoch) ms = now.millisecondsSinceEpoch;
   return DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+}
+
+/// Look up only the latest saved journal for heads with a recoverable ACK.
+Future<List<Map<String, Object?>>> normalSupersededWork(
+  DatabaseExecutor db,
+  ShareUploadScope scope,
+  Map<String, Object?> context,
+  String stateScope, {
+  int? dueBy,
+}) async {
+  final obligation = normalObligationScope(scope);
+  return db.rawQuery(
+    '''WITH closed AS MATERIALIZED (
+      SELECT scope,substr(t.key,10) wire_id,
+        json_extract(t.value,'\$.event.source_report_id') source_id
+      FROM v3_client_state t
+      WHERE t.scope=? AND t.key>='tracking:' AND t.key<'tracking;'
+        AND json_valid(t.value) AND (
+          json_extract(t.value,'\$.disposition')='serverSuperseded' OR (
+            json_extract(t.value,'\$.ack.results[0].status')='superseded'
+            AND json_extract(t.value,'\$.ack.results[0].receipt_id') IS NULL))
+      UNION ALL
+      SELECT q.scope,substr(q.key,13),json_extract(q.value,'\$.source_report_id')
+      FROM v3_client_state q
+      WHERE q.scope=? AND q.key>='quarantined:' AND q.key<'quarantined;'
+        AND json_valid(q.value) AND json_extract(q.value,'\$.reason')='ack_batch_mismatch'
+        AND NOT EXISTS (SELECT 1 FROM v3_client_state t
+          WHERE t.scope=q.scope AND t.key='tracking:'||substr(q.key,13))
+    ), recovery AS (
+      SELECT j.source_report_id,j.event_id,
+        CASE WHEN a.key IS NOT NULL THEN c.wire_id END adoption_head_id,
+        CASE WHEN a.key IS NOT NULL THEN json_extract(h.value,'\$.revision') END adoption_head_revision,
+        COALESCE(json_extract(w.value,'\$.ms'),0) last_wait,
+        MAX(COALESCE(json_extract(w.value,'\$.ms'),0),
+            COALESCE(json_extract(r.value,'\$.ms'),0),
+            COALESCE(json_extract(d.value,'\$.ms'),0),
+            COALESCE(json_extract(retry.value,'\$.after_ms'),0)) AS due
+      FROM closed c
+      CROSS JOIN v3_client_state h ON h.scope=c.scope AND h.key='head:'||c.source_id
+      JOIN source_journal j ON j.source_report_id=c.source_id
+      LEFT JOIN v3_client_state a ON a.scope=h.scope AND a.key=?||j.event_id
+      LEFT JOIN v3_client_state w ON w.scope=h.scope AND w.key=?||j.event_id
+      LEFT JOIN v3_client_state r ON r.scope=h.scope AND r.key=?
+      LEFT JOIN v3_client_state retry ON retry.scope=h.scope AND retry.key='retry'
+      LEFT JOIN v3_client_state d ON d.scope=h.scope AND d.key='receipt_due:'||
+        json_extract(a.value,'\$.receipt.event_id')
+      WHERE json_valid(h.value) AND json_extract(h.value,'\$.event.event_id')=c.wire_id
+        AND ($normalJournalScope) AND j.connection_id=? AND j.writer_epoch=?
+        AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
+        AND j.raw_event_json IS NOT NULL
+        AND json_extract(h.value,'\$.event.expected_state_token') IS NULL
+        AND (a.key IS NULL OR json_extract(a.value,'\$.receipt.state')='parse_pending')
+        AND NOT EXISTS(SELECT 1 FROM source_journal newer
+          WHERE newer.project_namespace=j.project_namespace
+          AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key
+          AND newer.contributor_fingerprint=j.contributor_fingerprint
+          AND newer.consent_grant_id=j.consent_grant_id
+          AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision)
+    )
+    SELECT source_report_id,event_id,due,adoption_head_id,adoption_head_revision FROM recovery
+    ${dueBy == null ? '' : 'WHERE due<=?'} ORDER BY due,last_wait,event_id LIMIT 20''',
+    [
+      stateScope,
+      stateScope,
+      'superseded_adopted:$obligation:',
+      'superseded_probe_wait:$obligation:',
+      'superseded_probe_wait:$obligation:route',
+      ...normalJournalArgs(scope),
+      context['connection_id'],
+      context['writer_epoch'],
+      ?dueBy,
+    ],
+  );
 }

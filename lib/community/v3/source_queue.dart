@@ -342,6 +342,7 @@ class V3SourceQueue {
     V3SourceItem item, {
     int priority = 0,
     bool retryDelivered = false,
+    bool replacePending = false,
   }) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
     final rows = await tx.query(
@@ -352,7 +353,8 @@ class V3SourceQueue {
       limit: 1,
     );
     final head = rows.isEmpty ? null : rows.single;
-    if (head?['identity'] == item.identity &&
+    if (!replacePending &&
+        head?['identity'] == item.identity &&
         (head?['delivery'] == 'pending' || !retryDelivered)) {
       if (priority > (head!['priority'] as int)) {
         await tx.update(

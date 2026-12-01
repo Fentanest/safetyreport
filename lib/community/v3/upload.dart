@@ -23,7 +23,7 @@ import 'metadata.dart';
 import 'retired_product_origins.dart';
 import 'legacy_outbox.dart';
 import 'product_authority.dart';
-import 'source_queue.dart' show v3FinalSourceStates;
+import 'source_queue.dart' show V3OutboxDrain, v3FinalSourceStates;
 import 'binding_recovery.dart';
 import 'ownership_pending.dart';
 import '../ownership/upload_gate.dart';
@@ -71,6 +71,7 @@ class V3Upload {
     this.legacySelection,
     this.ownershipRules,
     this.freshnessCheckpoint,
+    this.recoverSuperseded,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
@@ -78,13 +79,15 @@ class V3Upload {
   /// read them from the current auth unit's applied snapshot, if any.
   final Future<OwnershipLocalRules?> Function()? ownershipRules;
   final Future<void> Function()? freshnessCheckpoint;
+  final Future<V3OutboxDrain?> Function(DateTime)? recoverSuperseded;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<int> Function(
     String sourceReportId,
     Map<String, Object?> binding, {
     DatabaseExecutor? executor,
-  })? legacyRevisionFloor;
+  })?
+  legacyRevisionFloor;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
 
   final LegacySelectionExecutor? legacySelection;
@@ -290,6 +293,7 @@ class V3Upload {
         : null;
     final owedMarker = owed == null ? null : 'reupload_event:${owed.token}';
     final needsFresh = owed != null && await state.read(owedMarker!) == null;
+    var supersededForNewObservation = false;
     if (headNamespace.isEmpty &&
         oldId is String &&
         h?['content'] == content &&
@@ -331,9 +335,11 @@ class V3Upload {
           }
           return (h!['event'] as Map).cast<String, Object?>();
         }
+        supersededForNewObservation = true;
       }
     }
-    if (!repaired &&
+    if (!supersededForNewObservation &&
+        !repaired &&
         !foreignOrigin &&
         !needsFresh &&
         candidate?['_lineage_changed'] != true &&
@@ -1184,6 +1190,7 @@ class V3Upload {
               tx,
               keyId: id,
               reason: 'legacy_marker',
+              keepExistingMarker: marker['reason'] == 'ack_batch_mismatch',
               sourceReportId: marker['source_report_id'] is String
                   ? marker['source_report_id'] as String
                   : null,
@@ -1201,6 +1208,18 @@ class V3Upload {
       );
       countedInactive.add(id);
       result['quarantined'] = result['quarantined']! + 1;
+    }
+    if (ownershipHold == null && recoverSuperseded != null) {
+      final refreshed = await recoverSuperseded!(at);
+      if (refreshed != null) {
+        rules = await _resolveRules();
+        _reuploadOwed = rules?.owed ?? const {};
+        inputs = [
+          for (final input in refreshed.inputs)
+            if (rules?.holds(input['source_report_id']) != true) input,
+        ];
+        observations = refreshed.observations;
+      }
     }
     await for (final entry in v3Entries(state, 'batch:')) {
       await fence();
@@ -1938,6 +1957,14 @@ class V3Upload {
             }
             if (decision == 'renewal') rethrow;
             continue nextEvent;
+          }
+          if (e['expected_state_token'] != null &&
+              (error.httpStatus == 404 || error.httpStatus == 422)) {
+            throw V3Failure(
+              error.code,
+              retryable: true,
+              httpStatus: error.httpStatus,
+            );
           }
           if (error.queueHold) rethrow;
           // A pre-storage refusal proves the outcome of this submission only.
@@ -2803,7 +2830,15 @@ class V3Upload {
           if (await tx.read('$key:$id') != null) return false;
         }
         if (!await releaseV3ServerSupersededGuard(tx, id, marker)) return false;
-        await _writeFinalAck(tx, id, body, ack, e, settle);
+        await _writeFinalAck(
+          tx,
+          id,
+          body,
+          ack,
+          e,
+          settle,
+          keepExistingAck: priorAck != null,
+        );
         await tx.remove('batch:$id');
         return true;
       }),
@@ -2817,8 +2852,9 @@ class V3Upload {
     Map<String, Object?> ack,
     Map<String, Object?> e,
     Future<void> Function(V3State, Map<String, Object?>, String, String, String)
-    settle,
-  ) async {
+    settle, {
+    bool keepExistingAck = false,
+  }) async {
     final row = (ack['results'] as List).single as Map;
     final superseded = v3SupersededWithoutReceipt(row);
     final observation = await tx.read('observation:$id');
@@ -2872,7 +2908,7 @@ class V3Upload {
         'source': 'ack',
       });
     }
-    await tx.write('ack:$id', ack);
+    if (!keepExistingAck) await tx.write('ack:$id', ack);
     await writeV3Metadata(tx, 'tracking:$id', tracking);
     if (!superseded &&
         row['status'] != 'rejected' &&
@@ -3173,7 +3209,10 @@ class V3Upload {
       final id = entry.key.substring('receipt_due:'.length);
       // I10e: do not allocate a receipt request for an unresolved target either.
       // Keep its due/tracking evidence for a later unambiguous run.
-      if (eventAllowed != null && !eventAllowed(id)) continue;
+      if (entry.value['report_state'] == true ||
+          (eventAllowed != null && !eventAllowed(id))) {
+        continue;
+      }
       if ((entry.value['ms'] as int? ?? 0) > nowMs && !freshIds.contains(id)) {
         continue;
       }

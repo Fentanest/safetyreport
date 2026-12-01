@@ -4,7 +4,11 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 
+import '../auth/fence_facts.dart';
 import '../capture/canonical_json.dart';
+import '../ownership/admission.dart'
+    show ownershipUploadKey, AccountUploadControl;
+import '../ownership/common_status.dart' show OwnershipSnapshot;
 import '../upload/share_upload_service.dart';
 import '../upload/upload_policy.dart' show isReceiptUuid;
 import 'canonical.dart';
@@ -13,6 +17,9 @@ import 'ownership_pending.dart';
 import 'persistence.dart';
 import 'source_queue.dart' show v3NormalQueueScope, v3SourceIdentity;
 import 'wire.dart';
+import 'report_state.dart';
+import 'normal_personal_commit.dart';
+import '../../services/local_db_service.dart';
 
 String normalObligationScope(ShareUploadScope scope) => v3Hash({
   'namespace': scope.projectNamespace,
@@ -586,6 +593,8 @@ Future<Map<String, Object?>?> normalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
+  DatabaseExecutor? personal,
+  Map<String, Object?>? adoptionBinding,
 }) async => (await _normalStorageStatus(
   state: state,
   scope: scope,
@@ -594,6 +603,21 @@ Future<Map<String, Object?>?> normalCompletionReference({
   excluded: excluded,
   requiredBinding: requiredBinding,
   minimumJournalRevision: minimumJournalRevision,
+  adoptionBinding: adoptionBinding,
+  matchesPersonal: () async =>
+      (await readNormalJournalRow(
+            db,
+            scope,
+            observation.sourceId,
+          ))?['event_id'] ==
+          observation.eventId &&
+      await normalRecoveryOwnershipAllows(db, scope, observation) &&
+      await matchesPersonalObservation(
+        personal ?? await LocalDbService.db,
+        observation,
+        journal: db,
+        scope: scope,
+      ),
   savedLineage: (eventId, revision) => matchesNormalJournalLineage(
     db,
     scope,
@@ -689,13 +713,17 @@ final class NormalStatusLineages {
   Future<NormalStorageStatus?> storageStatus(
     V3State state,
     NormalObservation observation,
-    Map<String, Object?> context,
-  ) => _normalStorageStatus(
+    Map<String, Object?> context, {
+    required Future<bool> Function() matchesPersonal,
+    required bool hasAdoption,
+  }) => _normalStorageStatus(
     state: state,
     scope: _scope,
     observation: observation,
     obligation: _obligation,
     processingBinding: context,
+    checkAdoption: hasAdoption,
+    matchesPersonal: matchesPersonal,
     savedLineage: (id, revision) async =>
         _origins[observation.sourceId] == (id, revision),
   );
@@ -717,6 +745,9 @@ Future<NormalStorageStatus?> _normalStorageStatus({
   int? minimumJournalRevision,
   String? obligation,
   Map<String, Object?>? processingBinding,
+  Map<String, Object?>? adoptionBinding,
+  required Future<bool> Function() matchesPersonal,
+  bool checkAdoption = true,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -736,6 +767,51 @@ Future<NormalStorageStatus?> _normalStorageStatus({
   // Another lane may have observed newer content. An older normal head is
   // never the current source merely because today's bytes happen to match it.
   if (revision is! int || revision != event['source_revision']) return null;
+  final tracking = await state.read('tracking:$id');
+  if (checkAdoption && v3ServerSupersededTrackingCandidate(tracking)) {
+    final adoptionKey = normalAdoptionKey(obligation ?? normalObligationScope(scope), observation.eventId);
+    final adopted = await readNormalAdoption(
+      state,
+      adoptionKey,
+      observation,
+      headId: id,
+      headRevision: revision,
+      originalTracking: tracking,
+      requiredBinding:
+          requiredBinding ??
+          adoptionBinding ??
+          (processingBinding?['connection_id'] == null
+              ? observation.binding
+              : processingBinding!),
+      savedLineage: savedLineage,
+      matchesPersonal: matchesPersonal,
+    );
+    if (adopted != null &&
+        (minimumJournalRevision == null ||
+            observation.revision >= minimumJournalRevision)) {
+      final receipt = adopted['receipt'] as Map;
+      if (receipt['state'] == 'parse_pending') {
+        return (reference: null, serverProcessing: true);
+      }
+      return (
+        reference: {
+          'scope': obligation ?? normalObligationScope(scope),
+          'source_id': observation.sourceId,
+          'journal_event_id': observation.eventId,
+          'journal_revision': observation.revision,
+          'raw_sha256': observation.rawSha,
+          'supplement_sha256': observation.supplementSha,
+          'origin_event_id': receipt['event_id'],
+          'origin_key': 'tracking:$id',
+          'receipt_key': adoptionKey,
+          'receipt_id': receipt['receipt_id'],
+          'source_revision': (receipt['content'] as Map)['content_revision'],
+          'original_binding': adopted['binding'],
+        },
+        serverProcessing: false,
+      );
+    }
+  }
   if (await v3IsInactive(state, id) ||
       await state.read('repair:$id') != null ||
       await state.read('blocked:$id') != null) {
@@ -765,7 +841,6 @@ Future<NormalStorageStatus?> _normalStorageStatus({
   Map<String, Object?> binding;
   String? requestId, digest;
   final sourceKey = v3SourceKey(observation.sourceId);
-  final tracking = await state.read('tracking:$id');
   if (tracking != null) {
     if (tracking['purpose'] != 'upload' ||
         tracking['account_id'] != scope.ownerId ||
@@ -951,6 +1026,8 @@ Future<bool> validateNormalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
+  DatabaseExecutor? personal,
+  Map<String, Object?>? adoptionBinding,
 }) async {
   final live = await normalCompletionReference(
     db: db,
@@ -959,6 +1036,123 @@ Future<bool> validateNormalCompletionReference({
     observation: observation,
     reuploadRequired: reuploadRequired,
     excluded: excluded,
+    requiredBinding: requiredBinding,
+    minimumJournalRevision: minimumJournalRevision,
+    personal: personal,
+    adoptionBinding: adoptionBinding,
   );
   return live != null && jsonEncode(live) == jsonEncode(reference);
+}
+
+String normalAdoptionKey(String obligation, String journalId) =>
+    'superseded_adopted:$obligation:$journalId';
+
+bool normalAdoptedCompletion(Map<String, Object?>? reference) =>
+    reference?['receipt_key'] is String &&
+    (reference!['receipt_key'] as String).startsWith('superseded_adopted:');
+
+bool receiptMatchesNormalObservation(
+  Map receipt,
+  NormalObservation observation,
+) {
+  final content = receipt['content'];
+  return validReportStateReceipt(receipt) &&
+      receipt['client_observation_sha256'] ==
+          observation.clientObservationSha &&
+      content is Map &&
+      content['source_report_key'] == v3SourceKey(observation.sourceId) &&
+      content['raw_sha256'] == observation.rawSha &&
+      content['supplement_sha256'] == observation.wireSupplementSha;
+}
+
+Future<Map<String, Object?>?> readNormalAdoption(
+  V3State state,
+  String adoptionKey,
+  NormalObservation observation, {
+  required String headId,
+  required int headRevision,
+  Map<String, Object?>? originalTracking,
+  required Map<String, Object?> requiredBinding,
+  required Future<bool> Function(String, int) savedLineage,
+  required Future<bool> Function() matchesPersonal,
+}) async {
+  final pointer = await state.read(adoptionKey);
+  final receipt = pointer?['receipt'];
+  final binding = pointer?['binding'];
+  if (pointer?['head_id'] != headId ||
+      pointer?['head_revision'] != headRevision ||
+      pointer?['source_id'] != observation.sourceId ||
+      pointer?['journal_revision'] != observation.revision ||
+      binding is! Map ||
+      !sameNormalBinding(binding, requiredBinding) ||
+      !sameNormalBinding(observation.binding, binding) ||
+      receipt is! Map ||
+      receipt['event_id'] == headId ||
+      !receiptMatchesNormalObservation(receipt, observation)) {
+    return null;
+  }
+  final adoptedId = receipt['event_id'] as String;
+  if (!v3ServerSupersededTrackingCandidate(
+        originalTracking ?? await state.read('tracking:$headId'),
+      ) ||
+      await state.read('repair:$headId') != null ||
+      await state.read('blocked:$headId') != null ||
+      await state.read('superseded:$headId') != null ||
+      await v3IsInactive(state, adoptedId) ||
+      await state.read('blocked:$adoptedId') != null ||
+      await state.read('repair:$adoptedId') != null ||
+      !await savedLineage(observation.eventId, observation.revision) ||
+      !await matchesPersonal()) {
+    return null;
+  }
+  return pointer;
+}
+
+/// Read the applied ownership evidence in the same database snapshot as the
+/// journal. Also used inside the recovery write transaction, after probing.
+Future<bool> normalRecoveryOwnershipAllows(
+  DatabaseExecutor db,
+  ShareUploadScope scope,
+  NormalObservation observation,
+) async {
+  final context = (await FenceFacts.activeContextRows(db)).firstOrNull;
+  if (context == null ||
+      context['dataset_key'] != scope.datasetKey ||
+      context['contributor_fingerprint'] != normalContributor(scope.ownerId) ||
+      !sameNormalBinding(observation.binding, context)) {
+    return false;
+  }
+  final incarnation = await db.query(
+    'meta',
+    columns: ['value'],
+    where: 'key=?',
+    whereArgs: ['db_incarnation'],
+  );
+  final dbId = incarnation.firstOrNull?['value'];
+  if (dbId is! String || dbId.isEmpty) return true;
+  final key = ownershipUploadKey(dbId, scope.ownerId);
+  final rows = await db.query(
+    'meta',
+    columns: ['key', 'value'],
+    where: 'key IN (?,?)',
+    whereArgs: [key, '$key:snapshot'],
+  );
+  final values = {for (final row in rows) row['key']: row['value']};
+  try {
+    final control = values[key];
+    if (control != null &&
+        (control is! String ||
+            AccountUploadControl.parse(jsonDecode(control)).blocked)) {
+      return false;
+    }
+    final stored = values['$key:snapshot'];
+    if (stored == null) return true;
+    if (stored is! String) return false;
+    final snapshot = OwnershipSnapshot.fromStored(jsonDecode(stored), null);
+    final sourceKey = v3SourceKey(observation.sourceId);
+    return !snapshot.excludedKeys.contains(sourceKey) &&
+        !snapshot.reuploads.any((r) => r.ref.sourceReportKey == sourceKey);
+  } on FormatException {
+    return false;
+  }
 }

@@ -89,6 +89,7 @@ Future<DateTime?> sqlV3ReceiptDue(SqlBacked state, DateTime now) async {
     LEFT JOIN v3_client_state s ON s.scope=d.scope AND s.key='superseded:'||substr(d.key,13)
     WHERE d.scope=? AND d.key>='receipt_due:' AND d.key<'receipt_due;'
       AND q.key IS NULL AND s.key IS NULL
+      AND COALESCE(json_extract(d.value,'\$.report_state'),0)<>1
       AND NOT $_serverSupersededCandidate
       AND COALESCE(json_extract(t.value,'\$.purpose'),'')<>'campaign'
       AND COALESCE(json_extract(r.value,'\$._head_namespace'),'') NOT LIKE 'campaign:%'
@@ -123,6 +124,7 @@ Future<List<String>> sqlV3ReceiptRepairs(SqlBacked state) async {
       LEFT JOIN v3_client_state q ON q.scope=? AND q.key='quarantined:'||i.id
       LEFT JOIN v3_client_state s ON s.scope=? AND s.key='superseded:'||i.id
       LEFT JOIN v3_client_state c ON c.scope=? AND c.key='campaign_target_for:'||i.id
+      WHERE COALESCE(json_extract(d.value,'\$.report_state'),0)<>1
     ) SELECT id FROM evidence WHERE (terminal AND due_key IS NOT NULL) OR (NOT terminal AND due_key IS NULL AND usable)
     ORDER BY id LIMIT 200''', List.filled(8, state.stateScope));
   return [for (final row in rows) row['id'] as String];
@@ -142,6 +144,7 @@ Stream<MapEntry<String, Map<String, Object?>>> sqlV3ReceiptDueEntries(
     final page = await state.executor.rawQuery(
       '''SELECT key,COALESCE(json_extract(value,'\$.ms'),0) ms FROM v3_client_state
       WHERE scope=? AND key>='receipt_due:' AND key<'receipt_due;'
+      AND COALESCE(json_extract(value,'\$.report_state'),0)<>1
       AND (COALESCE(json_extract(value,'\$.ms'),0)<=? ${fresh.isEmpty ? '' : 'OR key IN (${List.filled(fresh.length, '?').join(',')})'})
       ${lastMs == null ? '' : "AND (COALESCE(json_extract(value,'\$.ms'),0)>? OR (COALESCE(json_extract(value,'\$.ms'),0)=? AND key>?))"}
       ORDER BY ms,key LIMIT 200''',

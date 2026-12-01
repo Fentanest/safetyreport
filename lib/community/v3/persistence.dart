@@ -874,6 +874,7 @@ Future<void> quarantineEntry(
   Object? writerEpoch,
   int? quarantinedAtMs,
   Map<String, Object?>? observation,
+  bool keepExistingMarker = false,
 }) async {
   try {
     await v3Atomic(state, (state) async {
@@ -927,7 +928,8 @@ Future<void> quarantineEntry(
         await state.write('qack:$keyId', cachedAck);
       }
       final existingMarker = await state.read('quarantined:$keyId');
-      if (existingMarker != null &&
+      if (!keepExistingMarker &&
+          existingMarker != null &&
           existingQ == null &&
           (body == null || body['_v3_decode_error'] != null)) {
         await writeV3Metadata(state, 'quarantined:$keyId', {

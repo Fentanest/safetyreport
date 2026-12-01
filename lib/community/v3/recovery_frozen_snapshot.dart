@@ -14,6 +14,7 @@ import 'settlement.dart';
 import 'frozen_read_validation.dart';
 import 'metadata.dart';
 import 'normal_observation.dart';
+import 'report_state.dart' show validReportStateReceipt;
 import 'ownership_pending.dart';
 import 'legacy_outbox.dart'
     show
@@ -1399,6 +1400,51 @@ class _FrozenInspector {
     if (due != null && due['ms'] is! int) issue('receipt_due_shape');
   }
 
+  Future<void> adoptedDueRoot(
+    V3State view,
+    String id,
+    Map<String, Object?> due,
+  ) async {
+    final poll = await view.read('adopted_receipt_poll:$id');
+    final key = poll?['adoption_key'];
+    final journalId = poll?['journal_event_id'];
+    if (due['ms'] is! int ||
+        key is! String ||
+        journalId is! String ||
+        !key.startsWith('superseded_adopted:') ||
+        !key.endsWith(':$journalId')) {
+      issue('adopted_receipt_due_origin_invalid');
+      return;
+    }
+    final record = await view.read(key);
+    final receipt = record?['receipt'];
+    final origin = record?['head_id'];
+    if (origin is! String ||
+        origin == id ||
+        receipt is! Map ||
+        !validReportStateReceipt(receipt) ||
+        receipt['event_id'] != id ||
+        receipt['state'] != 'parse_pending') {
+      issue('adopted_receipt_due_origin_invalid');
+      return;
+    }
+    final tracking = await validatedV3ServerSuperseded(view, origin);
+    final event = tracking?['event'];
+    final binding = tracking?['binding'];
+    final content = receipt['content'] as Map;
+    if (event is! Map ||
+        binding is! Map ||
+        record?['binding'] is! Map ||
+        !sameNormalBinding(record!['binding'] as Map, binding) ||
+        event['source_report_id'] != record['source_id'] ||
+        event['source_revision'] != record['head_revision'] ||
+        (event['raw'] as Map)['sha256'] != content['raw_sha256'] ||
+        event['supplement_sha256'] != content['supplement_sha256'] ||
+        event['client_observation_sha256'] != receipt['client_observation_sha256']) {
+      issue('adopted_receipt_due_origin_invalid');
+    }
+  }
+
   Future<void> completionRoot(String scope, String key) async {
     final view = _FrozenReadState(db, scope, this), ref = await view.read(key);
     if (ref == null ||
@@ -2045,6 +2091,7 @@ class _FrozenInspector {
               }
               try {
                 if (key.startsWith('batch:') ||
+                    key.startsWith('adopted_batch:') ||
                     key.startsWith('qbatch:') ||
                     key.startsWith('superseded:') ||
                     key.startsWith('renewal:') ||
@@ -2055,9 +2102,14 @@ class _FrozenInspector {
                     key.startsWith('ack:') ||
                     key.startsWith('qack:') ||
                     key.startsWith('receipt:')) {
-                  await _FrozenReadState(db, scope, this).read(key);
                   final id = key.substring(key.indexOf(':') + 1);
                   final view = _FrozenReadState(db, scope, this);
+                  final value = await view.read(key);
+                  if (key.startsWith('receipt_due:') &&
+                      value?['report_state'] == true) {
+                    await adoptedDueRoot(view, id, value!);
+                    continue;
+                  }
                   if (await view.read('batch:$id') == null &&
                       await view.read('renewal:$id') == null &&
                       await view.read('qbatch:$id') == null &&

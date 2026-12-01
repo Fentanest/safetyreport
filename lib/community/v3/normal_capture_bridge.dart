@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import '../capture/rebuild_helpers.dart' show mergeNormalRebuildStaging;
 import 'normal_personal_commit.dart';
@@ -17,6 +18,14 @@ import 'persistence.dart';
 import 'source_queue.dart';
 import 'upload.dart' show maxV3SourceRevision;
 import 'wire.dart';
+import 'report_state.dart';
+import 'frozen_read_validation.dart';
+import 'binding_recovery.dart' show v3OriginalReceiptEvidence;
+import '../community_store.dart' show newUuidV4;
+import '../ownership/upload_gate.dart';
+import 'retired_product_origins.dart';
+
+part 'normal_superseded_recovery.dart';
 
 /// Saved normal journal -> the one v3 queue, before any historical ID scan.
 /// Receives the ORIGINAL admitted writer/tx from the queue. No writer fallback,
@@ -236,6 +245,11 @@ class NormalCaptureBridge {
         state: state,
         scope: scope,
         observation: observation,
+        adoptionBinding: context,
+        personal: source.db,
+        excluded: excludedSourceKeys.contains(
+          v3SourceKey(observation.sourceId),
+        ),
       );
       final completion =
           reference != null &&
@@ -244,7 +258,7 @@ class NormalCaptureBridge {
               )
           ? reference
           : null;
-      final superseded = reference == null
+      final superseded = completion == null
           ? await normalSupersededEventForObservation(state, scope, observation)
           : null;
       if (completion == null && superseded == null) continue;
@@ -289,6 +303,8 @@ class NormalCaptureBridge {
             scope: scope,
             observation: latest,
             reference: completion,
+            adoptionBinding: context,
+            personal: source.db,
           )) {
             continue;
           }
@@ -434,13 +450,17 @@ class NormalCaptureBridge {
           final reuploadRequired = reuploadRequiredSourceKeys.contains(
             v3SourceKey(observation.sourceId),
           );
-          final complete = await normalCompletionReference(
+          final reference = await normalCompletionReference(
             db: tx,
             state: durable,
             scope: scope,
             observation: observation,
             reuploadRequired: reuploadRequired,
+            excluded: excludedSourceKeys.contains(v3SourceKey(sourceId)),
+            personal: source.db,
+            adoptionBinding: context,
           );
+          final complete = normalAdoptedCompletion(reference) ? null : reference;
           final Map<String, Object?> link = {
             ...normalCaptureLinkObservationFields(observation),
             'scope': normalObligationScope(scope),
@@ -611,13 +631,16 @@ class NormalCaptureBridge {
         final reupload = reuploadRequiredSourceKeys.contains(
           v3SourceKey(latest.sourceId),
         );
-        final complete = await normalCompletionReference(
+        final reference = await normalCompletionReference(
           db: tx,
           state: durable,
           scope: scope,
           observation: latest,
           reuploadRequired: reupload,
+          adoptionBinding: context,
+          personal: source.db,
         );
+        final complete = normalAdoptedCompletion(reference) ? null : reference;
         final updated = {...link, 'wire_hash_checked': true};
         if (complete != null) {
           final completion = completionKey(latest.sourceId);
