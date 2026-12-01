@@ -1310,6 +1310,10 @@ final class _ReapprovalSql {
                  AND j.dataset_key IS ? AND (
                    (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
                    OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+                   OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
+                     AND typeof(j.writer_epoch)='integer'
+                     AND j.writer_epoch>? AND j.writer_epoch<?
+                     AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))
                  ))) LIMIT 1''',
             [
               local,
@@ -1321,6 +1325,10 @@ final class _ReapprovalSql {
               context['consent_grant_id'],
               original['connection_id'],
               original['writer_epoch'],
+              original['consent_grant_id'],
+              original['writer_epoch'],
+              context['writer_epoch'],
+              context['consent_grant_id'],
               original['consent_grant_id'],
             ],
           )

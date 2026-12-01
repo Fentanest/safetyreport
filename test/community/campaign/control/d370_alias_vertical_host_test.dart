@@ -633,7 +633,10 @@ void main() {
         CloudAvailability.shared = previousCloud;
       });
       final d422 = flow.startsWith('D422')
-          ? D422HostFixture(immediateDenial: flow.endsWith('interrupted login'))
+          ? D422HostFixture(
+              immediateDenial: flow.endsWith('interrupted login'),
+              initialEpoch: repeatedSave ? 1 : 5,
+            )
           : null;
       final interruptLogin =
           (liveContext && !continueInPlace) ||
@@ -2642,7 +2645,7 @@ void main() {
             {'scope': 'a' * 64},
             {'new_consent': true},
             {'revocation': start.revocation + 1},
-            {'connection': D422HostFixture.connection, 'epoch': 5},
+            {'connection': D422HostFixture.connection, 'epoch': d422.initialEpoch},
           ]) {
             await store.setMeta(
               firstShareConfirmationKey,
@@ -2861,7 +2864,7 @@ void main() {
               jsonEncode({
                 'protocol': 1,
                 'dataset_key': d422.dataset,
-                'writer_epoch': 5,
+                'writer_epoch': d422.initialEpoch,
                 'total': 0,
                 'manifest_token': '1',
                 'key_prefixes': <String>[],
@@ -2922,7 +2925,7 @@ void main() {
         expect(uploadCount, 1);
         expect(manifests, 1);
         expect(jobs, 1);
-        expect(await store.meta('manifest_scope'), '${d422.dataset}:5');
+        expect(await store.meta('manifest_scope'), '${d422.dataset}:${d422.initialEpoch}');
         await CommunityWiring.resumeReconfirmation(
           store: store,
           auth: d422.auth,
@@ -3377,9 +3380,37 @@ void main() {
 
           await reclaim(preservedHeadless ? 9 : 7);
           if (repeatedSave) {
-            Future<({String item, String key, String event, String scope})> linkReport(String id) async {
+            final originalScope = ((jsonDecode(
+              (await store.meta(reconfirmationFenceKey))!,
+            ) as Map)['remote_scopes'] as List).single as Map;
+            final originalWriter = (originalScope['context'] as Map).cast<String, Object?>();
+            expect(originalWriter['writer_epoch'], 1);
+            Future<String> seedWriterJournal(String id, Map<String, Object?> writer) async {
               await d422.seedPersonalSource(store, newReport: id);
+              final event = (await store.db.query('source_journal',
+                where: 'source_report_id=?', whereArgs: [id],
+              )).single['event_id']! as String;
+              // Seed the writer stamp that would have been saved by the prior
+              // resend. The fixture's local draft uses the original grant origin.
+              await store.db.update('source_journal', {
+                'connection_id': writer['connection_id'],
+                'writer_epoch': writer['writer_epoch'],
+              }, where: 'event_id=?', whereArgs: [event]);
+              return event;
+            }
+            Future<void> holdJournal(String event) => store.db.update(
+              'source_journal', {'blocked_reason': 'fixture_held'},
+              where: 'event_id=?', whereArgs: [event],
+            );
+            Future<void> addLegacyOutbox(String event) => store.db.insert('outbox', {
+              'event_id': event,
+              'state': 'pending',
+              'enqueued_trigger': 'fine_estimate_resend',
+              'enqueued_at': D422HostFixture.at,
+            });
+            Future<({String item, String key, String event, String scope})> linkReport(String id) async {
               final context = (await store.activeContext())!;
+              final event = await seedWriterJournal(id, context);
               final local = await store.localDatasetId();
               final scope = ShareUploadScope(
                 projectNamespace: d422.namespace, ownerId: D422HostFixture.owner,
@@ -3412,9 +3443,6 @@ void main() {
               final pending = (await store.db.query('v3_source_queue',
                 where: "scope=? AND source_id=? AND delivery='pending'", whereArgs: [queueScope, id],
               )).single;
-              final event = (await store.db.query('source_journal',
-                where: 'source_report_id=?', whereArgs: [id],
-              )).single['event_id']! as String;
               final key = normalCaptureLinkKey(queueScope, event);
               final link = await SqlV3State(store.db, stateScope).read(key);
               expect(link?['queue_item_id'], pending['item_id']);
@@ -3422,11 +3450,15 @@ void main() {
               await store.db.update('v3_source_queue', {
                 'next_retry_ms': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
               }, where: 'item_id=?', whereArgs: [pending['item_id']]);
-              await store.db.update('source_journal', {'blocked_reason': 'fixture_held'},
-                where: 'event_id=?', whereArgs: [event]);
+              await holdJournal(event);
               return (item: pending['item_id']! as String, key: key, event: event, scope: stateScope);
             }
+            final original = await seedWriterJournal('SPP-2611-0000030', originalWriter);
+            await holdJournal(original);
             final intermediate = await linkReport('SPP-2611-0000031');
+            const unlinkedSource = 'SPP-2611-0000033';
+            final unlinked = await seedWriterJournal(unlinkedSource, (await store.activeContext())!);
+            await holdJournal(unlinked);
             d422.otherDevice = true;
             expect(await refreshGateHeadless(
               store, sharing: AllowedSharing(), config: d422.config,
@@ -3438,6 +3470,22 @@ void main() {
             await checkReconnect(current);
             await reclaim(8);
             final newest = await linkReport('SPP-2611-0000032');
+            final retainedEvents = [original, intermediate.event, unlinked, newest.event];
+            for (final event in retainedEvents) {
+              await addLegacyOutbox(event);
+            }
+            expect(await store.db.query('v3_source_queue',
+                where: 'source_id=?', whereArgs: [unlinkedSource]), isEmpty);
+            Future<List<Map<String, Object?>>> retainedRows(String table) => store.db.query(
+              table, where: 'event_id IN (?, ?, ?, ?)',
+              whereArgs: retainedEvents, orderBy: 'event_id',
+            );
+            final outboxBefore = await retainedRows('outbox');
+            final journalBefore = await retainedRows('source_journal');
+            expect(outboxBefore, hasLength(4));
+            expect(outboxBefore.map((row) => row['state']), everyElement('pending'));
+            expect(journalBefore.map((row) => row['writer_epoch']),
+              unorderedEquals([originalWriter['writer_epoch'], 7, 7, 8]));
             Future<List<Map<String, Object?>>> pendingRows() => store.db.query(
               'v3_source_queue', where: 'item_id IN (?, ?)',
               whereArgs: [intermediate.item, newest.item], orderBy: 'item_id',
@@ -3470,9 +3518,59 @@ void main() {
                     await change(journal[field]);
                   }
                 }
+
+                Future<void> expectOutboxRejected(String reason) async {
+                  final before = d422.requests.length;
+                  expect((await front.refreshNow()).canEnter, isFalse, reason: reason);
+                  expect(d422.requests, hasLength(before), reason: reason);
+                  expect(await store.meta(reapprovalProgressKey), isNull, reason: reason);
+                }
+
+                // Use the unlinked row so each failure exercises the legacy
+                // outbox guard independently of the V3 capture-link witness.
+                final originalEpoch = originalWriter['writer_epoch']! as int;
+                final source = journalBefore.singleWhere((row) => row['event_id'] == unlinked);
+                for (final (field, value) in <(String, Object?)>[
+                  ('contributor_fingerprint', 'f' * 32),
+                  ('dataset_key', 'e' * 64),
+                  ('consent_grant_id', newUuidV4()),
+                  ('local_dataset_id', newUuidV4()),
+                  ('project_namespace', 'fixture-other-project'),
+                  ('writer_epoch', originalEpoch),
+                  ('writer_epoch', originalEpoch - 1),
+                  ('writer_epoch', 8),
+                  ('writer_epoch', 9),
+                  ('writer_epoch', 7.5),
+                  ('connection_id', ''),
+                  ('connection_id', null),
+                ]) {
+                  Future<void> change(Object? v) => store.db.update(
+                    'source_journal', {field: v}, where: 'event_id=?', whereArgs: [unlinked],
+                  );
+                  await change(value);
+                  try {
+                    await expectOutboxRejected(field);
+                  } finally {
+                    await change(source[field]);
+                  }
+                }
+
+                final orphan = newUuidV4();
+                try {
+                  // Simulate a corrupted historical DB, then restore normal FK enforcement.
+                  await store.db.execute('PRAGMA foreign_keys=OFF');
+                  await addLegacyOutbox(orphan);
+                  await store.db.execute('PRAGMA foreign_keys=ON');
+                  await expectOutboxRejected('orphan outbox row');
+                } finally {
+                  await store.db.delete('outbox', where: 'event_id=?', whereArgs: [orphan]);
+                  await store.db.execute('PRAGMA foreign_keys=ON');
+                }
               },
             );
             expect(await pendingRows(), pendingBefore);
+            expect(await retainedRows('outbox'), outboxBefore);
+            expect(await retainedRows('source_journal'), journalBefore);
             return;
           }
           if (savedAfterReclaim) {

@@ -109,9 +109,11 @@ class D422FixtureStorage extends FlutterSecureStorage {
 }
 
 class D422HostFixture {
-  D422HostFixture({this.immediateDenial = false});
+  D422HostFixture({this.immediateDenial = false, this.initialEpoch = 5})
+    : respondingEpoch = initialEpoch;
 
   final bool immediateDenial;
+  final int initialEpoch;
   String get denialReason =>
       immediateDenial ? 'reauth_required' : 'kakao_required';
 
@@ -142,7 +144,7 @@ class D422HostFixture {
   bool otherDevice = false;
   bool statusForbidden = false;
   String respondingConnection = connection;
-  int respondingEpoch = 5;
+  int respondingEpoch;
   String? respondingDataset;
   bool statusWithoutConnection = false;
   Future<http.Response> Function(http.Request)? connectionRegistration;
@@ -329,7 +331,7 @@ class D422HostFixture {
         'connection_secret': 'fixture',
         'dataset_key': dataset,
         'project_namespace': namespace,
-        'writer_epoch': 5,
+        'writer_epoch': initialEpoch,
       }),
       'community_consent_history_v1:$fingerprint': jsonEncode({
         'grant_id': grant,
@@ -343,7 +345,7 @@ class D422HostFixture {
       'inactive_reason': null,
       'contributor_fingerprint': fingerprint,
       'connection_id': connection,
-      'writer_epoch': 5,
+      'writer_epoch': initialEpoch,
       'dataset_key': dataset,
       'consent_grant_id': grant,
       'policy_version': 'p1',
@@ -430,7 +432,7 @@ class D422HostFixture {
       'eligible': 1,
       'contributor_fingerprint': fingerprint,
       'connection_id': connection,
-      'writer_epoch': 5,
+      'writer_epoch': initialEpoch,
       'consent_grant_id': grant,
     });
   }
@@ -521,7 +523,7 @@ class D422HostFixture {
         'fine_estimate_resend_done': 'fixture-version',
         'ingest_status': jsonEncode({'ingest': {'raw_policy_version': 'v3'}}),
         'last_status_work_at': now.toIso8601String(),
-        'manifest_scope': '$dataset:5',
+        'manifest_scope': '$dataset:$initialEpoch',
         'next_revision': '2469',
         'progress_report.last': jsonEncode({'at': at, 'blocks': <Object?>[]}),
         'progress_report.result': jsonEncode({
@@ -540,7 +542,7 @@ class D422HostFixture {
           'local_dataset_id': local,
           'connection_id': connection,
           'consent_grant_id': grant,
-          'writer_epoch': 5,
+          'writer_epoch': initialEpoch,
           'cursor': null,
           'listing_complete': true,
           'parser_target': 'fixture',
@@ -588,7 +590,7 @@ class D422HostFixture {
     'recorded_at': at,
     'contributor_fingerprint': fingerprint,
     'connection_id': connection,
-    'writer_epoch': 5,
+    'writer_epoch': initialEpoch,
   };
 
   Future<void> uploadRetainedSource(
@@ -596,11 +598,12 @@ class D422HostFixture {
     CommunityGate gate, {
     bool initialOwnership = false,
     String expectedConnection = connection,
-    int expectedEpoch = 5,
+    int? expectedEpoch,
     int expectedReports = 1,
     SharingStatusService? workerSharing,
     Future<void> Function()? beforeSubmit,
   }) async {
+    final epoch = expectedEpoch ?? initialEpoch;
     final sharing = workerSharing ?? SharingStatusService(
       serverCheck: () async => (await gate.requireFreshSharing()).canEnter
           ? SharingServerDecision.allowed
@@ -674,7 +677,7 @@ class D422HostFixture {
           'connection_id': expectedConnection,
           'consent_grant_id': grant,
           'consent_epoch': 1,
-          'writer_epoch': expectedEpoch,
+          'writer_epoch': epoch,
           'policy_version': 'p1',
         },
       }),
@@ -701,7 +704,7 @@ class D422HostFixture {
       expect(server.sent, isNotEmpty);
       for (final batch in server.sent) {
         expect(batch['connection_id'], expectedConnection);
-        expect(batch['writer_epoch'], expectedEpoch);
+        expect(batch['writer_epoch'], epoch);
       }
       expect(
         server.sent.expand((batch) => batch['events'] as List),
