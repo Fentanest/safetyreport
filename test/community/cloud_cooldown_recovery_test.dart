@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,8 +17,10 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/capture/reconnect_outbox.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
@@ -207,6 +210,124 @@ void main() {
         throwsA(isA<AuthFreshSharingRequired>()),
       );
       expect(calls, 0);
+    },
+  );
+
+  test(
+    'upload refresh replays reconnect and rechecks the stored writer',
+    () async {
+      const username = 'local-writer';
+      const connection = '11111111-1111-4111-8111-111111111111';
+      final dataset = datasetKeyForOfficialId(username);
+      final auth = BoundWriterAuthFixture();
+      final writer = {
+        'connection_id': connection,
+        'writer_epoch': 3,
+        'dataset_key': dataset,
+      };
+      const secure = FlutterSecureStorage();
+      await secure.write(
+        key: CommunityGate.connectionStorageKey,
+        value: jsonEncode(writer),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+      await prefs.setString(AppPrefsKeys.standaloneUsername, username);
+      await store.setMeta('local_dataset_id', 'fixture-local');
+      await store.setContext({
+        ...writer,
+        'contributor_fingerprint': auth.fingerprint,
+        'consent_grant_id': 'grant-1',
+        'policy_version': '2026-09-28.1',
+        'consent_text_sha256': fakePolicyHash,
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      });
+      final server = FakeAccountServer(
+        status: () => {
+          ...statusJson(fingerprint: auth.fingerprint),
+          'official_account': {'dataset_key': dataset},
+          'connection': {
+            ...writer,
+            'status': 'active',
+            'bound_to_current_session': true,
+          },
+        },
+      );
+      var manifestReads = 0;
+      final previousManifest = CommunityUploadHooks.refreshServerCompleted;
+      CommunityUploadHooks.refreshServerCompleted = () async {
+        manifestReads++;
+        return true;
+      };
+      addTearDown(
+        () => CommunityUploadHooks.refreshServerCompleted = previousManifest,
+      );
+      var clock = DateTime.now();
+      int? replaceWriterAfterStatus;
+      var replacedWriter = false;
+      var ownerChecks = 0;
+      final gate = CommunityGate(
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        accountClient: server.accountClient(),
+        secureStorage: secure,
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => username,
+        checkDataOwner: (_) async {
+          final after = replaceWriterAfterStatus;
+          if (after != null && server.statusCalls > after && ++ownerChecks == 2) {
+            await secure.write(
+              key: CommunityGate.connectionStorageKey,
+              value: jsonEncode({...writer, 'writer_epoch': 4}),
+            );
+            replacedWriter = true;
+          }
+          return 'ok';
+        },
+        statusClock: () => clock,
+      );
+      addTearDown(gate.dispose);
+      final context = await store.activeContext();
+      expect(
+        (await gate.uploadFreshness(
+          const Duration(seconds: 35),
+          true,
+        )).canEnter,
+        isTrue,
+      );
+      expect(manifestReads, 0);
+      expect(await store.activeContext(), context);
+
+      await prepareReconnectOutbox(
+        store,
+        fingerprint: auth.fingerprint,
+        consentGrantId: 'grant-1',
+        stored: {...writer, 'connection_id': 'previous-writer'},
+        current: () {},
+      );
+      expect(await store.meta(reconnectOutboxKey), isNotNull);
+      clock = clock.add(const Duration(seconds: 40));
+      expect(
+        (await gate.uploadFreshness(
+          const Duration(seconds: 35),
+          true,
+        )).canEnter,
+        isTrue,
+      );
+      expect(manifestReads, 1);
+      expect(await store.meta(reconnectOutboxKey), isNull);
+      expect((await store.activeContext())?['connection_id'], connection);
+
+      // A storage change after the writer check must reach activation.
+      replaceWriterAfterStatus = server.statusCalls;
+      clock = clock.add(const Duration(seconds: 40));
+      await gate.uploadFreshness(const Duration(seconds: 35), true);
+      expect(replacedWriter, isTrue);
+      expect(manifestReads, 1);
+      expect((await store.activeContext())?['writer_epoch'], 4);
     },
   );
 

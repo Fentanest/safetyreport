@@ -3342,10 +3342,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           }
         }
         final active = bypassCache ? await currentStore?.activeContext() : null;
+        final activeOfficialId = bypassCache
+            ? await _officialAccountId?.call()
+            : null;
+        bool matchesActiveConnection(Map<String, Object?>? stored) =>
+            active != null &&
+            stored != null &&
+            stored['connection_id'] == active['connection_id'] &&
+            stored['writer_epoch'] == active['writer_epoch'] &&
+            stored['dataset_key'] == active['dataset_key'];
+
         final sameActiveWriter = active != null &&
-            storedConnection?['connection_id'] == active['connection_id'] &&
-            storedConnection?['writer_epoch'] == active['writer_epoch'] &&
-            storedConnection?['dataset_key'] == active['dataset_key'] &&
+            matchesActiveConnection(storedConnection) &&
+            activeOfficialId != null &&
+            activeOfficialId.trim().isNotEmpty &&
+            datasetKeyForOfficialId(activeOfficialId) == active['dataset_key'] &&
+            active['contributor_fingerprint'] == account &&
+            active['source_app'] == 'safetyreport-mobile' &&
+            active['source_mode'] == (isStandalone ? 'standalone' : 'client') &&
+            !_writerSuperseded &&
             status.confirmsActiveWriter(
               connectionId: active['connection_id'],
               dataset: active['dataset_key'],
@@ -3354,7 +3369,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               consentGrant: active['consent_grant_id'],
               policyVersion: active['policy_version'],
               policyHash: active['consent_text_sha256'],
-            );
+            ) &&
+            await currentStore?.meta(reconnectOutboxKey) == null;
+        _assertCurrent(authGen, checkedMode);
         // An upload status refresh can reuse the already-verified active
         // connection. Binding/recovery still runs for any changed scope.
         final blocked = await _ensureWriterConnection(
@@ -3378,7 +3395,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             return _state;
           }
           await checkAccessAttempt();
-          if (!sameActiveWriter) {
+          final reuseContext = sameActiveWriter &&
+              matchesActiveConnection(await _readStoredConnection());
+          _assertCurrent(authGen, checkedMode);
+          if (!reuseContext) {
             recoveredOutbox = await _activateContext(
               status,
               authGen,
