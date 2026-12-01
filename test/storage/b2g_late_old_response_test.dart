@@ -13,6 +13,7 @@
 // writes into the new WAL; then X's helper gets the late requests: SQL on the old handle, an open with the
 // old reservation, the old worker's start, and another close of the family. The new DB/WAL/SHM bytes must
 // not change, and the values and integrity must be exactly the new file's.
+import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -117,13 +118,24 @@ void main() {
     ], onExit: exited.sendPort);
     final r = await report.first as List;
     await exited.first;
+    // Keep the same synthetic endpoint alive while the test sends late work.
+    final latePort = OrphanDbRecovery.lookupHelper('b2g-old')!;
+    final lateHelper = SqfliteIsolate(sendPort: latePort);
+    final keepLateEndpoint = Timer.periodic(
+      const Duration(milliseconds: 100),
+      (_) => unawaited(lateHelper.ping()),
+    );
+    addTearDown(keepLateEndpoint.cancel);
     model.attached.remove('b2g-old');
     final host = r[0] as String,
         id = r[1] as int,
         rid = r[2] as int,
         worker = r[3] as int;
     final oldIno = int.parse(
-      (Process.runSync('stat', Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path]).stdout as String).trim(),
+      ((await Process.run(
+        'stat',
+        Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path],
+      )).stdout as String).trim(),
     );
     expect(model.of('b2g-old'), hasLength(3));
     expect(
@@ -131,6 +143,13 @@ void main() {
       isNotEmpty,
       reason: 'the ended engine\'s helper still holds its handle',
     );
+
+    final prepared = '$dir/prepared.db';
+    final p = sqlite.sqlite3.open(prepared)..execute('CREATE TABLE t(v)');
+    for (var i = 100; i <= 110; i++) {
+      p.execute('INSERT INTO t VALUES (?)', [i]);
+    }
+    p.close();
 
     // The exchange is not admitted before the proof: the reclaim proves and returns all three.
     expect(await OrphanDbRecovery.reclaim(path), isTrue);
@@ -142,19 +161,16 @@ void main() {
     );
 
     // A real exchange: another complete file renamed over the DB (new inode), sidecars of the old one gone.
-    final prepared = '$dir/prepared.db';
-    final p = sqlite.sqlite3.open(prepared)..execute('CREATE TABLE t(v)');
-    for (var i = 100; i <= 110; i++) {
-      p.execute('INSERT INTO t VALUES (?)', [i]);
-    }
-    p.close();
     for (final s in ['-wal', '-shm']) {
       final f = File('$path$s');
       if (f.existsSync()) f.deleteSync();
     }
     File(prepared).renameSync(path);
     final newIno = int.parse(
-      (Process.runSync('stat', Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path]).stdout as String).trim(),
+      ((await Process.run(
+        'stat',
+        Platform.isMacOS ? ['-f', '%i', path] : ['-c', '%i', path],
+      )).stdout as String).trim(),
     );
     expect(newIno, isNot(oldIno));
 
@@ -171,10 +187,7 @@ void main() {
     expect(before['-wal'], isNot('absent'));
 
     // The ended engine's late requests to its (still answering) helper.
-    final helper = SqfliteIsolate(
-      sendPort: OrphanDbRecovery.lookupHelper('b2g-old')!,
-    );
-    Future<String> outcome(FfiMethodCall call) => helper
+    Future<String> outcome(FfiMethodCall call) => lateHelper
         .handle(call)
         .then((v) => 'answered:$v', onError: (Object e) => 'refused');
     final lateSql = await outcome(
@@ -196,7 +209,7 @@ void main() {
       }),
     );
     final lateClose =
-        await helper.handle(
+        await lateHelper.handle(
               FfiMethodCall('srQuiesceClose', {
                 'operationId': 'late-repeat',
                 'family': path,
@@ -214,6 +227,7 @@ void main() {
     );
     expect((lateClose['status'] as Map)['$id'], 'closed_before');
     expect(await HelperExitObserver.state(host), anyOf('watching', 'exited'));
+    keepLateEndpoint.cancel();
 
     final after = {
       for (final s in ['', '-wal', '-shm']) s: _sha('$path$s'),
