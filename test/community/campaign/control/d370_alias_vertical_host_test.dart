@@ -3496,34 +3496,98 @@ void main() {
               expectedConnection: d422.respondingConnection, expectedEpoch: 8,
               reopen: coldGate,
               verifyPending: (front) async {
+                Future<void> expectRejected(String reason) async {
+                  final before = d422.requests.length;
+                  expect(
+                    (await front.refreshNow()).canEnter,
+                    isFalse,
+                    reason: reason,
+                  );
+                  expect(d422.requests, hasLength(before), reason: reason);
+                  expect(
+                    await store.meta(reapprovalProgressKey),
+                    isNull,
+                    reason: reason,
+                  );
+                }
+
                 final state = SqlV3State(store.db, intermediate.scope);
                 final link = (await state.read(intermediate.key))!;
                 await state.remove(intermediate.key);
                 try {
-                  expect((await front.refreshNow()).canEnter, isFalse);
+                  await expectRejected('missing capture link');
                 } finally {
                   await state.write(intermediate.key, link);
                 }
+                await state.write(intermediate.key, {
+                  ...link,
+                  'queue_item_id': newUuidV4(),
+                });
+                try {
+                  await expectRejected(
+                    'W1 capture link points to a different queue item',
+                  );
+                } finally {
+                  await state.write(intermediate.key, link);
+                }
+
+                final wrongScope = SqlV3State(
+                  store.db,
+                  'fixture-other-state-scope',
+                );
+                await state.remove(intermediate.key);
+                try {
+                  await wrongScope.write(intermediate.key, link);
+                  await expectRejected(
+                    'W3 capture link is stored in a different state scope',
+                  );
+                } finally {
+                  await wrongScope.remove(intermediate.key);
+                  await state.write(intermediate.key, link);
+                }
+
                 final journal = (await store.db.query('source_journal',
                   where: 'event_id=?', whereArgs: [intermediate.event],
                 )).single;
+                // Isolate the V3 witness from the legacy outbox's dataset guard.
+                final linkedOutbox = outboxBefore.singleWhere(
+                  (row) => row['event_id'] == intermediate.event,
+                );
+                Future<void> setOutboxState(Object? state) => store.db.update(
+                  'outbox',
+                  {'state': state},
+                  where: 'event_id=?',
+                  whereArgs: [intermediate.event],
+                );
+                Future<void> setDataset(Object? dataset) => store.db.update(
+                  'source_journal',
+                  {'dataset_key': dataset},
+                  where: 'event_id=?',
+                  whereArgs: [intermediate.event],
+                );
+                try {
+                  await setOutboxState('dead_letter');
+                  await setDataset('e' * 64);
+                  await expectRejected(
+                    'W2 capture link journal belongs to a different dataset',
+                  );
+                } finally {
+                  await setDataset(journal['dataset_key']);
+                  await setOutboxState(linkedOutbox['state']);
+                }
+
                 for (final field in ['contributor_fingerprint', 'consent_grant_id']) {
                   Future<void> change(Object? value) => store.db.update(
                     'source_journal', {field: value}, where: 'event_id=?', whereArgs: [intermediate.event],
                   );
                   await change(newUuidV4());
                   try {
-                    expect((await front.refreshNow()).canEnter, isFalse);
+                    await expectRejected(
+                      'capture link journal has a different $field',
+                    );
                   } finally {
                     await change(journal[field]);
                   }
-                }
-
-                Future<void> expectOutboxRejected(String reason) async {
-                  final before = d422.requests.length;
-                  expect((await front.refreshNow()).canEnter, isFalse, reason: reason);
-                  expect(d422.requests, hasLength(before), reason: reason);
-                  expect(await store.meta(reapprovalProgressKey), isNull, reason: reason);
                 }
 
                 // Use the unlinked row so each failure exercises the legacy
@@ -3549,7 +3613,7 @@ void main() {
                   );
                   await change(value);
                   try {
-                    await expectOutboxRejected(field);
+                    await expectRejected(field);
                   } finally {
                     await change(source[field]);
                   }
@@ -3561,7 +3625,7 @@ void main() {
                   await store.db.execute('PRAGMA foreign_keys=OFF');
                   await addLegacyOutbox(orphan);
                   await store.db.execute('PRAGMA foreign_keys=ON');
-                  await expectOutboxRejected('orphan outbox row');
+                  await expectRejected('orphan outbox row');
                 } finally {
                   await store.db.delete('outbox', where: 'event_id=?', whereArgs: [orphan]);
                   await store.db.execute('PRAGMA foreign_keys=ON');

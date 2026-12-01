@@ -411,28 +411,34 @@ void main() {
     bool inject = true,
     SyncSqlParticipation? participation,
     Map<String, Object?> sessionScope = const {},
+    SharingStatusService? sharing,
   }) => V3AppRuntime.forTesting(
     auth: auth,
     identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
     client: client,
     api: api,
     store: f.store,
-    sharing: inject ? f.sharing : null,
+    sharing: inject ? (sharing ?? f.sharing) : null,
     participation: participation,
     testUploadSession: () async {
       expect(AuthExecutionContext.current, isNotNull);
       return wire.issued(overrides: sessionScope);
     },
   );
-  Future<Map<String, int>> upload(V3AppRuntime value) => value.upload(
-    f.context,
-    '2.7.5',
-    'realtime',
-    ownsLease: () async =>
-        throw StateError('raw external lease writer forbidden'),
-    leaseOwner: 'synthetic-lease',
-  );
-  Future<Map<String, Object?>> legacyAck(int index, {String status = 'stored'}) async {
+  Future<Map<String, int>> upload(V3AppRuntime value, {UploadSlice? slice}) =>
+      value.upload(
+        f.context,
+        '2.7.5',
+        'realtime',
+        ownsLease: () async =>
+            throw StateError('raw external lease writer forbidden'),
+        leaseOwner: 'synthetic-lease',
+        slice: slice,
+      );
+  Future<Map<String, Object?>> legacyAck(
+    int index, {
+    String status = 'stored',
+  }) async {
     final captured = await f.observe(index, 'legacy observation $index');
     final where = [captured.eventId];
     final row = (await f.store.db.query(
@@ -2145,6 +2151,69 @@ void main() {
       expect(steps().map(jsonEncode).join(), isNot(contains('synthetic_private_value')));
     });
   }
+
+  test(
+    'a fresh slice acknowledges deferred settlements before its first ingest',
+    () async {
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = auth;
+      addTearDown(() => CommunityAuthService.instance = previousAuth);
+      await f.seed(2);
+      await f.observe(1, 'settles in the first slice');
+      await f.store.setMeta(
+        ownershipUploadKey('db-1', f.scope.ownerId),
+        jsonEncode(uploadControl),
+      );
+      var expireAfterSettlement = false;
+      recordV3Attempt = () {
+        if (routes.last == 'community-ingest-v3') {
+          expireAfterSettlement = true;
+        }
+      };
+      final sharing = SharingStatusService(
+        serverCheck: () async => SharingServerDecision.allowed,
+        uploadFreshness: (_, _) async {
+          if (expireAfterSettlement &&
+              (await f.state.entries('settlement:')).isNotEmpty) {
+            return SharingServerDecision.unknown;
+          }
+          return SharingServerDecision.allowed;
+        },
+      );
+      final slice = UploadSlice();
+      final app = runtime(sharing: sharing);
+      final first = await upload(app, slice: slice);
+      expect(first['yielded_for_fresh_status'], 1);
+      expect(f.server.sent, hasLength(1));
+
+      final settled = (await f.state.entries('settlement:')).values.single;
+      Future<Object?> delivery() async => (await f.store.db.query(
+        'v3_source_queue',
+        columns: ['delivery'],
+        where: 'scope=? AND item_id=?',
+        whereArgs: [settled['scope'], settled['item_id']],
+      )).single['delivery'];
+      expect(settled['kind'], 'delivered');
+      expect(await delivery(), 'pending');
+
+      await f.observe(2, 'first new ingest after refresh');
+      expireAfterSettlement = false;
+      final beforeIngest = <Object?>[];
+      recordV3Attempt = () async {
+        if (routes.last == 'community-ingest-v3') {
+          beforeIngest.add(await delivery());
+        }
+      };
+      await upload(app, slice: slice);
+      expect(f.server.sent, hasLength(2));
+      expect(
+        beforeIngest,
+        ['delivered'],
+        reason:
+            'the previous slice must be acknowledged before the next ingest',
+      );
+    },
+  );
 
   test('normal runtime drains ACKs and receipts across three status lifetimes', () async {
     const total = 50;
