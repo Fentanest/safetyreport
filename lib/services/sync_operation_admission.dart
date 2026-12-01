@@ -27,11 +27,12 @@ class SyncAdmissionDenied implements Exception {
 }
 
 class _SyncOwner {
-  _SyncOwner({this.shortSql = false});
+  // The suffix stays in the UUID segment, preserving the liveness format.
+  _SyncOwner({this.shortSql = false})
+    : leaseId = '${LeaseLiveness.system.mint()}${shortSql ? '-sql' : ''}';
 
-  final leaseId = LeaseLiveness.system.mint();
+  final String leaseId;
   final bool shortSql;
-  String get leaseKind => '$leaseId:${shortSql ? 'sql' : 'sync'}';
   final done = Completer<void>();
   final completionWaiters = <SendPort>[];
   bool lost = false;
@@ -212,7 +213,6 @@ class SyncOperationAdmission {
   /// 동기화 잠금 유효 시간. 1분마다 연장하고 죽은 것으로 확인한 소유자의 잠금은 넘겨받는다.
   static const leaseDuration = Duration(minutes: 5);
   static const _sqlHandoffLimit = Duration(milliseconds: 250);
-  static const _leaseKindKey = 'personal_sync_kind';
 
   /// 이 실행부에서 진행 중이거나 유효한 잠금이 없으면 null이다.
   static Future<Duration?> busyRemaining({
@@ -273,17 +273,15 @@ class SyncOperationAdmission {
           leaseDuration,
           executor: tx,
         )) {
-          await store.setMeta(_leaseKindKey, owner.leaseKind, tx);
           await pin(tx);
           return (acquired: true, shortOwner: null);
         }
         if (handoff == null) return (acquired: false, shortOwner: null);
         final lease = (await store.leaseRow('personal_sync', tx))!;
         final blockedBy = lease['owner'] as String;
-        final kind = await store.meta(_leaseKindKey, tx);
         return (
           acquired: false,
-          shortOwner: kind == '$blockedBy:sql' ? blockedBy : null,
+          shortOwner: blockedBy.endsWith('-sql') ? blockedBy : null,
         );
       });
       if (result.acquired) return true;
@@ -312,14 +310,7 @@ class SyncOperationAdmission {
   }
 
   static Future<void> _release(CommunityStore store, _SyncOwner owner) =>
-      store.transaction((tx) async {
-        await store.releaseLease('personal_sync', owner.leaseId, tx);
-        await tx.delete(
-          'meta',
-          where: 'key=? AND value=?',
-          whereArgs: [_leaseKindKey, owner.leaseKind],
-        );
-      });
+      store.releaseLease('personal_sync', owner.leaseId);
 
   /// 동기화를 시작하지 못했을 때 사용자에게 보일 안내. 남은 시간을 분 단위로 올림해 알린다.
   static String busyMessage(Duration? remaining) {
@@ -798,7 +789,7 @@ class SyncOperationAdmission {
   }
 }
 
-/// #23 admission ownership only. No second authentication generation exists.
+/// Tracks admission ownership without introducing another auth generation.
 class AccountTransitionAdmission {
   AccountTransitionAdmission._(this._guard);
   final AccountChangeGuard _guard;

@@ -41,16 +41,24 @@ void main() {
     );
     await started.future;
     try {
+      final sqlOwner =
+          (await store().leaseRow('personal_sync'))!['owner'] as String;
+      expect(sqlOwner, endsWith('-sql'));
+      final liveness = LeaseLiveness.system;
+      if (liveness.ownStart != 'x') {
+        expect(liveness.judge(sqlOwner), LeaseOwnerLiveness.alive);
+      }
       final pending = sync(() async {
         expect(release.isCompleted, isTrue);
         final lease = await store().leaseRow('personal_sync');
         expect(lease!['owner'], startsWith('p1:'));
+        expect(lease['owner'], isNot(endsWith('-sql')));
         return 'started';
       });
       release.complete();
       expect(await pending, 'started');
       expect(await sql, 'stored');
-      expect(await store().meta('personal_sync_kind'), isNull);
+      expect(await store().leaseRow('personal_sync'), isNull);
     } finally {
       if (!release.isCompleted) release.complete();
       await sql;
@@ -78,25 +86,22 @@ void main() {
     }
   });
 
-  Future<void> seed(String owner, String kind) =>
-      store().transaction((tx) async {
-        expect(
-          await store().acquireLease(
-            'personal_sync',
-            owner,
-            SyncOperationAdmission.leaseDuration,
-            executor: tx,
-          ),
-          isTrue,
-        );
-        await store().setMeta('personal_sync_kind', '$owner:$kind', tx);
-      });
+  Future<void> seed(String owner) async {
+    expect(
+      await store().acquireLease(
+        'personal_sync',
+        owner,
+        SyncOperationAdmission.leaseDuration,
+      ),
+      isTrue,
+    );
+  }
 
   test(
     'another engine hands over after committing its SQL lease release',
     () async {
-      final owner = LeaseLiveness.system.mint();
-      await seed(owner, 'sql');
+      final owner = '${LeaseLiveness.system.mint()}-sql';
+      await seed(owner);
       final name = 'personal_sync.done:$owner';
       final handedOff = Completer<void>();
       final messages = ReceivePort();
@@ -126,19 +131,31 @@ void main() {
   test(
     'an unresponsive short operation is bounded and keeps its lease',
     () async {
-      final owner = LeaseLiveness.system.mint();
-      await seed(owner, 'sql');
+      final owner = '${LeaseLiveness.system.mint()}-sql';
+      await seed(owner);
       final name = 'personal_sync.done:$owner';
       final messages = ReceivePort();
+      final request = Completer<Object?>();
+      final subscription = messages.listen(request.complete);
       expect(
         IsolateNameServer.registerPortWithName(messages.sendPort, name),
         isTrue,
       );
-      addTearDown(() {
+      addTearDown(() async {
         IsolateNameServer.removePortNameMapping(name);
+        await subscription.cancel();
         messages.close();
       });
       expect(await sync().timeout(const Duration(seconds: 3)), 'busy');
+      expect(request.isCompleted, isTrue);
+      expect(
+        await request.future,
+        isA<(String, SendPort)>().having(
+          (request) => request.$1,
+          'owner',
+          owner,
+        ),
+      );
       expect((await store().leaseRow('personal_sync'))?['owner'], owner);
     },
   );
@@ -147,7 +164,7 @@ void main() {
     'another engine running sync is busy and reports its remaining time',
     () async {
       final owner = LeaseLiveness.system.mint();
-      await seed(owner, 'sync');
+      await seed(owner);
       expect(await sync(), 'busy');
       final remaining = await SyncOperationAdmission.busyRemaining(
         openStore: open,
@@ -157,23 +174,38 @@ void main() {
     },
   );
 
-  test('kind from a stale owner cannot classify a live sync as SQL', () async {
-    final owner = LeaseLiveness.system.mint();
-    await seed(owner, 'sync');
-    await store().setMeta(
-      'personal_sync_kind',
-      '${LeaseLiveness.system.mint()}:sql',
-    );
-    expect(await sync(), 'busy');
-    expect((await store().leaseRow('personal_sync'))?['owner'], owner);
-  });
-
   test('another process that has ended does not block personal sync', () async {
     final local = LeaseLiveness.system;
     if (local.ownStart == 'x' || local.platform != LeasePlatform.proc) return;
     // Same PID, different start marker models PID reuse.
-    await seed('p1:${local.ownPid}:${local.ownStart}0:${newUuidV4()}', 'sync');
+    await seed('p1:${local.ownPid}:${local.ownStart}0:${newUuidV4()}');
     expect(await sync(), 'started');
+    expect(await store().leaseRow('personal_sync'), isNull);
+  });
+
+  test('a dead short SQL owner does not block personal sync', () async {
+    final liveness = LeaseLiveness(
+      ownPid: 100,
+      ownStart: '12345',
+      platform: LeasePlatform.proc,
+      readProcStat: (_) => null,
+      procDirExists: (_) => false,
+    );
+    final recoveryStore = CommunityStore.attached(
+      store().db,
+      liveness: liveness,
+    );
+    final owner = 'p1:200:12345:${newUuidV4()}-sql';
+    expect(liveness.judge(owner), LeaseOwnerLiveness.dead);
+    await seed(owner);
+    expect(
+      await SyncOperationAdmission.runPersonal(
+        () async => 'started',
+        'busy',
+        openStore: () async => recoveryStore,
+      ),
+      'started',
+    );
     expect(await store().leaseRow('personal_sync'), isNull);
   });
 }
