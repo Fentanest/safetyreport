@@ -1005,7 +1005,6 @@ void main() {
     });
     const confirmed = 'confirmed:11111111-1111-4111-8111-111111111111';
     await store.setMeta(statusVerificationKey, confirmed);
-    expect(await store.acquireLease('upload', 'foreground', const Duration(minutes: 1)), isTrue);
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final requests = <Map>[];
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
@@ -1014,19 +1013,31 @@ void main() {
     });
     addTearDown(() => messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null));
     var statusReads = 0;
-    final ran = await runCommunityUploadTask(
-      communityRecoveryTaskName, openStore: () async => store,
-      verifyGate: (s, _) async {
-        statusReads++;
-        await s.setMeta(statusVerificationKey, 'pending:11111111-1111-4111-8111-111111111111');
-        return HeadlessGate.transient;
-      },
-      upload: (_) async => fail('competing worker must not enter upload'),
-    );
-    expect(statusReads, 0);
-    expect(await store.meta(statusVerificationKey), confirmed);
-    expect(ran, isTrue);
-    expect(requests.single['delay_ms'], greaterThanOrEqualTo(300000));
+    for (final (minutes, delayMs) in [
+      (1, 300000),
+      (6, (const Duration(minutes: 6) + minRequestInterval).inMilliseconds),
+    ]) {
+      final duration = Duration(minutes: minutes);
+      expect(await store.acquireLease('upload', 'foreground', duration), isTrue);
+      final lease = (await store.leaseRow('upload'))!;
+      final checkedAt = DateTime.parse(lease['until'] as String).subtract(duration);
+      requests.clear();
+      final ran = await runCommunityUploadTask(
+        communityRecoveryTaskName,
+        now: checkedAt,
+        openStore: () async => store,
+        verifyGate: (s, _) async {
+          statusReads++;
+          await s.setMeta(statusVerificationKey, 'pending:11111111-1111-4111-8111-111111111111');
+          return HeadlessGate.transient;
+        },
+        upload: (_) async => fail('competing worker must not enter upload'),
+      );
+      expect(statusReads, 0);
+      expect(await store.meta(statusVerificationKey), confirmed);
+      expect(ran, isTrue);
+      expect(requests.single['delay_ms'], delayMs);
+    }
   });
 
   group('WorkManager task', () {

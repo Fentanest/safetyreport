@@ -1,5 +1,7 @@
 import '../community/gate/access_evidence.dart';
 import '../community/gate/status_read_cache.dart';
+import '../community/gate/status_verification.dart'
+    show hasPendingStatusVerification;
 import '../community/reconfirmation/cloud_writer_recovery.dart'
     show mayRecoverRetainedCloudWriter;
 import '../community/reconfirmation/reconfirmation_record.dart'
@@ -314,7 +316,9 @@ Future<bool> _scheduleUploadContention(
 }) async {
   final checkedAt = now ?? DateTime.now();
   final liveUntil = until ?? await activeUploadLeaseUntil(store, checkedAt);
-  final minimum = checkedAt.add(const Duration(minutes: 5));
+  final minimum = checkedAt.add(
+    liveUntil == null ? const Duration(seconds: 30) : const Duration(minutes: 5),
+  );
   final leaseSafe = liveUntil?.add(minRequestInterval);
   RuntimeDiagnostics.uploadStall(
     UploadStallPhase.preflight,
@@ -738,6 +742,18 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
   }
   final evidence = AccessEvidence(store, prefs);
   var pinned = await evidence.readUploadStatus(DateTime.now());
+  // A status worker can publish evidence before upload authority is adopted.
+  // Bind that evidence to the handoff without using it as upload freshness.
+  final statusAttempt = verified == HeadlessGate.ok && pinned == null
+      ? await evidence.begin()
+      : null;
+  final statusProof = AccessEvidence.decode(statusAttempt?.identityAtStart);
+  final statusContext = statusProof?['context'];
+  final statusGeneration = statusProof?['status_verification'];
+  final statusAt = statusProof?['last_success_at'];
+  final statusAge = statusAt is int
+      ? HeadlessStatusAge(statusAt, DateTime.now())
+      : null;
   HeadlessStatusAge? age;
   void remember(({String generation, String proof, int verifiedAt})? current) {
     pinned = current;
@@ -757,7 +773,11 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
     }
   }
 
-  Future<GateState> check(Duration maxAge, bool refresh) async {
+  Future<GateState> check(
+    Duration maxAge,
+    bool refresh, {
+    bool acceptStatusHandoff = false,
+  }) async {
     if (verdict == HeadlessGate.blocked || verdict == HeadlessGate.needsForeground) {
       return _backgroundSharingVerdict(verdict!);
     }
@@ -776,6 +796,32 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
         return _backgroundSharingVerdict(HeadlessGate.ok);
       }
     }
+    if (acceptStatusHandoff &&
+        !inUnit &&
+        current == null &&
+        verdict == HeadlessGate.ok &&
+        statusAttempt != null) {
+      if (statusAge?.isFresh(now, maxAge) != true ||
+          statusProof?['version'] != 1 ||
+          statusProof?['local'] != statusAttempt.local ||
+          statusProof?['database'] != statusAttempt.database ||
+          statusProof?['access_revision'] != statusAttempt.nativeRevision ||
+          (statusGeneration != null &&
+              statusGeneration != statusAttempt.statusGeneration) ||
+          statusContext is! Map ||
+          !await evidence.attemptCurrent(statusAttempt) ||
+          prefs.getString(processingIdentityKey) != statusAttempt.identityAtStart ||
+          await hasPendingStatusVerification(store.db)) {
+        return _backgroundSharingVerdict(HeadlessGate.transient);
+      }
+      final active = await store.activeContext();
+      return _backgroundSharingVerdict(
+        active != null &&
+                contextFields.every((key) => active[key] == statusContext[key])
+            ? HeadlessGate.ok
+            : HeadlessGate.transient,
+      );
+    }
     if (inUnit) throw const AuthFreshSharingRequired();
     if (!refresh) return _backgroundSharingVerdict(HeadlessGate.transient);
     final refreshed = await refreshStatus();
@@ -790,7 +836,8 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
 
   return installSharingScopeForBackground(
     store: store,
-    requireFreshSharing: () => check(communityGateFreshMaxAge, true),
+    requireFreshSharing: () =>
+        check(communityGateFreshMaxAge, true, acceptStatusHandoff: true),
     uploadFreshness: check,
   );
 }

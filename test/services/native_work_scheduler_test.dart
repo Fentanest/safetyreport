@@ -1,4 +1,8 @@
+import 'package:safetyreport/community/auth/auth_commit_fence.dart'
+    show AuthFreshSharingRequired;
 import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/status_verification.dart'
+    show statusVerificationKey;
 import 'package:safetyreport/community/upload/community_uploader.dart' show UploadRunResult;
 import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
@@ -182,6 +186,8 @@ void main() {
     });
     await store.setMeta('local_dataset_id', 'synthetic-local');
     await store.setMeta('db_incarnation', 'synthetic-db');
+    const confirmed = 'confirmed:11111111-1111-4111-8111-111111111111';
+    await store.setMeta(statusVerificationKey, confirmed);
     var probes = 0;
     final result = await SharingScope.duringBackgroundRun(
       () => WorkLog.track(
@@ -216,7 +222,24 @@ void main() {
             );
             return HeadlessGate.ok;
           },
-          wakeUpload: () async {},
+          wakeUpload: () async {
+            final sharing = SharingScope.service;
+            expect(sharing, isNotNull);
+            await expectLater(
+              SharingStatusService.withUploadLease(sharing!.checkpointUpload),
+              throwsA(isA<AuthFreshSharingRequired>()),
+            );
+            expect(await sharing.isSharingActive(), isTrue);
+            await store.setMeta(
+              statusVerificationKey,
+              'pending:22222222-2222-4222-8222-222222222222',
+            );
+            try {
+              expect(await sharing.isSharingActive(), isFalse);
+            } finally {
+              await store.setMeta(statusVerificationKey, confirmed);
+            }
+          },
         ),
       ),
     );
