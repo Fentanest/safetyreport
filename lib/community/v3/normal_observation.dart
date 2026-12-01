@@ -6,6 +6,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../capture/canonical_json.dart';
 import '../upload/share_upload_service.dart';
+import '../upload/upload_policy.dart' show isReceiptUuid;
 import 'canonical.dart';
 import 'metadata.dart';
 import 'ownership_pending.dart';
@@ -585,7 +586,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
   bool excluded = false,
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
-}) => _normalCompletionReference(
+}) async => (await _normalStorageStatus(
   state: state,
   scope: scope,
   observation: observation,
@@ -602,7 +603,7 @@ Future<Map<String, Object?>?> normalCompletionReference({
     requireSavedOrigin: true,
     requiredBinding: requiredBinding,
   ),
-);
+))?.reference;
 
 /// Status panels use batched journal facts. No send or write uses this
 /// snapshot. The receipt and the original evidence are still validated in
@@ -619,19 +620,23 @@ final class NormalStatusLineages {
     // The observations come from readNormalObservationsById, which checks
     // save state, block state, scope and reads the hashes from the same row.
     required Iterable<
-      ({NormalObservation observation, Map<String, Object?>? witness})
+      ({
+        NormalObservation observation,
+        Map<String, Object?>? witness,
+        bool allowHistorical,
+      })
     >
     savedCurrentCandidates,
   }) async {
     final origins = <String, (String, int)>{};
     final wanted = <List<Object>>[];
-    for (final (:observation, :witness) in savedCurrentCandidates) {
+    for (final (:observation, :witness, :allowHistorical) in savedCurrentCandidates) {
       final id = witness?['journal_event_id'];
       final revision = witness?['journal_revision'];
       if (id is! String || revision is! int) continue;
       if (id == observation.eventId && revision == observation.revision) {
         origins[observation.sourceId] = (id, revision);
-      } else if (revision < observation.revision) {
+      } else if (allowHistorical && revision < observation.revision) {
         wanted.add([
           observation.sourceId,
           observation.revision,
@@ -681,20 +686,27 @@ final class NormalStatusLineages {
     }, scope);
   }
 
-  Future<Map<String, Object?>?> completionReference(
+  Future<NormalStorageStatus?> storageStatus(
     V3State state,
     NormalObservation observation,
-  ) => _normalCompletionReference(
+    Map<String, Object?> context,
+  ) => _normalStorageStatus(
     state: state,
     scope: _scope,
     observation: observation,
     obligation: _obligation,
+    processingBinding: context,
     savedLineage: (id, revision) async =>
         _origins[observation.sourceId] == (id, revision),
   );
 }
 
-Future<Map<String, Object?>?> _normalCompletionReference({
+typedef NormalStorageStatus = ({
+  Map<String, Object?>? reference,
+  bool serverProcessing,
+});
+
+Future<NormalStorageStatus?> _normalStorageStatus({
   required V3State state,
   required ShareUploadScope scope,
   required NormalObservation observation,
@@ -704,6 +716,7 @@ Future<Map<String, Object?>?> _normalCompletionReference({
   Map<String, Object?>? requiredBinding,
   int? minimumJournalRevision,
   String? obligation,
+  Map<String, Object?>? processingBinding,
 }) async {
   if (reuploadRequired || excluded) return null;
   final head = await state.read('head:${observation.sourceId}');
@@ -811,7 +824,6 @@ Future<Map<String, Object?>?> _normalCompletionReference({
         row['event_id'] != id ||
         row['durable'] != true ||
         row['attested'] != true ||
-        row['receipt_id'] != receipt?['receipt_id'] ||
         ![
           'stored',
           'duplicate',
@@ -826,6 +838,19 @@ Future<Map<String, Object?>?> _normalCompletionReference({
         (row['content'] as Map)['source_report_key'] != sourceKey) {
       return null;
     }
+    if (processingBinding != null &&
+        requestId != null &&
+        digest != null &&
+        sameNormalBinding(binding, processingBinding) &&
+        sameNormalBinding(observation.binding, processingBinding) &&
+        isReceiptUuid(row['receipt_id']) &&
+        (receipt == null ||
+            (const {'received', 'parse_pending'}.contains(receipt['state']) &&
+                receipt['receipt_id'] == row['receipt_id'] &&
+                _matchesNormalReceipt(receipt, id, sourceKey, revision, observation)))) {
+      return (reference: null, serverProcessing: true);
+    }
+    if (row['receipt_id'] != receipt?['receipt_id']) return null;
   } else {
     if (unlinked) return null;
     // C may have no ACK/tracking. The actual discovered receipt and immutable
@@ -866,25 +891,16 @@ Future<Map<String, Object?>?> _normalCompletionReference({
     requestId = batch['request_id'] as String?;
     digest = recovered['request_digest'] as String?;
   }
-  final content = receipt?['content'];
   if ((requiredBinding != null &&
           !sameNormalBinding(binding, requiredBinding)) ||
       binding['consent_grant_id'] != scope.consentGrantId ||
       requestId == null ||
       digest == null ||
-      receipt?['_validated'] != true ||
-      receipt?['attested'] != true ||
       !['published', 'not_public'].contains(receipt?['state']) ||
-      receipt?['event_id'] != id ||
-      receipt?['receipt_id'] is! String ||
-      content is! Map ||
-      content['source_report_key'] != sourceKey ||
-      content['raw_sha256'] != observation.rawSha ||
-      content['supplement_sha256'] != observation.wireSupplementSha ||
-      content['content_revision'] != event['source_revision']) {
+      !_matchesNormalReceipt(receipt, id, sourceKey, revision, observation)) {
     return null;
   }
-  return {
+  return (reference: {
     'scope': obligation ?? normalObligationScope(scope),
     'source_id': observation.sourceId,
     'journal_event_id': observation.eventId,
@@ -899,7 +915,26 @@ Future<Map<String, Object?>?> _normalCompletionReference({
     'request_digest': digest,
     'source_revision': event['source_revision'],
     'original_binding': binding,
-  };
+  }, serverProcessing: false);
+}
+
+bool _matchesNormalReceipt(
+  Map<String, Object?>? receipt,
+  String eventId,
+  String sourceKey,
+  int sourceRevision,
+  NormalObservation observation,
+) {
+  final content = receipt?['content'];
+  return receipt?['_validated'] == true &&
+      receipt?['attested'] == true &&
+      receipt?['event_id'] == eventId &&
+      receipt?['receipt_id'] is String &&
+      content is Map &&
+      content['source_report_key'] == sourceKey &&
+      content['raw_sha256'] == observation.rawSha &&
+      content['supplement_sha256'] == observation.wireSupplementSha &&
+      content['content_revision'] == sourceRevision;
 }
 
 bool _matchesClientObservation(NormalObservation observation, Map event) =>

@@ -19,11 +19,12 @@ class NormalUploadBacklog {
     required this.awaitingPersonalSave,
     this.oldest,
     this.unconfirmed = 0,
+    this.serverProcessing = 0,
   });
   final int owed, completed, published, blocked, awaitingPersonalSave;
-  final int unconfirmed;
+  final int unconfirmed, serverProcessing;
   final String? oldest;
-  int get pending => owed - completed - blocked - unconfirmed;
+  int get pending => owed - completed - blocked - unconfirmed - serverProcessing;
 }
 
 /// Durable source obligations, not counts from the most recent HTTP run. A
@@ -66,7 +67,8 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       published = 0,
       blocked = 0,
       awaiting = 0,
-      unconfirmed = 0;
+      unconfirmed = 0,
+      serverProcessing = 0;
   String? oldest;
   while (true) {
     final rows = await db.rawQuery(
@@ -101,7 +103,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     if (rows.isEmpty) break;
     after = rows.last['source_report_id'] as String;
     final evidence = state != null && scope != null
-        ? await _readStatusPage(state, scope, rows)
+        ? await _readStatusPage(state, scope, rows, context)
         : const <String, _Status>{};
     for (final row in rows) {
       owed++;
@@ -118,6 +120,8 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       if (status == _Status.published || status == _Status.completed) {
         completed++;
         if (status == _Status.published) published++;
+      } else if (status == _Status.serverProcessing) {
+        serverProcessing++;
       } else {
         if (status == _Status.unconfirmed) unconfirmed++;
         if (oldest == null || captured.compareTo(oldest) < 0) oldest = captured;
@@ -134,11 +138,12 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     blocked: blocked,
     awaitingPersonalSave: awaiting,
     unconfirmed: unconfirmed,
+    serverProcessing: serverProcessing,
     oldest: oldest,
   );
 }
 
-enum _Status { completed, published, unconfirmed, pending }
+enum _Status { completed, published, unconfirmed, pending, serverProcessing }
 
 /// Only the keys of this page may participate in the status projection. A
 /// missing key is absent; it cannot start a read of the live writer store.
@@ -162,6 +167,7 @@ Future<Map<String, _Status>> _readStatusPage(
   SqlV3State sql,
   ShareUploadScope scope,
   List<Map<String, Object?>> rows,
+  Map<String, Object?> context,
 ) async {
   final obligation = normalObligationScope(scope);
   final candidates = {
@@ -280,9 +286,14 @@ Future<Map<String, _Status>> _readStatusPage(
       for (final entry in entries)
         if (entry.eventId case final id?)
           if (cache.containsKey('receipt:$id') ||
-              cache.containsKey('binding_recovery:$id'))
+              cache.containsKey('binding_recovery:$id') ||
+              cache.containsKey('tracking:$id'))
             (
               observation: entry.observation!,
+              // Before the first receipt arrives, require an ACK linked to
+              // the exact current journal. This uses only the existing page.
+              allowHistorical: cache.containsKey('receipt:$id') ||
+                  cache.containsKey('binding_recovery:$id'),
               // The status projection already proved the saved, scoped row.
               // The reader still validates the original item, settlement and ACK.
               witness: unlinked.containsKey(entry.source)
@@ -305,7 +316,7 @@ Future<Map<String, _Status>> _readStatusPage(
                 cache.containsKey('binding_recovery:$id')))) {
       fallback.add(entry);
     } else {
-      result[entry.source] = await entry.classify(state, scope, lineages);
+      result[entry.source] = await entry.classify(state, scope, lineages, context);
     }
   }
   // Only recovery and ownership can use the original request body. Fetch a
@@ -320,7 +331,7 @@ Future<Map<String, _Status>> _readStatusPage(
     };
     cache.addAll(await sql.readStatusRows(payloadKeys: keys));
     for (final entry in batch) {
-      result[entry.source] = await entry.classify(state, scope, lineages);
+      result[entry.source] = await entry.classify(state, scope, lineages, context);
     }
     for (final key in keys) {
       cache.remove(key);
@@ -348,13 +359,14 @@ class _StatusEntry {
     _StatusState state,
     ShareUploadScope scope,
     NormalStatusLineages lineages,
+    Map<String, Object?> context,
   ) async {
     final observation = this.observation;
+    var serverProcessing = false;
     if (observation != null && eventId != null) {
-      final reference = await lineages.completionReference(
-        state,
-        observation,
-      );
+      final status = await lineages.storageStatus(state, observation, context);
+      final reference = status?.reference;
+      serverProcessing = status?.serverProcessing ?? false;
       if (reference != null) {
         final key = reference['receipt_key'] as String;
         final stored = state.rows[key];
@@ -388,6 +400,6 @@ class _StatusEntry {
       // Only evidence for the exact current observation makes it unconfirmed.
       return _Status.unconfirmed;
     }
-    return _Status.pending;
+    return serverProcessing ? _Status.serverProcessing : _Status.pending;
   }
 }

@@ -1433,29 +1433,44 @@ class RawBackfillRuntimeBackend
       }
       int? minimumOrigin;
       if (observation.eventId != event) {
-        // A superseded 2.7.5 item can follow a newer event only within the
-        // same uninterrupted, saved observation of these exact bytes.
         final rows = await tx.rawQuery(
-          '''SELECT $normalObservationColumns FROM source_journal j
-            WHERE $normalJournalScope AND j.event_id=? AND j.source_report_id=?
+          '''SELECT j.source_revision,j.connection_id,j.writer_epoch,j.consent_grant_id,
+              EXISTS(SELECT 1 FROM raw_backfill_items i WHERE i.report_id=j.source_report_id
+                AND i.event_id=j.event_id AND i.state='queued') AS queued
+            FROM source_journal j
+            WHERE j.project_namespace=? AND j.local_dataset_id=? AND j.dataset_key=?
+              AND j.contributor_fingerprint=? AND j.event_id=? AND j.source_report_id=?
               AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
               AND (j.capture_trigger='raw_backfill' OR substr(j.capture_trigger,1,13)='raw_backfill:')''',
-          [...normalJournalArgs(share), event, id],
+          [
+            share.projectNamespace,
+            share.localDatasetId,
+            share.datasetKey,
+            normalContributor(share.ownerId),
+            event,
+            id,
+          ],
         );
-        final queued = rows.isEmpty ? null : NormalObservation.tryRead(rows.single);
-        if (queued == null ||
-            !sameNormalBinding(queued.binding, current) ||
-            !await matchesNormalJournalLineage(
-              tx,
-              share,
-              observation,
-              event,
-              requireSavedOrigin: true,
-              requiredBinding: current,
-            )) {
+        if (rows.isEmpty) return false;
+        final origin = rows.single;
+        final revision = origin['source_revision'];
+        if (revision is! int || observation.revision < revision) return false;
+        // The actual queued item can follow a newer saved observation across
+        // content and writer changes. That newer observation must still pass
+        // the complete current-binding checks below.
+        if (origin['queued'] != 1 &&
+            (!sameNormalBinding(origin, current) ||
+                !await matchesNormalJournalLineage(
+                  tx,
+                  share,
+                  observation,
+                  event,
+                  requireSavedOrigin: true,
+                  requiredBinding: current,
+                ))) {
           return false;
         }
-        minimumOrigin = queued.revision;
+        minimumOrigin = revision;
       }
       final state = SqlV3State.readOnly(tx, stateScope);
       final reference = await normalCompletionReference(

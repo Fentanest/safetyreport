@@ -521,6 +521,38 @@ void main() {
     },
   );
 
+  for (final changeWriter in [false, true]) {
+    test('queued backfill follows verified newer content (new writer=$changeWriter)', () async {
+      useFixtureAccount();
+      await f.seed(1);
+      final queued = (await f.observe(
+        1, 'original', trigger: 'raw_backfill:legacy-run',
+      )).eventId!;
+      final backend = _BackfillReceiptBackend(f);
+      await backend.scope();
+      await SqliteBackfillItems(f.store, backend.check).reset('legacy-run', {
+        f.id(1): {'state': 'queued', 'event_id': queued},
+      });
+      if (changeWriter) {
+        await takeOver();
+        await backend.scope();
+      }
+      await f.observe(1, 'new content');
+      expect(await backend.receipt(f.id(1), queued), 'pending');
+      f.server.receiptState = 'parse_pending';
+      final outcome = changeWriter ? await recoveryUpload() : await upload(runtime());
+      expect(outcome['acked'], 1);
+      expect(await backend.receipt(f.id(1), queued), 'pending');
+
+      final event = f.server.originals.keys.single;
+      final receipt = (await f.state.read('receipt:$event'))!;
+      await f.state.write('receipt:$event', {...receipt, 'state': 'superseded'});
+      expect(await backend.receipt(f.id(1), queued), 'pending');
+      await f.state.write('receipt:$event', {...receipt, 'state': 'published'});
+      expect(await backend.receipt(f.id(1), queued), 'stored');
+    });
+  }
+
   test(
     'legacy backfill refuses a stored receipt from a different binding',
     () async {
@@ -756,6 +788,27 @@ void main() {
         await f.state.read('receipt_due:$id'),
         containsPair('ms', due.millisecondsSinceEpoch),
       );
+      Future<NormalUploadBacklog> backlog() => readNormalUploadBacklog(
+        db: f.store.db,
+        namespace: f.scope.projectNamespace,
+        local: f.scope.localDatasetId,
+        owner: f.scope.ownerId,
+        context: f.context,
+      );
+      final receipt = (await f.state.read('receipt:$id'))!;
+      for (final receiptState in [null, 'received', 'parse_pending']) {
+        if (receiptState == null) {
+          await f.state.remove('receipt:$id');
+        } else {
+          await f.state.write('receipt:$id', {...receipt, 'state': receiptState});
+        }
+        final status = await backlog();
+        expect((status.pending, status.serverProcessing, status.completed), (0, 1, 0));
+      }
+      await f.state.write('receipt:$id', {...receipt, '_validated': false});
+      final unverified = await backlog();
+      expect((unverified.pending, unverified.serverProcessing, unverified.completed), (1, 0, 0));
+      await f.state.write('receipt:$id', receipt);
       expect(await uploader.nextDueAt(), due);
       expect(controller.scheduledAt, due);
       expect(delays, [const Duration(minutes: 15)]);

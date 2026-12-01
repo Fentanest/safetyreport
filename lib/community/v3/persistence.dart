@@ -12,6 +12,19 @@ import 'client.dart';
 import 'wire.dart';
 import 'metadata.dart';
 
+const v3NonPollingReceiptStates = {
+  'superseded',
+  'rejected',
+  'stale_ignored',
+  'quarantined',
+};
+
+/// A validated server outcome can end polling without proving storage.
+bool v3ReceiptPollingFinished(Map? receipt) =>
+    receipt?['_validated'] == true &&
+    (v3NonPollingReceiptStates.contains(receipt?['state']) ||
+        (receipt?['state'] == 'published' && receipt?['attested'] == true));
+
 const v3PendingStorageKey = 'community_v3_attestation_pending';
 const v3UploadSessionStorageKey = 'community_v3_upload_session';
 
@@ -1072,6 +1085,8 @@ Future<DateTime?> v3NextDue(
       if (await state.read('blocked:$id') != null) continue;
       final tracking = await state.read('tracking:$id');
       if (v3ServerSupersededTrackingCandidate(tracking)) continue;
+      final receipt = await state.read('receipt:$id');
+      if (v3ReceiptPollingFinished(receipt)) continue;
       final ack =
           await state.read('ack:$id') ??
           tracking?['ack'] as Map<String, Object?>?;
@@ -1083,15 +1098,6 @@ Future<DateTime?> v3NextDue(
       if (results is List &&
           results.length == 1 &&
           (results.single as Map)['status'] == 'rejected') {
-        continue;
-      }
-      final receipt = await state.read('receipt:$id');
-      // validated published만 무조건 due 제거. attested not_public은 저장된
-      // 다음 시각으로 due 유지/복구하고 fresh 즉시 재조회만 생략한다.
-      // attested=false는 terminal 문자열만으로 종결하지 않는다.
-      if (receipt?['_validated'] == true &&
-          receipt?['attested'] == true &&
-          receipt?['state'] == 'published') {
         continue;
       }
       consider(
@@ -1115,11 +1121,7 @@ Future<DateTime?> v3NextDue(
         continue;
       }
       final receipt = await state.read('receipt:$id');
-      if (receipt?['_validated'] == true &&
-          receipt?['attested'] == true &&
-          receipt?['state'] == 'published') {
-        continue;
-      }
+      if (v3ReceiptPollingFinished(receipt)) continue;
       consider(
         DateTime.fromMillisecondsSinceEpoch(
           entry.value['ms'] as int? ?? now.millisecondsSinceEpoch,

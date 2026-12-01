@@ -597,6 +597,64 @@ void main() {
     expect(await queue.pending(limit: 20), hasLength(1));
   });
 
+  for (final status in ['superseded', 'rejected', 'stale_ignored', 'quarantined']) {
+    test('validated $status receipt stops polling across restart', () async {
+      server.receiptState = status;
+      final input = f.input('terminal-receipt');
+      await run([input]);
+      final id = server.originals.keys.single;
+      final receipt = (await state.read('receipt:$id'))!;
+      expect(receipt, containsPair('_validated', true));
+      expect(receipt['state'], status);
+      expect(await state.read('receipt_due:$id'), isNull);
+
+      now = now.add(const Duration(minutes: 16));
+      // A schedule written by an older release is ignored and cleaned up.
+      await state.write('receipt_due:$id', {'ms': now.millisecondsSinceEpoch});
+      await reopen();
+      final memory = f.Memory();
+      for (final row in (await state.entries('')).entries) {
+        await memory.write(row.key, row.value);
+      }
+      expect(await v3NextDue(state, now: now), isNull);
+      expect(await v3NextDue(memory, now: now), isNull);
+      await memory.write('receipt:$id', {...receipt, '_validated': false});
+      expect(await v3NextDue(memory, now: now), now);
+      await run([]);
+      expect(await state.read('receipt_due:$id'), isNull);
+      await run([]);
+      expect(await state.read('receipt_due:$id'), isNull);
+      expect(server.receiptCalls, 1);
+      expect(server.sent, hasLength(1));
+    });
+  }
+
+  for (final (status, interval) in [
+    ('received', const Duration(minutes: 15)),
+    ('parse_pending', const Duration(minutes: 15)),
+    ('parse_failed', const Duration(hours: 24)),
+    ('hidden', const Duration(hours: 24)),
+    ('unknown', const Duration(hours: 24)),
+    ('not_public', const Duration(hours: 24)),
+  ]) {
+    test('$status receipt waits $interval before polling again', () async {
+      server.receiptState = status;
+      final input = f.input('receipt-interval');
+      await run([input]);
+      final due = now.add(interval);
+      expect(await v3NextDue(state, now: now), due);
+      now = due.subtract(const Duration(milliseconds: 1));
+      await reopen();
+      // Replay of immutable non-progressing content keeps its long interval.
+      await run(interval.inHours == 24 ? [input] : []);
+      expect(server.receiptCalls, 1);
+      now = due;
+      await run([]);
+      expect(server.receiptCalls, 2);
+      expect(server.sent, hasLength(1));
+    });
+  }
+
   test(
     'server superseded closes the exact original without saving a receipt',
     () async {

@@ -853,18 +853,14 @@ class V3Upload {
     // A segment interrupted before its tail must not starve prior ACKs.
     if (freshnessCheckpoint != null &&
         await networkAllowed() &&
-        !await v3Entries(state, 'receipt_due:').isEmpty) {
+        await _hasDueReceipt()) {
       await freshnessCheckpoint?.call();
-      await step(UploadStep.repairReceipts, _repairReceiptWork);
-      await step(
-        UploadStep.pollReceipts,
-        () => _pollDueReceipts(
-          result,
-          datasetKey,
-          pollStoredReceipts: pollStoredReceipts,
-          eventAllowed: eventAllowed,
-          oneChunk: true,
-        ),
+      await _pollDueReceipts(
+        result,
+        datasetKey,
+        pollStoredReceipts: pollStoredReceipts,
+        eventAllowed: eventAllowed,
+        oneChunk: true,
       );
     }
 
@@ -2089,15 +2085,12 @@ class V3Upload {
     await freshnessCheckpoint?.call();
     await step(UploadStep.repairReceipts, _repairReceiptWork);
     if (await step(UploadStep.networkAllowed, networkAllowed)) {
-      await step(
-        UploadStep.pollReceipts,
-        () => _pollDueReceipts(
-          result,
-          datasetKey,
-          pollStoredReceipts: pollStoredReceipts,
-          freshIds: events.keys.toSet(),
-          eventAllowed: eventAllowed,
-        ),
+      await _pollDueReceipts(
+        result,
+        datasetKey,
+        pollStoredReceipts: pollStoredReceipts,
+        freshIds: events.keys.toSet(),
+        eventAllowed: eventAllowed,
       );
       if (await step(
         UploadStep.probeHeldReceipt,
@@ -2883,7 +2876,7 @@ class V3Upload {
     await writeV3Metadata(tx, 'tracking:$id', tracking);
     if (!superseded &&
         row['status'] != 'rejected' &&
-        !_terminalPublished(receipt)) {
+        !v3ReceiptPollingFinished(receipt)) {
       await tx.write('receipt_due:$id', {
         'ms': receipt?['_next_poll_ms'] as int? ?? now().millisecondsSinceEpoch,
       });
@@ -2949,7 +2942,7 @@ class V3Upload {
                     )) ||
                 await tx.read('campaign_target_for:$id') != null;
             if (await v3IsInactive(tx, id) ||
-                _terminalPublished(receipt) ||
+                v3ReceiptPollingFinished(receipt) ||
                 rejected ||
                 v3ServerSupersededTrackingCandidate(tracking) ||
                 retired) {
@@ -2991,7 +2984,7 @@ class V3Upload {
       final terminal =
           inactive.contains(id) ||
           rejected ||
-          _terminalPublished(receipt) ||
+          v3ReceiptPollingFinished(receipt) ||
           v3ServerSupersededTrackingCandidate(record);
       if (terminal
           ? !due.containsKey('receipt_due:$id')
@@ -3016,7 +3009,7 @@ class V3Upload {
               rows.single is Map &&
               (rows.single as Map)['status'] == 'rejected';
           if (await v3IsInactive(tx, id) ||
-              _terminalPublished(liveReceipt) ||
+              v3ReceiptPollingFinished(liveReceipt) ||
               v3ServerSupersededTrackingCandidate(liveTracking) ||
               liveRejected) {
             await tx.remove('receipt_due:$id');
@@ -3082,34 +3075,43 @@ class V3Upload {
           );
           continue;
         }
-        final published = status == 'published' && row['attested'] == true;
+        final validated = {
+          ...compactV3Receipt(row),
+          '_validated': true,
+        };
+        final published = _terminalPublished(validated);
         final notPublic = status == 'not_public' && row['attested'] == true;
-        final nextMs = now()
-            .add(
-              Duration(hours: notPublic ? 24 : 0, minutes: notPublic ? 0 : 15),
-            )
-            .millisecondsSinceEpoch;
-        final observation = (await state.read(
-          'tracking:${q.id}',
-        ))?['observation'];
+        final pollingFinished =
+            published || v3NonPollingReceiptStates.contains(status);
+        final nextMs = pollingFinished
+            ? null
+            : now()
+                  .add(
+                    _receiptProcessing(status)
+                        ? const Duration(minutes: 15)
+                        : const Duration(hours: 24),
+                  )
+                  .millisecondsSinceEpoch;
         await v3Atomic(state, (tx) async {
           if (await v3IsInactive(tx, q.id)) return;
+          final tracking = await tx.read('tracking:${q.id}');
+          final observation = tracking?['observation'];
           await writeV3Metadata(tx, 'receipt:${q.id}', {
-            ...compactV3Receipt(row),
+            ...validated,
             '_source_report_id': q.event['source_report_id'],
-            '_validated': true, '_ack_bound': true,
+            '_ack_bound': true,
             '_observation_created_ms': observation is Map
                 ? observation['created_at_ms']
                 : null,
-            '_binding': v3Hash((await tx.read('tracking:${q.id}'))?['binding']),
-            '_next_poll_ms': nextMs,
+            '_binding': v3Hash(tracking?['binding']),
+            '_next_poll_ms': ?nextMs,
             // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
             // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
             // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
             // due 재조회는 저장된 값에서 가져온다.
             '_head_namespace': q.headNamespace,
           });
-          if (published) {
+          if (nextMs == null) {
             await tx.remove('receipt_due:${q.id}');
           } else {
             await tx.write('receipt_due:${q.id}', {'ms': nextMs});
@@ -3122,6 +3124,21 @@ class V3Upload {
         result[key] = (result[key] ?? 0) + 1;
       }
     }
+  }
+
+  bool _receiptProcessing(Object? state) =>
+      state == 'parse_pending' || state == 'received';
+
+  Future<bool> _hasDueReceipt() async {
+    final at = now();
+    final backing = state;
+    if (backing is SqlBacked) {
+      final due = await sqlV3ReceiptDue(backing as SqlBacked, at);
+      return due != null && !due.isAfter(at);
+    }
+    return (await state.entries('receipt_due:')).values.any(
+      (row) => (row['ms'] as int? ?? 0) <= at.millisecondsSinceEpoch,
+    );
   }
 
   Future<void> _pollDueReceipts(
@@ -3166,16 +3183,15 @@ class V3Upload {
         continue;
       }
       final row = await state.read('receipt:$id');
-      final isFresh =
-          freshIds.contains(id) &&
-          !(row?['_validated'] == true &&
-              row?['attested'] == true &&
-              ['published', 'not_public'].contains(row?['state']));
-      if ((entry.value['ms'] as int? ?? 0) > nowMs && !isFresh) continue;
-      if (_terminalPublished(row)) {
-        await state.remove(entry.key);
+      if (v3ReceiptPollingFinished(row)) {
+        await _fenced(() => state.remove(entry.key));
         continue;
       }
+      // Preserve immediate receipt checks on an explicit send of an active
+      // event. Reselecting a non-progressing receipt keeps its long interval.
+      final isFresh = freshIds.contains(id) &&
+          (row?['_validated'] != true || _receiptProcessing(row?['state']));
+      if ((entry.value['ms'] as int? ?? 0) > nowMs && !isFresh) continue;
       if (!pollStoredReceipts && row != null) continue;
       final tracking = await state.read('tracking:$id');
       if (v3ServerSupersededTrackingCandidate(tracking)) continue;
@@ -3210,12 +3226,15 @@ class V3Upload {
       );
       (oneChunk ? chunk : q.repolled ? repolled : fresh).add(q);
     }
-    if (oneChunk) {
-      await _pollReceipts(result, datasetKey, chunk);
-      return;
-    }
-    await _pollReceipts(result, datasetKey, fresh);
-    await _pollReceipts(result, datasetKey, repolled);
+    if (chunk.isEmpty && fresh.isEmpty && repolled.isEmpty) return;
+    await RuntimeDiagnostics.uploadStep(UploadStep.pollReceipts, () async {
+      if (oneChunk) {
+        await _pollReceipts(result, datasetKey, chunk);
+      } else {
+        await _pollReceipts(result, datasetKey, fresh);
+        await _pollReceipts(result, datasetKey, repolled);
+      }
+    });
   }
 }
 
