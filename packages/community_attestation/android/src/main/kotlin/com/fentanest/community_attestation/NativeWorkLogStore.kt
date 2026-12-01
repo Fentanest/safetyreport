@@ -32,7 +32,14 @@ class NativeWorkLogStore(
     private var stateStorage:CheckedAtomicState?=null
     private var writerProof:HeldStateLock?=null
     private fun logFile(name:String)=NativeStorage.workLogFile(app,name,checkNotNull(writerProof),fault)
-    private fun validateState(bytes:ByteArray) {check(JSONObject(bytes.toString(Charsets.UTF_8)).optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}}
+    private fun parseState(bytes: ByteArray): JSONObject {
+        val state = ControlRecoveryJson.objectFrom(bytes, bytes.size)
+        val version = if (state.has("format_version")) workLogSequence(state, "format_version") else 1L
+        require(version in 1L..2L) { "work_log_schema_unsupported" }
+        WorkLogCleanupProvenance.validateState(codes, state)
+        return state
+    }
+    private fun validateState(bytes: ByteArray) { parseState(bytes) }
     private val mutex = InventoryLock.WORK_LOG
     private var recovered=false
     private data class Transfer(val id:String,val descriptor:NativeFileLocks.Handle)
@@ -56,12 +63,14 @@ class NativeWorkLogStore(
             val file=NativeStorage.checkedState(app,File(root,"state.json").path,held)
             stateStorage=file;writerProof=held
             try {
-            val committed=file.read(::validateState)
-            val state=if(committed!=null) JSONObject(committed.toString(Charsets.UTF_8))
-                else JSONObject().put("format_version",2).put("install_id",installId?:UUID.randomUUID().toString())
+            var loaded: JSONObject? = null
+            file.read { loaded = parseState(it) }
+            val state=loaded ?: JSONObject().put("format_version",2).put("install_id",installId?:UUID.randomUUID().toString())
                     .put("store_generation",UUID.randomUUID().toString()).put("execution_high_water",0)
                     .put("streams",JSONObject()).put("current",JSONObject()).put("active",JSONObject())
-            check(state.optInt("format_version",1) in 1..2) {"work_log_schema_unsupported"}
+            // Complete a committed deletion before scan can truncate a replacement
+            // or a recovered active execution can append to the same day.
+            if (state.has(WorkLogCleanupProvenance.PENDING)) finishCleanup(state, resuming = true)
             if(state.optInt("format_version",1)==1) migrate(state)
             // Repair is also necessary after an IO error in this live process. It must
             // not interrupt the other engines' surviving executions (Astra R1).
@@ -70,12 +79,12 @@ class NativeWorkLogStore(
                 repairAppend(state)
                 save(state)
             }
+            cleanup(state)
             if(!recovered) {
                 for(id in state.getJSONObject("active").keys().asSequence().toList())
                     terminal(state,id,"interrupted",JSONObject().put("failed",1))
                 recovered=true
             }
-            cleanup(state)
             block(state)
             } finally {stateStorage=null;writerProof=null}
         }
@@ -123,9 +132,20 @@ class NativeWorkLogStore(
     }
     private fun scan(state:JSONObject) {
         val seen=mutableSetOf<String>()
-        for(file in days()) {
-            val tail=logFile(file.name).completeLineBoundary()
-            if(tail.second<tail.first)logFile(file.name).truncate(tail.first,tail.second)
+        val files = days()
+        val retained = retainedDays()
+        val overCap = files.sumOf { it.length() } > maxBytes
+        for(file in files) {
+            val log = logFile(file.name)
+            val (length, boundary) = log.completeLineBoundary()
+            if (boundary < length) {
+                // Keep legacy live-tail repair. A deletion candidate must keep
+                // any unexplained tail; only a known torn append can be repaired.
+                if (file.name.substring(0, 10) !in retained || overCap) {
+                    require(isPreparedTail(state, file, length, boundary)) { "work_log_cleanup_partial_line" }
+                }
+                log.truncate(length, boundary)
+            }
             for(record in rows(file)) {
                 validateRecord(state,record)
                 val row=record.getJSONObject("row");val epoch=record.getString("stream_epoch");val seq=row.getLong("seq")
@@ -149,6 +169,19 @@ class NativeWorkLogStore(
                 ?.takeIf { it.getString("stream_epoch") == epoch }
                 ?.getJSONObject("row")?.let { integer(it.get("seq"), 1) }
             validateWorkLogCoverage(stream, rows, pending)
+        }
+    }
+    private fun isPreparedTail(state: JSONObject, file: File, length: Long, boundary: Long): Boolean {
+        val pending = state.optJSONObject("pending_append") ?: return false
+        if (file.name != pending.getString("date") + ".jsonl") return false
+        val record = pending.getJSONObject("record")
+        validateRecord(state, record)
+        val prepared = (record.toString() + "\n").toByteArray(Charsets.UTF_8)
+        val tailSize = length - boundary
+        if (tailSize >= prepared.size) return false
+        return java.io.RandomAccessFile(file, "r").use { input ->
+            input.seek(boundary)
+            (0 until tailSize.toInt()).all { input.readByte() == prepared[it] }
         }
     }
     private fun migrate(state:JSONObject) {
@@ -275,24 +308,68 @@ class NativeWorkLogStore(
         val rows=batch.getJSONArray("rows");val gaps=batch.getJSONArray("gaps")
         return maxOf(batch.getLong("expected_ack_seq"),(0 until rows.length()).maxOfOrNull {rows.getJSONObject(it).getLong("seq")}?:0,(0 until gaps.length()).maxOfOrNull {gaps.getJSONObject(it).getLong("to_seq")}?:0)
     }
-    private fun cleanup(state:JSONObject) {
-        val cutoff=Calendar.getInstance().apply {timeInMillis=now();add(Calendar.DAY_OF_YEAR,-13)}.timeInMillis
-        var size=days().sumOf {it.length()}
-        for(file in days()) {
-            if(file.name.substring(0,10) in day(cutoff)..day(now())&&size<=maxBytes)continue
-            for(record in rows(file)) {
-                val stream=state.getJSONObject("streams").getJSONObject(record.getString("stream_epoch"))
-                val seq=record.getJSONObject("row").getLong("seq")
-                val pending=stream.optJSONObject("pending")
-                if(pending!=null&&(0 until pending.getJSONArray("rows").length()).any {pending.getJSONArray("rows").getJSONObject(it).getLong("seq")==seq}) {
-                    stream.put("probe",JSONObject().put("batch_id",pending.getString("batch_id")).put("max_seq",pendingEnd(pending)).put("expected_ack_seq",pending.getLong("expected_ack_seq")))
-                    stream.remove("pending") // no expired row payload survives in the cursor file
+    private fun retainedDays(): ClosedRange<String> {
+        val time = now()
+        val cutoff = Calendar.getInstance().apply { timeInMillis = time; add(Calendar.DAY_OF_YEAR, -13) }
+        return day(cutoff.timeInMillis)..day(time)
+    }
+
+    private fun cleanupBytes(file: File): ByteArray {
+        logFile(file.name) // Validate the private path and writer lock before opening it.
+        require(file.isFile) { "work_log_cleanup_file_required" }
+        fault("cleanup_read")
+        return file.readBytes()
+    }
+
+    private fun cleanup(state: JSONObject) {
+        val retained = retainedDays()
+        val files = days()
+        var size = files.sumOf { it.length() }
+        for (file in files) {
+            if (file.name.substring(0, 10) in retained && size <= maxBytes) continue
+            val bytes = cleanupBytes(file)
+            val rows = WorkLogCleanupProvenance.readRows(codes, state, bytes)
+            val identity = WorkLogCleanupProvenance.identity(state, file.name, bytes)
+            val receipt = WorkLogCleanupProvenance.newReceipt(state, identity, rows)
+            val streams = state.getJSONObject("streams")
+            for (row in rows) {
+                val stream = streams.getJSONObject(row.epoch)
+                val pending = stream.optJSONObject("pending")
+                if (pending != null && (0 until pending.getJSONArray("rows").length()).any {
+                        pending.getJSONArray("rows").getJSONObject(it).getLong("seq") == row.seq
+                    }) {
+                    stream.put("probe", obj("batch_id" to pending.getString("batch_id"),
+                        "max_seq" to pendingEnd(pending), "expected_ack_seq" to pending.getLong("expected_ack_seq")))
+                    stream.remove("pending")
                 }
-                addGap(stream,seq)
+                addGap(stream, row.seq)
             }
-            save(state) // gap ledger is durable before bytes disappear
-            val bytes=file.length();NativeStorage.removeWorkLogFile(app,file.name,checkNotNull(writerProof));size-=bytes
+            WorkLogCleanupProvenance.markPending(state, identity, receipt)
+            save(state)
+            finishCleanup(state, resuming = false)
+            size -= bytes.size
         }
+    }
+
+    private fun finishCleanup(state: JSONObject, resuming: Boolean) {
+        val pending = state.getJSONObject(WorkLogCleanupProvenance.PENDING)
+        val file = File(root, pending.getString("file_name"))
+        val proof = checkNotNull(writerProof)
+        // A previous rename may have succeeded without a successful directory
+        // fsync. Establish durability on retry before removing any bytes.
+        if (resuming) NativeStorage.syncWorkLogDirectory(app, proof)
+        logFile(file.name) // Reject links, including a dangling replacement.
+        if (file.exists()) {
+            if (resuming) WorkLogCleanupProvenance.verifyPendingFile(codes, state, pending, cleanupBytes(file))
+            fault("cleanup_before_unlink")
+            NativeStorage.removeWorkLogFile(app, file.name, proof)
+            fault("cleanup_after_unlink")
+        } else {
+            check(resuming) { "work_log_cleanup_file_missing" }
+            // The sync above also makes an already completed unlink durable.
+        }
+        state.remove(WorkLogCleanupProvenance.PENDING)
+        save(state)
     }
     fun dates(owner:String):List<String> = locked { _->
         require(uuid.matches(owner))
@@ -441,7 +518,8 @@ class NativeWorkLogStore(
 
 }
 
-private val workLogUuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+internal val workLogUuid = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+internal val workLogAppVersion = Regex("""[0-9]+[.][0-9]+[.][0-9]+(?:[+][0-9]+)?""")
 private val workLogRowFields = setOf("seq", "occurred_at_client", "run_id", "category", "stage", "result_code", "counts", "duration_ms", "app_version")
 
 private fun validateWorkLogFields(codes: JSONObject, owner: String, loginEpoch: String, run: String, category: String, stage: String, result: String, counts: JSONObject, duration: Long, version: String) {
@@ -449,7 +527,7 @@ private fun validateWorkLogFields(codes: JSONObject, owner: String, loginEpoch: 
     require(loginEpoch == "unbound" || Regex("[0-9a-f]{64}").matches(loginEpoch))
     require(workLogUuid.matches(run) && codes.getJSONObject("categories").has(category) &&
         codes.getJSONObject("stages").has(stage) && codes.getJSONObject("result_codes").has(result))
-    require(duration in 0..9007199254740991L && Regex("""[0-9]+[.][0-9]+[.][0-9]+(?:[+][0-9]+)?""").matches(version) && version.length <= 32)
+    require(duration in 0..9007199254740991L && workLogAppVersion.matches(version) && version.length <= 32)
     require(counts.length() in 1..4)
     for (key in counts.keys()) {
         require(key in setOf("attempted", "succeeded", "waiting", "failed"))

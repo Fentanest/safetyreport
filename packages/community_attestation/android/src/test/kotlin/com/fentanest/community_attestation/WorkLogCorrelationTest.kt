@@ -53,6 +53,7 @@ class WorkLogCorrelationTest {
             active.put(wire,scope)
         }
         st.put("format_version",1).put("active",active);st.remove("store_generation");st.remove("execution_high_water")
+        st.remove("cleanup_provenance") // The v1 fixture cannot carry v2 cleanup receipts.
         File(root,"state.json").writeText(st.toString())
         root.listFiles()!!.filter {it.extension=="jsonl"}.forEach {file->
             val old=file.readLines().map {line->JSONObject(line).also {r->listOf("record_version","execution_id","correlation_run_id","correlation_kind","start_seq","start_stream_epoch").forEach {r.remove(it)}}}

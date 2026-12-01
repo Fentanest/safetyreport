@@ -167,6 +167,76 @@ class ControlRecoveryInventoryTest {
         assertEquals(NativeHistoryRead.MALFORMED, capture().second)
     }
 
+    @Test fun cleanupReceiptsKeepOrdinaryAndProducerVerdictsAcrossStateCandidates() = World().use { w ->
+        val root = File(w.root, "work_logs")
+        val file = File(root, "state.json")
+        val codes = JSONObject(w.app.assets.open("diagnostics-v1/codes.json").bufferedReader().use { it.readText() })
+        val originalTime = 1795410000000L
+        var time = originalTime
+        val log = NativeWorkLogStore(root, codes, { time }, context = w.app)
+        val run = log.begin(null, "unbound", null, "rating", "upload", "2.7.12")
+        log.finish(run["execution_id"] as String, "completed", obj("succeeded" to 1))
+        time += java.util.concurrent.TimeUnit.DAYS.toMillis(14)
+        log.metadata(uuid())
+        val current = file.readText()
+        val old = JSONObject(current).apply { remove("cleanup_provenance") }.toString()
+
+        fun capture(expected: NativeHistoryRead): String {
+            val inventory = ControlRecoveryInventory(w.app, w.io, ControlRecoveryProbe(w.io).inspect())
+            val (audit, producer) = inventory.captureWithProducerReads()
+            val d370 = inventory.captureForD370(ignoreOwnJournal = false)
+            assertEquals("malformed", sources(audit).text("native.shared_worklogs"))
+            assertEquals(audit, d370.ordinary)
+            assertEquals(expected, producer)
+            assertEquals(expected, d370.producerWorkLogs)
+            return d370.snapshotSha256
+        }
+
+        file.writeText(old)
+        val originalDigest = capture(NativeHistoryRead.PRESENT)
+        file.writeText(current)
+        assertNotEquals(originalDigest, capture(NativeHistoryRead.PRESENT))
+        val corruptions: List<(JSONObject, JSONObject) -> Unit> = listOf(
+            { _, receipt -> receipt.put("personal_only", true) },
+            { _, receipt -> receipt.put("store_generation", uuid()) },
+            { _, receipt -> receipt.getJSONArray("streams").getJSONObject(0).getJSONArray("ranges")
+                .getJSONObject(0).getJSONArray("tuples").getJSONObject(0).put("category", "*") },
+            { _, receipt -> receipt.getJSONArray("streams").getJSONObject(0).getJSONArray("ranges")
+                .getJSONObject(0).getJSONArray("tuples").getJSONObject(0).put("result_code", "anything") },
+            { _, receipt -> receipt.getJSONArray("streams").getJSONObject(0).getJSONArray("ranges")
+                .getJSONObject(0).put("from_seq", 99) },
+            { state, receipt -> state.getJSONArray("cleanup_provenance").put(receipt) },
+            { state, receipt ->
+                // Two well-formed, nonoverlapping claims of one source file conflict.
+                val second = JSONObject(receipt.toString())
+                val left = receipt.getJSONArray("streams").getJSONObject(0).getJSONArray("ranges").getJSONObject(0)
+                val right = second.getJSONArray("streams").getJSONObject(0).getJSONArray("ranges").getJSONObject(0)
+                left.put("to_seq", 1).put("count", 1).getJSONArray("tuples").remove(1)
+                right.put("from_seq", 2).put("count", 1).getJSONArray("tuples").remove(0)
+                state.getJSONArray("cleanup_provenance").put(second)
+            },
+            { state, _ -> state.put("pending_cleanup", JSONObject()) },
+            { state, _ -> state.put("unknown", true) },
+        )
+        for (name in listOf("state.json", "state.json.bak", "state.json.new")) {
+            val candidate = File(root, name)
+            file.writeText(old)
+            candidate.writeText(current)
+            capture(NativeHistoryRead.PRESENT)
+            for (corrupt in corruptions) {
+                val state = JSONObject(current)
+                corrupt(state, state.getJSONArray("cleanup_provenance").getJSONObject(0))
+                candidate.writeText(state.toString())
+                capture(NativeHistoryRead.MALFORMED)
+            }
+            candidate.writeText(current.replaceFirst("\"schema_version\":1", "\"schema_version\":1,\"schema_version\":1"))
+            capture(NativeHistoryRead.MALFORMED)
+            candidate.writeBytes(current.toByteArray() + 0xc3.toByte())
+            capture(NativeHistoryRead.MALFORMED)
+            assertTrue(candidate.delete())
+        }
+    }
+
     @Test fun transferQuarantineNamespaceIsKnownItem()=World().use {w ->
         File(w.root,"transfer-quarantine").mkdir()
         assertEquals("absent",sources(w.capture()).text("native.unclassified"))

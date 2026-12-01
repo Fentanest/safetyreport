@@ -177,8 +177,13 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 if (source.size(Root.NO_BACKUP, "work_logs/$file") == null) throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
                 when {
                     file in setOf("state.json","state.json.bak","state.json.new")->{
-                        val state=json("work_logs/$file");require(state.number("format_version") in 1L..2L)
-                        require(state.keys().asSequence().all {it in setOf("format_version","install_id","store_generation","execution_high_water","streams","current","active","pending_append")})
+                        val state = try {
+                            json("work_logs/$file")
+                        } catch (error: java.nio.charset.CharacterCodingException) {
+                            throw IllegalArgumentException("work_log_state_utf8", error)
+                        }
+                        require(state.number("format_version") in 1L..2L)
+                        WorkLogCleanupProvenance.validateState(codes, state)
                         requireRecoveryUuid(state.text("install_id"))
                         val active=state.getJSONObject("active");active.keys().forEach {key ->category(active.getJSONObject(key))}
                         state.optJSONObject("pending_append")?.getJSONObject("record")?.let(::category)
@@ -203,9 +208,15 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                     else->throw IllegalArgumentException("unclassified work-log file")
                 }
             }
+            // AtomicFile treats the backup as committed when it survives.
+            val committed = states["state.json.bak"] ?: states["state.json"]
+            committed?.optJSONObject(WorkLogCleanupProvenance.PENDING)?.let { pending ->
+                val name = pending.getString("file_name")
+                if (name in names) {
+                    WorkLogCleanupProvenance.verifyPendingFile(codes, committed, pending, bytes(Root.NO_BACKUP, "work_logs/$name"))
+                }
+            }
             producerWorkLogs = try {
-                // AtomicFile treats the backup as committed when it survives.
-                val committed = states["state.json.bak"] ?: states["state.json"]
                 if (committed == null) {
                     require(records.isEmpty())
                 } else {

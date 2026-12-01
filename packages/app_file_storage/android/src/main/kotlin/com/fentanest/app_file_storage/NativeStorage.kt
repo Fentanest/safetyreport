@@ -65,7 +65,14 @@ object NativeStorage {
         require(name.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.jsonl")))
         val root=workLogDirectory(context);held.checkPath(File(root,"writer.lock"))
         PrivateFiles.remove(context,StoragePaths.within(root,File(root,name)).path,false)
-        AndroidStateIo.syncDirectory(root);held.check()
+        syncWorkLogDirectory(context, held)
+    }
+    /** Reestablish the last directory change's durability under the writer lock. */
+    @JvmStatic fun syncWorkLogDirectory(context: Context, held: HeldStateLock) {
+        val root = workLogDirectory(context)
+        held.checkPath(File(root, "writer.lock"))
+        AndroidStateIo.syncDirectory(root)
+        held.check()
     }
     @JvmStatic fun exportWorkLog(context:Context,directory:File,name:String,chunks:Sequence<ByteArray>):File {
         require(name.matches(Regex("work-log-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f-]{36}\\.jsonl")))

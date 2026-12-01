@@ -305,6 +305,34 @@ class ControlRecoveryPersonalWorkTest {
         }
     }
 
+    @Test fun cleanupReceiptDoesNotChangePinnedFirstShareOrItsStoredBytes() = world().use { w ->
+        seedPrefs(w)
+        val root = File(w.root, "work_logs")
+        val codes = JSONObject(w.app.assets.open("diagnostics-v1/codes.json").bufferedReader().use { it.readText() })
+        var time = 1795410000000L
+        val log = NativeWorkLogStore(root, codes, { time }, context = w.app)
+        val run = log.begin(null, "unbound", null, "rating", "upload", "2.7.12")
+        log.finish(run["execution_id"] as String, "completed", obj("succeeded" to 1))
+        time += java.util.concurrent.TimeUnit.DAYS.toMillis(14)
+        log.metadata(uuid())
+        val state = File(root, "state.json")
+        val withReceipt = state.readText()
+        assertTrue(JSONObject(withReceipt).has("cleanup_provenance"))
+        val old = JSONObject(withReceipt).apply { remove("cleanup_provenance") }
+        state.writeText(old.toString())
+        assertLogBlocks(w, "malformed")
+        assertEquals("recovering", observe(w).text("state"))
+        val pin = checkNotNull(w.bytes(ORIGIN_PIN))
+        val plan = checkNotNull(w.bytes(journalName))
+        state.writeText(withReceipt)
+        assertLogBlocks(w, "malformed")
+        assertEquals("BootstrapRequired", assertThrows(ControlError::class.java) { CampaignControl.get(w.app) }.code)
+        assertEquals("recovering", observe(w).text("state"))
+        assertFalse(w.control.exists())
+        assertEquals(pin, w.bytes(ORIGIN_PIN))
+        assertEquals(plan, w.bytes(journalName))
+    }
+
     @Test fun unregisteredCatalogOrMalformedSourceVectorRejectsIntake() = world().use { w ->
         val base = capture(w).first
         fun refuse(audit: JSONObject) {
