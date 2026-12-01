@@ -1872,11 +1872,14 @@ class LegacyOutbox {
       if (fp == null || fp == context['contributor_fingerprint']) sealed = true;
     }
     if (!sealed) return 0;
+    // Build the disposition list once, even on databases with no physical_id
+    // index, and look up journal entries only for rows in the outbox.
     final exclusion = initialized
-        ? ' AND NOT EXISTS(SELECT 1 FROM legacy_outbox_disposition d WHERE d.physical_id=o.rowid)'
+        ? 'o.rowid NOT IN (SELECT physical_id FROM legacy_outbox_disposition WHERE physical_id IS NOT NULL) AND '
         : '';
     final rows = await db.rawQuery(
-      'SELECT COUNT(*) n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id WHERE j.dataset_key=? AND j.contributor_fingerprint IS ?$exclusion',
+      'SELECT COUNT(*) n FROM outbox o CROSS JOIN source_journal j ON j.event_id=o.event_id '
+      'WHERE ${exclusion}j.dataset_key=? AND j.contributor_fingerprint IS ?',
       [context['dataset_key'], context['contributor_fingerprint']],
     );
     return rows.single['n'] as int;

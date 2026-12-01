@@ -17,8 +17,10 @@ import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
+import 'package:safetyreport/community/v3/legacy_outbox.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
@@ -765,6 +767,218 @@ void main() {
       );
     }, timeout: const Timeout(Duration(minutes: 2)));
   }
+
+  test(
+    'S20 legacy summary uses one disposition list and outbox-first lookups',
+    () async {
+      final db = f.store.db;
+      final fingerprint = f.context['contributor_fingerprint']! as String;
+      final scope = LegacyScope(
+        owner: f.scope.ownerId,
+        dataset: f.scope.datasetKey,
+        local: f.scope.localDatasetId,
+        fingerprint: fingerprint,
+        binding: {
+          'connection_id': f.context['connection_id'],
+          'consent_grant_id': f.context['consent_grant_id'],
+          'writer_epoch': f.context['writer_epoch'],
+        },
+      );
+      // The non-outbox journals model history that the panel should never scan.
+      await db.execute(
+        '''
+      WITH RECURSIVE numbers(n) AS (
+        VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<12812
+      )
+      INSERT INTO source_journal(
+        event_id,project_namespace,local_dataset_id,dataset_key,
+        source_report_id,source_revision,event_type,captured_at,capture_trigger,
+        schema_version,parser_version,payload_json,payload_sha256,eligible,
+        contributor_fingerprint,personal_save_state
+      )
+      SELECT 'legacy-event-'||n,?,?,CASE WHEN n=7074 THEN 'other-dataset' ELSE ? END,
+        'legacy-source-'||n,n,'upsert','2026-11-20T12:00:00Z','fixture',
+        3,'fixture','{}','fixture',1,
+        CASE WHEN n=7075 THEN 'other-fingerprint' ELSE ? END,'saved'
+      FROM numbers
+    ''',
+        [f.scope.projectNamespace, scope.local, scope.dataset, fingerprint],
+      );
+      await db.execute('''
+      INSERT INTO outbox(event_id,state,enqueued_trigger,enqueued_at)
+      SELECT event_id,'pending','fixture','2026-11-20T12:00:00Z'
+      FROM source_journal WHERE source_revision<=7075 ORDER BY source_revision
+    ''');
+      expect(await db.rawQuery('SELECT COUNT(*) n FROM source_journal'), [
+        {'n': 12812},
+      ]);
+      expect(await db.rawQuery('SELECT COUNT(*) n FROM outbox'), [
+        {'n': 7075},
+      ]);
+
+      Future<List<String>> explain(String sql, List<Object?> args) async =>
+          (await db.rawQuery(
+            'EXPLAIN QUERY PLAN $sql',
+            args,
+          )).map((row) => row['detail']! as String).toList();
+
+      Future<({int unknown, String sql, List<Object?> args})>
+      traceSummary() async {
+        final scans = <SqfliteLoggerSqlEvent>[];
+        final previous = tally.onPanelRead;
+        tally.onPanelRead = (event) {
+          if (event.sql.contains('FROM outbox o')) scans.add(event);
+        };
+        try {
+          final summary = await runZoned(
+            () => LegacyOutbox.summary(db, scope.stateScope),
+            zoneValues: {_panelSql: true},
+          );
+          final query = scans.single;
+          return (
+            unknown: summary.unknown,
+            sql: query.sql,
+            args: query.arguments as List<Object?>,
+          );
+        } finally {
+          tally.onPanelRead = previous;
+        }
+      }
+
+      void expectJournalLookups(List<String> plan) {
+        expect(
+          plan,
+          contains(startsWith('SCAN o')),
+          reason: 'the outbox drives the join',
+        );
+        expect(
+          plan,
+          contains(
+            matches(r'^SEARCH j USING (COVERING )?INDEX .*\(event_id=\?\)'),
+          ),
+          reason: 'look up only matching journal entries by event ID',
+        );
+        expect(
+          plan,
+          isNot(contains(matches(r'^SCAN (j|source_journal)\b'))),
+          reason: 'no full journal scan',
+        );
+      }
+
+      expect((await LegacyOutbox.summary(db, scope.stateScope)).unknown, 0);
+      await f.store.setMeta(
+        'v3_activation:${scope.owner}/${scope.dataset}',
+        jsonEncode({'contributor_fingerprint': fingerprint}),
+      );
+      final uninitialized = await traceSummary();
+      expect(
+        uninitialized.unknown,
+        7073,
+        reason: 'other dataset and fingerprint are excluded',
+      );
+      final uninitializedPlan = await explain(
+        uninitialized.sql,
+        uninitialized.args,
+      );
+      await LegacyOutbox(
+        db: db,
+        scope: scope,
+        current: (_) async => true,
+        sqlState: (tx, stateScope) => SqlV3State(tx, stateScope),
+      ).initialize();
+      for (final index in await db.rawQuery(
+        'PRAGMA index_list(legacy_outbox_disposition)',
+      )) {
+        final fields = await db.rawQuery(
+          'SELECT name FROM pragma_index_info(?) ORDER BY seqno',
+          [index['name']],
+        );
+        expect(fields.first['name'], isNot('physical_id'));
+      }
+      // Retained dispositions for removed outbox rows force the previous
+      // correlated query to inspect all its candidates for each scoped row.
+      await db.execute(
+        '''
+      INSERT INTO legacy_outbox_disposition(
+        id,physical_id,fingerprint,scan_scope,audience,decision,version,value
+      )
+      SELECT 'historical-'||rowid,rowid+7075,?,?,?,'sealed',1,'{}' FROM outbox
+    ''',
+        [fingerprint, scope.stateScope, scope.stateScope],
+      );
+      expect(
+        await db.rawQuery('SELECT COUNT(*) n FROM legacy_outbox_disposition'),
+        [
+          {'n': 7075},
+        ],
+      );
+
+      final initialized = await traceSummary();
+      expect(initialized.unknown, 7073);
+      final afterPlan = await explain(initialized.sql, initialized.args);
+      expect(
+        afterPlan,
+        isNot(contains(startsWith('CORRELATED SCALAR SUBQUERY'))),
+        reason: 'one legacy disposition list, no correlated disposition scan',
+      );
+      expect(afterPlan, contains(startsWith('LIST SUBQUERY')));
+      expectJournalLookups(afterPlan);
+      expectJournalLookups(uninitializedPlan);
+      expect(uninitializedPlan, isNot(contains(startsWith('LIST SUBQUERY'))));
+
+      const previousSql =
+          'SELECT COUNT(*) n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id '
+          'WHERE j.dataset_key=? AND j.contributor_fingerprint IS ? '
+          'AND NOT EXISTS(SELECT 1 FROM legacy_outbox_disposition d WHERE d.physical_id=o.rowid)';
+      final beforePlan = await explain(previousSql, initialized.args);
+      Future<List<double>> measureQueries(String sql) async {
+        final samples = <double>[];
+        for (var i = 0; i < 3; i++) {
+          final watch = Stopwatch()..start();
+          final count = await db.rawQuery(sql, initialized.args);
+          watch.stop();
+          expect(count.single['n'], 7073);
+          samples.add(watch.elapsedMicroseconds / 1000);
+        }
+        return samples;
+      }
+
+      final previousTimes = await measureQueries(previousSql);
+      final currentTimes = await measureQueries(initialized.sql);
+      double median(List<double> samples) => (samples.toList()..sort())[1];
+      // ignore: avoid_print
+      print(
+        'R5 legacy previousMs=$previousTimes medianMs=${median(previousTimes)} '
+        'currentMs=$currentTimes medianMs=${median(currentTimes)} '
+        'previousPlan=$beforePlan currentPlan=$afterPlan uninitializedPlan=$uninitializedPlan',
+      );
+
+      await db.execute(
+        'UPDATE legacy_outbox_disposition SET physical_id=physical_id-7075',
+      );
+      expect((await LegacyOutbox.summary(db, scope.stateScope)).unknown, 0);
+      await db.execute(
+        'DELETE FROM legacy_outbox_disposition WHERE physical_id IN (1,2,7074,7075)',
+      );
+      expect(
+        (await LegacyOutbox.summary(db, scope.stateScope)).unknown,
+        2,
+        reason: 'only the two in-scope holes are counted',
+      );
+      // A second disposition for a physical row must not inflate the count.
+      await db.execute(
+        '''
+      INSERT INTO legacy_outbox_disposition(
+        id,physical_id,fingerprint,scan_scope,audience,decision,version,value
+      ) VALUES('duplicate',3,?,?,'other-audience','sealed',1,'{}')
+    ''',
+        [fingerprint, scope.stateScope],
+      );
+      final summary = await LegacyOutbox.summary(db, scope.stateScope);
+      expect((summary.unknown, summary.sealed), (2, 7071));
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 
   testWidgets(
     'a mounted 3,000-row panel stays within the first-submission SQL budget',
