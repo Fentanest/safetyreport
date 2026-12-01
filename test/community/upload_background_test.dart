@@ -983,6 +983,52 @@ void main() {
     expect(gate.blockedState, 'invalidated:consent_revoked');
   });
 
+  test('headless status keeps its monotonic expiry after wall clock rollback', () {
+    final received = DateTime.utc(2026, 12, 1, 6);
+    var elapsed = const Duration(seconds: 40);
+    final age = HeadlessStatusAge(
+      received.millisecondsSinceEpoch,
+      received.add(const Duration(seconds: 20)),
+      elapsed: () => elapsed,
+    );
+    final rolledBack = received.add(const Duration(seconds: 21));
+    expect(age.isFresh(rolledBack, const Duration(seconds: 60)), isTrue);
+    elapsed += const Duration(microseconds: 1);
+    expect(age.isFresh(rolledBack, const Duration(seconds: 60)), isFalse);
+  });
+
+  test('active foreground upload defers the worker without a status publication', () async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: AppMode.standalone.name,
+      AppPrefsKeys.secureStorageV10Migrated: true,
+      AppPrefsKeys.sharingSelected: true,
+    });
+    const confirmed = 'confirmed:11111111-1111-4111-8111-111111111111';
+    await store.setMeta(statusVerificationKey, confirmed);
+    expect(await store.acquireLease('upload', 'foreground', const Duration(minutes: 1)), isTrue);
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final requests = <Map>[];
+    messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+      requests.add(call.arguments as Map);
+      return {'registered': true};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null));
+    var statusReads = 0;
+    final ran = await runCommunityUploadTask(
+      communityRecoveryTaskName, openStore: () async => store,
+      verifyGate: (s, _) async {
+        statusReads++;
+        await s.setMeta(statusVerificationKey, 'pending:11111111-1111-4111-8111-111111111111');
+        return HeadlessGate.transient;
+      },
+      upload: (_) async => fail('competing worker must not enter upload'),
+    );
+    expect(statusReads, 0);
+    expect(await store.meta(statusVerificationKey), confirmed);
+    expect(ran, isTrue);
+    expect(requests.single['delay_ms'], greaterThanOrEqualTo(300000));
+  });
+
   group('WorkManager task', () {
     test(
       'three headless runs with a pending raw receipt schedule no upload wake',

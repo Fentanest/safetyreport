@@ -2,7 +2,7 @@ import '../gate/status_verification.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../v3/normal_due.dart';
 import '../auth/auth_commit_fence.dart'
-    show AuthExecutionContext, AuthFreshSharingRequired;
+    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
@@ -642,6 +642,9 @@ class CommunityUploader {
     required this.clientVersion,
     http.Client? httpClient,
     Future<CommunityStore> Function()? openStore,
+    @visibleForTesting
+    Future<V3AppRuntime> Function(SharingStatusService, SyncSqlParticipation?)?
+        openV3RuntimeForTest,
     Random? random,
     Future<bool> Function()? demoMode,
     DateTime Function()? now,
@@ -652,6 +655,7 @@ class CommunityUploader {
     this.bodyLimit = maxBodyBytes,
   }) : _httpClient = httpClient,
        _openStore = openStore ?? (() => CommunityStore.open()),
+       _openV3RuntimeForTest = openV3RuntimeForTest,
        _random = random ?? Random.secure(),
        _demoMode = demoMode ?? (() async => false),
        _nowFn = now ?? (() => DateTime.now().toUtc()),
@@ -673,6 +677,8 @@ class CommunityUploader {
   final void Function(String message)? onProgress;
   final http.Client? _httpClient;
   final Future<CommunityStore> Function() _openStore;
+  final Future<V3AppRuntime> Function(SharingStatusService, SyncSqlParticipation?)?
+      _openV3RuntimeForTest;
   final Random _random;
   final Future<bool> Function() _demoMode;
   final DateTime Function() _nowFn;
@@ -1033,10 +1039,11 @@ class CommunityUploader {
             e,
             trace,
           );
+          final coalesced = e is AuthFenceWait && e.code == 'driver_Coalesced';
           result = UploadRunResult(
             runId: resolvedRunId,
-            result: 'failed',
-            errorCode: e.runtimeType.toString(),
+            result: coalesced ? 'busy_other_run' : 'failed',
+            errorCode: coalesced ? e.code : e.runtimeType.toString(),
             runIdKeyed: resolvedKeyed ?? false,
           );
           try {
@@ -1694,10 +1701,8 @@ ORDER BY rl.source_report_id
           phase = UploadStallPhase.v3Execution;
           outcome = await runtimeHook(ctx, trigger, owner, runId, runSnapshot);
         } else {
-          runtime = await V3AppRuntime.open(
-            sharing: sharing,
-            participation: participation,
-          );
+          runtime = await (_openV3RuntimeForTest?.call(sharing, participation) ??
+              V3AppRuntime.open(sharing: sharing, participation: participation));
           // open()은 호출 시점의 새 identity를 잡는다. keyed work_log를 시작한
           // 실행이라면 그 identity가 고정한 것과 같아야 한다(다르면 중단).
           if (pinned != null &&

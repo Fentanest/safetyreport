@@ -1015,6 +1015,43 @@ class V3AppRuntime {
       ),
     );
     await queue.initialize();
+    Future<void> acknowledge(List<V3Settlement> settlements) async {
+      if (settlements.isEmpty) return;
+      await checkpoint?.call();
+      final acknowledged = await RuntimeDiagnostics.uploadStep(
+        UploadStep.acknowledgeSettlements,
+        () async {
+          try {
+            return await queue.acknowledgeSettlements(
+              settlements,
+              state: state,
+              stateIn: (tx) => writer.stateIn(tx, scope),
+            );
+          } on AuthFreshSharingRequired {
+            if (slice == null) rethrow;
+            return null;
+          }
+        },
+      );
+      if (acknowledged == null) throw const AuthFreshSharingRequired();
+      slice?.settledItems.addAll(
+        acknowledged.entries
+            .where((entry) => entry.value == 'acknowledged')
+            .map((entry) => entry.key),
+      );
+    }
+
+    if (slice != null && slice.deferredObservations.isNotEmpty) {
+      final durable = <V3Settlement>[];
+      for (final item in slice.deferredObservations) {
+        final raw = await state.read(
+          'settlement:${v3Hash(item.scope)}:${item.itemId}',
+        );
+        if (raw != null) durable.add(V3Settlement.fromJson(raw));
+      }
+      await acknowledge(durable);
+      slice.deferredObservations = const [];
+    }
     if (!await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
@@ -1141,7 +1178,8 @@ class V3AppRuntime {
       excludedSourceKeys: rules?.excluded ?? const {},
     );
     await bridge.initialize();
-    if (slice?.bridgePrepared != true) {
+    if (slice?.bridgePrepared != true ||
+        await queue.pendingActionableCount(DateTime.now().millisecondsSinceEpoch) < 20) {
       await bridge.link(pageBudget: slice == null ? 5 : 1);
       slice?.bridgePrepared = true;
     }
@@ -1227,33 +1265,13 @@ class V3AppRuntime {
           },
         );
     slice?.completedEvents.addAll(result.completedEvents);
+    // Keep the original observations to discover committed settlements after
+    // a yield. A cold restart also finds them through the durable pending queue.
+    slice?.deferredObservations = drain.observations;
+    if (result['yielded_for_fresh_status'] == 1) return result;
     try {
-      // Include the durable settlements whose producer committed before a
-      // checkpoint interrupted collection of the result.
-      if (result['yielded_for_fresh_status'] == 1) {
-        final known = result.settlements.map((s) => s.itemId).toSet();
-        for (final item in drain.observations) {
-          if (known.contains(item.itemId)) continue;
-          final raw = await state.read(
-            'settlement:${v3Hash(item.scope)}:${item.itemId}',
-          );
-          if (raw != null) result.settlements.add(V3Settlement.fromJson(raw));
-        }
-      }
-      final acknowledged = await RuntimeDiagnostics.uploadStep(
-        UploadStep.acknowledgeSettlements,
-        () => queue.acknowledgeSettlements(
-          result.settlements,
-          state: state,
-          stateIn: (tx) => writer.stateIn(tx, scope),
-        ),
-      );
-      slice?.settledItems.addAll(
-        acknowledged.entries
-            .where((entry) => entry.value == 'acknowledged')
-            .map((entry) => entry.key),
-      );
-      if (result['yielded_for_fresh_status'] == 1) return result;
+      await acknowledge(result.settlements);
+      slice?.deferredObservations = const [];
       // second look only when this run settled something that can change a legacy row's verdict (D124)
       await consumeLegacy(force: result.settlements.isNotEmpty);
       // Diagnostic signal (§16) for rows that kept failing transiently:
@@ -1344,6 +1362,7 @@ final class UploadSlice {
   bool keyedLogEntered = false;
   bool legacyPrepared = false;
   bool bridgePrepared = false;
+  List<V3QueueObservation> deferredObservations = const [];
   final Set<String> completedEvents = {};
   final Set<String> settledItems = {};
   int get progress => completedEvents.length + settledItems.length;

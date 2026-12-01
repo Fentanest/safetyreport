@@ -328,6 +328,7 @@ class AccessEvidence {
     bool Function()? stillCurrent,
     bool probeWait = false,
     String? expectedProgress,
+    Future<void> Function(Transaction)? verifySql,
     Future<void> Function(Transaction, String generation)? writeProgress,
   }) async {
     var changed = false;
@@ -362,6 +363,7 @@ class AccessEvidence {
                 ? observed!
                 : statusProbeWait(observed)
           : 'pending:${newUuidV4()}';
+      await verifySql?.call(tx);
       await writeProgress?.call(tx, generation);
       if (generation != observed) {
         await store.setMeta(statusVerificationKey, generation, tx);

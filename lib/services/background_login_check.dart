@@ -38,7 +38,7 @@ import '../community/gate/gate_state.dart'
     show GateState, communityGateFreshMaxAge, datasetKeyForOfficialId;
 import '../community/rebuild/community_rebuild.dart';
 import '../community/upload/community_schedule.dart';
-import '../community/upload/community_uploader.dart' show UploadRunResult;
+import '../community/upload/community_uploader.dart' show UploadRunResult, minRequestInterval;
 import '../community/upload/upload_background.dart';
 import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
@@ -307,6 +307,25 @@ Future<String> _dispatchFixedBackgroundTask(
 @visibleForTesting
 Future<bool> Function(String task)? communityUploadTaskForTest;
 
+Future<bool> _scheduleUploadContention(
+  CommunityStore store, {
+  DateTime? now,
+  DateTime? until,
+}) async {
+  final checkedAt = now ?? DateTime.now();
+  final liveUntil = until ?? await activeUploadLeaseUntil(store, checkedAt);
+  final minimum = checkedAt.add(const Duration(minutes: 5));
+  final leaseSafe = liveUntil?.add(minRequestInterval);
+  RuntimeDiagnostics.uploadStall(
+    UploadStallPhase.preflight,
+    code: 'busy_other_run',
+  );
+  return scheduleCloudRecovery(
+    leaseSafe != null && leaseSafe.isAfter(minimum) ? leaseSafe : minimum,
+    now: () => checkedAt,
+  );
+}
+
 /// Status discovery persists independently of upload gates and never collects reports.
 Future<String> runCommunityStatusTask({
   Future<CommunityStore?> Function()? openStore,
@@ -342,15 +361,23 @@ Future<String> runCommunityStatusTask({
     if (!mayQuery) {
       return 'not_eligible';
     }
-    final gate =
-        await (verifyGate?.call(store, prefs) ??
-            refreshGateHeadless(
-              store,
-              prefs: prefs,
-              sharing:
-                  SharingScope.service ??
-                  backgroundPrecheckSharing(store: store),
-            ));
+    final HeadlessGate gate;
+    try {
+      final until = await activeUploadLeaseUntil(store, DateTime.now());
+      if (until != null) throw HeadlessUploadBusy(until);
+      gate = await (verifyGate?.call(store, prefs) ??
+          refreshGateHeadless(
+            store,
+            prefs: prefs,
+            avoidActiveUpload: true,
+            sharing:
+                SharingScope.service ?? backgroundPrecheckSharing(store: store),
+          ));
+    } on HeadlessUploadBusy catch (busy) {
+      return await _scheduleUploadContention(store, until: busy.until)
+          ? 'executed'
+          : 'deferred';
+    }
     await store.setMeta(
       'last_status_work_at',
       DateTime.now().toUtc().toIso8601String(),
@@ -441,14 +468,27 @@ Future<bool> runCommunityUploadTask(
     RuntimeDiagnostics.backgroundCheck('status_admission_wait', actualHttp: false);
     return true;
   }
-  final gate =
-      await (verifyGate?.call(store, prefs) ??
-          refreshGateHeadless(
-            store,
-            prefs: prefs,
-            sharing:
-                SharingScope.service ?? backgroundPrecheckSharing(store: store),
-          ));
+  final HeadlessGate gate;
+  try {
+    final checkedAt = now ?? DateTime.now();
+    final until = await activeUploadLeaseUntil(store, checkedAt);
+    if (until != null) throw HeadlessUploadBusy(until);
+    final evidence = AccessEvidence(store, prefs);
+    final fresh = verifyGate == null && admission != null
+        ? await evidence.readUploadStatus(checkedAt)
+        : null;
+    gate = withinSuccessfulCheck(fresh?.verifiedAt, checkedAt, const Duration(seconds: 35))
+        ? HeadlessGate.ok
+        : await (verifyGate?.call(store, prefs) ??
+            refreshGateHeadless(
+              store,
+              prefs: prefs,
+              avoidActiveUpload: true,
+              sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
+            ));
+  } on HeadlessUploadBusy catch (busy) {
+    return _scheduleUploadContention(store, now: now, until: busy.until);
+  }
   if (gate == HeadlessGate.ok &&
       !(admission == null
           ? await SharingWorkAdmission.read(store) != null
@@ -489,8 +529,14 @@ Future<bool> runCommunityUploadTask(
       : BackgroundUploadAuthority(store: store, prefs: prefs, sharing: sharing);
   bool? followupReserved;
   var authorityDeferred = false;
-  Future<void> reserveFollowup() async {
-    if (followupReserved != null) return;
+  var contention = false;
+  Future<void> reserveFollowup({bool busy = false, DateTime? until}) async {
+    if (followupReserved != null && (!busy || contention)) return;
+    contention = busy;
+    if (busy) {
+      followupReserved = await _scheduleUploadContention(store, now: now, until: until);
+      return;
+    }
     followupReserved = await scheduleCloudRecovery(
       CloudAvailability.shared?.nextAttemptAt ??
           (now ?? DateTime.now()).add(const Duration(seconds: 30)),
@@ -520,7 +566,10 @@ Future<bool> runCommunityUploadTask(
     } on AuthFenceWait catch (error) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
       authorityDeferred = true;
-      if (retryAuthority(error)) await reserveFollowup();
+      final busy = error is HeadlessUploadBusy || error.code == 'driver_Coalesced';
+      if (retryAuthority(error)) {
+        await reserveFollowup(busy: busy, until: error is HeadlessUploadBusy ? error.until : null);
+      }
     } on DatabaseStorageBusy {
       authorityDeferred = true;
       await reserveFollowup();
@@ -539,6 +588,7 @@ Future<bool> runCommunityUploadTask(
     if (backfillSharing != null) {
       await backfill(backfillSharing);
     }
+    if (contention) return followupReserved == true;
     if (followupReserved == false) throw StateError('status_retry_not_reserved');
     return !authorityDeferred;
   }
@@ -567,12 +617,16 @@ Future<bool> runCommunityUploadTask(
     } on AuthFenceWait catch (error) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
       authorityDeferred = true;
+      final busy = error is HeadlessUploadBusy || error.code == 'driver_Coalesced';
       result = UploadRunResult(
         runId: '',
-        result: 'blocked_gate',
+        result: busy ? 'busy_other_run' : 'blocked_gate',
         errorCode: error.code,
-        retrySharingGate: retryAuthority(error),
+        retrySharingGate: !busy && retryAuthority(error),
       );
+      if (busy) {
+        await reserveFollowup(busy: true, until: error is HeadlessUploadBusy ? error.until : null);
+      }
     } on DatabaseStorageBusy {
       authorityDeferred = true;
       result = UploadRunResult(runId: '', result: 'busy_other_run');
@@ -581,16 +635,18 @@ Future<bool> runCommunityUploadTask(
       authorityDeferred = true;
       return UploadRunResult(runId: '', result: 'blocked_gate', errorCode: 'db_unverified');
     }
-    if (result.retrySharingGate ||
-            result.errorCode == 'fresh_status_required' ||
-            result.result == 'more_pending' ||
-            result.result == 'busy_other_run') {
+    if (result.result == 'busy_other_run') {
+      await reserveFollowup(busy: true);
+    } else if (result.retrySharingGate ||
+        result.errorCode == 'fresh_status_required' ||
+        result.result == 'more_pending') {
       await reserveFollowup();
     }
     return result;
   }
 
   await catchUp('os', store: store, runUpload: run, now: now);
+  if (contention) return followupReserved == true;
   // The gate was verified a moment ago at the top of this task; the runtime itself looks at the
   // local state first (v2 ready? already done?) and never asks the server again just to find out.
   // 원문 보충은 공유 작업이라 이 isolate의 공유 판정 서비스로만 돈다(위와 같음).
@@ -598,6 +654,7 @@ Future<bool> runCommunityUploadTask(
   if (backfillSharing != null) {
     await backfill(backfillSharing);
   }
+  if (contention) return followupReserved == true;
   // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
   // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
   // 수집된다. 이어가기는 아래 'recovery' 트리거가 맡는다.
@@ -613,6 +670,7 @@ Future<bool> runCommunityUploadTask(
           }))(store, now: now)) {
     await run('recovery');
   }
+  if (contention) return followupReserved == true;
   if (followupReserved == false) throw StateError('status_retry_not_reserved');
   return !authorityDeferred;
 }
@@ -649,6 +707,26 @@ Future<SharingStatusService?> _ensureBackgroundSharing(
   }
 }
 
+/// Age at observation plus elapsed monotonic time bounds the use of a
+/// publication even if the device's wall clock moves backwards.
+@visibleForTesting
+final class HeadlessStatusAge {
+  HeadlessStatusAge(this.verifiedAt, DateTime observedAt, {
+    Duration Function()? elapsed,
+  }) : initialAge = observedAt.difference(DateTime.fromMillisecondsSinceEpoch(verifiedAt)) {
+    final watch = Stopwatch()..start();
+    _elapsed = elapsed ?? () => watch.elapsed;
+  }
+  final int verifiedAt;
+  final Duration initialAge;
+  late final Duration Function() _elapsed;
+
+  bool isFresh(DateTime now, Duration maxAge) =>
+      initialAge >= Duration.zero &&
+      initialAge + _elapsed() <= maxAge &&
+      withinSuccessfulCheck(verifiedAt, now, maxAge);
+}
+
 Future<HeadlessSharingOutcome> _installBackgroundSharing(
   CommunityStore store,
   SharedPreferences prefs, {
@@ -658,43 +736,56 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
   if (!await precheck.mayQueryServer()) {
     return HeadlessSharingOutcome.notSelected;
   }
-  var verdict =
-      verified ??
-      await refreshGateHeadless(store, prefs: prefs, sharing: precheck);
   final evidence = AccessEvidence(store, prefs);
   var pinned = await evidence.readUploadStatus(DateTime.now());
+  HeadlessStatusAge? age;
+  void remember(({String generation, String proof, int verifiedAt})? current) {
+    pinned = current;
+    age = current == null ? null : HeadlessStatusAge(current.verifiedAt, DateTime.now());
+  }
+  remember(pinned);
+  Future<HeadlessGate> refreshStatus() => refreshGateHeadless(
+    store, prefs: prefs, sharing: precheck, avoidActiveUpload: true,
+  );
+  var verdict = verified;
+  if (verdict == null) {
+    if (age?.isFresh(DateTime.now(), const Duration(seconds: 35)) == true) {
+      verdict = HeadlessGate.ok;
+    } else {
+      verdict = await refreshStatus();
+      remember(await evidence.readUploadStatus(DateTime.now()));
+    }
+  }
 
   Future<GateState> check(Duration maxAge, bool refresh) async {
     if (verdict == HeadlessGate.blocked || verdict == HeadlessGate.needsForeground) {
-      return _backgroundSharingVerdict(verdict);
+      return _backgroundSharingVerdict(verdict!);
     }
-    final inUnit =
-        AuthExecutionContext.current != null ||
+    final inUnit = AuthExecutionContext.current != null ||
         CloudAvailability.operationWriteExecutor != null ||
         SharingStatusService.insideUploadLease;
     final now = DateTime.now();
     final current = await evidence.readUploadStatus(now);
-    if (verdict == HeadlessGate.ok &&
-        current != null &&
-        withinSuccessfulCheck(current.verifiedAt, DateTime.now(), maxAge) &&
-        (current == pinned || (refresh && !inUnit))) {
-      if (current != pinned) StatusReadCache.shared.invalidate();
-      pinned = current;
-      return _backgroundSharingVerdict(HeadlessGate.ok);
+    if (verdict == HeadlessGate.ok && current != null) {
+      if (current != pinned && refresh && !inUnit &&
+          withinSuccessfulCheck(current.verifiedAt, DateTime.now(), maxAge)) {
+        StatusReadCache.shared.invalidate();
+        remember(current);
+      }
+      if (current == pinned && age?.isFresh(DateTime.now(), maxAge) == true) {
+        return _backgroundSharingVerdict(HeadlessGate.ok);
+      }
     }
     if (inUnit) throw const AuthFreshSharingRequired();
-    if (!refresh) {
-      return _backgroundSharingVerdict(
-        verdict == HeadlessGate.ok ? HeadlessGate.transient : verdict,
-      );
-    }
-    verdict = await refreshGateHeadless(store, prefs: prefs, sharing: precheck);
-    pinned = await evidence.readUploadStatus(DateTime.now());
-    if (verdict == HeadlessGate.ok &&
-        !withinSuccessfulCheck(pinned?.verifiedAt, DateTime.now(), maxAge)) {
+    if (!refresh) return _backgroundSharingVerdict(HeadlessGate.transient);
+    final refreshed = await refreshStatus();
+    verdict = refreshed;
+    remember(await evidence.readUploadStatus(DateTime.now()));
+    if (refreshed == HeadlessGate.ok &&
+        age?.isFresh(DateTime.now(), maxAge) != true) {
       return _backgroundSharingVerdict(HeadlessGate.transient);
     }
-    return _backgroundSharingVerdict(verdict);
+    return _backgroundSharingVerdict(refreshed);
   }
 
   return installSharingScopeForBackground(

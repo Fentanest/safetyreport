@@ -823,6 +823,25 @@ class V3Upload {
     Future<bool> networkAllowed() async =>
         ((await state.read('retry'))?['after_ms'] as int? ?? 0) <=
         now().millisecondsSinceEpoch;
+    final step = RuntimeDiagnostics.uploadStep;
+    // A segment interrupted before its tail must not starve prior ACKs.
+    if (freshnessCheckpoint != null &&
+        await networkAllowed() &&
+        !await v3Entries(state, 'receipt_due:').isEmpty) {
+      await freshnessCheckpoint?.call();
+      await step(UploadStep.repairReceipts, _repairReceiptWork);
+      await step(
+        UploadStep.pollReceipts,
+        () => _pollDueReceipts(
+          result,
+          datasetKey,
+          pollStoredReceipts: pollStoredReceipts,
+          eventAllowed: eventAllowed,
+          oneChunk: true,
+        ),
+      );
+    }
+
     Future<void> settle(
       V3QueueObservation item,
       String id,
@@ -1437,7 +1456,8 @@ class V3Upload {
         result.settlements.add(V3Settlement.fromJson(saved));
       }
     }
-    for (final input in inputs.take(20)) {
+    Future<Map<String, Object?>?> prepareInput(Map<String, Object?> input) async {
+      await freshnessCheckpoint?.call();
       await fence();
       // I5/I6: completion excludes ITEMS, not all aliases of their content.
       final remaining = observations
@@ -1445,13 +1465,13 @@ class V3Upload {
           .toList();
       if (observations.any((o) => o.matches(input)) &&
           !remaining.any((o) => o.matches(input))) {
-        continue;
+        return null;
       }
-      if (waitingSources.contains(input['source_report_id'])) continue;
+      if (waitingSources.contains(input['source_report_id'])) return null;
       try {
         if (RetiredProductOrigins.productEvent(input)) {
           result['blocked'] = result['blocked']! + 1;
-          continue;
+          return null;
         }
         final e = await _selectAndLink(
           input,
@@ -1461,15 +1481,15 @@ class V3Upload {
         );
         if (e == null) {
           result['waiting'] = result['waiting']! + 1;
-          continue;
+          return null;
         }
         final id = e['event_id'] as String;
-        if (await v3IsInactive(state, id)) continue;
+        if (await v3IsInactive(state, id)) return null;
         if (!eventAllowed(id) || RetiredProductOrigins.productEvent(e)) {
           result['waiting'] = result['waiting']! + 1;
-          continue;
+          return null;
         }
-        events[id] = e;
+        return e;
       } on StateError catch (error) {
         if (!['quarantined', 'unresolved'].contains(error.message)) rethrow;
         result['waiting'] = result['waiting']! + 1;
@@ -1503,33 +1523,39 @@ class V3Upload {
             }),
           );
         }
+        return null;
       }
     }
     IssuedUploadSession? issued;
     // Stored batch/renewal events (not only fresh inputs) are judged by the
     // same rules; the HTTP boundary re-checks after any refresh.
     final heldRules = rules;
-    // Normal selected sources lead the HTTP order, including their original
-    // batch/renewal. Other sources cannot make old failures a fresh prerequisite.
-    final ordered = <Map<String, Object?>>[];
-    final used = <String>{};
-    if (purpose == 'upload' && headNamespace.isEmpty) {
+    // Selected sources retain priority over unrelated recovery. Resolve
+    // their prepared batches first, then link the next new item at send time.
+    Stream<Map<String, Object?>> ordered() async* {
+      final used = <String>{};
       for (final input in inputs.take(20)) {
         for (final event in events.values) {
           if (event['source_report_id'] == input['source_report_id'] &&
               used.add(event['event_id'] as String)) {
-            ordered.add(event);
+            yield event;
           }
         }
+        final prepared = await prepareInput(input);
+        if (prepared != null) {
+          final id = prepared['event_id'] as String;
+          events[id] = prepared;
+          if (used.add(id)) yield prepared;
+        }
+      }
+      for (final event in events.values) {
+        if (used.add(event['event_id'] as String)) yield event;
       }
     }
-    for (final event in events.values) {
-      if (used.add(event['event_id'] as String)) ordered.add(event);
-    }
-    final step = RuntimeDiagnostics.uploadStep;
+
     final rejectedSources = <Object?>{};
     nextEvent:
-    for (final e in ordered) {
+    await for (final e in ordered()) {
       await freshnessCheckpoint?.call();
       await step(UploadStep.permit, _fenceWithPermit);
       final id = e['event_id'] as String;
@@ -2992,9 +3018,8 @@ class V3Upload {
   Future<void> _pollReceipts(
     Map<String, int> result,
     String datasetKey,
-    List<_ReceiptQuery> queries, {
-    required bool repolled,
-  }) async {
+    List<_ReceiptQuery> queries,
+  ) async {
     for (var i = 0; i < queries.length; i += 20) {
       final chunk = queries.sublist(i, (i + 20).clamp(0, queries.length));
       await freshnessCheckpoint?.call();
@@ -3069,7 +3094,7 @@ class V3Upload {
         final bucket = published
             ? 'published'
             : (notPublic ? 'not_public' : 'waiting');
-        final key = repolled ? 'repolled_$bucket' : bucket;
+        final key = q.repolled ? 'repolled_$bucket' : bucket;
         result[key] = (result[key] ?? 0) + 1;
       }
     }
@@ -3081,6 +3106,7 @@ class V3Upload {
     bool pollStoredReceipts = true,
     Set<String> freshIds = const {},
     bool Function(String id)? eventAllowed,
+    bool oneChunk = false,
   }) async {
     final nowMs = now().millisecondsSinceEpoch;
     late final Stream<MapEntry<String, Map<String, Object?>>> due;
@@ -3100,8 +3126,9 @@ class V3Upload {
       due = Stream.fromIterable(rows);
     }
     final fresh = <_ReceiptQuery>[], repolled = <_ReceiptQuery>[];
+    final chunk = <_ReceiptQuery>[];
     await for (final entry in due) {
-      if (fresh.length + repolled.length >= 20) break;
+      if (fresh.length + repolled.length + chunk.length >= 20) break;
       final id = entry.key.substring('receipt_due:'.length);
       // I10e: do not allocate a receipt request for an unresolved target either.
       // Keep its due/tracking evidence for a later unambiguous run.
@@ -3155,11 +3182,16 @@ class V3Upload {
         event: event,
         receiptId: ackRow['receipt_id'] as String,
         headNamespace: ns,
+        repolled: row != null && !isFresh,
       );
-      (row == null || isFresh ? fresh : repolled).add(q);
+      (oneChunk ? chunk : q.repolled ? repolled : fresh).add(q);
     }
-    await _pollReceipts(result, datasetKey, fresh, repolled: false);
-    await _pollReceipts(result, datasetKey, repolled, repolled: true);
+    if (oneChunk) {
+      await _pollReceipts(result, datasetKey, chunk);
+      return;
+    }
+    await _pollReceipts(result, datasetKey, fresh);
+    await _pollReceipts(result, datasetKey, repolled);
   }
 }
 
@@ -3169,7 +3201,9 @@ class _ReceiptQuery {
     required this.event,
     required this.receiptId,
     required this.headNamespace,
+    required this.repolled,
   });
+  final bool repolled;
   final String id;
   final Map<String, Object?> event;
   final String receiptId;

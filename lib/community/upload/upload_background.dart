@@ -139,6 +139,21 @@ class HeadlessObservation {
   final int? httpStatus;
 }
 
+Future<DateTime?> activeUploadLeaseUntil(
+  CommunityStore store,
+  DateTime now, {
+  DatabaseExecutor? executor,
+}) async {
+  final lease = await store.leaseRow('upload', executor);
+  final until = DateTime.tryParse(lease?['until'] as String? ?? '');
+  return until != null && until.isAfter(now) ? until : null;
+}
+
+final class HeadlessUploadBusy extends AuthFenceWait {
+  const HeadlessUploadBusy(this.until) : super('busy_other_run');
+  final DateTime until;
+}
+
 /// 게이트 캐시가 오래됐을 때 백그라운드에서 중앙 상태를 한 번 다시 확인한다.
 /// ok 는 포그라운드 게이트와 같은 판정([evaluateGate])을 따른다.
 /// Standalone은 활성 writer·현재 세션·community.db context도 일치해야 한다.
@@ -153,6 +168,7 @@ Future<HeadlessGate> refreshGateHeadless(
   SharedPreferences? prefs,
   DateTime Function()? now,
   bool clientMode = false,
+  bool avoidActiveUpload = false,
   Future<CommunityGateLinkResult> Function()? serverGate,
   String? expectedOwner,
   Future<void> Function()? validateScope,
@@ -166,6 +182,12 @@ Future<HeadlessGate> refreshGateHeadless(
   if (!await sharing.mayQueryServer()) return HeadlessGate.blocked;
   final cfg = config ?? CommunityAuthConfig.fromEnvironment;
   final clock = now ?? DateTime.now;
+  Future<void> requireUploadIdle([DatabaseExecutor? tx]) async {
+    if (!avoidActiveUpload) return;
+    final until = await activeUploadLeaseUntil(store, clock(), executor: tx);
+    if (until != null) throw HeadlessUploadBusy(until);
+  }
+  await requireUploadIdle();
   final p = prefs ?? await SharedPreferences.getInstance();
   final admission = await SharingWorkAdmission.read(store);
   final recoverable = admission == null &&
@@ -184,15 +206,19 @@ Future<HeadlessGate> refreshGateHeadless(
   }
   final evidence = AccessEvidence(store, p);
   var accessAttempt = await evidence.begin();
+  Future<AccessAttempt?> markStatusUnknown({bool probeWait = false}) =>
+      evidence.markStatusUnknown(
+        accessAttempt,
+        probeWait: probeWait,
+        verifySql: avoidActiveUpload ? requireUploadIdle : null,
+      );
   var actualHttp = false;
   int? httpStatus;
   String? failureReason;
   Future<HeadlessGate> finish(HeadlessGate result) async {
     if (!clientMode && result == HeadlessGate.transient) {
       await validateScope?.call();
-      await evidence.markStatusUnknown(
-        accessAttempt, probeWait: failureReason == 'server_wait',
-      );
+      await markStatusUnknown(probeWait: failureReason == 'server_wait');
     }
     final reason =
         (result == HeadlessGate.transient ? failureReason : null) ??
@@ -236,9 +262,12 @@ Future<HeadlessGate> refreshGateHeadless(
 
   Future<HeadlessGate> foreground({bool bindingChanged = false}) async {
     if (bindingChanged) {
-      await evidence.reject('needs_foreground', currentSql: admission.current);
+      await evidence.reject('needs_foreground', currentSql: (tx) async {
+        await requireUploadIdle(tx);
+        return admission.current(tx);
+      });
     } else {
-      await evidence.markStatusUnknown(accessAttempt);
+      await markStatusUnknown();
     }
     return finish(HeadlessGate.needsForeground);
   }
@@ -253,6 +282,7 @@ Future<HeadlessGate> refreshGateHeadless(
   final workGeneration = await store.meta('work_generation') ?? '0';
   final localDataset = await store.localDatasetId();
   Future<void> guardTx(DatabaseExecutor tx) async {
+    await requireUploadIdle(tx);
     if (!await admission.current(tx) ||
         !statusVerificationMatches(
           accessAttempt.statusGeneration, await store.meta(statusVerificationKey, tx),
@@ -273,7 +303,7 @@ Future<HeadlessGate> refreshGateHeadless(
 
   Future<HeadlessGate> staleStatus() async {
     await validateScope?.call();
-    await evidence.markStatusUnknown(accessAttempt);
+    await markStatusUnknown();
     return finish(HeadlessGate.blocked);
   }
 
@@ -409,6 +439,7 @@ Future<HeadlessGate> refreshGateHeadless(
     }
   }
 
+  await requireUploadIdle();
   late DateTime statusReceivedAt;
   final CommunityAccountStatus status;
   try {
@@ -680,7 +711,7 @@ Future<HeadlessGate> refreshGateHeadless(
   final binding = recoveryBinding ?? await currentBinding();
   if (restoreCloudContext) {
     // Keep sending closed if the prefs proof is written but SQL rolls back.
-    final held = await evidence.markStatusUnknown(accessAttempt);
+    final held = await markStatusUnknown();
     if (held == null) return finish(HeadlessGate.blocked);
     accessAttempt = held;
   }

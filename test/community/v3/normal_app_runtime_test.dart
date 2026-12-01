@@ -1,3 +1,5 @@
+import 'package:safetyreport/services/native_work_scheduler.dart';
+import 'package:safetyreport/community/ownership/admission.dart' show ownershipUploadKey;
 import "package:shared_preferences/shared_preferences.dart";
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/capture/fine_estimate_resend.dart';
@@ -62,7 +64,6 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
@@ -193,7 +194,8 @@ void main() {
   var rejectEstimate = false;
   String? expectedCollector;
   late Map<String, Object?> uploadControl;
-  void Function()? recordV3Attempt;
+  FutureOr<void> Function()? recordV3Attempt;
+  var captureWorkerWake = false;
   var rejectFirstWindow = false;
   var rejectFirstSchema = false;
   String? schemaRejectedSource;
@@ -219,6 +221,7 @@ void main() {
     expectedCollector = null;
     uploadControl = ownership.allowedCtl('8');
     recordV3Attempt = null;
+    captureWorkerWake = false;
     rejectFirstWindow = false;
     rejectFirstSchema = false;
     schemaRejectedSource = null;
@@ -261,6 +264,9 @@ void main() {
         .setMockMethodCallHandler(AndroidAttestationProvider.channel, (
           call,
         ) async {
+          if (captureWorkerWake && call.method == 'scheduleWork') {
+            return {'registered': true};
+          }
           expect(AuthExecutionContext.current, isNotNull);
           expect(units.port.open, 0);
           if (call.method == heldAttestationMethod) {
@@ -288,7 +294,7 @@ void main() {
       expect(units.port.open, 0, reason: 'HTTP holds no SQL permit');
       final route = request.url.path.split('/functions/v1/').last;
       routes.add(route);
-      if (route.startsWith('community-ingest-v3')) recordV3Attempt?.call();
+      if (route.startsWith('community-ingest-v3')) await recordV3Attempt?.call();
       if (route == 'community-ingest-v3') {
         uploadBearers.add(request.headers['Authorization']);
       }
@@ -2140,6 +2146,154 @@ void main() {
     });
   }
 
+  test('normal runtime drains ACKs and receipts across three status lifetimes', () async {
+    const total = 50;
+    final oldAuth = CommunityAuthService.instance;
+    auth = _GateAuth(f.context['contributor_fingerprint'] as String);
+    CommunityAuthService.instance = auth;
+    CommunityUploader.stagingBranchForTest = true;
+    addTearDown(() {
+      CommunityAuthService.instance = oldAuth;
+      CommunityUploader.stagingBranchForTest = null;
+    });
+    await f.seed(total);
+    for (var id = 1; id <= total; id++) {
+      await f.observe(id, 'saved over multiple freshness windows');
+    }
+    await f.store.releaseLease('upload', 'synthetic-lease');
+    await f.store.setMeta(
+      ownershipUploadKey('db-1', f.scope.ownerId), jsonEncode(uploadControl),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
+    await prefs.setBool(AppPrefsKeys.secureStorageV10Migrated, true);
+    const initialStamp = 'confirmed:11111111-1111-4111-8111-111111111111';
+    await f.store.setMeta(statusVerificationKey, initialStamp);
+    captureWorkerWake = true;
+    f.server.receiptState = 'published';
+    final logs = captureStalls();
+    var elapsed = Duration.zero;
+    var verifiedAt = Duration.zero;
+    var opened = 0;
+    var intentCount = 0;
+    var firstSendPreparations = 0;
+    var refreshes = 0;
+    var nextPanel = const Duration(seconds: 10);
+    var nextWorker = const Duration(seconds: 30);
+    var panelReads = 0, workers = 0, workerStatusReads = 0;
+    recordV3Attempt = () async {
+      elapsed += switch (routes.last) {
+        'community-ingest-v3' => const Duration(seconds: 9),
+        'community-ingest-v3/receipts' => const Duration(seconds: 3),
+        _ => Duration.zero,
+      };
+      if (elapsed >= nextPanel) {
+        nextPanel += const Duration(seconds: 10);
+        await readNormalUploadBacklog(
+          db: f.store.db, namespace: f.scope.projectNamespace,
+          local: f.scope.localDatasetId, context: f.context, owner: f.scope.ownerId,
+        );
+        panelReads++;
+      }
+      if (elapsed >= nextWorker) {
+        nextWorker += const Duration(seconds: 30);
+        workers++;
+        await AuthExecutionContext.runOutsideUnit(() => runCommunityUploadTask(
+          communityRecoveryTaskName, openStore: () async => f.store,
+          verifyGate: (store, _) async {
+            workerStatusReads++;
+            await store.setMeta(statusVerificationKey,
+              'pending:11111111-1111-4111-8111-111111111111');
+            return HeadlessGate.transient;
+          },
+          upload: (_) async => fail('worker must leave the active lease alone'),
+        ));
+      }
+    };
+    final sharing = SharingStatusService(
+      serverCheck: () async {
+        if (elapsed - verifiedAt > communityGateFreshMaxAge ||
+            await hasPendingStatusVerification(f.store.db)) {
+          throw const AuthFreshSharingRequired();
+        }
+        return SharingServerDecision.allowed;
+      },
+      uploadFreshness: (maxAge, refresh) async {
+        final linked = (await f.state.entries('intent_item:')).length;
+        elapsed += Duration(seconds: linked - intentCount);
+        intentCount = linked;
+        if (f.server.sent.isEmpty) firstSendPreparations = intentCount;
+        if (elapsed - verifiedAt <= maxAge) return SharingServerDecision.allowed;
+        if (!refresh) return SharingServerDecision.unknown;
+        expect(await f.store.leaseRow('upload'), isNull);
+        expect(AuthExecutionContext.current, isNull);
+        refreshes++;
+        verifiedAt = elapsed;
+        return SharingServerDecision.allowed;
+      },
+    );
+    Future<NormalUploadBacklog> backlog() => readNormalUploadBacklog(
+      db: f.store.db, namespace: f.scope.projectNamespace,
+      local: f.scope.localDatasetId, context: f.context, owner: f.scope.ownerId,
+    );
+    final before = await backlog();
+    final uploader = CommunityUploader(
+      sharing: sharing, gate: legacy.FakeGate(), tokens: legacy.FakeTokens(),
+      appMode: () async => AppMode.standalone, supabaseUrl: api.origin,
+      publishableKey: 'synthetic', clientVersion: '2.7.5',
+      openStore: () async => f.store,
+      sleep: (duration) async { elapsed += duration; },
+      openV3RuntimeForTest: (sharing, participation) async {
+        opened++;
+        return V3AppRuntime.forTesting(
+          auth: auth, identity: (owner: f.scope.ownerId, loginEpoch: 'work-log-scope'),
+          client: client, api: api, store: f.store, sharing: sharing,
+          participation: participation,
+          testUploadSession: () async => wire.issued(overrides: {
+            'dataset_key': f.context['dataset_key'],
+            'connection_id': f.context['connection_id'],
+            'writer_epoch': f.context['writer_epoch'],
+          }),
+        );
+      },
+    );
+    final result = await uploader.drainFreshUpload('realtime');
+    final after = await backlog();
+    final acked = f.server.originals.length;
+    final receipts = before.pending - after.pending;
+    final perMinute = (acked + receipts) * 60000 / elapsed.inMilliseconds;
+    // Use the same clock and ledger for each mutation / performance comparison.
+    // ignore: avoid_print
+    print(
+      'R2 performance elapsedMs=${elapsed.inMilliseconds} acked=$acked '
+      'receipts=$receipts pending=${after.pending} starts=$opened refreshes=$refreshes '
+      'firstPrepared=$firstSendPreparations panels=$panelReads workers=$workers '
+      'statusReads=$workerStatusReads outcome=${result.result}/${result.errorCode} '
+      'perMinute=${perMinute.toStringAsFixed(2)}',
+    );
+    expect(result.madeV3Progress, isTrue, reason: logs.skip(logs.length > 45 ? logs.length - 45 : 0).join('\n'));
+    expect(elapsed, greaterThan(const Duration(seconds: 180)));
+    expect(opened, greaterThanOrEqualTo(4));
+    expect(panelReads, greaterThan(0));
+    expect(workers, greaterThanOrEqualTo(6));
+    expect(workerStatusReads, 0);
+    expect(await f.store.meta(statusVerificationKey), initialStamp);
+    expect(refreshes, greaterThanOrEqualTo(3));
+    expect(firstSendPreparations, 1);
+    expect(f.server.sent, hasLength(acked));
+    expect(receipts, greaterThan(0));
+    // The eager, tail-only runner measures 5.51 on the same fixture clock.
+    expect(perMinute, greaterThan(5.51 * 1.5));
+    expect(f.server.receiptCalls, greaterThanOrEqualTo(3));
+    expect(logs.where((line) => line.contains('manifest_busy_upload_lease')), isEmpty);
+    expect(logs.where((line) =>
+      line.contains('"phase":"acknowledgeSettlements"') && line.contains('"stage":"error"')), isEmpty);
+    final settlements = await f.state.entries('settlement:');
+    expect(settlements, hasLength(acked));
+    final delivered = await f.store.db.query('v3_source_queue', where: "delivery='delivered'");
+    expect(delivered.length, greaterThanOrEqualTo(receipts));
+  }, timeout: const Timeout(Duration(minutes: 4)));
+
   for (final hold in ['none', 'denied', 'scope_changed', 'inherited']) {
     test(
       'upload coordinator releases its lease before status renewal ($hold)',
@@ -2950,6 +3104,8 @@ void main() {
         await f.bind();
         await f.seed(1);
         await f.observe(1, 'collected before the worker started');
+        // The fixture's seed lease must not look like another running uploader.
+        await f.store.releaseLease('upload', 'synthetic-lease');
         await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, member);
         SharedPreferences.setMockInitialValues({
           AppPrefsKeys.appMode: 'standalone',
@@ -3133,37 +3289,44 @@ void main() {
           verifyGate: verify,
           protectedUpload: (trigger, sharing) async {
             protectedCalls++;
-            if (writerChanged) {
-              await storage.write(
-                key: CommunityGate.connectionStorageKey,
-                value: jsonEncode({...f.context, 'writer_epoch': 8}),
-              );
+            expect(await f.store.acquireLease(
+              'upload', 'synthetic-lease', const Duration(minutes: 2),
+            ), isTrue);
+            try {
+              if (writerChanged) {
+                await storage.write(
+                  key: CommunityGate.connectionStorageKey,
+                  value: jsonEncode({...f.context, 'writer_epoch': 8}),
+                );
+              }
+              final sending = upload(V3AppRuntime.forTesting(
+                auth: workerAuth,
+                identity: (await workerAuth.workLogIdentity())!,
+                client: client,
+                api: api,
+                store: f.store,
+                sharing: sharing,
+                testUploadSession: () async => wire.issued(
+                  overrides: {'dataset_key': f.context['dataset_key']},
+                ),
+              ));
+              if (writerChanged) {
+                await expectLater(sending, throwsA(isA<AuthFenceWait>()));
+                return const UploadRunResult(
+                  runId: 'worker-run', result: 'blocked_gate', retrySharingGate: true,
+                );
+              }
+              final result = await sending;
+              expect(result['acked'], 1, reason: 'counts=$result routes=$routes');
+              final engine = (worker['currentSession'] as Map)['engineId'];
+              await legacyUnit((authority) async {
+                expect(AuthExecutionContext.current?.identity.engineId, engine);
+                expect(await authority.atomic(authority.current), isTrue);
+              });
+              return UploadRunResult(runId: 'worker-run', result: 'sent');
+            } finally {
+              await f.store.releaseLease('upload', 'synthetic-lease');
             }
-            final sending = upload(V3AppRuntime.forTesting(
-              auth: workerAuth,
-              identity: (await workerAuth.workLogIdentity())!,
-              client: client,
-              api: api,
-              store: f.store,
-              sharing: sharing,
-              testUploadSession: () async => wire.issued(
-                overrides: {'dataset_key': f.context['dataset_key']},
-              ),
-            ));
-            if (writerChanged) {
-              await expectLater(sending, throwsA(isA<AuthFenceWait>()));
-              return const UploadRunResult(
-                runId: 'worker-run', result: 'blocked_gate', retrySharingGate: true,
-              );
-            }
-            final result = await sending;
-            expect(result['acked'], 1, reason: 'counts=$result routes=$routes');
-            final engine = (worker['currentSession'] as Map)['engineId'];
-            await legacyUnit((authority) async {
-              expect(AuthExecutionContext.current?.identity.engineId, engine);
-              expect(await authority.atomic(authority.current), isTrue);
-            });
-            return UploadRunResult(runId: 'worker-run', result: 'sent');
           },
           recoveryCheck: (_, {now}) async => false,
         );
