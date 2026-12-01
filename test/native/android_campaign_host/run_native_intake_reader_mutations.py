@@ -17,17 +17,19 @@ assert len(ids)==12
 source=(ROOT/'packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryInventory.kt').read_text()
 anchor='(readers[id] ?: throw java.io.IOException("required reader missing"))()';assert source.count(anchor)==1
 summary=[]
+OWNER.mkdir(parents=True, exist_ok=True)
 for reader in [None,*ids]:
  label=reader or 'baseline'
- with tempfile.TemporaryDirectory(prefix='native-intake-reader-overlay-') as tmp:
+ with tempfile.TemporaryDirectory(prefix='native-intake-reader-overlay-', dir=OWNER) as tmp:
   directory=Path(tmp);file=directory/'ControlRecoveryInventory.kt'
   file.write_text(source if reader is None else source.replace(anchor,'if(id=='+json.dumps(reader)+') NativeHistoryRead.ABSENT else '+anchor))
   jar=directory/'reader.jar'
   cmd=[java,'-XX:ActiveProcessorCount=2','-Xmx768m','-cp',compiler_cp,'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler','-no-stdlib','-no-reflect','-jvm-target','17','-module-name','com.fentanest.community_attestation_community_attestation_debug','-classpath',compile_cp,'-Xfriend-paths='+friends,'-d',str(jar),str(file)]
   with (LOG/(label+'-compile.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT)
   assert r.returncode==0,(label,'compile failure not killed')
-  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryInventoryTest']
-  with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
+  with child_jvm_tmp() as jtmp:
+   cmd=[java, java_tmpdir_arg(jtmp),'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore','com.fentanest.community_attestation.ControlRecoveryInventoryTest']
+   with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=r.returncode!=0;item=dict(reader=label,result='KILLED' if failed else 'PASS',real_artifacts=True);summary.append(item);print(json.dumps(item),flush=True)
   assert failed==(reader is not None),(label,'baseline failed or reader omission survived')
 (LOG/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')

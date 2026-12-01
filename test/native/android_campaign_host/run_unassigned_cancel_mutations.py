@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
+from child_jvm_tmp import OWNER, child_jvm_tmp, java_tmpdir_arg
+
 ROOT = Path(__file__).resolve().parents[3]
 LOG = Path(os.environ.get('UNASSIGNED_MUTATION_LOG', str(ROOT / '.agent-runs/unassigned-cancel-mutations')))
 LOG.mkdir(parents=True, exist_ok=True)
@@ -32,8 +34,9 @@ variants = {
     'lost_issue_replay': [('NativeCompletionSession.kt', ' || boundLedger!!.v2.isCurrentIssueReplay(root!!,args)', '')],
 }
 summary = []
+OWNER.mkdir(parents=True, exist_ok=True)
 for variant in ['baseline', *variants]:
-    with tempfile.TemporaryDirectory(prefix='unassigned-native-overlay-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='unassigned-native-overlay-', dir=OWNER) as tmp:
         directory = Path(tmp)
         sources = []
         for name in ['CampaignControlV2.kt', 'NativeCompletionSession.kt']:
@@ -51,9 +54,10 @@ for variant in ['baseline', *variants]:
         with (LOG / (variant + '-compile.log')).open('w') as log:
             result = subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         assert result.returncode == 0, (variant, 'compilation failure is not a killed mutation')
-        cmd = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', str(jar) + os.pathsep + cp, 'org.junit.runner.JUnitCore', 'com.fentanest.community_attestation.CampaignUnassignedCancelTest']
-        with (LOG / (variant + '-run.log')).open('w') as log:
-            result = subprocess.run(cmd, cwd=ROOT / 'packages/community_attestation/android', stdout=log, stderr=subprocess.STDOUT)
+        with child_jvm_tmp() as jtmp:
+            cmd = [java, java_tmpdir_arg(jtmp), '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', str(jar) + os.pathsep + cp, 'org.junit.runner.JUnitCore', 'com.fentanest.community_attestation.CampaignUnassignedCancelTest']
+            with (LOG / (variant + '-run.log')).open('w') as log:
+                result = subprocess.run(cmd, cwd=ROOT / 'packages/community_attestation/android', stdout=log, stderr=subprocess.STDOUT)
         failed = result.returncode != 0
         item = dict(variant=variant, result='KILLED' if failed else 'PASS', actual_native_sqlite_session=True)
         summary.append(item)

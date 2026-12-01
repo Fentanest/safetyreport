@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+from child_jvm_tmp import OWNER, child_jvm_tmp, java_tmpdir_arg
 ROOT=Path(__file__).resolve().parents[3]
 LOG=Path(os.environ.get('COMPLETION_MUTATION_LOG',str(ROOT/'.agent-runs/completion-mailbox-mutations')));LOG.mkdir(parents=True,exist_ok=True)
 cp=(ROOT/'.agent-runs/control-recovery-host/runtime-classpath.txt').read_text();main=str(ROOT/'build/community_attestation/tmp/kotlin-classes/debug');ccp=main+os.pathsep+cp
@@ -23,8 +25,9 @@ variants={
 }
 summary=[]
 selected=os.environ.get('COMPLETION_MUTATION_ONLY')
+OWNER.mkdir(parents=True, exist_ok=True)
 for label in ['baseline',*([selected] if selected else variants)]:
- with tempfile.TemporaryDirectory(prefix='completion-mailbox-overlay-') as tmp:
+ with tempfile.TemporaryDirectory(prefix='completion-mailbox-overlay-', dir=OWNER) as tmp:
   directory=Path(tmp);files=[]
   for name in ['NativeCompletionMailbox.kt','CampaignControl.kt','NativeCompletionSession.kt']:
    source=(prefix/name).read_text()
@@ -40,8 +43,9 @@ for label in ['baseline',*([selected] if selected else variants)]:
   assert r.returncode==0,(label,'compile failure is not killed')
   tests=['com.fentanest.community_attestation.NativeCompletionMailboxTest']
   if label in ('baseline','scope_closed_disarms','arm_only_after_pending'):tests.append('com.fentanest.community_attestation.NativeCompletionProgressProducerTest')
-  cmd=[java,'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore',*tests]
-  with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
+  with child_jvm_tmp() as jtmp:
+   cmd=[java, java_tmpdir_arg(jtmp),'--add-opens=java.base/java.io=ALL-UNNAMED','-XX:ActiveProcessorCount=2','-Xmx768m','-cp',str(jar)+os.pathsep+cp,'org.junit.runner.JUnitCore',*tests]
+   with (LOG/(label+'-run.log')).open('w') as log:r=subprocess.run(cmd,cwd=ROOT/'packages/community_attestation/android',stdout=log,stderr=subprocess.STDOUT)
   failed=r.returncode!=0;entry=dict(variant=label,result='KILLED' if failed else 'PASS',actual_native=True);summary.append(entry);print(json.dumps(entry),flush=True)
   assert failed==(label!='baseline'),(label,'baseline failed or mutation survived')
 (LOG/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')

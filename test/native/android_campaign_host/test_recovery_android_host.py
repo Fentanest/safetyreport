@@ -6,8 +6,9 @@ import tempfile
 import uuid
 
 ROOT=Path(__file__).resolve().parents[3]
-with tempfile.TemporaryDirectory(prefix='recovery-android-host-smoke-') as directory:
-    process=subprocess.Popen([str(ROOT/'.agent-runs/control-recovery-host/campaign-recovery-host'),directory],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+HOST=ROOT/'.agent-runs/control-recovery-host'
+with tempfile.TemporaryDirectory(prefix='recovery-android-host-smoke-',dir=HOST) as directory:
+    process=subprocess.Popen([str(HOST/'campaign-recovery-host'),directory],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
     def send(value):
         assert 'expect' not in value
         process.stdin.write(json.dumps(value)+'\n');process.stdin.flush()

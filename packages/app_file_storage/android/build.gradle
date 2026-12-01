@@ -26,3 +26,13 @@ dependencies {
     testImplementation "junit:junit:4.13.2"
     testImplementation "org.robolectric:robolectric:4.16.1"
 }
+
+tasks.withType(Test).configureEach {
+    def d = layout.buildDirectory.dir("tmp/test-jvm/$name").get().asFile
+    systemProperty "java.io.tmpdir", d.absolutePath
+    doFirst {
+        d.deleteDir()
+        d.mkdirs()
+    }
+    doLast { d.deleteDir() }
+}

@@ -3,7 +3,6 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import shlex
 import subprocess
 import tempfile
 import zipfile
@@ -12,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / '.agent-runs/control-recovery-host'
 OUT.mkdir(parents=True, exist_ok=True)
 classpath = OUT / 'runtime-classpath.txt'
-with tempfile.TemporaryDirectory(prefix='recovery-host-gradle-') as tmp:
+with tempfile.TemporaryDirectory(prefix='recovery-host-gradle-', dir=OUT) as tmp:
     init = Path(tmp) / 'export.gradle'
     init.write_text('''allprojects { afterEvaluate { p -> if (p.name == "community_attestation") {
         tasks.register("exportRecoveryHostClasspath") {
@@ -60,6 +59,43 @@ command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcess
 if os.environ.get('SR_VERIFY_RECOVERY_HOST_C1') == 'true':
     command.append('-XX:TieredStopAtLevel=1')
 command.extend(['-cp', cp, 'com.fentanest.community_attestation.ControlRecoveryNativeHostMain'])
-launcher.write_text('#!/usr/bin/env python3\nimport os,sys\n' + 'target=os.path.abspath(sys.argv[1])\n' + 'os.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) + ')\n' + 'command=' + repr(command) + '+[target,' + repr(str(OUT)) + ']\nos.execv(command[0],command)\n')
+launcher.write_text(f"""#!/usr/bin/env python3
+import os
+import shlex
+import shutil
+import sys
+
+target = os.path.abspath(sys.argv[1])
+os.chdir({str(ROOT / 'packages/community_attestation/android')!r})
+command = {command!r} + [target, {str(OUT)!r}]
+caller_tmpdir = any(
+    arg == '-Djava.io.tmpdir' or arg.startswith('-Djava.io.tmpdir=')
+    for name in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')
+    for arg in shlex.split(os.environ.get(name, ''))
+)
+if not caller_tmpdir:
+    # The launcher execs Java in place so a process-cut test kills the JVM.
+    # Remove directories left by previous JVMs at the next launch.
+    tmp_root = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'jvm-tmp')
+    os.makedirs(tmp_root, exist_ok=True)
+    with os.scandir(tmp_root) as entries:
+        for entry in entries:
+            prefix, sep, pid = entry.name.partition('-')
+            if prefix != 'pid' or not sep or not pid.isascii() or not pid.isdecimal():
+                continue
+            if not entry.is_dir(follow_symlinks=False) or not 0 < int(pid) < 2**31:
+                continue
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                shutil.rmtree(entry.path, ignore_errors=True)
+            except PermissionError:
+                pass
+    run_tmp = os.path.join(tmp_root, f'pid-{{os.getpid()}}')
+    os.makedirs(run_tmp, exist_ok=True)
+    command.insert(1, f'-Djava.io.tmpdir={{run_tmp}}')
+
+os.execv(command[0], command)
+""")
 launcher.chmod(0o755)
 print(launcher)

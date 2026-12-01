@@ -10,6 +10,8 @@ import shlex
 import subprocess
 import tempfile
 
+from child_jvm_tmp import OWNER, child_jvm_tmp, java_tmpdir_arg
+
 ROOT = Path(__file__).resolve().parents[3]
 HOST = ROOT / '.agent-runs/control-recovery-host'
 LOG = Path(os.environ.get('ENGINE_ORPHAN_MUTATION_LOG', str(ROOT / '.agent-runs/engine-orphan-mutations')))
@@ -50,8 +52,9 @@ variants = {
     'epoch_rewrite': [(CA + 'CampaignLedger.kt', 'if(!bootstrapGate.drainedOrphan(held.text("id"),held.text("engineId")))return result("Busy")', 'c.put("ledgerEpoch",uuid())')],
 }
 summary = []
+OWNER.mkdir(parents=True, exist_ok=True)
 for variant in ['baseline', *variants]:
-    with tempfile.TemporaryDirectory(prefix='engine-orphan-overlay-') as tmp:
+    with tempfile.TemporaryDirectory(prefix='engine-orphan-overlay-', dir=OWNER) as tmp:
         directory = Path(tmp)
         jars = []
         for prefix, (module, classes) in MODULES.items():
@@ -78,16 +81,30 @@ for variant in ['baseline', *variants]:
             assert result.returncode == 0, (variant, 'compilation failure is not a killed mutation')
             jars.append(str(jar))
         launcher = directory / 'host'
-        command = [java, '--add-opens=java.base/java.io=ALL-UNNAMED', '-XX:ActiveProcessorCount=2', '-Xmx768m', '-cp', os.pathsep.join([*jars, str(host_jar), cp]),
-                   'com.fentanest.community_attestation.ControlRecoveryNativeHostMain']
-        launcher.write_text('#!/usr/bin/env python3\nimport os,sys\ntarget=os.path.abspath(sys.argv[1])\nos.chdir(' + repr(str(ROOT / 'packages/community_attestation/android')) +
-                            ')\ncommand=' + repr(command) + '+[target,' + repr(str(HOST)) + ']\nos.execv(command[0],command)\n')
-        launcher.chmod(0o755)
         failures = []
         for test in TESTS:
-            with (LOG / f'{variant}-{test}.log').open('w') as log:
-                result = subprocess.run(['python3', str(ROOT / 'test/native/android_campaign_host' / test)], env=dict(os.environ, ENGINE_ORPHAN_LAUNCHER=str(launcher), ENGINE_ORPHAN_ROOTS='50'),
-                                        stdout=log, stderr=subprocess.STDOUT, timeout=600)
+            with child_jvm_tmp() as jtmp:
+                command = [
+                    java, java_tmpdir_arg(jtmp), '--add-opens=java.base/java.io=ALL-UNNAMED',
+                    '-XX:ActiveProcessorCount=2', '-Xmx768m',
+                    '-cp', os.pathsep.join([*jars, str(host_jar), cp]),
+                    'com.fentanest.community_attestation.ControlRecoveryNativeHostMain',
+                ]
+                launcher.write_text(f"""#!/usr/bin/env python3
+import os, sys
+
+target = os.path.abspath(sys.argv[1])
+os.chdir({str(ROOT / 'packages/community_attestation/android')!r})
+command = {command!r} + [target, {str(HOST)!r}]
+os.execv(command[0], command)
+""")
+                launcher.chmod(0o755)
+                with (LOG / f'{variant}-{test}.log').open('w') as log:
+                    result = subprocess.run(
+                        ['python3', str(ROOT / 'test/native/android_campaign_host' / test)],
+                        env=dict(os.environ, ENGINE_ORPHAN_LAUNCHER=str(launcher), ENGINE_ORPHAN_ROOTS='50'),
+                        stdout=log, stderr=subprocess.STDOUT, timeout=600,
+                    )
             if result.returncode != 0:
                 failures.append(test)
         killed = bool(failures)

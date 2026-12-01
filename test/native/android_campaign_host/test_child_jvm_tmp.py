@@ -23,7 +23,8 @@ else:
     assert OWNER == ROOT / '.agent-runs/child-jvm-tmp'
     subprocess.run(['git', 'check-ignore', '-q', str(OWNER / 'jvm-tmp-x')], cwd=ROOT, check=True)
 
-with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-') as raw:
+OWNER.mkdir(parents=True, exist_ok=True)
+with tempfile.TemporaryDirectory(prefix='child-jvm-tmp-test-', dir=OWNER) as raw:
     owner = Path(raw) / 'owner'
     # Someone else's entries in the owner folder, including one with the same prefix: never touched.
     (owner / 'jvm-tmp-not-mine').mkdir(parents=True)

@@ -174,3 +174,13 @@ dependencies {
     // WebSocket 클라이언트 (WsService용)
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
+
+tasks.withType<Test>().configureEach {
+    val d = layout.buildDirectory.dir("tmp/test-jvm/$name").get().asFile
+    systemProperty("java.io.tmpdir", d.absolutePath)
+    doFirst {
+        d.deleteRecursively()
+        d.mkdirs()
+    }
+    doLast { d.deleteRecursively() }
+}

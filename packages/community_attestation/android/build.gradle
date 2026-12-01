@@ -40,3 +40,13 @@ def diagnosticsAssets = tasks.register("syncDiagnosticsAssets", Copy) {
 }
 android.sourceSets.main.assets.srcDir(layout.buildDirectory.dir("generated/diagnosticsAssets").get().asFile)
 tasks.named("preBuild").configure { dependsOn(diagnosticsAssets) }
+
+tasks.withType(Test).configureEach {
+    def d = layout.buildDirectory.dir("tmp/test-jvm/$name").get().asFile
+    systemProperty "java.io.tmpdir", d.absolutePath
+    doFirst {
+        d.deleteDir()
+        d.mkdirs()
+    }
+    doLast { d.deleteDir() }
+}
