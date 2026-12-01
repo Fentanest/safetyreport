@@ -34,7 +34,11 @@ class P3BarrierImpactObservationTest {
     }
     private fun record(name:String,facts:JSONObject) {
         val root=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"contracts/campaign-control-v2").isDirectory}
-        File(root,"../.team/reports/OPTLINK-CONTROL-KOTLIN-logs/p3-$name.json").canonicalFile.also { it.parentFile?.mkdirs() }.writeText(facts.toString(2))
+        val build=File(root,"build").canonicalFile
+        val out=File(build,"community_attestation/test-outputs/p3-barrier/p3-$name.json").canonicalFile
+        check(out.toPath().startsWith(build.toPath())){"test output escapes build dir: $out"}
+        out.parentFile?.mkdirs()
+        out.writeText(facts.toString(2))
     }
     private fun pending(body:()->Any):String=try{body();"Closed"}catch(e:ControlError){e.code}
     @Test fun ordinaryUnconfirmedRetirementsRemainUntilTheOriginalCleanupReturns()=World().use {w ->

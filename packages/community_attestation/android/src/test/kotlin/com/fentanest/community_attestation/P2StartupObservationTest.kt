@@ -20,7 +20,15 @@ import java.util.concurrent.TimeUnit
 @SQLiteMode(SQLiteMode.Mode.NATIVE)
 class P2StartupObservationTest {
     private val root=generateSequence(File(System.getProperty("user.dir")!!)){it.parentFile}.first {File(it,"contracts/campaign-control-v2").isDirectory}
-    private val evidence=File(root,"../.team/reports/OPTLINK-CONTROL-KOTLIN-logs/p2-startup").canonicalFile.also {it.mkdirs()}
+    private fun buildDir()=File(root,"build").canonicalFile
+    private val evidence=File(buildDir(),"community_attestation/test-outputs/p2-startup").canonicalFile.also {
+        check(it.toPath().startsWith(buildDir().toPath())){"test output escapes build dir: $it"}
+        it.mkdirs()
+    }
+    private fun childOwner():File {
+        val scratch=System.getenv("SR_CI_SCRATCH")
+        return if(scratch.isNullOrEmpty())File(buildDir(),"community_attestation/test-outputs/p2-startup-child-tmp") else File(scratch,"child-jvm-tmp")
+    }
     private fun paths():List<String> {
         val result=linkedSetOf<String>();requireNotNull(System.getProperty("java.class.path")).split(File.pathSeparator).filter {it.isNotEmpty()}.forEach(result::add)
         var loader:ClassLoader?=javaClass.classLoader
@@ -29,7 +37,7 @@ class P2StartupObservationTest {
         return result.toList()
     }
     private fun legacy():File {
-        val out=File(root,".agent-runs/startup-v275").also {it.mkdirs()};val source=File(out,"source").also {it.mkdirs()}
+        val out=File(buildDir(),"community_attestation/test-outputs/p2-startup-v275-work").also {it.mkdirs()};val source=File(out,"source").also {it.mkdirs()}
         val prefix="packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/"
         val sources=listOf("CampaignLedger.kt","CampaignInput.kt","CampaignControl.kt","CampaignDelivery.kt").map {name ->
             val ref = "refs/tags/v2.7.5:$prefix$name"
@@ -70,7 +78,7 @@ class P2StartupObservationTest {
         val cp=(if(version=="v275")listOf(legacy.path)+paths() else paths()).joinToString(File.pathSeparator)
         // The child halts at its cut, so Robolectric's native runtime (about 200 MB) is never removed by the child
         // itself. It goes into a folder of the child's own that is removed once the child has ended.
-        return ChildJvmTmp.use(ChildJvmTmp.owner(root)) {childTmp ->
+        return ChildJvmTmp.use(childOwner()) {childTmp ->
             val command=listOf(File(System.getProperty("java.home"),"bin/java").path,"--add-opens=java.base/java.io=ALL-UNNAMED","-XX:ActiveProcessorCount=2","-Xmx512m",ChildJvmTmp.javaTmpdirArg(childTmp),"-Dp2.startup.dir=${dir.path}","-Dp2.startup.output=${facts.path}","-Dp2.startup.version=$version","-Dp2.startup.cut=$cut","-cp",cp,"org.junit.runner.JUnitCore",StartupObservationProcessFixture::class.java.name)
             val child=ProcessBuilder(command).redirectErrorStream(true).redirectOutput(log).start()
             try {
