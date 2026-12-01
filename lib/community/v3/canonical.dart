@@ -3,41 +3,27 @@ import 'dart:convert';
 
 String canonicalV3(Object? value) {
   String quote(String s) {
-    StringBuffer? escaped;
-    var start = 0;
-    for (var i = 0; i < s.length; i++) {
-      final c = s.codeUnitAt(i);
+    final units = s.codeUnits;
+    for (var i = 0; i < units.length; i++) {
+      final c = units[i];
       if (c == 0) throw const FormatException('canonical_invalid_string');
       if (c >= 0xd800 && c <= 0xdbff) {
-        if (++i >= s.length ||
-            s.codeUnitAt(i) < 0xdc00 ||
-            s.codeUnitAt(i) > 0xdfff) {
+        if (++i >= units.length || units[i] < 0xdc00 || units[i] > 0xdfff) {
           throw const FormatException('canonical_invalid_string');
         }
       } else if (c >= 0xdc00 && c <= 0xdfff) {
         throw const FormatException('canonical_invalid_string');
-      } else if (c < 32 || c == 34 || c == 92) {
-        final escape = switch (c) {
-          8 => r'\b',
-          9 => r'\t',
-          10 => r'\n',
-          12 => r'\f',
-          13 => r'\r',
-          34 => r'\"',
-          92 => r'\\',
-          _ => '\\u${c.toRadixString(16).padLeft(4, '0')}',
-        };
-        (escaped ??= StringBuffer('"'))
-          ..write(s.substring(start, i))
-          ..write(escape);
-        start = i + 1;
       }
     }
-    if (escaped == null) return '"$s"';
-    escaped
-      ..write(s.substring(start))
-      ..write('"');
-    return escaped.toString();
+    // Explicit escape table, including slash/DEL/U+2028 left literal like TS.
+    final b = StringBuffer('"');
+    for (final c in s.runes) {
+      final escape = {8:r'\b', 9:r'\t', 10:r'\n', 12:r'\f', 13:r'\r', 34:r'\"', 92:r'\\'}[c];
+      if (escape != null) { b.write(escape); }
+      else if (c < 32) { b.write('\\u${c.toRadixString(16).padLeft(4, '0')}'); }
+      else { b.writeCharCode(c); }
+    }
+    return '${b.toString()}"';
   }
   final seen = <Object>[];
   String encode(Object? v) {
