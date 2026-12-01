@@ -20,6 +20,7 @@ import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/capture/community_capture.dart' show mobileParserVersion;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/gate/gate_state.dart'
@@ -285,6 +286,54 @@ void main() {
             : before);
       });
     }
+
+    test(
+      'headless superseded publishes the durable denial and writer preference',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, false);
+        await store.setMeta('access_denial_revision_v1', '4');
+        await prefs.setString(accessRevisionKey, '4');
+        final observations = <HeadlessObservation>[];
+        expect(
+          await refreshGateHeadless(
+            store,
+            sharing: AllowedSharing(),
+            config: config,
+            prefs: prefs,
+            tokens: Tokens(
+              const CommunityTokenResult(CommunityTokenStatus.ok, 'synthetic'),
+            ),
+            client: client(
+              () => (
+                200,
+                status(
+                  connection: {
+                    'writer_epoch': 1,
+                    'status': 'superseded',
+                    'bound_to_current_session': true,
+                  },
+                ),
+              ),
+            ),
+            observe: observations.add,
+          ),
+          HeadlessGate.blocked,
+        );
+        expect(observations.single.actualHttp, isTrue);
+        expect(
+          await store.meta('access_explicit_denial_v1'),
+          'writer_superseded',
+        );
+        expect(await store.meta('access_denial_revision_v1'), '5');
+        expect(prefs.getString(accessRevisionKey), '5');
+        expect(
+          (await store.context())?['inactive_reason'],
+          'gate:writer_superseded',
+        );
+        expect(prefs.getBool(UserActionNotifier.prefsWriterSuperseded), isTrue);
+      },
+    );
 
     test('headless current server consent for a different grant or policy awaits the foreground', () async {
       for (final key in ['grant_id', 'policy_version', 'consent_text_sha256']) {

@@ -328,11 +328,33 @@ final class PostBindReapproval {
           reconfirmationDigest('scope', [remote, stored]) !=
               record.original['scope'] ||
           source is! Map ||
-          _originalFields.any((key) => source[key] != oldContext[key]) ||
+          source['contributor_fingerprint'] !=
+              oldContext['contributor_fingerprint'] ||
           source['contributor_fingerprint'] != fingerprint ||
+          source['dataset_key'] != oldContext['dataset_key'] ||
           source['dataset_key'] != dataset ||
           source['source_app'] != 'safetyreport-mobile' ||
           source['source_mode'] != 'standalone') {
+        return null;
+      }
+      final connection = source['connection_id'];
+      final epoch = source['writer_epoch'];
+      final originalWriter = connection == oldContext['connection_id'];
+      if (originalWriter
+          ? _originalFields.any((key) => source[key] != oldContext[key])
+          : connection is! String ||
+                !reconfirmationUuid.hasMatch(connection) ||
+                epoch is! int ||
+                epoch < 1 ||
+                const [
+                  'consent_grant_id',
+                  'policy_version',
+                  'consent_text_sha256',
+                ].any(
+                  (key) =>
+                      source[key] is! String ||
+                      (source[key] as String).trim().isEmpty,
+                )) {
         return null;
       }
       final binding = (
@@ -347,7 +369,7 @@ final class PostBindReapproval {
         policyHash: source['consent_text_sha256'] as String,
       );
       if ((record.fields['server'] as Map)['connection'] !=
-              reconfirmationDigest('connection', binding.connection) ||
+              reconfirmationDigest('connection', oldContext['connection_id']) ||
           session.connectionId != binding.connection ||
           session.dataset != dataset ||
           session.epoch != binding.epoch ||
@@ -367,8 +389,11 @@ final class PostBindReapproval {
           origin?.contributorFingerprint != fingerprint ||
           origin?.datasetKey != dataset ||
           origin?.consentGrantId != binding.grant ||
-          origin?.connectionId != binding.connection ||
-          origin?.writerEpoch != binding.epoch) {
+          !((origin?.connectionId == binding.connection &&
+                  origin?.writerEpoch == binding.epoch) ||
+              (!originalWriter &&
+                  origin?.connectionId == oldContext['connection_id'] &&
+                  origin?.writerEpoch == oldContext['writer_epoch']))) {
         return null;
       }
       final ctx = sql.context;

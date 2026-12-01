@@ -54,6 +54,7 @@ import 'package:safetyreport/widgets/report_list_card.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/widgets/writer_reconnect_notice.dart';
 import 'package:safetyreport/widgets/device_sharing_status.dart';
@@ -436,6 +437,8 @@ void main() {
     ('D422 K20 same account three observations', false, false, false, null, null, null, null),
     ('D422 K20 same account two observations', false, false, false, null, null, null, null),
     ('D422 S20 retained writer takeover', false, false, false, null, null, null, null),
+    ('D422 S20 reclaim round trip', false, false, false, null, null, null, null),
+    ('D422 S20 preserved headless denial', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     ('D422 S20 maintenance after 271 overwrite', false, false, false, null, null, null, null),
@@ -527,8 +530,10 @@ void main() {
     final after271 = flow.endsWith('271 overwrite');
     final screenOff = flow.contains('maintenance screen-off');
     final retainedTakeover = flow == 'D422 S20 retained writer takeover';
+    final roundTrip = flow == 'D422 S20 reclaim round trip';
+    final preservedHeadless = flow == 'D422 S20 preserved headless denial';
     final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance ||
-        retainedTakeover;
+        retainedTakeover || roundTrip || preservedHeadless;
     final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
     final continueInPlace = flow.endsWith('through continuation');
     final competingCreation = flow.contains('competing creation hold');
@@ -859,9 +864,9 @@ void main() {
 
       if (d422 != null) {
         await d422.seed(store);
-        if (maintenance && !after271) {
-          // This retained installation already has the preferences half of
-          // the original denial pair before its first D422 approval.
+        if ((maintenance && !after271) || roundTrip || preservedHeadless) {
+          // The device already had both halves of its denial revision pair
+          // before its first D422 approval.
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(accessRevisionKey, '10');
         }
@@ -2842,6 +2847,445 @@ void main() {
         expect(await store.meta(reconfirmationFenceKey), rawFence);
         expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
         expect(await pin.readAsBytes(), original);
+        if (roundTrip || preservedHeadless) {
+          controller.stop();
+          final previousPaths = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422FixturePaths(base);
+          addTearDown(() => PathProviderPlatform.instance = previousPaths);
+          await SharingStatusService(store: store).markSharingSelected();
+          final origin = (await store.meta('sharing_capture_origin_v1'))!;
+          final approvalBytes = (await store.meta(reconfirmationKey))!;
+          final oldCreation = await slotFile.readAsBytes();
+          final diagnostics = <String>[];
+          final sink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = diagnostics.add;
+          addTearDown(() => RuntimeDiagnostics.sink = sink);
+
+          Future<CommunityGate> coldGate() async {
+            // The worker and the next foreground isolate have separate
+            // in-memory cloud services even though they use the same DB.
+            final cloud = CloudAvailability.shared;
+            if (identical(cloud?.store, store)) {
+              cloud?.dispose();
+              CloudAvailability.shared = null;
+            }
+            await LocalDbService.closeDb();
+            await CommunityStore.closeForTest(path);
+            await restart();
+            await host.command({'op': 'storage_attach'});
+            await startupF6();
+            store = await CommunityStore.open(path: path, scopeRoot: scope);
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+            AuthControlWiring.invoker = host.invoke;
+            await d422.auth.recheckPreparation();
+            final next = makeGate();
+            addTearDown(next.dispose);
+            CommunityWiring.gate = next;
+            return next;
+          }
+
+          Future<void> checkReconnect(
+            CommunityGate current, {
+            bool refresh = true,
+          }) async {
+            final before = d422.requests.length;
+            final result = await current.continuePendingReconfirmation();
+            if (refresh) await current.refreshNow();
+            expect((result?.code, current.writerSuperseded), ('pending', true));
+            expect(
+              (await current.deviceSharingVerdict).state,
+              'writer_superseded',
+            );
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            expect(await SharingWorkAdmission.read(store), isNull);
+            expect(
+              await SharingWorkAdmission.read(store, foreground: true),
+              isNull,
+            );
+            await tester!.pumpWidget(
+              MaterialApp(
+                home: Scaffold(body: WriterReconnectNotice(gate: current)),
+              ),
+            );
+            expect(find.text(WriterReconnectNotice.button), findsOneWidget);
+            expect(d422.requests.length, before);
+          }
+
+          if (preservedHeadless) {
+            // vc288 had already reclaimed once. Its next worker deactivated
+            // that later writer without mirroring the denial to preferences.
+            const vc288Connection = '70000000-0000-4000-8000-000000000006';
+            const vc288Epoch = 6;
+            final storedConnection = (await d422.storage.read(
+              key: 'community_connection_v1',
+            ))!;
+            const writer = {
+              'connection_id': vc288Connection,
+              'writer_epoch': vc288Epoch,
+            };
+            await d422.storage.write(
+              key: 'community_connection_v1',
+              value: jsonEncode({...jsonDecode(storedConnection) as Map, ...writer}),
+            );
+            final priorProof = AccessEvidence.decode(
+              prefs.getString(processingIdentityKey),
+            )!;
+            await prefs.setString(processingIdentityKey, jsonEncode({
+              ...({...priorProof}
+                ..remove('reconfirmation_id')
+                ..remove('reconfirmation_denial')),
+              'context': {...priorProof['context'] as Map, ...writer},
+            }));
+            d422.respondingConnection = vc288Connection;
+            d422.respondingEpoch = vc288Epoch;
+            await store.transaction((tx) async {
+              await tx.update('context', writer);
+              await store.setMeta(
+                'access_explicit_denial_v1',
+                'writer_superseded',
+                tx,
+              );
+              await store.setMeta('access_denial_revision_v1', '11', tx);
+              await store.deactivateContext(
+                'gate:writer_superseded',
+                executor: tx,
+              );
+            });
+            await prefs.setString(accessRevisionKey, '11');
+            await prefs.setBool(
+              UserActionNotifier.prefsWriterSuperseded,
+              false,
+            );
+            expect(
+              (await store.context())?['inactive_reason'],
+              'gate:writer_superseded',
+            );
+            expect(
+              prefs.getBool(UserActionNotifier.prefsWriterSuperseded),
+              isFalse,
+            );
+            d422.otherDevice = true;
+          } else {
+            d422.otherDevice = true;
+            await gate.refreshNow();
+            expect(await store.activeContext(), isNull);
+            expect(
+              prefs.getBool(UserActionNotifier.prefsWriterSuperseded),
+              isTrue,
+            );
+          }
+
+          var current = await coldGate();
+          await checkReconnect(current);
+          var registrations = 0;
+          Future<void> reclaim(int epoch) async {
+            final connection =
+                '70000000-0000-4000-8000-${epoch.toString().padLeft(12, '0')}';
+            d422.connectionRegistration = (request) async {
+              registrations++;
+              final body = jsonDecode(request.body) as Map;
+              expect(body['takeover'], isTrue);
+              expect(body['dataset_key'], d422.dataset);
+              d422.respondingConnection = connection;
+              d422.respondingEpoch = epoch;
+              d422.otherDevice = false;
+              return http.Response(
+                jsonEncode({
+                  'connection_id': connection,
+                  'writer_epoch': epoch,
+                  'superseded_previous': true,
+                }),
+                200,
+                headers: const {'content-type': 'application/json'},
+              );
+            };
+            expect(
+              await current.requestTakeover(),
+              isTrue,
+              reason: 'epoch $epoch: ${current.state.state} ${current.state.reasons}\n'
+                  '${diagnostics.skip(diagnostics.length > 24 ? diagnostics.length - 24 : 0).join('\n')}',
+            );
+            expect(current.canEnter, isTrue);
+            expect(current.writerSuperseded, isFalse);
+            expect(await store.meta('access_explicit_denial_v1'), isNull);
+            final context = (await store.activeContext())!;
+            expect(context['connection_id'], connection);
+            expect(context['writer_epoch'], epoch);
+            expect(await SharingWorkAdmission.read(store), isNotNull);
+          }
+
+          Future<PostBindReapproval?> readMaintenance() =>
+              current.readPostBindReapproval(
+                shared: path,
+                personal: personalPath,
+                username: D422HostFixture.user,
+                reader: owner,
+                record: approval.record,
+              );
+
+          Future<void> expectMaintenanceMatches() async {
+            final previous = diagnostics.length;
+            expect(
+              await readMaintenance(),
+              isNull,
+              reason: 'current access is already valid',
+            );
+            final maintenance = diagnostics.skip(previous);
+            for (final phase in [
+              'maintenanceBinding',
+              'maintenanceCurrentAccess',
+            ]) {
+              expect(
+                maintenance.where(
+                  (line) =>
+                      line.contains('"phase":"$phase"') &&
+                      line.contains('"code":"maintenance_match"'),
+                ),
+                isNotEmpty,
+                reason: maintenance
+                    .where((line) => line.contains('maintenance'))
+                    .join('\n'),
+              );
+            }
+            expect(
+              maintenance.where(
+                (line) => line.contains('maintenance_mismatch'),
+              ),
+              isEmpty,
+            );
+          }
+
+          Future<void> upload(int epoch) async {
+            await d422.seedPersonalSource(
+              store,
+              newReport: 'SPP-2611-${epoch.toString().padLeft(7, '0')}',
+            );
+            await d422.uploadRetainedSource(
+              store,
+              current,
+              initialOwnership: true,
+              expectedConnection: d422.respondingConnection,
+              expectedEpoch: epoch,
+            );
+          }
+
+          await reclaim(preservedHeadless ? 9 : 7);
+          await expectMaintenanceMatches();
+          if (roundTrip) {
+            final currentProof = AccessEvidence.decode(
+              prefs.getString(processingIdentityKey),
+            )!;
+            final vc288Proof = {...currentProof}
+              ..remove('reconfirmation_id')
+              ..remove('reconfirmation_denial');
+            await prefs.setString(
+              processingIdentityKey,
+              jsonEncode(vc288Proof),
+            );
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            final eligible = await readMaintenance();
+            expect(eligible, isNotNull);
+
+            const denialKey = 'access_explicit_denial_v1';
+            await store.setMeta(denialKey, 'writer_superseded');
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            expect(await SharingWorkAdmission.read(store), isNull);
+            await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, true);
+            for (final denial in [
+              'kakao_required',
+              'suspended',
+              'official_account_change_required',
+            ]) {
+              await store.setMeta(denialKey, denial);
+              expect(
+                await readRetainedWriterReconnect(
+                  store,
+                  approval.record,
+                  auth: d422.auth,
+                ),
+                isNull,
+                reason: denial,
+              );
+            }
+            await store.db.delete(
+              'meta',
+              where: 'key=?',
+              whereArgs: [denialKey],
+            );
+            expect(
+              await readRetainedWriterReconnect(
+                store,
+                approval.record,
+                auth: d422.auth,
+              ),
+              isNull,
+              reason: 'an active context cannot be superseded by preferences',
+            );
+            for (final reason in [
+              'gate:kakao_required',
+              'dataset_change',
+              'gate:writer_superseded',
+            ]) {
+              await store.deactivateContext(reason);
+              expect(
+                await readRetainedWriterReconnect(
+                  store,
+                  approval.record,
+                  auth: d422.auth,
+                ),
+                isNull,
+                reason: reason,
+              );
+            }
+            await store.db.update('context', {
+              'state': 'active',
+              'inactive_reason': null,
+            });
+            expect(
+              await readMaintenance(),
+              isNull,
+              reason: 'superseded preference',
+            );
+            await prefs.setBool(
+              UserActionNotifier.prefsWriterSuperseded,
+              false,
+            );
+
+            Future<void> rejectSecure(
+              String key,
+              List<(String, Object)> changes,
+            ) async {
+              final raw = (await d422.storage.read(key: key))!;
+              try {
+                for (final (field, value) in changes) {
+                  await d422.storage.write(
+                    key: key,
+                    value: jsonEncode({
+                      ...jsonDecode(raw) as Map,
+                      field: value,
+                    }),
+                  );
+                  expect(await readMaintenance(), isNull, reason: field);
+                }
+              } finally {
+                await d422.storage.write(key: key, value: raw);
+              }
+            }
+
+            await rejectSecure('community_connection_v1', [
+              ('connection_id', D422HostFixture.connection),
+              ('writer_epoch', 6),
+              ('dataset_key', 'e' * 64),
+            ]);
+            await rejectSecure(
+              'community_consent_history_v1:${d422.fingerprint}',
+              [('grant_id', newUuidV4())],
+            );
+            await rejectSecure(CommunityAuthService.sessionKey, [
+              ('user_id', newUuidV4()),
+            ]);
+            for (final (field, value) in <(String, Object)>[
+              ('owner_id', newUuidV4()),
+              ('dataset_key', 'e' * 64),
+              ('connection_id', newUuidV4()),
+              ('writer_epoch', 99),
+            ]) {
+              await store.setMeta(
+                'sharing_capture_origin_v1',
+                jsonEncode({...jsonDecode(origin) as Map, field: value}),
+              );
+              expect(await readMaintenance(), isNull, reason: field);
+            }
+            await store.setMeta('sharing_capture_origin_v1', origin);
+            expect(await readMaintenance(), isNotNull);
+
+            final candidate = (await confirmationFlow.candidate())!;
+            expect(candidate.isPostBindReapproval, isTrue);
+            expect(
+              (await confirmationFlow.confirm(
+                candidate,
+                current: () => true,
+                chooseMethod: (_) async => null,
+              )).outcome,
+              ReconfirmationOutcome.saved,
+            );
+            await expectMaintenanceMatches();
+            await upload(7);
+            d422.otherDevice = true;
+            final exposed = Completer<void>();
+            final observedGate = current;
+            void onChanged() {
+              if (observedGate.writerSuperseded && !exposed.isCompleted) {
+                exposed.complete();
+              }
+            }
+
+            observedGate.addListener(onChanged);
+            try {
+              expect(
+                await refreshGateHeadless(
+                  store,
+                  sharing: AllowedSharing(),
+                  config: d422.config,
+                  prefs: prefs,
+                  secureStorage: d422.storage,
+                  client: CommunityAccountClient(
+                    supabaseUrl: d422.config.supabaseUrl,
+                    publishableKey: d422.config.publishableKey,
+                    client: d422.client,
+                  ),
+                ),
+                HeadlessGate.blocked,
+              );
+              expect(
+                await store.meta('access_explicit_denial_v1'),
+                'writer_superseded',
+              );
+              expect(
+                (await store.context())?['inactive_reason'],
+                'gate:writer_superseded',
+              );
+              expect(
+                prefs.getBool(UserActionNotifier.prefsWriterSuperseded),
+                isTrue,
+              );
+              await exposed.future.timeout(const Duration(seconds: 10));
+            } finally {
+              observedGate.removeListener(onChanged);
+            }
+            await checkReconnect(current, refresh: false);
+            current = await coldGate();
+            await checkReconnect(current);
+            await reclaim(8);
+            await expectMaintenanceMatches();
+            await upload(8);
+          } else {
+            await upload(9);
+          }
+          expect(registrations, roundTrip ? 2 : 1);
+          final proof = AccessEvidence.decode(
+            prefs.getString(processingIdentityKey),
+          )!;
+          expect(proof['reconfirmation_id'], approval.record.confirmationId);
+          expect(
+            proof['reconfirmation_denial'],
+            await store.meta('access_denial_revision_v1'),
+          );
+          expect(await store.meta('sharing_capture_origin_v1'), origin);
+          expect(await store.meta(reconfirmationKey), approvalBytes);
+          expect(await store.meta(reconfirmationFenceKey), rawFence);
+          expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+          expect(await pin.readAsBytes(), original);
+          expect(await slotFile.readAsBytes(), oldCreation);
+          expect(
+            diagnostics.where(
+              (line) => line.contains('"code":"evidence_denial"'),
+            ),
+            isEmpty,
+          );
+          return;
+        }
         if (retainedTakeover) {
           controller.stop();
           final previousPaths = PathProviderPlatform.instance;
@@ -4892,7 +5336,7 @@ void main() {
     final name = continueInPlace
         ? '$flow reaches Ready and uploads on the same store'
         : '$flow keeps the pin and D across a new process';
-    final timeout = Timeout(Duration(minutes: screenOff ? 8 : reportedS20 ? 5 : 3));
+    final timeout = Timeout(Duration(minutes: screenOff || roundTrip ? 8 : reportedS20 ? 5 : 3));
     if (competingCreation) {
       test(
         'D422 S20 waits for a competing creation hold then reaches Ready and uploads',
@@ -4909,7 +5353,7 @@ void main() {
         }
       }
 
-      if (reportedS20 && !promotedCaptureOrigin && !maintenance && !retainedTakeover) {
+      if (reportedS20 && !promotedCaptureOrigin && !maintenance && !retainedTakeover && !roundTrip && !preservedHeadless) {
         testWidgets(
           'D422 S20 live context keeps the pin and D across a new process',
           widgetFlow,

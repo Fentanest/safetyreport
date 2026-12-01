@@ -216,10 +216,26 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           if (_state.state != next.state || _state.canEnter) {
             if (pendingReset == null &&
                 await _reconfirmationPending(currentStore)) {
-              next = const GateState(
-                state: 'verification_required',
-                canEnter: false,
-              );
+              final reconnect = rejected == 'writer_superseded'
+                  ? await SharingWorkAdmission.read(
+                      currentStore, foreground: true, startSameAccountSharing: true,
+                    )
+                  : null;
+              if (_disposed || generation != _authGen) return;
+              if (reconnect?.retainedWriter != null) {
+                if (await AccessEvidence(currentStore, prefs).rejection() != rejected ||
+                    _disposed || generation != _authGen) {
+                  return;
+                }
+                _reconfirmationHoldsWriterActions = false;
+                _setWriterSuperseded(true);
+              } else {
+                _reconfirmationHoldsWriterActions = true;
+                next = const GateState(
+                  state: 'verification_required',
+                  canEnter: false,
+                );
+              }
             }
             if (_disposed || generation != _authGen) return;
             _apply(next);
@@ -2687,6 +2703,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
+      Future<GateState?> holdCompletedWriterReconnect() async {
+        if (currentStore == null) return null;
+        final reconnect = await SharingWorkAdmission.read(
+          currentStore, foreground: true, startSameAccountSharing: true,
+        );
+        _assertCurrent(authGen, checkedMode);
+        if (reconnect?.retainedWriter == null) return null;
+        _setWriterSuperseded(true);
+        return holdSharing(allowWriterReconnect: true);
+      }
+
       final reconfirmationPending = await _reconfirmationPending(
         currentStore, startSharing: startSharing,
       );
@@ -2695,17 +2722,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       await _loadWriterSuperseded();
       _assertCurrent(authGen, checkedMode);
       if (reconfirmationPending) {
-        final reconnect = currentStore == null
-            ? null
-            : await SharingWorkAdmission.read(
-                currentStore, foreground: true, startSameAccountSharing: true,
-              );
-        if (reconnect?.retainedWriter != null) {
-          _assertCurrent(authGen, checkedMode);
-          _writerSuperseded = true;
-          _writerSupersededLoaded = true;
-          return holdSharing(allowWriterReconnect: true);
-        }
+        final retainedHold = await holdCompletedWriterReconnect();
+        if (retainedHold != null) return retainedHold;
         if (currentStore != null &&
             await mayQuerySharingResult() == MayQueryResult.yes) {
           final recovered = await recoverRetainedCloudWriter(
@@ -3402,6 +3420,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 _verifiedAt!,
               ),
               uploadVerified: uploadVerified,
+              reconfirmationId: uploadVerified &&
+                      workAdmission?.retainedWriter == _registeredRetainedWriter
+                  ? _registeredRetainedWriter?.confirmationId
+                  : null,
               liveStatus: liveConnectionProof,
             );
             // An ordinary account verdict can keep personal access open.
@@ -3468,7 +3490,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         currentStore,
         startSharing: startSharing && workAdmission?.retainedWriter == null,
       )) {
-        return holdSharing();
+        return await holdCompletedWriterReconnect() ?? holdSharing();
       }
       _assertCurrent(authGen, checkedMode);
       _apply(next);

@@ -12,6 +12,7 @@ import 'package:safetyreport/community/capture/reconnect_outbox.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
@@ -515,6 +516,11 @@ BEGIN SELECT RAISE(ABORT, 'fixture activation write failed'); END
     final origin = jsonDecode((await store.meta('sharing_capture_origin_v1'))!) as Map;
     expect(origin['connection_id'], _oldConnection);
     expect(origin['writer_epoch'], 3);
+    final prefs = await SharedPreferences.getInstance();
+    final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey))!;
+    expect(proof['upload_verified'], isTrue);
+    expect(proof.containsKey('reconfirmation_id'), isFalse);
+    expect(proof.containsKey('reconfirmation_denial'), isFalse);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

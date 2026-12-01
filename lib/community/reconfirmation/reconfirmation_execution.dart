@@ -345,19 +345,22 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
   CommunityStore store,
   ReconfirmationRecord record,
   SharedPreferences prefs,
-  CommunityAuthService auth,
-) async {
+  CommunityAuthService auth, {
+  bool allowWriterSupersededDenial = false,
+}) async {
   if (prefs.getString(AppPrefsKeys.appMode) != 'standalone' ||
       prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
       prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
     return null;
   }
   final official = prefs.getString(AppPrefsKeys.standaloneUsername)?.trim();
+  final denial = await store.meta('access_explicit_denial_v1');
   if (official == null ||
       official.isEmpty ||
       datasetKeyForOfficialId(official) != record.subject['dataset'] ||
       await store.meta(reapprovalProgressKey) != null ||
-      await store.meta('access_explicit_denial_v1') != null ||
+      (denial != null &&
+          !(allowWriterSupersededDenial && denial == 'writer_superseded')) ||
       await store.meta('revoke_pending') != null) {
     return null;
   }
@@ -448,28 +451,63 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
 }
 
 /// The previous grant supplies the reconnect outbox scope on a cold start.
-typedef RetainedWriterReconnect = ({String grant, String dataset});
+typedef RetainedWriterReconnect = ({
+  String grant,
+  String dataset,
+  String confirmationId,
+});
 
 Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
   CommunityStore store,
   ReconfirmationRecord record, {
   required CommunityAuthService auth,
 }) async {
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.reload();
-  if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) != true) {
+  final context = await store.context();
+  final denial = await store.meta('access_explicit_denial_v1');
+  final reason = context?['inactive_reason'];
+  // The preference is a display mirror. A reconnect starts only from the
+  // durable context written by the foreground or headless writer rejection.
+  final foregroundSuperseded =
+      denial == null &&
+      (reason == 'writer:writer_superseded' ||
+          reason == 'writer:connection_superseded');
+  final headlessSuperseded =
+      reason == 'gate:writer_superseded' && denial == 'writer_superseded';
+  if (context?['state'] != 'inactive' ||
+      !(foregroundSuperseded || headlessSuperseded)) {
     return null;
   }
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
   try {
     final identity = await _readCompletedReconfirmation(
       store,
       record,
       prefs,
       auth,
+      allowWriterSupersededDenial: headlessSuperseded,
     );
-    final grant = identity?.oldContext['consent_grant_id'];
-    return grant is String && grant.isNotEmpty
-        ? (grant: grant, dataset: record.subject['dataset'] as String)
+    if (identity == null ||
+        await store.meta('access_explicit_denial_v1') != denial ||
+        jsonEncode(await store.context()) != jsonEncode(context)) {
+      return null;
+    }
+    final dataset = record.subject['dataset'] as String;
+    final currentGrant = context?['consent_grant_id'];
+    final grant =
+        context?['dataset_key'] == dataset &&
+            context?['contributor_fingerprint'] ==
+                identity.oldContext['contributor_fingerprint'] &&
+            currentGrant is String &&
+            currentGrant.trim().isNotEmpty
+        ? currentGrant
+        : identity.oldContext['consent_grant_id'];
+    return grant is String && grant.trim().isNotEmpty
+        ? (
+            grant: grant,
+            dataset: dataset,
+            confirmationId: record.confirmationId,
+          )
         : null;
   } on ReconfirmationLocalRejected {
     return null;
@@ -594,6 +632,8 @@ Future<bool> hasReconfirmedAccess(
         proof['login'] != identity.login ||
         saved is! Map ||
         !contextFields.every((key) => saved[key] == binding.context[key]) ||
+        (proof['reconfirmation_id'] != null &&
+            proof['reconfirmation_id'] != record.confirmationId) ||
         (proof['reconfirmation_denial'] != null &&
             proof['reconfirmation_denial'] !=
                 (await store.meta('access_denial_revision_v1') ?? '0')) ||

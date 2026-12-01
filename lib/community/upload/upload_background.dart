@@ -5,6 +5,7 @@ import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart';
 import '../gate/status_verification.dart';
 import '../reconfirmation/cloud_writer_recovery.dart';
+import '../notify/user_action_notifier.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../../services/app_storage_scope.dart';
 import '../cloud_availability.dart';
@@ -781,6 +782,10 @@ Future<HeadlessGate> _block(
     currentSql: admission?.current,
     expectedWorkGeneration: expectedWorkGeneration,
   );
+  if (state == 'writer_superseded' &&
+      await store.meta('access_explicit_denial_v1') == denial) {
+    await UserActionNotifier.setWriterSuperseded(true);
+  }
   final denied = await SharingWorkAdmission.read(store, foreground: true);
   if (denied == null || await store.meta('access_explicit_denial_v1') != denial) {
     return HeadlessGate.blocked;

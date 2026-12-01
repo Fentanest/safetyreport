@@ -117,7 +117,10 @@ class CommunityWiring {
     }
     bool current() => identical(gate, currentGate) && currentGate.appMode == 'standalone';
     try {
-      if (!await hasReconfirmedAccess(store, record)) {
+      if (!await hasReconfirmedAccess(store, record, auth: auth)) {
+        if (await readRetainedWriterReconnect(store, record, auth: auth) != null) {
+          return const ReconfirmationResult(ReconfirmationOutcome.pending).report(stage);
+        }
         final scope = await ReconfirmationExecution.open(
           shared: store.path, scopeRoot: store.creationScopeRoot, record: record,
         );
