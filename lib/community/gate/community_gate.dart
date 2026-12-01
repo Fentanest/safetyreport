@@ -1,3 +1,8 @@
+import '../attestation/attestation_issue.dart';
+import '../attestation/handshake.dart' show AttestationExchangeFailure;
+import '../attestation/session_contract.dart';
+import '../attestation/takeover_proof.dart';
+import '../../services/server_error_message.dart';
 import '../auth/official_account_change_completion.dart'
     show officialAccountChangeCompletionKey;
 import '../auth/pending_account_change.dart' show officialChangeTargetDigest;
@@ -105,13 +110,56 @@ class WriterConflict {
   final String platform;
   final String sourceApp;
   final String createdAt;
+  final String? targetToken;
+  final Object? _confirmationScope;
+  final CommunityAccountStatus? _confirmationStatus;
   const WriterConflict({
     required this.deviceLabel,
     required this.platform,
     required this.sourceApp,
     required this.createdAt,
-  });
+    this.targetToken,
+  }) : _confirmationScope = null, _confirmationStatus = null;
+
+  WriterConflict._confirmed(
+    WriterConflict writer,
+    this._confirmationScope,
+    this._confirmationStatus,
+  ) : deviceLabel = writer.deviceLabel,
+      platform = writer.platform,
+      sourceApp = writer.sourceApp,
+      createdAt = writer.createdAt,
+      targetToken = writer.targetToken;
+
+  factory WriterConflict._fromServer(Map? writer, String? targetToken) =>
+      WriterConflict(
+        deviceLabel: writer?['device_label'] is String
+            ? writer!['device_label'] as String
+            : '',
+        platform: writer?['platform'] is String
+            ? writer!['platform'] as String
+            : '',
+        sourceApp: writer?['source_app'] is String
+            ? writer!['source_app'] as String
+            : '',
+        createdAt: writer?['created_at'] is String
+            ? writer!['created_at'] as String
+            : '',
+        targetToken: targetToken,
+      );
 }
+
+enum TakeoverOutcome {
+  succeeded,
+  rejectedBeforeCommit,
+  ambiguousAfterSend,
+  scopeChanged,
+  superseded,
+}
+
+const _takeoverPendingPrefix = 'community_takeover_pending_v1';
+const _takeoverRetryMessage = '공유를 옮겼는지 아직 확인하지 못했어요. 같은 휴대폰에서 다시 눌러 확인해 주세요.';
+const _takeoverChangedMessage = '공유 상태가 바뀌었어요. 최신 상태를 확인한 뒤 다시 시도해 주세요.';
 
 /// 필수 진입 게이트 (`contracts/community-ingest/gate.md`).
 ///
@@ -143,10 +191,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     Future<bool> Function()? mayQuerySharingOverride,
     SharingStartupPhase? sharingStartup,
     DateTime Function()? statusClock,
+    TakeoverProofAcquirer? takeoverProofForTest,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _storeSlot = store,
        _statusClock = statusClock ?? DateTime.now,
+       _takeoverProofForTest = takeoverProofForTest,
        _sharingStartup = sharingStartup,
        _secureStorage =
            secureStorage ??
@@ -477,6 +527,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           conflict.platform,
           conflict.sourceApp,
           conflict.createdAt,
+          conflict.targetToken,
         ]
       else
         null,
@@ -599,6 +650,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   final CommunityAuthService? _authOverride;
   CommunityStore? _storeSlot;
   final FlutterSecureStorage _secureStorage;
+  final TakeoverProofAcquirer? _takeoverProofForTest;
   final http.Client? _httpClient;
   final CommunityAccountClient? _accountClientOverride;
   final String Function()? _configStatusOverride;
@@ -4380,10 +4432,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
       } else if (conn != null &&
           (conn['status'] == 'suspended' ||
-              (conn['status'] == 'superseded' && !startSharing))) {
+              (conn['status'] == 'superseded' &&
+                  (!retry || _takingOver)))) {
         _setWriterSuperseded(conn['status'] == 'superseded');
         return _WriterConnectionFailure('connection_${conn['status']}');
       } else {
+        if (_takingOver) {
+          _writerConflict = previousConflict;
+          return const _WriterConnectionFailure('writer_conflict');
+        }
         // Status only describes the supplied local connection. A null or
         // revoked local connection does not show whether another writer left.
         if (!retry && block) {
@@ -4421,7 +4478,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         final registered = await _registerFresh(
           token,
           datasetKey,
-          takeover: false,
           generation: generation,
           mode: mode,
         );
@@ -4477,7 +4533,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final scope = _checkedWriterScope;
     if (scope == null || _writerConflict == null || _takingOver) return;
     await _inFlight;
-    if (_disposed ||
+    if (await hasPendingTakeover() ||
+        _disposed ||
         generation != _authGen ||
         _checkedWriterScope != scope ||
         _writerConflict == null ||
@@ -4620,7 +4677,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<CommunityConnectionResult?> _registerFresh(
     String token,
     String datasetKey, {
-    required bool takeover,
     int? generation,
     String? mode,
   }) async {
@@ -4638,7 +4694,6 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         deviceLabel: deviceLabel,
         datasetKey: datasetKey,
         connectionSecret: secret,
-        takeover: takeover,
       );
       _assertCurrent(generation, mode);
       await _writeStoredConnection(
@@ -4659,15 +4714,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return result;
     } on CommunityAccountError catch (e) {
       _assertCurrent(generation, mode);
-      if (e.httpStatus == 409 && e.code == 'writer_conflict' && !takeover) {
-        final w =
-            (e.extra['active_writer'] as Map?)?.cast<String, Object?>() ??
-            const {};
-        _writerConflict = WriterConflict(
-          deviceLabel: (w['device_label'] as String?) ?? '',
-          platform: (w['platform'] as String?) ?? '',
-          sourceApp: (w['source_app'] as String?) ?? '',
-          createdAt: (w['created_at'] as String?) ?? '',
+      if (e.httpStatus == 409 && e.code == 'writer_conflict') {
+        _writerConflict = WriterConflict._fromServer(
+          e.extra['active_writer'] as Map?,
+          e.activeWriterTargetToken,
         );
         return null;
       }
@@ -4701,14 +4751,19 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       rethrow;
     } catch (error) {
       _assertCurrent(generation, mode);
-      // Fixed codes only: no account, connection, token, payload or exception text.
-      _reconnectPreparationError = error is ReconnectPreparationFailure
-          ? error.code
-          : 'local_write_failed';
-      debugPrint('SR_RECONNECT prepare_failed ($_reconnectPreparationError)');
-      _notifyIfChanged();
+      _reportReconnectPreparationFailure(
+        error is ReconnectPreparationFailure
+            ? error.code
+            : 'local_write_failed',
+      );
       return false;
     }
+  }
+
+  void _reportReconnectPreparationFailure(String code) {
+    _reconnectPreparationError = code;
+    debugPrint('SR_RECONNECT prepare_failed ($code)');
+    _notifyIfChanged();
   }
 
   void _resumeWriterAfterCheck(int generation, String mode) {
@@ -4733,15 +4788,166 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }());
   }
 
-  /// "이 기기로 업로드 전환" — takeover 등록.
+  /// Resolve the target before asking the user to confirm. A saved conflict
+  /// with no token (for example after startup) cannot authorize a new switch.
+  Future<WriterConflict?> prepareTakeoverTarget() async {
+    final generation = _authGen;
+    final mode = appMode;
+    try {
+      await _inFlight;
+      _assertCurrent(generation, mode);
+      if (_reconfirmationHoldsWriterActions) return null;
+      var conflict = writerConflict;
+      CommunityAccountStatus? confirmationStatus;
+      if (conflict?.targetToken == null || _lastStatus == null) {
+        final token = await _auth.getAccessToken();
+        final stored = await _readStoredConnection();
+        _assertCurrent(generation, mode);
+        if (token == null) return null;
+        final status = confirmationStatus = await _client().status(
+          accessToken: token,
+          connectionId: stored?['connection_id'] as String?,
+          bypassCache: true,
+        );
+        _assertCurrent(generation, mode);
+        if (status.activeWriterTargetToken == null &&
+            !await hasPendingTakeover()) {
+          _assertCurrent(generation, mode);
+          if (_writerSuperseded && _writerConflict == null) {
+            _writerConflict = WriterConflict._fromServer(null, null);
+          }
+          _notice = _takeoverChangedMessage;
+          return null;
+        }
+        _assertCurrent(generation, mode);
+        conflict = _writerConflict = WriterConflict._fromServer(
+          status.activeWriter,
+          status.activeWriterTargetToken,
+        );
+      }
+      final scope = await _takeoverConfirmationScope();
+      _assertCurrent(generation, mode);
+      if (_writerConflict?.targetToken != conflict!.targetToken ||
+          _reconfirmationHoldsWriterActions) {
+        return null;
+      }
+      return WriterConflict._confirmed(conflict, scope, confirmationStatus);
+    } on CommunityAccountError catch (error) {
+      if (_takeoverScopeCurrent(generation, mode)) _notice = error.message;
+      return null;
+    } on _GateScopeChanged {
+      return null;
+    } finally {
+      _notifyIfChanged();
+    }
+  }
+
+  Future<Object?> _takeoverConfirmationScope() async {
+    final store = _storeSlot;
+    if (store == null) return null;
+    final statusScope = _takeoverStatusScope(_lastStatus);
+    return (
+      store: store,
+      generation: _authGen,
+      mode: appMode,
+      owner: await _auth.workLogIdentity(),
+      official: await _officialAccountId?.call(),
+      database: await store.meta('db_incarnation'),
+      local: await store.localDatasetId(),
+      revocation: await readStoredRevocationRevision(store.db),
+      status: statusScope,
+    );
+  }
+
+  Future<bool> hasPendingTakeover() async {
+    final identity = await _auth.workLogIdentity();
+    final officialId = await _officialAccountId?.call();
+    if (identity == null || officialId == null || officialId.trim().isEmpty) {
+      return false;
+    }
+    return await _readTakeover(
+          identity.owner,
+          datasetKeyForOfficialId(officialId),
+        ) !=
+        null;
+  }
+
+  Future<Map<String, Object?>?> _readTakeover(
+    String owner,
+    String dataset,
+  ) async {
+    final raw = await _secureStorage.read(
+      key: '$_takeoverPendingPrefix:$owner',
+    );
+    if (raw == null) return null;
+    final value = jsonDecode(raw) as Map<String, Object?>;
+    return value['owner'] == owner && value['dataset_key'] == dataset
+        ? value
+        : null;
+  }
+
+  bool _takeoverScopeCurrent(int generation, String mode) =>
+      !_disposed && generation == _authGen && mode == appMode;
+
   Future<bool> requestTakeover({WriterConflict? expected}) async {
-    if (_takingOver) return false;
+    if (expected == null) {
+      final store = _storeSlot;
+      if (store == null) return false;
+      final admission = await SharingWorkAdmission.read(
+        store,
+        foreground: true,
+        startSameAccountSharing: true,
+      );
+      if (admission == null ||
+          (admission.closesAccountChangeHold &&
+              admission.retainedWriter == null)) {
+        return false;
+      }
+      expected = await prepareTakeoverTarget();
+      if (expected == null) return false;
+    }
+    return await requestTakeoverOutcome(expected: expected) ==
+        TakeoverOutcome.succeeded;
+  }
+
+  /// [onBeforeSend] records local sharing intent. A resumed attempt supplies
+  /// the ID recorded on the initial send, so only that intent can be removed.
+  Future<TakeoverOutcome> requestTakeoverOutcome({
+    required WriterConflict expected,
+    Future<bool> Function()? confirmationCurrent,
+    Future<String?> Function(String? confirmationId)? onBeforeSend,
+  }) async {
+    if (_takingOver) return TakeoverOutcome.scopeChanged;
     _takingOver = true;
     notifyListeners();
+    final generation = _authGen;
+    final mode = appMode;
     try {
-      return await _requestTakeover(expected);
+      final outcome = await _requestTakeover(
+        expected,
+        generation,
+        mode,
+        confirmationCurrent,
+        onBeforeSend,
+      );
+      if (outcome == TakeoverOutcome.scopeChanged &&
+          _takeoverScopeCurrent(generation, mode)) {
+        _notice = _takeoverChangedMessage;
+      }
+      return outcome;
     } on _GateScopeChanged {
-      return false;
+      if (_takeoverScopeCurrent(generation, mode)) {
+        _notice = _takeoverChangedMessage;
+      }
+      return TakeoverOutcome.scopeChanged;
+    } on CommunityAccountError catch (error) {
+      if (_takeoverScopeCurrent(generation, mode)) _notice = error.message;
+      return TakeoverOutcome.rejectedBeforeCommit;
+    } catch (_) {
+      if (_takeoverScopeCurrent(generation, mode)) {
+        _notice = '이 휴대폰에서 공유를 옮길 준비를 마치지 못했어요. 다시 시도해 주세요.';
+      }
+      return TakeoverOutcome.rejectedBeforeCommit;
     } finally {
       _registeredRetainedWriter = null;
       _takingOver = false;
@@ -4749,99 +4955,428 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  Future<bool> _requestTakeover(WriterConflict? expected) async {
-    final currentStore = _storeSlot;
-    final generation = _authGen;
-    final mode = appMode;
-    final pendingCheck = _inFlight;
-    if (pendingCheck != null) await pendingCheck;
+  Future<TakeoverOutcome> _requestTakeover(
+    WriterConflict expected,
+    int generation,
+    String mode,
+    Future<bool> Function()? confirmationCurrent,
+    Future<String?> Function(String?)? onBeforeSend,
+  ) async {
+    await _inFlight;
     _assertCurrent(generation, mode);
-    final sameAccount = currentStore == null
-        ? null
-        : await SharingWorkAdmission.read(
-            currentStore, foreground: true, startSameAccountSharing: true,
-          );
-    if (currentStore != null && sameAccount == null) return false;
-    _assertCurrent(generation, mode);
+    final store = _storeSlot;
+    if (store == null) return TakeoverOutcome.scopeChanged;
+    final sameAccount = await SharingWorkAdmission.read(
+      store,
+      foreground: true,
+      startSameAccountSharing: true,
+    );
+    if (sameAccount == null) return TakeoverOutcome.scopeChanged;
     final token = await _auth.getAccessToken();
+    final identity = await _auth.workLogIdentity();
+    final fingerprint = await _auth.sessionFingerprint();
     final officialId = await _officialAccountId?.call();
-    if (_disposed || generation != _authGen || mode != appMode) return false;
-    if (token == null || officialId == null || officialId.trim().isEmpty) {
-      return false;
+    final observedScope = _takeoverStatusScope(_lastStatus);
+    // A retained writer is held before the normal gate reads status. The
+    // explicit target lookup supplies its fresh scope without opening the gate.
+    final status = _lastStatus ?? expected._confirmationStatus;
+    _assertCurrent(generation, mode);
+    if (token == null ||
+        identity == null ||
+        officialId == null ||
+        officialId.trim().isEmpty ||
+        status == null ||
+        !hasCurrentConsent(status.raw)) {
+      return TakeoverOutcome.scopeChanged;
     }
-    final reclaiming = sameAccount?.retainedWriter;
-    if (reclaiming != null && reclaiming.dataset != datasetKeyForOfficialId(officialId)) {
-      return false;
+    final dataset = datasetKeyForOfficialId(officialId);
+    final reclaiming = sameAccount.retainedWriter;
+    final recovering = sameAccount.closesAccountChangeHold;
+    if ((reclaiming != null &&
+            (reclaiming.dataset != dataset ||
+                reclaiming.grant != status.consentGrantId)) ||
+        ((recovering || reclaiming != null) &&
+            status.officialDatasetKey != dataset) ||
+        (expected._confirmationScope != null &&
+            await _takeoverConfirmationScope() !=
+                expected._confirmationScope)) {
+      return TakeoverOutcome.scopeChanged;
     }
-    final recovering = sameAccount?.closesAccountChangeHold == true;
-    if (recovering &&
-        (expected == null || !identical(_writerConflict, expected) ||
-            _lastStatus?.officialDatasetKey != datasetKeyForOfficialId(officialId) ||
-            !hasCurrentConsent(_lastStatus!.raw))) {
-      return false;
+    final target = expected.targetToken;
+    final stored = await _readStoredConnection();
+    if (fingerprint == null || status.consentGrantId == null) {
+      if (stored != null) {
+        _assertCurrent(generation, mode);
+        _reportReconnectPreparationFailure(
+          fingerprint == null ? 'fingerprint_missing' : 'consent_missing',
+        );
+      }
+      return TakeoverOutcome.rejectedBeforeCommit;
     }
+    if (reclaiming != null && stored?['dataset_key'] != reclaiming.dataset) {
+      return TakeoverOutcome.scopeChanged;
+    }
+    final localDataset = await store.localDatasetId();
+    final incarnation = await store.meta('db_incarnation');
+    final revocation = await readStoredRevocationRevision(store.db);
+    final consentGrant = status.consentGrantId;
+
+    bool snapshotCurrent() =>
+        _takeoverScopeCurrent(generation, mode) &&
+        identical(_storeSlot, store) &&
+        !_reconfirmationHoldsWriterActions &&
+        _writerConflict?.targetToken == target &&
+        _takeoverStatusScope(_lastStatus) == observedScope;
+
+    Future<bool> current() async =>
+        snapshotCurrent() &&
+        await sameAccount.current(store.db) &&
+        (reclaiming == null ||
+            (await SharingWorkAdmission.read(
+                  store,
+                  foreground: true,
+                  startSameAccountSharing: true,
+                ))?.retainedWriter ==
+                reclaiming) &&
+        await store.localDatasetId() == localDataset &&
+        await store.meta('db_incarnation') == incarnation &&
+        await store.meta('revoke_pending') == null &&
+        await readStoredRevocationRevision(store.db) == revocation &&
+        await _auth.workLogIdentity() == identity &&
+        await _officialAccountId?.call() == officialId &&
+        (await confirmationCurrent?.call() ?? true) &&
+        snapshotCurrent();
+
+    final pendingKey = '$_takeoverPendingPrefix:${identity.owner}';
+    var attempt = await _readTakeover(identity.owner, dataset);
+    final resumed = attempt != null;
+    if (!await current()) return TakeoverOutcome.scopeChanged;
+    final api = _client();
+    if (attempt == null) {
+      if (target == null) {
+        _notice = _takeoverChangedMessage;
+        return TakeoverOutcome.scopeChanged;
+      }
+      final secret = _newConnectionSecret();
+      final label = normalizeTakeoverDeviceLabel(
+        _deviceLabelOverride?.call() ?? await CommunityDeviceLabel.read(),
+      );
+      final binding = <String, Object?>{
+        'attempt_id': newUuidV4(),
+        'expected_writer_token': target,
+        'connection_secret_sha256': hashTakeoverSecret(secret),
+        'source_app': takeoverSourceApp,
+        'source_mode': isStandalone ? 'standalone' : 'client',
+        'platform': _platformNameOverride?.call() ?? defaultTargetPlatform.name,
+        'device_label': label,
+      };
+      final IssuedTakeoverProof proof;
+      try {
+        final acquire =
+            _takeoverProofForTest ??
+            ({
+              required store,
+              required owner,
+              required authGeneration,
+              required dataset,
+              required binding,
+              required current,
+            }) => acquireTakeoverProof(
+              store: store,
+              config: _config,
+              accessToken: token,
+              owner: owner,
+              authGeneration: authGeneration,
+              dataset: dataset,
+              binding: binding,
+              current: current,
+              client: _httpClient,
+            );
+        proof = await acquire(
+          store: store,
+          owner: identity.owner,
+          authGeneration: identity.loginEpoch,
+          dataset: dataset,
+          binding: binding,
+          current: current,
+        );
+      } catch (error) {
+        if (!await current() ||
+            (error is AttestationExchangeFailure &&
+                error.code == 'context_mismatch')) {
+          return TakeoverOutcome.scopeChanged;
+        }
+        if (error is AttestationExchangeFailure &&
+            error.code == 'writer_conflict') {
+          _writerConflict = WriterConflict._fromServer(null, null);
+          await prepareTakeoverTarget();
+          _notice = _takeoverChangedMessage;
+        } else {
+          _notice = takeoverAttestationMessage(takeoverAttestationIssue(error));
+        }
+        return TakeoverOutcome.rejectedBeforeCommit;
+      }
+      if (!await current()) return TakeoverOutcome.scopeChanged;
+      // Detect a server-side scope change during Play Integrity before touching
+      // the local intent. The registration transaction still checks the target.
+      final beforeSend = await api.status(
+        accessToken: token,
+        bypassCache: true,
+      );
+      if (!await current()) return TakeoverOutcome.scopeChanged;
+      final changedWriter = beforeSend.activeWriterTargetToken != target;
+      if (changedWriter ||
+          beforeSend.fingerprint != fingerprint ||
+          beforeSend.officialDatasetKey != dataset ||
+          beforeSend.consentGrantId != consentGrant ||
+          _takeoverConsentEpoch(beforeSend) != _takeoverConsentEpoch(status) ||
+          beforeSend.requiredPolicyVersion != status.requiredPolicyVersion ||
+          beforeSend.consentTextSha256 != status.consentTextSha256 ||
+          !hasCurrentConsent(beforeSend.raw)) {
+        if (changedWriter) {
+          _writerConflict = WriterConflict._fromServer(
+            beforeSend.activeWriter,
+            beforeSend.activeWriterTargetToken,
+          );
+        }
+        _notice = _takeoverChangedMessage;
+        return TakeoverOutcome.scopeChanged;
+      }
+      attempt = {
+        ...binding,
+        'owner': identity.owner,
+        'dataset_key': dataset,
+        'connection_secret': secret,
+        'proof_id': proof.proofId,
+        'proof_expires_at': proof.expiresAt.toIso8601String(),
+        'created_at': DateTime.now().toUtc().toIso8601String(),
+      }..remove('connection_secret_sha256');
+      await _secureStorage.write(key: pendingKey, value: jsonEncode(attempt));
+    }
+    final request = attempt;
+    var submitted = false;
+    var sendingAllowed = true;
+    Future<TakeoverOutcome> interrupted(TakeoverOutcome beforeSend) async {
+      if (submitted || resumed) {
+        if (_takeoverScopeCurrent(generation, mode)) {
+          _writerConflict ??= expected;
+          _notice = _takeoverRetryMessage;
+        }
+        return TakeoverOutcome.ambiguousAfterSend;
+      }
+      await _secureStorage.delete(key: pendingKey);
+      if (_takeoverScopeCurrent(generation, mode) &&
+          beforeSend == TakeoverOutcome.scopeChanged) {
+        _notice = _takeoverChangedMessage;
+      }
+      return beforeSend;
+    }
+
     try {
-      final stored = await _readStoredConnection();
-      _assertCurrent(generation, mode);
-      if (reclaiming != null && stored?['dataset_key'] != reclaiming.dataset) {
-        return false;
+      if (!await current()) {
+        return await interrupted(TakeoverOutcome.scopeChanged);
+      }
+      if (onBeforeSend != null) {
+        final prior = request['confirmation_id'] as String?;
+        final id = await onBeforeSend(prior);
+        if (id != null && id != prior) {
+          request['confirmation_id'] = id;
+          await _secureStorage.write(
+            key: pendingKey,
+            value: jsonEncode(request),
+          );
+        }
+      }
+      if (!await current()) {
+        return await interrupted(TakeoverOutcome.scopeChanged);
       }
       if (stored != null &&
           !await _prepareWriterReconnect(
             stored,
-            reclaiming?.grant ?? _lastStatus?.consentGrantId,
+            reclaiming?.grant ?? consentGrant,
             generation,
             mode,
           )) {
-        return false;
+        _notice = reconnectPreparationMessage;
+        return await interrupted(TakeoverOutcome.rejectedBeforeCommit);
       }
-      if (recovering &&
-          (!await sameAccount!.current(currentStore!.db) ||
-              !identical(_writerConflict, expected))) {
-        return false;
+      if (!await current()) {
+        return await interrupted(TakeoverOutcome.scopeChanged);
       }
-      if (reclaiming != null &&
-          ((!await sameAccount!.current(currentStore!.db)) ||
-              (await SharingWorkAdmission.read(
-                currentStore, foreground: true, startSameAccountSharing: true,
-              ))?.retainedWriter != reclaiming)) {
-        return false;
+      final CommunityConnectionResult receipt;
+      try {
+        receipt = await api.registerConnection(
+          accessToken: token,
+          sourceMode: request['source_mode'] as String,
+          platform: request['platform'] as String,
+          deviceLabel: request['device_label'] as String,
+          datasetKey: dataset,
+          connectionSecret: request['connection_secret'] as String,
+          takeover: true,
+          proofId: request['proof_id'] as String,
+          attemptId: request['attempt_id'] as String,
+          expectedWriterToken: request['expected_writer_token'] as String,
+          current: () async =>
+              sendingAllowed && await current() && sendingAllowed,
+          onSubmitted: () => submitted = true,
+        );
+      } on CommunityAccountError catch (error) {
+        sendingAllowed = false;
+        if (!_definiteTakeoverRejection(error)) {
+          return await interrupted(
+            await current()
+                ? TakeoverOutcome.rejectedBeforeCommit
+                : TakeoverOutcome.scopeChanged,
+          );
+        }
+        await _secureStorage.delete(key: pendingKey);
+        if (!_takeoverScopeCurrent(generation, mode)) {
+          return TakeoverOutcome.rejectedBeforeCommit;
+        }
+        _notice = switch (error.code) {
+          'attestation_failed' ||
+          'attestation_unavailable' => takeoverAttestationMessage(
+            AttestationIssue(
+              code: error.code,
+              reason:
+                  error.extra['reason_code'] as String? ??
+                  (error.code == 'attestation_unavailable'
+                      ? 'attestation_temporary'
+                      : null),
+            ),
+          ),
+          'writer_conflict' => _takeoverChangedMessage,
+          _ => error.message,
+        };
+        if (error.code == 'writer_conflict') {
+          _writerConflict = WriterConflict._fromServer(
+            error.extra['active_writer'] as Map?,
+            error.activeWriterTargetToken,
+          );
+        }
+        if (error.code == 'official_account_mismatch' ||
+            error.code == 'official_account_taken') {
+          _apply(GateState(state: error.code, canEnter: false));
+          await _deactivate(error.code);
+        }
+        return TakeoverOutcome.rejectedBeforeCommit;
       }
-      _assertCurrent(generation, mode);
-      final registered = await _registerFresh(
-        token,
-        datasetKeyForOfficialId(officialId),
-        takeover: true,
+      final confirmed = await api.status(
+        accessToken: token,
+        connectionId: receipt.connectionId,
+        liveConnectionProof: true,
+      );
+      if (!await current()) {
+        return await interrupted(TakeoverOutcome.scopeChanged);
+      }
+      if (confirmed.writerWasSuperseded) {
+        await _secureStorage.delete(key: pendingKey);
+        _writerConflict = WriterConflict._fromServer(
+          confirmed.activeWriter,
+          confirmed.activeWriterTargetToken,
+        );
+        _setWriterSuperseded(true);
+        _notice = serverErrorMessage('writer_superseded');
+        return TakeoverOutcome.superseded;
+      }
+      if (!confirmed.confirmsActiveWriter(
+        connectionId: receipt.connectionId,
+        dataset: dataset,
+        writerEpoch: receipt.writerEpoch,
+        ownerFingerprint: fingerprint,
+        consentGrant: consentGrant,
+        policyVersion: status.requiredPolicyVersion,
+        policyHash: status.consentTextSha256,
+      )) {
+        return await interrupted(TakeoverOutcome.rejectedBeforeCommit);
+      }
+      await _writeStoredConnection(
+        connectionId: receipt.connectionId,
+        connectionSecret: request['connection_secret'] as String,
+        datasetKey: dataset,
+        writerEpoch: receipt.writerEpoch,
         generation: generation,
         mode: mode,
       );
-      if (reclaiming != null && registered == null) return false;
-    } on CommunityAccountError catch (e) {
-      _notice = e.message;
-      if (e.code == 'official_account_mismatch' ||
-          e.code == 'official_account_taken') {
-        _apply(GateState(state: e.code, canEnter: false));
-        await _deactivate(e.code);
+      _writerConflict = null;
+      _registeredRetainedWriter = reclaiming;
+      final refreshed = await _refreshAfterPending(
+        startSharing: recovering || reclaiming != null,
+      );
+      _assertCurrent(generation, mode);
+      if (_lastStatus?.writerWasSuperseded == true) {
+        await _secureStorage.delete(key: pendingKey);
+        _writerConflict = WriterConflict._fromServer(
+          _lastStatus!.activeWriter,
+          _lastStatus!.activeWriterTargetToken,
+        );
+        _notice = serverErrorMessage('writer_superseded');
+        return TakeoverOutcome.superseded;
       }
-      notifyListeners();
-      return false;
+      if (!refreshed ||
+          _writerConnectionFailure != null ||
+          _writerSuperseded ||
+          !canEnter ||
+          (await store.activeContext())?['connection_id'] !=
+              receipt.connectionId ||
+          (reclaiming != null &&
+              await SharingWorkAdmission.read(store) == null)) {
+        return await interrupted(TakeoverOutcome.rejectedBeforeCommit);
+      }
+      _assertCurrent(generation, mode);
+      await _secureStorage.delete(key: pendingKey);
+      await CommunityUploadHooks.registerBackgroundJobsNow();
+      CommunityUploadHooks.wakeUploadNow('recovery');
+      return TakeoverOutcome.succeeded;
+    } catch (_) {
+      if (!submitted && !resumed && _takeoverScopeCurrent(generation, mode)) {
+        _notice = '이 휴대폰에서 공유를 옮길 준비를 마치지 못했어요. 다시 시도해 주세요.';
+      }
+      return await interrupted(TakeoverOutcome.rejectedBeforeCommit);
+    } finally {
+      sendingAllowed = false;
     }
-    _writerConflict = null;
-    _registeredRetainedWriter = reclaiming;
-    await _refreshAfterPending(startSharing: recovering || reclaiming != null);
-    _assertCurrent(generation, mode);
-    if (_writerConnectionFailure != null ||
-        _writerSuperseded ||
-        !canEnter ||
-        (currentStore != null && await currentStore.activeContext() == null) ||
-        (reclaiming != null && await SharingWorkAdmission.read(currentStore!) == null)) {
-      return false;
-    }
-    _assertCurrent(generation, mode);
-    await CommunityUploadHooks.registerBackgroundJobsNow();
-    CommunityUploadHooks.wakeUploadNow('recovery');
-    return true;
   }
+
+  Object? _takeoverStatusScope(CommunityAccountStatus? status) => status == null
+      ? null
+      : (
+          status.fingerprint,
+          status.officialDatasetKey,
+          status.consentGrantId,
+          _takeoverConsentEpoch(status),
+          status.requiredPolicyVersion,
+          status.consentTextSha256,
+          status.activeWriterTargetToken,
+          hasCurrentConsent(status.raw),
+        );
+
+  Object? _takeoverConsentEpoch(CommunityAccountStatus? status) {
+    final account = status?.raw['account'];
+    return account is Map ? account['consent_epoch'] : null;
+  }
+
+  bool _definiteTakeoverRejection(CommunityAccountError error) =>
+      switch ((error.httpStatus, error.code)) {
+        (
+          403,
+          'attestation_failed' ||
+              'kakao_required' ||
+              'contributor_suspended' ||
+              'consent_required' ||
+              'consent_revoked' ||
+              'consent_outdated',
+        ) ||
+        (
+          409,
+          'writer_conflict' ||
+              'official_account_mismatch' ||
+              'official_account_taken',
+        ) ||
+        (426, 'client_upgrade_required') ||
+        (503, 'attestation_unavailable') => true,
+        _ => false,
+      };
 
   /// 연결 비밀: 암호학적 난수 32바이트(base64url). 이전 구현은 시각 해시라 추측 가능했다(통합 검수에서 수정).
   String _newConnectionSecret() {

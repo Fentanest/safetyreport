@@ -1023,11 +1023,21 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   Future<bool> _confirmWriterTransfer(
     CommunityGate gate,
     int flow, {
-    required Future<void> Function() rememberStart,
+    required Future<String?> Function(String?) rememberStart,
+    required Future<void> Function() forgetStart,
   }) async {
     final generation = gate.generation;
-    final expected = gate.writerConflict;
-    if (!await _bindingCurrent() || !mounted || flow != _flowId) return false;
+    final expected = await gate.prepareTakeoverTarget();
+    if (!await _bindingCurrent() ||
+        !mounted ||
+        flow != _flowId ||
+        generation != gate.generation) {
+      return false;
+    }
+    if (expected == null) {
+      setState(() => _error = gate.notice ?? '공유 상태를 다시 확인해 주세요.');
+      return false;
+    }
     final selected = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -1058,14 +1068,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         flow != _flowId) {
       return false;
     }
-    await rememberStart();
-    if (!await _bindingCurrent() ||
-        generation != gate.generation ||
-        !mounted ||
-        flow != _flowId) {
-      return false;
-    }
-    final taken = await gate.requestTakeover(expected: expected);
+    final outcome = await gate.requestTakeoverOutcome(
+      expected: expected,
+      confirmationCurrent: () async =>
+          mounted && flow == _flowId && await _bindingCurrent(),
+      onBeforeSend: rememberStart,
+    );
+    if (outcome == TakeoverOutcome.rejectedBeforeCommit) await forgetStart();
+    final taken = outcome == TakeoverOutcome.succeeded;
     if (!mounted || flow != _flowId) return false;
     if (!taken) {
       if (_registrationConflict(gate)) {
@@ -1283,9 +1293,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (pending != null && (!await _bindingCurrent() || flow != _flowId)) {
         throw const AuthFenceWait('share_start_binding_changed');
       }
-      await rememberStart();
-      // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
-      await gate.refreshForSharingStart();
+      final needsTransfer =
+          gate.writerConflict != null ||
+          gate.writerSuperseded ||
+          await gate.hasPendingTakeover();
+      if (!needsTransfer) {
+        await rememberStart();
+        // 저장 뒤 상태를 새로 읽어 확인한다(동의·연결 등록은 같은 경로로 이어진다).
+        await gate.refreshForSharingStart();
+      }
       if (!mounted || flow != _flowId) return;
       if (mounted) {
         setState(() => _localRecordFailed = gate.consentRecordOutstanding);
@@ -1298,12 +1314,31 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (confirmedConsent != null && _hasVerifiedConsent(confirmedConsent)) {
         setState(() => _existingConsent = confirmedConsent);
       }
-      if (gate.writerConflict != null) {
+      if (gate.writerConflict != null || needsTransfer) {
         // The refused ordinary registration grants no permission to move
         // sharing even if the other phone stops while the dialog is open.
         if (confirmedStart != null) await confirmedStart!.forget(startStore!);
         confirmedStart = null;
-        if (!await _confirmWriterTransfer(gate, flow, rememberStart: rememberStart)) {
+        if (!await _confirmWriterTransfer(
+          gate,
+          flow,
+          rememberStart: (prior) async {
+            if (prior != null) {
+              final store = startStore ??=
+                  widget.store ?? await CommunityStore.open();
+              final saved = await FirstShareConfirmation.read(store);
+              if (saved?.id == prior) confirmedStart = saved;
+              return prior;
+            }
+            await rememberStart();
+            return confirmedStart?.id;
+          },
+          forgetStart: () async {
+            if (confirmedStart != null) {
+              await confirmedStart!.forget(startStore!);
+            }
+          },
+        )) {
           return;
         }
       }

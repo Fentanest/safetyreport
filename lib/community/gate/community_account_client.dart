@@ -1,3 +1,5 @@
+import '../attestation/attestation_issue.dart' show publicAttestationReason;
+import '../attestation/session_contract.dart' show parseWriterTargetToken;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'status_read_cache.dart';
 import '../client_notice.dart';
@@ -329,16 +331,54 @@ class CommunityAccountClient {
     required String datasetKey,
     required String connectionSecret,
     bool takeover = false,
+    String? proofId,
+    String? attemptId,
+    String? expectedWriterToken,
+    Future<bool> Function()? current,
+    void Function()? onSubmitted,
   }) async {
-    final json = await _post('connections', {
-      'source_app': 'safetyreport-mobile',
-      'source_mode': sourceMode,
-      'platform': platform,
-      'device_label': deviceLabel,
-      'dataset_key': datasetKey,
-      'connection_secret': connectionSecret,
-      'takeover': takeover,
-    }, accessToken);
+    if (takeover
+        ? proofId == null ||
+              proofId.isEmpty ||
+              attemptId == null ||
+              attemptId.isEmpty ||
+              parseWriterTargetToken(expectedWriterToken) == null
+        : proofId != null || attemptId != null || expectedWriterToken != null) {
+      throw ArgumentError('Invalid takeover registration fields');
+    }
+    final json = await _post(
+      'connections',
+      {
+        if (takeover) 'protocol': 3,
+        'source_app': 'safetyreport-mobile',
+        'source_mode': sourceMode,
+        'platform': platform,
+        'device_label': deviceLabel,
+        'dataset_key': datasetKey,
+        'connection_secret': connectionSecret,
+        'takeover': takeover,
+        if (takeover) ...{
+          'proof_id': proofId,
+          'attempt_id': attemptId,
+          'expected_writer_token': expectedWriterToken,
+        },
+      },
+      accessToken,
+      current: current,
+      onSubmitted: onSubmitted,
+      followRedirects: !takeover,
+    );
+    if (takeover &&
+        (json['protocol'] is! int ||
+            json['protocol'] != 3 ||
+            json['writer_epoch'] is! int ||
+            (json['writer_epoch'] as int) < 1 ||
+            json['connection_id'] == '')) {
+      throw const CommunityAccountError(
+        code: 'invalid_response',
+        message: '공유를 옮겼는지 아직 확인하지 못했어요.',
+      );
+    }
     return CommunityConnectionResult.parse(json);
   }
 
@@ -573,13 +613,24 @@ class CommunityAccountClient {
           ? kakaoSignInRequiredMessage
           : serverErrorMessage(result.code),
       httpStatus: statusCode,
-      extra: result.extra,
+      extra: {
+        ...result.extra,
+        if (result.code == 'attestation_failed' ||
+            result.code == 'attestation_unavailable')
+          'reason_code': ?publicAttestationReason(_reasonCode(body)),
+      },
       transient: result.transient,
       retryAfterSeconds: headerWait == null
           ? result.retryAfterSeconds
           : max(headerWait, result.retryAfterSeconds ?? 0),
     );
   }
+}
+
+Object? _reasonCode(String body) {
+  final json = jsonDecode(body) as Map;
+  final error = json['error'] as Map;
+  return error['reason_code'];
 }
 
 String? officialAccountErrorMessage(String code) => switch (code) {
@@ -614,6 +665,9 @@ class CommunityAccountError implements Exception {
       httpStatus == 429 ||
       httpStatus == 408 ||
       (httpStatus != null && httpStatus! >= 500);
+
+  String? get activeWriterTargetToken =>
+      _activeWriterToken(extra['active_writer']);
 
   bool get isAuth => code == 'auth_required' || httpStatus == 401;
   bool get isForbidden =>
@@ -695,6 +749,9 @@ final class CommunityBindingCheck {
     );
   }
 }
+
+String? _activeWriterToken(Object? writer) =>
+    writer is Map ? parseWriterTargetToken(writer['target_token']) : null;
 
 /// status 응답 읽기 전용 보기. 게이트 판정은 [evaluateGate] 가 `toGateInput()` 으로 한다.
 class CommunityAccountStatus {
@@ -781,7 +838,16 @@ class CommunityAccountStatus {
       ? (raw['official_account'] as Map)['dataset_key'] as String?
       : null;
 
+  Map<String, Object?>? get activeWriter => _map('active_writer');
+  String? get activeWriterTargetToken => _activeWriterToken(activeWriter);
+
   Map<String, Object?>? get connection => _map('connection');
+
+  bool get writerWasSuperseded {
+    final reasons = _map('gate')?['reasons'];
+    return connection?['status'] == 'superseded' ||
+        (reasons is List && reasons.contains('writer_superseded'));
+  }
 
   Map<String, Object?> toGateInput() => {
     'gate': {'kakao': kakao},

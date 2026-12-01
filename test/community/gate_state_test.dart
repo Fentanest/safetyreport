@@ -97,6 +97,7 @@ void main() {
       serverGate: pcGateOk,
       config: testAuthConfig(),
       auth: auth,
+      takeoverProofForTest: fakeTakeoverProof,
       store: store,
       accountClient: server.accountClient(),
       configStatus: configStatus ?? () => 'ok',
@@ -733,16 +734,26 @@ void main() {
 
   test('writer_conflict surfaces takeover path; takeover clears it', () async {
     server = FakeAccountServer(
-      registerThrows: {'code': 'writer_conflict', 'message': 'taken'},
-      status: () =>
-          statusJson()
-            ..['connection'] = server.registerTakeovers.contains(true)
-                ? {
-                    'connection_id': 'conn-1',
-                    'status': 'active',
-                    'bound_to_current_session': true,
-                  }
-                : null,
+      registerThrows: {
+        'code': 'writer_conflict',
+        'message': 'taken',
+        'active_writer': {'target_token': takeoverFixtureTarget},
+      },
+      status: () => statusJson()
+        ..['official_account'] = {
+          'dataset_key': datasetKeyForOfficialId('User@Example.com'),
+        }
+        ..['active_writer'] = server.registerTakeovers.contains(true)
+            ? null
+            : {'target_token': takeoverFixtureTarget}
+        ..['connection'] = server.registerTakeovers.contains(true)
+            ? {
+                'connection_id': 'conn-1',
+                'writer_epoch': 3,
+                'status': 'active',
+                'bound_to_current_session': true,
+              }
+            : null,
     );
     final gate = makeGate();
     expect((await gate.refreshNow()).canEnter, isTrue);

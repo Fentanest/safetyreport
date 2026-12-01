@@ -50,6 +50,7 @@ class _FakeGate extends CommunityGate {
   bool otherPhoneSharing = false;
   bool thisPhoneSharing = false;
   int registrations = 0;
+  int proofCalls = 0;
   bool _conflict = false;
 
   @override
@@ -61,13 +62,25 @@ class _FakeGate extends CommunityGate {
       : null;
 
   @override
-  Future<bool> requestTakeover({WriterConflict? expected}) async {
+  Future<WriterConflict?> prepareTakeoverTarget() async => writerConflict;
+
+  @override
+  Future<bool> hasPendingTakeover() async => false;
+
+  @override
+  Future<TakeoverOutcome> requestTakeoverOutcome({
+    WriterConflict? expected,
+    Future<bool> Function()? confirmationCurrent,
+    Future<String?> Function(String?)? onBeforeSend,
+  }) async {
     expect(otherPhoneSharing, isTrue);
+    proofCalls++;
+    await onBeforeSend?.call(null);
     registrations++;
     thisPhoneSharing = true;
     otherPhoneSharing = false;
     _conflict = false;
-    return true;
+    return TakeoverOutcome.succeeded;
   }
 
   @override
@@ -449,6 +462,7 @@ void main() {
       }
       expect(dialog, findsNothing);
       final cancelled = scenario == 'cancel';
+      expect(gate.proofCalls, scenario == 'move' ? 1 : 0);
       expect(gate.otherPhoneSharing, cancelled);
       expect(gate.thisPhoneSharing, !cancelled);
       expect(gate.registrations, cancelled || scenario == 'this phone' ? 0 : 1);

@@ -174,6 +174,18 @@ class AttestationHandshake {
           if (issued.keyId != nonceMetadata?['key_id']) {
             throw const FormatException('upload_session_key_mismatch');
           }
+        } else if (nonceScope['purpose'] == 'takeover') {
+          IssuedTakeoverProof.fromJson(response);
+          final binding = nonceScope['takeover_binding'];
+          if (binding is! Map ||
+              response['challenge_id'] != request['challenge_id'] ||
+              response['key_id'] != nonceMetadata?['key_id'] ||
+              response['dataset_key'] != nonceScope['dataset_key'] ||
+              response['attempt_id'] != binding['attempt_id'] ||
+              response['expected_writer_token'] !=
+                  binding['expected_writer_token']) {
+            throw const FormatException('takeover_proof_scope_invalid');
+          }
         } else {
           IssuedConsentProof.fromJson(response);
           if (response['challenge_id'] != request['challenge_id'] ||

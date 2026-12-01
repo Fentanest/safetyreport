@@ -1,3 +1,4 @@
+import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
 // 게이트·온보딩 테스트 공용 가짜: 카카오 세션, community-account HTTP, secure storage.
 import 'dart:async';
@@ -173,6 +174,37 @@ Map<String, Object?> statusJson({
       'server_time': '2026-09-26T03:00:00.000Z',
     };
 
+final takeoverFixtureTarget = 'a' * 64;
+
+Future<IssuedTakeoverProof> fakeTakeoverProof({
+  required Object store,
+  required String owner,
+  required String authGeneration,
+  required String dataset,
+  required Map<String, Object?> binding,
+  required Future<bool> Function() current,
+}) async => IssuedTakeoverProof.fromJson(takeoverProofJson(dataset, binding));
+
+Map<String, Object?> takeoverProofJson(
+  String dataset,
+  Map<String, Object?> binding, {
+  String owner = '10000000-0000-4000-8000-000000000001',
+  String challenge = '10000000-0000-4000-8000-000000000002',
+  String key = '10000000-0000-4000-8000-000000000003',
+}) => {
+  'protocol': 3,
+  'purpose': 'takeover',
+  'proof_id': '10000000-0000-4000-8000-000000000004',
+  'account_id': owner,
+  'dataset_key': dataset,
+  'attempt_id': binding['attempt_id'],
+  'expected_writer_token': binding['expected_writer_token'],
+  'challenge_id': challenge,
+  'key_id': key,
+  'issued_at': '2026-12-02T00:00:00Z',
+  'expires_at': '2026-12-02T00:10:00Z',
+};
+
 /// community-account 가짜. action 별 응답·요청 기록.
 class FakeAccountServer {
   FakeAccountServer({
@@ -303,19 +335,39 @@ class FakeAccountServer {
       registerTakeovers.add(takeover);
       if (conflictUnlessTakeover && !takeover) {
         return http.Response.bytes(
-          utf8.encode(jsonEncode({'error': {'code': 'writer_conflict', 'message': 'taken'}})),
+          utf8.encode(
+            jsonEncode({
+              'error': {
+                'code': 'writer_conflict',
+                'message': 'taken',
+                'active_writer': {'target_token': takeoverFixtureTarget},
+              },
+            }),
+          ),
           409,
         );
       }
       if (registerThrows != null) {
         final code = registerThrows!['code'];
-        final status = code == 'writer_conflict' || code == 'official_account_mismatch' || code == 'official_account_taken' ? 409 : 400;
+        final status = switch (code) {
+          'writer_conflict' ||
+          'official_account_mismatch' ||
+          'official_account_taken' => 409,
+          'attestation_failed' => 403,
+          'client_upgrade_required' => 426,
+          'attestation_unavailable' => 503,
+          _ => 400,
+        };
         return http.Response.bytes(utf8.encode(jsonEncode({'error': registerThrows})), status);
       }
       return http.Response(
         jsonEncode(
           connectionsResponse ??
-              {'protocol': 1, 'connection_id': 'conn-1', 'writer_epoch': 3},
+              {
+                'protocol': takeover ? 3 : 1,
+                'connection_id': 'conn-1',
+                'writer_epoch': 3,
+              },
         ),
         200,
       );

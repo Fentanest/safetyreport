@@ -31,6 +31,7 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 
+import '../community/fake_account.dart' show takeoverFixtureTarget;
 import '../community/ownership/common_status_test.dart' as ownwire;
 import '../community/v3/upload_test.dart' as v3wire;
 
@@ -196,8 +197,13 @@ class D422HostFixture {
     if (requireFreshStatusHeader && !statusWithoutConnection) {
       expect(request.headers['cache-control'], 'no-cache, no-store');
     }
-    expect(jsonDecode(request.body)['connection_id'],
-      statusWithoutConnection ? null : respondingConnection);
+    final requestedConnection = jsonDecode(request.body)['connection_id'];
+    final takeoverTargetRead = otherDevice &&
+        requestedConnection == null &&
+        request.headers['cache-control'] == 'no-cache, no-store';
+    if (!takeoverTargetRead) {
+      expect(requestedConnection, statusWithoutConnection ? null : respondingConnection);
+    }
 
     await onStatus?.call();
     if (maintenanceStatusCode case final code?) {
@@ -227,15 +233,19 @@ class D422HostFixture {
         'official_account': {
           'dataset_key': statusWithoutConnection ? null : respondingDataset ?? dataset,
         },
-        'connection': statusWithoutConnection ? null : {
-          if (echoConnection != null) 'connection_id': echoConnection,
-          'status': otherDevice ? 'superseded' : 'active',
-          'writer_epoch': respondingEpoch,
-          'bound_to_current_session': currentSessionBound,
-          'last_accepted_revision': 2468,
-          'source_app': 'safetyreport-mobile',
-          'source_mode': 'standalone',
-        },
+        if (otherDevice)
+          'active_writer': {'target_token': takeoverFixtureTarget},
+        'connection': statusWithoutConnection
+            ? null
+            : {
+                if (echoConnection != null) 'connection_id': echoConnection,
+                'status': otherDevice ? 'superseded' : 'active',
+                'writer_epoch': respondingEpoch,
+                'bound_to_current_session': currentSessionBound,
+                'last_accepted_revision': 2468,
+                'source_app': 'safetyreport-mobile',
+                'source_mode': 'standalone',
+              },
         'account': {
           'fingerprint': fingerprint,
           'hidden_reason': [],

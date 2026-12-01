@@ -3,6 +3,42 @@ import 'package:flutter/material.dart';
 import '../community/community_wiring.dart';
 import '../community/gate/community_gate.dart';
 
+/// The onboarding and rebuild actions share the same explicit confirmation.
+Future<bool?> confirmWriterTakeover(
+  BuildContext context,
+  CommunityGate gate,
+) async {
+  final generation = gate.generation;
+  final expected = await gate.prepareTakeoverTarget();
+  if (!context.mounted || generation != gate.generation) return null;
+  if (expected == null) return false;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: const Text('이 휴대폰으로 공유를 옮길까요?'),
+      content: const Text('옮기면 다른 휴대폰의 신고 공유가 멈추고 이 휴대폰에서 이어서 보내요.'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialog, false),
+          child: const Text('취소'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialog, true),
+          child: const Text('옮기기'),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted || gate.generation != generation) {
+    return null;
+  }
+  final outcome = await gate.requestTakeoverOutcome(
+    expected: expected,
+    confirmationCurrent: () async => context.mounted,
+  );
+  return outcome == TakeoverOutcome.succeeded;
+}
+
 /// Shared by settings, the upload panel and dashboard. No action is performed
 /// until the user accepts the device-switch explanation.
 class WriterReconnectNotice extends StatefulWidget {
@@ -42,12 +78,18 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
   Future<void> _reconnect(CommunityGate gate) async {
     if (_busy || gate.takingOver) return;
     final generation = gate.generation;
-    final conflict = gate.writerConflict != null;
+    final conflict = !gate.writerSuperseded && gate.writerConflict != null;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      final expected = await gate.prepareTakeoverTarget();
+      if (!mounted || gate.generation != generation) return;
+      if (expected == null) {
+        setState(() => _error = gate.notice ?? '공유 상태를 다시 확인해 주세요.');
+        return;
+      }
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
@@ -77,11 +119,15 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
           gate.generation != generation) {
         return;
       }
-      if (!await gate.requestTakeover() && mounted) {
+      final outcome = await gate.requestTakeoverOutcome(
+        expected: expected,
+        confirmationCurrent: () async => mounted && _needsWriter(gate),
+      );
+      if (outcome != TakeoverOutcome.succeeded && mounted) {
         setState(
           () => _error = gate.reconnectPreparationFailed
               ? null
-              : '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+              : gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
         );
       }
     } catch (_) {
@@ -101,7 +147,7 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
         if (!_needsWriter(gate) || !gate.isStandalone) {
           return const SizedBox.shrink();
         }
-        final conflict = gate.writerConflict != null;
+        final conflict = !gate.writerSuperseded && gate.writerConflict != null;
         return Semantics(
           liveRegion: true,
           child: Card(
@@ -129,7 +175,7 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
                           : WriterReconnectNotice.button,
                     ),
                   ),
-                  if (conflict)
+                  if (gate.writerConflict != null)
                     TextButton(
                       onPressed: _busy || gate.takingOver
                           ? null

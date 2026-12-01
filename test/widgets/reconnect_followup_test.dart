@@ -126,8 +126,15 @@ void main() {
             server.registerThrows == null;
         final data = statusJson();
         (data['consent'] as Map)['grant_id'] = grant;
+        data['official_account'] = {
+          'dataset_key': datasetKeyForOfficialId('official-fixture'),
+        };
+        if (!registered) {
+          data['active_writer'] = {'target_token': takeoverFixtureTarget};
+        }
         data['connection'] = {
           'connection_id': registered ? 'conn-1' : 'old-connection',
+          'writer_epoch': registered ? 3 : 2,
           'status': superseded && !registered ? 'superseded' : 'active',
           'bound_to_current_session': true,
           'last_accepted_revision': 0,
@@ -139,6 +146,7 @@ void main() {
       config: testAuthConfig(),
       projectNamespace: () => u.kNs,
       auth: auth,
+      takeoverProofForTest: fakeTakeoverProof,
       store: store,
       accountClient: server.accountClient(),
       configStatus: () => 'ok',

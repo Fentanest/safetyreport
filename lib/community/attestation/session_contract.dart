@@ -167,3 +167,65 @@ class IssuedConsentProof {
     );
   }
 }
+
+final _takeoverUuid = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+);
+final _takeoverHash = RegExp(r'^[0-9a-f]{64}$');
+
+String? parseWriterTargetToken(Object? value) =>
+    value is String && _takeoverHash.hasMatch(value) ? value : null;
+
+final class IssuedTakeoverProof {
+  IssuedTakeoverProof._(this.proofId, this.expiresAt);
+
+  final String proofId;
+  final DateTime expiresAt;
+
+  factory IssuedTakeoverProof.fromJson(Map<String, Object?> value) {
+    const invalid = FormatException('takeover_proof_invalid');
+    if (value['protocol'] is! int ||
+        value['protocol'] != 3 ||
+        value['purpose'] != 'takeover') {
+      throw invalid;
+    }
+    for (final key in [
+      'proof_id',
+      'account_id',
+      'attempt_id',
+      'challenge_id',
+      'key_id',
+    ]) {
+      final id = value[key];
+      if (id is! String || !_takeoverUuid.hasMatch(id)) throw invalid;
+    }
+    if ((value['attempt_id'] as String)[14] != '4' ||
+        parseWriterTargetToken(value['dataset_key']) == null ||
+        parseWriterTargetToken(value['expected_writer_token']) == null) {
+      throw invalid;
+    }
+    DateTime parseTime(String key) {
+      final raw = value[key];
+      if (raw is! String ||
+          !RegExp(
+            r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$',
+          ).hasMatch(raw)) {
+        throw invalid;
+      }
+      final result = DateTime.tryParse(raw);
+      if (result == null ||
+          result.toIso8601String().substring(0, 19) != raw.substring(0, 19)) {
+        throw invalid;
+      }
+      return result;
+    }
+
+    final issued = parseTime('issued_at');
+    final expires = parseTime('expires_at');
+    if (!expires.isAfter(issued) ||
+        expires.difference(issued) > const Duration(minutes: 10)) {
+      throw invalid;
+    }
+    return IssuedTakeoverProof._(value['proof_id'] as String, expires);
+  }
+}

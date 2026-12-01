@@ -116,6 +116,7 @@ import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
+import '../../fake_account.dart' show fakeTakeoverProof, takeoverFixtureTarget;
 import '../../sharing_fixture.dart';
 import '../../../support/control_v2_native_process.dart';
 import '../../../support/d422_host_fixture.dart';
@@ -1109,6 +1110,7 @@ void main() {
         }) {
           final gate = CommunityGate(
             config: d422.config,
+            takeoverProofForTest: fakeTakeoverProof,
             auth: auth ?? d422.auth,
             store: withStore ? store : null,
             sharingStartup: sharingStartup,
@@ -1815,6 +1817,7 @@ void main() {
           expect(await SharingWorkAdmission.read(store), isNull);
 
           final startGate = CommunityGate(
+            takeoverProofForTest: fakeTakeoverProof,
             config: d422.config, auth: d422.auth, store: store,
             httpClient: d422.client, configStatus: () => 'ok',
             appMode: () => 'standalone',
@@ -1834,21 +1837,36 @@ void main() {
             registrations.add(takeover);
             expect(body['dataset_key'], d422.dataset);
             if (!takeover) {
-              return http.Response(jsonEncode({
-                'error': {'code': 'writer_conflict', 'message': 'busy',
-                  'active_writer': {'device_label': '시험 휴대폰'}},
-              }), 409,
-                headers: const {'content-type': 'application/json; charset=utf-8'});
-
+              return http.Response(
+                jsonEncode({
+                  'error': {
+                    'code': 'writer_conflict',
+                    'message': 'busy',
+                    'active_writer': {
+                      'device_label': '시험 휴대폰',
+                      'target_token': takeoverFixtureTarget,
+                    },
+                  },
+                }),
+                409,
+                headers: const {
+                  'content-type': 'application/json; charset=utf-8',
+                },
+              );
             }
             writer = newWriter;
             d422.otherDevice = false;
             d422.respondingConnection = newWriter;
             d422.respondingEpoch = 7;
-            return http.Response(jsonEncode({
-              'connection_id': newWriter, 'writer_epoch': 7,
-              'superseded_previous': true,
-            }), 200);
+            return http.Response(
+              jsonEncode({
+                'protocol': 3,
+                'connection_id': newWriter,
+                'writer_epoch': 7,
+                'superseded_previous': true,
+              }),
+              200,
+            );
           };
           await startGate.refreshNow();
           expect(registrations, isEmpty);
@@ -1865,7 +1883,11 @@ void main() {
           } else {
             expect(await startGate.requestTakeover(), isFalse);
             expect(registrations, [false]);
-            expect(await startGate.requestTakeover(expected: startGate.writerConflict), isTrue);
+            expect(
+              await startGate.requestTakeover(expected: startGate.writerConflict),
+              isTrue,
+              reason: startGate.notice,
+            );
             expect(registrations, [false, true]);
             expect(writer, newWriter);
             final ctx = (await store.activeContext())!;
@@ -3377,6 +3399,7 @@ void main() {
               d422.otherDevice = false;
               return http.Response(
                 jsonEncode({
+                  'protocol': 3,
                   'connection_id': connection,
                   'writer_epoch': epoch,
                   'superseded_previous': true,
@@ -4295,6 +4318,7 @@ void main() {
             d422.otherDevice = false;
             return http.Response(
               jsonEncode({
+                'protocol': 3,
                 'connection_id': newWriter,
                 'writer_epoch': 7,
                 'superseded_previous': true,
@@ -4307,7 +4331,7 @@ void main() {
           expect(
             await reopened.requestTakeover(),
             isTrue,
-            reason: reopened.state.state,
+            reason: '${reopened.state.state}: ${reopened.notice}',
           );
           expect(registrations, 1);
           expect(reopened.writerSuperseded, isFalse);

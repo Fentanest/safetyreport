@@ -211,9 +211,21 @@ class _TakeoverGate extends CommunityGate {
   _TakeoverGate() : super(auth: _RecoveryAuth(), appMode: () => 'standalone');
   int takeovers = 0;
   @override
-  Future<bool> requestTakeover({WriterConflict? expected}) async {
+  Future<WriterConflict?> prepareTakeoverTarget() async => const WriterConflict(
+    deviceLabel: '',
+    platform: '',
+    sourceApp: '',
+    createdAt: '',
+  );
+
+  @override
+  Future<TakeoverOutcome> requestTakeoverOutcome({
+    WriterConflict? expected,
+    Future<bool> Function()? confirmationCurrent,
+    Future<String?> Function(String?)? onBeforeSend,
+  }) async {
     takeovers++;
-    return true;
+    return TakeoverOutcome.succeeded;
   }
 }
 
@@ -447,6 +459,9 @@ void main() {
     final action = find.byKey(const Key('rebuildTakeover'));
     await tester.ensureVisible(action);
     await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(gate.takeovers, 0);
+    await tester.tap(find.text('옮기기'));
     await tester.pumpAndSettle();
     expect(gate.takeovers, 1);
     expect(rebuild.starts, 1);

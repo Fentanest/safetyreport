@@ -1,3 +1,4 @@
+import '../widgets/writer_reconnect_notice.dart' show confirmWriterTakeover;
 import '../community/v3/app_runtime.dart';
 import '../community/v3/client.dart';
 
@@ -1239,7 +1240,19 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
             ),
             const SizedBox(height: 8),
             FilledButton(
-              onPressed: () => gate.requestTakeover(),
+              onPressed: gate.takingOver
+                  ? null
+                  : () async {
+                      if (await confirmWriterTakeover(context, gate) == false &&
+                          context.mounted) {
+                        final notice = gate.notice;
+                        if (notice != null) {
+                          ScaffoldMessenger.of(
+                            context,
+                          ).showSnackBar(SnackBar(content: Text(notice)));
+                        }
+                      }
+                    },
               child: const Text('이 휴대폰으로 공유 옮기기'),
             ),
           ],

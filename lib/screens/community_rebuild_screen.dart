@@ -1,3 +1,4 @@
+import '../widgets/writer_reconnect_notice.dart' show confirmWriterTakeover;
 import '../widgets/sr_snack_bar.dart';
 import '../community/manifest_result.dart';
 
@@ -271,10 +272,15 @@ class _CommunityRebuildScreenState extends State<CommunityRebuildScreen>
 
   Future<void> _takeOverLocal() async {
     final gate = context.read<CommunityGate?>();
-    if (gate != null && await gate.requestTakeover()) {
-      if (mounted) await _retryLocal();
-    } else if (mounted) {
-      setState(() => _error = '이 휴대폰으로 공유를 옮기지 못했어요. 카카오 로그인과 공유 동의를 확인해 주세요.');
+    if (gate == null) return;
+    final moved = await confirmWriterTakeover(context, gate);
+    if (moved == true && mounted) {
+      await _retryLocal();
+    } else if (moved == false && mounted) {
+      setState(
+        () => _error =
+            gate.notice ?? '이 휴대폰으로 공유를 옮기지 못했어요. 카카오 로그인과 공유 동의를 확인해 주세요.',
+      );
     }
   }
 

@@ -69,6 +69,7 @@ void main() {
     config: testAuthConfig(),
     projectNamespace: () => u.kNs,
     auth: auth,
+    takeoverProofForTest: fakeTakeoverProof,
     store: store,
     accountClient: server.accountClient(),
     configStatus: () => 'ok',
@@ -107,8 +108,15 @@ void main() {
     });
     server = FakeAccountServer(
       status: () => statusJson()
+        ..['official_account'] = {
+          'dataset_key': datasetKeyForOfficialId('official-fixture'),
+        }
+        ..['active_writer'] = server.registerTakeovers.contains(true)
+            ? null
+            : {'target_token': takeoverFixtureTarget}
         ..['connection'] = {
           'connection_id': superseded ? 'old-connection' : 'conn-1',
+          'writer_epoch': superseded ? 2 : 3,
           'status': connectionSuspended
               ? 'suspended'
               : superseded
@@ -395,6 +403,11 @@ void main() {
     ));
     expect(find.text(WriterReconnectNotice.conflictMessage), findsOneWidget);
     await tester.tap(find.text(WriterReconnectNotice.switchButton));
+    await pumpUntil(
+      tester,
+      () => find.text('취소').evaluate().isNotEmpty,
+      reason: 'target confirmed',
+    );
     await tester.pumpAndSettle();
     expect(find.text('공유할 휴대폰 바꾸기'), findsOneWidget);
     await tester.tapAt(const Offset(1, 1));
@@ -452,6 +465,11 @@ void main() {
         final button = find.text(WriterReconnectNotice.button);
         await tester.ensureVisible(button);
         await tester.tap(button);
+        await pumpUntil(
+          tester,
+          () => find.text('취소').evaluate().isNotEmpty,
+          reason: 'target confirmed',
+        );
         await tester.pumpAndSettle();
         expect(
           find.textContaining('다시 연결하면 다른 휴대폰의 업로드가 멈춰요.'),
@@ -467,6 +485,11 @@ void main() {
         );
         if (surface != 'dashboard') continue;
         await tester.tap(button);
+        await pumpUntil(
+          tester,
+          () => find.text('취소').evaluate().isNotEmpty,
+          reason: 'target confirmed',
+        );
         await tester.pumpAndSettle();
         superseded = false;
         await tester.tap(find.text('다시 연결'));
