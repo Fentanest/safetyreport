@@ -7,6 +7,11 @@ import 'normal_observation.dart';
 import 'ownership_pending.dart';
 import 'persistence.dart';
 
+// Cheap metadata can advance more rows per round trip. Keep the expensive
+// JSON projection bounded independently at the original page size.
+const _metadataPageSize = 256;
+const _observationPageSize = 200;
+
 class NormalUploadBacklog {
   const NormalUploadBacklog({
     required this.owed,
@@ -67,7 +72,8 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
   String? oldest;
   while (true) {
     final rows = await db.rawQuery(
-      '''SELECT $normalObservationColumns,j.personal_save_state,j.blocked_reason
+      '''SELECT j.event_id,j.source_report_id,j.source_revision,j.captured_at,
+      j.personal_save_state,j.blocked_reason
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
       AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
       AND (? IS NULL OR EXISTS(SELECT 1 FROM meta cp JOIN source_journal witness
@@ -82,7 +88,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
         AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
         AND newer.source_revision>j.source_revision)
-      ORDER BY j.source_report_id COLLATE BINARY LIMIT 200''',
+      ORDER BY j.source_report_id COLLATE BINARY LIMIT $_metadataPageSize''',
       [
         namespace,
         local,
@@ -119,6 +125,8 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         if (oldest == null || captured.compareTo(oldest) < 0) oldest = captured;
       }
     }
+    // Yield between independent pages so delivery can acquire the same DB.
+    await Future<void>.delayed(Duration.zero);
   }
   return NormalUploadBacklog(
     owed: owed,
@@ -156,25 +164,44 @@ Future<Map<String, _Status>> _readStatusPage(
   ShareUploadScope scope,
   List<Map<String, Object?>> rows,
 ) async {
-  final saved = rows.where(
-    (row) =>
-        row['personal_save_state'] == 'saved' && row['blocked_reason'] == null,
-  );
   final obligation = normalObligationScope(scope);
-  final entries = [for (final row in saved) _StatusEntry(row, obligation)];
+  final candidates = [
+    for (final row in rows)
+      if (row['personal_save_state'] == 'saved' && row['blocked_reason'] == null)
+        (
+          event: row['event_id'],
+          source: row['source_report_id'] as String,
+          pointer: _completionPointer(obligation, row['source_report_id'] as String),
+        ),
+  ];
   final cache = await sql.readStatusRows(
     payloadKeys: {
-      for (final entry in entries) ...[
-        entry.pointerKey,
-        if (entry.observation != null) ...[
-          'head:${entry.source}',
-          'rev:${entry.source}',
-        ],
+      for (final candidate in candidates) ...[
+        candidate.pointer,
+        'head:${candidate.source}',
+        'rev:${candidate.source}',
       ],
     },
   );
+  // A row without either a head or a completion pointer is pending. Keep
+  // its journal body off this read path.
+  final evidenced = [
+    for (final candidate in candidates)
+      if (cache.containsKey(candidate.pointer) ||
+          cache.containsKey('head:${candidate.source}'))
+        candidate.event,
+  ];
+  final details = <Map<String, Object?>>[];
+  for (var i = 0; i < evidenced.length; i += _observationPageSize) {
+    details.addAll(await readNormalObservationsById(
+      sql.db,
+      evidenced.skip(i).take(_observationPageSize).toList(),
+    ));
+  }
+  final entries = [for (final row in details) _StatusEntry(row, obligation)];
   final eventIds = <String>{};
   for (final entry in entries) {
+    if (entry.observation == null) continue;
     final id = _eventId(cache['head:${entry.source}']);
     if (id != null) {
       entry.eventId = id;
@@ -296,12 +323,14 @@ Future<Map<String, _Status>> _readStatusPage(
   return result;
 }
 
+String _completionPointer(String obligation, String source) =>
+    'completion_ref:$obligation:${v3SourceKey(source)}';
+
 class _StatusEntry {
   _StatusEntry(this.row, String obligation)
     : source = row['source_report_id'] as String,
       observation = NormalObservation.tryRead(row),
-      pointerKey =
-          'completion_ref:$obligation:${v3SourceKey(row['source_report_id'] as String)}';
+      pointerKey = _completionPointer(obligation, row['source_report_id'] as String);
 
   final Map<String, Object?> row;
   final String source, pointerKey;

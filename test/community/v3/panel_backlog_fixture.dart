@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:safetyreport/community/capture/raw_ingest.dart' show rawCanonicalHash;
 import 'package:safetyreport/community/v3/wire.dart';
 
 import 'normal_source_fixture.dart';
@@ -11,12 +12,19 @@ Future<void> seedPanelBacklog(
   int count, {
   int offset = 0,
   bool includeAwaiting = true,
+  int? realisticCompletedCount,
 }) async {
   final db = fixture.store.db.batch();
   const raw = 'a', supplement = 'b';
-  final rawSha = raw * 64, supplementSha = supplement * 64;
+  final rawSha = raw * 64;
+  final realistic = realisticCompletedCount != null;
+  final detail = {
+    'result': List.filled(90, '공유 패널용 합성 답변입니다.\n후속 처리 내용입니다.').join(),
+  };
+  final journalSupplementSha = realistic ? rawCanonicalHash(detail) : supplement * 64;
+  final supplementSha = realistic ? v3Hash(detail) : journalSupplementSha;
   for (var i = offset; i < offset + count; i++) {
-    final type = i % 6;
+    final type = realistic ? (i - offset < realisticCompletedCount ? 0 : 3) : i % 6;
     final source = 'panel-${i.toString().padLeft(5, '0')}';
     final origin = 'panel-journal-$i', eventId = 'panel-event-$i';
     final revision = 10000 + i, receiptId = 'panel-receipt-$i';
@@ -37,9 +45,13 @@ Future<void> seedPanelBacklog(
         'payload_json': '{}',
         'payload_sha256': rawSha,
         'raw_event_json': jsonEncode({
-          'compact': true,
-          'raw': {'sha256': rawSha},
-          'supplement_sha256': supplementSha,
+          'compact': !realistic,
+          'raw': {
+            'sha256': rawSha,
+            if (realistic) ...{'fetched_at': '2026-11-20T12:00:00.000Z', 'source': 'crawl'},
+          },
+          'supplement_sha256': journalSupplementSha,
+          if (realistic) 'supplement': detail,
         }),
         'eligible': 1,
         'personal_save_state': type == 5 && includeAwaiting
@@ -81,7 +93,7 @@ Future<void> seedPanelBacklog(
       'journal_event_id': origin,
       'journal_revision': revision,
       'raw_sha256': rawSha,
-      'supplement_sha256': supplementSha,
+      'supplement_sha256': journalSupplementSha,
       'source_revision': 1,
     });
     state('tracking:$eventId', {
@@ -97,6 +109,7 @@ Future<void> seedPanelBacklog(
       'head_namespace': '',
       'request_id': eventId,
       'request_digest': rawSha,
+      if (realistic) 'finalized_at_ms': 1795176000000 + i,
       if (type == 2)
         'disposition': 'serverSuperseded'
       else

@@ -267,8 +267,7 @@ Map<String, Object?> normalCaptureLinkObservationFields(
 const _journalRaw =
     "(CASE WHEN json_valid(j.raw_event_json) THEN j.raw_event_json END)";
 const _journalRawSha = "json_extract($_journalRaw,'\$.raw.sha256')";
-const _journalSupplementSha =
-    "json_extract($_journalRaw,'\$.supplement_sha256')";
+const _journalSupplementSha = "json_extract($_journalRaw,'\$.supplement_sha256')";
 const _journalSupplement = "json_extract($_journalRaw,'\$.supplement')";
 // A JSON-encoded supplement only needs transcoding if it contains an escaped
 // control character. False positives (a literal backslash) keep their digest.
@@ -380,15 +379,40 @@ Future<String?> normalSupersededEventForObservation(
   return id;
 }
 
-const normalObservationColumns =
-    '''j.event_id,j.source_report_id,j.source_revision,
-  j.captured_at,j.capture_trigger,j.payload_sha256,j.connection_id,j.consent_grant_id,j.writer_epoch,
-  json_type($_journalRaw,'\$.compact') raw_compact_type,
-  $_journalRawSha raw_sha256,
-  json_extract($_journalRaw,'\$.raw.fetched_at') raw_fetched_at,
-  json_extract($_journalRaw,'\$.raw.source') raw_source,
-  $_journalSupplementSha supplement_sha256,
-  CASE WHEN $normalJournalMayNeedWireHash THEN $_journalSupplement END supplement_json''';
+const _observationMetadata = '''j.event_id,j.source_report_id,j.source_revision,
+  j.captured_at,j.capture_trigger,j.payload_sha256,j.connection_id,j.consent_grant_id,j.writer_epoch''';
+
+String _observationColumns(String raw) {
+  final supplement = "json_extract($raw,'\$.supplement')";
+  return '''$_observationMetadata,
+    json_type($raw,'\$.compact') raw_compact_type,
+    json_extract($raw,'\$.raw.sha256') raw_sha256,
+    json_extract($raw,'\$.raw.fetched_at') raw_fetched_at,
+    json_extract($raw,'\$.raw.source') raw_source,
+    json_extract($raw,'\$.supplement_sha256') supplement_sha256,
+    CASE WHEN $supplement GLOB '*'||char(92)||'[btnfru]*'
+      THEN $supplement END supplement_json''';
+}
+
+final normalObservationColumns = _observationColumns(_journalRaw);
+
+/// For a status page, only journal IDs with existing evidence need parsing.
+/// Materialization guarantees that JSON validity is evaluated once per row.
+Future<List<Map<String, Object?>>> readNormalObservationsById(
+  DatabaseExecutor db,
+  List<Object?> eventIds,
+) async {
+  if (eventIds.isEmpty) return const [];
+  final slots = List.filled(eventIds.length, '?').join(',');
+  return db.rawQuery(
+    '''WITH validated AS MATERIALIZED (
+      SELECT $_observationMetadata, $_journalRaw AS valid_raw
+      FROM source_journal j WHERE j.event_id IN ($slots)
+    )
+    SELECT ${_observationColumns('j.valid_raw')} FROM validated j''',
+    eventIds,
+  );
+}
 
 Future<Map<String, Object?>?> readNormalJournalRow(
   DatabaseExecutor db,
