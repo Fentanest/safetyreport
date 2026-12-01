@@ -145,7 +145,10 @@ Future<DateTime?> activeUploadLeaseUntil(
   DatabaseExecutor? executor,
 }) async {
   final lease = await store.leaseRow('upload', executor);
-  final until = DateTime.tryParse(lease?['until'] as String? ?? '');
+  if (lease == null || store.isLeaseOwnerDead(lease['owner'] as String)) {
+    return null;
+  }
+  final until = DateTime.tryParse(lease['until'] as String);
   return until != null && until.isAfter(now) ? until : null;
 }
 

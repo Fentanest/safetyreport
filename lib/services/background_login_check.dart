@@ -49,6 +49,7 @@ import '../community/auth/auth_control_adapters.dart'
 import '../community/auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../community/auth/background_upload_authority.dart';
+export '../community/auth/background_upload_authority.dart' show HeadlessStatusAge;
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
 import '../models/app_mode.dart';
@@ -248,7 +249,7 @@ Future<String> _dispatchFixedBackgroundTask(
     }
     final store = await openCommunityStoreForBackground();
     if (store == null) return 'deferred';
-    final outcome = await _installBackgroundSharing(store, prefs);
+    final outcome = await installBackgroundSharing(store, prefs);
     switch (outcome) {
       case HeadlessSharingOutcome.notSelected:
       case HeadlessSharingOutcome.installedInactive:
@@ -691,7 +692,7 @@ Future<SharingStatusService?> _ensureBackgroundSharing(
   if (installed != null && verified == null) return installed;
   // 설치 함수는 판정 실패·서버 장애를 typed outcome(failed)으로 돌려준다. 그 밖의
   // 예기치 못한 예외는 null(다음 기회)로 바꾸지 않고 위로 올린다.
-  final outcome = await _installBackgroundSharing(
+  final outcome = await installBackgroundSharing(
     store,
     prefs,
     verified: verified,
@@ -711,37 +712,21 @@ Future<SharingStatusService?> _ensureBackgroundSharing(
   }
 }
 
-/// Age at observation plus elapsed monotonic time bounds the use of a
-/// publication even if the device's wall clock moves backwards.
 @visibleForTesting
-final class HeadlessStatusAge {
-  HeadlessStatusAge(this.verifiedAt, DateTime observedAt, {
-    Duration Function()? elapsed,
-  }) : initialAge = observedAt.difference(DateTime.fromMillisecondsSinceEpoch(verifiedAt)) {
-    final watch = Stopwatch()..start();
-    _elapsed = elapsed ?? () => watch.elapsed;
-  }
-  final int verifiedAt;
-  final Duration initialAge;
-  late final Duration Function() _elapsed;
-
-  bool isFresh(DateTime now, Duration maxAge) =>
-      initialAge >= Duration.zero &&
-      initialAge + _elapsed() <= maxAge &&
-      withinSuccessfulCheck(verifiedAt, now, maxAge);
-}
-
-Future<HeadlessSharingOutcome> _installBackgroundSharing(
+Future<HeadlessSharingOutcome> installBackgroundSharing(
   CommunityStore store,
   SharedPreferences prefs, {
   HeadlessGate? verified,
+  DateTime Function() clock = DateTime.now,
 }) async {
   final precheck = backgroundPrecheckSharing(store: store);
   if (!await precheck.mayQueryServer()) {
     return HeadlessSharingOutcome.notSelected;
   }
   final evidence = AccessEvidence(store, prefs);
-  var pinned = await evidence.readUploadStatus(DateTime.now());
+  Future<BackgroundUploadStatus?> readStatus() =>
+      BackgroundUploadStatus.read(evidence, clock());
+  var pinned = await readStatus();
   // A status worker can publish evidence before upload authority is adopted.
   // Bind that evidence to the handoff without using it as upload freshness.
   final statusAttempt = verified == HeadlessGate.ok && pinned == null
@@ -752,24 +737,18 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
   final statusGeneration = statusProof?['status_verification'];
   final statusAt = statusProof?['last_success_at'];
   final statusAge = statusAt is int
-      ? HeadlessStatusAge(statusAt, DateTime.now())
+      ? HeadlessStatusAge(statusAt, clock())
       : null;
-  HeadlessStatusAge? age;
-  void remember(({String generation, String proof, int verifiedAt})? current) {
-    pinned = current;
-    age = current == null ? null : HeadlessStatusAge(current.verifiedAt, DateTime.now());
-  }
-  remember(pinned);
   Future<HeadlessGate> refreshStatus() => refreshGateHeadless(
     store, prefs: prefs, sharing: precheck, avoidActiveUpload: true,
   );
   var verdict = verified;
   if (verdict == null) {
-    if (age?.isFresh(DateTime.now(), const Duration(seconds: 35)) == true) {
+    if (pinned?.age.isFresh(clock(), const Duration(seconds: 35)) == true) {
       verdict = HeadlessGate.ok;
     } else {
       verdict = await refreshStatus();
-      remember(await evidence.readUploadStatus(DateTime.now()));
+      pinned = await readStatus();
     }
   }
 
@@ -784,15 +763,24 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
     final inUnit = AuthExecutionContext.current != null ||
         CloudAvailability.operationWriteExecutor != null ||
         SharingStatusService.insideUploadLease;
-    final now = DateTime.now();
-    final current = await evidence.readUploadStatus(now);
-    if (verdict == HeadlessGate.ok && current != null) {
-      if (current != pinned && refresh && !inUnit &&
-          withinSuccessfulCheck(current.verifiedAt, DateTime.now(), maxAge)) {
-        StatusReadCache.shared.invalidate();
-        remember(current);
+    final current = await readStatus();
+    final now = clock();
+    final previous = pinned;
+    final scopeChanged =
+        current != null && previous != null && !current.sameScope(previous);
+    if (verdict == HeadlessGate.ok &&
+        current != null &&
+        previous != null &&
+        !scopeChanged &&
+        current.age.isFresh(now, maxAge)) {
+      if (current.samePublication(previous) &&
+          previous.age.isFresh(now, maxAge)) {
+        return _backgroundSharingVerdict(HeadlessGate.ok);
       }
-      if (current == pinned && age?.isFresh(DateTime.now(), maxAge) == true) {
+      if (current.advances(previous) &&
+          previous.age.isFresh(now, communityGateFreshMaxAge)) {
+        StatusReadCache.shared.invalidate();
+        pinned = current;
         return _backgroundSharingVerdict(HeadlessGate.ok);
       }
     }
@@ -823,13 +811,20 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
       );
     }
     if (inUnit) throw const AuthFreshSharingRequired();
-    if (!refresh) return _backgroundSharingVerdict(HeadlessGate.transient);
+    if (!refresh || scopeChanged) {
+      return _backgroundSharingVerdict(HeadlessGate.transient);
+    }
     final refreshed = await refreshStatus();
     verdict = refreshed;
-    remember(await evidence.readUploadStatus(DateTime.now()));
-    if (refreshed == HeadlessGate.ok &&
-        age?.isFresh(DateTime.now(), maxAge) != true) {
-      return _backgroundSharingVerdict(HeadlessGate.transient);
+    if (refreshed == HeadlessGate.ok) {
+      final published = await readStatus();
+      if (published == null ||
+          !published.age.isFresh(clock(), maxAge) ||
+          (previous != null &&
+              (!published.sameScope(previous) || !published.advances(previous)))) {
+        return _backgroundSharingVerdict(HeadlessGate.transient);
+      }
+      pinned = published;
     }
     return _backgroundSharingVerdict(refreshed);
   }

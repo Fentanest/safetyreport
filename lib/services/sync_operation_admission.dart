@@ -1,11 +1,14 @@
 import '../community/auth/fence_facts.dart';
 import 'dart:async';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
 import '../community/ownership/admission.dart';
 import '../community/auth/authorized_sql.dart' show AuthSessionReader;
 import '../community/auth/auth_commit_fence.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import '../community/community_store.dart';
+import '../community/lease_liveness.dart';
 import 'package:sqflite/sqflite.dart';
 
 part 'account_change_guard.dart';
@@ -24,7 +27,13 @@ class SyncAdmissionDenied implements Exception {
 }
 
 class _SyncOwner {
-  final leaseId = newUuidV4();
+  _SyncOwner({this.shortSql = false});
+
+  final leaseId = LeaseLiveness.system.mint();
+  final bool shortSql;
+  String get leaseKind => '$leaseId:${shortSql ? 'sql' : 'sync'}';
+  final done = Completer<void>();
+  final completionWaiters = <SendPort>[];
   bool lost = false;
   bool ownershipStopRequested = false;
   String generation = '0';
@@ -200,27 +209,23 @@ bool personalDenialStops(String? reason) {
 /// Manual sync and inbox drain share an owner. A drain may call its fallback
 /// inside the same zone without acquiring its own admission twice.
 class SyncOperationAdmission {
-  /// 동기화 잠금(`personal_sync` lease) 유효 시간. 1분마다 연장한다. 동기화 중 앱이 강제 종료되면 이 시간이 지나야
-  /// 다음 동기화가 시작된다 — 2026-10-25 사용자 결정으로 10분 → 5분.
+  /// 동기화 잠금 유효 시간. 1분마다 연장하고 죽은 것으로 확인한 소유자의 잠금은 넘겨받는다.
   static const leaseDuration = Duration(minutes: 5);
+  static const _sqlHandoffLimit = Duration(milliseconds: 250);
+  static const _leaseKindKey = 'personal_sync_kind';
 
-  /// 다른 작업이 동기화 잠금을 쥐고 있을 때 남은 시간(없으면 null). 이 앱 프로세스에서 동기화가 돌고 있으면
-  /// 실제로 진행 중이므로 null 이다. 그 밖에는 다른 isolate 의 동기화도 1분마다 연장하므로 '진행 중'과
-  /// '비정상 종료 뒤 남은 잠금'을 구분할 수 없다 — 안내는 남은 시간 기준으로 한다.
+  /// 이 실행부에서 진행 중이거나 유효한 잠금이 없으면 null이다.
   static Future<Duration?> busyRemaining({
     Future<CommunityStore> Function()? openStore,
   }) async {
     if (_owner != null) return null;
     try {
       final store = await (openStore?.call() ?? CommunityStore.open());
-      final rows = await store.db.query(
-        'leases',
-        columns: ['until'],
-        where: 'name=?',
-        whereArgs: ['personal_sync'],
-      );
-      if (rows.isEmpty) return null;
-      final until = DateTime.tryParse(rows.first['until'] as String? ?? '');
+      final lease = await store.leaseRow('personal_sync');
+      if (lease == null || store.isLeaseOwnerDead(lease['owner'] as String)) {
+        return null;
+      }
+      final until = DateTime.tryParse(lease['until'] as String);
       if (until == null) return null;
       final left = until.difference(DateTime.now());
       return left > Duration.zero ? left : null;
@@ -228,6 +233,93 @@ class SyncOperationAdmission {
       return null;
     }
   }
+
+  static String _completionPort(String owner) => 'personal_sync.done:$owner';
+  // Keep the endpoint available after a lease ends. An already-sent request
+  // still needs its reply even if release removed the name in the meantime.
+  static final _sqlCompletions = RawReceivePort((Object? message) {
+    if (message case (String leaseId, SendPort reply)) {
+      final holder = _owner;
+      if (holder != null && holder.leaseId == leaseId) {
+        holder.completionWaiters.add(reply);
+      } else {
+        reply.send(true);
+      }
+    }
+  })..keepIsolateAlive = false;
+
+  static Future<bool> _awaitLocalSql(_SyncOwner holder, Stopwatch wait) async {
+    if (!holder.shortSql) return false;
+    wait.start();
+    final remaining = _sqlHandoffLimit - wait.elapsed;
+    if (remaining <= Duration.zero) return false;
+    return holder.done.future
+        .then((_) => true)
+        .timeout(remaining, onTimeout: () => false);
+  }
+
+  static Future<bool> _acquire(
+    CommunityStore store,
+    _SyncOwner owner, {
+    required Stopwatch? handoff,
+    required Future<void> Function(Transaction) pin,
+  }) async {
+    String? missingPort;
+    while (true) {
+      final result = await store.transaction((tx) async {
+        if (await store.acquireLease(
+          'personal_sync',
+          owner.leaseId,
+          leaseDuration,
+          executor: tx,
+        )) {
+          await store.setMeta(_leaseKindKey, owner.leaseKind, tx);
+          await pin(tx);
+          return (acquired: true, shortOwner: null);
+        }
+        if (handoff == null) return (acquired: false, shortOwner: null);
+        final lease = (await store.leaseRow('personal_sync', tx))!;
+        final blockedBy = lease['owner'] as String;
+        final kind = await store.meta(_leaseKindKey, tx);
+        return (
+          acquired: false,
+          shortOwner: kind == '$blockedBy:sql' ? blockedBy : null,
+        );
+      });
+      if (result.acquired) return true;
+      final shortOwner = result.shortOwner;
+      if (handoff == null || shortOwner == null) return false;
+      handoff.start();
+      final remaining = _sqlHandoffLimit - handoff.elapsed;
+      if (remaining <= Duration.zero) return false;
+      final port = IsolateNameServer.lookupPortByName(
+        _completionPort(shortOwner),
+      );
+      if (port == null) {
+        // Release can commit between the SQL snapshot and the port lookup.
+        if (missingPort == shortOwner) return false;
+        missingPort = shortOwner;
+        continue;
+      }
+      final reply = ReceivePort();
+      final completed = await Future<void>.sync(
+        () => port.send((shortOwner, reply.sendPort)),
+      )
+          .then((_) => reply.first.timeout(remaining, onTimeout: () => false))
+          .whenComplete(reply.close);
+      if (completed != true) return false;
+    }
+  }
+
+  static Future<void> _release(CommunityStore store, _SyncOwner owner) =>
+      store.transaction((tx) async {
+        await store.releaseLease('personal_sync', owner.leaseId, tx);
+        await tx.delete(
+          'meta',
+          where: 'key=? AND value=?',
+          whereArgs: [_leaseKindKey, owner.leaseKind],
+        );
+      });
 
   /// 동기화를 시작하지 못했을 때 사용자에게 보일 안내. 남은 시간을 분 단위로 올림해 알린다.
   static String busyMessage(Duration? remaining) {
@@ -404,13 +496,20 @@ class SyncOperationAdmission {
     Future<CommunityStore> Function()? openStore,
     Duration heartbeatInterval = const Duration(minutes: 1),
   }) async {
-    if (_owner != null) return busy;
+    final handoff = Stopwatch();
+    while (_owner != null) {
+      if (identical(Zone.current[_ownerKey], _owner) ||
+          !await _awaitLocalSql(_owner!, handoff)) {
+        return busy;
+      }
+    }
     final owner = _SyncOwner();
     _owner = owner;
     CommunityStore? store;
     Timer? heartbeat;
     AccountChangeGuard? guard;
     Object? failure;
+    var acquired = false;
     try {
       await refreshScope();
       checkMemory();
@@ -419,31 +518,20 @@ class SyncOperationAdmission {
       guard = AccountChangeGuard._(owner, refreshScope, checkMemory);
       // Acquire the token and pin its generation/context in one transaction.
       // Otherwise a cancellation between acquire and snapshot could be adopted.
-      final acquired = await store.transaction((tx) async {
-        checkMemory();
-        final now = DateTime.now();
-        final leases = await tx.query(
-          'leases',
-          where: 'name=?',
-          whereArgs: ['personal_sync'],
-        );
-        if (leases.isNotEmpty &&
-            leases.single['owner'] != owner.leaseId &&
-            (leases.single['until'] as String).compareTo(isoUtc(now)) > 0) {
-          return false;
-        }
-        await tx.insert('leases', {
-          'name': 'personal_sync',
-          'owner': owner.leaseId,
-          'until': isoUtc(now.add(leaseDuration)),
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-        owner.generation = await store!.meta('work_generation', tx) ?? '0';
-        final rows = await tx.query('context', where: 'id=1');
-        guard!._context = rows.isEmpty ? null : Map.of(rows.single);
-        guard._dataset = await store!.meta('local_dataset_id', tx) ?? '';
-        checkMemory();
-        return true;
-      });
+      final opened = store;
+      acquired = await _acquire(
+        opened,
+        owner,
+        handoff: handoff,
+        pin: (tx) async {
+          checkMemory();
+          owner.generation = await opened.meta('work_generation', tx) ?? '0';
+          final rows = await tx.query('context', where: 'id=1');
+          guard!._context = rows.isEmpty ? null : Map.of(rows.single);
+          guard._dataset = await opened.meta('local_dataset_id', tx) ?? '';
+          checkMemory();
+        },
+      );
       if (!acquired) return busy;
       var renewing = false;
       final ownedStore = store;
@@ -476,8 +564,8 @@ class SyncOperationAdmission {
       heartbeat?.cancel();
       if (guard != null) guard._ended = true;
       try {
-        if (store != null) {
-          await store.releaseLease('personal_sync', owner.leaseId);
+        if (acquired) {
+          await _release(store!, owner);
         }
       } catch (_) {
         if (failure == null) rethrow;
@@ -487,6 +575,8 @@ class SyncOperationAdmission {
     }
   }
 
+  /// Shared admission normally protects one short local write. A legacy
+  /// upload can hold it across network work and must use `shortSql: false`.
   static Future<T> run<T>(
     Future<T> Function() body,
     T busy, {
@@ -494,10 +584,12 @@ class SyncOperationAdmission {
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
+    bool shortSql = true,
   }) => _run(
     body,
     busy,
     personalOnly: false,
+    shortSql: shortSql,
     openStore: openStore,
     stopRequested: stopRequested,
     validateScope: validateScope,
@@ -529,19 +621,21 @@ class SyncOperationAdmission {
     Future<T> Function() body,
     T busy, {
     required bool personalOnly,
+    bool shortSql = false,
     Future<CommunityStore> Function()? openStore,
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
   }) async {
-    if (_owner != null) {
+    final handoff = personalOnly ? Stopwatch() : null;
+    while (_owner != null) {
       if (identical(Zone.current[_ownerKey], _owner)) {
         await checkOwnership();
         return body();
       }
-      return busy;
+      if (handoff == null || !await _awaitLocalSql(_owner!, handoff)) return busy;
     }
-    final owner = _SyncOwner()
+    final owner = _SyncOwner(shortSql: shortSql)
       ..validateScope = validateScope
       ..onProgress = onProgress
       ..personalOnly = personalOnly
@@ -551,6 +645,8 @@ class SyncOperationAdmission {
     _owner = owner;
     CommunityStore? store;
     Timer? heartbeat;
+    var completionRegistered = false;
+    var acquired = false;
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
@@ -564,18 +660,28 @@ class SyncOperationAdmission {
       if (!personalOnly && await _ownershipBlocked(store)) {
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
-      owner.generation = await store.meta('work_generation') ?? '0';
-      owner.accessRevision =
-          await store.meta('access_denial_revision_v1') ?? '0';
-      owner.context = await store.activeContext();
-      if (!await store.acquireLease(
-        'personal_sync',
-        owner.leaseId,
-        leaseDuration,
-      )) {
-        return busy;
+      if (shortSql) {
+        completionRegistered = IsolateNameServer.registerPortWithName(
+          _sqlCompletions.sendPort,
+          _completionPort(owner.leaseId),
+        );
+        if (!completionRegistered) {
+          throw StateError('sync_completion_port_in_use');
+        }
       }
       final ownedStore = store;
+      acquired = await _acquire(
+        ownedStore,
+        owner,
+        handoff: handoff,
+        pin: (tx) async {
+          owner.generation = await ownedStore.meta('work_generation', tx) ?? '0';
+          owner.accessRevision =
+              await ownedStore.meta('access_denial_revision_v1', tx) ?? '0';
+          owner.context = await ownedStore.activeContext(tx);
+        },
+      );
+      if (!acquired) return busy;
       heartbeat = Timer.periodic(const Duration(minutes: 1), (_) async {
         try {
           if (!await ownedStore.renewLease(
@@ -601,11 +707,18 @@ class SyncOperationAdmission {
         // 참가 실패는 uploader의 보존/대기 결과로 이미 전달됐다.
       }
       try {
-        if (store != null) {
-          await store.releaseLease('personal_sync', owner.leaseId);
+        if (acquired) {
+          await _release(store!, owner);
         }
       } finally {
         if (identical(_owner, owner)) _owner = null;
+        owner.done.complete();
+        if (completionRegistered) {
+          IsolateNameServer.removePortNameMapping(_completionPort(owner.leaseId));
+          for (final waiter in owner.completionWaiters) {
+            waiter.send(true);
+          }
+        }
       }
     }
   }

@@ -239,7 +239,8 @@ class NormalProductAuthority {
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
-            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
+            !store.isLeaseOwnerDead(lease['owner'] as String)) {
           throw _admissionBusy();
         }
       }
@@ -346,7 +347,8 @@ class NormalProductAuthority {
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
-            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0) {
+            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
+            !store.isLeaseOwnerDead(lease['owner'] as String)) {
           throw _admissionBusy();
         }
       }
@@ -707,6 +709,7 @@ class LegacyProductAuthority {
         },
         null,
         openStore: () async => store,
+        shortSql: false,
       );
       if (result == null) {
         throw const V3Failure('legacy_admission_busy', retryable: true);

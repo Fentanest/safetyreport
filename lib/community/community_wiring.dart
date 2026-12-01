@@ -18,6 +18,7 @@ import 'sharing/sharing_recovery.dart';
 import 'consent_catchup.dart';
 import 'auth/auth_control_sharing.dart';
 import 'manifest_result.dart';
+import 'lease_liveness.dart';
 import 'soft_reset.dart';
 import '../services/maintenance_service.dart';
 // T5(게이트·초기화) ↔ T6(capture·업로드) 연결 (통합, `contracts/community-ingest/interfaces.md`).
@@ -555,7 +556,7 @@ class CommunityWiring {
           supabaseUrl: config.supabaseUrl,
           publishableKey: config.publishableKey,
         );
-    final owner = 'manifest:${newUuidV4()}';
+    final owner = LeaseLiveness.system.mint();
     if (!await store.acquireLease(
       'upload',
       owner,

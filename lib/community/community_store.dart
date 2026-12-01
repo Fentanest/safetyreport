@@ -3,6 +3,7 @@ import 'backfill_store.dart' show backfillSchema;
 import 'creation_scope.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'creation_scope_record.dart';
+import 'lease_liveness.dart';
 // 커뮤니티 공유용 로컬 저장소 `community.db` (contracts/community-ingest/local-store.md).
 //
 // 개인 DB와 별도 파일이다. 일반 DB 백업·복원·clearAll은 이 파일을 건드리지 않는다.
@@ -176,14 +177,24 @@ String newUuidV4([Random? random]) {
 }
 
 class CommunityStore {
-  CommunityStore._(this.db, this.path, {this.creationScopeRoot});
+  CommunityStore._(
+    this.db,
+    this.path, {
+    this.creationScopeRoot,
+    LeaseLiveness? liveness,
+  }) : _liveness = liveness ?? LeaseLiveness.system;
 
   /// Borrow an existing connection for SQL helpers. No open/migration, UUID,
   /// session or permission is created; the caller retains connection ownership.
-  factory CommunityStore.attached(Database db) => CommunityStore._(db, db.path);
+  factory CommunityStore.attached(Database db, {LeaseLiveness? liveness}) =>
+      CommunityStore._(db, db.path, liveness: liveness);
 
   final Database db;
   final String path;
+  final LeaseLiveness _liveness;
+
+  bool isLeaseOwnerDead(String owner) =>
+      _liveness.judge(owner) == LeaseOwnerLiveness.dead;
 
   /// The creation-scope root this store was opened with (tests pass an explicit root; the product uses the
   /// platform's confirmed root, null here). The first bind reads this store's creation record under the same
@@ -791,13 +802,17 @@ class CommunityStore {
     Transaction? executor,
   }) => transaction((tx) async {
     final now = DateTime.now();
+    // Status probes already use CloudAvailability's own liveness source.
+    final recoverDeadOwner = name == 'upload' || name == 'personal_sync';
     final rows = await tx.rawQuery(
       'SELECT owner, until FROM leases WHERE name=?',
       [name],
     );
     if (rows.isNotEmpty &&
         rows.first['owner'] != owner &&
-        (rows.first['until'] as String).compareTo(isoUtc(now)) > 0) {
+        (rows.first['until'] as String).compareTo(isoUtc(now)) > 0 &&
+        !(recoverDeadOwner &&
+            isLeaseOwnerDead(rows.first['owner'] as String))) {
       return false;
     }
     await tx.insert('leases', {
