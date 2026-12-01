@@ -1,3 +1,5 @@
+import 'reconfirmation/cloud_writer_recovery.dart'
+    show readOfficialSaveCandidate;
 import 'reconfirmation/official_account_reconfirmation.dart';
 import 'reconfirmation/reconfirmation_execution.dart';
 import 'reconfirmation/reconfirmation_record.dart';
@@ -118,8 +120,16 @@ class CommunityWiring {
     bool current() => identical(gate, currentGate) && currentGate.appMode == 'standalone';
     try {
       if (!await hasReconfirmedAccess(store, record, auth: auth)) {
-        if (await readRetainedWriterReconnect(store, record, auth: auth) != null) {
-          return const ReconfirmationResult(ReconfirmationOutcome.pending).report(stage);
+        if (await readRetainedWriterReconnect(store, record, auth: auth) !=
+                null ||
+            await readOfficialSaveCandidate(
+                  store,
+                  auth: auth,
+                  record: record,
+                ) !=
+                null) {
+          return const ReconfirmationResult(ReconfirmationOutcome.pending)
+              .report(stage);
         }
         final scope = await ReconfirmationExecution.open(
           shared: store.path, scopeRoot: store.creationScopeRoot, record: record,

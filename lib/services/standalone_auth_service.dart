@@ -158,6 +158,7 @@ class StandaloneAuthService {
   static const sessionStorageKey = 'official_session_v1';
   static const nativeSessionStorageKey = 'official_app_session_v1';
   static const _credentialRevisionKey = 'official_credential_revision_v1';
+  static const _sameAccountSaveKey = 'community_same_official_save_v1';
   static const _rejectedScopeKey = 'official_rejected_scope_v1';
   static const _manualFailureKey = 'official_manual_login_failure_v1';
   static const _sessionEpochKey = AppPrefsKeys.officialSessionEpoch;
@@ -241,13 +242,34 @@ class StandaloneAuthService {
     _activeClients.clear();
   }
 
+  static String? _manualCredentialRevision;
+
+  /// Secure credential revision from the completed manual login.
+  static Future<String?> manualSaveRevision({
+    required bool fromThisProcess,
+  }) async {
+    final revision = await _readAuthMetadata(_credentialRevisionKey);
+    return !fromThisProcess || revision == _manualCredentialRevision
+        ? revision
+        : null;
+  }
+
+  static Future<String?> readSameAccountSaveReceipt() =>
+      _secureStorage.read(key: _sameAccountSaveKey);
+
+  static Future<void> writeSameAccountSaveReceipt(String receipt) =>
+      _secureStorage.write(key: _sameAccountSaveKey, value: receipt);
+
   static Future<String> login(
     String username,
     String password, {
     bool saveCredentials = true,
   }) async {
     requireProductionSource();
-    if (saveCredentials) invalidateOperations();
+    if (saveCredentials) {
+      _manualCredentialRevision = null;
+      invalidateOperations();
+    }
     final generation = _credentialGeneration;
     try {
       return await _login(username, password, saveCredentials, generation);
@@ -484,6 +506,8 @@ class StandaloneAuthService {
 
       // 재로그인용 비밀번호 저장 (secure storage)
       if (saveCredentials) {
+        final revision =
+            '${DateTime.now().microsecondsSinceEpoch}:${Random.secure().nextInt(1 << 32)}';
         await _writeCredentials(() async {
           checkCurrent();
           await _secureStorage.write(key: _securePasswordKey, value: password);
@@ -492,8 +516,7 @@ class StandaloneAuthService {
           checkCurrent();
           await _secureStorage.write(
             key: _credentialRevisionKey,
-            value:
-                '${DateTime.now().microsecondsSinceEpoch}:${Random.secure().nextInt(1 << 32)}',
+            value: revision,
           );
         });
         // 사용자가 직접 로그인에 성공하면 이전 실패 기록·경고는 해소된 것이다.
@@ -502,6 +525,8 @@ class StandaloneAuthService {
           generation: generation,
           manual: true,
         );
+        checkCurrent();
+        _manualCredentialRevision = revision;
       }
 
       return token;
@@ -979,6 +1004,7 @@ class StandaloneAuthService {
       await prefs.remove(AppPrefsKeys.standaloneAuthLastOutcome);
       await prefs.remove(AppPrefsKeys.standaloneAuthLastMessage);
       await _secureStorage.delete(key: _credentialRevisionKey);
+      await _secureStorage.delete(key: _sameAccountSaveKey);
       await _deleteAuthMetadata(_rejectedScopeKey);
       await _deleteAuthMetadata(_manualFailureKey);
       status.value = null;

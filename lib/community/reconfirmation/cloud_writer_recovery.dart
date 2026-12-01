@@ -14,6 +14,7 @@ import '../gate/community_account_client.dart';
 import '../gate/gate_state.dart';
 import 'post_bind_reapproval.dart';
 import 'reconfirmation_execution.dart';
+import 'reconfirmation_record.dart';
 
 typedef CloudWriterRecovery = ({ReconfirmationStatus? status, bool retry});
 
@@ -27,37 +28,84 @@ Future<bool> mayRecoverRetainedCloudWriter(CommunityStore store) async =>
     _retainedCloudContext(await store.context()) &&
     await retainedReconfirmation(store) != null;
 
-/// Only an already-authorized D422 writer paused by the legacy cloud writer
-/// can use this read port. It never replays the original approval.
-Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
+/// Verify the completed approval, its original files and the official
+/// authentication before choosing the settings recovery path.
+Future<PostBindReapproval?> readOfficialSaveCandidate(
   CommunityStore store, {
   required CommunityAuthService auth,
-  required bool Function() live,
+  ReconfirmationRecord? record,
 }) async {
-  const wait = (status: null, retry: true);
-  const blocked = (status: null, retry: false);
-  if (!_retainedCloudContext(await store.context())) return null;
-  final record = await retainedReconfirmation(store);
-  if (record == null) return null;
+  if (await store.activeContext() == null) return null;
+  final approved = record ?? await retainedReconfirmation(store);
+  if (approved == null) return null;
+  return _readRecoveryCandidate(store, auth, approved, officialSave: true);
+}
+
+Future<PostBindReapproval?> _readRecoveryCandidate(
+  CommunityStore store,
+  CommunityAuthService auth,
+  ReconfirmationRecord record, {
+  required bool officialSave,
+}) async {
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
   final username = prefs.getString(AppPrefsKeys.standaloneUsername);
-  if (username == null || !live()) return null;
+  if (username == null) return null;
   final personal = await CreationScopeRecord.canonicalizeOwnerDb(
     await LocalDbService.getDbPath(),
   );
-  final reader = OwnerLegacyIntakeReader(personalDbPath: personal);
-  Future<PostBindReapproval?> read() => PostBindReapproval.read(
+  return PostBindReapproval.read(
     store: store,
     auth: auth,
     record: record,
     username: username,
     personal: personal,
-    reader: reader,
-    cloudRecovery: true,
+    reader: OwnerLegacyIntakeReader(personalDbPath: personal),
+    cloudRecovery: !officialSave,
+    officialSave: officialSave,
   );
+}
+
+/// Only an already-authorized D422 writer can use this read port.
+Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
+  CommunityStore store, {
+  required CommunityAuthService auth,
+  required bool Function() live,
+}) async {
+  if (!_retainedCloudContext(await store.context())) return null;
+  final record = await retainedReconfirmation(store);
+  if (record == null) return null;
+  return _recoverWriter(store, auth, record, live, officialSave: false);
+}
+
+Future<CloudWriterRecovery?> recoverOfficialSaveWriter(
+  CommunityStore store, {
+  required CommunityAuthService auth,
+  required bool Function() live,
+}) async {
+  if (await store.activeContext() == null) return null;
+  final record = await retainedReconfirmation(store);
+  if (record == null) return null;
+  return _recoverWriter(store, auth, record, live, officialSave: true);
+}
+
+Future<CloudWriterRecovery?> _recoverWriter(
+  CommunityStore store,
+  CommunityAuthService auth,
+  ReconfirmationRecord record,
+  bool Function() live, {
+  required bool officialSave,
+}) async {
+  const wait = (status: null, retry: true);
+  const blocked = (status: null, retry: false);
+  Future<PostBindReapproval?> read() =>
+      _readRecoveryCandidate(store, auth, record, officialSave: officialSave);
+  if (!live()) return null;
   final candidate = await read();
   if (candidate == null || !live()) return null;
+  final prefs = candidate.prefs;
+  final personal = candidate.personal;
+  final reader = OwnerLegacyIntakeReader(personalDbPath: personal);
   final evidence = AccessEvidence(store, prefs);
   var publishing = false;
   void recoveryDiagnostic(ReconfirmationReason reason) {
@@ -143,10 +191,15 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
       // Keep a committed send barrier if prefs publication outlives a rolled
       // back SQLite transaction. The historical context timestamp is retained,
       // so that the same approved scope can retry without replaying approval.
-      final attempt = await evidence.markStatusUnknown(
-        candidate.attempt,
-        stillCurrent: live,
-      );
+      final progress = officialSave
+          ? await candidate.holdOfficialSave(store, evidence, live: live)
+          : null;
+      final attempt = officialSave
+          ? progress?.attempt
+          : await evidence.markStatusUnknown(
+              candidate.attempt,
+              stillCurrent: live,
+            );
       if (attempt == null) return wait;
       final active = AccessBinding(
         namespace: binding.namespace,
@@ -178,8 +231,24 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
         liveStatus: true,
         reconfirmationId: record.confirmationId,
         expectedMaintenanceIdentity: candidate.identityRaw,
-        restoreCloudContext: true,
-        verifySql: (tx) => candidate.checkSql(store, tx),
+        restoreCloudContext: !officialSave,
+        reapprovalProgress: progress?.marker,
+        officialSaveId: progress?.id,
+        verifiedPreviousIdentity: officialSave
+            ? candidate.verifiedOldIdentity
+            : null,
+        verifySql: (tx) => progress == null
+            ? candidate.checkSql(store, tx)
+            : candidate.checkOfficialSaveMarker(store, tx, progress.marker),
+        onDenialCleared: progress == null
+            ? null
+            : (tx) async {
+                await tx.delete(
+                  'meta',
+                  where: 'key=?',
+                  whereArgs: [reapprovalProgressKey],
+                );
+              },
       );
       if (!saved ||
           !await verified() ||

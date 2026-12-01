@@ -180,6 +180,80 @@ class _D422FixturePaths extends PathProviderPlatform {
   Future<String?> getApplicationDocumentsPath() async => '$root/docs';
 }
 
+class _OfficialPortalLoginClient implements HttpClient {
+  @override
+  set connectionTimeout(Duration? value) {}
+
+  @override
+  Future<HttpClientRequest> getUrl(Uri uri) async {
+    expect(uri.path, '/api/v1/common/rsa/getPublicKey');
+    return _OfficialPortalLoginRequest(
+      jsonEncode({
+        'RSAModulus': List.filled(128, 'c7').join(),
+        'RSAExponent': '10001',
+      }),
+    );
+  }
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri uri) async {
+    expect(uri.path, '/oauth/token');
+    return _OfficialPortalLoginRequest(
+      '{"access_token":"synthetic","expires_in":3600}',
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _OfficialPortalLoginHeaders implements HttpHeaders {
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _OfficialPortalLoginRequest implements HttpClientRequest {
+  _OfficialPortalLoginRequest(this.body);
+  final String body;
+
+  @override
+  final HttpHeaders headers = _OfficialPortalLoginHeaders();
+
+  @override
+  final List<Cookie> cookies = [];
+
+  @override
+  void write(Object? value) {}
+
+  @override
+  Future<HttpClientResponse> close() async =>
+      _OfficialPortalLoginResponse(body);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _OfficialPortalLoginResponse extends StreamView<List<int>>
+    implements HttpClientResponse {
+  _OfficialPortalLoginResponse(String body)
+    : super(Stream.value(utf8.encode(body)));
+
+  @override
+  int get statusCode => 200;
+
+  @override
+  List<Cookie> get cookies => [Cookie('JSESSIONID', 'synthetic')];
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
 class _CutReapprovalPrefs extends InMemorySharedPreferencesStore {
   _CutReapprovalPrefs(super.data, {required this.afterWrite}) : super.withData();
 
@@ -439,6 +513,10 @@ void main() {
     ('D422 S20 retained writer takeover', false, false, false, null, null, null, null),
     ('D422 S20 reclaim round trip', false, false, false, null, null, null, null),
     ('D422 S20 preserved headless denial', false, false, false, null, null, null, null),
+    ('D422 S20 R-c manual save', false, false, false, null, null, null, null),
+    ('D422 S20 R-c process cut', false, false, false, null, null, null, null),
+    ('D422 S20 R-c reclaimed writer', false, false, false, null, null, null, null),
+    ('D422 S20 R-c legacy stalled', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     ('D422 S20 maintenance after 271 overwrite', false, false, false, null, null, null, null),
@@ -526,14 +604,16 @@ void main() {
   ]) {
     final actualChange = flow.startsWith('D422 actual change');
     final liveContext = flow.startsWith('D422 S20');
+    final officialSave = flow.startsWith('D422 S20 R-c');
     final maintenance = flow.startsWith('D422 S20 maintenance');
     final after271 = flow.endsWith('271 overwrite');
     final screenOff = flow.contains('maintenance screen-off');
     final retainedTakeover = flow == 'D422 S20 retained writer takeover';
-    final roundTrip = flow == 'D422 S20 reclaim round trip';
+    final savedAfterReclaim = flow.endsWith('R-c reclaimed writer');
+    final roundTrip = flow == 'D422 S20 reclaim round trip' || savedAfterReclaim;
     final preservedHeadless = flow == 'D422 S20 preserved headless denial';
     final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance ||
-        retainedTakeover || roundTrip || preservedHeadless;
+        retainedTakeover || roundTrip || preservedHeadless || officialSave;
     final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
     final continueInPlace = flow.endsWith('through continuation');
     final competingCreation = flow.contains('competing creation hold');
@@ -780,7 +860,7 @@ void main() {
 
       await startupF6();
       final base = host.directory.path;
-      if (continueInPlace || actualChange || flow.startsWith('D422 K20')) {
+      if (continueInPlace || actualChange || officialSave || flow.startsWith('D422 K20')) {
         final previous = PathProviderPlatform.instance;
         PathProviderPlatform.instance = _D422FixturePaths(base);
         addTearDown(() => PathProviderPlatform.instance = previous);
@@ -2847,6 +2927,169 @@ void main() {
         expect(await store.meta(reconfirmationFenceKey), rawFence);
         expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
         expect(await pin.readAsBytes(), original);
+        Future<void> verifyOfficialSave({
+          String expectedConnection = D422HostFixture.connection,
+          int expectedEpoch = 5,
+          Object? oldJournalEvent,
+        }) async {
+          controller.stop();
+          final prefs = await SharedPreferences.getInstance();
+          await sharing.markSharingSelected();
+          final provider = ReportProvider();
+          addTearDown(provider.dispose);
+          await provider.init();
+          provider.readOfficialAccountNeedsReset = (_) async => false;
+          final front = CommunityGate(
+            config: d422.config,
+            auth: d422.auth,
+            store: store,
+            httpClient: d422.client,
+            configStatus: () => 'ok',
+            appMode: () => 'standalone',
+            officialAccountId: () async => provider.standaloneUsername,
+            datasetGeneration: () => provider.accountConfigEpoch,
+            checkDataOwner: (_) async => 'ok',
+          );
+          CommunityWiring.gate = front;
+          addTearDown(front.dispose);
+          expect(await owner.isCompletedReapprovalPersonalScope(
+            personalPath, path, D422HostFixture.member,
+          ), isTrue, reason: 'the personal DB must have no open change or exchange');
+          for (final generation in ['work_generation', 'source_generation']) {
+            expect(await store.meta(generation), approval.record.subject[generation],
+              reason: generation);
+          }
+          final oldIdentity = prefs.getString(processingIdentityKey)!;
+          final oldProof = AccessEvidence.decode(oldIdentity)!;
+          final revision = prefs.getInt('native_config_generation')!;
+          final approvalBytes = await store.meta(reconfirmationKey);
+          final outboxBefore = await store.db.query('outbox');
+          final legacy = flow.endsWith('legacy stalled');
+          final processCut = flow.endsWith('process cut');
+          if (legacy) {
+            final rejectedBefore = d422.requests.length;
+            await prefs.setInt('native_config_generation', revision + 2);
+            expect((await front.refreshNow()).canEnter, isFalse);
+            await prefs.setInt('native_config_generation', revision - 1);
+            expect((await front.refreshNow()).canEnter, isFalse);
+            await prefs.setInt('native_config_generation', revision + 1);
+            await prefs.setString(processingIdentityKey,
+              jsonEncode({...oldProof, 'identity': 'f' * 64}));
+            expect((await front.refreshNow()).canEnter, isFalse);
+            await prefs.setString(processingIdentityKey, oldIdentity);
+            expect(d422.requests, hasLength(rejectedBefore));
+          } else {
+            StandaloneAuthService.httpClientFactoryForTest =
+                _OfficialPortalLoginClient.new;
+            addTearDown(
+              () => StandaloneAuthService.httpClientFactoryForTest = null,
+            );
+            await StandaloneAuthService.login(
+              D422HostFixture.user,
+              'synthetic',
+            );
+            await provider.setStandaloneConfig(
+              D422HostFixture.user,
+              phoneNumber: '01000000000',
+            );
+            expect(prefs.getInt('native_config_generation'), revision + 1);
+          }
+          expect(await SharingWorkAdmission.read(store), isNull);
+          expect(prefs.getString(processingIdentityKey), oldIdentity);
+          final before = d422.requests.length;
+          if (oldJournalEvent != null) {
+            final rows = await store.db.query('source_journal',
+                where: 'event_id=?', whereArgs: [oldJournalEvent]);
+            final fingerprint = rows.single['contributor_fingerprint'];
+            Future<void> changeOwner(Object? owner) => store.db.update(
+              'source_journal', {'contributor_fingerprint': owner},
+              where: 'event_id=?', whereArgs: [oldJournalEvent],
+            );
+            await changeOwner('f' * 32);
+            try {
+              expect((await front.refreshNow()).canEnter, isFalse);
+              expect(d422.requests, hasLength(before));
+            } finally {
+              await changeOwner(fingerprint);
+            }
+          }
+          expect(await refreshGateHeadless(
+            store, sharing: AllowedSharing(), config: d422.config, prefs: prefs,
+          ), HeadlessGate.blocked);
+          expect(d422.requests, hasLength(before));
+          final savedPreferences = SharedPreferencesStorePlatform.instance;
+          if (processCut) {
+            final data = await savedPreferences.getAll();
+            SharedPreferencesStorePlatform.instance = _CutReapprovalPrefs(
+              data,
+              afterWrite: true,
+            );
+          }
+          try {
+            if (processCut) {
+              expect((await front.refreshNow()).canEnter, isFalse);
+              expect(await hasPendingStatusVerification(store.db), isTrue);
+              expect(await SharingWorkAdmission.read(store), isNull);
+              await prefs.reload();
+              expect(
+                AccessEvidence.decode(
+                  prefs.getString(processingIdentityKey),
+                )?['native_generation'],
+                revision + 1,
+              );
+            }
+            if (!legacy && !processCut) {
+              front.onAppModeChanged(
+                reauthenticatedGeneration: provider.reauthenticatedAccountEpoch,
+              );
+              for (var i = 0; i < 500 && !front.canEnter; i++) {
+                await Future<void>.delayed(const Duration(milliseconds: 20));
+              }
+              expect(front.canEnter, isTrue);
+            } else {
+              expect((await front.refreshNow()).canEnter, isTrue);
+            }
+            expect(await SharingWorkAdmission.read(store), isNotNull);
+            expect(await hasPendingStatusVerification(store.db), isFalse);
+            expect(
+              await store.meta(statusVerificationKey),
+              startsWith('confirmed:'),
+            );
+            expect(await store.meta(reapprovalProgressKey), isNull);
+            expect(await store.meta(reconfirmationKey), approvalBytes);
+            expect(await store.db.query('outbox'), outboxBefore);
+            await prefs.reload();
+            final proof = AccessEvidence.decode(
+              prefs.getString(processingIdentityKey),
+            );
+            expect(proof?['native_generation'], revision + 1);
+            expect(proof?['queue_owner'], oldProof['queue_owner']);
+            expect(proof?['reconfirmation_id'], approval.record.confirmationId);
+            expect(
+              d422.requests
+                  .skip(before)
+                  .where((path) => path.endsWith('/status')),
+              hasLength(processCut ? 2 : 1),
+            );
+            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000002');
+            await d422.uploadRetainedSource(
+              store,
+              front,
+              initialOwnership: true,
+              expectedReports: 1,
+              expectedConnection: expectedConnection,
+              expectedEpoch: expectedEpoch,
+            );
+          } finally {
+            if (processCut) {
+              SharedPreferencesStorePlatform.instance = savedPreferences;
+            }
+          }
+        }
+        if (officialSave && !savedAfterReclaim) {
+          await verifyOfficialSave();
+          return;
+        }
         if (roundTrip || preservedHeadless) {
           controller.stop();
           final previousPaths = PathProviderPlatform.instance;
@@ -3071,6 +3314,34 @@ void main() {
           }
 
           await reclaim(preservedHeadless ? 9 : 7);
+          if (savedAfterReclaim) {
+            final journals = await store.db.query(
+              'source_journal',
+              where: 'connection_id=?',
+              whereArgs: [D422HostFixture.connection],
+              limit: 1,
+            );
+            final oldEvent = journals.single['event_id'];
+            await store.db.insert('outbox', {
+              'event_id': oldEvent,
+              'state': 'blocked',
+              'enqueued_trigger': 'recovery',
+              'enqueued_at': D422HostFixture.at,
+            }, conflictAlgorithm: ConflictAlgorithm.ignore);
+            final oldRow = await store.db.query('source_journal',
+                where: 'event_id=?', whereArgs: [oldEvent]);
+            final oldOutbox = await store.db.query('outbox',
+                where: 'event_id=?', whereArgs: [oldEvent]);
+            await verifyOfficialSave(
+              expectedConnection: d422.respondingConnection, expectedEpoch: 7,
+              oldJournalEvent: oldEvent,
+            );
+            expect(await store.db.query('outbox',
+                where: 'event_id=?', whereArgs: [oldEvent]), oldOutbox);
+            expect(await store.db.query('source_journal',
+                where: 'event_id=?', whereArgs: [oldEvent]), oldRow);
+            return;
+          }
           await expectMaintenanceMatches();
           if (roundTrip) {
             final currentProof = AccessEvidence.decode(
@@ -5353,7 +5624,7 @@ void main() {
         }
       }
 
-      if (reportedS20 && !promotedCaptureOrigin && !maintenance && !retainedTakeover && !roundTrip && !preservedHeadless) {
+      if (reportedS20 && !officialSave && !promotedCaptureOrigin && !maintenance && !retainedTakeover && !roundTrip && !preservedHeadless) {
         testWidgets(
           'D422 S20 live context keeps the pin and D across a new process',
           widgetFlow,

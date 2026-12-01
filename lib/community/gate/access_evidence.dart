@@ -327,6 +327,8 @@ class AccessEvidence {
     AccessAttempt attempt, {
     bool Function()? stillCurrent,
     bool probeWait = false,
+    String? expectedProgress,
+    Future<void> Function(Transaction, String generation)? writeProgress,
   }) async {
     var changed = false;
     final result = await store.transaction((tx) async {
@@ -344,7 +346,7 @@ class AccessEvidence {
           await store.meta('local_dataset_id', tx) != attempt.local ||
           await store.meta(_rejectionKey, tx) != null ||
           await store.meta('revoke_pending', tx) != null ||
-          await store.meta(reapprovalProgressKey, tx) != null) {
+          await store.meta(reapprovalProgressKey, tx) != expectedProgress) {
         return null;
       }
       final context = await store.context(tx);
@@ -353,13 +355,14 @@ class AccessEvidence {
           !await _statusAuthorityBound(tx, attempt.database)) {
         // Old writers can have an incarnation and connection before adoption.
         // Their send path already requires authority, and intake owns their SQL footprint.
-        return attempt;
+        return writeProgress == null ? attempt : null;
       }
       final generation = probeWait
           ? statusVerificationPending(observed)
                 ? observed!
                 : statusProbeWait(observed)
           : 'pending:${newUuidV4()}';
+      await writeProgress?.call(tx, generation);
       if (generation != observed) {
         await store.setMeta(statusVerificationKey, generation, tx);
         changed = true;
@@ -472,6 +475,8 @@ class AccessEvidence {
     Future<void> Function(Transaction)? onDenialCleared,
     bool restoreCloudContext = false,
     bool liveStatus = false,
+    String? officialSaveId,
+    String? verifiedPreviousIdentity,
   }) async {
     if (attempt.local != binding.local ||
         attempt.database != binding.database) {
@@ -504,6 +509,13 @@ class AccessEvidence {
       final trackLiveStatus = uploadVerified &&
           liveStatus &&
           await _statusAuthorityBound(tx, attempt.database);
+      if (officialSaveId != null &&
+          (!trackLiveStatus || migration || restoreCloudContext ||
+           reconfirmationId == null || reapprovalProgress == null ||
+           verifiedPreviousIdentity == null || verifySql == null ||
+           !statusVerificationPending(attempt.statusGeneration))) {
+        return false;
+      }
       if (restoreCloudContext &&
           (!trackLiveStatus ||
               migration ||
@@ -565,8 +577,15 @@ class AccessEvidence {
           old['native_generation'] == binding.configuration;
       // A NEW real normal check may keep personal obligations across re-login
       // of the same member/data. The execution stamp still changes with login/grant.
-      final queueOwner =
-          old?['identity'] == binding.identity || (!migration && sameData)
+      final prior = decode(verifiedPreviousIdentity);
+      final priorQueue = prior?['queue_owner'];
+      if (officialSaveId != null &&
+          (!_queueFor(priorQueue, binding.owner) || prior?['owner'] != binding.owner)) {
+        return false;
+      }
+      final queueOwner = officialSaveId != null
+          ? priorQueue
+          : old?['identity'] == binding.identity || (!migration && sameData)
           ? old!['queue_owner']
           : (!hadPrevious && adoptLegacyQueue
                 ? binding.owner
@@ -574,6 +593,7 @@ class AccessEvidence {
       final confirmedStatus = trackLiveStatus ? 'confirmed:${newUuidV4()}' : null;
       final value = jsonEncode({
         'version': 1,
+        'official_save_id': ?officialSaveId,
         if (confirmedStatus != null) ...{
           'status_verification': confirmedStatus,
           'status_denial_revision': attempt.denial,

@@ -16,6 +16,8 @@ import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import '../community/upload_hooks.dart';
+import '../community/community_store.dart';
+import '../community/reconfirmation/post_bind_reapproval.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/rebuild/community_rebuild.dart' show CommunityRebuildGuard;
@@ -1477,8 +1479,13 @@ class ReportProvider with ChangeNotifier {
   Future<void> _prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
-    Future<void> Function(SharedPreferences prefs, int revision, String authenticatedId)?
-        saveReauthentication,
+    Future<void> Function(
+      SharedPreferences prefs,
+      int revision,
+      String authenticatedId,
+      CommunityStore store,
+    )?
+    saveReauthentication,
   }) async {
     SyncEngine.stop();
     _stoppingDbOptimize = DbOptimize.requestStop()?.then(
@@ -1558,7 +1565,12 @@ class ReportProvider with ChangeNotifier {
         verifyReauthentication: verifyReauthentication,
         saveReauthentication: saveReauthentication == null
             ? null
-            : () => saveReauthentication(prefs, expectedRevision, expectedSession!.username),
+            : (store) => saveReauthentication(
+                prefs,
+                expectedRevision,
+                expectedSession!.username,
+                store,
+              ),
         readRemoteResetRequired: readOfficialAccountNeedsReset == null
             ? null
             : () => readOfficialAccountNeedsReset!(username),
@@ -1659,13 +1671,28 @@ class ReportProvider with ChangeNotifier {
       await _prepareStandaloneAccount(
         username,
         confirmAccountReset: confirmAccountReset,
-        saveReauthentication: (prefs, revision, authenticatedId) async {
-          if (!await prefs.setInt('native_config_generation', revision + 1) ||
-              !await prefs.setString(AppPrefsKeys.standalonePhoneNumber, phone) ||
-              (prefs.getString(AppPrefsKeys.standaloneUsername) != authenticatedId &&
-                  !await prefs.setString(AppPrefsKeys.standaloneUsername, authenticatedId))) {
+        saveReauthentication: (prefs, revision, authenticatedId, store) async {
+          final completeReceipt =
+              await PostBindReapproval.prepareOfficialSaveReceipt(
+                store,
+                prefs,
+                username: authenticatedId,
+                previous: revision,
+              );
+          if (!await prefs.setString(
+                AppPrefsKeys.standalonePhoneNumber,
+                phone,
+              ) ||
+              (prefs.getString(AppPrefsKeys.standaloneUsername) !=
+                      authenticatedId &&
+                  !await prefs.setString(
+                    AppPrefsKeys.standaloneUsername,
+                    authenticatedId,
+                  )) ||
+              !await prefs.setInt('native_config_generation', revision + 1)) {
             throw const AccountChangeFailure('configuration_changed');
           }
+          await completeReceipt?.call();
           reauthenticated = authenticatedId;
         },
       );

@@ -12,7 +12,7 @@ class _OfficialAccountChange {
     int? existingAccountRevision,
     bool unknownPreviousAccount = false,
     Future<void> Function()? verifyReauthentication,
-    Future<void> Function()? saveReauthentication,
+    Future<void> Function(CommunityStore)? saveReauthentication,
     Future<bool> Function()? readRemoteResetRequired,
     required bool allowCompletedRecovery,
     required bool requestRestart,
@@ -345,7 +345,7 @@ class _OfficialAccountChange {
                   _meta(personal, LocalDbService.officialRestartKey, 'true'));
             }
             await guard.check();
-            await saveReauthentication?.call();
+            await saveReauthentication?.call(guard.store);
             return restart;
           }, recoverOwnerChange: false);
         },

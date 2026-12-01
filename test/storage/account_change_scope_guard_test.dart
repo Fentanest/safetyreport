@@ -43,10 +43,23 @@ import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/scope_reader_fake.dart';
 import '../community/fake_account.dart' show statusJson;
+
+class _RejectPhoneWrite extends InMemorySharedPreferencesStore {
+  _RejectPhoneWrite(super.data) : super.withData();
+
+  @override
+  Future<bool> setValue(String type, String key, Object value) {
+    if (key == 'flutter.${AppPrefsKeys.standalonePhoneNumber}') {
+      return Future.value(false);
+    }
+    return super.setValue(type, key, value);
+  }
+}
 
 /// 이 파일 안의 직접 HTTP는 전부 막는다. 206 요청 0의 guard.
 class _DenyHttp extends HttpOverrides {
@@ -662,6 +675,23 @@ void main() {
       expect(sharingChecks, 0);
       expect(await snapshot(), before);
       expect(await SharingWorkAdmission.read(store, foreground: true), isNull);
+    });
+
+    test('a failed phone save leaves the native configuration generation unchanged', () async {
+      await open();
+      final previous = SharedPreferencesStorePlatform.instance;
+      SharedPreferencesStorePlatform.instance =
+          _RejectPhoneWrite(await previous.getAll());
+      addTearDown(() => SharedPreferencesStorePlatform.instance = previous);
+
+      final before = await snapshot();
+      await expectLater(save(), throwsA(isA<AccountChangeFailure>()));
+      await prefs.reload();
+      expect(prefs.getInt('native_config_generation'), 7);
+      expect(prefs.getString(AppPrefsKeys.standalonePhoneNumber), isNull);
+      expect(provider.reauthenticatedAccountEpoch, isNull);
+      expect(await StandaloneAuthService.readSameAccountSaveReceipt(), isNull);
+      expect(await snapshot(), before);
     });
 
     test('settings remain untouched when the final account guard fails', () async {

@@ -42,7 +42,13 @@ const _revision = 'access_denial_revision_v1';
 const _origin = 'sharing_capture_origin_v1';
 const _changed = AuthFenceWait('reconfirmation_changed');
 
-enum PostBindReapprovalKind { kakaoDenial, maintenance, cloudRecovery }
+enum PostBindReapprovalKind {
+  kakaoDenial,
+  maintenance,
+  cloudRecovery,
+  officialSave,
+}
+
 
 /// Observes only an already completed D422 installation. It does not validate
 /// the old approval as current access.
@@ -61,6 +67,8 @@ final class PostBindReapproval {
     required this.previousVerifiedAt,
     required this.kind,
     required this.identityRaw,
+    required this.verifiedOldIdentity,
+    required this.officialCredentialRevision,
     required this.queueOwner,
     required this.notificationScope,
     required this.credentials,
@@ -80,7 +88,7 @@ final class PostBindReapproval {
   final CommunityAuthService auth;
   final String storageDigest;
   final PostBindReapprovalKind kind;
-  final String? identityRaw;
+  final String? identityRaw, verifiedOldIdentity, officialCredentialRevision;
   final String queueOwner;
   final String? notificationScope;
   final int credentials;
@@ -88,6 +96,7 @@ final class PostBindReapproval {
 
   bool get isMaintenance => kind != PostBindReapprovalKind.kakaoDenial;
   bool get isCloudRecovery => kind == PostBindReapprovalKind.cloudRecovery;
+  bool get isOfficialSave => kind == PostBindReapprovalKind.officialSave;
   String? get progressAttempt =>
       _MaintenanceProgress.parse(_sql.meta[reapprovalProgressKey])?.attempt;
   String? get storedOrigin => _sql.meta[_origin];
@@ -108,6 +117,48 @@ final class PostBindReapproval {
     'consent_text_sha256',
   };
 
+  /// Called under the same official-account save guard. The returned write
+  /// records success after the phone, username and generation are persisted.
+  static Future<Future<void> Function()?> prepareOfficialSaveReceipt(
+    CommunityStore store,
+    SharedPreferences prefs, {
+    required String username,
+    required int previous,
+  }) async {
+    final raw = prefs.getString(processingIdentityKey);
+    final proof = AccessEvidence.decode(raw);
+    if (proof == null ||
+        proof['dataset'] != datasetKeyForOfficialId(username) ||
+        proof['native_generation'] is! int ||
+        await store.meta(reconfirmationKey) == null) {
+      return null;
+    }
+    final credential = await StandaloneAuthService.manualSaveRevision(
+      fromThisProcess: true,
+    );
+    final installation = await InstallationIdentityPort.inspectExisting();
+    final db = await store.meta('db_incarnation');
+    if (credential == null ||
+        installation is! InstallationIdentityPresent ||
+        db == null ||
+        proof['database'] != db) {
+      return null;
+    }
+    final receipt = jsonEncode({
+      'installation': installation.installId,
+      'database': db,
+      'dataset': proof['dataset'],
+      'previous': previous,
+      'next': previous + 1,
+      'old_proof': reconfirmationDigest('official_save_proof', raw),
+      'credential': reconfirmationDigest(
+        'official_save_credential',
+        credential,
+      ),
+    });
+    return () => StandaloneAuthService.writeSameAccountSaveReceipt(receipt);
+  }
+
   static Future<PostBindReapproval?> read({
     required CommunityStore store,
     required CommunityAuthService auth,
@@ -116,6 +167,7 @@ final class PostBindReapproval {
     required String personal,
     required OwnerLegacyIntakeReader reader,
     bool cloudRecovery = false,
+    bool officialSave = false,
   }) async {
     var diagnose = true;
     var group = ReconfirmationStage.maintenanceFiles;
@@ -134,7 +186,7 @@ final class PostBindReapproval {
       final denial = await store.meta(_denial);
       final maintenance = denial == null;
       diagnose = maintenance;
-      if (cloudRecovery && !maintenance) return null;
+      if ((cloudRecovery || officialSave) && !maintenance) return null;
       final credentials = StandaloneAuthService.credentialGeneration;
       if (!await record.verify()) return null;
       final shared = await CreationScopeRecord.canonicalizeOwnerDb(store.path);
@@ -175,18 +227,32 @@ final class PostBindReapproval {
       final configuration = prefs.getInt('native_config_generation') ?? 0;
       final identityRaw = prefs.getString(processingIdentityKey);
       final statusGeneration = await store.meta(statusVerificationKey);
-      final proof = AccessEvidence.decode(identityRaw);
+      final officialSession = officialSave
+          ? await StandaloneAuthService.readReauthenticationSession(
+              username.trim().toLowerCase(),
+            )
+          : null;
+      final credentialRevision = officialSave
+          ? await StandaloneAuthService.manualSaveRevision(
+              fromThisProcess: false,
+            )
+          : null;
+      if (officialSave && officialSession == null) return null;
+      final publishedProof = AccessEvidence.decode(identityRaw);
       if (maintenance &&
           prefs.containsKey(processingIdentityKey) &&
-          proof == null) {
+          publishedProof == null) {
         outcome = ReconfirmationReason.maintenanceUnreadable;
         return null;
       }
-      final accessRevision = prefs.getString(accessRevisionKey);
+      final accessRevision =
+          prefs.getString(accessRevisionKey) ?? (officialSave ? '0' : null);
       final sqlRevision = await store.meta(_revision);
+      // The retained proof records the prefs access stamp and the SQL denial
+      // revision separately. An original approval can have prefs stamp zero.
       if (maintenance &&
           (_revisionNumber(accessRevision) == null ||
-              accessRevision != sqlRevision)) {
+              (!officialSave && accessRevision != sqlRevision))) {
         return null;
       }
       advance(ReconfirmationStage.maintenanceSecure);
@@ -194,7 +260,9 @@ final class PostBindReapproval {
       final session = await auth.readPostBindReapprovalSession(
         checkPending: maintenance,
       );
-      if (session == null || (!maintenance && proof == null)) return null;
+      if (session == null || (!maintenance && publishedProof == null)) {
+        return null;
+      }
       final login = session.login;
       final tag = login.tag!;
       final fingerprint = normalContributor(login.owner);
@@ -216,6 +284,13 @@ final class PostBindReapproval {
       )) {
         return null;
       }
+      final recordProgress = officialSave
+          ? await store.meta(reapprovalProgressKey)
+          : null;
+      final progress = _OfficialSaveProgress.parse(recordProgress);
+      if (recordProgress != null && progress == null) return null;
+      final oldIdentity = progress?.oldIdentity ?? identityRaw;
+      final proof = AccessEvidence.decode(oldIdentity);
       final past = proof?['context'];
       final pastDenial = _revisionNumber(proof?['reconfirmation_denial']);
       if (!maintenance &&
@@ -232,13 +307,14 @@ final class PostBindReapproval {
         login.owner,
         maintenance: maintenance,
         cloudRecovery: cloudRecovery,
+        officialSave: officialSave,
       );
       final database = sql.meta['db_incarnation'];
       final rev = sql.meta[_revision];
       final next = _revisionNumber(rev);
       if (database == null ||
           next == null ||
-          rev != accessRevision ||
+          rev != (officialSave ? sqlRevision : accessRevision) ||
           sql.meta[_denial] != (maintenance ? null : 'kakao_required') ||
           sql.meta['revoke_pending'] != null ||
           (maintenance &&
@@ -406,6 +482,73 @@ final class PostBindReapproval {
           ctx['state'] == 'inactive' &&
           ctx['inactive_reason'] == 'cloud_unavailable';
 
+      if (officialSave &&
+          (!active ||
+              proof?['native_generation'] is! int ||
+              proof?['upload_verified'] != true)) {
+        return null;
+      }
+      final oldConfiguration = officialSave
+          ? proof!['native_generation'] as int
+          : configuration;
+      if (officialSave) {
+        final savedReceipt = AccessEvidence.decode(
+          await StandaloneAuthService.readSameAccountSaveReceipt(),
+        );
+        final recorded = savedReceipt?['next'] == configuration;
+        if (oldConfiguration < 0 ||
+            oldConfiguration >= configuration ||
+            (!recorded && configuration != oldConfiguration + 1) ||
+            (recorded &&
+                (savedReceipt?['installation'] != install.installId ||
+                    savedReceipt?['database'] != database ||
+                    savedReceipt?['dataset'] != dataset ||
+                    savedReceipt?['previous'] != configuration - 1 ||
+                    savedReceipt?['old_proof'] !=
+                        reconfirmationDigest(
+                          'official_save_proof',
+                          oldIdentity,
+                        ) ||
+                    credentialRevision == null ||
+                    savedReceipt?['credential'] !=
+                        reconfirmationDigest(
+                          'official_save_credential',
+                          credentialRevision,
+                        )))) {
+          return null;
+        }
+        if (recordProgress != sql.meta[reapprovalProgressKey] ||
+            (progress != null &&
+                (progress.scope !=
+                        _OfficialSaveProgress.scopeFor(
+                          record,
+                          sql,
+                          session.storageDigest,
+                          configuration,
+                          credentialRevision,
+                        ) ||
+                    statusGeneration != progress.pending ||
+                    (identityRaw != oldIdentity &&
+                        (publishedProof?['official_save_id'] != progress.id ||
+                            publishedProof?['native_generation'] !=
+                                configuration ||
+                            publishedProof?['reconfirmation_id'] !=
+                                record.confirmationId ||
+                            publishedProof?['reconfirmation_denial'] != rev ||
+                            publishedProof?['upload_verified'] != true ||
+                            publishedProof?['queue_owner'] !=
+                                proof?['queue_owner'] ||
+                            controlV2Canonical(publishedProof?['context']) !=
+                                controlV2Canonical(ctx)))))) {
+          return null;
+        }
+        if (originalWriter &&
+            (proof?['reconfirmation_id'] != record.confirmationId ||
+                proof?['reconfirmation_denial'] != rev)) {
+          return null;
+        }
+      }
+
       final at = ctx['verified_at'];
       final accessBinding = AccessBinding(
         namespace: login.project,
@@ -415,7 +558,7 @@ final class PostBindReapproval {
         local: local as String,
         database: database,
         login: tag,
-        configuration: configuration,
+        configuration: oldConfiguration,
         context: ctx,
       );
       if (proof != null &&
@@ -426,7 +569,7 @@ final class PostBindReapproval {
               proof['local'] != local ||
               proof['login'] != tag ||
               proof['database'] != database ||
-              proof['native_generation'] != configuration ||
+              proof['native_generation'] != oldConfiguration ||
               proof['member_key'] != memberKey ||
               proof['identity'] != accessBinding.identity ||
               !_matchesQueue(proof['queue_owner'], fingerprint) ||
@@ -498,7 +641,7 @@ final class PostBindReapproval {
                   controlV2Canonical(originalContext)) {
             return null;
           }
-        } else {
+        } else if (!officialSave) {
           final progress = _MaintenanceProgress.parse(rawProgress);
           if (rawProgress != null &&
               (progress == null ||
@@ -577,12 +720,16 @@ final class PostBindReapproval {
         authRevision: authRevision,
         previousDenial: '$pastDenial',
         previousVerifiedAt: (past is Map ? past['verified_at'] : at) as String,
-        kind: cloudRecovery
+        kind: officialSave
+            ? PostBindReapprovalKind.officialSave
+            : cloudRecovery
             ? PostBindReapprovalKind.cloudRecovery
             : maintenance
             ? PostBindReapprovalKind.maintenance
             : PostBindReapprovalKind.kakaoDenial,
         identityRaw: identityRaw,
+        verifiedOldIdentity: oldIdentity,
+        officialCredentialRevision: credentialRevision,
         queueOwner: queueOwner,
         notificationScope: maintenance
             ? prefs.getString('user_action.items_scope')
@@ -722,6 +869,8 @@ final class PostBindReapproval {
             )
           : attempt.statusGeneration == other.attempt.statusGeneration) &&
       storageDigest == other.storageDigest &&
+      verifiedOldIdentity == other.verifiedOldIdentity &&
+      officialCredentialRevision == other.officialCredentialRevision &&
       kind == other.kind &&
       (!isMaintenance ||
           (identityRaw == other.identityRaw &&
@@ -733,7 +882,16 @@ final class PostBindReapproval {
 
   Future<bool> currentPrefs() async {
     await prefs.reload();
-    return auth.accountIdentityRevision == authRevision &&
+    return (!isOfficialSave ||
+            (await StandaloneAuthService.readReauthenticationSession(
+                      username.trim().toLowerCase(),
+                    ) !=
+                    null &&
+                await StandaloneAuthService.manualSaveRevision(
+                      fromThisProcess: false,
+                    ) ==
+                    officialCredentialRevision)) &&
+        auth.accountIdentityRevision == authRevision &&
         (!isMaintenance ||
             (StandaloneAuthService.credentialGeneration == credentials &&
                 prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) != true &&
@@ -745,7 +903,8 @@ final class PostBindReapproval {
                   cloudRecovery: isCloudRecovery,
                 ) &&
                 _unlockedSettings(prefs))) &&
-        prefs.getString(accessRevisionKey) == attempt.nativeRevision &&
+        (prefs.getString(accessRevisionKey) ?? (isOfficialSave ? '0' : null)) ==
+            attempt.nativeRevision &&
         (prefs.getInt('native_config_generation') ?? 0) == configuration &&
         prefs.getString(AppPrefsKeys.standaloneUsername) == username &&
         prefs.getString(AppPrefsKeys.appMode) == 'standalone' &&
@@ -768,6 +927,7 @@ final class PostBindReapproval {
           transaction: tx,
           maintenance: isMaintenance,
           cloudRecovery: isCloudRecovery,
+          officialSave: isOfficialSave,
         )).stamp !=
         expected.stamp) {
       throw _changed;
@@ -802,6 +962,64 @@ final class PostBindReapproval {
           shared,
           login.member,
         );
+  }
+
+  Future<({AccessAttempt attempt, String marker, String id})?> holdOfficialSave(
+    CommunityStore store,
+    AccessEvidence evidence, {
+    required bool Function() live,
+  }) async {
+    if (!isOfficialSave) throw _changed;
+    final prior = _sql.meta[reapprovalProgressKey];
+    final id = _OfficialSaveProgress.parse(prior)?.id ?? newUuidV4();
+    late String marker;
+    final held = await evidence.markStatusUnknown(
+      attempt,
+      stillCurrent: live,
+      expectedProgress: prior,
+      writeProgress: (tx, generation) async {
+        await checkSql(store, tx);
+        if (!live() ||
+            !await currentPrefs() ||
+            prefs.getString(processingIdentityKey) != identityRaw) {
+          throw _changed;
+        }
+        marker = jsonEncode({
+          'purpose': 'same_official_save',
+          'id': id,
+          'old_proof': verifiedOldIdentity,
+          'pending': generation,
+          'scope': _OfficialSaveProgress.scopeFor(
+            record,
+            _sql,
+            storageDigest,
+            configuration,
+            officialCredentialRevision,
+          ),
+        });
+        await store.setMeta(reapprovalProgressKey, marker, tx);
+      },
+    );
+    return held == null ? null : (attempt: held, marker: marker, id: id);
+  }
+
+  Future<void> checkOfficialSaveMarker(
+    CommunityStore store,
+    Transaction tx,
+    String marker,
+  ) async {
+    final actual = await _ReapprovalSql.read(
+      store,
+      record,
+      login.owner,
+      transaction: tx,
+      maintenance: true,
+      officialSave: true,
+    );
+    if (actual.stampWithoutProgress != _sql.stampWithoutProgress ||
+        actual.meta[reapprovalProgressKey] != marker) {
+      throw _changed;
+    }
   }
 
   Future<String> beginMaintenance(
@@ -955,6 +1173,7 @@ final class _ReapprovalSql {
     Transaction? transaction,
     bool maintenance = false,
     bool cloudRecovery = false,
+    bool officialSave = false,
   }) async {
     Future<_ReapprovalSql> read(Transaction tx) async {
       final key = receiptKey(record);
@@ -1039,6 +1258,7 @@ final class _ReapprovalSql {
               owner,
               context,
               meta[reconfirmationFenceKey]!,
+              allowOriginalWriter: officialSave,
             ),
       );
     }
@@ -1051,8 +1271,9 @@ final class _ReapprovalSql {
     String? local,
     String owner,
     Map<String, Object?> context,
-    String rawFence,
-  ) async {
+    String rawFence, {
+    required bool allowOriginalWriter,
+  }) async {
     final fingerprint = normalContributor(owner);
     if (local == null ||
         context['contributor_fingerprint'] != fingerprint ||
@@ -1065,8 +1286,44 @@ final class _ReapprovalSql {
     final fence = jsonDecode(rawFence) as Map;
     final remote = (fence['remote_scopes'] as List).single as Map;
     final namespace = remote['namespace'] as String;
-    final foreign = await tx.rawQuery(
-      '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
+    final original = (remote['context'] as Map).cast<String, Object?>();
+    final recovered =
+        allowOriginalWriter &&
+        original['connection_id'] != context['connection_id'];
+    if (recovered &&
+        (remote['owner'] != owner ||
+            original['contributor_fingerprint'] != fingerprint ||
+            original['dataset_key'] != context['dataset_key'] ||
+            original['connection_id'] is! String ||
+            original['writer_epoch'] is! int ||
+            original['consent_grant_id'] is! String)) {
+      return false;
+    }
+    final foreign = recovered
+        ? await tx.rawQuery(
+            '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
+               WHERE o.state!='dead_letter' AND
+               (j.event_id IS NULL OR NOT (j.local_dataset_id IS ?
+                 AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
+                 AND j.dataset_key IS ? AND (
+                   (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+                   OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+                 ))) LIMIT 1''',
+            [
+              local,
+              namespace,
+              fingerprint,
+              context['dataset_key'],
+              context['connection_id'],
+              context['writer_epoch'],
+              context['consent_grant_id'],
+              original['connection_id'],
+              original['writer_epoch'],
+              original['consent_grant_id'],
+            ],
+          )
+        : await tx.rawQuery(
+            '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
         WHERE o.state!='dead_letter' AND
         (j.event_id IS NULL OR (j.local_dataset_id=? AND NOT
           (j.project_namespace IS ? AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
@@ -1093,10 +1350,65 @@ final class _ReapprovalSql {
       local: local,
       context: context,
     );
+    final scopes = [
+      expected,
+      if (recovered)
+        v3NormalQueueScope(
+          namespace: namespace,
+          owner: owner,
+          local: local,
+          context: original,
+        ),
+    ];
     return (await tx.rawQuery(
-      "SELECT 1 FROM v3_source_queue WHERE delivery='pending' AND scope!=? LIMIT 1",
-      [expected],
+      "SELECT 1 FROM v3_source_queue WHERE delivery='pending' "
+      "AND scope NOT IN (${List.filled(scopes.length, '?').join(',')}) LIMIT 1",
+      scopes,
     )).isEmpty;
+  }
+}
+
+/// Retains the original proof across the prefs/SQL publication boundary.
+final class _OfficialSaveProgress {
+  const _OfficialSaveProgress(
+    this.id,
+    this.oldIdentity,
+    this.pending,
+    this.scope,
+  );
+  final String id, oldIdentity, pending, scope;
+
+  static String scopeFor(
+    ReconfirmationRecord record,
+    _ReapprovalSql sql,
+    String storageDigest,
+    int configuration,
+    String? credential,
+  ) => reconfirmationDigest('official_save_scope', [
+    record.encoded,
+    sql.stampWithoutProgress,
+    storageDigest,
+    configuration,
+    credential,
+  ]);
+
+  static _OfficialSaveProgress? parse(String? raw) {
+    final value = AccessEvidence.decode(raw);
+    if (value?['purpose'] != 'same_official_save' ||
+        !reconfirmationMatch(reconfirmationV4, value?['id']) ||
+        value?['old_proof'] is! String ||
+        value?['pending'] is! String ||
+        !(value!['pending'] as String).startsWith('pending:') ||
+        !isStatusVerificationRecord(value['pending'] as String) ||
+        !reconfirmationMatch(reconfirmationHash, value['scope'])) {
+      return null;
+    }
+    return _OfficialSaveProgress(
+      value['id'] as String,
+      value['old_proof'] as String,
+      value['pending'] as String,
+      value['scope'] as String,
+    );
   }
 }
 

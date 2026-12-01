@@ -1855,13 +1855,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _captureOriginConfirmation = null;
       unawaited(_invalidate('same_official_account',
           sharingOnly: true, deactivateContext: false));
-      // The previous shared proof is not current for the new settings
-      // generation. A later normal check can read it again.
+      final savedGeneration = _authGen;
+      bool stillCurrent() =>
+          !_disposed && isStandalone &&
+          _authGen == savedGeneration &&
+          generation == _datasetGeneration?.call();
       unawaited(refreshPersonal().then((allowed) async {
         if (allowed && !_disposed && isStandalone &&
             generation == _observedDatasetGeneration &&
             generation == _datasetGeneration?.call()) {
           await onPersonalReauthenticated?.call();
+        }
+        if (allowed && stillCurrent() &&
+            await mayQuerySharingResult() == MayQueryResult.yes) {
+          await _refreshAfterPending(silent: true, stillCurrent: stillCurrent);
         }
       }));
       return;
@@ -2585,6 +2592,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 그 확인을 부른 쪽이 받는다(여기서는 끝나기만 기다린다).
   Future<bool> _refreshAfterPending({
     bool silent = false, bool startSharing = false,
+    bool Function()? stillCurrent,
   }) async {
     AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
@@ -2593,6 +2601,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         await pending;
       } catch (_) {}
     }
+    if (stillCurrent?.call() == false) return false;
     final before = _statusReadCount;
     if (startSharing) {
       await _startRefresh(silent: silent, startSharing: true);
@@ -2760,14 +2769,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         if (retainedHold != null) return retainedHold;
         if (currentStore != null &&
             await mayQuerySharingResult() == MayQueryResult.yes) {
+          bool currentRecovery() => !_disposed && !_changingOfficialAccount &&
+              authGen == _authGen && checkedMode == appMode &&
+              identical(currentStore, _storeSlot);
           final recovered = await recoverRetainedCloudWriter(
-            currentStore, auth: _auth,
-            live: () => !_disposed && !_changingOfficialAccount &&
-                authGen == _authGen && checkedMode == appMode &&
-                identical(currentStore, _storeSlot),
+            currentStore, auth: _auth, live: currentRecovery,
+          ) ?? await recoverOfficialSaveWriter(
+            currentStore, auth: _auth, live: currentRecovery,
           );
           _assertCurrent(authGen, checkedMode);
           if (recovered?.status case final restored?) {
+            _reconfirmationHoldsWriterActions = false;
+            _writerConnectionFailure = null;
             _acceptPostBindWriter(null, restored, checkedMode);
             return _state;
           }

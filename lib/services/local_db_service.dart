@@ -828,7 +828,7 @@ class LocalDbService {
     int? existingAccountRevision,
     bool unknownPreviousAccount = false,
     Future<void> Function()? verifyReauthentication,
-    Future<void> Function()? saveReauthentication,
+    Future<void> Function(CommunityStore)? saveReauthentication,
     Future<bool> Function()? readRemoteResetRequired,
     bool allowCompletedRecovery = true,
     bool requestRestart = false,
