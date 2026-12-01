@@ -4,8 +4,9 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 
-import '../capture/raw_ingest.dart' show rawCanonicalHash;
+import '../capture/canonical_json.dart';
 import '../upload/share_upload_service.dart';
+import 'canonical.dart';
 import 'metadata.dart';
 import 'ownership_pending.dart';
 import 'persistence.dart';
@@ -255,15 +256,39 @@ class NormalObservation {
     );
   }
 
+  static final _wireControls = RegExp(r'[\x00-\x1f]');
+  // The reference codec still validates any possible UTF-16 surrogate or
+  // integer near its 53-bit limit. Digits in strings may also match.
+  static final _needsWireValidation = RegExp(
+    r'\\u[dD][89a-fA-F]|[\uD800-\uDFFF]|[0-9]{16}',
+  );
+
   static String? _alternateWireHash(String encoded, String journalSha) {
     debugOnAlternateWireHash?.call();
     try {
       final supplement = jsonDecode(encoded);
-      if (supplement is! Map<String, dynamic> ||
-          rawCanonicalHash(supplement) != journalSha) {
+      if (supplement is! Map<String, dynamic>) return null;
+      final capture = canonicalJson(supplement);
+      if (sha256.convert(utf8.encode(capture)).toString() != journalSha ||
+          capture.contains('\x00')) {
         return null;
       }
-      final wireSha = v3Hash(supplement);
+      // For the checked capture subset, key order and quoting already match
+      // V3. Only literal control characters in the capture form need escaping.
+      final wire = _needsWireValidation.hasMatch(encoded)
+          ? canonicalV3(supplement)
+          : capture.replaceAllMapped(
+              _wireControls,
+              (match) => switch (match[0]!.codeUnitAt(0)) {
+                8 => r'\b',
+                9 => r'\t',
+                10 => r'\n',
+                12 => r'\f',
+                13 => r'\r',
+                final code => '\\u${code.toRadixString(16).padLeft(4, '0')}',
+              },
+            );
+      final wireSha = sha256.convert(utf8.encode(wire)).toString();
       return wireSha == journalSha ? null : wireSha;
     } on FormatException {
       return null;

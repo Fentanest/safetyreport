@@ -1,9 +1,11 @@
 import 'dart:collection';
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/canonical_json.dart';
 import 'package:safetyreport/community/v3/canonical.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 
 // Keep the pre-optimization encoders independent of the production codecs.
 String _originalCanonicalV3(Object? value) {
@@ -220,4 +222,50 @@ void main() {
     cycle.add(cycle);
     expect(_outcome(canonicalV3, cycle), _outcome(_originalCanonicalV3, cycle));
   });
+
+  test(
+    'journal supplement wire projection agrees with the reference codec',
+    () {
+      for (final MapEntry(key: name, value: value) in values.entries) {
+        final String encoded;
+        try {
+          encoded = jsonEncode({'value': value});
+        } on JsonUnsupportedObjectError {
+          continue;
+        }
+        final supplement = jsonDecode(encoded);
+        String? captureSha, wireSha;
+        try {
+          captureSha = sha256
+              .convert(utf8.encode(_originalCanonicalJson(supplement)))
+              .toString();
+          wireSha = sha256
+              .convert(utf8.encode(_originalCanonicalV3(supplement)))
+              .toString();
+        } on ArgumentError {
+          // Capture forbids values such as bools or doubles.
+        } on FormatException {
+          // The V3 codec has stricter number and string requirements.
+        }
+        final observation = NormalObservation.tryRead({
+          'event_id': 'journal',
+          'source_report_id': 'fixture',
+          'source_revision': 1,
+          'captured_at': '2026-11-20T12:00:00.000Z',
+          'capture_trigger': 'fixture',
+          'raw_sha256': 'a' * 64,
+          'raw_fetched_at': '2026-11-20T12:00:00.000Z',
+          'raw_source': 'crawl',
+          'supplement_sha256': captureSha ?? 'b' * 64,
+          'supplement_json': encoded,
+        });
+        expect(observation, isNotNull, reason: name);
+        expect(
+          observation!.alternateWireSupplementSha,
+          wireSha == captureSha ? null : wireSha,
+          reason: name,
+        );
+      }
+    },
+  );
 }
