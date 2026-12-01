@@ -4,12 +4,14 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'app_prefs_keys.dart';
 import 'community_auth_service.dart';
 import 'app_platform_capabilities.dart';
 import 'native_work_scheduler.dart';
 import 'secure_storage_migration.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/gate/access_evidence.dart' show processingIdentityKey;
 
 const diagnosticsTaskName = 'community-diagnostics-v1';
 const diagnosticsInterval = Duration(minutes: 15);
@@ -108,23 +110,41 @@ class WorkLog {
     WorkCategory category,
     WorkStage stage, {
     WorkLogCorrelation? correlation,
+  }) => _begin(category, stage, correlation: correlation);
+
+  static Future<WorkLogRun> _begin(
+    WorkCategory category,
+    WorkStage stage, {
+    WorkLogCorrelation? correlation,
+    bool personalProducer = false,
   }) async {
     if (!enabled) return WorkLogRun._();
     try {
-      final identity = await SecureStorageMigration.isDone()
-          ? await CommunityAuthService.instance.workLogIdentity()
-          : null;
+      final ({String? owner, String loginEpoch}) scope;
+      if (personalProducer) {
+        final detected = await _personalProducerScope();
+        if (detected == null) return WorkLogRun._();
+        scope = detected;
+      } else {
+        final identity = await SecureStorageMigration.isDone()
+            ? await CommunityAuthService.instance.workLogIdentity()
+            : null;
+        scope = (
+          owner: identity?.owner,
+          loginEpoch: identity?.loginEpoch ?? 'unbound',
+        );
+      }
       if (correlation != null &&
-          (identity?.owner != correlation.owner ||
-              identity?.loginEpoch != correlation.loginEpoch ||
+          (scope.owner != correlation.owner ||
+              scope.loginEpoch != correlation.loginEpoch ||
               !_uuid.hasMatch(correlation.runId))) {
         throw const FormatException('work_log_scope_mismatch');
       }
       final accepted = await channel
           .invokeMapMethod<String, Object?>('workLogBegin', {
             'local_api_version': 2,
-            'owner_user_id': identity?.owner,
-            'login_epoch': identity?.loginEpoch ?? 'unbound',
+            'owner_user_id': scope.owner,
+            'login_epoch': scope.loginEpoch,
             'correlation_run_id': correlation?.runId,
             'category': category.name,
             'stage': stage.code,
@@ -157,6 +177,43 @@ class WorkLog {
       await recordFailure();
       return WorkLogRun._();
     }
+  }
+
+  /// A null scope requires positive evidence that this installation is personal.
+  static Future<({String? owner, String loginEpoch})?>
+  _personalProducerScope() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final migrated = prefs.getBool(AppPrefsKeys.secureStorageV10Migrated);
+    final initialized = prefs.getBool(AppPrefsKeys.secureStorageV11Initialized);
+    if (migrated != true && initialized != true) {
+      throw StateError('work_log_storage_not_initialized');
+    }
+
+    final auth = CommunityAuthService.instance;
+    final view = await auth.kakaoUnlinkSessionView();
+    final session = view.session;
+    if (session != null) {
+      // Keep the existing connected-at hash used by diagnostics. A missing or
+      // changed identity after the strict read is a failed observation.
+      final identity = await auth.workLogIdentity();
+      if (identity == null || identity.owner != session.userId) {
+        throw StateError('work_log_identity_unavailable');
+      }
+      return (owner: identity.owner, loginEpoch: identity.loginEpoch);
+    }
+
+    final writer = await auth.readBackgroundWriter();
+    final selected = prefs.getBool(AppPrefsKeys.sharingSelected);
+    final hadConsent = prefs.getBool(AppPrefsKeys.sharingHadValidConsent);
+    if (view.loginBusy ||
+        selected == true ||
+        hadConsent == true ||
+        prefs.get(processingIdentityKey) != null ||
+        writer != null) {
+      return (owner: null, loginEpoch: 'unbound');
+    }
+    return null;
   }
 
   static final _uuid = RegExp(
@@ -406,10 +463,16 @@ class WorkLog {
     WorkStage stage,
     Future<T> Function() action, {
     WorkLogCorrelation? correlation,
+    bool personalProducer = false,
     WorkResult Function(T)? result,
     WorkCounts Function(T)? counts,
   }) async {
-    final run = await begin(category, stage, correlation: correlation);
+    final run = await _begin(
+      category,
+      stage,
+      correlation: correlation,
+      personalProducer: personalProducer,
+    );
     var outcome = WorkResult.failed;
     var tally = const WorkCounts(failed: 1);
     try {

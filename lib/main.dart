@@ -234,18 +234,32 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
   unawaited(gate.refreshPersonal());
   return () => CommunityAssembly.startForeground(
     gate: gate,
-    startSharingWork: () => WorkLog.track<void>(WorkCategory.bootstrap, WorkStage.bootstrap, () async {
-      // Login callbacks and sharing diagnostics use the restored session.
-      CommunityAuthLinkChannel.start((link) async {
+    startSharingWork: () => startForegroundSharingWork(
+      onAuthLink: (link) async {
         if (!reportProvider.isStandaloneDemo) {
           await communityAuth.handleCallbackLink(link);
         }
-      });
-      unawaited(WorkLog.initialize());
-      await reportProvider.startSharingWork();
-    }),
+      },
+      startSharingWork: reportProvider.startSharingWork,
+    ),
   );
 }
+
+@visibleForTesting
+Future<void> startForegroundSharingWork({
+  required Future<void> Function(String) onAuthLink,
+  required Future<void> Function() startSharingWork,
+}) => WorkLog.track<void>(
+  WorkCategory.bootstrap,
+  WorkStage.bootstrap,
+  () async {
+    // Login callbacks and sharing diagnostics use the restored session.
+    CommunityAuthLinkChannel.start(onAuthLink);
+    unawaited(WorkLog.initialize());
+    await startSharingWork();
+  },
+  personalProducer: true,
+);
 
 class SafetyReportApp extends StatefulWidget {
   const SafetyReportApp({

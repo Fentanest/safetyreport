@@ -28,17 +28,22 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
+import 'package:safetyreport/main.dart' show startForegroundSharingWork;
 import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_link_channel.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
+import 'package:safetyreport/services/work_log.dart';
 
 import 'fake_account.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -149,6 +154,9 @@ void main() {
       });
 
   test('an unselected fresh install publishes preparing then ready after startup work', () async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.secureStorageV11Initialized: true,
+    });
     FlutterSecureStorage.setMockInitialValues({});
     final auth = CommunityAuthService(
       config: testAuthConfig(),
@@ -171,14 +179,27 @@ void main() {
     addTearDown(gate.dispose);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final workLogCalls = <String>[];
+    addTearDown(() {
+      WorkLog.resetDiagnosticsForTest();
+      WorkLog.enabledForTest = null;
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null);
+      CommunityAuthLinkChannel.channel.setMethodCallHandler(null);
+    });
     final cancellationEntered = Completer<void>();
     final release = Completer<void>();
     final workCalls = <String>[];
     messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
       call,
     ) async {
+      if (call.method == 'workLogBegin' || call.method == 'workLogFinish') {
+        workLogCalls.add(call.method);
+        return null;
+      }
       if (call.method == 'cancelWork') {
-        workCalls.add(call.method);
+        final unique = (call.arguments as Map)['unique'] as String;
+        if (unique == communityStatusTaskName) return null;
+        workCalls.add(unique);
         if (!cancellationEntered.isCompleted) cancellationEntered.complete();
         await release.future;
         return null;
@@ -186,15 +207,18 @@ void main() {
       if (call.method == 'scheduleWork') workCalls.add(call.method);
       throw MissingPluginException();
     });
-    addTearDown(
-      () =>
-          messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null),
-    );
     final startup = CommunityAssembly.startForeground(
       gate: gate,
       runTransfer: (_) async =>
           const TransferIntakeOutcome(NotTransferred('no shared files')),
-      startSharingWork: provider.startSharingWork,
+      startSharingWork: () async {
+        // The assembly's own diagnostic scheduling is outside this producer.
+        WorkLog.enabledForTest = true;
+        await startForegroundSharingWork(
+          onAuthLink: auth.handleCallbackLink,
+          startSharingWork: provider.startSharingWork,
+        );
+      },
     );
     try {
       await Future.any([
@@ -216,7 +240,16 @@ void main() {
     expect(gate.readySharedStore, isNotNull);
     expect(gate.state.state, 'mode_unselected');
     expect(gate.canEnter, isFalse);
-    expect(workCalls, ['cancelWork', 'cancelWork', 'cancelWork']);
+    expect(workCalls, [
+      communityRecoveryUniqueName,
+      communityPeriodicUniqueName,
+      communityMidnightUniqueName,
+    ]);
+    expect(workLogCalls, isEmpty);
+    expect(
+      (await SharedPreferences.getInstance()).get('work_log_writer_failure'),
+      isNull,
+    );
     expect(startupPhases(), ['preparing', 'ready']);
   });
 

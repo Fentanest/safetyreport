@@ -72,6 +72,7 @@ class RatingService {
       api: api,
       isStandaloneDemo: isStandaloneDemo,
     ),
+    personalProducer: true,
     result: (r) =>
         r.failureCount > 0 ? WorkResult.failed : WorkResult.completed,
     counts: (r) => WorkCounts(

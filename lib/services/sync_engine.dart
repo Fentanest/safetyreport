@@ -452,6 +452,7 @@ class SyncEngine {
       collectionSaved: collectionSaved,
       stopCollection: stopCollection,
     ),
+    personalProducer: true,
     result: (r) => r.cancelled
         ? WorkResult.interrupted
         : r.busy

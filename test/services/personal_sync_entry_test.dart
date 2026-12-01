@@ -31,6 +31,7 @@ import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -47,6 +48,7 @@ import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/maintenance_service.dart'
     show PhotoBackfillResult;
 import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/work_log.dart';
 import '../support/kakao_owner.dart';
 import '../support/capture_judge.dart';
 import '../community/v3/upload_test.dart' as wire_fixture;
@@ -332,6 +334,23 @@ void main() {
   test(
     'actual SyncEngine.start completes private rows despite shared denial and mid-run sharing churn',
     () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      await (await SharedPreferences.getInstance()).setBool(
+        AppPrefsKeys.secureStorageV11Initialized,
+        true,
+      );
+      final calls = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      WorkLog.enabledForTest = true;
+      messenger.setMockMethodCallHandler(WorkLog.channel, (call) async {
+        calls.add(call.method);
+        return null;
+      });
+      addTearDown(() {
+        WorkLog.enabledForTest = null;
+        messenger.setMockMethodCallHandler(WorkLog.channel, null);
+      });
       final result = await SyncEngine.start(
         sharing: personalOnlyInTest,
         fullSync: true,
@@ -343,6 +362,11 @@ void main() {
       expect(result.errors, 0);
       expect(result.cancelled, isFalse);
       await assertPrivate();
+      expect(calls, isEmpty);
+      expect(
+        (await SharedPreferences.getInstance()).get('work_log_writer_failure'),
+        isNull,
+      );
     },
   );
   test(
