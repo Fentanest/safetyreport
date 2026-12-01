@@ -292,17 +292,65 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#9c5284b86152",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#0#bf959a5650a4",
     "disposition": "no_official_transport",
-    "reason": "커뮤니티 원본 전송의 요청 크기와 응답 형식·크기 오류만 해당 요청 상태에 기록하고 나머지 FormatException은 전파한다. 공식 iOS 연결 오류는 이 타입에 속하지 않는다.",
+    "reason": "저장된 prefs·보안 저장소·공용 DB JSON의 FormatException을 재승인 증명 판독 불가로 기록한다. 공식 포털 요청을 수행하지 않는다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#1#bf959a5650a4",
+    "disposition": "no_official_transport",
+    "reason": "저장된 재승인 필드나 네이티브 상태의 자료형 불일치를 판독 불가로 기록하고 후보를 닫는다. 공식 포털 요청을 수행하지 않는다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#2#bf959a5650a4",
+    "disposition": "no_official_transport",
+    "reason": "로컬 소유권·파일 상태의 StateError를 판독 불가로 처리한다. 공식 포털 요청을 수행하지 않는다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#3#bf959a5650a4",
+    "disposition": "no_official_transport",
+    "reason": "AuthFenceWait는 유지 보수 후보에서만 보류하고 다른 진입에는 그대로 전파한다. 이 판정은 로컬 auth·SQL fence를 읽는다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#4#bf959a5650a4",
+    "disposition": "no_official_transport",
+    "reason": "유지 보수의 SQL·보안 저장·파일·네이티브 증명 읽기 실패는 후보를 닫는다. 공식 재로그인 세션은 저장된 값만 읽으며 일반 경로의 예외는 다시 던진다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-finally#0#bf959a5650a4",
+    "disposition": "no_official_transport",
+    "reason": "유지 보수 판정의 마지막 단계와 상태 코드만 남긴다. 반환값과 원래 예외에 개입하지 않는다.",
+    "owner": "PostBindReapproval.read",
+    "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
+    "test": "D422 S20 live context keeps the pin and D across a new process"
+  },
+  {
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#4242dd282d89",
+    "disposition": "no_official_transport",
+    "reason": "origin 확인 뒤 커뮤니티 V3 송신 경계로 들어간다. 요청 크기와 응답 형식·크기 FormatException만 요청에 기록하고 나머지는 다시 던진다. 공식 iOS 오류는 이 타입에 속하지 않는다.",
     "owner": "V3Upload._run",
     "testFile": "test/community/v3/normal_http_resume_contract_test.dart",
     "test": "an invalid ingest response keeps the exact request pending"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#9c5284b86152",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#4242dd282d89",
     "disposition": "no_official_transport",
-    "reason": "커뮤니티 V3 전송의 소유권과 세션 실패, 확정 거절을 각 요청의 근거에 따라 처리하고 나머지 V3Failure는 전파한다. 공식 iOS 연결 오류는 이 타입에 속하지 않는다.",
+    "reason": "커뮤니티 V3의 소유권·세션 및 확정 거절만 요청 근거에 따라 처리하고 나머지 V3Failure를 다시 던진다. 공식 iOS 전송 또는 지원 대기 오류를 잡지 않는다.",
     "owner": "V3Upload._run",
     "testFile": "test/community/v3/normal_http_resume_contract_test.dart",
     "test": "a definitive schema rejection reopens with its original evidence"
@@ -332,9 +380,9 @@
     "test": "failed preparation clears another account session"
   },
   {
-    "id": "lib/providers/report_provider.dart#ReportProvider._prepareStandaloneAccount#reach-catch#0#17f3c6911666",
+    "id": "lib/providers/report_provider.dart#ReportProvider._prepareStandaloneAccount#reach-catch#0#b7ef5a8824df",
     "disposition": "reviewed_owner",
-    "reason": "계정 준비 실패를 다시 던진다. 설정과 저장된 세션이 같은 계정을 가리킬 때만 세션을 보존하고, 나머지 후보 자격은 정리한다.",
+    "reason": "저장된 세션과 설정 범위를 검증하고 커뮤니티 연결 변경을 준비한다. 동일 계정 세션과 새 세대 자격을 보존하며 다른 후보의 로컬 자격을 정리한 뒤 준비 실패를 다시 던진다.",
     "owner": "ReportProvider._prepareStandaloneAccount",
     "testFile": "test/storage/official_account_binding_test.dart",
     "test": "failed preparation preserves the configured account session",
@@ -772,25 +820,25 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#0#ddd540141af8",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#0#09b585725206",
     "disposition": "reviewed_owner",
-    "reason": "공유 실행 권한의 AuthFenceWait만 잡아 같은 worker를 보류한다. 공식 조회의 전송 오류는 호출자에게 전파된다.",
+    "reason": "AuthFenceWait만 권한 보류로 처리한다. 활성 upload 리스의 마감 시각이 있으면 후속 예약에 반영하며 공식 조회의 전송 오류는 이 타입에 속하지 않는다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
     "testFile": "test/community/optlink_backfill_scope_test.dart",
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#1#ddd540141af8",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#1#09b585725206",
     "disposition": "reviewed_owner",
-    "reason": "공용 DB 임대 경합(DatabaseStorageBusy)만 보류하고 기존 worker를 예약한다. 공식 조회의 전송 오류는 호출자에게 전파된다.",
+    "reason": "공용 DB의 DatabaseStorageBusy만 보류하고 후속 worker를 예약한다. 공식 조회 전송 오류는 호출자에게 전파된다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
     "testFile": "test/community/optlink_backfill_scope_test.dart",
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#2#ddd540141af8",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#2#09b585725206",
     "disposition": "reviewed_owner",
-    "reason": "파일 발행 기록 파손(PublicationJournalCorrupt)을 진단한 뒤 원래 예외를 다시 던진다.",
+    "reason": "PublicationJournalCorrupt를 네이티브 진입 진단에 기록한 뒤 다시 던진다. 공식 조회 전송 오류는 이 catch에 걸리지 않는다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
     "testFile": "test/community/optlink_backfill_scope_test.dart",
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
@@ -1490,9 +1538,9 @@
     "test": "portal GET retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#181402a589ad",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService.login#catch#0#3555aaf8d9fc",
     "disposition": "reviewed_owner",
-    "reason": "수동 실패를 별도로 표시하고 보안 저장소 메타데이터 쓰기에서 플랫폼 오류가 발생해도 원래 로그인 오류를 호출자에게 올린다.",
+    "reason": "수동 로그인 실패를 현재 자격 세대에만 기록한다. 메타데이터 쓰기의 플랫폼·플러그인 실패는 별도 처리하고 원래 로그인 오류를 호출자에게 올린다.",
     "owner": "StandaloneAuthService.login",
     "testFile": "test/services/official_session_test.dart",
     "test": "manual failures keep auto rejection and account verification can recover",
@@ -1500,9 +1548,9 @@
     "test2": "missing metadata plugin preserves login errors and cleanup"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#26b4fd75ce42",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#7213c7cc1a94",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "활성 클라이언트를 해제하고 awaitOfficialIosCleanup으로 종료를 기다린다. iOS 정리 실패가 이미 저장한 원래 실패를 대체하지 않는다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1510,9 +1558,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#1#8688a2accb58",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#1#f71cb90061aa",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA 키 조회 요청의 기한 타이머만 취소한다. 원래 반환이나 예외에는 손대지 않는다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1520,9 +1568,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#0#8688a2accb58",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#0#f71cb90061aa",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "RSA 키 조회 오류의 현재 자격 세대를 확인한다. 공식 iOS 전송 오류와 지원 대기를 다시 던진 뒤에만 다른 오류를 재시도한다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1530,9 +1578,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#2#4a4ca8230dc5",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#2#98673d365022",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "토큰 POST 요청의 기한 타이머만 취소한다. 원래 반환이나 예외에는 손대지 않는다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1540,9 +1588,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#1#4a4ca8230dc5",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#1#98673d365022",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "토큰 POST 오류의 현재 자격 세대를 확인한다. 공식 iOS 전송 오류와 지원 대기를 다시 던진 뒤에만 클라이언트를 교체하고 재시도한다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1550,9 +1598,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#2#26b4fd75ce42",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#2#7213c7cc1a94",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "로그인 거절만 정리 경계의 primary로 기록하고 같은 예외를 다시 던진다. 공식 iOS 실패는 별도의 catch로 전달된다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1560,9 +1608,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#3#26b4fd75ce42",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#3#7213c7cc1a94",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "일시 로그인 불가만 정리 경계의 primary로 기록하고 같은 예외를 다시 던진다. 공식 iOS 실패는 별도의 catch로 전달된다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -1570,9 +1618,9 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#4#26b4fd75ce42",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#4#7213c7cc1a94",
     "disposition": "reviewed_owner",
-    "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
+    "reason": "공식 iOS 전송 오류와 지원 대기를 primary로 보존하고 그대로 다시 던진다. 나머지 오류만 일반 로그인 불가로 알린다.",
     "owner": "StandaloneAuthService._login",
     "testFile": "test/native/ios_campaign/error_surface.dart",
     "test": "portal login preserves P raised after the guard (inside the try)",
@@ -2314,9 +2362,9 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#6d88cea5f88d",
+    "id": "lib/community/gate/community_gate.dart#CommunityGate.onAppModeChanged#reach-unawaited#0#ad69482f95e8",
     "disposition": "reviewed_owner",
-    "reason": "자료 범위가 바뀌면 고정 인증 실패 관측을 비운다. 동일 계정 설정 저장 뒤의 비동기 작업은 개인 접근을 로컬에서 다시 읽고 기존 개인 서비스를 재개한다.",
+    "reason": "동일 계정 저장 뒤 개인 접근을 로컬에서 검증하고 개인 시작 콜백을 재개한다. 같은 세대일 때만 커뮤니티 상태를 읽으며 이 비동기 경계에서 예외를 변환하지 않는다.",
     "owner": "CommunityGate.onAppModeChanged",
     "testFile": "test/storage/account_change_scope_guard_test.dart",
     "test": "authenticated same account settings save same account gate pass restarts personal background work"
