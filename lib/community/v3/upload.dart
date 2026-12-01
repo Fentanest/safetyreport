@@ -1530,22 +1530,20 @@ class V3Upload {
     // Stored batch/renewal events (not only fresh inputs) are judged by the
     // same rules; the HTTP boundary re-checks after any refresh.
     final heldRules = rules;
-    // Selected sources retain priority over unrelated recovery. Resolve
-    // their prepared batches first, then link the next new item at send time.
+    // Resolve a selected source's origin before its prepared batches reach
+    // the send boundary. Prepare only the source that is about to be sent.
     Stream<Map<String, Object?>> ordered() async* {
       final used = <String>{};
       for (final input in inputs.take(20)) {
+        final prepared = await prepareInput(input);
+        if (prepared != null) {
+          events[prepared['event_id'] as String] = prepared;
+        }
         for (final event in events.values) {
           if (event['source_report_id'] == input['source_report_id'] &&
               used.add(event['event_id'] as String)) {
             yield event;
           }
-        }
-        final prepared = await prepareInput(input);
-        if (prepared != null) {
-          final id = prepared['event_id'] as String;
-          events[id] = prepared;
-          if (used.add(id)) yield prepared;
         }
       }
       for (final event in events.values) {
