@@ -2,6 +2,7 @@ import '../sharing_fixture.dart';
 // uploadStatus의 staging 분기를 DB fixture로 실제 호출한다(P3-2).
 // legacy pending 10 + v3 waiting 10 + legacy 시각·사유·인증을 깔고,
 // v3 JSON(새 형식·옛 형식·문맥 불일치)별로 패널 수치를 확인한다.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -13,7 +14,9 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/staging_status_view.dart';
+import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
 import 'package:safetyreport/models/app_mode.dart';
 
@@ -140,14 +143,15 @@ void main() {
     );
   }
 
-  CommunityUploader uploader() => CommunityUploader(sharing: AllowedSharing(),
+  CommunityUploader uploader({Future<CommunityStore> Function()? open}) =>
+      CommunityUploader(sharing: AllowedSharing(),
         gate: _Gate(),
         tokens: _Tokens(),
         appMode: () async => AppMode.standalone,
         supabaseUrl: 'https://example.supabase.co',
         publishableKey: 'k',
         clientVersion: '2.7.0',
-        openStore: () async => store,
+        openStore: open ?? () async => store,
         random: Random(1),
       );
 
@@ -174,6 +178,15 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('cancellation while opening the store ends the status read', () async {
+    var cancelled = false;
+    final pending = uploader(open: () async {
+      cancelled = true;
+      return store;
+    }).uploadStatus(isCancelled: () => cancelled);
+    await expectLater(pending, throwsA(isA<NormalUploadBacklogCancelled>()));
+  });
+
   test('v3 status uses 13 durable obligations rather than adding last-run waiting 10',
       () async {
     await seedLegacy();
@@ -190,12 +203,61 @@ void main() {
     // 대기 시각·인증·보류 사유·전송 불가는 legacy에서 오지 않는다.
     expect(s.oldestUnsentAt, '2026-10-20T00:00:00Z');
     expect(s.nextRetryAt, '2026-10-22T00:15:00Z');
+    expect(s.isV3, isTrue);
+    expect(s.receiptCheckAt, '2026-10-22T00:15:00Z');
+    expect(s.receiptWaitingCount, 10);
+    expect(s.normalUploadRunning, isFalse);
+    expect(s.normalNextRetryAt, isNull);
     expect(s.authRequired, 0);
     expect(s.deadLetter, 0);
     expect(s.blockedReasons, isEmpty);
     expect(s.quarantined, 0);
     expect(s.lastProjection, isNull);
     expect(s.states['blocked'], 1);
+  });
+
+  test('controller changes expose running and normal wake alongside receipt polling', () async {
+    await seedV3();
+    final previous = CommunityUploadController.instance;
+    final controller = CommunityUploadController();
+    CommunityUploadController.instance = controller;
+    final built = Completer<CommunityUploader>();
+    final entered = Completer<void>();
+    addTearDown(() async {
+      controller.stop();
+      if (!built.isCompleted) built.complete(uploader());
+      await controller.idle();
+      CommunityUploadController.instance = previous;
+    });
+
+    final changes = <(bool, DateTime?)>[];
+    controller.stateChanges.addListener(() {
+      changes.add((controller.isRunning, controller.scheduledAt));
+    });
+    controller.start(() {
+      entered.complete();
+      return built.future;
+    }, sharing: AllowedSharing());
+    await entered.future;
+    final due = DateTime.now().toUtc().add(const Duration(hours: 1));
+    controller.requestWakeAt(due);
+    final active = await uploader().uploadStatus();
+    expect(active.normalUploadRunning, isTrue);
+    expect(active.normalNextRetryAt, isoUtc(due));
+    expect(active.receiptCheckAt, '2026-10-22T00:15:00Z');
+    expect(active.receiptWaitingCount, 10);
+
+    controller.stop();
+    built.complete(uploader());
+    await controller.idle();
+    final stopped = await uploader().uploadStatus();
+    expect(stopped.normalUploadRunning, isFalse);
+    expect(stopped.normalNextRetryAt, isNull);
+    expect(stopped.receiptCheckAt, active.receiptCheckAt);
+    expect(
+      changes,
+      containsAllInOrder([(true, null), (true, due), (true, null), (false, null)]),
+    );
   });
 
   test('old last-run format cannot establish storage or a confirmation time', () async {
@@ -232,6 +294,10 @@ void main() {
     expect(s.countsAreReports, isTrue);
     expect(s.lastCentralAckAt, '2026-10-21T00:00:00Z');
     expect(s.nextRetryAt, '2026-01-01T00:00:00Z');
+    expect(s.isV3, isFalse);
+    expect(s.receiptCheckAt, isNull);
+    expect(s.receiptWaitingCount, 0);
+    expect(s.normalNextRetryAt, '2026-01-01T00:00:00Z');
     expect(s.authRequired, 1);
     expect(s.blockedReasons, {'quota': 1});
   });

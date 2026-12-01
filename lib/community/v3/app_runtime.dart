@@ -1,3 +1,4 @@
+import '../lease_liveness.dart';
 import '../../services/community_auth_config.dart';
 import '../auth/fence_facts.dart';
 import '../ownership/admission.dart' show ownershipUploadKey;
@@ -553,7 +554,7 @@ class V3AppRuntime {
     if (_consentCandidateCurrent != null && !await _proofIdentityCurrent(purpose)) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
-    final lease = newUuidV4();
+    final lease = LeaseLiveness.system.mint();
     final waitUntil = DateTime.now().add(const Duration(minutes: 5));
     while (!await sql(
       (tx) => store.acquireLease(

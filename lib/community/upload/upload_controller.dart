@@ -12,7 +12,8 @@ import '../diagnostics/runtime_diagnostics.dart';
 // - 네트워크 복구는 별도 플러그인 없이 cooldown 타이머의 탐색 요청(probing)과 앱 복귀가 맡는다.
 // 백그라운드 isolate(WorkManager)는 이 제어기를 쓰지 않는다 — lease 로 앱 실행과 겹치지 않는다.
 import 'dart:async';
-import 'package:flutter/foundation.dart' show debugPrint;
+import 'package:flutter/foundation.dart'
+    show ValueListenable, ValueNotifier, debugPrint;
 import '../../services/sync_operation_admission.dart';
 import '../sharing/sharing_status.dart';
 
@@ -42,6 +43,7 @@ class CommunityUploadController {
   SyncSqlParticipation? _pendingParticipation;
   Timer? _timer;
   UploadProgress? _activeProgress;
+  final _stateChanges = ValueNotifier<int>(0);
   String? _pending;
   int _stopGeneration = 0;
   Future<void>? _loop;
@@ -57,6 +59,8 @@ class CommunityUploadController {
   };
 
   bool get isStarted => _build != null && _sharing != null;
+  bool get isRunning => _activeProgress != null;
+  ValueListenable<int> get stateChanges => _stateChanges;
 
   /// 쿨다운 결과가 이미 지난 시각을 줄 때의 지연.
   static const minCooldownDelay = Duration(seconds: 60);
@@ -98,6 +102,7 @@ class CommunityUploadController {
     _clearTimer();
     _pending = null;
     _pastDueStreak = 0;
+    _stateChanges.value++;
   }
 
   void wake([String trigger = 'realtime']) {
@@ -140,6 +145,7 @@ class CommunityUploadController {
   Future<void> _drainLoop() async {
     final step = RuntimeDiagnostics.uploadStep;
     try {
+      _stateChanges.value++;
       while (_pending != null && _build != null) {
         _clearTimer();
         UploadRunResult? result;
@@ -276,6 +282,7 @@ class CommunityUploadController {
       }
     } finally {
       _activeProgress = null;
+      _stateChanges.value++;
     }
   }
 
@@ -305,9 +312,11 @@ class CommunityUploadController {
   }
 
   void _clearTimer() {
+    final wasScheduled = scheduledAt != null;
     _timer?.cancel();
     _timer = null;
     scheduledAt = null;
+    if (wasScheduled) _stateChanges.value++;
   }
 
   /// Merge a durable job's due into the EXISTING single timer. A null job due
@@ -331,7 +340,9 @@ class CommunityUploadController {
       _timer = null;
       scheduledAt = null;
       wakeWithParticipation(trigger, participation: participation);
+      _stateChanges.value++;
     });
+    _stateChanges.value++;
   }
 
   Future<void> _schedule(

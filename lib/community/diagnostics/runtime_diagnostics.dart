@@ -271,6 +271,19 @@ enum UploadStep {
   loadSettlement,
   receiptWork,
   acknowledgeSettlements,
+  panelPreferences,
+  panelBuildUploader,
+  panelOpenStore,
+  panelContext,
+  panelUploadLane,
+  panelRun,
+  panelControl,
+  panelAccount,
+  panelBacklog,
+  panelLastStorage,
+  panelUnread,
+  panelLegacy,
+  panelBackfill,
 }
 
 enum UploadJoin { controller, uploader }

@@ -276,7 +276,7 @@
     "test": "v3 decided never falls back to the legacy v2 lane"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#6455f0945732",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#5095147a1358",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -284,7 +284,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#6455f0945732",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#5095147a1358",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -340,7 +340,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#4242dd282d89",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#cd217df49428",
     "disposition": "no_official_transport",
     "reason": "origin 확인 뒤 커뮤니티 V3 송신 경계로 들어간다. 요청 크기와 응답 형식·크기 FormatException만 요청에 기록하고 나머지는 다시 던진다. 공식 iOS 오류는 이 타입에 속하지 않는다.",
     "owner": "V3Upload._run",
@@ -348,7 +348,7 @@
     "test": "an invalid ingest response keeps the exact request pending"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#4242dd282d89",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#cd217df49428",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 V3의 소유권·세션 및 확정 거절만 요청 근거에 따라 처리하고 나머지 V3Failure를 다시 던진다. 공식 iOS 전송 또는 지원 대기 오류를 잡지 않는다.",
     "owner": "V3Upload._run",

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
 
 import '../community_store.dart' show isoUtc;
+import '../v3/normal_backlog.dart' show NormalUploadBacklogCancelled;
 import '../v3/normal_observation.dart' show normalContributor;
 import '../v3/persistence.dart' show v3StateScope;
 
@@ -13,7 +14,10 @@ Future<String?> readV3LastStorageConfirmation(
   required String? owner,
   required String local,
   required Map<String, Object?> context,
+  bool Function()? isCancelled,
 }) async {
+  void checkCancelled() => NormalUploadBacklogCancelled.check(isCancelled);
+  checkCancelled();
   if (owner == null ||
       normalContributor(owner) != context['contributor_fingerprint'] ||
       (await db.rawQuery(
@@ -21,6 +25,7 @@ Future<String?> readV3LastStorageConfirmation(
       )).isEmpty) {
     return null;
   }
+  checkCancelled();
   final rows = await db.rawQuery(
     r'''SELECT MAX(json_extract(record, '$.finalized_at_ms')) AS confirmed
     FROM (
@@ -48,6 +53,7 @@ Future<String?> readV3LastStorageConfirmation(
       context['writer_epoch'],
     ],
   );
+  checkCancelled();
   final ms = rows.single['confirmed'] as int?;
   return ms == null
       ? null

@@ -809,6 +809,8 @@ void main() {
       final unverified = await backlog();
       expect((unverified.pending, unverified.serverProcessing, unverified.completed), (1, 0, 0));
       await f.state.write('receipt:$id', receipt);
+      final panel = await uploader.uploadStatus();
+      expect((panel.pending, panel.serverProcessing, panel.stored), (0, 1, 0));
       expect(await uploader.nextDueAt(), due);
       expect(controller.scheduledAt, due);
       expect(delays, [const Duration(minutes: 15)]);
@@ -2382,7 +2384,13 @@ void main() {
     final result = await uploader.drainFreshUpload('realtime');
     final after = await backlog();
     final acked = f.server.originals.length;
-    final receipts = before.pending - after.pending;
+    final receipts = after.completed - before.completed;
+    final publishedReceipts = (await f.state.entries('receipt:')).values
+        .where((row) => row['_validated'] == true && row['state'] == 'published')
+        .length;
+    expect(receipts, publishedReceipts);
+    expect(before.pending - after.pending, receipts + after.serverProcessing);
+    expect(after.serverProcessing, acked - receipts);
     final perMinute = (acked + receipts) * 60000 / elapsed.inMilliseconds;
     // Use the same clock and ledger for each mutation / performance comparison.
     // ignore: avoid_print
@@ -2804,7 +2812,10 @@ void main() {
     await pumpPanel(tester, before);
     expect(find.text('보내기 대기 1건'), findsOneWidget);
     expect(find.text('동기화 중이라 잠시 기다려요'), findsNothing);
-    expect(find.text('신고 내용 확인을 잠시 멈췄어요'), findsWidgets);
+    expect(
+      find.text('이전 신고 내용 확인: 신고 내용 확인을 잠시 멈췄어요'),
+      findsOneWidget,
+    );
     expect(find.textContaining('마지막 저장 확인'), findsNothing);
 
     final after = await tester.runAsync(() async {

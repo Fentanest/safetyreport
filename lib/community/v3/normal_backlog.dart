@@ -27,6 +27,14 @@ class NormalUploadBacklog {
   int get pending => owed - completed - blocked - unconfirmed - serverProcessing;
 }
 
+class NormalUploadBacklogCancelled implements Exception {
+  const NormalUploadBacklogCancelled();
+
+  static void check(bool Function()? isCancelled) {
+    if (isCancelled?.call() == true) throw const NormalUploadBacklogCancelled();
+  }
+}
+
 /// Durable source obligations, not counts from the most recent HTTP run. A
 /// read error propagates. Inspect only the latest obligations and their
 /// evidence, using bounded pages so the upload writer can enter between reads.
@@ -38,7 +46,10 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
   required Map<String, Object?> context,
   String? owner,
   String? collectedJobKey,
+  bool Function()? isCancelled,
 }) async {
+  void checkCancelled() => NormalUploadBacklogCancelled.check(isCancelled);
+  checkCancelled();
   final stateScope = owner == null
       ? null
       : v3StateScope(
@@ -51,6 +62,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       (await db.rawQuery(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
       )).isNotEmpty;
+  checkCancelled();
   final state = hasState ? SqlV3State.readOnly(db, stateScope) : null;
   final scope = owner == null
       ? null
@@ -71,6 +83,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       serverProcessing = 0;
   String? oldest;
   while (true) {
+    checkCancelled();
     final rows = await db.rawQuery(
       '''SELECT j.event_id,j.source_report_id,j.source_revision,j.captured_at,
       j.personal_save_state,j.blocked_reason
@@ -100,11 +113,13 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         after,
       ],
     );
+    checkCancelled();
     if (rows.isEmpty) break;
     after = rows.last['source_report_id'] as String;
     final evidence = state != null && scope != null
-        ? await _readStatusPage(state, scope, rows, context)
+        ? await _readStatusPage(state, scope, rows, context, checkCancelled)
         : const <String, _Status>{};
+    checkCancelled();
     for (final row in rows) {
       owed++;
       if (row['personal_save_state'] != 'saved') {
@@ -168,6 +183,7 @@ Future<Map<String, _Status>> _readStatusPage(
   ShareUploadScope scope,
   List<Map<String, Object?>> rows,
   Map<String, Object?> context,
+  void Function() checkCancelled,
 ) async {
   final obligation = normalObligationScope(scope);
   final candidates = {
@@ -188,6 +204,7 @@ Future<Map<String, _Status>> _readStatusPage(
       ],
     },
   );
+  checkCancelled();
   // A row without either a head or a completion pointer is pending. Keep
   // its journal body off this read path.
   final evidenced = [
@@ -197,6 +214,7 @@ Future<Map<String, _Status>> _readStatusPage(
         candidate.event,
   ];
   final details = await readNormalObservationsById(sql.db, scope, evidenced);
+  checkCancelled();
   final observations = NormalObservation.readStatusPage(details);
   final entries = [
     for (var i = 0; i < details.length; i++)
@@ -237,6 +255,7 @@ Future<Map<String, _Status>> _readStatusPage(
       },
     ),
   );
+  checkCancelled();
   final unlinked = <String, ({String queueScope, String link})>{};
   for (final entry in entries) {
     final id = entry.eventId;
@@ -262,6 +281,7 @@ Future<Map<String, _Status>> _readStatusPage(
         payloadKeys: {for (final keys in unlinked.values) keys.link},
       ),
     );
+    checkCancelled();
     cache.addAll(
       await sql.readStatusRows(
         payloadKeys: {
@@ -279,6 +299,7 @@ Future<Map<String, _Status>> _readStatusPage(
       ),
     );
   }
+  checkCancelled();
   final lineages = await NormalStatusLineages.read(
     sql.db,
     scope,
@@ -305,6 +326,7 @@ Future<Map<String, _Status>> _readStatusPage(
             ),
     ],
   );
+  checkCancelled();
   final state = _StatusState(sql, cache);
   final fallback = <_StatusEntry>[];
   final result = <String, _Status>{};
@@ -322,6 +344,7 @@ Future<Map<String, _Status>> _readStatusPage(
   // Only recovery and ownership can use the original request body. Fetch a
   // few at a time and discard them before the next batch (up to 3 MiB each).
   for (var start = 0; start < fallback.length; start += 8) {
+    checkCancelled();
     final batch = fallback.skip(start).take(8);
     final keys = {
       for (final entry in batch) ...[
@@ -330,6 +353,7 @@ Future<Map<String, _Status>> _readStatusPage(
       ],
     };
     cache.addAll(await sql.readStatusRows(payloadKeys: keys));
+    checkCancelled();
     for (final entry in batch) {
       result[entry.source] = await entry.classify(state, scope, lineages, context);
     }

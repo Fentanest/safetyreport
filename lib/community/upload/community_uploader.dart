@@ -1,3 +1,4 @@
+import '../lease_liveness.dart';
 import '../gate/status_verification.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../v3/normal_due.dart';
@@ -5,6 +6,7 @@ import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
+import 'upload_controller.dart';
 import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart'
     show SyncAdmissionDenied, SyncAdmissionReason, SyncSqlParticipation;
@@ -208,6 +210,12 @@ class UploadStatus {
     this.published = 0,
     this.oldestUnsentAt,
     this.nextRetryAt,
+    this.isV3 = false,
+    this.receiptCheckAt,
+    this.receiptWaitingCount = 0,
+    this.serverProcessing = 0,
+    this.normalUploadRunning = false,
+    this.normalNextRetryAt,
     this.lastCentralAckAt,
     this.lastCentralAckUnknown = false,
     this.unreadSources = 0,
@@ -242,6 +250,14 @@ class UploadStatus {
   final int published;
   final String? oldestUnsentAt;
   final String? nextRetryAt;
+  final bool isV3;
+
+  /// Last-run receipt polling status. Ordinary sends use the controller fields.
+  final String? receiptCheckAt;
+  final int receiptWaitingCount, serverProcessing;
+  final bool normalUploadRunning;
+  final String? normalNextRetryAt;
+
   final String? lastCentralAckAt;
 
   /// 옛 v3_status(acked_at 없음)로 저장 건수는 있는데 확인 시각을 모를 때 true.
@@ -955,7 +971,7 @@ class CommunityUploader {
     // 계산한다. 여기서 미리 만들면 gate 갱신 전 snapshot이 envelope에
     // 고정된다. busy 경로용 임시 id만 둔다.
     var runId = newUuidV4(_random);
-    final leaseOwner = 'run:${newUuidV4(_random)}:$trigger';
+    final leaseOwner = LeaseLiveness.system.mint();
     UploadRunResult result;
     // The early lease is released here as well as inside _runUpload: whichever
     // path finishes first wins, double release is harmless.
@@ -1146,13 +1162,25 @@ class CommunityUploader {
   }
 
   /// 지도 탭 패널용 상태.
-  Future<UploadStatus> uploadStatus() async {
-    final store = await _openStore();
-    final ctx = await store.activeContext();
+  Future<UploadStatus> uploadStatus({bool Function()? isCancelled}) async {
+    void checkCancelled() => NormalUploadBacklogCancelled.check(isCancelled);
+    Future<T> read<T>(UploadStep phase, Future<T> Function() action) async {
+      checkCancelled();
+      final result = await RuntimeDiagnostics.uploadStep(phase, action);
+      checkCancelled();
+      return result;
+    }
+
+    final store = await read(UploadStep.panelOpenStore, _openStore);
+    final ctx = await read(UploadStep.panelContext, store.activeContext);
     final fingerprint = ctx?['contributor_fingerprint'];
-    final v3Active = ctx != null && await _isV3ActiveLocal(ctx);
-    final last = await store.db.rawQuery(
-      'SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT 1',
+    final v3Active = ctx != null &&
+        await read(UploadStep.panelUploadLane, () => _isV3ActiveLocal(ctx));
+    final last = await read(
+      UploadStep.panelRun,
+      () => store.db.rawQuery(
+        'SELECT * FROM upload_runs ORDER BY started_at DESC LIMIT 1',
+      ),
     );
     final states = {
       for (final s in [
@@ -1169,7 +1197,7 @@ class CommunityUploader {
     String? oldest, nextRetry, lastAck, lastProjection;
     var quarantined = 0, stored = 0, published = 0;
     var lastAckUnknown = false;
-    var storageUnconfirmed = 0;
+    var storageUnconfirmed = 0, serverProcessing = 0;
     var unreadSources = 0;
     if (!v3Active && ctx != null && fingerprint != null) {
       // One latest saved, eligible report in the active account/consent/dataset
@@ -1182,6 +1210,7 @@ class CommunityUploader {
         fingerprint,
         ctx['consent_grant_id'],
       ];
+      checkCancelled();
       for (final row in await store.db.rawQuery(
         'SELECT o.state AS s, COUNT(*) AS n$panelFrom'
         ' AND j.ack_status IS NULL GROUP BY o.state',
@@ -1189,6 +1218,7 @@ class CommunityUploader {
       )) {
         if (row['s'] != null) states[row['s'] as String] = row['n'] as int;
       }
+      checkCancelled();
       for (final row in await store.db.rawQuery(
         "SELECT COALESCE(j.blocked_reason, o.last_error_code, 'unknown') AS reason, COUNT(*) AS n"
         "$panelFrom AND j.ack_status IS NULL AND o.state IN ('blocked','dead_letter') GROUP BY reason",
@@ -1196,6 +1226,7 @@ class CommunityUploader {
       )) {
         reasons[row['reason'] as String] = row['n'] as int;
       }
+      checkCancelled();
       final pendingRow = (await store.db.rawQuery(
         'SELECT MIN(j.captured_at) AS oldest, MIN(o.next_retry_at) AS next$panelFrom'
         " AND j.ack_status IS NULL AND o.state IN ('pending','retry_wait','in_flight','auth_required')",
@@ -1203,6 +1234,7 @@ class CommunityUploader {
       )).first;
       oldest = pendingRow['oldest'] as String?;
       nextRetry = pendingRow['next'] as String?;
+      checkCancelled();
       final acked = (await store.db.rawQuery(
         "SELECT MAX(j.acked_at) AS last, SUM(j.ack_status='quarantined') AS q,"
         " SUM(j.ack_status IS NOT NULL) AS n,"
@@ -1213,6 +1245,7 @@ class CommunityUploader {
       quarantined = (acked['q'] as int?) ?? 0;
       stored = (acked['n'] as int?) ?? 0;
       published = (acked['p'] as int?) ?? 0;
+      checkCancelled();
       final projection = await store.db.rawQuery(
         'SELECT j.projection_status$panelFrom AND j.projection_status IS NOT NULL'
         ' ORDER BY j.acked_at DESC LIMIT 1',
@@ -1221,11 +1254,15 @@ class CommunityUploader {
       lastProjection = projection.isEmpty
           ? null
           : projection.first['projection_status'] as String?;
+      checkCancelled();
     }
     var controlState = 'ready';
     String? controlUntil, controlReason;
     if (ctx != null) {
-      final (mode, until, reason) = await _controlGate(store, _scopes(ctx));
+      final (mode, until, reason) = await read(
+        UploadStep.panelControl,
+        () => _controlGate(store, _scopes(ctx), checkCancelled: checkCancelled),
+      );
       if (mode == 'cooldown') {
         controlState = 'cooling_down';
         controlUntil = until == null ? null : isoUtc(until);
@@ -1248,32 +1285,43 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    final owner = await CommunityAuthService.instance.sessionUserId();
+    final owner = await read(
+      UploadStep.panelAccount, CommunityAuthService.instance.sessionUserId,
+    );
+    V3ActivePanelNumbers? v3;
     // Use the same local lane decision as the upload scheduler. The first run
     // may already have committed ACKs before it publishes an outcome.
     if (v3Active) {
-      final v3 = parseV3ActiveNumbers(
-        savedJson: await store.meta('v3_status:$fingerprint'),
-        activeCtx: ctx,
-      );
+      final savedJson = await store.meta('v3_status:$fingerprint');
+      checkCancelled();
+      v3 = parseV3ActiveNumbers(savedJson: savedJson, activeCtx: ctx);
       final local = await store.localDatasetId();
-      final backlog = await readNormalUploadBacklog(
-        db: store.db,
-        namespace: projectNamespace(supabaseUrl),
-        local: local,
-        context: ctx,
-        owner: owner,
+      final backlog = await read(
+        UploadStep.panelBacklog,
+        () => readNormalUploadBacklog(
+          db: store.db,
+          namespace: projectNamespace(supabaseUrl),
+          local: local,
+          context: ctx,
+          owner: owner,
+          isCancelled: isCancelled,
+        ),
       );
       states['pending'] = backlog.pending;
       states['blocked'] = backlog.blocked + backlog.unconfirmed;
       storageUnconfirmed = backlog.unconfirmed;
+      serverProcessing = backlog.serverProcessing;
       stored = backlog.completed;
       published = backlog.published;
-      lastAck = await readV3LastStorageConfirmation(
-        store.db,
-        owner: owner,
-        local: local,
-        context: ctx,
+      lastAck = await read(
+        UploadStep.panelLastStorage,
+        () => readV3LastStorageConfirmation(
+          store.db,
+          owner: owner,
+          local: local,
+          context: ctx,
+          isCancelled: isCancelled,
+        ),
       );
       lastAckUnknown = lastAck == null && stored > 0;
       oldest = backlog.oldest;
@@ -1284,31 +1332,39 @@ class CommunityUploader {
       // queue 표가 없거나(구 설치·정식 경로) scope이 다르면 0이다.
       try {
         final localId = await store.localDatasetId();
+        checkCancelled();
         // 와일드카드는 접두사 1개만 쓰고, 값 부분의 LIKE 특수문자는 이스케이프한다.
         final tail = '${ctx['dataset_key']}/$localId'
             .replaceAll('\\', '\\\\')
             .replaceAll('%', '\\%')
             .replaceAll('_', '\\_');
         final like = '%/$tail';
-        final rows = await store.db.rawQuery(
+        final rows = await read(UploadStep.panelUnread, () => store.db.rawQuery(
           "SELECT COUNT(DISTINCT source_id) n FROM v3_source_queue WHERE delivery='pending' AND source_state='unavailable_exhausted' AND scope LIKE ? ESCAPE '\\'",
           [like],
-        );
+        ));
         unreadSources = (rows.single['n'] as int?) ?? 0;
+      } on NormalUploadBacklogCancelled {
+        rethrow;
       } catch (_) {
         unreadSources = 0;
       }
+      checkCancelled();
     }
-    final legacy = owner != null && ctx != null
-        ? await LegacyOutbox.summary(
-            store.db,
-            v3StateScope(
-              owner: owner,
-              dataset: ctx['dataset_key'],
-              local: await store.localDatasetId(),
-            ),
-          )
-        : const LegacySummary();
+    var legacy = const LegacySummary();
+    if (owner != null && ctx != null) {
+      final local = await store.localDatasetId();
+      checkCancelled();
+      legacy = await read(
+        UploadStep.panelLegacy,
+        () => LegacyOutbox.summary(
+          store.db,
+          v3StateScope(owner: owner, dataset: ctx['dataset_key'], local: local),
+        ),
+      );
+    }
+    final controller = CommunityUploadController.instance;
+    final scheduledAt = controller.scheduledAt;
     return UploadStatus(
       legacy: legacy,
       pending:
@@ -1330,6 +1386,14 @@ class CommunityUploader {
       published: published,
       oldestUnsentAt: oldest,
       nextRetryAt: nextRetry,
+      isV3: v3Active,
+      receiptCheckAt: v3?.nextRetryAt,
+      receiptWaitingCount: v3?.retryWait ?? 0,
+      serverProcessing: serverProcessing,
+      normalUploadRunning: controller.isRunning,
+      normalNextRetryAt: v3Active
+          ? (scheduledAt == null ? null : isoUtc(scheduledAt))
+          : nextRetry,
       lastCentralAckAt: lastAck,
       lastCentralAckUnknown: lastAckUnknown,
       unreadSources: unreadSources,
@@ -2568,12 +2632,14 @@ ORDER BY rl.source_report_id
   /// ('ready'|'probe'|'cooldown', 대기 끝 시각, 마지막 오류). cooling_down 이고 시각 전이면 cooldown.
   Future<(String, DateTime?, String?)> _controlGate(
     CommunityStore store,
-    Map<String, String> scopes,
-  ) async {
+    Map<String, String> scopes, {
+    void Function()? checkCancelled,
+  }) async {
     var probe = false;
     DateTime? waitUntil;
     String? lastError;
     for (final scope in scopes.values) {
+      checkCancelled?.call();
       final rows = await store.db.rawQuery(
         'SELECT * FROM upload_control WHERE scope=?',
         [scope],
