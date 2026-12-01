@@ -1,5 +1,9 @@
 """Actual Android channel/SQLite host transport. Not a Dart source/recovery-approval verdict."""
 import json
+import os
+import shutil
+import signal
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -46,3 +50,46 @@ with tempfile.TemporaryDirectory(prefix='recovery-android-host-smoke-',dir=HOST)
         process.stdin.close();code=process.wait(timeout=30)
         if code:print(process.stderr.read()[-6000:])
         assert code==0
+
+
+if sys.platform == 'linux':
+    # Exercise the generated launcher without a caller-supplied JVM temp path.
+    # A missing flag must fail before SIGKILL, allowing the JVM's cleanup hook.
+    before = {p.name for p in Path('/tmp').glob('robolectric*')}
+    env = os.environ.copy()
+    for key in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
+        env.pop(key, None)
+    with tempfile.TemporaryDirectory(prefix='recovery-android-host-cut-', dir=HOST) as directory:
+        log = Path(directory) / 'stderr.txt'
+        with log.open('w+') as stderr:
+            child = subprocess.Popen(
+                [str(HOST / 'campaign-recovery-host'), directory],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+                text=True, env=env,
+            )
+            expected = HOST / 'jvm-tmp' / f'pid-{child.pid}'
+            try:
+                child.stdin.write('{"op":"snapshot"}\n')
+                child.stdin.flush()
+                assert json.loads(child.stdout.readline())['initialized'] is False
+                args = Path(f'/proc/{child.pid}/cmdline').read_bytes().split(b'\0')
+                assert os.fsencode(f'-Djava.io.tmpdir={expected}') in args, (
+                    'generated Android host did not isolate the actual JVM temp directory'
+                )
+                assert expected.is_dir()
+                child.kill()
+                assert child.wait(timeout=30) == -signal.SIGKILL
+                after = {p.name for p in Path('/tmp').glob('robolectric*')}
+                assert not after - before, sorted(after - before)
+            finally:
+                child.stdin.close()
+                if child.poll() is None:
+                    try:
+                        child.wait(timeout=30)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait(timeout=30)
+                child.stdout.close()
+                if expected.exists():
+                    shutil.rmtree(expected)
+    print('PASS actual host JVM temp flag and zero new system Robolectric directories after SIGKILL')
