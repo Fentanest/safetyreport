@@ -1248,6 +1248,10 @@ final class _ReapprovalSql {
           ? null
           : await AuthCommitFence(store: store, dbUuid: db).readAuthority(tx);
       final context = await store.context(tx) ?? const <String, Object?>{};
+      final recoveringCloud =
+          cloudRecovery &&
+          context['state'] == 'inactive' &&
+          context['inactive_reason'] == 'cloud_unavailable';
       return _ReapprovalSql(
         meta,
         context,
@@ -1260,7 +1264,8 @@ final class _ReapprovalSql {
               owner,
               context,
               meta[reconfirmationFenceKey]!,
-              allowOriginalWriter: officialSave,
+              officialSave: officialSave,
+              recoveringCloud: recoveringCloud,
             ),
       );
     }
@@ -1274,13 +1279,15 @@ final class _ReapprovalSql {
     String owner,
     Map<String, Object?> context,
     String rawFence, {
-    required bool allowOriginalWriter,
+    required bool officialSave,
+    required bool recoveringCloud,
   }) async {
     final fingerprint = normalContributor(owner);
+    final epoch = context['writer_epoch'];
     if (local == null ||
         context['contributor_fingerprint'] != fingerprint ||
         context['connection_id'] is! String ||
-        context['writer_epoch'] is! int ||
+        epoch is! int ||
         context['dataset_key'] is! String ||
         context['consent_grant_id'] is! String) {
       return false;
@@ -1289,15 +1296,17 @@ final class _ReapprovalSql {
     final remote = (fence['remote_scopes'] as List).single as Map;
     final namespace = remote['namespace'] as String;
     final original = (remote['context'] as Map).cast<String, Object?>();
+    final originalEpoch = original['writer_epoch'];
     final recovered =
-        allowOriginalWriter &&
+        (officialSave || recoveringCloud) &&
         original['connection_id'] != context['connection_id'];
     if (recovered &&
         (remote['owner'] != owner ||
             original['contributor_fingerprint'] != fingerprint ||
             original['dataset_key'] != context['dataset_key'] ||
             original['connection_id'] is! String ||
-            original['writer_epoch'] is! int ||
+            originalEpoch is! int ||
+            (recoveringCloud && originalEpoch >= epoch) ||
             original['consent_grant_id'] is! String)) {
       return false;
     }

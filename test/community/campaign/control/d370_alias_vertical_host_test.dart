@@ -54,7 +54,7 @@ import 'package:safetyreport/widgets/report_list_card.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
-import 'package:safetyreport/community/reconfirmation/cloud_writer_recovery.dart' show readOfficialSaveCandidate;
+import 'package:safetyreport/community/reconfirmation/cloud_writer_recovery.dart' show readOfficialSaveCandidate, recoverRetainedCloudWriter;
 import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
 import 'package:safetyreport/community/v3/normal_writer.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -523,6 +523,8 @@ void main() {
     ('D422 S20 R-c process cut', false, false, false, null, null, null, null),
     ('D422 S20 R-c reclaimed writer', false, false, false, null, null, null, null),
     ('D422 S20 R-c repeated takeover', false, false, false, null, null, null, null),
+    ('D422 S20 cloud recovery after one takeover', false, false, false, null, null, null, null),
+    ('D422 S20 cloud recovery after repeated takeover', false, false, false, null, null, null, null),
     ('D422 S20 R-c legacy stalled', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
@@ -617,8 +619,11 @@ void main() {
     final screenOff = flow.contains('maintenance screen-off');
     final retainedTakeover = flow == 'D422 S20 retained writer takeover';
     final repeatedSave = flow.endsWith('R-c repeated takeover');
+    final cloudRecovery = flow.startsWith('D422 S20 cloud recovery');
+    final repeatedRecovery = cloudRecovery && flow.endsWith('repeated takeover');
+    final repeatedTakeover = repeatedSave || repeatedRecovery;
     final savedAfterReclaim = flow.endsWith('R-c reclaimed writer') || repeatedSave;
-    final roundTrip = flow == 'D422 S20 reclaim round trip' || savedAfterReclaim;
+    final roundTrip = flow == 'D422 S20 reclaim round trip' || savedAfterReclaim || cloudRecovery;
     final preservedHeadless = flow == 'D422 S20 preserved headless denial';
     final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance ||
         retainedTakeover || roundTrip || preservedHeadless || officialSave;
@@ -635,7 +640,7 @@ void main() {
       final d422 = flow.startsWith('D422')
           ? D422HostFixture(
               immediateDenial: flow.endsWith('interrupted login'),
-              initialEpoch: repeatedSave ? 1 : 5,
+              initialEpoch: repeatedTakeover ? 1 : 5,
             )
           : null;
       final interruptLogin =
@@ -3220,6 +3225,78 @@ void main() {
             expect(d422.requests.length, before);
           }
 
+          Future<String> seedWriterJournal(String id, Map<String, Object?> writer) async {
+            await d422.seedPersonalSource(store, newReport: id);
+            final event = (await store.db.query('source_journal',
+              where: 'source_report_id=?', whereArgs: [id],
+            )).single['event_id']! as String;
+            // Seed the writer stamp that would have been saved by the prior
+            // resend. The fixture's local draft uses the original grant origin.
+            await store.db.update('source_journal', {
+              'connection_id': writer['connection_id'],
+              'writer_epoch': writer['writer_epoch'],
+            }, where: 'event_id=?', whereArgs: [event]);
+            return event;
+          }
+          Future<void> holdJournal(String event) => store.db.update(
+            'source_journal', {'blocked_reason': 'fixture_held'},
+            where: 'event_id=?', whereArgs: [event],
+          );
+          Future<void> addLegacyOutbox(String event) => store.db.insert('outbox', {
+            'event_id': event,
+            'state': 'pending',
+            'enqueued_trigger': 'fine_estimate_resend',
+            'enqueued_at': D422HostFixture.at,
+          });
+          Future<({String item, String key, String event, String scope})> linkReport(String id) async {
+            final context = (await store.activeContext())!;
+            final event = await seedWriterJournal(id, context);
+            final local = await store.localDatasetId();
+            final scope = ShareUploadScope(
+              projectNamespace: d422.namespace, ownerId: D422HostFixture.owner,
+              datasetKey: d422.dataset, localDatasetId: local,
+              consentGrantId: D422HostFixture.grant,
+            );
+            final stateScope = v3StateScope(
+              owner: scope.ownerId, dataset: scope.datasetKey, local: local,
+            );
+            final queueScope = v3NormalQueueScope(
+              namespace: scope.projectNamespace, owner: scope.ownerId,
+              local: local, context: context,
+            );
+            final sharing = AllowedSharing();
+            await NormalV3Writer.run(
+              store: store, sharing: sharing, owner: scope.ownerId,
+              readSession: d422.auth.externalAuthSession,
+              body: (writer) async {
+                final bridge = NormalCaptureBridge(
+                  queue: V3SourceQueue(store.db, queueScope,
+                    writeExecutor: writer.atomic, current: writer.currentInTx),
+                  source: V3StoredSource(db: await LocalDbService.db, current: () async => true),
+                  state: writer.state(stateScope), stateIn: (tx) => writer.stateIn(tx, stateScope),
+                  scope: scope, context: context, sharing: sharing,
+                );
+                await bridge.initialize();
+                await bridge.link(pageBudget: 1);
+              },
+            );
+            final pending = (await store.db.query('v3_source_queue',
+              where: "scope=? AND source_id=? AND delivery='pending'", whereArgs: [queueScope, id],
+            )).single;
+            final key = normalCaptureLinkKey(queueScope, event);
+            final link = await SqlV3State(store.db, stateScope).read(key);
+            expect(link?['queue_item_id'], pending['item_id']);
+            // Leave these held pending rows in-place while uploading a different report.
+            await store.db.update('v3_source_queue', {
+              'next_retry_ms': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+            }, where: 'item_id=?', whereArgs: [pending['item_id']]);
+            await holdJournal(event);
+            return (item: pending['item_id']! as String, key: key, event: event, scope: stateScope);
+          }
+          final originalCapture = cloudRecovery
+              ? await linkReport('SPP-2611-0000029')
+              : null;
+
           if (preservedHeadless) {
             // vc288 had already reclaimed once. Its next worker deactivated
             // that later writer without mirroring the denial to preferences.
@@ -3379,80 +3456,114 @@ void main() {
           }
 
           await reclaim(preservedHeadless ? 9 : 7);
-          if (repeatedSave) {
+
+          Future<void> enterLegacyCloudOutage() async {
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            await ConsentHistory(store).pauseCapture(
+              d422.fingerprint,
+              d422.dataset,
+            );
+            final active = (await store.activeContext())!;
+            final snapshot = AccessEvidence.decode(
+              await store.meta('offline_capture'),
+            );
+            expect(snapshot?['context'], active);
+            expect(snapshot?['blocked_reason'], isNull);
+            // Exercise the inactive context retained by older clients.
+            await store.deactivateContext('cloud_unavailable');
+            expect(await store.activeContext(), isNull);
+            expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+            current = await coldGate();
+          }
+
+          Future<void> checkCloudRecovery(int epoch) async {
+            final before = d422.requests.length;
+            final previous = (await store.context())!;
+            d422.onStatus = () async {
+              expect(await store.activeContext(), isNull);
+              expect(await SharingWorkAdmission.read(store), isNull);
+            };
+            try {
+              final restored = await recoverRetainedCloudWriter(
+                store, auth: d422.auth, live: () => true,
+              );
+              expect(restored?.status, isNotNull, reason: diagnostics
+                  .where((line) => line.contains('maintenance'))
+                  .join('\n'));
+              expect(restored?.retry, isFalse);
+            } finally {
+              d422.onStatus = null;
+            }
+            expect(d422.requests.skip(before), [
+              '/auth/v1/user', '/functions/v1/community-account/status',
+            ]);
+            final active = (await store.activeContext())!;
+            expect(active['connection_id'], previous['connection_id']);
+            expect(active['writer_epoch'], epoch);
+            expect(await store.meta('offline_capture'), isNull);
+            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+            expect(await SharingWorkAdmission.read(store), isNotNull);
+            expect(await store.meta(reconfirmationKey), approvalBytes);
+            expect(await store.meta(reconfirmationFenceKey), rawFence);
+          }
+
+          if (cloudRecovery && !repeatedRecovery) {
+            final event = originalCapture!.event;
+            await addLegacyOutbox(event);
+            final before = await store.db.query('outbox');
+            final pending = await store.db.query(
+              'v3_source_queue',
+              where: "item_id=? AND delivery='pending'",
+              whereArgs: [originalCapture.item],
+            );
+            expect(pending, hasLength(1));
+            await enterLegacyCloudOutage();
+            const connectionKey = 'community_connection_v1';
+            final savedWriter = (await d422.storage.read(key: connectionKey))!;
+            final savedProof = prefs.getString(processingIdentityKey)!;
+            final savedCapture = (await store.meta('offline_capture'))!;
+            final staleEpoch = {'writer_epoch': d422.initialEpoch};
+            String withStaleEpoch(String raw) {
+              final value = AccessEvidence.decode(raw)!;
+              return jsonEncode({
+                ...value,
+                'context': {...value['context'] as Map, ...staleEpoch},
+              });
+            }
+            try {
+              await store.db.update('context', staleEpoch, where: 'id=1');
+              await d422.storage.write(key: connectionKey, value: jsonEncode({
+                ...AccessEvidence.decode(savedWriter)!, ...staleEpoch,
+              }));
+              await prefs.setString(processingIdentityKey,
+                withStaleEpoch(savedProof));
+              await store.setMeta('offline_capture', withStaleEpoch(savedCapture));
+              final requests = d422.requests.length;
+              expect(await recoverRetainedCloudWriter(
+                store, auth: d422.auth, live: () => true,
+              ), isNull, reason: 'different writer with a recycled epoch');
+              expect(d422.requests, hasLength(requests));
+            } finally {
+              await store.db.update('context', {'writer_epoch': 7}, where: 'id=1');
+              await d422.storage.write(key: connectionKey, value: savedWriter);
+              await prefs.setString(processingIdentityKey, savedProof);
+              await store.setMeta('offline_capture', savedCapture);
+            }
+            await checkCloudRecovery(7);
+            expect(await store.db.query('outbox'), before);
+            expect(await store.db.query(
+              'v3_source_queue', where: 'item_id=?',
+              whereArgs: [originalCapture.item],
+            ), pending);
+            await upload(7);
+            return;
+          }
+          if (repeatedTakeover) {
             final originalScope = ((jsonDecode(
               (await store.meta(reconfirmationFenceKey))!,
             ) as Map)['remote_scopes'] as List).single as Map;
             final originalWriter = (originalScope['context'] as Map).cast<String, Object?>();
             expect(originalWriter['writer_epoch'], 1);
-            Future<String> seedWriterJournal(String id, Map<String, Object?> writer) async {
-              await d422.seedPersonalSource(store, newReport: id);
-              final event = (await store.db.query('source_journal',
-                where: 'source_report_id=?', whereArgs: [id],
-              )).single['event_id']! as String;
-              // Seed the writer stamp that would have been saved by the prior
-              // resend. The fixture's local draft uses the original grant origin.
-              await store.db.update('source_journal', {
-                'connection_id': writer['connection_id'],
-                'writer_epoch': writer['writer_epoch'],
-              }, where: 'event_id=?', whereArgs: [event]);
-              return event;
-            }
-            Future<void> holdJournal(String event) => store.db.update(
-              'source_journal', {'blocked_reason': 'fixture_held'},
-              where: 'event_id=?', whereArgs: [event],
-            );
-            Future<void> addLegacyOutbox(String event) => store.db.insert('outbox', {
-              'event_id': event,
-              'state': 'pending',
-              'enqueued_trigger': 'fine_estimate_resend',
-              'enqueued_at': D422HostFixture.at,
-            });
-            Future<({String item, String key, String event, String scope})> linkReport(String id) async {
-              final context = (await store.activeContext())!;
-              final event = await seedWriterJournal(id, context);
-              final local = await store.localDatasetId();
-              final scope = ShareUploadScope(
-                projectNamespace: d422.namespace, ownerId: D422HostFixture.owner,
-                datasetKey: d422.dataset, localDatasetId: local,
-                consentGrantId: D422HostFixture.grant,
-              );
-              final stateScope = v3StateScope(
-                owner: scope.ownerId, dataset: scope.datasetKey, local: local,
-              );
-              final queueScope = v3NormalQueueScope(
-                namespace: scope.projectNamespace, owner: scope.ownerId,
-                local: local, context: context,
-              );
-              final sharing = AllowedSharing();
-              await NormalV3Writer.run(
-                store: store, sharing: sharing, owner: scope.ownerId,
-                readSession: d422.auth.externalAuthSession,
-                body: (writer) async {
-                  final bridge = NormalCaptureBridge(
-                    queue: V3SourceQueue(store.db, queueScope,
-                      writeExecutor: writer.atomic, current: writer.currentInTx),
-                    source: V3StoredSource(db: await LocalDbService.db, current: () async => true),
-                    state: writer.state(stateScope), stateIn: (tx) => writer.stateIn(tx, stateScope),
-                    scope: scope, context: context, sharing: sharing,
-                  );
-                  await bridge.initialize();
-                  await bridge.link(pageBudget: 1);
-                },
-              );
-              final pending = (await store.db.query('v3_source_queue',
-                where: "scope=? AND source_id=? AND delivery='pending'", whereArgs: [queueScope, id],
-              )).single;
-              final key = normalCaptureLinkKey(queueScope, event);
-              final link = await SqlV3State(store.db, stateScope).read(key);
-              expect(link?['queue_item_id'], pending['item_id']);
-              // Leave these held pending rows in-place while uploading a different report.
-              await store.db.update('v3_source_queue', {
-                'next_retry_ms': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
-              }, where: 'item_id=?', whereArgs: [pending['item_id']]);
-              await holdJournal(event);
-              return (item: pending['item_id']! as String, key: key, event: event, scope: stateScope);
-            }
             final original = await seedWriterJournal('SPP-2611-0000030', originalWriter);
             await holdJournal(original);
             final intermediate = await linkReport('SPP-2611-0000031');
@@ -3486,101 +3597,81 @@ void main() {
             expect(outboxBefore.map((row) => row['state']), everyElement('pending'));
             expect(journalBefore.map((row) => row['writer_epoch']),
               unorderedEquals([originalWriter['writer_epoch'], 7, 7, 8]));
+            final items = [
+              if (originalCapture != null) originalCapture.item,
+              intermediate.item,
+              newest.item,
+            ];
             Future<List<Map<String, Object?>>> pendingRows() => store.db.query(
-              'v3_source_queue', where: 'item_id IN (?, ?)',
-              whereArgs: [intermediate.item, newest.item], orderBy: 'item_id',
+              'v3_source_queue',
+              where: "delivery='pending' AND item_id IN (${List.filled(items.length, '?').join(', ')})",
+              whereArgs: items, orderBy: 'item_id',
             );
             final pendingBefore = await pendingRows();
-            expect(pendingBefore, hasLength(2));
-            await verifyOfficialSave(
-              expectedConnection: d422.respondingConnection, expectedEpoch: 8,
-              reopen: coldGate,
-              verifyPending: (front) async {
-                Future<void> expectRejected(String reason) async {
-                  final before = d422.requests.length;
-                  expect(
-                    (await front.refreshNow()).canEnter,
-                    isFalse,
-                    reason: reason,
-                  );
-                  expect(d422.requests, hasLength(before), reason: reason);
-                  expect(
-                    await store.meta(reapprovalProgressKey),
-                    isNull,
-                    reason: reason,
-                  );
-                }
-
-                final state = SqlV3State(store.db, intermediate.scope);
-                final link = (await state.read(intermediate.key))!;
-                await state.remove(intermediate.key);
-                try {
-                  await expectRejected('missing capture link');
-                } finally {
-                  await state.write(intermediate.key, link);
-                }
-                await state.write(intermediate.key, {
-                  ...link,
-                  'queue_item_id': newUuidV4(),
-                });
-                try {
-                  await expectRejected(
-                    'W1 capture link points to a different queue item',
-                  );
-                } finally {
-                  await state.write(intermediate.key, link);
-                }
-
-                final wrongScope = SqlV3State(
-                  store.db,
-                  'fixture-other-state-scope',
+            expect(pendingBefore, hasLength(items.length));
+            Future<void> rejectTamperedQueue(
+              Future<void> Function(String reason) expectRejected,
+            ) async {
+              final state = SqlV3State(store.db, intermediate.scope);
+              final link = (await state.read(intermediate.key))!;
+              await state.remove(intermediate.key);
+              try {
+                await expectRejected('missing capture link');
+              } finally {
+                await state.write(intermediate.key, link);
+              }
+              await state.write(intermediate.key, {
+                ...link,
+                'queue_item_id': newUuidV4(),
+              });
+              try {
+                await expectRejected(
+                  'W1 capture link points to a different queue item',
                 );
-                await state.remove(intermediate.key);
-                try {
-                  await wrongScope.write(intermediate.key, link);
-                  await expectRejected(
-                    'W3 capture link is stored in a different state scope',
-                  );
-                } finally {
-                  await wrongScope.remove(intermediate.key);
-                  await state.write(intermediate.key, link);
-                }
+              } finally {
+                await state.write(intermediate.key, link);
+              }
 
-                final journal = (await store.db.query('source_journal',
-                  where: 'event_id=?', whereArgs: [intermediate.event],
-                )).single;
-                // Isolate the V3 witness from the legacy outbox's dataset guard.
-                final linkedOutbox = outboxBefore.singleWhere(
-                  (row) => row['event_id'] == intermediate.event,
+              final wrongScope = SqlV3State(
+                store.db,
+                'fixture-other-state-scope',
+              );
+              await state.remove(intermediate.key);
+              try {
+                await wrongScope.write(intermediate.key, link);
+                await expectRejected(
+                  'W3 capture link is stored in a different state scope',
                 );
-                Future<void> setOutboxState(Object? state) => store.db.update(
-                  'outbox',
-                  {'state': state},
-                  where: 'event_id=?',
-                  whereArgs: [intermediate.event],
-                );
-                Future<void> setDataset(Object? dataset) => store.db.update(
-                  'source_journal',
-                  {'dataset_key': dataset},
-                  where: 'event_id=?',
-                  whereArgs: [intermediate.event],
-                );
-                try {
-                  await setOutboxState('dead_letter');
-                  await setDataset('e' * 64);
-                  await expectRejected(
-                    'W2 capture link journal belongs to a different dataset',
-                  );
-                } finally {
-                  await setDataset(journal['dataset_key']);
-                  await setOutboxState(linkedOutbox['state']);
-                }
+              } finally {
+                await wrongScope.remove(intermediate.key);
+                await state.write(intermediate.key, link);
+              }
 
-                for (final field in ['contributor_fingerprint', 'consent_grant_id']) {
+              final journal = (await store.db.query('source_journal',
+                where: 'event_id=?', whereArgs: [intermediate.event],
+              )).single;
+              // Isolate the V3 witness from the legacy outbox's dataset guard.
+              final linkedOutbox = outboxBefore.singleWhere(
+                (row) => row['event_id'] == intermediate.event,
+              );
+              Future<void> setOutboxState(Object? state) => store.db.update(
+                'outbox',
+                {'state': state},
+                where: 'event_id=?',
+                whereArgs: [intermediate.event],
+              );
+              try {
+                await setOutboxState('dead_letter');
+                for (final (field, value) in [
+                  ('dataset_key', 'e' * 64),
+                  ('contributor_fingerprint', 'f' * 32),
+                  ('consent_grant_id', newUuidV4()),
+                ]) {
                   Future<void> change(Object? value) => store.db.update(
-                    'source_journal', {field: value}, where: 'event_id=?', whereArgs: [intermediate.event],
+                    'source_journal', {field: value},
+                    where: 'event_id=?', whereArgs: [intermediate.event],
                   );
-                  await change(newUuidV4());
+                  await change(value);
                   try {
                     await expectRejected(
                       'capture link journal has a different $field',
@@ -3589,52 +3680,112 @@ void main() {
                     await change(journal[field]);
                   }
                 }
+              } finally {
+                await setOutboxState(linkedOutbox['state']);
+              }
 
-                // Use the unlinked row so each failure exercises the legacy
-                // outbox guard independently of the V3 capture-link witness.
-                final originalEpoch = originalWriter['writer_epoch']! as int;
-                final source = journalBefore.singleWhere((row) => row['event_id'] == unlinked);
-                for (final (field, value) in <(String, Object?)>[
-                  ('contributor_fingerprint', 'f' * 32),
-                  ('dataset_key', 'e' * 64),
-                  ('consent_grant_id', newUuidV4()),
-                  ('local_dataset_id', newUuidV4()),
-                  ('project_namespace', 'fixture-other-project'),
-                  ('writer_epoch', originalEpoch),
-                  ('writer_epoch', originalEpoch - 1),
-                  ('writer_epoch', 8),
-                  ('writer_epoch', 9),
-                  ('writer_epoch', 7.5),
-                  ('connection_id', ''),
-                  ('connection_id', null),
-                ]) {
-                  Future<void> change(Object? v) => store.db.update(
-                    'source_journal', {field: v}, where: 'event_id=?', whereArgs: [unlinked],
-                  );
-                  await change(value);
-                  try {
-                    await expectRejected(field);
-                  } finally {
-                    await change(source[field]);
-                  }
-                }
-
-                final orphan = newUuidV4();
+              // Use the unlinked row so each failure exercises the legacy
+              // outbox guard independently of the V3 capture-link witness.
+              final originalEpoch = originalWriter['writer_epoch']! as int;
+              final source = journalBefore.singleWhere((row) => row['event_id'] == unlinked);
+              for (final (field, value) in <(String, Object?)>[
+                ('contributor_fingerprint', 'f' * 32),
+                ('dataset_key', 'e' * 64),
+                ('consent_grant_id', newUuidV4()),
+                ('local_dataset_id', newUuidV4()),
+                ('project_namespace', 'fixture-other-project'),
+                ('writer_epoch', originalEpoch),
+                ('writer_epoch', originalEpoch - 1),
+                ('writer_epoch', 8),
+                ('writer_epoch', 9),
+                ('writer_epoch', 7.5),
+                ('connection_id', ''),
+                ('connection_id', null),
+              ]) {
+                Future<void> change(Object? v) => store.db.update(
+                  'source_journal', {field: v}, where: 'event_id=?', whereArgs: [unlinked],
+                );
+                await change(value);
                 try {
-                  // Simulate a corrupted historical DB, then restore normal FK enforcement.
-                  await store.db.execute('PRAGMA foreign_keys=OFF');
-                  await addLegacyOutbox(orphan);
-                  await store.db.execute('PRAGMA foreign_keys=ON');
-                  await expectRejected('orphan outbox row');
+                  await expectRejected(field);
                 } finally {
-                  await store.db.delete('outbox', where: 'event_id=?', whereArgs: [orphan]);
-                  await store.db.execute('PRAGMA foreign_keys=ON');
+                  await change(source[field]);
                 }
-              },
-            );
+              }
+
+              final orphan = newUuidV4();
+              try {
+                // Simulate a corrupted historical DB, then restore normal FK enforcement.
+                await store.db.execute('PRAGMA foreign_keys=OFF');
+                await addLegacyOutbox(orphan);
+                await store.db.execute('PRAGMA foreign_keys=ON');
+                await expectRejected('orphan outbox row');
+              } finally {
+                await store.db.delete('outbox', where: 'event_id=?', whereArgs: [orphan]);
+                await store.db.execute('PRAGMA foreign_keys=ON');
+              }
+            }
+
+            if (repeatedRecovery) {
+              // Reproduce publication of an account-only result on an active
+              // writer, as in the existing 2.7.1 maintenance fixture.
+              final identity = prefs.getString(processingIdentityKey)!;
+              final binding = (await AccessBinding.current(
+                store, prefs, auth: d422.auth, namespace: d422.namespace,
+                dbOwner: () => owner.readReconfirmationMember(personalPath),
+              ))!;
+              final evidence = AccessEvidence(store, prefs);
+              expect(await evidence.confirm(
+                binding, await evidence.begin(), DateTime.now(),
+                current: () async => true, uploadVerified: false,
+              ), isTrue);
+              expect(await hasReconfirmedAccess(store, approval.record), isFalse);
+              try {
+                expect(await readMaintenance(), isNull);
+                await store.db.update('outbox', {'state': 'dead_letter'},
+                  where: "event_id IN (?, ?, ?, ?) AND state='pending'",
+                  whereArgs: retainedEvents);
+                await store.db.update('v3_source_queue', {'delivery': 'superseded'},
+                  where: 'item_id IN (?, ?)',
+                  whereArgs: [originalCapture!.item, intermediate.item]);
+                expect((await readMaintenance())?.kind,
+                  PostBindReapprovalKind.maintenance);
+              } finally {
+                await store.db.update('outbox', {'state': 'pending'},
+                  where: 'event_id IN (?, ?, ?, ?)', whereArgs: retainedEvents);
+                await store.db.update('v3_source_queue', {'delivery': 'pending'},
+                  where: 'item_id IN (?, ?)',
+                  whereArgs: [originalCapture!.item, intermediate.item]);
+                await prefs.setString(processingIdentityKey, identity);
+              }
+              await enterLegacyCloudOutage();
+              expect(await readMaintenance(), isNull);
+              await rejectTamperedQueue((reason) async {
+                final before = d422.requests.length;
+                expect(await recoverRetainedCloudWriter(
+                  store, auth: d422.auth, live: () => true,
+                ), isNull, reason: reason);
+                expect(d422.requests, hasLength(before), reason: reason);
+                expect(await store.activeContext(), isNull, reason: reason);
+                expect(await SharingWorkAdmission.read(store), isNull, reason: reason);
+              });
+              await checkCloudRecovery(8);
+            } else {
+              await verifyOfficialSave(
+                expectedConnection: d422.respondingConnection, expectedEpoch: 8,
+                reopen: coldGate,
+                verifyPending: (front) => rejectTamperedQueue((reason) async {
+                  final before = d422.requests.length;
+                  expect((await front.refreshNow()).canEnter, isFalse, reason: reason);
+                  expect(d422.requests, hasLength(before), reason: reason);
+                  expect(await store.meta(reapprovalProgressKey), isNull, reason: reason);
+                }),
+              );
+            }
             expect(await pendingRows(), pendingBefore);
             expect(await retainedRows('outbox'), outboxBefore);
             expect(await retainedRows('source_journal'), journalBefore);
+            if (repeatedRecovery) await upload(8);
             return;
           }
           if (savedAfterReclaim) {
