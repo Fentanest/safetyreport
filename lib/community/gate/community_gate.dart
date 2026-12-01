@@ -432,7 +432,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
 
-    final conflict = _writerConflict;
+    final conflict = writerConflict;
     return jsonEncode([
       _state.state,
       _state.canEnter,
@@ -450,8 +450,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       _notice,
       _manifestError,
       writerConnectionDelayed,
-      _writerSuperseded,
-      _reconnectPreparationError,
+      writerSuperseded,
+      reconnectPreparationFailed ? _reconnectPreparationError : null,
       _takingOver,
       if (conflict != null)
         [
@@ -1571,8 +1571,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   bool _writerSuperseded = false;
   bool _writerSupersededLoaded = false;
+  bool _reconfirmationHoldsWriterActions = false;
   String? _reconnectPreparationError;
-  bool get reconnectPreparationFailed => _reconnectPreparationError != null;
+  bool get reconnectPreparationFailed =>
+      !_reconfirmationHoldsWriterActions && _reconnectPreparationError != null;
   static const reconnectPreparationMessage =
       '다시 연결할 준비를 마치지 못했어요. 신고는 그대로 있어요. 잠시 뒤 다시 눌러 주세요.';
   int? _resumeWriterGeneration;
@@ -1594,8 +1596,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
   }
 
-  bool get writerSuperseded => _writerSuperseded;
+  bool get writerSuperseded =>
+      !_reconfirmationHoldsWriterActions && _writerSuperseded;
   bool _takingOver = false;
+  RetainedWriterReconnect? _registeredRetainedWriter;
   bool get takingOver => _takingOver;
 
   void _setWriterSuperseded(bool value) {
@@ -1610,7 +1614,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     String mode,
   ) async {
     if (_writerSuperseded) {
-      _setWriterSuperseded(false);
+      _writerSuperseded = false;
+      await UserActionNotifier.setWriterSuperseded(false);
       return;
     }
     // A background engine can update preferences after our initial load. Read
@@ -1632,7 +1637,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   WriterConflict? _writerConflict;
-  WriterConflict? get writerConflict => _writerConflict;
+  WriterConflict? get writerConflict =>
+      _reconfirmationHoldsWriterActions ? null : _writerConflict;
   String? _checkedWriterScope;
   String? _blockedWriterScope;
 
@@ -2459,9 +2465,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     CommunityStore? store, {bool startSharing = false}
   ) async {
     if (_disposed || store == null || !isStandalone) return false;
-    return await SharingWorkAdmission.read(
+    final admission = await SharingWorkAdmission.read(
       store, foreground: true, startSameAccountSharing: startSharing,
-    ) == null;
+    );
+    return admission == null ||
+        (admission.retainedWriter != null &&
+            admission.retainedWriter != _registeredRetainedWriter);
   }
 
   Future<GateState> refreshNow({bool silent = false}) {
@@ -2662,8 +2671,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _checking = true;
         _notifyIfChanged();
       }
-      GateState holdSharing({String? rejection}) {
+      GateState holdSharing({
+        String? rejection, bool allowWriterReconnect = false,
+      }) {
         _assertCurrent(authGen, checkedMode);
+        _reconfirmationHoldsWriterActions = !allowWriterReconnect;
         _localAllowed = false;
         _invalidated = true;
         _apply(
@@ -2675,7 +2687,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _notifyIfChanged();
         return _state;
       }
-      if (await _reconfirmationPending(currentStore, startSharing: startSharing)) {
+      final reconfirmationPending = await _reconfirmationPending(
+        currentStore, startSharing: startSharing,
+      );
+      _assertCurrent(authGen, checkedMode);
+      if (reconfirmationPending) _reconfirmationHoldsWriterActions = true;
+      await _loadWriterSuperseded();
+      _assertCurrent(authGen, checkedMode);
+      if (reconfirmationPending) {
+        final reconnect = currentStore == null
+            ? null
+            : await SharingWorkAdmission.read(
+                currentStore, foreground: true, startSameAccountSharing: true,
+              );
+        if (reconnect?.retainedWriter != null) {
+          _assertCurrent(authGen, checkedMode);
+          _writerSuperseded = true;
+          _writerSupersededLoaded = true;
+          return holdSharing(allowWriterReconnect: true);
+        }
         if (currentStore != null &&
             await mayQuerySharingResult() == MayQueryResult.yes) {
           final recovered = await recoverRetainedCloudWriter(
@@ -2697,8 +2727,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return holdSharing();
       }
       _assertCurrent(authGen, checkedMode);
-      await _loadWriterSuperseded();
-      _assertCurrent(authGen, checkedMode);
+      _reconfirmationHoldsWriterActions = false;
       final config = configStatus();
       final phase = _auth.state.value.phase;
       final loginInProgress =
@@ -2852,7 +2881,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : await SharingWorkAdmission.read(
               currentStore, foreground: true, startSameAccountSharing: startSharing,
             );
-      if (isStandalone && currentStore != null && workAdmission == null) {
+      if (isStandalone && currentStore != null &&
+          (workAdmission == null ||
+              (workAdmission.retainedWriter != null &&
+                  workAdmission.retainedWriter != _registeredRetainedWriter))) {
         return holdSharing();
       }
       Future<void> checkAdmission(DatabaseExecutor db) async {
@@ -3226,6 +3258,20 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         }
         lastCompleted = GateRefreshCheckpoint.owner;
         await checkAccessAttempt();
+        if (workAdmission?.retainedWriter case final reconnect?) {
+          if (storedConnection?['dataset_key'] != reconnect.dataset ||
+              !status.confirmsActiveWriter(
+                connectionId: storedConnection?['connection_id'],
+                dataset: reconnect.dataset,
+                writerEpoch: storedConnection?['writer_epoch'],
+                ownerFingerprint: account,
+                consentGrant: reconnect.grant,
+                policyVersion: status.consentPolicyVersion,
+                policyHash: status.grantConsentTextSha256,
+              )) {
+            return holdSharing(allowWriterReconnect: true);
+          }
+        }
         // 연결만 일시 실패하면 자료는 계속 쓴다.
         final blocked = await _ensureWriterConnection(
           status,
@@ -3418,7 +3464,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       lastCompleted = GateRefreshCheckpoint.accessEvidence;
       if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
-      if (await _reconfirmationPending(currentStore, startSharing: startSharing)) {
+      if (await _reconfirmationPending(
+        currentStore,
+        startSharing: startSharing && workAdmission?.retainedWriter == null,
+      )) {
         return holdSharing();
       }
       _assertCurrent(authGen, checkedMode);
@@ -4568,6 +4617,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } on _GateScopeChanged {
       return false;
     } finally {
+      _registeredRetainedWriter = null;
       _takingOver = false;
       _notifyIfChanged();
     }
@@ -4580,18 +4630,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final pendingCheck = _inFlight;
     if (pendingCheck != null) await pendingCheck;
     _assertCurrent(generation, mode);
-    final token = await _auth.getAccessToken();
-    final officialId = await _officialAccountId?.call();
-    if (_disposed || generation != _authGen || mode != appMode) return false;
-    if (token == null || officialId == null || officialId.trim().isEmpty) {
-      return false;
-    }
     final sameAccount = currentStore == null
         ? null
         : await SharingWorkAdmission.read(
             currentStore, foreground: true, startSameAccountSharing: true,
           );
     if (currentStore != null && sameAccount == null) return false;
+    _assertCurrent(generation, mode);
+    final token = await _auth.getAccessToken();
+    final officialId = await _officialAccountId?.call();
+    if (_disposed || generation != _authGen || mode != appMode) return false;
+    if (token == null || officialId == null || officialId.trim().isEmpty) {
+      return false;
+    }
+    final reclaiming = sameAccount?.retainedWriter;
+    if (reclaiming != null && reclaiming.dataset != datasetKeyForOfficialId(officialId)) {
+      return false;
+    }
     final recovering = sameAccount?.closesAccountChangeHold == true;
     if (recovering &&
         (expected == null || !identical(_writerConflict, expected) ||
@@ -4602,10 +4657,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     try {
       final stored = await _readStoredConnection();
       _assertCurrent(generation, mode);
+      if (reclaiming != null && stored?['dataset_key'] != reclaiming.dataset) {
+        return false;
+      }
       if (stored != null &&
           !await _prepareWriterReconnect(
             stored,
-            _lastStatus?.consentGrantId,
+            reclaiming?.grant ?? _lastStatus?.consentGrantId,
             generation,
             mode,
           )) {
@@ -4616,13 +4674,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               !identical(_writerConflict, expected))) {
         return false;
       }
-      await _registerFresh(
+      if (reclaiming != null &&
+          ((!await sameAccount!.current(currentStore!.db)) ||
+              (await SharingWorkAdmission.read(
+                currentStore, foreground: true, startSameAccountSharing: true,
+              ))?.retainedWriter != reclaiming)) {
+        return false;
+      }
+      _assertCurrent(generation, mode);
+      final registered = await _registerFresh(
         token,
         datasetKeyForOfficialId(officialId),
         takeover: true,
         generation: generation,
         mode: mode,
       );
+      if (reclaiming != null && registered == null) return false;
     } on CommunityAccountError catch (e) {
       _notice = e.message;
       if (e.code == 'official_account_mismatch' ||
@@ -4634,14 +4701,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return false;
     }
     _writerConflict = null;
-    await _refreshAfterPending(startSharing: recovering);
+    _registeredRetainedWriter = reclaiming;
+    await _refreshAfterPending(startSharing: recovering || reclaiming != null);
     _assertCurrent(generation, mode);
     if (_writerConnectionFailure != null ||
         _writerSuperseded ||
         !canEnter ||
-        (currentStore != null && await currentStore.activeContext() == null)) {
+        (currentStore != null && await currentStore.activeContext() == null) ||
+        (reclaiming != null && await SharingWorkAdmission.read(currentStore!) == null)) {
       return false;
     }
+    _assertCurrent(generation, mode);
     await CommunityUploadHooks.registerBackgroundJobsNow();
     CommunityUploadHooks.wakeUploadNow('recovery');
     return true;

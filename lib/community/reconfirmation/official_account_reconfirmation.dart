@@ -395,6 +395,9 @@ final class OfficialAccountReconfirmation {
           rethrow;
         }
         final gate = CommunityWiring.gate;
+        if (await gate?.hasRetainedWriterReconnect(shared, retained) == true) {
+          return null;
+        }
         final candidate = await gate?.readPostBindReapproval(
           shared: shared, personal: personal, username: provider.standaloneUsername,
           reader: _reader, record: retained,

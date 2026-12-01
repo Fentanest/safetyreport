@@ -182,6 +182,14 @@ extension ReconfirmationGate on CommunityGate {
     }
   }
 
+  Future<bool> hasRetainedWriterReconnect(
+    String shared, ReconfirmationRecord record,
+  ) async {
+    final store = _storeSlot;
+    return store != null && store.path == shared && isStandalone &&
+        await readRetainedWriterReconnect(store, record, auth: _auth) != null;
+  }
+
   Future<PostBindReapproval?> readPostBindReapproval({
     required String shared,
     required String personal,

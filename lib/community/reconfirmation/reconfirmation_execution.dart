@@ -21,6 +21,8 @@ import '../community_store.dart';
 import '../creation_scope_record.dart';
 import '../gate/community_account_client.dart';
 import '../gate/access_evidence.dart';
+import '../gate/gate_state.dart' show datasetKeyForOfficialId;
+import '../notify/user_action_notifier.dart';
 import '../installation_identity_port.dart';
 import 'reconfirmation_record.dart';
 
@@ -330,41 +332,46 @@ String? reconfirmationPendingTag(
   return tag;
 }
 
-/// A settled approval can leave the ordinary upload pump in charge. The
-/// authority and revision still have to match, independently of the cache age.
-Future<bool> hasReconfirmedAccess(
+typedef _CompletedReconfirmation = ({
+  String database,
+  String local,
+  String personalPath,
+  String owner,
+  String login,
+  Map oldContext,
+});
+
+Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
   CommunityStore store,
-  ReconfirmationRecord record, {
-  bool requireCaptureOrigin = true,
-  CommunityAuthService? auth,
-}) async {
-  final prefs = await SharedPreferences.getInstance();
-  await prefs.reload();
-  final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey));
-  if (proof?['reconfirmation_id'] != record.confirmationId ||
+  ReconfirmationRecord record,
+  SharedPreferences prefs,
+  CommunityAuthService auth,
+) async {
+  if (prefs.getString(AppPrefsKeys.appMode) != 'standalone' ||
+      prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
+      prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
+    return null;
+  }
+  final official = prefs.getString(AppPrefsKeys.standaloneUsername)?.trim();
+  if (official == null ||
+      official.isEmpty ||
+      datasetKeyForOfficialId(official) != record.subject['dataset'] ||
       await store.meta(reapprovalProgressKey) != null ||
-      proof?['upload_verified'] != true ||
-      proof?['access_revision'] !=
-          (prefs.getString(accessRevisionKey) ?? '0') ||
-      proof?['native_generation'] !=
-          (prefs.getInt('native_config_generation') ?? 0) ||
-      proof?['reconfirmation_denial'] !=
-          (await store.meta('access_denial_revision_v1') ?? '0') ||
       await store.meta('access_explicit_denial_v1') != null ||
       await store.meta('revoke_pending') != null) {
-    return false;
+    return null;
   }
   final database = await store.meta('db_incarnation');
+  final local = await store.meta('local_dataset_id');
   if (database == null ||
-      proof?['database'] != database ||
-      proof?['local'] != await store.meta('local_dataset_id') ||
-      record.subject['local_dataset'] != proof?['local'] ||
+      local == null ||
+      local != record.subject['local_dataset'] ||
       record.subject['work_generation'] !=
           await store.meta('work_generation') ||
       record.subject['source_generation'] !=
           await store.meta('source_generation') ||
       !await record.verify()) {
-    return false;
+    return null;
   }
   final shared = await CreationScopeRecord.canonicalizeOwnerDb(store.path);
   final personal = await CreationScopeRecord.canonicalizeOwnerDb(
@@ -382,16 +389,16 @@ Future<bool> hasReconfirmedAccess(
           await DatabaseFiles.identity(File(shared)),
         ),
       )) {
-    return false;
+    return null;
   }
   final phase = await ReconfirmationProgress.read(
     record,
     shared,
     scopeRoot: store.creationScopeRoot,
   );
-  if (!phase.activated || phase.database != database) return false;
+  if (!phase.activated || phase.database != database) return null;
   final creationReceipt = await store.meta('creation_receipt');
-  if (creationReceipt == null) return false;
+  if (creationReceipt == null) return null;
   phase.checkCreationSql({
     'creation_receipt': creationReceipt,
     'db_incarnation': database,
@@ -403,54 +410,208 @@ Future<bool> hasReconfirmedAccess(
   if (rawFence == null ||
       rawReceipt == null ||
       !record.matchesOriginal(rawFence, receiptKey, rawReceipt)) {
-    return false;
-  }
-  final restored = jsonDecode(rawFence) as Map;
-  final oldContext =
-      ((restored['remote_scopes'] as List).single as Map)['context'] as Map;
-  final context = await store.activeContext();
-  final saved = proof?['context'];
-  if (context == null ||
-      saved is! Map ||
-      !contextFields.every((key) => saved[key] == context[key]) ||
-      context['dataset_key'] != record.subject['dataset'] ||
-      const {
-        'contributor_fingerprint',
-        'dataset_key',
-        'connection_id',
-        'consent_grant_id',
-        'writer_epoch',
-        'source_app',
-        'source_mode',
-      }.any((key) => context[key] != oldContext[key]) ||
-      (record.fields['server'] as Map)['connection'] !=
-          reconfirmationDigest('connection', context['connection_id'])) {
-    return false;
+    return null;
   }
   final authority = await AuthCommitFence(
     store: store,
     dbUuid: database,
   ).readAuthority();
-  auth ??= CommunityAuthService.configuredProvider;
-  final login = await auth?.externalAuthSession();
+  final login = await auth.externalAuthSession();
+  final member = await auth.sessionKakaoId();
   if (authority?.phase != AuthPhase.stable ||
       authority?.generation != 1 ||
       authority?.row['last_completed_op_id'] != record.confirmationId ||
       login?.usable != true ||
+      login?.ownerId == null ||
+      login?.loginInstance == null ||
       authority?.ownerId != login?.ownerId ||
       authority?.loginInstance != login?.loginInstance ||
-      proof?['login'] != login?.loginInstance ||
-      auth == null ||
-      !await auth.matchesReconfirmationSession(record)) {
+      !await auth.matchesReconfirmationSession(record) ||
+      member == null ||
+      member !=
+          await const OwnerLegacyIntakeReader().readReconfirmationMember(
+            personal,
+          )) {
+    return null;
+  }
+  final restored = jsonDecode(rawFence) as Map;
+  final oldContext =
+      ((restored['remote_scopes'] as List).single as Map)['context'] as Map;
+  return (
+    database: database,
+    local: local,
+    personalPath: personal,
+    owner: login!.ownerId!,
+    login: login.loginInstance!,
+    oldContext: oldContext,
+  );
+}
+
+/// The previous grant supplies the reconnect outbox scope on a cold start.
+typedef RetainedWriterReconnect = ({String grant, String dataset});
+
+Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
+  CommunityStore store,
+  ReconfirmationRecord record, {
+  required CommunityAuthService auth,
+}) async {
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) != true) {
+    return null;
+  }
+  try {
+    final identity = await _readCompletedReconfirmation(
+      store,
+      record,
+      prefs,
+      auth,
+    );
+    final grant = identity?.oldContext['consent_grant_id'];
+    return grant is String && grant.isNotEmpty
+        ? (grant: grant, dataset: record.subject['dataset'] as String)
+        : null;
+  } on ReconfirmationLocalRejected {
+    return null;
+  } on AuthFenceWait {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+const _sharedContextIdentity = {
+  'contributor_fingerprint',
+  'dataset_key',
+  'source_app',
+  'source_mode',
+};
+
+bool _sameWriter(Map? a, Map? b) =>
+    a != null &&
+    b != null &&
+    a['connection_id'] == b['connection_id'] &&
+    a['writer_epoch'] == b['writer_epoch'];
+
+/// The original approved writer keeps its proof rules. A later writer needs
+/// live status evidence for its own connection, alongside the sealed approval.
+Future<bool> hasReconfirmedAccess(
+  CommunityStore store,
+  ReconfirmationRecord record, {
+  bool requireCaptureOrigin = true,
+  CommunityAuthService? auth,
+}) async {
+  auth ??= CommunityAuthService.configuredProvider;
+  if (auth == null) return false;
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
     return false;
   }
+  final context = await store.activeContext();
+  if (context == null) return false;
+  final identity = await _readCompletedReconfirmation(
+    store,
+    record,
+    prefs,
+    auth,
+  );
+  if (identity == null ||
+      context['dataset_key'] != record.subject['dataset'] ||
+      _sharedContextIdentity.any(
+        (key) => context[key] != identity.oldContext[key],
+      )) {
+    return false;
+  }
+  final originalWriter =
+      _sameWriter(context, identity.oldContext) &&
+      context['consent_grant_id'] == identity.oldContext['consent_grant_id'] &&
+      (record.fields['server'] as Map)['connection'] ==
+          reconfirmationDigest('connection', context['connection_id']);
+  if (originalWriter) {
+    final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey));
+    final saved = proof?['context'];
+    if (proof?['reconfirmation_id'] != record.confirmationId ||
+        proof?['upload_verified'] != true ||
+        proof?['access_revision'] !=
+            (prefs.getString(accessRevisionKey) ?? '0') ||
+        proof?['native_generation'] !=
+            (prefs.getInt('native_config_generation') ?? 0) ||
+        proof?['reconfirmation_denial'] !=
+            (await store.meta('access_denial_revision_v1') ?? '0') ||
+        proof?['database'] != identity.database ||
+        proof?['local'] != identity.local ||
+        proof?['login'] != identity.login ||
+        saved is! Map ||
+        !contextFields.every((key) => saved[key] == context[key])) {
+      return false;
+    }
+  } else {
+    final connection = context['connection_id'];
+    final epoch = context['writer_epoch'];
+    if (connection is! String ||
+        connection.isEmpty ||
+        connection == identity.oldContext['connection_id'] ||
+        epoch is! int ||
+        epoch < 1) {
+      return false;
+    }
+    final binding = await AccessBinding.current(
+      store,
+      prefs,
+      auth: auth,
+      namespace: projectNamespace(auth.config.supabaseUrl),
+      dbOwner: () => const OwnerLegacyIntakeReader().readReconfirmationMember(
+        identity.personalPath,
+      ),
+    );
+    if (binding == null ||
+        binding.context['state'] != 'active' ||
+        !contextFields.every((key) => binding.context[key] == context[key]) ||
+        binding.dataset != record.subject['dataset'] ||
+        binding.database != identity.database ||
+        binding.local != identity.local ||
+        binding.login != identity.login ||
+        binding.sessionOwnerId != identity.owner ||
+        await AccessEvidence(store, prefs).rejection() != null) {
+      return false;
+    }
+    final proof = AccessEvidence.decode(prefs.getString(processingIdentityKey));
+    final saved = proof?['context'];
+    // Admission must let status refresh a known writer. The send path checks
+    // status pending and proof age independently with AccessEvidence.valid.
+    if (proof == null ||
+        proof['version'] != 1 ||
+        proof['identity'] != binding.identity ||
+        proof['owner'] != binding.owner ||
+        proof['upload_verified'] != true ||
+        proof['access_revision'] !=
+            (prefs.getString(accessRevisionKey) ?? '0') ||
+        proof['native_generation'] !=
+            (prefs.getInt('native_config_generation') ?? 0) ||
+        proof['database'] != identity.database ||
+        proof['local'] != identity.local ||
+        proof['login'] != identity.login ||
+        saved is! Map ||
+        !contextFields.every((key) => saved[key] == binding.context[key]) ||
+        (proof['reconfirmation_denial'] != null &&
+            proof['reconfirmation_denial'] !=
+                (await store.meta('access_denial_revision_v1') ?? '0')) ||
+        proof['last_success_at'] is! int) {
+      return false;
+    }
+  }
   if (!requireCaptureOrigin) return true;
-  final origin = await store.meta('sharing_capture_origin_v1');
-  final value = jsonDecode(origin ?? 'null');
-  return value is Map &&
-      value['owner_id'] == login?.ownerId &&
-      value['grant_id'] == context['consent_grant_id'] &&
-      value['connection_id'] == context['connection_id'] &&
-      value['writer_epoch'] == context['writer_epoch'] &&
-      value['db_incarnation'] == database;
+  final origin = jsonDecode(
+    await store.meta('sharing_capture_origin_v1') ?? 'null',
+  );
+  return origin is Map &&
+      origin['owner_id'] == identity.owner &&
+      origin['grant_id'] == context['consent_grant_id'] &&
+      origin['db_incarnation'] == identity.database &&
+      (_sameWriter(origin, context) ||
+          (!originalWriter && _sameWriter(origin, identity.oldContext))) &&
+      (originalWriter ||
+          (origin['dataset_key'] == record.subject['dataset'] &&
+              origin['local_dataset_id'] == identity.local));
 }

@@ -4,6 +4,7 @@ import 'package:sqflite/sqflite.dart';
 import '../../services/sync_operation_admission.dart';
 import '../../services/community_auth_service.dart';
 import '../community_store.dart';
+import '../campaign/control/legacy_adoption_intake.dart' show ReconfirmationLocalRejected;
 import '../reconfirmation/reconfirmation_execution.dart';
 import '../reconfirmation/reconfirmation_record.dart';
 import '../gate/gate_state.dart' show communityGateFreshMaxAge;
@@ -179,12 +180,13 @@ bool hasPendingSharedAccountChange(String? raw) {
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
   const SharingWorkAdmission._(
-    this._stamp, this._requiresReconfirmedAccess, this._sameAccount, this._completed,
+    this._stamp, this._requiresReconfirmedAccess, this._sameAccount, this._completed, this.retainedWriter,
   );
   final Map<String, Object?> _stamp;
   final bool _requiresReconfirmedAccess;
   final SameAccountResolution? _sameAccount;
   final OfficialAccountChangeCompletion? _completed;
+  final RetainedWriterReconnect? retainedWriter;
   bool get closesAccountChangeHold => _sameAccount != null || _completed != null;
 
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
@@ -257,6 +259,7 @@ final class SharingWorkAdmission {
     var requiresReconfirmedAccess = false;
     SameAccountResolution? sameAccount;
     OfficialAccountChangeCompletion? completed;
+    RetainedWriterReconnect? retainedWriter;
     if (raw != null) {
       try {
         final change = _readSharedChangeRecord(raw)!;
@@ -272,19 +275,27 @@ final class SharingWorkAdmission {
               return null;
             }
           }
-          if (sameAccount == null && completed == null &&
-              (record == null ||
-                  !await hasReconfirmedAccess(store, record, auth: CommunityAuthService.instance))) {
-            return null;
+          if (sameAccount == null && completed == null) {
+            final auth = CommunityAuthService.instance;
+            if (record == null) return null;
+            if (!await hasReconfirmedAccess(store, record, auth: auth)) {
+              if (!foreground || !startSameAccountSharing) return null;
+              retainedWriter = await readRetainedWriterReconnect(
+                store, record, auth: auth,
+              );
+              if (retainedWriter == null) return null;
+            }
           }
         }
       } on AuthFenceWait {
         return null;
       } on FormatException {
         return null;
+      } on ReconfirmationLocalRejected {
+        return null;
       }
     }
-    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount, completed);
+    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount, completed, retainedWriter);
   }
 }
 

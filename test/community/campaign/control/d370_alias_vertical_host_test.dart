@@ -54,6 +54,9 @@ import 'package:safetyreport/widgets/report_list_card.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/widgets/writer_reconnect_notice.dart';
+import 'package:safetyreport/widgets/device_sharing_status.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
@@ -432,6 +435,7 @@ void main() {
     ('D422 actual change already completed', false, false, false, null, null, null, null),
     ('D422 K20 same account three observations', false, false, false, null, null, null, null),
     ('D422 K20 same account two observations', false, false, false, null, null, null, null),
+    ('D422 S20 retained writer takeover', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
     ('D422 S20 maintenance after 271 overwrite', false, false, false, null, null, null, null),
@@ -522,7 +526,9 @@ void main() {
     final maintenance = flow.startsWith('D422 S20 maintenance');
     final after271 = flow.endsWith('271 overwrite');
     final screenOff = flow.contains('maintenance screen-off');
-    final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance;
+    final retainedTakeover = flow == 'D422 S20 retained writer takeover';
+    final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance ||
+        retainedTakeover;
     final promotedCaptureOrigin = flow.endsWith('with promoted capture origin');
     final continueInPlace = flow.endsWith('through continuation');
     final competingCreation = flow.contains('competing creation hold');
@@ -676,6 +682,7 @@ void main() {
       Future<Object?> Function(MethodCall)? foregroundFence;
       String? foregroundStorage;
       var foregroundSharedChecks = 0;
+      String? changedInstallation;
       messenger.setMockMethodCallHandler(_files, (call) async {
         if (const {'transferFenceCommunity', 'transferAwaitCommunityFence'}.contains(call.method) &&
             foregroundFence != null) {
@@ -739,7 +746,11 @@ void main() {
         }
         if (call.method == 'inspectExistingInstallation' ||
             call.method == 'ensureInstallationForAdoption') {
-          return host.command({'op': 'd370_installation'});
+          final original = await host.command({'op': 'd370_installation'});
+          return {
+            ...original,
+            'installId': ?changedInstallation,
+          };
         }
         final r = await host.command({
           'op': call.method == 'authLockSessionAcquire'
@@ -2831,6 +2842,374 @@ void main() {
         expect(await store.meta(reconfirmationFenceKey), rawFence);
         expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
         expect(await pin.readAsBytes(), original);
+        if (retainedTakeover) {
+          controller.stop();
+          final previousPaths = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422FixturePaths(base);
+          addTearDown(() => PathProviderPlatform.instance = previousPaths);
+          await SharingStatusService(store: store).markSharingSelected();
+          final origin = (await store.meta('sharing_capture_origin_v1'))!;
+          final approvalBytes = (await store.meta(reconfirmationKey))!;
+          final oldContext = (await store.activeContext())!;
+          expect(
+            (jsonDecode(origin) as Map)['connection_id'],
+            oldContext['connection_id'],
+          );
+          expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+
+          // Mirror the durable superseded status seen on the old phone.
+          await store.deactivateContext('writer:connection_superseded');
+          await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, true);
+          d422.otherDevice = true;
+          await LocalDbService.closeDb();
+          await CommunityStore.closeForTest(path);
+          await restart();
+          await host.command({'op': 'storage_attach'});
+          await startupF6();
+          store = await CommunityStore.open(path: path, scopeRoot: scope);
+          AuthCommitFenceBindings.sessionTransitions = null;
+          AuthCommitFenceBindings.businessUnits = null;
+          AuthControlWiring.invoker = host.invoke;
+          await d422.auth.recheckPreparation();
+          final reopened = makeGate();
+          addTearDown(reopened.dispose);
+          CommunityWiring.gate = reopened;
+          final requestsAtStartup = d422.requests.length;
+          await reopened.refreshNow();
+          expect(d422.requests.length, requestsAtStartup);
+          final verdict = await reopened.deviceSharingVerdict;
+          expect(verdict.state, 'writer_superseded');
+          expect(deviceSharingChecking(verdict), isFalse);
+          expect(reopened.writerSuperseded, isTrue);
+          expect(await reopened.refreshForSharingStart(), isFalse);
+          expect(d422.requests.length, requestsAtStartup);
+          await tester!.pumpWidget(
+            Provider<OfficialAccountReconfirmation>.value(
+              value: confirmationFlow,
+              child: MaterialApp(
+                home: Scaffold(
+                  body: SharingReconfirmationCard(
+                    fallback: WriterReconnectNotice(gate: reopened),
+                  ),
+                ),
+              ),
+            ),
+          );
+          expect(find.text(WriterReconnectNotice.button), findsOneWidget);
+          final diagnostics = <String>[];
+          final sink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = diagnostics.add;
+          try {
+            expect(await confirmationFlow.candidate(), isNull);
+            expect(await confirmationFlow.candidate(), isNull);
+            await tester.pump();
+            expect(find.text('지도 공유를 다시 확인해 주세요'), findsNothing);
+            expect(
+              diagnostics.where(
+                (line) => line.contains('maintenance_mismatch'),
+              ),
+              isEmpty,
+            );
+          } finally {
+            RuntimeDiagnostics.sink = sink;
+          }
+          expect(
+            await SharingWorkAdmission.read(
+              store,
+              startSameAccountSharing: true,
+            ),
+            isNull,
+          );
+          expect(
+            await SharingWorkAdmission.read(store, foreground: true),
+            isNull,
+          );
+          expect(
+            await SharingWorkAdmission.read(
+              store,
+              foreground: true,
+              startSameAccountSharing: true,
+            ),
+            isNotNull,
+          );
+
+          Future<void> refused(
+            String reason,
+            FutureOr<void> Function() change,
+            FutureOr<void> Function() restore,
+          ) async {
+            final priorRequests = List<String>.of(d422.requests);
+            await change();
+            try {
+              expect(
+                await SharingWorkAdmission.read(
+                  store,
+                  foreground: true,
+                  startSameAccountSharing: true,
+                ),
+                isNull,
+                reason: reason,
+              );
+              expect(await reopened.requestTakeover(), isFalse, reason: reason);
+              await reopened.refreshNow();
+              expect(
+                (await reopened.deviceSharingVerdict).state,
+                'verification_required',
+                reason: reason,
+              );
+              expect(reopened.writerSuperseded, isFalse, reason: reason);
+              await tester.pump();
+              expect(
+                find.text(WriterReconnectNotice.button),
+                findsNothing,
+                reason: reason,
+              );
+              expect(d422.requests, priorRequests, reason: reason);
+            } finally {
+              await restore();
+            }
+          }
+
+          const suppliedMeta = {
+            reconfirmationKey: '{',
+            'access_explicit_denial_v1': 'kakao_required',
+            'revoke_pending': '{}',
+            reapprovalProgressKey: '{}',
+            'local_dataset_id': 'different-local',
+            'db_incarnation': '60000000-0000-4000-8000-000000000060',
+            'work_generation': '123456',
+            'source_generation': '123456',
+          };
+          for (final entry in suppliedMeta.entries) {
+            final previous = await store.meta(entry.key);
+            await refused(
+              entry.key,
+              () => store.setMeta(entry.key, entry.value),
+              () async {
+                if (previous == null) {
+                  await store.db.delete(
+                    'meta',
+                    where: 'key=?',
+                    whereArgs: [entry.key],
+                  );
+                } else {
+                  await store.setMeta(entry.key, previous);
+                }
+              },
+            );
+          }
+          final key = d422.key;
+          await refused(
+            'MAC',
+            () => d422.key = List.filled(32, 255),
+            () => d422.key = key,
+          );
+          await refused(
+            'personal owner',
+            () => LocalDbService.setMeta(
+              LocalDbService.kakaoMemberMetaKey,
+              '654321',
+            ),
+            () => LocalDbService.setMeta(
+              LocalDbService.kakaoMemberMetaKey,
+              _member,
+            ),
+          );
+          await refused(
+            'official account',
+            () => prefs.setString(AppPrefsKeys.standaloneUsername, 'other'),
+            () => prefs.setString(
+              AppPrefsKeys.standaloneUsername,
+              D422HostFixture.user,
+            ),
+          );
+          await refused(
+            'quarantined',
+            () => prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true),
+            () => prefs.remove(AppPrefsKeys.communityOwnerQuarantined),
+          );
+          final session = (await d422.storage.read(
+            key: CommunityAuthService.sessionKey,
+          ))!;
+          await refused(
+            'other Kakao session',
+            () => d422.storage.write(
+              key: CommunityAuthService.sessionKey,
+              value: jsonEncode({
+                ...jsonDecode(session) as Map,
+                'kakao_id': '654321',
+              }),
+            ),
+            () => d422.storage.write(
+              key: CommunityAuthService.sessionKey,
+              value: session,
+            ),
+          );
+          final authRow = (await store.db.query('auth_authority')).single;
+          await refused(
+            'uncompleted approval',
+            () => store.db.update('auth_authority', {
+              'last_completed_op_id': newUuidV4(),
+            }),
+            () => store.db.update('auth_authority', {
+              'last_completed_op_id': authRow['last_completed_op_id'],
+            }),
+          );
+          await refused(
+            'installation',
+            () => changedInstallation = newUuidV4(),
+            () => changedInstallation = null,
+          );
+          final personalFile = File(await LocalDbService.getDbPath());
+          final originalPersonal = File('${personalFile.path}.identity-test');
+          await refused(
+            'file identity',
+            () async {
+              await LocalDbService.closeDb();
+              final originalIdentity = await DatabaseFiles.identity(personalFile);
+              await personalFile.rename(originalPersonal.path);
+              await originalPersonal.copy(personalFile.path);
+              expect(await DatabaseFiles.identity(personalFile), isNot(originalIdentity));
+            },
+            () async {
+              await LocalDbService.closeDb();
+              await personalFile.delete();
+              await originalPersonal.rename(personalFile.path);
+            },
+          );
+
+          // The same-connection reapproval still refuses a superseded writer.
+          expect(
+            await reopened.readPostBindReapproval(
+              shared: path,
+              personal: personalPath,
+              username: D422HostFixture.user,
+              reader: owner,
+              record: approval.record,
+            ),
+            isNull,
+          );
+          await reopened.refreshNow();
+          expect(
+            (await reopened.deviceSharingVerdict).state,
+            'writer_superseded',
+          );
+          const newWriter = '70000000-0000-4000-8000-000000000012';
+          var registrations = 0;
+          d422.connectionRegistration = (request) async {
+            registrations++;
+            final body = jsonDecode(request.body) as Map;
+            expect(body['takeover'], isTrue);
+            expect(body['dataset_key'], d422.dataset);
+            d422.respondingConnection = newWriter;
+            d422.respondingEpoch = 7;
+            d422.otherDevice = false;
+            return http.Response(
+              jsonEncode({
+                'connection_id': newWriter,
+                'writer_epoch': 7,
+                'superseded_previous': true,
+              }),
+              200,
+              headers: const {'content-type': 'application/json'},
+            );
+          };
+          expect(registrations, 0);
+          expect(
+            await reopened.requestTakeover(),
+            isTrue,
+            reason: reopened.state.state,
+          );
+          expect(registrations, 1);
+          expect(reopened.writerSuperseded, isFalse);
+          expect(
+            prefs.getBool(UserActionNotifier.prefsWriterSuperseded),
+            isFalse,
+          );
+          final context = (await store.activeContext())!;
+          expect(context['connection_id'], newWriter);
+          expect(context['writer_epoch'], 7);
+          final binding = (await AccessBinding.current(
+            store,
+            prefs,
+            auth: d422.auth,
+            namespace: d422.namespace,
+          ))!;
+          expect(
+            await AccessEvidence(
+              store,
+              prefs,
+            ).valid(binding, DateTime.now(), upload: true),
+            isNotNull,
+          );
+          expect(reopened.canEnter, isTrue);
+          expect(await SharingWorkAdmission.read(store), isNotNull);
+          expect(
+            await SharingWorkAdmission.read(store, foreground: true),
+            isNotNull,
+          );
+          expect(await store.meta('sharing_capture_origin_v1'), origin);
+          expect(await store.meta(reconfirmationKey), approvalBytes);
+          expect(await store.meta(reconfirmationFenceKey), rawFence);
+          expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+          expect(await pin.readAsBytes(), original);
+
+          // A stale sender must first obtain fresh status. Admission still
+          // allows that check and the unmodified send gate stops the upload.
+          final confirmed = AccessEvidence.decode(
+            prefs.getString(processingIdentityKey),
+          )!;
+          await prefs.setString(
+            processingIdentityKey,
+            jsonEncode({
+              ...confirmed,
+              'last_success_at': DateTime.now()
+                  .subtract(const Duration(hours: 25))
+                  .millisecondsSinceEpoch,
+            }),
+          );
+          expect(
+            await AccessEvidence(
+              store,
+              prefs,
+            ).valid(binding, DateTime.now(), upload: true),
+            isNull,
+          );
+          expect(await SharingWorkAdmission.read(store), isNotNull);
+          await store.setMeta(statusVerificationKey, 'pending:${newUuidV4()}');
+          expect(
+            await AccessEvidence(
+              store,
+              prefs,
+            ).valid(binding, DateTime.now(), upload: true),
+            isNull,
+          );
+          expect(await SharingWorkAdmission.read(store), isNotNull);
+          final requestsBeforeRefresh = d422.requests.length;
+          expect((await reopened.refreshNow()).canEnter, isTrue);
+          expect(d422.requests.skip(requestsBeforeRefresh), [
+            '/functions/v1/community-account/status',
+          ]);
+          expect(
+            await AccessEvidence(
+              store,
+              prefs,
+            ).valid(binding, DateTime.now(), upload: true),
+            isNotNull,
+          );
+
+          // Use a new report so the second ACK cannot come from the old writer.
+          await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000002');
+          await d422.uploadRetainedSource(
+            store,
+            reopened,
+            initialOwnership: true,
+            expectedConnection: newWriter,
+            expectedEpoch: 7,
+            expectedReports: 1,
+          );
+          return;
+        }
         if (maintenance) {
           controller.stop();
           final previousPaths = PathProviderPlatform.instance;
@@ -2960,6 +3339,15 @@ void main() {
           expect(d422.requests, hasLength(requests));
           final candidate = await confirmationFlow.candidate();
           expect(candidate?.isPostBindReapproval, isTrue);
+          await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, true);
+          try {
+            expect(await reopened.readPostBindReapproval(
+              shared: path, personal: personalPath, username: D422HostFixture.user,
+              reader: owner, record: approval.record,
+            ), isNull);
+          } finally {
+            await prefs.remove(UserActionNotifier.prefsWriterSuperseded);
+          }
           expect(d422.requests, hasLength(requests));
           expect(await choose(candidate!, approve: false), isNull);
           expect((await accept(candidate, current: () => false)).outcome,
@@ -4521,7 +4909,7 @@ void main() {
         }
       }
 
-      if (reportedS20 && !promotedCaptureOrigin && !maintenance) {
+      if (reportedS20 && !promotedCaptureOrigin && !maintenance && !retainedTakeover) {
         testWidgets(
           'D422 S20 live context keeps the pin and D across a new process',
           widgetFlow,
