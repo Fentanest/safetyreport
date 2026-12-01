@@ -149,6 +149,41 @@ void main() {
     expect(await store.meta(statusVerificationKey), startsWith('confirmed:'));
   });
 
+  for (final missing in [
+    'upload verification', 'live status', 'authority', 'migration',
+    'cloud restoration', 'approval ID', 'progress', 'old proof',
+    'SQL witness', 'pending status',
+  ]) {
+    test('official-save publication rejects $missing without exposing a proof', () async {
+      expect(await confirm(), isTrue);
+      final old = prefs.getString(processingIdentityKey)!;
+      if (missing != 'pending status') {
+        expect(await evidence.markStatusUnknown(await evidence.begin()), isNotNull);
+      }
+      if (missing != 'progress') {
+        await store.setMeta(reapprovalProgressKey, 'fixture-progress');
+      }
+      if (missing == 'authority') await store.db.delete('auth_authority');
+      final attempt = await evidence.begin();
+      expect(await evidence.confirm(
+        binding, attempt, checkedAt,
+        current: () async => true,
+        uploadVerified: missing != 'upload verification',
+        liveStatus: missing != 'live status',
+        migration: missing == 'migration',
+        restoreCloudContext: missing == 'cloud restoration',
+        reconfirmationId: missing == 'approval ID' ? null : 'approval',
+        reapprovalProgress: missing == 'progress' ? null : 'fixture-progress',
+        expectedMaintenanceIdentity: old,
+        verifiedPreviousIdentity: missing == 'old proof' ? null : old,
+        verifySql: missing == 'SQL witness' ? null : (_) async {},
+        officialSaveId: 'save',
+      ), isFalse);
+      expect(prefs.getString(processingIdentityKey), old);
+      expect(await store.meta(statusVerificationKey), attempt.statusGeneration);
+    });
+  }
+
   test('a late unknown cannot replace a newer 200, even with equal clocks', () async {
     expect(await confirm(), isTrue);
     final losing = await evidence.begin();

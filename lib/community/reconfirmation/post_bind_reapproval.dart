@@ -33,7 +33,9 @@ import '../installation_identity_port.dart';
 import '../ownership/admission.dart';
 import '../sharing/sharing_status.dart';
 import '../update_requirement.dart';
+import '../upload/share_upload_service.dart' show ShareUploadScope;
 import '../v3/normal_observation.dart';
+import '../v3/persistence.dart' show v3StateScope;
 import '../v3/source_queue.dart';
 import 'reconfirmation_record.dart';
 
@@ -1350,20 +1352,63 @@ final class _ReapprovalSql {
       local: local,
       context: context,
     );
-    final scopes = [
-      expected,
-      if (recovered)
-        v3NormalQueueScope(
-          namespace: namespace,
-          owner: owner,
-          local: local,
-          context: original,
-        ),
+    if (!recovered) {
+      return (await tx.rawQuery(
+        "SELECT 1 FROM v3_source_queue WHERE delivery='pending' AND scope!=? LIMIT 1",
+        [expected],
+      )).isEmpty;
+    }
+    final originalScope = v3NormalQueueScope(
+      namespace: namespace,
+      owner: owner,
+      local: local,
+      context: original,
+    );
+    final scopes = [expected, originalScope];
+    final hasLinks = (await tx.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
+    )).isNotEmpty;
+    final grant = context['consent_grant_id'] as String;
+    final dataset = context['dataset_key'] as String;
+    // A previous takeover is eligible only for its original durable queue item.
+    // The link authorizes retaining the row in its existing scope.
+    const witness = r'''
+      AND NOT EXISTS (
+        SELECT 1 FROM source_journal j
+        JOIN v3_client_state s
+          ON s.scope=?
+          AND s.key='capture_link:' || q.scope || ':' || j.event_id
+        WHERE j.project_namespace IS ? AND j.local_dataset_id IS ?
+          AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
+          AND j.consent_grant_id IS ? AND j.source_report_id IS q.source_id
+          AND CASE WHEN json_valid(s.value) THEN
+            json_extract(s.value, '$.scope') IS ?
+            AND json_extract(s.value, '$.queue_item_id') IS q.item_id
+          ELSE 0 END
+      )''';
+    final args = [
+      ...scopes,
+      if (hasLinks) ...[
+        v3StateScope(owner: owner, dataset: dataset, local: local),
+        namespace,
+        local,
+        fingerprint,
+        dataset,
+        grant,
+        normalObligationScope(ShareUploadScope(
+          projectNamespace: namespace,
+          ownerId: owner,
+          datasetKey: dataset,
+          localDatasetId: local,
+          consentGrantId: grant,
+        )),
+      ],
     ];
     return (await tx.rawQuery(
-      "SELECT 1 FROM v3_source_queue WHERE delivery='pending' "
-      "AND scope NOT IN (${List.filled(scopes.length, '?').join(',')}) LIMIT 1",
-      scopes,
+      "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
+      "AND q.scope NOT IN (?, ?) "
+      "${hasLinks ? witness : ''} LIMIT 1",
+      args,
     )).isEmpty;
   }
 }

@@ -54,6 +54,12 @@ import 'package:safetyreport/widgets/report_list_card.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/reconfirmation/cloud_writer_recovery.dart' show readOfficialSaveCandidate;
+import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
+import 'package:safetyreport/community/v3/normal_writer.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/widgets/writer_reconnect_notice.dart';
@@ -516,6 +522,7 @@ void main() {
     ('D422 S20 R-c manual save', false, false, false, null, null, null, null),
     ('D422 S20 R-c process cut', false, false, false, null, null, null, null),
     ('D422 S20 R-c reclaimed writer', false, false, false, null, null, null, null),
+    ('D422 S20 R-c repeated takeover', false, false, false, null, null, null, null),
     ('D422 S20 R-c legacy stalled', false, false, false, null, null, null, null),
     ('D422 S20 live context', false, false, false, null, null, null, null),
     ('D422 S20 live context with promoted capture origin', false, false, false, null, null, null, null),
@@ -609,7 +616,8 @@ void main() {
     final after271 = flow.endsWith('271 overwrite');
     final screenOff = flow.contains('maintenance screen-off');
     final retainedTakeover = flow == 'D422 S20 retained writer takeover';
-    final savedAfterReclaim = flow.endsWith('R-c reclaimed writer');
+    final repeatedSave = flow.endsWith('R-c repeated takeover');
+    final savedAfterReclaim = flow.endsWith('R-c reclaimed writer') || repeatedSave;
     final roundTrip = flow == 'D422 S20 reclaim round trip' || savedAfterReclaim;
     final preservedHeadless = flow == 'D422 S20 preserved headless denial';
     final reportedS20 = flow.startsWith('D422 S20 live context') || maintenance ||
@@ -2931,6 +2939,8 @@ void main() {
           String expectedConnection = D422HostFixture.connection,
           int expectedEpoch = 5,
           Object? oldJournalEvent,
+          Future<void> Function(CommunityGate)? verifyPending,
+          Future<CommunityGate> Function()? reopen,
         }) async {
           controller.stop();
           final prefs = await SharedPreferences.getInstance();
@@ -2978,6 +2988,32 @@ void main() {
             expect((await front.refreshNow()).canEnter, isFalse);
             await prefs.setString(processingIdentityKey, oldIdentity);
             expect(d422.requests, hasLength(rejectedBefore));
+            final key = StandaloneAuthService.sessionStorageKey;
+            final saved = (await d422.storage.read(key: key))!;
+            final ready = OfficialSession.decode(saved)!;
+            final old = (await readOfficialSaveCandidate(store, auth: d422.auth))!;
+            final epochMismatch = OfficialSession(
+              token: ready.token, username: ready.username, epoch: 'other-epoch',
+              cookies: ready.cookies,
+            ).encode();
+            try {
+              for (final invalid in [null, epochMismatch]) {
+                final beforeInvalid = d422.requests.length;
+                if (invalid == null) {
+                  await d422.storage.delete(key: key);
+                } else {
+                  await d422.storage.write(key: key, value: invalid);
+                }
+                expect(await readOfficialSaveCandidate(store, auth: d422.auth), isNull);
+                expect(await old.currentPrefs(), isFalse);
+                expect((await front.refreshNow()).canEnter, isFalse);
+                expect(d422.requests, hasLength(beforeInvalid));
+                expect(prefs.getString(processingIdentityKey), oldIdentity);
+                expect(await store.meta(reapprovalProgressKey), isNull);
+              }
+            } finally {
+              await d422.storage.write(key: key, value: saved);
+            }
           } else {
             StandaloneAuthService.httpClientFactoryForTest =
                 _OfficialPortalLoginClient.new;
@@ -2988,15 +3024,36 @@ void main() {
               D422HostFixture.user,
               'synthetic',
             );
-            await provider.setStandaloneConfig(
-              D422HostFixture.user,
-              phoneNumber: '01000000000',
+            Future<void> save() => provider.setStandaloneConfig(
+              D422HostFixture.user, phoneNumber: '01000000000',
             );
+            if (repeatedSave) {
+              const competitor = 'fixture-competing-save';
+              expect(await store.acquireLease(
+                'personal_sync', competitor, const Duration(minutes: 1),
+              ), isTrue);
+              try {
+                final credential = await StandaloneAuthService.manualSaveRevision(fromThisProcess: true);
+                expect(credential, isNotNull);
+                final receipt = await StandaloneAuthService.readSameAccountSaveReceipt();
+                for (var failed = 0; failed < 2; failed++) {
+                  await expectLater(save(), throwsA(isA<DbBusyException>()));
+                  expect(await StandaloneAuthService.manualSaveRevision(fromThisProcess: true), credential);
+                  expect(await StandaloneAuthService.readSameAccountSaveReceipt(), receipt);
+                  expect(prefs.getInt('native_config_generation'), revision);
+                }
+              } finally {
+                await store.releaseLease('personal_sync', competitor);
+              }
+            }
+            await save();
             expect(prefs.getInt('native_config_generation'), revision + 1);
           }
           expect(await SharingWorkAdmission.read(store), isNull);
           expect(prefs.getString(processingIdentityKey), oldIdentity);
           final before = d422.requests.length;
+          await verifyPending?.call(front);
+          expect(d422.requests, hasLength(before));
           if (oldJournalEvent != null) {
             final rows = await store.db.query('source_journal',
                 where: 'event_id=?', whereArgs: [oldJournalEvent]);
@@ -3071,10 +3128,15 @@ void main() {
                   .where((path) => path.endsWith('/status')),
               hasLength(processCut ? 2 : 1),
             );
+            final uploadGate = reopen == null ? front : await reopen();
+            if (reopen != null) {
+              expect((await uploadGate.refreshNow()).canEnter, isTrue);
+              expect(await SharingWorkAdmission.read(store), isNotNull);
+            }
             await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000002');
             await d422.uploadRetainedSource(
               store,
-              front,
+              uploadGate,
               initialOwnership: true,
               expectedReports: 1,
               expectedConnection: expectedConnection,
@@ -3314,6 +3376,105 @@ void main() {
           }
 
           await reclaim(preservedHeadless ? 9 : 7);
+          if (repeatedSave) {
+            Future<({String item, String key, String event, String scope})> linkReport(String id) async {
+              await d422.seedPersonalSource(store, newReport: id);
+              final context = (await store.activeContext())!;
+              final local = await store.localDatasetId();
+              final scope = ShareUploadScope(
+                projectNamespace: d422.namespace, ownerId: D422HostFixture.owner,
+                datasetKey: d422.dataset, localDatasetId: local,
+                consentGrantId: D422HostFixture.grant,
+              );
+              final stateScope = v3StateScope(
+                owner: scope.ownerId, dataset: scope.datasetKey, local: local,
+              );
+              final queueScope = v3NormalQueueScope(
+                namespace: scope.projectNamespace, owner: scope.ownerId,
+                local: local, context: context,
+              );
+              final sharing = AllowedSharing();
+              await NormalV3Writer.run(
+                store: store, sharing: sharing, owner: scope.ownerId,
+                readSession: d422.auth.externalAuthSession,
+                body: (writer) async {
+                  final bridge = NormalCaptureBridge(
+                    queue: V3SourceQueue(store.db, queueScope,
+                      writeExecutor: writer.atomic, current: writer.currentInTx),
+                    source: V3StoredSource(db: await LocalDbService.db, current: () async => true),
+                    state: writer.state(stateScope), stateIn: (tx) => writer.stateIn(tx, stateScope),
+                    scope: scope, context: context, sharing: sharing,
+                  );
+                  await bridge.initialize();
+                  await bridge.link(pageBudget: 1);
+                },
+              );
+              final pending = (await store.db.query('v3_source_queue',
+                where: "scope=? AND source_id=? AND delivery='pending'", whereArgs: [queueScope, id],
+              )).single;
+              final event = (await store.db.query('source_journal',
+                where: 'source_report_id=?', whereArgs: [id],
+              )).single['event_id']! as String;
+              final key = normalCaptureLinkKey(queueScope, event);
+              final link = await SqlV3State(store.db, stateScope).read(key);
+              expect(link?['queue_item_id'], pending['item_id']);
+              // Leave these held pending rows in-place while uploading a different report.
+              await store.db.update('v3_source_queue', {
+                'next_retry_ms': DateTime.now().add(const Duration(hours: 1)).millisecondsSinceEpoch,
+              }, where: 'item_id=?', whereArgs: [pending['item_id']]);
+              await store.db.update('source_journal', {'blocked_reason': 'fixture_held'},
+                where: 'event_id=?', whereArgs: [event]);
+              return (item: pending['item_id']! as String, key: key, event: event, scope: stateScope);
+            }
+            final intermediate = await linkReport('SPP-2611-0000031');
+            d422.otherDevice = true;
+            expect(await refreshGateHeadless(
+              store, sharing: AllowedSharing(), config: d422.config,
+              prefs: prefs, secureStorage: d422.storage,
+              client: CommunityAccountClient(supabaseUrl: d422.config.supabaseUrl,
+                publishableKey: d422.config.publishableKey, client: d422.client),
+            ), HeadlessGate.blocked);
+            current = await coldGate();
+            await checkReconnect(current);
+            await reclaim(8);
+            final newest = await linkReport('SPP-2611-0000032');
+            Future<List<Map<String, Object?>>> pendingRows() => store.db.query(
+              'v3_source_queue', where: 'item_id IN (?, ?)',
+              whereArgs: [intermediate.item, newest.item], orderBy: 'item_id',
+            );
+            final pendingBefore = await pendingRows();
+            expect(pendingBefore, hasLength(2));
+            await verifyOfficialSave(
+              expectedConnection: d422.respondingConnection, expectedEpoch: 8,
+              reopen: coldGate,
+              verifyPending: (front) async {
+                final state = SqlV3State(store.db, intermediate.scope);
+                final link = (await state.read(intermediate.key))!;
+                await state.remove(intermediate.key);
+                try {
+                  expect((await front.refreshNow()).canEnter, isFalse);
+                } finally {
+                  await state.write(intermediate.key, link);
+                }
+                final journal = (await store.db.query('source_journal',
+                  where: 'event_id=?', whereArgs: [intermediate.event],
+                )).single;
+                for (final field in ['contributor_fingerprint', 'consent_grant_id']) {
+                  Future<void> change(Object? value) => store.db.update(
+                    'source_journal', {field: value}, where: 'event_id=?', whereArgs: [intermediate.event],
+                  );
+                  await change(newUuidV4());
+                  try {
+                    expect((await front.refreshNow()).canEnter, isFalse);
+                  } finally {
+                    await change(journal[field]);
+                  }
+                }
+              },
+            );
+            expect(await pendingRows(), pendingBefore);
+            return;
+          }
           if (savedAfterReclaim) {
             final journals = await store.db.query(
               'source_journal',
