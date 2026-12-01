@@ -266,6 +266,79 @@ void main() {
           reason: name,
         );
       }
+      // R6-A1: the samples above never put a risky value (unsafe integer or
+      // lone surrogate) together with a control character, so shrinking the
+      // _needsWireValidation guard still passes. These combined supplements
+      // keep the guard honest: the encoded text carries both the guard
+      // trigger (16-digit integer or \uD800-\uDFFF escape) and a control
+      // escape, while the reference codecs still agree on the outcome.
+      final combinedSupplements = <String, Object?>{
+        'positive unsafe integer with controls': {
+          'big': 9007199254740992,
+          'note': 'a\nb\tc\rd',
+        },
+        'negative unsafe integer with controls': {
+          'big': -9007199254740992,
+          'note': 'a\nb\tc',
+        },
+        'lone high surrogate with controls':
+            'before${high}after\nend\t',
+        'lone low surrogate with controls': 'before${low}after\nend',
+      };
+      for (final MapEntry(key: name, value: value)
+          in combinedSupplements.entries) {
+        final encoded = jsonEncode({'value': value});
+        if (name.contains('unsafe integer')) {
+          expect(
+            RegExp(r'[0-9]{16}').hasMatch(encoded),
+            isTrue,
+            reason: '$name guard trigger',
+          );
+        } else {
+          expect(
+            RegExp(r'\\u[dD][89a-fA-F]').hasMatch(encoded),
+            isTrue,
+            reason: '$name guard trigger',
+          );
+        }
+        expect(
+          RegExp(r'\\[btnfr]').hasMatch(encoded),
+          isTrue,
+          reason: '$name control escape',
+        );
+        final supplement = jsonDecode(encoded);
+        String? captureSha, wireSha;
+        try {
+          captureSha = sha256
+              .convert(utf8.encode(_originalCanonicalJson(supplement)))
+              .toString();
+          wireSha = sha256
+              .convert(utf8.encode(_originalCanonicalV3(supplement)))
+              .toString();
+        } on ArgumentError {
+          // Capture forbids values such as bools or doubles.
+        } on FormatException {
+          // The V3 codec has stricter number and string requirements.
+        }
+        final observation = NormalObservation.tryRead({
+          'event_id': 'journal',
+          'source_report_id': 'fixture',
+          'source_revision': 1,
+          'captured_at': '2026-11-20T12:00:00.000Z',
+          'capture_trigger': 'fixture',
+          'raw_sha256': 'a' * 64,
+          'raw_fetched_at': '2026-11-20T12:00:00.000Z',
+          'raw_source': 'crawl',
+          'supplement_sha256': captureSha ?? 'b' * 64,
+          'supplement_json': encoded,
+        });
+        expect(observation, isNotNull, reason: name);
+        expect(
+          observation!.alternateWireSupplementSha,
+          wireSha == captureSha ? null : wireSha,
+          reason: name,
+        );
+      }
     },
   );
 }

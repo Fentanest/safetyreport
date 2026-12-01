@@ -1040,6 +1040,57 @@ void main() {
     }
   });
 
+  test(
+    'leaseless contention retries after 30 seconds, not five minutes',
+    () async {
+      // R6-A3: 활성 upload 임대가 없을 때(예: driver_Coalesced 무리스 경합)의
+      // 후속 재시도 지연은 5분이 아니라 30초다. 항상 5분으로 미루는 회귀에서는
+      // delay_ms가 300000이 되어 이 시험이 실패한다. 위 임대 있음 시험(5분 /
+      // liveUntil + 간격)은 그대로 보존한다.
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: AppMode.standalone.name,
+        AppPrefsKeys.secureStorageV10Migrated: true,
+        AppPrefsKeys.sharingSelected: true,
+        'community_gate_cache_v1': jsonEncode({
+          'state': 'ok',
+          'verified_at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      });
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final reservations = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+        call,
+      ) async {
+        if (call.method == 'scheduleWork') {
+          final args = Map<Object?, Object?>.of(call.arguments as Map);
+          if (args['unique'] == communityRecoveryUniqueName) {
+            reservations.add(args);
+          }
+        }
+        return {'registered': true};
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null),
+      );
+      final now = DateTime.now().toUtc();
+      expect(
+        await runCommunityUploadTask(
+          communityRecoveryTaskName,
+          now: now,
+          openStore: () async => store,
+          verifyGate: (s, p) async => HeadlessGate.ok,
+          upload: (_) async => throw const AuthFenceWait('driver_Coalesced'),
+          recoveryCheck: (s, {now}) async => true,
+        ),
+        isTrue,
+      );
+      expect(reservations, hasLength(1));
+      expect(reservations.single['task'], communityRecoveryTaskName);
+      expect(reservations.single['delay_ms'], 30000);
+    },
+  );
+
   group('WorkManager task', () {
     test(
       'three headless runs with a pending raw receipt schedule no upload wake',

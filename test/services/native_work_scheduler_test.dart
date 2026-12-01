@@ -1,6 +1,8 @@
 import 'package:safetyreport/community/auth/auth_commit_fence.dart'
     show AuthFreshSharingRequired;
 import 'package:safetyreport/community/gate/access_evidence.dart';
+import 'package:safetyreport/community/gate/gate_state.dart'
+    show communityGateFreshMaxAge;
 import 'package:safetyreport/community/gate/status_verification.dart'
     show statusVerificationKey;
 import 'package:safetyreport/community/upload/community_uploader.dart' show UploadRunResult;
@@ -18,6 +20,7 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
 import '../community/uploader_test.dart' as fixture;
+import '../community/sharing_fixture.dart' show seedBoundWriterAuthority;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -324,4 +327,151 @@ void main() {
       'bootstrap_required',
     );
   });
+  test(
+    'upload freshness outside the unit never uses the status handoff',
+    () async {
+      // R6-A2(a): 단위 밖(!inUnit)에서 업로드 신선도를 물으면 상태 작업 증명
+      // 전달(acceptStatusHandoff)이 적용되지 않아야 한다. 전달을 업로드 쪽에도
+      // 허용하는 회귀(H1)에서는 아래 둘 다 allowed가 된다.
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.secureStorageV11Initialized: true,
+        AppPrefsKeys.sharingSelected: true,
+      });
+      final store = await fixture.openStore();
+      addTearDown(() => fixture.closeStore(store));
+      await store.setContext({
+        'dataset_key': 'synthetic-dataset',
+        'connection_id': 'synthetic-connection',
+        'writer_epoch': 1,
+      });
+      await store.setMeta('local_dataset_id', 'synthetic-local');
+      await store.setMeta('db_incarnation', 'synthetic-db');
+      const confirmed = 'confirmed:11111111-1111-4111-8111-111111111111';
+      await store.setMeta(statusVerificationKey, confirmed);
+      var wakes = 0;
+      expect(
+        await runCommunityStatusTask(
+          openStore: () async => store,
+          verifyGate: (store, prefs) async {
+            final evidence = AccessEvidence(store, prefs);
+            final binding = AccessBinding(
+              namespace: 'synthetic-project',
+              owner: 'synthetic-owner',
+              memberKey: 'synthetic-member',
+              dataset: 'synthetic-dataset',
+              local: 'synthetic-local',
+              database: 'synthetic-db',
+              login: 'synthetic-login',
+              configuration: 0,
+              context: (await store.activeContext())!,
+            );
+            expect(
+              await evidence.confirm(
+                binding,
+                await evidence.begin(),
+                DateTime.now(),
+                current: () async => true,
+                uploadVerified: true,
+                liveStatus: true,
+              ),
+              isTrue,
+            );
+            return HeadlessGate.ok;
+          },
+          wakeUpload: () async {
+            wakes++;
+            final sharing = SharingScope.service;
+            expect(sharing, isNotNull);
+            expect(
+              await sharing!.uploadFreshness!(
+                const Duration(seconds: 35),
+                false,
+              ),
+              isNot(SharingServerDecision.allowed),
+            );
+            expect(
+              await sharing.ensureUploadEntry(),
+              isNot(SharingServerDecision.allowed),
+              reason: 'ensureUploadEntry는 35초 true 경로다',
+            );
+            // 같은 증명이 상태 쪽(requireFreshSharing)에서는 통한다. 위 거절이
+            // 증명 자체의 결함이 아님을 보이는 양성 대조다.
+            expect(await sharing.isSharingActive(), isTrue);
+          },
+        ),
+        'executed',
+      );
+      expect(wakes, 1);
+    },
+  );
+  test(
+    'an expired status proof cannot enter through the handoff',
+    () async {
+      // R6-A2(b): last_success_at이 60초를 넘긴 상태 증명은 벽시계 만료로
+      // 거절(cloud_unavailable)되어 서비스가 설치되지 않아야 한다. 나이 검증을
+      // 지우는 회귀(H4)에서는 설치가 성립해 서비스가 non-null이 된다.
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.secureStorageV11Initialized: true,
+        AppPrefsKeys.sharingSelected: true,
+      });
+      final store = await fixture.openStore();
+      addTearDown(() => fixture.closeStore(store));
+      await seedBoundWriterAuthority(store);
+      await store.setContext({
+        'dataset_key': 'synthetic-dataset',
+        'connection_id': 'synthetic-connection',
+        'writer_epoch': 1,
+      });
+      await store.setMeta('local_dataset_id', 'synthetic-local');
+      await store.setMeta('db_incarnation', 'synthetic-db');
+      const confirmed = 'confirmed:11111111-1111-4111-8111-111111111111';
+      await store.setMeta(statusVerificationKey, confirmed);
+      // 상태 전용 증명(업로드 판정 없음): 전달 자격은 되지만 61초 묵었다.
+      final prefs = await SharedPreferences.getInstance();
+      final evidence = AccessEvidence(store, prefs);
+      final binding = AccessBinding(
+        namespace: 'synthetic-project',
+        owner: 'synthetic-owner',
+        memberKey: 'synthetic-member',
+        dataset: 'synthetic-dataset',
+        local: 'synthetic-local',
+        database: 'synthetic-db',
+        login: 'synthetic-login',
+        configuration: 0,
+        context: (await store.activeContext())!,
+      );
+      expect(
+        await evidence.confirm(
+          binding,
+          await evidence.begin(),
+          DateTime.now().subtract(const Duration(seconds: 61)),
+          current: () async => true,
+        ),
+        isTrue,
+      );
+      var wakes = 0;
+      expect(
+        await runCommunityStatusTask(
+          openStore: () async => store,
+          verifyGate: (s, p) async => HeadlessGate.ok,
+          wakeUpload: () async {
+            wakes++;
+            expect(SharingScope.service, isNull);
+          },
+        ),
+        'executed',
+      );
+      expect(wakes, 1);
+      // 같은 60초 경계를 단조 시계로만 넘겨도 거절한다. 전달이 보는 술어다.
+      final received = DateTime.now().subtract(const Duration(seconds: 10));
+      final age = HeadlessStatusAge(
+        received.millisecondsSinceEpoch,
+        received,
+        elapsed: () => const Duration(seconds: 61),
+      );
+      expect(age.isFresh(DateTime.now(), communityGateFreshMaxAge), isFalse);
+    },
+  );
 }
