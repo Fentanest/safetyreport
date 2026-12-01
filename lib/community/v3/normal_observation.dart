@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:sqflite/sqflite.dart';
 
 import '../capture/raw_ingest.dart' show rawCanonicalHash;
@@ -171,6 +172,9 @@ class NormalObservation {
 
   static final _sha256 = RegExp(r'^[0-9a-f]{64}$');
 
+  @visibleForTesting
+  static void Function()? debugOnAlternateWireHash;
+
   static NormalObservation? tryRead(Map<String, Object?> row) =>
       _tryRead(row, _alternateWireHash);
 
@@ -252,6 +256,7 @@ class NormalObservation {
   }
 
   static String? _alternateWireHash(String encoded, String journalSha) {
+    debugOnAlternateWireHash?.call();
     try {
       final supplement = jsonDecode(encoded);
       if (supplement is! Map<String, dynamic> ||

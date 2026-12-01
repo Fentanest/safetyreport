@@ -18,6 +18,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'normal_source_fixture.dart';
@@ -126,6 +127,39 @@ class Tally {
 }
 
 final _panelSql = Object();
+
+class _PanelReadCost {
+  int queries = 0, lineages = 0, bodyRows = 0, bodyPages = 0, jsonbPages = 0;
+  int hashes = 0;
+  SqfliteLoggerSqlEvent? metadata;
+
+  static final _jsonb = RegExp(r'\bjsonb\s*\(', caseSensitive: false);
+
+  void observe(SqfliteLoggerSqlEvent event) {
+    queries++;
+    final sql = event.sql;
+    if (sql.contains('w.origin')) {
+      lineages++;
+    } else if (sql.contains('j.raw_event_json') &&
+        sql.contains('FROM source_journal j')) {
+      bodyPages++;
+      bodyRows += (event.result as List).length;
+      if (sql.contains('WITH validated AS MATERIALIZED') &&
+          sql.contains('jsonb(j.raw_event_json)') &&
+          sql.contains('FROM validated j') &&
+          _jsonb.allMatches(sql).length == 1) {
+        jsonbPages++;
+      }
+    } else if (sql.contains('ORDER BY j.source_report_id COLLATE BINARY')) {
+      metadata ??= event;
+    }
+  }
+
+  @override
+  String toString() =>
+      'sql=$queries lineage=$lineages bodyRows=$bodyRows '
+      'bodyPages=$bodyPages jsonbPages=$jsonbPages hashes=$hashes';
+}
 
 class _Units implements AuthBusinessUnitProvider {
   _Units(this.port);
@@ -585,108 +619,151 @@ void main() {
     );
   }
 
-  for (final completed in [867, 3258]) {
-    test(
-      'S20 panel reads 3258 large observations with $completed completed',
-      () async {
-        await seedPanelBacklog(f, 3258, realisticCompletedCount: completed);
-        final snapshot =
-            (await f.store.db.rawQuery(
-                  'SELECT MIN(length(CAST(raw_event_json AS BLOB))) n FROM source_journal',
-                )).single['n']!
-                as int;
-        expect(snapshot, greaterThanOrEqualTo(6700));
-        final plan = await f.store.db.rawQuery(
-          '''
-        EXPLAIN QUERY PLAN SELECT j.event_id,j.source_report_id,j.source_revision,
-          j.captured_at,j.personal_save_state,j.blocked_reason
-        FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
-        AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
-        AND j.source_report_id>? AND NOT EXISTS(SELECT 1 FROM source_journal newer
-          WHERE newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
-          AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
-          AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
-          AND newer.source_revision>j.source_revision)
-        ORDER BY j.source_report_id COLLATE BINARY LIMIT 256
-      ''',
-          [
-            f.scope.projectNamespace,
-            f.scope.localDatasetId,
-            f.scope.datasetKey,
-            f.context['contributor_fingerprint'],
-            f.scope.consentGrantId,
-            '',
-          ],
-        );
-        expect(
-          plan.where(
-            (row) =>
-                (row['detail'] as String).contains('normal_journal_source'),
-          ),
-          hasLength(2),
-        );
+  for (final (rows, completed, queryLimit, bodyPages, unique) in [
+    (300, 80, 9, 1, false),
+    (300, 300, 9, 2, false),
+    (3258, 867, 53, 4, false),
+    (3258, 3258, 53, 13, false),
+    (3258, 3258, 53, 13, true),
+  ]) {
+    test('R5 panel structure $rows rows with $completed completed '
+        '(${unique ? 'unique' : 'shared'} supplement)', () async {
+      await seedPanelBacklog(
+        f,
+        rows,
+        realisticCompletedCount: completed,
+        uniqueSupplements: unique,
+      );
+      final snapshot =
+          (await f.store.db.rawQuery(
+                'SELECT MIN(length(CAST(raw_event_json AS BLOB))) n FROM source_journal',
+              )).single['n']!
+              as int;
+      expect(snapshot, greaterThanOrEqualTo(6700));
+
+      final readings = <int>[];
+      late _PanelReadCost cost;
+      for (var i = 0; i < 3; i++) {
+        cost = _PanelReadCost();
+        final previousHashProbe = NormalObservation.debugOnAlternateWireHash;
+        final previousSqlProbe = tally.onPanelRead;
+        NormalObservation.debugOnAlternateWireHash = () => cost.hashes++;
+        tally.onPanelRead = cost.observe;
         final clock = Stopwatch()..start();
-        final readings = <int>[];
-        for (var i = 0; i < 3; i++) {
-          clock.reset();
-          final result = await readNormalUploadBacklog(
-            db: f.store.db,
-            namespace: f.scope.projectNamespace,
-            local: f.scope.localDatasetId,
-            context: f.context,
-            owner: f.scope.ownerId,
-          );
-          readings.add(clock.elapsedMilliseconds);
-          expect(
-            (
-              result.owed,
-              result.pending,
-              result.completed,
-              result.published,
-              result.awaitingPersonalSave,
-              result.blocked,
-              result.unconfirmed,
-              result.oldest,
+        late final NormalUploadBacklog result;
+        try {
+          result = await runZoned(
+            () => readNormalUploadBacklog(
+              db: f.store.db,
+              namespace: f.scope.projectNamespace,
+              local: f.scope.localDatasetId,
+              context: f.context,
+              owner: f.scope.ownerId,
             ),
-            (
-              3258,
-              3258 - completed,
-              completed,
-              completed,
-              0,
-              0,
-              0,
-              completed == 3258 ? null : '2026-11-20T12:00:00.000Z',
-            ),
+            zoneValues: {_panelSql: true},
           );
+        } finally {
+          clock.stop();
+          tally.onPanelRead = previousSqlProbe;
+          NormalObservation.debugOnAlternateWireHash = previousHashProbe;
         }
-        clock.reset();
-        final last = await readV3LastStorageConfirmation(
-          f.store.db,
-          owner: f.scope.ownerId,
-          local: f.scope.localDatasetId,
-          context: f.context,
-        );
-        final lastStorageMs = clock.elapsedMilliseconds;
+        readings.add(clock.elapsedMilliseconds);
         expect(
-          last,
-          isoUtc(
-            DateTime.fromMillisecondsSinceEpoch(
-              1795176000000 + completed - 1,
-              isUtc: true,
-            ),
+          cost.bodyRows,
+          completed,
+          reason: 'only completed fixture bodies are fetched',
+        );
+        expect(
+          cost.lineages,
+          0,
+          reason: 'current origins must not run lineage SQL',
+        );
+        expect(
+          cost.bodyPages,
+          bodyPages,
+          reason: 'one body query per evidenced page',
+        );
+        expect(
+          cost.jsonbPages,
+          bodyPages,
+          reason: 'one materialized JSONB parse per body page',
+        );
+        expect(
+          cost.hashes,
+          unique ? completed : bodyPages,
+          reason:
+              'alternate hash runs once per distinct supplement on each page',
+        );
+        expect(
+          cost.queries,
+          lessThanOrEqualTo(queryLimit),
+          reason: 'bounded panel query count',
+        );
+        expect(
+          (
+            result.owed,
+            result.pending,
+            result.completed,
+            result.published,
+            result.awaitingPersonalSave,
+            result.blocked,
+            result.unconfirmed,
+            result.oldest,
+          ),
+          (
+            rows,
+            rows - completed,
+            completed,
+            completed,
+            0,
+            0,
+            0,
+            completed == rows ? null : '2026-11-20T12:00:00.000Z',
           ),
         );
-        final median = (readings.toList()..sort())[1];
-        // ignore: avoid_print
-        print(
-          'S20 completed=$completed backlogMs=$readings medianMs=$median '
-          'lastStorageMs=$lastStorageMs minimumBodyBytes=$snapshot plan=$plan',
-        );
-        expect(median, lessThanOrEqualTo(1000));
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
+      }
+      final metadata = cost.metadata!;
+      final plan = await f.store.db.rawQuery(
+        'EXPLAIN QUERY PLAN ${metadata.sql}',
+        metadata.arguments as List<Object?>,
+      );
+      expect(
+        plan.where(
+          (row) => (row['detail'] as String).contains('normal_journal_source'),
+        ),
+        hasLength(2),
+      );
+
+      final lastStorageClock = Stopwatch()..start();
+      final last = await readV3LastStorageConfirmation(
+        f.store.db,
+        owner: f.scope.ownerId,
+        local: f.scope.localDatasetId,
+        context: f.context,
+      );
+      final lastStorageMs = lastStorageClock.elapsedMilliseconds;
+      expect(
+        last,
+        isoUtc(
+          DateTime.fromMillisecondsSinceEpoch(
+            1795176000000 + completed - 1,
+            isUtc: true,
+          ),
+        ),
+      );
+      final median = (readings.toList()..sort())[1];
+      // ignore: avoid_print
+      print(
+        'R5 panel rows=$rows completed=$completed unique=$unique $cost '
+        'backlogMs=$readings medianMs=$median lastStorageMs=$lastStorageMs '
+        'minimumBodyBytes=$snapshot plan=$plan',
+      );
+      expect(
+        median,
+        lessThanOrEqualTo(5000),
+        reason: 'coarse wall-clock alarm',
+      );
+    }, timeout: const Timeout(Duration(minutes: 2)));
   }
 
   testWidgets(

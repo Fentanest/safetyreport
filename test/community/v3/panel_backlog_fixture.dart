@@ -13,17 +13,23 @@ Future<void> seedPanelBacklog(
   int offset = 0,
   bool includeAwaiting = true,
   int? realisticCompletedCount,
+  bool uniqueSupplements = false,
 }) async {
   final db = fixture.store.db.batch();
   const raw = 'a', supplement = 'b';
   final rawSha = raw * 64;
   final realistic = realisticCompletedCount != null;
-  final detail = {
-    'result': List.filled(90, '공유 패널용 합성 답변입니다.\n후속 처리 내용입니다.').join(),
-  };
-  final journalSupplementSha = realistic ? rawCanonicalHash(detail) : supplement * 64;
-  final supplementSha = realistic ? v3Hash(detail) : journalSupplementSha;
+  assert(!uniqueSupplements || realistic);
+  final text = List.filled(90, '공유 패널용 합성 답변입니다.\n후속 처리 내용입니다.').join();
+  final sharedDetail = {'result': text};
+  final sharedJournalSha =
+      realistic ? rawCanonicalHash(sharedDetail) : supplement * 64;
+  final sharedWireSha = realistic ? v3Hash(sharedDetail) : sharedJournalSha;
   for (var i = offset; i < offset + count; i++) {
+    final detail = uniqueSupplements ? {'result': '$text $i'} : sharedDetail;
+    final journalSupplementSha =
+        uniqueSupplements ? rawCanonicalHash(detail) : sharedJournalSha;
+    final supplementSha = uniqueSupplements ? v3Hash(detail) : sharedWireSha;
     final type = realistic ? (i - offset < realisticCompletedCount ? 0 : 3) : i % 6;
     final source = 'panel-${i.toString().padLeft(5, '0')}';
     final origin = 'panel-journal-$i', eventId = 'panel-event-$i';
