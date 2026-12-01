@@ -698,9 +698,9 @@ class _SetupScreenState extends State<SetupScreen> {
   String _ownerRecordMessage(String verdict) {
     switch (verdict) {
       case 'mismatch':
-        return '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요. 자료의 주인 계정으로 카카오 로그인해 주세요.';
+        return '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요. 연결된 카카오 계정으로 다시 로그인해 주세요.';
       case 'quarantined':
-        return '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.';
+        return '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.';
       case 'unknown':
         return '카카오 로그인 정보를 읽지 못했어요. 다시 확인해 주세요.';
       default:
@@ -1313,7 +1313,7 @@ class _SetupScreenState extends State<SetupScreen> {
             if (_verifyingOwner) ...[
               const SizedBox(height: 8),
               Text(
-                '앱을 다시 설치해 자료를 복원할 때, 자료의 주인을 확인하려고 카카오 로그인을 사용해요. 이 단계에서는 신고를 서버에 보내지 않아요.',
+                '앱을 다시 설치해 자료를 복원할 때, 내 자료가 맞는지 확인하려고 카카오 로그인을 사용해요. 이 단계에서는 신고를 서버에 보내지 않아요.',
                 style: TextStyle(
                   fontSize: 12,
                   color: context.sr.textSecondary,

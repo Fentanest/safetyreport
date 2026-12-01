@@ -576,8 +576,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         }
         return switch (verdict) {
           'mismatch' =>
-            '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요. 자료의 주인 계정으로 카카오 로그인해 주세요.',
-          'quarantined' => '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.',
+            '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요. 연결된 카카오 계정으로 다시 로그인해 주세요.',
+          'quarantined' => '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.',
           _ => retry,
         };
     }
@@ -825,7 +825,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               color: Theme.of(ctx).colorScheme.onPrimary,
                             ),
                           )
-                        : Text(retryOwner ? '카카오로 주인 확인' : '로그인'),
+                        : Text(retryOwner ? '카카오 계정 확인' : '로그인'),
                   ),
                 ],
               ),

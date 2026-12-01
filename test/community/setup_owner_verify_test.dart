@@ -340,7 +340,7 @@ void main() {
     await tester.pumpAndSettle();
     await _enterLogin(tester);
     expect(events, ['login:user:pw1']);
-    expect(find.textContaining('주인과 달라요'), findsOneWidget);
+    expect(find.textContaining('연결된 계정과 달라요'), findsOneWidget);
     expect(events.where((e) => e.startsWith('activate:')), isEmpty);
     expect(db.owner, '99999');
   });

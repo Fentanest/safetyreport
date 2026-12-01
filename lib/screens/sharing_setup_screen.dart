@@ -168,7 +168,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   OwnerChangeFailure? _ownerChangeFailure;
   Object? _bindingAttemptMarker;
   static const _bindingChanged = '로그인하는 동안 연결 정보가 바뀌었어요. 다시 확인해 주세요.';
-  static const _localOwnerMismatch = '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.';
+  static const _localOwnerMismatch = '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요.';
 
   OfficialAccountReconfirmation? _reconfirmation;
   ReconfirmationCandidate? _reconfirmationCandidate;
@@ -455,7 +455,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     if (prefs.getBool(AppPrefsKeys.communityOwnerQuarantined) == true) {
       throw const CommunityAccountError(
         code: 'data_owner_quarantined',
-        message: '예전 자료의 주인을 확인하지 못해 그대로 두었어요. 백업에서 복원하거나 문의하기로 알려 주세요.',
+        message: '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 백업에서 복원하거나 문의하기로 알려 주세요.',
       );
     }
     final database = widget.dbOwner == null

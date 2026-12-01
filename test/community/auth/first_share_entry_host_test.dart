@@ -604,7 +604,7 @@ void main() {
       exchangeMember = '54321';
       await tester.pumpWidget(app());
       await openAndPrepare(tester);
-      final warning = find.text('지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.');
+      final warning = find.text('지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요.');
 
       await until(tester, () => warning.evaluate().isNotEmpty);
       await waitUntilSignedOut(tester, 1);

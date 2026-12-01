@@ -198,7 +198,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     await tester.pump(const Duration(milliseconds: 300));
     await confirm(tester);
-    expect(find.textContaining('이 휴대폰 자료의 주인과 달라요'), findsOneWidget);
+    expect(find.textContaining('이 휴대폰에 연결된 계정과 달라요'), findsOneWidget);
     expect(await storage.read(key: acceptedKey), isNull);
     expect(reports.applied, 0);
     expect(find.text('안전신문고 재로그인'), findsOneWidget);
@@ -215,8 +215,8 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
         await failOwnerCheck(tester, cancel: cancel);
         backend.loginError = null;
-        expect(find.text('카카오로 주인 확인'), findsOneWidget);
-        await tester.tap(find.text('카카오로 주인 확인'));
+        expect(find.text('카카오 계정 확인'), findsOneWidget);
+        await tester.tap(find.text('카카오 계정 확인'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
         await confirm(tester);
@@ -244,7 +244,7 @@ void main() {
 
         await failOwnerCheck(tester, cancel: cancel);
         expect(await storage.read(key: sessionKey), isNull);
-        expect(find.text('카카오로 주인 확인'), findsNothing);
+        expect(find.text('카카오 계정 확인'), findsNothing);
         expect(find.widgetWithText(FilledButton, '로그인'), findsOneWidget);
         expect(logins, 1);
         expect(reports.applied, 0);
@@ -358,7 +358,7 @@ void main() {
         () =>
             find.text('다시 로그인했어요').evaluate().isNotEmpty ||
             find.text('로그인').hitTestable().evaluate().isNotEmpty ||
-            find.text('카카오로 주인 확인').hitTestable().evaluate().isNotEmpty,
+            find.text('카카오 계정 확인').hitTestable().evaluate().isNotEmpty,
         reason: 'successful relogin after real SQLite account preparation',
       );
       expect(

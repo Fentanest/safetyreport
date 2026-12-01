@@ -38,7 +38,7 @@ const _official = 'fixture-official';
 const _revision = '337fb236-707c-421d-83d8-70dc668d0ab6';
 const _hint = '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.';
 const _wrong = '방금 로그인한 계정은 이 아이디에 연결한 계정과 달라요.';
-const _localMismatch = '지금 로그인한 카카오 계정은 이 휴대폰 자료의 주인과 달라요.';
+const _localMismatch = '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요.';
 
 http.Response _json(Object body, [int status = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(body)), status);
@@ -635,7 +635,7 @@ void main() {
       await LocalDbService.quarantineUnverifiedOwner();
     });
     await begin(tester);
-    await _until(tester, find.textContaining('예전 자료의 주인을 확인하지 못해'));
+    await _until(tester, find.textContaining('예전 자료에 연결된 카카오 계정을 확인하지 못해'));
     expect(find.text('카카오계정 직접 입력'), findsNothing);
     expect(await tester.runAsync(LocalDbService.dbOwner), isNull);
     expect(server.requests, isEmpty);
