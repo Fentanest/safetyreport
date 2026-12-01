@@ -66,12 +66,14 @@ class V3Upload {
     Object? challenge,
     this.legacySelection,
     this.ownershipRules,
+    this.freshnessCheckpoint,
     DateTime Function()? now,
   }) : now = now ?? DateTime.now;
 
   /// D88 local rules (own exclusions, owed re-read revision floors). Null =
   /// read them from the current auth unit's applied snapshot, if any.
   final Future<OwnershipLocalRules?> Function()? ownershipRules;
+  final Future<void> Function()? freshnessCheckpoint;
   final Future<Map<String, Object?>?> Function(Map<String, Object?> input)?
   journalEvidence;
   final Future<bool> Function(DatabaseExecutor)? legacyCurrent;
@@ -637,6 +639,7 @@ class V3Upload {
     try {
       for (var renewal = 0; ; renewal++) {
         var envelopeRenewalExhausted = false;
+        final result = V3UploadResult();
         try {
           return await _run(
             inputs: inputs,
@@ -652,7 +655,12 @@ class V3Upload {
             observations: observations,
             accountId: accountId,
             onEnvelopeRenewalExhausted: () => envelopeRenewalExhausted = true,
+            result: result,
           );
+        } on AuthFreshSharingRequired {
+          if (freshnessCheckpoint == null) rethrow;
+          result['yielded_for_fresh_status'] = 1;
+          return result;
         } on V3Failure catch (error) {
           if (envelopeRenewalExhausted ||
               !renewRejectedSession ||
@@ -722,7 +730,9 @@ class V3Upload {
     List<V3QueueObservation> observations = const [],
     String? accountId,
     required void Function() onEnvelopeRenewalExhausted,
+    required V3UploadResult result,
   }) async {
+    await freshnessCheckpoint?.call();
     await fence();
     V3Failure? ownershipHold;
     // Local-only settlement/idle discovery must not fetch a snapshot/session.
@@ -780,7 +790,6 @@ class V3Upload {
           if (!rules.holds(input['source_report_id'])) input,
       ];
     }
-    final result = V3UploadResult();
     final unconfirmed = <String>{};
     final heldOrigins = <String>{};
     await for (final entry in v3Entries(state, v3OwnershipUnconfirmed)) {
@@ -917,8 +926,10 @@ class V3Upload {
       if (completed) {
         unconfirmed.remove(id);
         if (v3SupersededAckCandidate(ack)) {
+          result.completedEvents.add(id);
           result['superseded'] = result['superseded']! + 1;
         } else if (v3SingleAckRow(ack)?['status'] != 'rejected') {
+          result.completedEvents.add(id);
           result['acked'] = result['acked']! + 1;
         }
       }
@@ -1013,6 +1024,7 @@ class V3Upload {
       Map<String, Object?> body,
       Map<String, Object?>? originalEvent,
     ) async {
+      await freshnessCheckpoint?.call();
       final recovered = await V3BindingRecovery(
         state: state,
         api: api,
@@ -1055,6 +1067,7 @@ class V3Upload {
           if (ack != null &&
               v3SupersededAckCandidate(ack) &&
               await _finalize(id, body, ack, settleEvent)) {
+            result.completedEvents.add(id);
             result['superseded'] = result['superseded']! + 1;
           }
           if (source is String && !changedInput) waitingSources.add(source);
@@ -1113,6 +1126,7 @@ class V3Upload {
               accountId,
               settleEvent,
             )) {
+          result.completedEvents.add(id);
           result['superseded'] = result['superseded']! + 1;
           continue;
         }
@@ -1273,6 +1287,7 @@ class V3Upload {
       if (decision.kind == 'finalize') {
         if (!await _finalize(id, body, cached!, settleEvent)) continue;
         if (v3SupersededAckCandidate(cached)) {
+          result.completedEvents.add(id);
           result['superseded'] = result['superseded']! + 1;
           continue;
         }
@@ -1515,6 +1530,7 @@ class V3Upload {
     final rejectedSources = <Object?>{};
     nextEvent:
     for (final e in ordered) {
+      await freshnessCheckpoint?.call();
       await step(UploadStep.permit, _fenceWithPermit);
       final id = e['event_id'] as String;
       if (heldOrigins.contains(id)) continue;
@@ -1553,6 +1569,7 @@ class V3Upload {
           await step(UploadStep.readAck, () => state.read('ack:$id')) ??
           trackingAtSend?['ack'] as Map<String, Object?>?;
       var settledWithFreshAck = false;
+      var committedAck = false;
       var renewEnvelope = renewRejectedSession;
       while (ack == null) {
         if (heldRules != null && heldRules.holds(e['source_report_id'])) {
@@ -1776,10 +1793,12 @@ class V3Upload {
             continue nextEvent;
           }
           if (v3SupersededAckCandidate(received)) {
+            result.completedEvents.add(id);
             result['superseded'] = result['superseded']! + 1;
             continue nextEvent;
           }
           // The write set is usable only after the ACK transaction commits.
+          committedAck = true;
           final signedEvent = _singleEvent(rawBody)!;
           settledWithFreshAck =
               written != null &&
@@ -1982,6 +2001,7 @@ class V3Upload {
         result['blocked'] = result['blocked']! + 1;
         continue;
       }
+      if (committedAck) result.completedEvents.add(id);
       result['acked'] = result['acked']! + 1;
       if (settledWithFreshAck) continue;
       // The same identity can enter a new queue UUID after a caller restart.
@@ -2003,6 +2023,7 @@ class V3Upload {
       }
     }
     for (final pending in deferredBinding) {
+      await freshnessCheckpoint?.call();
       if (await step(UploadStep.networkAllowed, networkAllowed)) {
         await step(
           UploadStep.recoverBinding,
@@ -2015,6 +2036,7 @@ class V3Upload {
     await step(UploadStep.freshness, fence);
     // Snapshot enumeration avoids N per-row DB reads on each campaign slice.
     // Tracking + due are sufficient with inputs=[], no mutable head required.
+    await freshnessCheckpoint?.call();
     await step(UploadStep.repairReceipts, _repairReceiptWork);
     if (await step(UploadStep.networkAllowed, networkAllowed)) {
       await step(
@@ -2975,6 +2997,7 @@ class V3Upload {
   }) async {
     for (var i = 0; i < queries.length; i += 20) {
       final chunk = queries.sublist(i, (i + 20).clamp(0, queries.length));
+      await freshnessCheckpoint?.call();
       final response = await api.post('community-ingest-v3/receipts', {
         'protocol': 3,
         'request_id': newUuidV4(),

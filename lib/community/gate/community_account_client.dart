@@ -108,7 +108,12 @@ class CommunityAccountClient {
     String? connectionId,
     void Function()? onSubmitted,
     bool liveConnectionProof = false,
+    bool bypassCache = false,
+    DateTime Function()? now,
+    void Function(DateTime)? onReceived,
   }) async {
+    final clock = now ?? DateTime.now;
+    final uncached = liveConnectionProof || bypassCache;
     var submitted = false;
     var fresh200 = false;
     Future<Map<String, Object?>> load() => _post(
@@ -123,22 +128,25 @@ class CommunityAccountClient {
         onSubmitted?.call();
       },
       onResponse: (response) {
+        if (uncached || statusReads == null) onReceived?.call(clock());
         final age = response.headers['age'];
         fresh200 = response.statusCode == 200 && (age == null || age == '0');
       },
-      extraHeaders: liveConnectionProof
-          ? const {'Cache-Control': 'no-cache, no-store'} : const {},
-      followRedirects: !liveConnectionProof,
+      extraHeaders: uncached
+          ? const {'Cache-Control': 'no-cache, no-store'}
+          : const {},
+      followRedirects: !uncached,
     );
     final Map<String, Object?> json;
     try {
-      json = statusReads == null || liveConnectionProof
+      json = statusReads == null || uncached
           ? await load()
           : await statusReads!.read(
               origin: supabaseUrl,
               publicKey: publishableKey,
               token: accessToken,
               connection: connectionId,
+              onReceived: onReceived,
               load: () async {
                 try {
                   return await load();
@@ -171,14 +179,21 @@ class CommunityAccountClient {
     }
     statusReads?.observeControl(json);
     final parsed = CommunityAccountStatus.parse(json);
-    if (!liveConnectionProof) return parsed;
-    if (!submitted || !fresh200 || connectionId == null || connectionId.isEmpty) {
+    if (!uncached) return parsed;
+    if (!submitted ||
+        !fresh200 ||
+        (liveConnectionProof &&
+            (connectionId == null || connectionId.isEmpty))) {
       throw const CommunityAccountError(
         code: 'invalid_response',
         message: '서버 연결을 확인하지 못했어요.',
       );
     }
-    return CommunityAccountStatus._scoped(parsed.raw, connectionId);
+    // Session issuance must not read a warm verdict from before this proof.
+    statusReads?.invalidate();
+    return liveConnectionProof
+        ? CommunityAccountStatus._scoped(parsed.raw, connectionId)
+        : parsed;
   }
 
   /// Authenticated own status v2 (server contract 1ab14247). One page; the

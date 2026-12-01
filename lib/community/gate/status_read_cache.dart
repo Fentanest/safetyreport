@@ -32,6 +32,7 @@ class StatusReadCache {
     required String token,
     required String? connection,
     required Future<Map<String, Object?>> Function() load,
+    void Function(DateTime)? onReceived,
   }) async {
     final key = sha256
         .convert(
@@ -54,7 +55,8 @@ class StatusReadCache {
       final own = entry;
       own.value = Future.sync(load).then(
         (value) {
-          own.until = now().add(ttl);
+          own.receivedAt = now();
+          own.until = own.receivedAt!.add(ttl);
           return jsonEncode(value);
         },
         onError: (Object error, StackTrace stack) {
@@ -65,7 +67,9 @@ class StatusReadCache {
     }
     // Every consumer gets its own map; callers cannot mutate another gate's
     // evidence. Invalidating also detaches in-flight reads from new callers.
-    return (jsonDecode(await entry.value) as Map).cast<String, Object?>();
+    final value = await entry.value;
+    onReceived?.call(entry.receivedAt!);
+    return (jsonDecode(value) as Map).cast<String, Object?>();
   }
 
   static bool changesStatus(String route) => {
@@ -82,6 +86,7 @@ class StatusReadCache {
 
 class _Read {
   late Future<String> value;
+  DateTime? receivedAt;
   DateTime? until;
 }
 

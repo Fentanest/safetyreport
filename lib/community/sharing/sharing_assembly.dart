@@ -148,12 +148,21 @@ Future<bool> sharingConsentEvidence({
 /// `SharingStatusService`를 조립한다. gate의 새 판정을 서버 확인으로 잇는다.
 SharingStatusService assembleSharingStatus({
   required Future<GateState> Function() requireFreshSharing,
+  Future<GateState> Function(Duration, bool)? uploadFreshness,
   CommunityStore? store,
   Future<String?> Function()? dbOwner,
   Future<String?> Function()? sessionFingerprint,
 }) {
   return SharingStatusService(
     store: store,
+    uploadFreshness: uploadFreshness == null
+        ? null
+        : (age, refresh) async {
+            final state = await uploadFreshness(age, refresh);
+            return state.canEnter
+                ? SharingServerDecision.allowed
+                : sharingDecisionForBlockedGate(state.state);
+          },
     serverCheck: () async {
       final state = await requireFreshSharing();
       if (state.canEnter) return SharingServerDecision.allowed;
@@ -176,12 +185,14 @@ SharingStatusService assembleSharingStatus({
 Future<void> installSharingScope({
   required CommunityStore? store,
   required Future<GateState> Function() requireFreshSharing,
+  Future<GateState> Function(Duration, bool)? uploadFreshness,
   Future<String?> Function()? dbOwner,
   Future<String?> Function()? sessionFingerprint,
 }) async {
   SharingScope.install(
     assembleSharingStatus(
       requireFreshSharing: requireFreshSharing,
+      uploadFreshness: uploadFreshness,
       store: store,
       dbOwner: dbOwner,
       sessionFingerprint: sessionFingerprint,
@@ -332,6 +343,7 @@ const _headlessDeniedStates = {
 Future<HeadlessSharingOutcome> installSharingScopeForBackground({
   required CommunityStore store,
   required Future<GateState> Function() requireFreshSharing,
+  Future<GateState> Function(Duration, bool)? uploadFreshness,
   Future<String?> Function()? dbOwner,
   Future<String?> Function()? sessionFingerprint,
 }) async {
@@ -372,6 +384,7 @@ Future<HeadlessSharingOutcome> installSharingScopeForBackground({
       }
       return requireFreshSharing();
     },
+    uploadFreshness: uploadFreshness,
     dbOwner: dbOwner,
     sessionFingerprint: sessionFingerprint,
   );

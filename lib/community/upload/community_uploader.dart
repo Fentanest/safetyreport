@@ -1,7 +1,8 @@
 import '../gate/status_verification.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../v3/normal_due.dart';
-import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
+import '../auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
 import '../sharing/sharing_status.dart';
@@ -716,14 +717,125 @@ class CommunityUploader {
   /// 업로드 1회 실행. 같은 isolate 의 동시 호출은 진행 중 실행에 합류한다. 합류한 호출이 manual/midnight/recovery/reshare 면
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) =>
-      RuntimeDiagnostics.uploadFailureScope(() => _requestWhileSharing(trigger));
+      sharing.uploadFreshness == null || _active != null
+      ? RuntimeDiagnostics.uploadFailureScope(
+          () => _requestWhileSharing(trigger),
+        )
+      : drainFreshUpload(trigger);
 
-  Future<UploadRunResult> _requestWhileSharing(String trigger) async {
+  /// Called by the foreground controller or headless dispatch after its
+  /// independent preparation. Each segment completes all resource cleanup
+  /// before this coordinator can start a new status check.
+  Future<UploadRunResult> drainFreshUpload(
+    String trigger, {
+    bool Function()? canContinue,
+    Future<UploadRunResult> Function(Future<UploadRunResult> Function())?
+    runSegment,
+  }) async {
+    if (sharing.uploadFreshness == null) return requestCommunityUpload(trigger);
+    final slice = UploadSlice();
+    var noProgress = 0;
+    UploadRunResult finish(UploadRunResult result, {bool backOff = false}) {
+      if (slice.progress == 0 && !backOff) return result;
+      return UploadRunResult(
+        runId: result.runId,
+        result: result.result,
+        counts: result.counts,
+        errorCode: result.errorCode,
+        requestIds: result.requestIds,
+        nextAttemptAt: result.nextAttemptAt,
+        retrySharingGate: result.retrySharingGate || backOff,
+        madeV3Progress: result.madeV3Progress || slice.progress > 0,
+        runIdKeyed: result.runIdKeyed,
+      );
+    }
+
+    for (var segment = 0; ; segment++) {
+      if (segment > 0 &&
+          (!await slice.matches(await _openStore()) ||
+              canContinue?.call() == false ||
+              participation?.isLive == false)) {
+        return finish(const UploadRunResult(
+          runId: '',
+          result: 'blocked_gate',
+          errorCode: 'context_mismatch',
+          runIdKeyed: false,
+        ));
+      }
+      final inherited =
+          AuthExecutionContext.current != null ||
+          CloudAvailability.operationWriteExecutor != null ||
+          SharingStatusService.insideUploadLease;
+      if (!inherited) {
+        final readiness = await sharing.ensureUploadEntry();
+        if (readiness != SharingServerDecision.allowed) {
+          return finish(UploadRunResult(
+            runId: '',
+            result: 'blocked_gate',
+            errorCode: 'sharing_not_allowed',
+            runIdKeyed: false,
+            retrySharingGate: readiness == SharingServerDecision.unknown,
+          ));
+        }
+      }
+      if (canContinue?.call() == false || participation?.isLive == false) {
+        return const UploadRunResult(
+          runId: '',
+          result: 'busy_other_run',
+          runIdKeyed: false,
+        );
+      }
+      final before = slice.progress;
+      Future<UploadRunResult> run() => RuntimeDiagnostics.uploadFailureScope(
+        () =>
+            _requestWhileSharing(trigger, slice: slice, resuming: segment > 0),
+      );
+      UploadRunResult result;
+      try {
+        result = await (runSegment == null ? run() : runSegment(run));
+      } on AuthFreshSharingRequired catch (error) {
+        result = UploadRunResult(
+          runId: '',
+          result: 'more_pending',
+          errorCode: error.code,
+          runIdKeyed: false,
+        );
+      }
+      if (result.errorCode != 'fresh_status_required' || inherited) {
+        return finish(result);
+      }
+      if (slice.progress == before) {
+        noProgress++;
+      } else {
+        noProgress = 0;
+      }
+      if (segment >= 4 ||
+          noProgress >= 2 ||
+          canContinue?.call() == false ||
+          participation?.isLive == false) {
+        return finish(result, backOff: noProgress >= 2);
+      }
+      await _sleepFn(minRequestInterval);
+    }
+  }
+
+  Future<UploadRunResult> _requestWhileSharing(
+    String trigger, {
+    UploadSlice? slice,
+    bool resuming = false,
+  }) async {
     final SharingStatus status;
     try {
       status = await RuntimeDiagnostics.uploadStep(
         UploadStep.sharingCheck,
         sharing.check,
+      );
+    } on AuthFreshSharingRequired catch (error) {
+      return UploadRunResult(
+        runId: '',
+        result: 'more_pending',
+        errorCode: error.code,
+        runIdKeyed: false,
       );
     } catch (error, trace) {
       RuntimeDiagnostics.failureLocation(
@@ -751,7 +863,7 @@ class CommunityUploader {
     final waits = _enqueueTriggers.contains(trigger);
     if (waits) _waitingEnqueue[trigger] = (_waitingEnqueue[trigger] ?? 0) + 1;
     try {
-      return await _requestCommunityUpload(trigger, arrived);
+      return await _requestCommunityUpload(trigger, arrived, slice, resuming);
     } finally {
       if (waits) _waitingEnqueue[trigger] = _waitingEnqueue[trigger]! - 1;
     }
@@ -777,10 +889,19 @@ class CommunityUploader {
   Future<UploadRunResult> _requestCommunityUpload(
     String trigger,
     int arrived,
+    UploadSlice? slice,
+    bool resuming,
   ) async {
     while (true) {
       final active = _active;
       if (active == null) break;
+      if (resuming) {
+        return const UploadRunResult(
+          runId: '',
+          result: 'busy_other_run',
+          runIdKeyed: false,
+        );
+      }
       RuntimeDiagnostics.uploadJoined(UploadJoin.uploader, active.progress);
       final joined = await active.result;
       // enqueue 가 필요한 호출은 **내가 도착한 뒤 시작한** 실행의 결과만 자기 것으로 쓴다(자정 key 를 앞선 실행의 결과로 끝내지 않게).
@@ -805,7 +926,7 @@ class CommunityUploader {
     done.complete(
       RuntimeDiagnostics.withUploadProgress(progress, () async {
         try {
-          return await _runOwned(effective);
+          return await _runOwned(effective, slice);
         } finally {
           // The owner body has unwound and awaited resource cleanup before
           // handing off. Its age never authorizes a replacement.
@@ -816,7 +937,7 @@ class CommunityUploader {
     return done.future;
   }
 
-  Future<UploadRunResult> _runOwned(String trigger) async {
+  Future<UploadRunResult> _runOwned(String trigger, UploadSlice? slice) async {
     final step = RuntimeDiagnostics.uploadStep;
     // D26수정: work_log run_id는 실행마다 고유 id다. keyed 재사용은 native
     // recover가 과거 terminal로 active를 지워 interrupted를 소실시키므로 N1에서
@@ -861,19 +982,23 @@ class CommunityUploader {
         bool? resolvedKeyed;
         try {
           final workLog = UploadWorkLog();
+          Future<UploadRunResult> run() => _runUpload(
+            runId,
+            trigger,
+            leaseOwner,
+            workLog: workLog,
+            slice: slice,
+            onResolved: (id, keyed) {
+              resolvedRunId = id;
+              resolvedKeyed = keyed;
+            },
+          );
           result = await step(
             UploadStep.uploaderRun,
             () => workLog.run<UploadRunResult>(
-              () => _runUpload(
-                runId,
-                trigger,
-                leaseOwner,
-                workLog: workLog,
-                onResolved: (id, keyed) {
-                  resolvedRunId = id;
-                  resolvedKeyed = keyed;
-                },
-              ),
+              () => sharing.uploadFreshness == null
+                  ? run()
+                  : SharingStatusService.withUploadLease(run),
               result: (r) => r.result == 'failed'
                   ? WorkResult.failed
                   : [
@@ -894,6 +1019,13 @@ class CommunityUploader {
                 failed: (r.counts['rejected'] ?? 0),
               ),
             ),
+          );
+        } on AuthFreshSharingRequired catch (error) {
+          result = UploadRunResult(
+            runId: resolvedRunId,
+            result: 'more_pending',
+            errorCode: error.code,
+            runIdKeyed: resolvedKeyed ?? false,
           );
         } catch (e, trace) {
           RuntimeDiagnostics.failureLocation(
@@ -1272,6 +1404,7 @@ ORDER BY rl.source_report_id
     String leaseOwner, {
     void Function(String runId, bool keyed)? onResolved,
     UploadWorkLog? workLog,
+    UploadSlice? slice,
   }) async {
     final store = await _openStore();
     final started = isoUtc(_now());
@@ -1395,6 +1528,10 @@ ORDER BY rl.source_report_id
     if (gate is CommunityGenerationFence) {
       ctx['_gateGeneration'] = (gate as CommunityGenerationFence).generation;
     }
+    if (slice != null && !await slice.matches(store, capture: true)) {
+      state.errorCode = 'context_mismatch';
+      return finish('blocked_gate');
+    }
     final epoch = ctx['writer_epoch'];
     if (epoch is! int || epoch < 1) {
       state.errorCode = 'writer_epoch_missing'; // 지어낸 epoch 로 보내지 않는다
@@ -1506,6 +1643,7 @@ ORDER BY rl.source_report_id
       final pinned = pinnedIdentity;
       final snapshotForLog = runSnapshot;
       if (workLog != null &&
+          slice?.keyedLogEntered != true &&
           keyed &&
           snapshotForLog != null &&
           pinned != null) {
@@ -1544,10 +1682,12 @@ ORDER BY rl.source_report_id
           );
           return await finish('blocked_gate');
         }
+        slice?.keyedLogEntered = true;
       }
       V3AppRuntime? runtime;
       var phase = UploadStallPhase.v3Admission;
       try {
+        final beforeProgress = slice?.progress;
         final Map<String, int> outcome;
         final runtimeHook = v3RuntimeUploadForTest;
         if (runtimeHook != null) {
@@ -1579,6 +1719,7 @@ ORDER BY rl.source_report_id
             leaseOwner: owner,
             fixedRunId: runId,
             fixedRunScope: runSnapshot,
+            slice: slice,
           );
         }
         counts['sent'] = outcome['sent']!;
@@ -1599,6 +1740,9 @@ ORDER BY rl.source_report_id
         // 최근 확인 시각은 저장 건수와 같은 v3 outcome JSON에 둔다.
         // 새로 받은 ACK가 없으면 이전 시각을 유지한다.
         final v3key = 'v3_status:${ctx['contributor_fingerprint']}';
+        final advanced = slice == null
+            ? outcome['acked']! > 0
+            : slice.progress != beforeProgress;
         final prior = parseV3ActiveNumbers(
           savedJson: await store.meta(v3key),
           activeCtx: ctx,
@@ -1608,7 +1752,7 @@ ORDER BY rl.source_report_id
           jsonEncode({
             'context': ctx,
             'counts': outcome,
-            'acked_at': outcome['acked']! > 0
+            'acked_at': outcome['acked']! > 0 && advanced
                 ? isoUtc(_now())
                 : prior?.ackedAt,
             'next_retry_at': outcome['waiting']! > 0
@@ -1621,6 +1765,10 @@ ORDER BY rl.source_report_id
           '${superseded > 0 ? ' · 더 최신 자료가 있어 건너뜀 $superseded건' : ''}'
           '${unconfirmed > 0 ? ' · 저장 여부 확인 필요 $unconfirmed건' : ''}',
         );
+        if (outcome['yielded_for_fresh_status'] == 1) {
+          state.errorCode = 'fresh_status_required';
+          return await finish('more_pending', madeV3Progress: advanced);
+        }
         if (outcome['ownership_blocked'] == 1) {
           state.errorCode = 'ownership_blocked';
           return await finish('ownership_blocked');
@@ -1633,7 +1781,7 @@ ORDER BY rl.source_report_id
               : outcome['acked'] == 0 && unconfirmed > 0
               ? 'ownership_unconfirmed'
               : 'sent',
-          madeV3Progress: outcome['acked']! > 0,
+          madeV3Progress: advanced,
         );
       } on AuthFreshSharingRequired catch (error) {
         // The upload's real native unit has settled. Wake the normal lane,

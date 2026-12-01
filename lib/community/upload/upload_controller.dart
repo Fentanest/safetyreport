@@ -240,7 +240,15 @@ class CommunityUploadController {
                 null; // CommunityUploader records its own admission failures.
             result = await step(
               UploadStep.controllerUpload,
-              () => built.requestCommunityUpload(trigger),
+              () => sharing?.uploadFreshness == null
+                  ? built.requestCommunityUpload(trigger)
+                  : built.drainFreshUpload(
+                      trigger,
+                      canContinue: () =>
+                          stopGeneration == _stopGeneration &&
+                          identical(sharing, _sharing) &&
+                          _pending == null,
+                    ),
             );
           }
         } catch (error, stack) {

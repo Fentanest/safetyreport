@@ -2140,6 +2140,90 @@ void main() {
     });
   }
 
+  for (final hold in ['none', 'denied', 'scope_changed', 'inherited']) {
+    test(
+      'upload coordinator releases its lease before status renewal ($hold)',
+      () async {
+        final originalAuth = CommunityAuthService.instance;
+        CommunityAuthService.instance = auth;
+        CommunityUploader.stagingBranchForTest = true;
+        addTearDown(() {
+          CommunityAuthService.instance = originalAuth;
+          CommunityUploader.stagingBranchForTest = null;
+          CommunityUploader.v3RuntimeUploadForTest = null;
+        });
+        await f.store.releaseLease('upload', 'synthetic-lease');
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(AppPrefsKeys.sharingSelected, true);
+        var checks = 0;
+        var slices = 0;
+        final sharing = SharingStatusService(
+          serverCheck: () async => SharingServerDecision.allowed,
+          uploadFreshness: (age, refresh) async {
+            expect(age, const Duration(seconds: 35));
+            expect(refresh, isTrue);
+            expect(AuthExecutionContext.current, isNull);
+            expect(await f.store.leaseRow('upload'), isNull);
+            checks++;
+            return checks > 1 && hold == 'denied'
+                ? SharingServerDecision.denied
+                : SharingServerDecision.allowed;
+          },
+        );
+        CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async {
+          expect(await f.store.leaseRow('upload'), isNotNull);
+          slices++;
+          if (slices == 1) throw const AuthFreshSharingRequired();
+          return {
+            for (final key in [
+              'sent',
+              'acked',
+              'blocked',
+              'waiting',
+              'published',
+              'not_public',
+            ])
+              key: 0,
+          };
+        };
+        final uploader = CommunityUploader(
+          sharing: sharing,
+          gate: legacy.FakeGate(),
+          tokens: legacy.FakeTokens(),
+          appMode: () async => AppMode.standalone,
+          supabaseUrl: api.origin,
+          publishableKey: 'synthetic',
+          clientVersion: '2.7.5',
+          openStore: () async => f.store,
+          sleep: (_) async {
+            expect(await f.store.leaseRow('upload'), isNull);
+            if (hold == 'scope_changed') {
+              await f.store.setMeta('work_generation', '44');
+            }
+          },
+        );
+        Future<UploadRunResult> run() =>
+            uploader.requestCommunityUpload('realtime');
+        final result = hold == 'inherited'
+            ? await AuthExecutionContext.run(units.port, (_) => run())
+            : await run();
+        expect(await f.store.leaseRow('upload'), isNull);
+        expect(slices, hold == 'none' ? 2 : 1);
+        expect(checks, switch (hold) {
+          'inherited' => 0,
+          'scope_changed' => 1,
+          _ => 2,
+        });
+        expect(result.result, switch (hold) {
+          'none' => 'sent',
+          'inherited' => 'more_pending',
+          _ => 'blocked_gate',
+        });
+        expect(result.retrySharingGate, isFalse);
+      },
+    );
+  }
+
   test('V3 returns its unit for a status hold recorded after attestation starts', () async {
     await f.seed(1);
     await f.observe(1, 'synthetic observation for held status');

@@ -1023,6 +1023,15 @@ void main() {
           AppPrefsKeys.secureStorageV10Migrated: true,
           AppPrefsKeys.sharingSelected: true,
         });
+        final officialDataset = datasetKeyForOfficialId('fixture');
+        await store.db.update('context', {'dataset_key': officialDataset});
+        FlutterSecureStorage.setMockInitialValues({
+          'community_connection_v1': jsonEncode({
+            'connection_id': connectionId,
+            'dataset_key': officialDataset,
+            'writer_epoch': 1,
+          }),
+        });
         final auth = BoundWriterAuthFixture(fingerprint: 'fp1');
         CommunityAuthService.instance = auth;
         await LocalDbService.closeDb();
@@ -1039,6 +1048,7 @@ void main() {
         final local = await store.localDatasetId();
         final response = {
           ...status(),
+          'official_account': {'dataset_key': officialDataset},
           'ingest': {
             'contracts': [2],
             'raw_policy_version': '2026-09-28.1',
@@ -1062,7 +1072,7 @@ void main() {
             'listing_complete': true,
             'local_dataset_id': local,
             'contributor_fingerprint': 'fp1',
-            'dataset_key': _dataset,
+            'dataset_key': officialDataset,
           }),
         );
         final items = SqliteBackfillItems(store, () async {});
@@ -1079,7 +1089,7 @@ void main() {
           'source_report_id': 'report',
           'project_namespace': projectNamespace(config.supabaseUrl),
           'local_dataset_id': local,
-          'dataset_key': _dataset,
+          'dataset_key': officialDataset,
           'source_revision': 1,
           'event_type': 'report_observation',
           'captured_at': isoUtc(DateTime.now()),
@@ -1113,7 +1123,6 @@ void main() {
                     'synthetic',
                   ),
                 ),
-                readBinding: bindingForCurrentWriter,
               ),
               recoveryCheck: (_, {now}) async => false,
               upload: (_) async =>

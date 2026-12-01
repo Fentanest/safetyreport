@@ -1,5 +1,5 @@
-import '../community/gate/status_verification.dart';
 import '../community/gate/access_evidence.dart';
+import '../community/gate/status_read_cache.dart';
 import '../community/reconfirmation/cloud_writer_recovery.dart'
     show mayRecoverRetainedCloudWriter;
 import '../community/reconfirmation/reconfirmation_record.dart'
@@ -44,7 +44,8 @@ import '../community/backfill_progress.dart';
 import '../community/campaign/control/ownership.dart';
 import '../community/auth/auth_control_adapters.dart'
     show registerM1fAuthProduct;
-import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/auth/auth_commit_fence.dart'
+    show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../community/auth/background_upload_authority.dart';
 import '../community/update_requirement.dart';
 import '../community/upload_pause.dart';
@@ -551,9 +552,17 @@ Future<bool> runCommunityUploadTask(
     try {
       result = upload != null
           ? await upload(trigger)
-          : await authority!.run(
-              () => protectedUpload?.call(trigger, sharing!) ??
-                  uploadFromBackground(store, trigger, sharing: sharing),
+          : protectedUpload != null
+          ? await authority!.run(() => protectedUpload(trigger, sharing!))
+          : await uploadFromBackground(
+              store,
+              trigger,
+              sharing: sharing,
+              runSegment: (segment) => BackgroundUploadAuthority(
+                store: store,
+                prefs: prefs,
+                sharing: sharing!,
+              ).run(segment),
             );
     } on AuthFenceWait catch (error) {
       RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
@@ -649,36 +658,49 @@ Future<HeadlessSharingOutcome> _installBackgroundSharing(
   if (!await precheck.mayQueryServer()) {
     return HeadlessSharingOutcome.notSelected;
   }
-  final verdict =
+  var verdict =
       verified ??
       await refreshGateHeadless(store, prefs: prefs, sharing: precheck);
-  final freshness = Stopwatch()..start();
   final evidence = AccessEvidence(store, prefs);
-  final attempt = await evidence.begin();
-  final writer = await store.activeContext();
-  final proof = AccessEvidence.decode(attempt.identityAtStart);
-  final verifiedAt = proof?['last_success_at'];
+  var pinned = await evidence.readUploadStatus(DateTime.now());
+
+  Future<GateState> check(Duration maxAge, bool refresh) async {
+    if (verdict == HeadlessGate.blocked || verdict == HeadlessGate.needsForeground) {
+      return _backgroundSharingVerdict(verdict);
+    }
+    final inUnit =
+        AuthExecutionContext.current != null ||
+        CloudAvailability.operationWriteExecutor != null ||
+        SharingStatusService.insideUploadLease;
+    final now = DateTime.now();
+    final current = await evidence.readUploadStatus(now);
+    if (verdict == HeadlessGate.ok &&
+        current != null &&
+        withinSuccessfulCheck(current.verifiedAt, DateTime.now(), maxAge) &&
+        (current == pinned || (refresh && !inUnit))) {
+      if (current != pinned) StatusReadCache.shared.invalidate();
+      pinned = current;
+      return _backgroundSharingVerdict(HeadlessGate.ok);
+    }
+    if (inUnit) throw const AuthFreshSharingRequired();
+    if (!refresh) {
+      return _backgroundSharingVerdict(
+        verdict == HeadlessGate.ok ? HeadlessGate.transient : verdict,
+      );
+    }
+    verdict = await refreshGateHeadless(store, prefs: prefs, sharing: precheck);
+    pinned = await evidence.readUploadStatus(DateTime.now());
+    if (verdict == HeadlessGate.ok &&
+        !withinSuccessfulCheck(pinned?.verifiedAt, DateTime.now(), maxAge)) {
+      return _backgroundSharingVerdict(HeadlessGate.transient);
+    }
+    return _backgroundSharingVerdict(verdict);
+  }
+
   return installSharingScopeForBackground(
     store: store,
-    requireFreshSharing: () async {
-      if (verdict != HeadlessGate.ok) return _backgroundSharingVerdict(verdict);
-      final active = await store.activeContext();
-      if (freshness.elapsed >= communityGateFreshMaxAge ||
-          verifiedAt is! int ||
-          !withinSuccessfulCheck(
-            verifiedAt,
-            DateTime.now(),
-            communityGateFreshMaxAge,
-          ) ||
-          !await evidence.attemptCurrent(attempt) ||
-          await hasPendingStatusVerification(store.db) ||
-          writer == null ||
-          active == null ||
-          !contextFields.every((key) => active[key] == writer[key])) {
-        return _backgroundSharingVerdict(HeadlessGate.transient);
-      }
-      return _backgroundSharingVerdict(HeadlessGate.ok);
-    },
+    requireFreshSharing: () => check(communityGateFreshMaxAge, true),
+    uploadFreshness: check,
   );
 }
 

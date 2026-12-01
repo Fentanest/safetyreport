@@ -61,6 +61,8 @@ Future<UploadRunResult> uploadFromBackground(
   CommunityStore store,
   String trigger, {
   SharingStatusService? sharing,
+  Future<UploadRunResult> Function(Future<UploadRunResult> Function())?
+  runSegment,
 }) async {
   if (sharing == null) throw StateError('공유 상태를 확인하지 못했어요.');
   final config = CommunityAuthConfig.fromEnvironment;
@@ -80,7 +82,7 @@ Future<UploadRunResult> uploadFromBackground(
     openStore: () async => store,
   );
   try {
-    return await uploader.requestCommunityUpload(trigger);
+    return await uploader.drainFreshUpload(trigger, runSegment: runSegment);
   } finally {
     await gate.flush(); // 403 무효화 기록을 끝낸 뒤 작업을 마친다(다음 작업·앱이 오래된 ok 캐시를 믿지 않게)
   }
@@ -407,12 +409,15 @@ Future<HeadlessGate> refreshGateHeadless(
     }
   }
 
+  late DateTime statusReceivedAt;
   final CommunityAccountStatus status;
   try {
     status = await accounts.status(
       accessToken: token.accessToken!,
       connectionId: stored?['connection_id'] as String?,
       onSubmitted: () => actualHttp = true,
+      now: clock,
+      onReceived: (at) => statusReceivedAt = at,
       liveConnectionProof: liveConnectionProof,
     );
     httpStatus = actualHttp ? 200 : null;
@@ -689,7 +694,7 @@ Future<HeadlessGate> refreshGateHeadless(
     final confirmed = await evidence.confirm(
       binding,
       accessAttempt,
-      clock(),
+      statusReceivedAt,
       current: () async {
         await validateScope?.call();
         return requestRevisionCurrent();

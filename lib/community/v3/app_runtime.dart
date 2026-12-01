@@ -1,5 +1,12 @@
 import '../../services/community_auth_config.dart';
 import '../auth/fence_facts.dart';
+import '../ownership/admission.dart' show ownershipUploadKey;
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../services/app_prefs_keys.dart';
+import '../gate/access_evidence.dart' show accessRevisionKey;
+import '../auth/auth_commit_fence.dart' show AuthCommitFence, AuthPhase;
 import '../cloud_availability.dart';
 import '../gate/status_verification.dart';
 import '../auth/auth_commit_fence.dart' show AuthFreshSharingRequired;
@@ -13,6 +20,8 @@ import 'normal_writer.dart';
 import 'normal_capture_bridge.dart';
 import '../gate/status_read_cache.dart';
 import 'dart:async';
+import 'dart:convert';
+
 import '../attestation/upload_session_cache.dart';
 import '../auth/authorized_sql.dart' as authsql;
 import '../auth/product_auth_fence.dart' show authorizedV3State;
@@ -810,6 +819,7 @@ class V3AppRuntime {
     // 중단한다(다음 실행이 새 scope로 다시 시작).
     UploadRunSnapshot? fixedRunScope,
     LegacyOriginVerifier? legacyOriginVerifier,
+    UploadSlice? slice,
   }) async {
     final selected = sharing;
     if (selected == null) {
@@ -824,9 +834,8 @@ class V3AppRuntime {
       owner: identity.owner,
       readSession: auth.externalAuthSession,
       participation: participation,
-      body: (writer) => CloudAvailability.withWriteExecutor(
-        writer.atomic,
-        () => _uploadNormal(
+      body: (writer) => CloudAvailability.withWriteExecutor(writer.atomic, () {
+        Future<Map<String, int>> run() => _uploadNormal(
           context,
           version,
           trigger,
@@ -836,8 +845,12 @@ class V3AppRuntime {
           fixedRunId: fixedRunId,
           fixedRunScope: fixedRunScope,
           legacyOriginVerifier: legacyOriginVerifier,
-        ),
-      ),
+          slice: slice,
+        );
+        return slice == null
+            ? run()
+            : V3Http.withNetworkCheckpoint(selected.checkpointUpload, run);
+      }),
     );
   }
 
@@ -851,7 +864,13 @@ class V3AppRuntime {
     String? fixedRunId,
     UploadRunSnapshot? fixedRunScope,
     LegacyOriginVerifier? legacyOriginVerifier,
+    UploadSlice? slice,
   }) => V3Http.withNormalCloud(() async {
+    if (slice != null && !await slice.matches(store, capture: true)) {
+      throw const V3Failure('context_mismatch', retryable: false);
+    }
+    final checkpoint = slice == null ? null : sharing.checkpointUpload;
+    await checkpoint?.call();
     final local = await store.localDatasetId();
     final scope = v3StateScope(
       owner: identity.owner,
@@ -1037,7 +1056,11 @@ class V3AppRuntime {
       await legacy.scan();
     }
 
-    await consumeLegacy();
+    if (slice?.legacyPrepared != true) {
+      await consumeLegacy();
+      slice?.legacyPrepared = true;
+    }
+    await checkpoint?.call();
 
     // The transport's own owner/DB/login gate (ordinary uploads are not a
     // prepared unit); fall back to the current unit's gate.
@@ -1118,7 +1141,11 @@ class V3AppRuntime {
       excludedSourceKeys: rules?.excluded ?? const {},
     );
     await bridge.initialize();
-    await bridge.link();
+    if (slice?.bridgePrepared != true) {
+      await bridge.link(pageBudget: slice == null ? 5 : 1);
+      slice?.bridgePrepared = true;
+    }
+    await checkpoint?.call();
     final drain = await collectV3OutboxInputs(
       discoverStored: false,
       inputFor: bridge.inputFor,
@@ -1147,6 +1174,7 @@ class V3AppRuntime {
     final result =
         await V3Upload(
           renewRejectedSession: true,
+          freshnessCheckpoint: checkpoint,
           api: api,
           state: state,
           legacyCurrent: (tx) async =>
@@ -1198,27 +1226,127 @@ class V3AppRuntime {
               k: context[k],
           },
         );
-    await RuntimeDiagnostics.uploadStep(
-      UploadStep.acknowledgeSettlements,
-      () => queue.acknowledgeSettlements(
-        result.settlements,
-        state: state,
-        stateIn: (tx) => writer.stateIn(tx, scope),
-      ),
-    );
-    // second look only when this run settled something that can change a legacy row's verdict (D124)
-    await consumeLegacy(force: result.settlements.isNotEmpty);
-    // Diagnostic signal (§16) for rows that kept failing transiently:
-    // observable in the v3 lane, retried daily, never stalling the queue.
-    for (final row in drain.exhausted) {
-      await state.write('unavailable_exhausted:${row.sourceId}', {
-        'source_id': row.sourceId,
-        'retries': row.retries,
-        'at_ms': DateTime.now().millisecondsSinceEpoch,
-      });
+    slice?.completedEvents.addAll(result.completedEvents);
+    try {
+      // Include the durable settlements whose producer committed before a
+      // checkpoint interrupted collection of the result.
+      if (result['yielded_for_fresh_status'] == 1) {
+        final known = result.settlements.map((s) => s.itemId).toSet();
+        for (final item in drain.observations) {
+          if (known.contains(item.itemId)) continue;
+          final raw = await state.read(
+            'settlement:${v3Hash(item.scope)}:${item.itemId}',
+          );
+          if (raw != null) result.settlements.add(V3Settlement.fromJson(raw));
+        }
+      }
+      final acknowledged = await RuntimeDiagnostics.uploadStep(
+        UploadStep.acknowledgeSettlements,
+        () => queue.acknowledgeSettlements(
+          result.settlements,
+          state: state,
+          stateIn: (tx) => writer.stateIn(tx, scope),
+        ),
+      );
+      slice?.settledItems.addAll(
+        acknowledged.entries
+            .where((entry) => entry.value == 'acknowledged')
+            .map((entry) => entry.key),
+      );
+      if (result['yielded_for_fresh_status'] == 1) return result;
+      // second look only when this run settled something that can change a legacy row's verdict (D124)
+      await consumeLegacy(force: result.settlements.isNotEmpty);
+      // Diagnostic signal (§16) for rows that kept failing transiently:
+      // observable in the v3 lane, retried daily, never stalling the queue.
+      for (final row in drain.exhausted) {
+        await state.write('unavailable_exhausted:${row.sourceId}', {
+          'source_id': row.sourceId,
+          'retries': row.retries,
+          'at_ms': DateTime.now().millisecondsSinceEpoch,
+        });
+      }
+    } on AuthFreshSharingRequired {
+      if (slice == null) rethrow;
+      result['yielded_for_fresh_status'] = 1;
     }
     return result;
   });
+}
+
+/// In-memory progress across freshly admitted units. These flags only skip
+/// completed preparation. They grant no sharing or native authority.
+final class UploadSlice {
+  String? _stamp;
+
+  Future<bool> matches(CommunityStore store, {bool capture = false}) async {
+    if (_stamp == null && !capture) return true;
+    final auth = CommunityAuthService.instance;
+    final revision = auth.accountIdentityRevision;
+    final session = await auth.externalAuthSession();
+    if (session == null || !session.usable || session.ownerId == null) {
+      return false;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    String settings() => jsonEncode([
+      prefs.getString(AppPrefsKeys.appMode),
+      prefs.getString(AppPrefsKeys.standaloneUsername),
+      prefs.getInt('native_config_generation') ?? 0,
+      prefs.getString(accessRevisionKey) ?? '0',
+      prefs.getBool('user_action.writer_superseded') ?? false,
+    ]);
+    final before = settings();
+    final stamp = await store.transaction((tx) async {
+      final db = await store.meta('db_incarnation', tx);
+      final context = await store.activeContext(tx);
+      if (db == null ||
+          context == null ||
+          await store.meta('access_explicit_denial_v1', tx) != null ||
+          await store.meta('revoke_pending', tx) != null) {
+        return null;
+      }
+      final authority = await AuthCommitFence(
+        store: store,
+        dbUuid: db,
+      ).readAuthority(tx);
+      if (authority?.phase != AuthPhase.stable ||
+          authority?.ownerId != session.ownerId ||
+          authority?.loginInstance != session.loginInstance) {
+        return null;
+      }
+      return jsonEncode([
+        db,
+        authority!.stamp,
+        revision,
+        session.ownerId,
+        session.loginInstance,
+        before,
+        await store.meta('local_dataset_id', tx),
+        await store.meta('work_generation', tx),
+        await store.meta('access_denial_revision_v1', tx),
+        await store.meta(ownershipUploadKey(db, session.ownerId!), tx),
+        for (final field in contextFields) context[field],
+      ]);
+    });
+    await prefs.reload();
+    final after = await auth.externalAuthSession();
+    if (stamp == null ||
+        before != settings() ||
+        auth.accountIdentityRevision != revision ||
+        after?.usable != true ||
+        !after!.matches(session.ownerId, session.loginInstance)) {
+      return false;
+    }
+    if (capture) _stamp ??= stamp;
+    return _stamp == stamp;
+  }
+
+  bool keyedLogEntered = false;
+  bool legacyPrepared = false;
+  bool bridgePrepared = false;
+  final Set<String> completedEvents = {};
+  final Set<String> settledItems = {};
+  int get progress => completedEvents.length + settledItems.length;
 }
 
 /// Queue owed re-reads (`reupload_required`) through the normal source path.

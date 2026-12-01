@@ -76,6 +76,45 @@ void main() {
     load: load,
   );
 
+  test('upload refresh uses a live response and cached reads retain their timestamp', () async {
+    final requests = <http.Request>[];
+    final account = CommunityAccountClient(
+      supabaseUrl: 'https://example.test',
+      publishableKey: 'public',
+      statusReads: cache,
+      client: MockClient((request) async {
+        requests.add(request);
+        clock = clock.add(const Duration(seconds: 2));
+        return http.Response(
+          jsonEncode(statusJson()),
+          200,
+          headers: {'content-type': 'application/json; charset=utf-8'},
+        );
+      }),
+    );
+    DateTime? received;
+    Future<void> read({bool bypass = false}) => account.status(
+      accessToken: 'token',
+      bypassCache: bypass,
+      now: () => clock,
+      onReceived: (value) => received = value,
+    );
+    await read();
+    final original = received;
+    clock = clock.add(const Duration(seconds: 20));
+    await read();
+    expect(received, original);
+    expect(requests, hasLength(1));
+    await read(bypass: true);
+    expect(requests, hasLength(2));
+    expect(requests.last.headers['cache-control'], 'no-cache, no-store');
+    expect(received, clock);
+    expect(received, isNot(original));
+    await read();
+    expect(requests, hasLength(3));
+    expect(received, clock);
+  });
+
   for (final firstV3 in [false, true]) {
     test(
       'joined 429 keeps each transport error type (V3 first: $firstV3)',

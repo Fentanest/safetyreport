@@ -142,9 +142,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     Future<CommunityGateLinkResult> Function()? serverGate,
     Future<bool> Function()? mayQuerySharingOverride,
     SharingStartupPhase? sharingStartup,
+    DateTime Function()? statusClock,
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _storeSlot = store,
+       _statusClock = statusClock ?? DateTime.now,
        _sharingStartup = sharingStartup,
        _secureStorage =
            secureStorage ??
@@ -1699,6 +1701,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Timer? _pollTimer;
   Future<GateState>? _inFlight;
+  bool _inFlightBypassesCache = false;
+  final DateTime Function() _statusClock;
   bool _firstPassFired = false;
   final List<FutureOr<void> Function()> _onFirstPassed = [];
 
@@ -1988,6 +1992,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<GateState> requireFresh({
     Duration maxAge = communityGateFreshMaxAge,
+  }) => _requireFresh(maxAge: maxAge);
+
+  Future<GateState> _requireFresh({
+    required Duration maxAge,
+    bool allowRefresh = true,
+    bool bypassCache = false,
   }) async {
     if (_awaitingSavedSession) return _holdUnpublishedSession();
     final currentStore = _storeSlot;
@@ -2007,16 +2017,21 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         !_invalidated &&
         _lastStatus != null &&
         age != null &&
-        age <= maxAge.inSeconds) {
+        age <= maxAge.inMicroseconds / 1000000) {
       return _state;
     }
     // A normal upload can be loading the shared status or holding the
     // ownership publication lock. A refresh may need that very read/lock.
     // Leave the current unit before starting or joining any gate refresh.
-    if (CloudAvailability.operationWriteExecutor != null) {
+    if (!allowRefresh ||
+        CloudAvailability.operationWriteExecutor != null ||
+        AuthExecutionContext.current != null ||
+        SharingStatusService.insideUploadLease) {
       throw const AuthFreshSharingRequired();
     }
-    final result = await refreshNow();
+    final result = bypassCache
+        ? await _startRefresh(bypassCache: true)
+        : await refreshNow();
     if (result.canEnter &&
         currentStore != null &&
         await hasPendingStatusVerification(currentStore.db)) {
@@ -2029,7 +2044,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     // 네트워크 실패는 _refresh에서 즉시 차단한다. 성공 결과도 새 작업의 maxAge를 넘으면 사용하지 않는다.
     final verifiedAge = _ageSeconds();
     if (result.canEnter &&
-        (verifiedAge == null || verifiedAge > maxAge.inSeconds)) {
+        (verifiedAge == null || verifiedAge > maxAge.inMicroseconds / 1000000)) {
       return GateState(
         state: 'verification_required',
         canEnter: false,
@@ -2043,7 +2058,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   double? _ageSeconds() {
     final v = _verifiedAt;
     if (v == null) return null;
-    final age = DateTime.now().difference(v).inMilliseconds / 1000.0;
+    final age = _statusClock().difference(v).inMicroseconds / 1000000;
     return age < 0 ? null : age;
   }
 
@@ -2506,15 +2521,29 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     String? retryWriterScope,
     bool startSharing = false,
+    bool bypassCache = false,
   }) async {
     AuthCommitFence.requireOutsideSql();
     final pending = _inFlight;
-    if (pending != null) return pending;
+    if (pending != null) {
+      final alreadyLive = _inFlightBypassesCache;
+      final result = await pending;
+      if (!bypassCache || alreadyLive || _disposed || !result.canEnter) {
+        return result;
+      }
+      return _startRefresh(
+        silent: silent,
+        retryWriterScope: retryWriterScope,
+        startSharing: startSharing,
+        bypassCache: true,
+      );
+    }
 
     Future<GateState> refresh() => _refresh(
       silent: silent,
       retryWriterScope: retryWriterScope,
       startSharing: startSharing,
+      bypassCache: bypassCache,
     );
     // A normal V3 write checks the gate before opening SQL. A fresh account
     // check owns its status/probe work independently of that upload's unit.
@@ -2523,7 +2552,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         : AuthExecutionContext.runOutsideUnit(
             () => CloudAvailability.withoutWriteExecutor(refresh),
           );
-    return _inFlight = started.whenComplete(() => _inFlight = null);
+    _inFlightBypassesCache = bypassCache;
+    return _inFlight = started.whenComplete(() {
+      _inFlight = null;
+      _inFlightBypassesCache = false;
+    });
   }
 
   /// 서버 상태를 바꾸는 요청(동의 저장 등)이 성공한 **뒤** 상태를 읽는다. 진행 중이던 확인은 저장 전에
@@ -2629,6 +2662,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     bool silent = false,
     String? retryWriterScope,
     bool startSharing = false,
+    bool bypassCache = false,
   }) async {
     if (_disposed) return _state;
     _captureOriginConfirmation = null;
@@ -2939,12 +2973,16 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       lastCompleted = GateRefreshCheckpoint.localEvidence;
       final connectionId = storedConnection?['connection_id'] as String?;
       final liveConnectionProof = isStandalone && connectionId?.isNotEmpty == true;
+      late DateTime statusReceivedAt;
       late final CommunityAccountStatus status;
       Future<CommunityAccountStatus> readStatus(String accessToken) =>
           _client().status(
             accessToken: accessToken,
             connectionId: connectionId,
             liveConnectionProof: liveConnectionProof,
+            bypassCache: bypassCache,
+            now: _statusClock,
+            onReceived: (at) => statusReceivedAt = at,
           );
       try {
         try {
@@ -3097,7 +3135,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         return _state;
       }
       lastCompleted = GateRefreshCheckpoint.policy;
-      _verifiedAt = DateTime.now();
+      _verifiedAt = statusReceivedAt;
       _invalidated = false;
       _notice = null;
       final next = evaluateGate(
@@ -3290,7 +3328,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             return holdSharing(allowWriterReconnect: true);
           }
         }
-        // 연결만 일시 실패하면 자료는 계속 쓴다.
+        final active = bypassCache ? await currentStore?.activeContext() : null;
+        final sameActiveWriter = active != null &&
+            storedConnection?['connection_id'] == active['connection_id'] &&
+            storedConnection?['writer_epoch'] == active['writer_epoch'] &&
+            storedConnection?['dataset_key'] == active['dataset_key'] &&
+            status.confirmsActiveWriter(
+              connectionId: active['connection_id'],
+              dataset: active['dataset_key'],
+              writerEpoch: active['writer_epoch'],
+              ownerFingerprint: active['contributor_fingerprint'],
+              consentGrant: active['consent_grant_id'],
+              policyVersion: active['policy_version'],
+              policyHash: active['consent_text_sha256'],
+            );
+        // An upload status refresh can reuse the already-verified active
+        // connection. Binding/recovery still runs for any changed scope.
         final blocked = await _ensureWriterConnection(
           status,
           token,
@@ -3299,6 +3352,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           checkedMode,
           retryWriterScope: retryWriterScope,
           startSharing: startSharing,
+          refreshManifest: !sameActiveWriter,
         );
         _writerConnectionFailure = blocked;
         lastCompleted = GateRefreshCheckpoint.writer;
@@ -3311,13 +3365,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             return _state;
           }
           await checkAccessAttempt();
-          recoveredOutbox = await _activateContext(
-            status,
-            authGen,
-            checkedMode,
-            observedConnection: storedConnection,
-            verifyRecoverySql: checkAdmission,
-          );
+          if (!sameActiveWriter) {
+            recoveredOutbox = await _activateContext(
+              status,
+              authGen,
+              checkedMode,
+              observedConnection: storedConnection,
+              verifyRecoverySql: checkAdmission,
+            );
+          }
         } else {
           await _deactivate('writer:${blocked.code}');
           if (blocked.transient) {
@@ -4217,6 +4273,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     required String? retryWriterScope,
     bool startSharing = false,
     ReconfirmationStatus? reconfirmed,
+    bool refreshManifest = true,
   }) async {
     final currentStore = _storeSlot;
     final previousConflict = _writerConflict;
@@ -4368,6 +4425,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       } catch (_) {}
     }
     _assertCurrent(generation, mode);
+    if (!refreshManifest) return null;
     // 업로드 일시 중지(서버 점검) 중에는 manifest 도 503 이다 — 묻지 않고, 오류 안내도 띄우지 않는다.
     final paused = currentStore != null && await UploadPause.isPaused(currentStore);
     final manifestOk =
@@ -4444,11 +4502,24 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Sharing requires a writer context in Standalone. Account consent still
   /// serves the existing sign-in and read-only surfaces.
-  Future<GateState> requireFreshSharing() async {
+  Future<GateState> uploadFreshness(Duration maxAge, bool refresh) =>
+      _requireFreshSharing(maxAge: maxAge, allowRefresh: refresh, bypassCache: true);
+
+  Future<GateState> requireFreshSharing() => _requireFreshSharing();
+
+  Future<GateState> _requireFreshSharing({
+    Duration maxAge = communityGateFreshMaxAge,
+    bool allowRefresh = true,
+    bool bypassCache = false,
+  }) async {
     if (isWriter && _writerConflict != null) {
       return const GateState(state: 'writer_conflict', canEnter: false);
     }
-    return sharingVerdict(await requireFresh());
+    return sharingVerdict(await (allowRefresh && !bypassCache
+        ? requireFresh(maxAge: maxAge)
+        : _requireFresh(maxAge: maxAge, allowRefresh: allowRefresh,
+            bypassCache: bypassCache)));
+
   }
 
   Future<GateState> sharingVerdict(GateState verdict) async {

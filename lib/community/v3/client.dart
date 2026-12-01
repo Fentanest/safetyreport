@@ -130,6 +130,7 @@ class V3Http
         OwnershipRulesV3Api {
   static final _normalCloudRole = Object();
   static final _ingestAttempt = Object();
+  static final _networkCheckpoint = Object();
 
   /// Carry the journal writer through the existing post entry point. Nested
   /// status/receipt calls and other envelopes never use this callback.
@@ -156,6 +157,11 @@ class V3Http
     }
     return runZoned(body, zoneValues: {_normalCloudRole: true});
   }
+
+  static Future<T> withNetworkCheckpoint<T>(
+    Future<void> Function() checkpoint,
+    Future<T> Function() body,
+  ) => runZoned(body, zoneValues: {_networkCheckpoint: checkpoint});
 
   V3Http({
     required this.origin,
@@ -466,7 +472,10 @@ class V3Http
               : null),
     );
     String? rejected;
+    final checkpoint =
+        Zone.current[_networkCheckpoint] as Future<void> Function()?;
     for (var attempt = 0; attempt < 2; attempt++) {
+      await checkpoint?.call();
       final probe = http.Request(
         'POST',
         Uri.parse(
@@ -504,7 +513,13 @@ class V3Http
         //    synchronous commit: view check + bytes + budget consume + raw sink.
         final prepared = await egress.prepareAttempt(
           packet,
-          current: current,
+          current: checkpoint == null
+              ? current
+              : () async {
+                  if (!await current()) return false;
+                  await checkpoint();
+                  return true;
+                },
           token: token,
           rejected: rejected,
         );

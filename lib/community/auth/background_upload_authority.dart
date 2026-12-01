@@ -44,9 +44,12 @@ final class BackgroundUploadAuthority {
     final initial = await _read();
     Future<void> verifyCurrent() async {
       final current = await _read();
-      if (current.stamp != initial.stamp ||
+      if (current.scope != initial.scope ||
           !await initial.admission.current(store.db)) {
         throw const AuthFenceWait('scope_changed');
+      }
+      if (current.status != initial.status) {
+        throw const AuthFreshSharingRequired();
       }
     }
 
@@ -57,7 +60,14 @@ final class BackgroundUploadAuthority {
     );
   }
 
-  Future<({String database, Object stamp, SharingWorkAdmission admission})>
+  Future<
+    ({
+      String database,
+      Object scope,
+      Object status,
+      SharingWorkAdmission admission,
+    })
+  >
   _read() async {
     if (!identical(SharingScope.service, sharing) ||
         !identical(CommunityAuthService.instance, auth)) {
@@ -114,7 +124,7 @@ final class BackgroundUploadAuthority {
     final checked = proof?['last_success_at'];
     if (checked is! int ||
         !withinSuccessfulCheck(checked, now, communityGateFreshMaxAge)) {
-      throw const AuthFenceWait('fresh_status_required');
+      throw const AuthFreshSharingRequired();
     }
     if (!await evidence.attemptCurrent(attempt) ||
         !await admission.current(store.db) ||
@@ -125,7 +135,7 @@ final class BackgroundUploadAuthority {
     return (
       database: binding.database,
       admission: admission,
-      stamp: (
+      scope: (
         creation.creationOperationId,
         target.family,
         binding.identity,
@@ -135,9 +145,8 @@ final class BackgroundUploadAuthority {
         attempt.denial,
         attempt.nativeRevision,
         attempt.work,
-        attempt.statusGeneration,
-        attempt.identityAtStart,
       ),
+      status: (attempt.statusGeneration, attempt.identityAtStart),
     );
   }
 }

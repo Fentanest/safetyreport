@@ -117,27 +117,98 @@ void main() {
     expect(await store.activeContext(), context);
   });
 
-  test('V3 cannot refresh inside its write unit after the 60-second fence', () async {
-    expect(communityGateFreshMaxAge, const Duration(seconds: 60));
+  test('upload entry refreshes a 50-second status outside its unit', () async {
+    var clock = DateTime.now();
     final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
-    var calls = 0;
+    final server = FakeAccountServer();
     final gate = CommunityGate(
-      checkDataOwner: ownerOk, config: testAuthConfig(), auth: auth, store: store,
-      httpClient: MockClient((_) async {
-        calls++;
-        return http.Response(jsonEncode(statusJson()), 200);
-      }),
-      configStatus: () => 'ok', appMode: () => 'standalone',
+      checkDataOwner: ownerOk,
+      config: testAuthConfig(),
+      auth: auth,
+      store: store,
+      accountClient: server.accountClient(),
+      configStatus: () => 'ok',
+      appMode: () => 'standalone',
       officialAccountId: () async => 'official',
+      statusClock: () => clock,
     );
     addTearDown(gate.dispose);
-    Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
+    expect((await gate.refreshNow()).canEnter, isTrue);
+    final initial = server.statusCalls;
+    clock = clock.add(const Duration(seconds: 50));
+    expect((await gate.requireFresh()).canEnter, isTrue);
+    expect(server.statusCalls, initial);
+    Future<T> write<T>(Future<T> Function(Transaction tx) body) =>
+        store.transaction(body);
+    await expectLater(
+      CloudAvailability.withWriteExecutor(
+        write,
+        () => gate.uploadFreshness(const Duration(seconds: 35), true),
+      ),
+      throwsA(isA<AuthFreshSharingRequired>()),
+    );
+    expect(server.statusCalls, initial);
+    expect(
+      (await gate.uploadFreshness(const Duration(seconds: 35), true)).canEnter,
+      isTrue,
+    );
+    expect(server.statusCalls, initial + 1);
+    final verifiedAt = clock;
+    clock = verifiedAt.add(communityGateFreshMaxAge);
+    expect((await gate.requireFresh()).canEnter, isTrue);
+    clock = clock.add(const Duration(microseconds: 1));
     await expectLater(
       CloudAvailability.withWriteExecutor(write, gate.requireFresh),
       throwsA(isA<AuthFreshSharingRequired>()),
     );
-    expect(calls, 0);
+    clock = verifiedAt.subtract(const Duration(seconds: 1));
+    await expectLater(
+      gate.uploadFreshness(const Duration(seconds: 45), false),
+      throwsA(isA<AuthFreshSharingRequired>()),
+    );
+    clock = verifiedAt;
+    for (final pending in [
+      'pending:11111111-1111-4111-8111-111111111111',
+      statusProbeWait(await store.meta(statusVerificationKey)),
+    ]) {
+      await store.setMeta(statusVerificationKey, pending);
+      await expectLater(
+        CloudAvailability.withWriteExecutor(write, gate.requireFresh),
+        throwsA(isA<AuthFreshSharingRequired>()),
+      );
+    }
+    expect(server.statusCalls, initial + 1);
   });
+
+  test(
+    'V3 cannot refresh inside its write unit after the 60-second fence',
+    () async {
+      expect(communityGateFreshMaxAge, const Duration(seconds: 60));
+      final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
+      var calls = 0;
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        httpClient: MockClient((_) async {
+          calls++;
+          return http.Response(jsonEncode(statusJson()), 200);
+        }),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'official',
+      );
+      addTearDown(gate.dispose);
+      Future<T> write<T>(Future<T> Function(Transaction tx) body) =>
+          store.transaction(body);
+      await expectLater(
+        CloudAvailability.withWriteExecutor(write, gate.requireFresh),
+        throwsA(isA<AuthFreshSharingRequired>()),
+      );
+      expect(calls, 0);
+    },
+  );
 
   test(
     '마감 직후 합성 cloud_cooldown 응답은 쿨다운을 새로 쓰지 않아, probe 성공과 함께 바로 회복한다',

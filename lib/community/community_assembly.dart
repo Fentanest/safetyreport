@@ -145,6 +145,7 @@ abstract final class CommunityAssembly {
         assembleSharingStatus(
           store: store,
           requireFreshSharing: gate.requireFreshSharing,
+          uploadFreshness: gate.uploadFreshness,
         );
     CommunityWiring.wire(
       communityGate: gate,

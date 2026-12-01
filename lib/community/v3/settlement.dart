@@ -114,6 +114,7 @@ class V3UploadResult extends MapBase<String, int> {
     'quarantined': 0,
   };
   final List<V3Settlement> settlements = [];
+  final Set<String> completedEvents = {};
   final Map<String, String> unsettled = {};
   @override
   int? operator [](Object? key) => counts[key];

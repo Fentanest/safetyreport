@@ -1,3 +1,5 @@
+import 'dart:async' show Zone, runZoned;
+
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseExecutor;
@@ -379,6 +381,7 @@ final class PersonalOnlyCapture implements LocalCaptureJudge {
 class SharingStatusService implements LocalCaptureJudge {
   SharingStatusService({
     SharingServerCheck? serverCheck,
+    this.uploadFreshness,
     Future<bool> Function()? priorConsentEvidence,
     CommunityStore? store,
     Future<LocalCaptureOrigin> Function()? captureOriginReader,
@@ -388,6 +391,32 @@ class SharingStatusService implements LocalCaptureJudge {
        _captureOriginReader = captureOriginReader;
 
   final SharingServerCheck? _serverCheck;
+  final Future<SharingServerDecision> Function(Duration maxAge, bool refresh)?
+  uploadFreshness;
+
+  static final _uploadLeaseZone = Object();
+  static bool get insideUploadLease => Zone.current[_uploadLeaseZone] == true;
+
+  static Future<T> withUploadLease<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_uploadLeaseZone: true});
+
+  Future<SharingServerDecision> ensureUploadEntry() async {
+    final fresh = uploadFreshness;
+    if (fresh == null) return SharingServerDecision.allowed;
+    if (!await mayQueryServer()) return SharingServerDecision.denied;
+    return fresh(const Duration(seconds: 35), true);
+  }
+
+  Future<void> checkpointUpload() async {
+    final fresh = uploadFreshness;
+    if (fresh == null) return;
+    if (!await mayQueryServer() ||
+        await fresh(const Duration(seconds: 45), false) !=
+            SharingServerDecision.allowed) {
+      throw const AuthFreshSharingRequired();
+    }
+  }
+
   final Future<bool> Function()? _priorConsentEvidence;
 
   /// 로컬 관측 근거를 읽는 저장소. 조립(assembleSharingStatus)이 넣는다.

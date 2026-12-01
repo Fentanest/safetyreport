@@ -571,8 +571,17 @@ class AccessEvidence {
           : (!hadPrevious && adoptLegacyQueue
                 ? binding.owner
                 : '${binding.owner}:${binding.identity}');
+      final confirmedStatus = trackLiveStatus ? 'confirmed:${newUuidV4()}' : null;
       final value = jsonEncode({
         'version': 1,
+        if (confirmedStatus != null) ...{
+          'status_verification': confirmedStatus,
+          'status_denial_revision': attempt.denial,
+          'status_work_generation': attempt.work,
+          'status_auth_generation': (await AuthCommitFence(
+            store: store, dbUuid: binding.database,
+          ).readAuthority(tx))?.generation,
+        },
         'access_revision': attempt.nativeRevision,
         'namespace': binding.namespace,
         'owner': binding.owner,
@@ -671,7 +680,7 @@ class AccessEvidence {
         if (trackLiveStatus) {
           await store.setMeta(
             statusVerificationKey,
-            'confirmed:${newUuidV4()}',
+            confirmedStatus!,
             tx,
           );
         }
@@ -739,6 +748,62 @@ class AccessEvidence {
       }
     }
     return proof;
+  }
+
+  /// Capture a status publication for upload. A prefs write from an
+  /// uncommitted or rolled-back SQL publication cannot match its UUID.
+  Future<({String generation, String proof, int verifiedAt})?>
+  readUploadStatus(DateTime now) async {
+    final auth = CommunityAuthService.instance;
+    final binding = await AccessBinding.current(
+      store, prefs, auth: auth, namespace: projectNamespace(auth.config.supabaseUrl),
+    );
+    if (binding == null || binding.context['state'] != 'active') return null;
+    final proof = await valid(binding, now, upload: true);
+    final raw = prefs.getString(processingIdentityKey);
+    final generation = proof?['status_verification'];
+    final verifiedAt = proof?['last_success_at'];
+    if (generation is! String ||
+        statusVerificationPending(generation) ||
+        verifiedAt is! int ||
+        raw == null ||
+        decode(raw)?['status_verification'] != generation) {
+      return null;
+    }
+    final same = await store.transaction((tx) async {
+      final ctx = await store.activeContext(tx);
+      final authority = await AuthCommitFence(
+        store: store, dbUuid: binding.database,
+      ).readAuthority(tx);
+      return ctx != null &&
+          contextFields.every((key) => ctx[key] == binding.context[key]) &&
+          await store.meta(statusVerificationKey, tx) == generation &&
+          (await store.meta(_revisionKey, tx) ?? '0') ==
+              proof?['status_denial_revision'] &&
+          (await store.meta('work_generation', tx) ?? '0') ==
+              proof?['status_work_generation'] &&
+          await store.meta(_rejectionKey, tx) == null &&
+          await store.meta('revoke_pending', tx) == null &&
+          await store.meta(reapprovalProgressKey, tx) == null &&
+          await store.meta('local_dataset_id', tx) == binding.local &&
+          await store.meta('db_incarnation', tx) == binding.database &&
+          authority?.phase == AuthPhase.stable &&
+          authority?.ownerId == binding.sessionOwnerId &&
+          authority?.loginInstance == binding.login &&
+          authority?.dbUuid == binding.database &&
+          authority?.generation == proof?['status_auth_generation'];
+    });
+    await prefs.reload();
+    if (!same ||
+        prefs.getString(processingIdentityKey) != raw ||
+        (prefs.getInt('native_config_generation') ?? 0) != binding.configuration ||
+        datasetKeyForOfficialId(prefs.getString(AppPrefsKeys.standaloneUsername) ?? '') !=
+            binding.dataset ||
+        (prefs.getString(accessRevisionKey) ?? '0') != proof?['access_revision'] ||
+        prefs.getBool('user_action.writer_superseded') == true) {
+      return null;
+    }
+    return (generation: generation, proof: raw, verifiedAt: verifiedAt);
   }
 
   Future<String?> rejection() async {

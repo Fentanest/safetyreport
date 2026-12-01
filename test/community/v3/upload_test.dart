@@ -1,3 +1,6 @@
+import 'package:safetyreport/community/auth/auth_commit_fence.dart'
+    show AuthFreshSharingRequired;
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -320,6 +323,8 @@ void main() {
     Api api, {
     IssuedUploadSession Function()? session,
     DateTime Function()? now,
+    Future<void> Function()? freshnessCheckpoint,
+    Future<bool> Function()? current,
   }) => V3Upload(
     runId: () async => '11111111-1111-4111-8111-111111111111',
     state: state,
@@ -327,8 +332,9 @@ void main() {
     session: () async => (session ?? issued)(),
     sequence: (_) async => 1,
     sign: (_) async => Uint8List.fromList([0x30, 6, 2, 1, 1, 2, 1, 1]),
-    current: () async => true,
+    current: current ?? () async => true,
     now: now,
+    freshnessCheckpoint: freshnessCheckpoint,
   );
   Future<Map<String, int>> send(
     V3Upload u,
@@ -341,6 +347,65 @@ void main() {
     datasetKey: 'a' * 64,
     binding: binding,
   );
+  test('expiry after server receipt keeps the exact durable envelope', () async {
+    final state = Memory(), api = Api();
+    var expireAfterSend = true;
+    final worker = uploader(
+      state, api,
+      freshnessCheckpoint: () async {},
+      current: () async {
+        if (expireAfterSend && api.sent.isNotEmpty) {
+          throw const AuthFreshSharingRequired();
+        }
+        return true;
+      },
+    );
+    final rows = [input('one', 20)];
+    final interrupted = await send(worker, rows);
+    expect(interrupted['yielded_for_fresh_status'], 1);
+    expect(interrupted['acked'], 0);
+    final original = api.sent.single;
+    final event = (original['events'] as List).single as Map;
+    final id = event['event_id'];
+    expect(await state.read('batch:$id'), original);
+    expect(await state.read('tracking:$id'), isNull);
+
+    expireAfterSend = false;
+    final recovered = await send(worker, rows);
+    expect(recovered['acked'], 1);
+    expect(api.sent, [original, original]);
+    expect(api.originals, hasLength(1));
+    expect(await state.read('batch:$id'), isNull);
+    expect(await state.read('tracking:$id'), isNotNull);
+  });
+
+  test(
+    'a status yield preserves the committed ACK and skips later HTTP',
+    () async {
+      final state = Memory(), api = Api();
+      final rows = [input('first', 20), input('second', 20)];
+      var waitAfterFirst = true;
+      final worker = uploader(
+        state,
+        api,
+        freshnessCheckpoint: () async {
+          if (waitAfterFirst && api.sent.isNotEmpty) {
+            throw const AuthFreshSharingRequired();
+          }
+        },
+      );
+      final first = await send(worker, rows);
+      expect(first['yielded_for_fresh_status'], 1);
+      expect(first['acked'], 1);
+      expect(api.sent, hasLength(1));
+      expect(api.receiptCalls, 0);
+      waitAfterFirst = false;
+      await send(worker, rows);
+      expect(api.sent, hasLength(2));
+      expect(api.originals, hasLength(2));
+    },
+  );
+
   test(
     'A -> B -> A sends new revisions; only unchanged head reuses ACK',
     () async {
