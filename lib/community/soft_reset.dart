@@ -355,10 +355,12 @@ class CommunityReset {
     // The reset consumes the G1 evidence: re-login on the same account reaches the consent
     // screen (G4) instead of resetting again.
     final service = auth ?? CommunityAuthService.instance;
-    try {
-      final account = await service.sessionFingerprint();
-      if (account != null) await ConsentHistory(store).clearG1(account);
-    } catch (_) {}
+    final account = await service.sessionFingerprint();
+    final history = ConsentHistory(store, storage: secureStorage);
+    final cleanup = await history.beginResetCleanup(
+      account,
+      keepSession: keepSession,
+    );
     await store.transaction((tx) async {
       await tx.rawUpdate(
         "UPDATE outbox SET state='blocked',last_error_code='consent_revoked',lease_owner=NULL,lease_until=NULL",
@@ -373,7 +375,7 @@ class CommunityReset {
     });
     await secureStorage.delete(key: 'community_connection_v1');
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(
+    final saved = await prefs.setString(
       'community_gate_cache_v1',
       jsonEncode({
         'state': keepSession ? 'consent_required' : 'kakao_required',
@@ -388,6 +390,8 @@ class CommunityReset {
         await service.disconnect();
       }
     }
+    if (!saved) throw StateError('consent_reset_gate_cache_unconfirmed');
+    if (cleanup != null) await history.finishResetCleanup(cleanup);
     _timer?.cancel();
     _timer = null;
     try {
