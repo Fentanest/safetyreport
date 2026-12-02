@@ -1,17 +1,19 @@
 """Replay V4 through the real Android OWNER channels in independent JVMs."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 from queue import Empty, Queue
 import shutil
+import signal
 import sqlite3
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import time
 import uuid
 
@@ -447,23 +449,116 @@ DART_CUTS = (
     "secure_copy", "prefs_key_reset", "secure_key_reset",
     "activation_pin", "activation_sql", "activation_record", "bind_reply_lost",
 )
+DART_ACTOR = "dart_sharing_restart_v2_process_actor.dart"
+COLLECTION_ACTOR = "dart_sharing_restart_v4_collection_actor.dart"
+DART_TEST_NAME = "actual restart startup and activation actor"
+DART_TIMEOUT = 240
 
 
-def dart_phase(root, cut, flutter, *, collect=False):
+def dart_environment(scratch=None):
     env = dict(os.environ)
-    env.pop("JAVA_TOOL_OPTIONS", None)
-    env.pop("SR_RECOVERY_DATA_ROOT", None)
-    env.pop("SR_V4_DART_CUT", None)
+    for key in ("JAVA_TOOL_OPTIONS", "SR_RECOVERY_DATA_ROOT", "SR_V4_DART_CUT",
+                "SR_V4_DART_ROOT", "SR_V4_HISTORICAL_SCREEN"):
+        env.pop(key, None)
+    # Flutter's native asset hooks track TMPDIR. Keep the caller's temporary
+    # directory, including on CI, and use SR_V4_DART_ROOT only for app data.
+    env["SR_CONTROL_RECOVERY_HOST"] = str(ARTIFACT / "campaign-recovery-host")
+    if scratch is not None:
+        home = Path(env.get("HOME", ".")).resolve()
+        if (home / ".flutter_settings").is_file():
+            # Flutter gives the old home file priority over XDG_CONFIG_HOME.
+            env.setdefault("PUB_CACHE", str(home / ".pub-cache"))
+            isolated_home = scratch / "flutter-home"
+            isolated_home.mkdir()
+            env["HOME"] = str(isolated_home)
+    return env
+
+
+def dart_asset_environment(env, parent):
+    assets = Path(tempfile.mkdtemp(prefix="flutter-assets-", dir=parent))
+    (assets / "settings").write_text(json.dumps({"build-dir": str(assets.relative_to(ROOT) / "build")}))
+    return {**env, "XDG_CONFIG_HOME": str(assets)}
+
+
+@contextmanager
+def dart_startup_lock():
+    with (ROOT / ".agent-runs/v4-flutter-startup.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def dart_command(flutter, actor, *reporter):
+    return [flutter, "test", "--no-pub", *reporter,
+            str(ROOT / "test/native/android_campaign_host" / actor)]
+
+
+def prepare_dart(flutter, env, scratch):
+    # Without an app data root, the actor is skipped after Flutter has built
+    # the bundle and native assets. Do this before submitting any replay.
+    started = time.monotonic()
+    with dart_startup_lock():
+        run = subprocess.run(dart_command(flutter, DART_ACTOR, "--reporter", "expanded"), cwd=ROOT,
+                             env=dart_asset_environment(env, scratch), text=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=DART_TIMEOUT)
+    if run.returncode:
+        raise RuntimeError(f"Flutter asset preflight failed\n{run.stdout[-4500:]}")
+    print(f"Flutter asset preflight: {time.monotonic() - started:.1f}s", flush=True)
+
+
+def run_dart_cut(flutter, env):
+    command = dart_command(flutter, DART_ACTOR, "--machine")
+    ready = Event()
+    output = []
+
+    def read_events(stream):
+        try:
+            for line in stream:
+                output.append(line)
+                if not ready.is_set() and '"testStart"' in line and DART_TEST_NAME in line:
+                    ready.set()
+        finally:
+            ready.set()
+
+    with ExitStack() as stack:
+        # Flutter writes a shared unit-test manifest even with private native
+        # bundles. Wait until the isolate has loaded its manifest before the
+        # peer prepares its own. The active actors use distinct libraries.
+        stack.enter_context(dart_startup_lock())
+        deadline = time.monotonic() + DART_TIMEOUT
+        process = subprocess.Popen(command, cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, start_new_session=True)
+        reader = Thread(target=read_events, args=(process.stdout,), daemon=True)
+        reader.start()
+        try:
+            if not ready.wait(max(0, deadline - time.monotonic())):
+                raise subprocess.TimeoutExpired(command, DART_TIMEOUT)
+            stack.close()
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except BaseException:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        finally:
+            reader.join()
+            process.stdout.close()
+    return subprocess.CompletedProcess(command, process.returncode, "".join(output))
+
+
+def dart_phase(root, cut, flutter, environment, *, collect=False):
+    env = dict(environment)
     if cut:
         env["SR_V4_DART_CUT"] = cut
     env["SR_V4_DART_ROOT"] = str(root)
-    env["SR_CONTROL_RECOVERY_HOST"] = str(ARTIFACT / "campaign-recovery-host")
-    env["TMPDIR"] = str(root.parent)
-    actor = ROOT / "test/native/android_campaign_host" / (
-        "dart_sharing_restart_v4_collection_actor.dart" if collect else "dart_sharing_restart_v2_process_actor.dart"
-    )
-    run = subprocess.run([flutter, "test", "--no-pub", "--reporter", "expanded", str(actor)],
-                         cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=240)
+    if collect:
+        with dart_startup_lock():
+            run = subprocess.run(dart_command(flutter, COLLECTION_ACTOR, "--reporter", "expanded"),
+                                 cwd=ROOT, env=env, text=True, stdout=subprocess.PIPE,
+                                 stderr=subprocess.STDOUT, timeout=DART_TIMEOUT)
+    else:
+        run = run_dart_cut(flutter, dart_asset_environment(env, root.parent))
     if not cut:
         assert run.returncode == 0, run.stdout[-4500:]
         if collect:
@@ -502,7 +597,7 @@ def dart_fixture(base, root):
     }))
 
 
-def dart_replay(cut, base, scratch, flutter):
+def dart_replay(cut, base, scratch, flutter, environment):
     with tempfile.TemporaryDirectory(prefix="v4-dart-cut-", dir=scratch) as item:
         root = Path(item) / "data"
         dart_fixture(base, root)
@@ -512,16 +607,16 @@ def dart_replay(cut, base, scratch, flutter):
         before = {name: sha(root / name) for name in (CONTROL, PIN, PREFS)}
         with AndroidHost(root) as setup:
             request = setup.confirm()
-        result = dart_phase(root, cut, flutter)
+        result = dart_phase(root, cut, flutter, environment)
         try:
-            applied = dart_phase(root, None, flutter)
+            applied = dart_phase(root, None, flutter, environment)
         except AssertionError as error:
             raise AssertionError(f"{cut}: failed on the first cold start\n{error}") from error
         assert applied["pid"] != result["pid"]
         for name in ("creationOperationId", "dbUuid", "ledgerEpoch"):
             if result.get(name) is not None:
                 assert applied[name] == result[name]
-        again = dart_phase(root, None, flutter)
+        again = dart_phase(root, None, flutter, environment)
         assert applied["pid"] != again["pid"]
         for name in ("ledgerEpoch", "creationOperationId", "dbUuid"):
             assert applied[name] == again[name]
@@ -538,13 +633,13 @@ def dart_replay(cut, base, scratch, flutter):
         print("PASS", cut, flush=True)
 
 
-def collect_after_restart(base, scratch, flutter):
+def collect_after_restart(base, scratch, flutter, environment):
     root = scratch / "restarted-collector"
     dart_fixture(base, root)
     before = sha(root / PERSONAL)
     with AndroidHost(root) as setup:
         request = setup.confirm()
-    dart_phase(root, None, flutter, collect=True)
+    dart_phase(root, None, flutter, environment, collect=True)
     marker = load(root / REQUEST)
     ident = marker["restartId"]
     assert ident == request["restartId"] and marker["state"] == "applied"
@@ -565,8 +660,13 @@ def main():
         scratch = Path(temp)
         baseline = seed(scratch / "old-planned")
         if options.collection:
-            collect_after_restart(baseline, scratch, options.flutter)
+            collect_after_restart(baseline, scratch, options.flutter, dart_environment())
             return
+        dart_cuts = [point for point in DART_CUTS
+                     if options.lane != "native" and options.match in point]
+        if dart_cuts:
+            environment = dart_environment(scratch)
+            prepare_dart(options.flutter, environment, scratch)
         before_plan = seed(scratch / "old-pin", cut=True) if options.lane != "dart" else baseline
         scenarios = [
             ("old pin before plan", before_plan, {}),
@@ -593,8 +693,8 @@ def main():
             pending += [pool.submit(case, baseline, scratch)
                         for case in (pending_and_engine_reentry, stale_source_and_reentry, move_conflict)
                         if options.lane != "dart" and options.match in case.__name__]
-            pending += [pool.submit(dart_replay, point, baseline, scratch, options.flutter) for point in DART_CUTS
-                        if options.lane != "native" and options.match in point]
+            pending += [pool.submit(dart_replay, point, baseline, scratch, options.flutter, environment)
+                        for point in dart_cuts]
             assert pending
             for result in pending:
                 result.result()
