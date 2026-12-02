@@ -160,6 +160,15 @@ sealed class NativeSharedHistoryRead {
         original is! NativeEligibilityUnreadable) {
       return SharedHistoryNotApplicable(original);
     }
+    if (status == 'outstanding' &&
+        value.length == 2 &&
+        original is NativeEligibilityNotEligible &&
+        const {
+          SharingRestartRefusal.controlFamilyLost,
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        }.contains(original.reason)) {
+      return const SharedHistoryOutstanding();
+    }
     if (status != 'absent_family' ||
         value.length != 7 ||
         !value.containsKey('snapshotPath') ||
@@ -217,6 +226,10 @@ final class SharedHistoryUnknown extends NativeSharedHistoryRead {
   const SharedHistoryUnknown();
 }
 
+final class SharedHistoryOutstanding extends NativeSharedHistoryRead {
+  const SharedHistoryOutstanding();
+}
+
 final class SharedHistoryCapture extends NativeSharedHistoryRead {
   const SharedHistoryCapture({
     required this.kind,
@@ -232,7 +245,7 @@ final class SharedHistoryCapture extends NativeSharedHistoryRead {
   final String? captureRetryPath;
 }
 
-enum SharedHistoryBegin { started, sourceChanged }
+enum SharedHistoryBegin { started, sourceChanged, outstanding }
 
 enum SharedHistoryManifestState { moving, keysRecorded, complete }
 
@@ -288,6 +301,7 @@ class SharedHistoryRestartChannel {
   })) {
     'started' => SharedHistoryBegin.started,
     'source_changed' => SharedHistoryBegin.sourceChanged,
+    'outstanding' => SharedHistoryBegin.outstanding,
     _ => throw const FormatException('restart_history_begin'),
   };
 

@@ -867,7 +867,15 @@ object TransferQuarantine {
                 "app_flutter/$CAPTURE_RETRY", "app_flutter/$CAPTURE_RETRY.events-v1")
         }
         val stability = JSONObject()
+        val probes = candidate.verifiedProbeFiles.toMutableMap()
         for (rel in auxiliary) {
+            val probeDigest = probes.remove(rel)
+            if (probeDigest != null) {
+                val observed = checkNotNull(source.fingerprint(RecoveryReadStorage.Root.DATA, rel))
+                require(observed.second == probeDigest) { "restart_probe_changed" }
+                stability.put(rel, observed.second)
+                continue
+            }
             val (state, _) = readShared(context, rel, source)
             require(state != TransferRead.UNREADABLE)
             if (state == TransferRead.ABSENT) continue
@@ -881,6 +889,7 @@ object TransferQuarantine {
             val observed = checkNotNull(source.fingerprint(RecoveryReadStorage.Root.DATA, rel))
             stability.put(rel, observed.second)
         }
+        check(probes.isEmpty()) { "restart_probe_namespace" }
         stability.put("captureRetry", captureRetryFingerprint(source, exported))
         return source.sqlite(RecoveryReadStorage.Root.DATABASES, SHARED_DB) { copy ->
             val dbIdentity = if (copy == null) "absent" else {
@@ -941,8 +950,12 @@ object TransferQuarantine {
             val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily
             if (candidate == null) return@withSharedHistoryRead mapOf(
                 "original" to original,
-                "status" to if (control.candidate == SharedHistoryCandidate.Unknown ||
-                    control.original.verdict == RestartVerdict.UNREADABLE) "unknown" else "not_applicable",
+                "status" to when {
+                    control.candidate == SharedHistoryCandidate.Outstanding -> "outstanding"
+                    control.candidate == SharedHistoryCandidate.Unknown ||
+                        control.original.verdict == RestartVerdict.UNREADABLE -> "unknown"
+                    else -> "not_applicable"
+                },
             )
             synchronized(lock) {
                 check(engine != null && attached()) { "restart_engine_unavailable" }
@@ -1037,6 +1050,7 @@ object TransferQuarantine {
             check(request.id == id && request.state == "requested" && request.sourceRef != null)
             if (control.candidate == SharedHistoryCandidate.Unknown ||
                 control.original.verdict == RestartVerdict.UNREADABLE) throw IllegalStateException("restart_history_unreadable")
+            if (control.candidate == SharedHistoryCandidate.Outstanding) return@synchronized "outstanding"
             val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily ?: return@synchronized "source_changed"
             val capture = captureFor(captureId, engine)
             val current = historyFingerprint(context, candidate)

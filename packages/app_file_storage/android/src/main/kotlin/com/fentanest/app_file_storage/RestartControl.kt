@@ -94,7 +94,11 @@ interface RestartControlPort {
 sealed interface SharedHistoryCandidate {
     data object NotApplicable : SharedHistoryCandidate
     data object Unknown : SharedHistoryCandidate
-    data class AbsentFamily(val kind: Kind, val lineage: List<String>, val nativeRef: String) : SharedHistoryCandidate {
+    data object Outstanding : SharedHistoryCandidate
+    data class AbsentFamily(
+        val kind: Kind, val lineage: List<String>, val nativeRef: String,
+        val verifiedProbeFiles: Map<String, String> = emptyMap(),
+    ) : SharedHistoryCandidate {
         enum class Kind(val wire: String) { NO_PLAN("no_plan"), PLANNED_NONE("planned_none") }
     }
 }

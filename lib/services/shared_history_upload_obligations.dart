@@ -31,6 +31,9 @@ Future<SharedUploadObligations> readSharedUploadObligations(
   try {
     final before = await secure.readAll();
     final secureSlots = await readRecoveryFrozenSecureReadSet(storage: secure);
+    if (!secureSlots.matchesInventory(before)) {
+      return SharedUploadObligations.unknown;
+    }
     final secureResult = _secureObligations(before);
     final SharedUploadObligations sqlResult;
     if (snapshotPath == null) {
@@ -371,9 +374,9 @@ class _Snapshot {
     }
     for (final row in await _rows('upload_runs', ['result', 'finished_at'])) {
       final result = row['result'];
-      if (result == 'running' || row['finished_at'] == null) {
-        _outstanding();
-      } else if (!const {
+      final finished = row['finished_at'];
+      if (!const {
+            'running',
             'no_change',
             'success',
             'partial',
@@ -384,9 +387,11 @@ class _Snapshot {
             'failed',
             'deferred',
           }.contains(result) ||
-          !_finishedTime(row['finished_at'])) {
+          (finished != null && !_finishedTime(finished)) ||
+          (result == 'running' && finished != null)) {
         throw const FormatException('shared_history_run_state');
       }
+      if (finished == null) _outstanding();
     }
     for (final row in await _rows('schedule_runs', ['state', 'finished_at'])) {
       switch (row['state']) {
@@ -841,7 +846,14 @@ class _Snapshot {
       _requiredText(row['run_id']);
       _object(row['detail_json']);
       final state = _requiredText(row['state']);
-      if (!const {'stored', 'not_eligible'}.contains(state)) _outstanding();
+      switch (state) {
+        case 'stored' || 'not_eligible':
+          break;
+        case 'pending' || 'queued' || 'hold' || 'raw_unavailable':
+          _outstanding();
+        default:
+          throw const FormatException('shared_history_backfill_state');
+      }
     }
     for (final row in await _rows('raw_backfill_supplements', [
       'kind',
@@ -874,11 +886,25 @@ class _Snapshot {
         }
       } else if (key == 'raw_backfill') {
         final marker = _object(value);
-        if (marker['state'] != 'done' ||
-            !_text(marker['local_dataset_id']) ||
+        if (!_text(marker['local_dataset_id']) ||
             !_text(marker['dataset_key']) ||
             !_text(marker['contributor_fingerprint'])) {
-          _outstanding();
+          throw const FormatException('shared_history_backfill_scope');
+        }
+        switch (marker['state']) {
+          case 'done':
+            if (marker['listing_complete'] != true) {
+              throw const FormatException('shared_history_backfill_listing');
+            }
+          case 'waiting_optimize' ||
+              'listing' ||
+              'filling' ||
+              'uploading' ||
+              'holds' ||
+              'paused':
+            _outstanding();
+          default:
+            throw const FormatException('shared_history_backfill_marker');
         }
       } else if (key == 'offline_capture') {
         final capture = _object(value);

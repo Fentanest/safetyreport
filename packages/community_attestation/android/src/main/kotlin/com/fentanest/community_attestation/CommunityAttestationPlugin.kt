@@ -3,6 +3,7 @@ package com.fentanest.community_attestation
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import com.fentanest.app_file_storage.TransferQuarantine
 import com.google.android.play.core.integrity.StandardIntegrityException
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodCall
@@ -47,6 +48,14 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                 is IllegalArgumentException -> "attestation_input_invalid"
                 else -> "attestation_unavailable"
             }
+        }
+
+        // Checked probe reads may recover a publication. Keep enqueue and every probe store
+        // access outside the foreground recovery fence, including work queued by a detaching engine.
+        private inline fun <T> probeStore(operation: () -> T): T {
+            val admission = TransferQuarantine.tryAdmitWorker()
+                ?: throw IllegalStateException("probe_store_fenced")
+            return admission.use { operation() }
         }
     }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -143,7 +152,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                     "nextSequence" -> runtime.nextSequence(call.argument<String>("scope_hash") ?: "")
                     "deviceInfo" -> runtime.deviceInfo()
                     "verify" -> runtime.verify(call.argument<ByteArray>("bytes") ?: byteArrayOf(), call.argument<ByteArray>("signature") ?: byteArrayOf())
-                    "loadSpikeState", "saveSpikeState" -> {
+                    "loadSpikeState", "saveSpikeState" -> probeStore {
                         check(app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
                         val name = call.argument<String>("name") ?: ""
                         require(name in setOf("config", "outbox", "result"))
@@ -156,7 +165,7 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                             true
                         }
                     }
-                    "persistSpikeToken" -> {
+                    "persistSpikeToken" -> probeStore {
                         check(app.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
                         val token = call.argument<String>("token") ?: error("token_required")
                         val hash = call.argument<String>("request_hash") ?: error("hash_required")
@@ -170,8 +179,9 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         val info = id?.let { androidx.work.WorkManager.getInstance(app).getWorkInfoById(java.util.UUID.fromString(it)).get() }
                         listOfNotNull(info?.let { mapOf("id" to it.id.toString(), "state" to it.state.name, "result_code" to it.outputData.getString("result_code"), "phase" to it.outputData.getString("phase"), "diagnostics_acked" to it.outputData.getBoolean("diagnostics_acked", false), "retryable" to it.outputData.getBoolean("retryable", false)) })
                     }
-                    "scheduleSpike" -> AttestationSpikeWorker.schedule(app,
-                        call.argument<Number>("cloud_project_number")?.toLong()).toString()
+                    "scheduleSpike" -> probeStore {
+                        AttestationSpikeWorker.schedule(app, call.argument<Number>("cloud_project_number")?.toLong()).toString()
+                    }
                     else -> null
                 }
                 main.post { result.success(value) }

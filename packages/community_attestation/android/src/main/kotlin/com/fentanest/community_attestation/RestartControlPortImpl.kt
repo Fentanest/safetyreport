@@ -214,7 +214,7 @@ internal object RestartControlPortImpl : RestartControlPort {
             when (sources.text(key)) {
                 "absent" -> if (plan != null && key in planEffects) return unknown
                 "present" -> {
-                    if (key == "native.issuance_probe" || key == "native.unclassified") return unknown
+                    if (key == "native.unclassified") return unknown
                     if (key in planEffects && plan == null) return unknown
                     if (key in typedAuditHistory && key !in planEffects) present += key
                 }
@@ -224,15 +224,21 @@ internal object RestartControlPortImpl : RestartControlPort {
                 else -> return unknown
             }
         }
+        if (current.probe.state == LegacyAttestationProbe.State.UNKNOWN) return unknown
+        if (current.probe.state == LegacyAttestationProbe.State.OUTSTANDING) return SharedHistoryCandidate.Outstanding
+        if (current.probe.verifiedHistory) present += "native.issuance_probe"
         if (current.typedWork) present += "typed_work"
         val pinned = pin?.audit?.json()?.getJSONObject("sources")
         val pinnedHistory = pinned?.keys()?.asSequence()?.filter { key ->
             val value = pinned.text(key)
             if (value !in setOf("absent", "present") ||
-                (value == "present" && key in setOf("native.issuance_probe", "native.unclassified"))) {
+                (value == "present" && (key == "native.unclassified" ||
+                    key == "native.issuance_probe" && !current.probe.verifiedHistory))) {
                 throw IllegalArgumentException("restart_pin_unverified_source")
             }
-            value == "present" && (key in typedAuditHistory || (key in setOf("native.shared_work", "native.shared_worklogs") && current.typedWork))
+            value == "present" && (key in typedAuditHistory ||
+                key == "native.issuance_probe" && current.probe.verifiedHistory ||
+                (key in setOf("native.shared_work", "native.shared_worklogs") && current.typedWork))
         }?.toSet().orEmpty()
         if (pin?.producerWorkLogs in setOf(NativeHistoryRead.MALFORMED, NativeHistoryRead.UNREADABLE)) return unknown
         if (plan != null) {
@@ -257,7 +263,7 @@ internal object RestartControlPortImpl : RestartControlPort {
             "pin" to pin?.json(), "plan" to plan?.json(),
             "verifiedHistory" to if (pinnedHistory.isEmpty()) present.sorted().firstOrNull() else "pinned",
         )))
-        return SharedHistoryCandidate.AbsentFamily(kind, names, ref)
+        return SharedHistoryCandidate.AbsentFamily(kind, names, ref, current.probe.fileDigests)
     }
     private fun sha256(file:File):String {
         val md=java.security.MessageDigest.getInstance("SHA-256")

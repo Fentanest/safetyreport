@@ -24,6 +24,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private var validCompletedSharedWork = false
     private var validRetentionGap = false
     private var validCompletedSchedule = false
+    private val probeWork = mutableListOf<LegacyAttestationProbe.Work>()
     private val privateFingerprints = linkedMapOf<String, String>()
     private val aliasWitnesses = linkedMapOf<String, Set<D370AliasRole>>()
 
@@ -143,6 +144,9 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                     }
                     if (completed) validCompletedSharedWork = true
                 },
+                probeRegistration = if (inspectSharedHistory) {
+                    { row -> probeWork.add(row) }
+                } else null,
                 unclassified = { if (inspectSharedHistory) unverifiedWorkPrefs = true }) { root, copy ->
             if (inspectAliases) privateFingerprints["work:${root.name}"] = copy.contentFingerprint
             val role = if (root == Root.NO_BACKUP) D370AliasRole.NO_BACKUP else D370AliasRole.DATABASES
@@ -346,6 +350,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         val validRetentionGap: Boolean,
         val typedWork: Boolean,
         val rejectedWork: Boolean,
+        val probe: LegacyAttestationProbe.Read,
     )
 
     fun captureSharedHistory(): SharedHistoryRead {
@@ -357,11 +362,17 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                     !(it.endsWith(".creation.json") && it.removeSuffix(".creation.json") in names)
             }
         } ?: false
+        val probe = try {
+            LegacyAttestationProbe.classify(LegacyAttestationProbe.Files.capture(source), probeWork)
+        } catch (_: Exception) {
+            LegacyAttestationProbe.Read(LegacyAttestationProbe.State.UNKNOWN)
+        }
         return SharedHistoryRead(
             capture, validRetentionGap,
             validPersonalRegistration || validCompletedSchedule || validCompletedSharedWork,
             unverifiedWorkPrefs || unfinishedCounter ||
                 capture.producerWorkLogs in setOf(NativeHistoryRead.MALFORMED, NativeHistoryRead.UNREADABLE),
+            probe,
         )
     }
 
@@ -375,6 +386,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         unverifiedWorkPrefs = false
         validRetentionGap = false
         validCompletedSchedule = false
+        probeWork.clear()
         val required=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation").getJSONObject("byReadKey")
         val readers=linkedMapOf<String,()->NativeHistoryRead>(
             "file.control_history" to { history(ignoreOwnJournal) },"native.creation" to ::creation,"native.activation" to ::activation,
@@ -441,6 +453,7 @@ internal fun readWorkSnapshots(
     roots: List<Root>,
     personalRegistration: () -> Unit = {},
     sharedRegistration: ((String, String, Boolean) -> Unit)? = null,
+    probeRegistration: ((LegacyAttestationProbe.Work) -> Unit)? = null,
     unclassified: () -> Unit = {},
     validated: (Root, RecoveryReadStorage.SqliteCopy) -> Unit = { _, _ -> },
 ): Boolean {
@@ -450,7 +463,7 @@ internal fun readWorkSnapshots(
         source.sqlite(root, "androidx.work.workdb", retryChanged = true) { copy ->
             if (copy != null) {
                 if (seen.add(copy.identity) && readCommunityWorkDbTagsFiles(
-                        listOf(copy.file), personalRegistration, sharedRegistration, unclassified)) present = true
+                        listOf(copy.file), personalRegistration, sharedRegistration, unclassified, probeRegistration)) present = true
                 validated(root, copy)
             }
         }
@@ -461,6 +474,7 @@ internal fun readCommunityWorkDbTagsFiles(
     files: List<File>, personalRegistration: () -> Unit = {},
     sharedRegistration: ((String, String, Boolean) -> Unit)? = null,
     unclassified: () -> Unit = {},
+    probeRegistration: ((LegacyAttestationProbe.Work) -> Unit)? = null,
 ): Boolean {
     var found=false
     for(file in files)if(file.exists()) {
@@ -483,11 +497,14 @@ internal fun readCommunityWorkDbTagsFiles(
             val namesById = entries("WorkName", "name")
             val tagsById = entries("WorkTag", "tag")
             val ids = mutableSetOf<String>()
-            val hasInput = db.rawQuery("PRAGMA table_info(WorkSpec)", null).use { cursor ->
+            val columns = db.rawQuery("PRAGMA table_info(WorkSpec)", null).use { cursor ->
                 val name = cursor.getColumnIndexOrThrow("name")
-                (0 until cursor.count).any { cursor.moveToPosition(it) && cursor.getString(name) == "input" }
+                buildSet { while (cursor.moveToNext()) add(cursor.getString(name)) }
             }
-            val inputColumn = (if (hasInput) ",input" else "") + if (sharedRegistration == null) "" else ",state"
+            val hasInput = "input" in columns
+            val inputColumn = (if (hasInput) ",input" else "") +
+                (if (sharedRegistration == null && probeRegistration == null) "" else ",state") +
+                (if (probeRegistration != null && "output" in columns) ",output" else "")
             db.rawQuery("SELECT id,worker_class_name$inputColumn FROM WorkSpec", null).use { row ->
                 while (row.moveToNext()) {
                     val id = row.getString(0)
@@ -495,6 +512,26 @@ internal fun readCommunityWorkDbTagsFiles(
                     val worker = row.getString(1)
                     val names = namesById[id].orEmpty()
                     val tags = tagsById[id].orEmpty()
+                    if (probeRegistration != null && (worker == LegacyAttestationProbe.workerClass ||
+                            LegacyAttestationProbe.workName in names)) {
+                        require(worker == LegacyAttestationProbe.workerClass && names == setOf(LegacyAttestationProbe.workName) &&
+                            tags == setOf(worker) && hasInput)
+                        requireRecoveryUuid(id)
+                        val input = row.getColumnIndexOrThrow("input")
+                        require(row.getType(input) == Cursor.FIELD_TYPE_BLOB)
+                        val bytes = row.getBlob(input)
+                        val data = Data.fromByteArray(bytes).keyValueMap
+                        val project = data["cloud_project_number"] as? Long ?: throw IllegalArgumentException("probe_input")
+                        require(project >= 0 && bytes.contentEquals(Data.Builder().putLong("cloud_project_number", project).build().toByteArray()))
+                        val state = row.getColumnIndexOrThrow("state")
+                        val output = row.getColumnIndexOrThrow("output")
+                        require(row.getType(state) == Cursor.FIELD_TYPE_INTEGER && row.getInt(state) in 0..5 &&
+                            row.getType(output) == Cursor.FIELD_TYPE_BLOB)
+                        probeRegistration(LegacyAttestationProbe.Work(id, row.getInt(state),
+                            Data.fromByteArray(row.getBlob(output)).keyValueMap))
+                        found = true
+                        continue
+                    }
                     val neutral = when (names.singleOrNull()) {
                         in notificationWorkNames -> worker == notificationWorkClass &&
                             tags == setOf(notificationWorkClass) &&

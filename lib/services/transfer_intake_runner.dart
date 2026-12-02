@@ -545,6 +545,11 @@ class TransferIntakeRunner {
       return RestartStepNotApplied(reason);
     }
 
+    Future<SharingRestartStep> outstanding() => refuse(
+      SharedHistoryRestartRefusal.outstanding.wire,
+      SharingRestartRefusal.sourceReasonChanged,
+    );
+
     final decision = decideTransfer(evidence);
     final facts = restartFactsAtStart(
       android: _android,
@@ -569,6 +574,7 @@ class TransferIntakeRunner {
       if (read is SharedHistoryUnknown) {
         throw const FormatException('shared_history_source_unreadable');
       }
+      if (read is SharedHistoryOutstanding) return outstanding();
       if (read case SharedHistoryNotApplicable(
         original: NativeEligibilityNotEligible(
           reason: SharingRestartRefusal.healthy,
@@ -597,14 +603,15 @@ class TransferIntakeRunner {
         case SharedUploadObligations.unknown:
           throw const FormatException('shared_history_obligations_unreadable');
         case SharedUploadObligations.outstanding:
-          return refuse(
-            SharedHistoryRestartRefusal.outstanding.wire,
-            SharingRestartRefusal.sourceReasonChanged,
-          );
+          return outstanding();
         case SharedUploadObligations.idle:
-          if (await _sharedHistory.begin(id, read) ==
-              SharedHistoryBegin.sourceChanged) {
-            return changed();
+          switch (await _sharedHistory.begin(id, read)) {
+            case SharedHistoryBegin.sourceChanged:
+              return changed();
+            case SharedHistoryBegin.outstanding:
+              return outstanding();
+            case SharedHistoryBegin.started:
+              break;
           }
           await _moveRecordReset(prefs, id);
           await _sharedHistory.update(record.applied());

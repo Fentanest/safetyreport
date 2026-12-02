@@ -58,6 +58,11 @@ final class RecoveryFrozenSecureReadSet {
   RecoveryFrozenSecureReadSet._(this._raw, this._unreadable);
   final Map<String, String?> _raw;
   final Set<String> _unreadable;
+
+  /// Check that a storage inventory and the independent direct reads agree on both original slots.
+  bool matchesInventory(Map<String, String> inventory) =>
+      _unreadable.isEmpty &&
+      _raw.entries.every((entry) => inventory[entry.key] == entry.value);
 }
 
 Future<RecoveryFrozenSecureReadSet> readRecoveryFrozenSecureReadSet({
