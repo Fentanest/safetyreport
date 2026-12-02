@@ -390,7 +390,7 @@
     "test2": "failed preparation clears another account session"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#catch#0#7ace0111f982",
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#catch#0#060d1cfd85b6",
     "disposition": "reviewed_owner",
     "reason": "안전신문고 로그인과 설정 저장 오류를 describeLoginFailure로 알린다. 공유 인증 오류는 같은 창에서 공유 설정을 열 수 있게 한다.",
     "owner": "_SettingsScreenState._showReloginDialog.submit",
@@ -400,7 +400,7 @@
     "test2": "a final shared auth error opens the sharing recovery screen"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#finally#0#7ace0111f982",
+    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._showReloginDialog.submit#finally#0#060d1cfd85b6",
     "disposition": "reviewed_owner",
     "reason": "진행 표시를 되돌린다. 오류 안내와 원래 로그인 결과는 catch 또는 성공 경로가 맡는다.",
     "owner": "_SettingsScreenState._showReloginDialog.submit",
@@ -2242,7 +2242,7 @@
     "test": "portal login preserves P raised after the guard (inside the try)"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#32ecea0edb03",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#9891bab23355",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
@@ -2250,7 +2250,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#32ecea0edb03",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#9891bab23355",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
@@ -2290,7 +2290,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#3d69c75c7f43",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#a0ed2c426478",
     "disposition": "reviewed_owner",
     "reason": "변경 검토와 커밋에 쓰이는 공식 세션을 갱신하다 실패하면 공식 iOS 안내를 표시하고 변경을 멈춘다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",
@@ -2298,7 +2298,7 @@
     "test": "iOS official refresh failure during owner review preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#3d69c75c7f43",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#a0ed2c426478",
     "disposition": "reviewed_owner",
     "reason": "성공과 실패 모두 공유 복구 후보를 정리하고 현재 화면 잠금을 해제한다. 공식 iOS 안내는 catch에서 소유한다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",

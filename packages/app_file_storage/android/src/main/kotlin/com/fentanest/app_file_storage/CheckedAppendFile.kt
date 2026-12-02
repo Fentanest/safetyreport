@@ -24,6 +24,20 @@ class CheckedAppendFile internal constructor(
             proof();return observed to end
         }
     }
+    /** Read bytes from the length observed by the caller under the writer lock. */
+    fun readSlice(expectedLength: Long, offset: Long, size: Int): ByteArray {
+        require(offset in 0..expectedLength && size >= 0 && size.toLong() <= expectedLength - offset)
+        checkPath()
+        require(file.isFile)
+        return RandomAccessFile(file, "r").use { input ->
+            check(input.length() == expectedLength) { "append_length_changed" }
+            input.seek(offset)
+            val bytes = ByteArray(size)
+            input.readFully(bytes)
+            proof()
+            bytes
+        }
+    }
     fun sync() {
         checkPath();require(file.isFile)
         RandomAccessFile(file,"r").use {it.fd.sync()}

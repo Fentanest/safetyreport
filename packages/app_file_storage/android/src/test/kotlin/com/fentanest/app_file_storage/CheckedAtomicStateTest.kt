@@ -141,6 +141,19 @@ class CheckedAtomicStateTest {
             assertArrayEquals(unicodeBytes,unicode.readBytes())
         }
     }
+    @Test fun appendSliceReadsExactBytesAndRejectsStaleLength() {
+        val bytes = "line\n한글".toByteArray(Charsets.UTF_8)
+        val file = File(root(), "2026-11-08.jsonl").apply { writeBytes(bytes) }
+        val append = CheckedAppendFile(file, {}, JvmStateIo()::syncDirectory)
+        val length = bytes.size.toLong()
+
+        assertArrayEquals(bytes.copyOfRange(5, 8), append.readSlice(length, 5, 3))
+        val error = assertThrows(IllegalStateException::class.java) {
+            append.readSlice(length - 1, 5, 3)
+        }
+        assertEquals("append_length_changed", error.message)
+        assertArrayEquals(bytes, file.readBytes())
+    }
     @Test fun facadeUsesBorrowedActualLockOnWorkerThreadWithoutEngine() {
         val app = RuntimeEnvironment.getApplication()
         val directory = PrivateFiles.ensureDirectory(app,File(app.noBackupFilesDir,"community_attestation").path); val lockFile = File(directory, "runtime.lock")

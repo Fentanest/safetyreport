@@ -179,10 +179,8 @@ class NativeWorkLogStore(
         val prepared = (record.toString() + "\n").toByteArray(Charsets.UTF_8)
         val tailSize = length - boundary
         if (tailSize >= prepared.size) return false
-        return java.io.RandomAccessFile(file, "r").use { input ->
-            input.seek(boundary)
-            (0 until tailSize.toInt()).all { input.readByte() == prepared[it] }
-        }
+        val tail = logFile(file.name).readSlice(length, boundary, tailSize.toInt())
+        return tail.indices.all { tail[it] == prepared[it] }
     }
     private fun migrate(state:JSONObject) {
         scan(state) // Never run v1's terminal-by-run_id active deletion.
