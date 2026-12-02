@@ -96,12 +96,39 @@ void main() {
       consentKey: '{"result":"consent_required","local_revoke":true}',
     });
     expect(await read(), SharedUploadObligations.outstanding);
+    // A legacy record with reset_completed_at but no transition-count binding
+    // cannot prove which revoke completed and stays pending.
     await _secure.write(
       key: consentKey,
       value: jsonEncode({
         'result': 'consent_required',
         'local_revoke': true,
         'reset_completed_at': _at,
+      }),
+    );
+    expect(await read(), SharedUploadObligations.outstanding);
+    // A writer-bound completion (event(localRevoke: true) -> clearG1) settles it.
+    await _secure.write(
+      key: consentKey,
+      value: jsonEncode({
+        'result': 'consent_required',
+        'consent_state': 'revoked',
+        'grant_id': _id,
+        'local_revoke': true,
+        'suspended': false,
+        'catchup_grant': null,
+        'catchup_lineage_changed': false,
+        'transitions': [
+          {
+            'state': 'consent_required',
+            'consent_state': 'revoked',
+            'source': 'local-revoke',
+            'at': _at,
+            'grant_id': _id,
+          },
+        ],
+        'reset_completed_at': _at,
+        'reset_completed_transition_count': 1,
       }),
     );
     expect(await read(), SharedUploadObligations.idle);

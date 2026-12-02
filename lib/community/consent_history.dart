@@ -33,7 +33,8 @@ class ConsentHistory {
           'local_revoke', 'suspended', 'accepted_explicitly',
           'catchup_lineage_changed', 'g1_seeded', 'result', 'consent_state',
           'grant_id', 'catchup_grant', 'transitions', 'reset_completed_at',
-          'last_g1', 'last_success_at', 'status',
+          'reset_completed_transition_count', 'last_g1', 'last_success_at',
+          'status',
         }.contains) ||
         (row.containsKey('status') && row['status'] is! Map) ||
         [
@@ -74,6 +75,16 @@ class ConsentHistory {
     final reset = row['reset_completed_at'];
     final resetAt = reset is String ? DateTime.tryParse(reset) : null;
     if (row.containsKey('reset_completed_at') && resetAt == null) {
+      throw const FormatException('sharing_restart_consent_reset');
+    }
+    final completedCount = row['reset_completed_transition_count'];
+    if (row.containsKey('reset_completed_transition_count') &&
+        (resetAt == null ||
+            transitions is! List ||
+            transitions.isEmpty ||
+            completedCount is! int ||
+            completedCount < 1 ||
+            completedCount > transitions.length)) {
       throw const FormatException('sharing_restart_consent_reset');
     }
     final verified = row['last_g1'];
@@ -133,12 +144,17 @@ class ConsentHistory {
     }
     if (row['result'] == 'revoke_pending') return true;
     if (row['local_revoke'] != true) return false;
-    if (resetAt == null) return true;
-    return transitions is List &&
-        transitions.any(
-          (entry) =>
-              DateTime.parse((entry as Map)['at'] as String).isAfter(resetAt),
-        );
+    // Do not link a prior reset_completed_at to a later revoke by wall-clock
+    // order (device clock jumps can place an earlier completion ahead of a new
+    // local-revoke). Legacy records without a transition-count binding stay
+    // pending; new records match the transition count recorded by clearG1.
+    if (resetAt == null ||
+        completedCount is! int ||
+        transitions is! List ||
+        completedCount != transitions.length) {
+      return true;
+    }
+    return false;
   }
 
   static bool _storedText(Object? value) => value is String && value.isNotEmpty;
@@ -275,7 +291,9 @@ class ConsentHistory {
           previous['consent_state'] == consentState &&
           previous['suspended'] == suspended &&
           previous['catchup_grant'] == catchupGrant &&
-          (previous['catchup_lineage_changed'] == true) == lineageChanged) {
+          (previous['catchup_lineage_changed'] == true) == lineageChanged &&
+          !(localRevoke &&
+              previous.containsKey('reset_completed_transition_count'))) {
         return true;
       }
       if (!write) return false;
@@ -287,21 +305,25 @@ class ConsentHistory {
         'at': isoUtc(DateTime.now()),
         'grant_id': currentGrant,
       });
+      final next = <String, Object?>{
+        ...previous,
+        'result': effective,
+        'consent_state': consentState,
+        'grant_id': currentGrant,
+        'local_revoke': sticky,
+        'suspended': suspended,
+        'catchup_grant': catchupGrant,
+        'catchup_lineage_changed': lineageChanged,
+        if (isConsentTransition) 'accepted_explicitly': false,
+        'transitions': records,
+        'status': ?status,
+      };
+      if (localRevoke || isConsentTransition) {
+        next.remove('reset_completed_transition_count');
+      }
       await storage.write(
         key: key(account),
-        value: jsonEncode({
-          ...previous,
-          'result': effective,
-          'consent_state': consentState,
-          'grant_id': currentGrant,
-          'local_revoke': sticky,
-          'suspended': suspended,
-          'catchup_grant': catchupGrant,
-          'catchup_lineage_changed': lineageChanged,
-          if (isConsentTransition) 'accepted_explicitly': false,
-          'transitions': records,
-          'status': ?status,
-        }),
+        value: jsonEncode(next),
       );
       return true;
     }
@@ -328,6 +350,7 @@ class ConsentHistory {
     final previous = await latest(account) ?? <String, Object?>{};
     previous['local_revoke'] = false;
     previous['accepted_explicitly'] = true;
+    previous.remove('reset_completed_transition_count');
     await storage.write(key: key(account), value: jsonEncode(previous));
   });
 
@@ -424,6 +447,14 @@ class ConsentHistory {
     previous.remove('last_g1');
     previous.remove('last_success_at');
     previous['reset_completed_at'] = DateTime.now().toUtc().toIso8601String();
+    final transitions = previous['transitions'];
+    if (previous['local_revoke'] == true &&
+        transitions is List &&
+        transitions.isNotEmpty) {
+      previous['reset_completed_transition_count'] = transitions.length;
+    } else {
+      previous.remove('reset_completed_transition_count');
+    }
     await storage.write(key: key(account), value: jsonEncode(previous));
   });
 

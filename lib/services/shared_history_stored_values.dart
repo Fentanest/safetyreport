@@ -226,6 +226,11 @@ bool _creationReceipt(String raw, String? database) {
       ? _keys(row, {'v', 'creator', 'operation', 'created_at'})
       : database != null &&
             receipt.dbUuid == database &&
+            receipt.logicalStore != null &&
+            receipt.logicalStore!.startsWith('/') &&
+            receipt.logicalStore!.endsWith('/community.db') &&
+            !receipt.logicalStore!.contains('/../') &&
+            !receipt.logicalStore!.contains('/./') &&
             _matches(_connectionId, receipt.dbUuid) &&
             _matches(_connectionId, receipt.creationOperationId) &&
             _matches(_connectionId, receipt.installationId) &&

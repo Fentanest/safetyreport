@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show compactRawEvent, rawSnapshot;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/ingest_status.dart';
@@ -558,6 +560,7 @@ void main() {
         'list_complete': 1,
         'updated_at': _at,
         'completed_at': _at,
+        'gaps_accepted_at': _at,
       });
       await store.db.insert('rebuild_items', {
         'run_id': _id,
@@ -568,6 +571,229 @@ void main() {
       expect(await read(), SharedUploadObligations.idle);
       await store.setMeta(key, '["different"]');
       expect(await read(), SharedUploadObligations.unknown);
+    },
+  );
+
+  test(
+    'clock-skewed second local-revoke cut before SQL revoke_pending blocks restart',
+    () async {
+      final history = ConsentHistory(store, storage: _secure);
+      final account = 'c' * 32;
+      final key = ConsentHistory.key(account);
+      // 1) First revoke completes with a writer-bound clearG1, then simulate a
+      // device clock that jumped backward by seeding reset_completed_at +10m.
+      await history.event(
+        account,
+        'consent_required',
+        'local-revoke',
+        grant: _id,
+        localRevoke: true,
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+      await history.clearG1(account);
+      expect(await read(), SharedUploadObligations.idle);
+      final futureReset = DateTime.now()
+          .toUtc()
+          .add(const Duration(minutes: 10))
+          .toIso8601String();
+      final afterFirst = (await history.latest(account))!;
+      await _secure.write(
+        key: key,
+        value: jsonEncode({...afterFirst, 'reset_completed_at': futureReset}),
+      );
+      expect(await read(), SharedUploadObligations.idle);
+
+      // 2) Re-consent -> valid idle state -> user confirms restart.
+      await history.acceptedExplicitly(account);
+      await history.event(account, 'ok', 'status', grant: _other);
+      expect(await read(), SharedUploadObligations.idle);
+      await confirm();
+      final beforeSecondRevoke = await _secure.read(key: key);
+      expect(beforeSecondRevoke, isNotNull);
+
+      // 3) Second local-revoke starts via real writer and cuts before SQL revoke_pending.
+      await history.event(
+        account,
+        'consent_required',
+        'local-revoke',
+        grant: _other,
+        localRevoke: true,
+      );
+      final savedSecondRevoke = (await _secure.read(key: key))!;
+      expect(await store.meta('revoke_pending'), isNull);
+      expect(await read(), SharedUploadObligations.outstanding);
+      expect(await service.evaluateForSharingSetup(), isNull);
+
+      calls.clear();
+      final outcome = await start();
+      expect(
+        outcome.restart,
+        isA<RestartStepNotApplied>().having(
+          (step) => step.reason,
+          'reason',
+          SharingRestartRefusal.sourceReasonChanged,
+        ),
+      );
+      expect(
+        (await requests.read() as RestartRequestPresent).record.outcome,
+        SharedHistoryRestartRefusal.outstanding.wire,
+      );
+      expectNoBegin();
+      expect(await _secure.read(key: key), savedSecondRevoke);
+
+      // Tampered transition count values are rejected as unknown.
+      final secondRow = jsonDecode(savedSecondRevoke) as Map<String, Object?>;
+      for (final badCount in [0, -1, 99, '1']) {
+        await _secure.write(
+          key: key,
+          value: jsonEncode({
+            ...secondRow,
+            'reset_completed_transition_count': badCount,
+          }),
+        );
+        expect(await read(), SharedUploadObligations.unknown);
+      }
+    },
+  );
+
+  test(
+    'v2 creation_receipt logicalStore pointing to personal DB blocks cold apply',
+    () async {
+      const key = 'creation_receipt';
+      await confirm();
+      final row = jsonDecode((await store.meta(key))!) as Map<String, Object?>;
+      final personalPath =
+          '${File(store.db.path).parent.path}/standalone_reports.db';
+      final corrupted = jsonEncode({...row, 'logicalStore': personalPath});
+      await store.setMeta(key, corrupted);
+      await expectColdRefusal(key, corrupted);
+    },
+  );
+
+  test(
+    'raw_receipt requires raw or compacted raw evidence with raw ACK status',
+    () async {
+      final local = await store.localDatasetId();
+      final rawText = jsonEncode(
+        rawSnapshot('{"result":{"R_NO":"r1"}}', _at, 'portal', {'report_id': 'r1'}),
+      );
+      final compact = compactRawEvent(rawText)!;
+      await store.db.insert('source_journal', {
+        'event_id': _id,
+        'project_namespace': 'fixture',
+        'local_dataset_id': local,
+        'source_report_id': 'r1',
+        'source_revision': 1,
+        'event_type': 'upsert',
+        'captured_at': _at,
+        'capture_trigger': 'sync',
+        'schema_version': 2,
+        'parser_version': 'mobile-parser-13',
+        'payload_json': '{}',
+        'payload_sha256': 'a' * 64,
+        'raw_event_json': compact,
+        'personal_save_state': 'saved',
+        'eligible': 1,
+        'ack_status': 'stored',
+        'acked_at': _at,
+        'receipt_id': _id,
+        'projection_status': 'published',
+        'dataset_key': 'a' * 64,
+        'contributor_fingerprint': 'b' * 32,
+        'connection_id': _id,
+        'consent_grant_id': _id,
+        'writer_epoch': 1,
+      });
+      await store.db.insert('source_journal', {
+        'event_id': _other,
+        'project_namespace': 'fixture',
+        'local_dataset_id': local,
+        'source_report_id': 'r2',
+        'source_revision': 2,
+        'event_type': 'upsert',
+        'captured_at': _at,
+        'capture_trigger': 'sync',
+        'schema_version': 2,
+        'parser_version': 'mobile-parser-13',
+        'payload_json': '{}',
+        'payload_sha256': 'a' * 64,
+        'raw_event_json': null,
+        'personal_save_state': 'saved',
+        'eligible': 1,
+        'ack_status': 'accepted',
+        'acked_at': _at,
+        'receipt_id': _other,
+        'projection_status': 'published',
+        'dataset_key': 'a' * 64,
+        'contributor_fingerprint': 'b' * 32,
+        'connection_id': _id,
+        'consent_grant_id': _id,
+        'writer_epoch': 1,
+      });
+      await store.setMeta('next_revision', '3');
+      await store.setMeta('raw_receipt:$_id', 'stored');
+      expect(await read(), SharedUploadObligations.idle);
+
+      await confirm();
+      const badKey = 'raw_receipt:$_other';
+      await store.setMeta(badKey, 'stored');
+      await expectColdRefusal(badKey, 'stored');
+      expect(local, isNotEmpty);
+    },
+  );
+
+  test(
+    'completed_with_gaps requires offered list and gaps_accepted_at on cold apply',
+    () async {
+      final local = await store.localDatasetId();
+      const key = 'rebuild_offered_gaps:$_id';
+      await store.db.insert('rebuild_jobs', {
+        'run_id': _id,
+        'required_version': '2.7.14',
+        'local_dataset_id': local,
+        'source_account_namespace': 'fixture',
+        'state': 'completed_with_gaps',
+        'list_complete': 1,
+        'updated_at': _at,
+        'completed_at': _at,
+        'gaps_accepted_at': _at,
+      });
+      await store.db.insert('rebuild_items', {
+        'run_id': _id,
+        'source_report_id': 'failed',
+        'state': 'failed_permanent',
+      });
+      await store.setMeta(key, '["failed"]');
+      expect(await read(), SharedUploadObligations.idle);
+      await confirm();
+      final beforeId =
+          (await requests.read() as RestartRequestPresent).record.restartId;
+
+      // Case 1: offered list deleted after confirmation.
+      await store.db.delete('meta', where: 'key = ?', whereArgs: [key]);
+      calls.clear();
+      expect((await start()).restart, isA<RestartStepFailed>());
+      expectNoBegin();
+      final afterDelete =
+          (await requests.read() as RestartRequestPresent).record;
+      expect(afterDelete.restartId, beforeId);
+      expect(afterDelete.state, SharingRestartRequestState.requested);
+
+      // Case 2: offered list restored, gaps_accepted_at cleared to NULL.
+      await store.setMeta(key, '["failed"]');
+      await store.db.update(
+        'rebuild_jobs',
+        {'gaps_accepted_at': null},
+        where: 'run_id = ?',
+        whereArgs: [_id],
+      );
+      calls.clear();
+      expect((await start()).restart, isA<RestartStepFailed>());
+      expectNoBegin();
+      final afterNull =
+          (await requests.read() as RestartRequestPresent).record;
+      expect(afterNull.restartId, beforeId);
+      expect(afterNull.state, SharingRestartRequestState.requested);
     },
   );
 

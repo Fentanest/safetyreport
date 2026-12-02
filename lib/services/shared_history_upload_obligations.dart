@@ -8,6 +8,7 @@ import 'package:sqflite/sqflite.dart';
 import '../community/attestation/session_contract.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/capture/capture_retry_store.dart';
+import '../community/capture/raw_ingest.dart' show rawEventContentProjection;
 import '../community/client_notice.dart';
 import '../community/community_store.dart'
     show CommunityCreationReceipt, communityStoreSchemaVersion, contextFields;
@@ -305,7 +306,9 @@ class _Snapshot {
   final _settledJournal = <String, List<Map<String, Object?>>>{};
   final _terminalEvents = <(String, String)>{};
   final _closedJournal = <String>{};
-  final _rebuilds = <String, ({Object? dataset, Object? state, bool finished})>{};
+  final _rawStoredJournal = <String>{};
+  final _rebuilds =
+      <String, ({Object? dataset, Object? state, Object? gapsAcceptedAt, bool finished})>{};
   final _rebuildFailures = <String, Set<String>>{};
 
   Future<SharedUploadObligations> read() async {
@@ -483,9 +486,30 @@ class _Snapshot {
     return value;
   }
 
+  bool _validRawJournalEvidence(Object? rawText) {
+    if (rawText is! String || rawText.isEmpty) return false;
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(rawText);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is! Map || decoded['raw'] is! Map) return false;
+    final content = rawEventContentProjection(decoded);
+    final rawHash = (content['raw'] as Map)['sha256'];
+    if (!_matches(_digest, rawHash)) return false;
+    final supplement = content['supplement_sha256'];
+    final observation = content['client_observation_sha256'];
+    return (supplement == null || _matches(_digest, supplement)) &&
+        (observation == null || _matches(_digest, observation));
+  }
+
   Future<void> _journalAndRuns() async {
     final journal = <String, bool>{};
     final nextRevision = int.tryParse(_meta['next_revision'] ?? '');
+    final hasRawColumn = _tables.contains('source_journal') &&
+        (await db.rawQuery('PRAGMA table_info(source_journal)'))
+            .any((row) => row['name'] == 'raw_event_json');
     for (final row in await _rows('source_journal', [
       'event_id',
       'source_revision',
@@ -501,6 +525,7 @@ class _Snapshot {
       'connection_id',
       'consent_grant_id',
       'writer_epoch',
+      if (hasRawColumn) 'raw_event_json',
     ])) {
       final id = _requiredText(row['event_id']);
       final save = row['personal_save_state'];
@@ -538,7 +563,15 @@ class _Snapshot {
         throw const FormatException('shared_history_event');
       }
       journal[id] = settled;
-      if (settled) _closedJournal.add(id);
+      if (settled) {
+        _closedJournal.add(id);
+        if (hasRawColumn &&
+            const {'stored', 'no_change', 'duplicate'}
+                .contains(row['ack_status']) &&
+            _validRawJournalEvidence(row['raw_event_json'])) {
+          _rawStoredJournal.add(id);
+        }
+      }
     }
     for (final row in await _rows('outbox', ['event_id', 'state'])) {
       final id = _requiredText(row['event_id']);
@@ -608,6 +641,7 @@ class _Snapshot {
       'local_dataset_id',
       'state',
       'completed_at',
+      'gaps_accepted_at',
     ])) {
       final id = _requiredText(row['run_id']);
       final finished = const {'completed', 'completed_with_gaps', 'abandoned'}
@@ -616,6 +650,7 @@ class _Snapshot {
       _rebuilds[id] = (
         dataset: row['local_dataset_id'],
         state: row['state'],
+        gapsAcceptedAt: row['gaps_accepted_at'],
         finished: finished,
       );
       if (!finished) _outstanding();
@@ -632,6 +667,22 @@ class _Snapshot {
       }
       if (row['state'] == 'failed_permanent') {
         (_rebuildFailures[run] ??= {}).add(_requiredText(row['source_report_id']));
+      }
+    }
+    for (final entry in _rebuilds.entries) {
+      final run = entry.key, job = entry.value;
+      if (!job.finished) continue;
+      final failures = _rebuildFailures[run] ?? const <String>{};
+      if (job.state == 'completed_with_gaps') {
+        if (!_finishedTime(job.gapsAcceptedAt) ||
+            failures.isEmpty ||
+            !_meta.containsKey('rebuild_offered_gaps:$run')) {
+          throw const FormatException('shared_history_rebuild_gaps_acceptance');
+        }
+      } else if (job.state == 'completed') {
+        if (job.gapsAcceptedAt != null || failures.isNotEmpty) {
+          throw const FormatException('shared_history_rebuild_gaps_acceptance');
+        }
       }
     }
     if ((await _rows('report_latest_staging', [
@@ -1144,7 +1195,7 @@ class _Snapshot {
       }
       if (key.startsWith('raw_receipt:')) {
         if (value != 'stored' ||
-            !_closedJournal.contains(key.substring('raw_receipt:'.length))) {
+            !_rawStoredJournal.contains(key.substring('raw_receipt:'.length))) {
           throw const FormatException('shared_history_raw_receipt');
         }
       } else if (key == 'raw_backfill') {
