@@ -527,6 +527,10 @@ class RuntimeDiagnostics {
     'sharing_restart_step_failed',
     // 공유 새로 시작 확인 기록 쓰기 실패(살아 있는 프로세스, 확인되지 않음).
     'sharing_restart_request_write_failed',
+    'sharing_restart_setup_read_failed',
+    'sharing_restart_setup_transfer_unreadable',
+    'sharing_restart_setup_source_unreadable',
+    'sharing_restart_setup_obligations_unreadable',
     'community_creation_root_unavailable',
     'community_creation_parent_missing',
     'community_creation_record_unreadable',

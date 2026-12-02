@@ -5,7 +5,6 @@
     "android": "runtime",
     "ios": "DEFERRED_IOS"
   },
-  "f7ExtensionSha256": "1b9057e5e259fb3e26badfa305b1195c821a37ad6de7ae552f489d674c2b98ed",
   "cases": [
     {
       "source": "lost_family_with_product_counter",
@@ -40,5 +39,7 @@
       "secondManifest": 0,
       "secondGenesis": 0
     }
-  ]
+  ],
+  "document": "SHARING-RESTART-HISTORY-V4.md",
+  "documentSha256": "37b9511e150e972ecc1ab04b31e989201f435ff3a0ece4375329a66563bdc87e"
 }

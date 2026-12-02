@@ -23,6 +23,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     private var unverifiedWorkPrefs = false
     private var validCompletedSharedWork = false
     private var validRetentionGap = false
+    private var unfinishedWorkLog = false
     private var validCompletedSchedule = false
     private val probeWork = mutableListOf<LegacyAttestationProbe.Work>()
     private val privateFingerprints = linkedMapOf<String, String>()
@@ -185,6 +186,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         return source.withInventoryLock(RecoveryReadStorage.InventoryLock.WORK_LOG) { names ->
             var positive=false
             var legacyGap = false
+            var onlyRetentionGaps = true
             var producerPositive = false
             val states = mutableMapOf<String, JSONObject>()
             val records = mutableListOf<JSONObject>()
@@ -252,6 +254,10 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                             require(stream.keys().asSequence().all { it in setOf("owner", "last_seq", "ack_seq", "gaps", "pending", "probe", "blocked", "blocked_reason", "row_limit", "gap_limit") })
                             val gaps = workLogGaps(stream)
                             if (gaps.isNotEmpty()) legacyGap = true
+                            val entries = stream.getJSONArray("gaps")
+                            if ((0 until entries.length()).any { entries.getJSONObject(it).getString("reason") != "retention" }) {
+                                onlyRetentionGaps = false
+                            }
                             if (gaps.isNotEmpty() || stream.has("pending") || stream.has("probe")) producerPositive = true
                             if (stream.number("ack_seq") > 0 || stream.has("pending") || stream.has("probe") || stream.optBoolean("blocked")) positive = true
                         }
@@ -277,6 +283,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             producerWorkLogs = try {
                 if (committed == null) {
                     require(records.isEmpty())
+                    unfinishedWorkLog = states.isNotEmpty()
                 } else {
                     val streams = committed.getJSONObject("streams")
                     val pending = committed.optJSONObject("pending_append")?.getJSONObject("record")
@@ -293,13 +300,14 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                         validatePendingWorkLogState(codes, committed, epoch, stream)
                     }
                     if (pending != null) producerPositive = true
-                    val settled = pending == null && states.size == 1 &&
+                    val settled = !committed.has("pending_append") && states.size == 1 &&
                         !committed.has(WorkLogCleanupProvenance.PENDING)
                     val noPending = streams.keys().asSequence().all { epoch ->
                         val stream = streams.getJSONObject(epoch)
                         !stream.has("pending") && !stream.has("probe") && !stream.optBoolean("blocked")
                     }
-                    validRetentionGap = legacyGap && settled && noPending
+                    unfinishedWorkLog = !settled || !noPending
+                    validRetentionGap = legacyGap && onlyRetentionGaps && !unfinishedWorkLog
                     validCompletedSchedule = records.any {
                         val row = it.getJSONObject("row")
                         row.text("category") == "schedule" && row.text("stage") == "schedule" &&
@@ -370,7 +378,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         return SharedHistoryRead(
             capture, validRetentionGap,
             validPersonalRegistration || validCompletedSchedule || validCompletedSharedWork,
-            unverifiedWorkPrefs || unfinishedCounter ||
+            unverifiedWorkPrefs || unfinishedCounter || unfinishedWorkLog ||
                 capture.producerWorkLogs in setOf(NativeHistoryRead.MALFORMED, NativeHistoryRead.UNREADABLE),
             probe,
         )
@@ -385,6 +393,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
         validCompletedSharedWork = false
         unverifiedWorkPrefs = false
         validRetentionGap = false
+        unfinishedWorkLog = false
         validCompletedSchedule = false
         probeWork.clear()
         val required=controlV2SourceEvidenceRules.getJSONObject("coverage").getJSONObject("nativeReplyAggregation").getJSONObject("byReadKey")

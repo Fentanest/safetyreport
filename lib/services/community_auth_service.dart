@@ -1488,6 +1488,58 @@ class CommunityAuthService implements SharedScopeSessionReader {
   SharingRecoveryCandidate? _recoveryCandidate;
   bool _recoveryPreparing = false;
 
+  /// The persisted connection shape written by the gate.
+  static Map<String, Object?>? parseStoredConnection(String raw) {
+    final value = jsonDecode(raw);
+    if (!reconfirmationKeys(value, {
+          'v', 'connection_id', 'dataset_key', 'writer_epoch',
+          'project_namespace', 'connection_secret',
+        }) ||
+        value is! Map<String, Object?> ||
+        value['v'] != 1 ||
+        value['connection_id'] is! String ||
+        value['dataset_key'] is! String ||
+        value['writer_epoch'] is! int ||
+        value['project_namespace'] is! String ||
+        value['connection_secret'] is! String ||
+        (value['connection_secret'] as String).trim().isEmpty) {
+      return null;
+    }
+    return value;
+  }
+
+  /// Validate the writer's stored session without restoring or refreshing it.
+  /// An expired access token with a retained refresh token is an active session.
+  static bool storedSessionNeedsReauthentication(String raw) {
+    final value = jsonDecode(raw);
+    final session = _StoredSession.decode(raw);
+    if (value is! Map<String, Object?> ||
+        session == null ||
+        value['v'] is! int ||
+        value['v'] != 1 ||
+        session.userId.isEmpty ||
+        value['expires_at'] is! int ||
+        (value['expires_at'] as int) < 0 ||
+        value['access_token'] is! String ||
+        value['refresh_token'] is! String ||
+        value['display_name'] is! String ||
+        value['has_email'] is! bool ||
+        !value.containsKey('connected_at') ||
+        (value['connected_at'] != null && session.connectedAt == null)) {
+      throw const FormatException('sharing_restart_session');
+    }
+    return switch (value['state']) {
+      'active' when session.isActive && session.accessToken.isNotEmpty &&
+          (value['expires_at'] as int) > 0 => false,
+      'reauth_required' when session.accessToken.isEmpty &&
+          session.refreshToken.isEmpty && value['expires_at'] == 0 => true,
+      _ => throw const FormatException('sharing_restart_session_state'),
+    };
+  }
+
+  static bool isConsumedCallbackFingerprint(String raw) =>
+      RegExp(r'^[0-9a-f]{64}$').hasMatch(raw);
+
   Future<({
     LegacyOwnerLogin login, String connectionId, String dataset, int epoch,
     String project, String storageDigest, String? consentGrant,
@@ -1535,20 +1587,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         (consent['consent_state'] == 'active' ||
             (!consent.containsKey('consent_state') && g1 is Map &&
                 g1['member'] == login.member && g1['seeded'] != true));
-    final connection = jsonDecode(raw);
-    if (!reconfirmationKeys(connection, {
-      'v', 'connection_id', 'dataset_key', 'writer_epoch',
-      'project_namespace', 'connection_secret',
-    }) || connection is! Map ||
-        connection['v'] != 1 ||
-        connection['connection_id'] is! String ||
-        connection['dataset_key'] is! String ||
-        connection['writer_epoch'] is! int ||
-        connection['project_namespace'] is! String ||
-        connection['connection_secret'] is! String ||
-        (connection['connection_secret'] as String).trim().isEmpty) {
-      return null;
-    }
+    final connection = parseStoredConnection(raw);
+    if (connection == null) return null;
     return (
       login: login, connectionId: connection['connection_id'] as String,
       dataset: connection['dataset_key'] as String,
@@ -3642,6 +3682,24 @@ enum KakaoUnlinkStage {
 /// 끊김 확인 칸의 내용. 한 세션(userId + loginInstance)에 묶인다.
 /// 토큰을 담으므로 로그·문자열로 내보내지 않는다(`toString` 을 두지 않는다).
 class KakaoUnlinkProbe {
+  static KakaoUnlinkStage readStoredStage(String raw) {
+    final value = jsonDecode(raw);
+    final probe = _decode(raw);
+    if (probe == null ||
+        value is! Map<String, Object?> ||
+        value['v'] is! int ||
+        value.keys.any((key) =>
+            !const {'v', 'user_id', 'login_instance', 'access_token', 'stage'}
+                .contains(key)) ||
+        (value.containsKey('login_instance') &&
+            (probe.loginInstance == null || probe.loginInstance!.isEmpty)) ||
+        (probe.stage != KakaoUnlinkStage.ask &&
+            value.containsKey('access_token'))) {
+      throw const FormatException('sharing_restart_unlink');
+    }
+    return probe.stage;
+  }
+
   const KakaoUnlinkProbe._({
     required this.userId,
     required this.loginInstance,

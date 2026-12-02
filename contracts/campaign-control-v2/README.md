@@ -183,6 +183,8 @@ result. Existing community_work.finish only accepts matching typed completion be
 worker outcome/engine teardown; unused control makes no v2/get/attach call. No bool/
 void-close proof, native body CAS, HMAC resource proof or broad observer returns.
 
+The Android F7 extension is defined in [SHARING-RESTART-HISTORY-V4.md](SHARING-RESTART-HISTORY-V4.md).
+
 Every scenario now declares executor/executionOwner and caseId. EXECUTORS.md lists
 all original23 assignments and new lifecycle24–29. Run and report **only the role's
 complete assignment**. Dart owns actual Dart/native integration, with Kotlin host

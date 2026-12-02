@@ -2,6 +2,7 @@ package com.fentanest.community_attestation
 
 import com.fentanest.app_file_storage.RestartVerdict
 import com.fentanest.app_file_storage.SharedHistoryCandidate
+import org.json.JSONArray
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -9,6 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import java.io.File
+import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28], manifest = Config.NONE)
@@ -78,4 +80,25 @@ class SharedHistoryRestartCandidateTest {
             (answer.candidate as SharedHistoryCandidate.AbsentFamily).kind,
         )
     }
+
+    @Test fun unpinnedRetentionGapKeepsOrdinaryD370OpeningAheadOfRestart() =
+        RestartControlPortTest.World().use { world ->
+            val logs = File(world.root, "work_logs").apply { mkdir() }
+            File(logs, "state.json").writeText(obj(
+                "format_version" to 2, "install_id" to UUID.randomUUID().toString(),
+                "store_generation" to UUID.randomUUID().toString(),
+                "execution_high_water" to 0, "active" to obj(), "current" to obj(),
+                "streams" to obj(UUID.randomUUID().toString() to obj(
+                    "owner" to "unbound", "ack_seq" to 0, "last_seq" to 1,
+                    "gaps" to JSONArray(listOf(obj("from_seq" to 1, "to_seq" to 1, "reason" to "retention"))),
+                )),
+            ).toString())
+            assertFalse(world.pin().exists())
+            val read = world.candidate()
+            assertEquals("control_family_lost", read.original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, read.candidate)
+            assertFalse(world.control.exists())
+            world.get()
+            assertTrue(world.control.exists())
+        }
 }

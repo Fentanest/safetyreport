@@ -25,6 +25,59 @@ class ConsentHistory {
   final CommunityStore store;
   final FlutterSecureStorage storage;
   static String key(String account) => 'community_consent_history_v1:$account';
+  static bool storedWithdrawalPending(String raw) {
+    final row = jsonDecode(raw);
+    if (row is! Map<String, Object?> ||
+        row.isEmpty ||
+        ['local_revoke', 'suspended', 'accepted_explicitly', 'catchup_lineage_changed']
+            .any((key) => row.containsKey(key) && row[key] is! bool) ||
+        ['result', 'consent_state', 'grant_id', 'catchup_grant'].any(
+          (key) => row[key] != null &&
+              (row[key] is! String || (row[key] as String).isEmpty),
+        )) {
+      throw const FormatException('sharing_restart_consent');
+    }
+    final transitions = row['transitions'];
+    if (transitions != null &&
+        (transitions is! List ||
+            transitions.any((entry) =>
+                entry is! Map ||
+                entry['state'] is! String ||
+                entry['source'] is! String ||
+                entry['at'] is! String ||
+                DateTime.tryParse(entry['at'] as String) == null))) {
+      throw const FormatException('sharing_restart_consent_history');
+    }
+    final reset = row['reset_completed_at'];
+    final resetAt = reset is String ? DateTime.tryParse(reset) : null;
+    if (reset != null && resetAt == null) {
+      throw const FormatException('sharing_restart_consent_reset');
+    }
+    final verified = row['last_g1'];
+    if (verified != null &&
+        (verified is! Map ||
+            verified['at'] is! int ||
+            (verified['at'] as int) < 0 ||
+            verified['member'] is! String ||
+            (verified['dataset'] != null && verified['dataset'] is! String))) {
+      throw const FormatException('sharing_restart_consent_confirmation');
+    }
+    final lastSuccess = row['last_success_at'];
+    if (lastSuccess != null && (lastSuccess is! int || lastSuccess < 0)) {
+      throw const FormatException('sharing_restart_consent_confirmation');
+    }
+    if (!row.containsKey('result') && !row.containsKey('local_revoke') &&
+        !row.containsKey('last_g1') && reset == null &&
+        !row.containsKey('accepted_explicitly')) {
+      throw const FormatException('sharing_restart_consent_history');
+    }
+    if (row['result'] == 'revoke_pending') return true;
+    if (row['local_revoke'] != true) return false;
+    if (resetAt == null) return true;
+    return transitions is List && transitions.any((entry) =>
+        DateTime.parse((entry as Map)['at'] as String).isAfter(resetAt));
+  }
+
   Future<Map<String, Object?>?> latest(String account) async {
     final raw = await storage.read(key: key(account));
     if (raw == null) return null;

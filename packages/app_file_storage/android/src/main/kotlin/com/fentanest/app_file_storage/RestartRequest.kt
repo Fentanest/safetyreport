@@ -68,18 +68,31 @@ internal object RestartRequest {
         }
     } catch (_: Exception) { Read.Unreadable }
 
+    /** Compare and install under OWNER's request/publication monitor. */
+    fun installInitial(context: Context, bytes: ByteArray): String {
+        val next = checkNotNull(parseRecord(bytes))
+        check(next.state == "requested" && next.failedStarts == 0L)
+        when (val current = read(context)) {
+            Read.Unreadable -> return "unreadable"
+            is Read.Present -> if (current.state == "requested") return "already_requested"
+            Read.Absent -> Unit
+        }
+        write(context, bytes, next)
+        return "installed"
+    }
+
     /** Called with OWNER's request/publication monitor held. This slot is outside the move inventory. */
-    fun writeV2(context: Context, bytes: ByteArray, current: Record?) {
+    fun writeV2(context: Context, bytes: ByteArray, current: Record) {
         val next = checkNotNull(parseRecord(bytes))
         require(next.sourceRef != null)
-        if (current == null) {
-            check(next.state == "requested" && next.failedStarts == 0L)
-        } else {
-            check(current.state == "requested" && current.id == next.id &&
-                current.sourceRef == next.sourceRef && current.requestedAtSec == next.requestedAtSec)
-            if (next.state == "requested") check(next.failedStarts == current.failedStarts + 1)
-            else check(next.failedStarts == current.failedStarts)
-        }
+        check(current.state == "requested" && current.id == next.id &&
+            current.sourceRef == next.sourceRef && current.requestedAtSec == next.requestedAtSec)
+        if (next.state == "requested") check(next.failedStarts == current.failedStarts + 1)
+        else check(next.failedStarts == current.failedStarts)
+        write(context, bytes, next)
+    }
+
+    private fun write(context: Context, bytes: ByteArray, next: Record) {
         val root = context.applicationContext.noBackupFilesDir.canonicalFile
         val dir = File(root, DIRECTORY)
         check(!StoragePaths.isLink(dir))

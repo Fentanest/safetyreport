@@ -2,12 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../community/attestation/session_contract.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/capture/capture_retry_store.dart';
+import '../community/client_notice.dart';
 import '../community/community_store.dart' show communityStoreSchemaVersion;
+import '../community/consent_history.dart';
+import '../community/diagnostics/diagnostics_delivery.dart';
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/upload/share_full_sync_job.dart';
 import '../community/upload/share_job_progress.dart';
@@ -18,6 +22,7 @@ import '../community/v3/legacy_outbox.dart';
 import '../community/v3/metadata.dart';
 import '../community/v3/persistence.dart';
 import '../community/v3/recovery_frozen_snapshot.dart';
+import 'community_auth_service.dart';
 
 enum SharedUploadObligations { idle, outstanding, unknown }
 
@@ -27,8 +32,12 @@ Future<SharedUploadObligations> readSharedUploadObligations(
   String? snapshotPath,
   FlutterSecureStorage secure, {
   String? captureRetryPath,
+  SharedPreferences? prefs,
 }) async {
   try {
+    final pendingHealth = prefs == null
+        ? const <String, String>{}
+        : await _readPendingHealth(prefs);
     final before = await secure.readAll();
     final secureSlots = await readRecoveryFrozenSecureReadSet(storage: secure);
     if (!secureSlots.matchesInventory(before)) {
@@ -53,8 +62,9 @@ Future<SharedUploadObligations> readSharedUploadObligations(
       }
     }
     final after = await secure.readAll();
-    if (before.length != after.length ||
-        before.entries.any((e) => after[e.key] != e.value)) {
+    if (!_sameInventory(before, after) ||
+        (prefs != null &&
+            !_sameInventory(pendingHealth, await _readPendingHealth(prefs)))) {
       return SharedUploadObligations.unknown;
     }
     final capture =
@@ -64,12 +74,35 @@ Future<SharedUploadObligations> readSharedUploadObligations(
             )).isEmpty
         ? SharedUploadObligations.idle
         : SharedUploadObligations.outstanding;
-    return _combine(capture, _combine(secureResult, sqlResult));
+    final diagnostics = pendingHealth.isEmpty
+        ? SharedUploadObligations.idle
+        : SharedUploadObligations.outstanding;
+    return _combine(diagnostics, _combine(capture, _combine(secureResult, sqlResult)));
   } on Exception {
     return SharedUploadObligations.unknown;
   } on TypeError {
     return SharedUploadObligations.unknown;
   }
+}
+
+bool _sameInventory(Map<String, Object?> before, Map<String, Object?> after) =>
+    before.length == after.length &&
+    before.entries.every((entry) => after[entry.key] == entry.value);
+
+Future<Map<String, String>> _readPendingHealth(SharedPreferences prefs) async {
+  await prefs.reload();
+  final pending = <String, String>{};
+  for (final key in prefs.getKeys()) {
+    if (!key.startsWith(diagnosticsHealthPendingPrefix)) continue;
+    final owner = key.substring(diagnosticsHealthPendingPrefix.length);
+    final raw = prefs.get(diagnosticsHealthPendingKey(owner));
+    if (raw is! String || raw.length > 1024 * 1024) {
+      throw const FormatException('shared_history_diagnostics');
+    }
+    parsePendingDiagnosticsHealth(raw, owner);
+    pending[key] = raw;
+  }
+  return pending;
 }
 
 SharedUploadObligations _combine(
@@ -99,6 +132,12 @@ Map<String, Object?> _object(Object? text) {
 }
 
 bool _text(Object? value) => value is String && value.isNotEmpty;
+final _digest = RegExp(r'^[0-9a-f]{64}$');
+final _keyPrefix = RegExp(r'^[0-9a-f]{24}$');
+final _project = RegExp(r'^[0-9a-f]{16}$');
+final _fingerprint = RegExp(r'^[0-9a-f]{32}$');
+final _connectionId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
+final _resendVersion = RegExp(r'^\d{4}-\d{2}-\d{2}\.\d+\|mobile-parser-\d+$');
 
 SharedUploadObligations _secureObligations(Map<String, String> secure) {
   var result = SharedUploadObligations.idle;
@@ -136,16 +175,32 @@ SharedUploadObligations _secureObligations(Map<String, String> secure) {
       case 'community_pending_login_v1':
         _object(entry.value);
         result = SharedUploadObligations.outstanding;
-      case 'community_session_v1':
+      case CommunityAuthService.sessionKey:
+        if (CommunityAuthService.storedSessionNeedsReauthentication(entry.value)) {
+          result = SharedUploadObligations.outstanding;
+        }
       case 'community_connection_v1':
-      case 'community_consumed_callback_v1':
-        if (_object(entry.value).isEmpty) {
+        final connection = CommunityAuthService.parseStoredConnection(entry.value);
+        if (connection == null ||
+            connection['v'] is! int ||
+            !_connectionId.hasMatch(connection['connection_id'] as String) ||
+            !_digest.hasMatch(connection['dataset_key'] as String) ||
+            !_project.hasMatch(connection['project_namespace'] as String) ||
+            (connection['writer_epoch'] as int) <= 0) {
           return SharedUploadObligations.unknown;
+        }
+      case CommunityAuthService.consumedCallbackKey:
+        if (!CommunityAuthService.isConsumedCallbackFingerprint(entry.value)) {
+          return SharedUploadObligations.unknown;
+        }
+      case CommunityAuthService.kakaoUnlinkProbeKey:
+        if (KakaoUnlinkProbe.readStoredStage(entry.value) != KakaoUnlinkStage.notice) {
+          result = SharedUploadObligations.outstanding;
         }
       default:
         if (key.startsWith('community_consent_history_v1:')) {
-          if (_object(entry.value).isEmpty) {
-            return SharedUploadObligations.unknown;
+          if (ConsentHistory.storedWithdrawalPending(entry.value)) {
+            result = SharedUploadObligations.outstanding;
           }
         } else if (key.startsWith('community_v3_session_wait_') ||
             key.startsWith('community_v3_session_rejected_')) {
@@ -205,6 +260,7 @@ class _Snapshot {
   final _settledJournal = <String, List<Map<String, Object?>>>{};
   final _terminalEvents = <(String, String)>{};
   final _closedJournal = <String>{};
+  final _rebuilds = <String, bool>{};
 
   Future<SharedUploadObligations> read() async {
     _tables = {
@@ -250,12 +306,68 @@ class _Snapshot {
       _outstanding();
     }
     if (authority?.ownerId case final owner?) _transportAccounts.add(owner);
+    await _readManifest();
+    await _readUploadControl();
     await _transport();
     await _journalAndRuns();
     await _jobs();
     await _backfill();
     _checkBudget();
     return _result;
+  }
+
+  Future<void> _readManifest() async {
+    final scope = _meta['manifest_scope'];
+    if (scope != null) {
+      final parts = scope.split(':');
+      final epoch = parts.length == 2 ? int.tryParse(parts[1]) : null;
+      if (epoch == null || epoch <= 0 || parts[1] != '$epoch' ||
+          !_digest.hasMatch(parts[0])) {
+        throw const FormatException('shared_history_manifest_scope');
+      }
+      for (final row in await _rows('context', ['state', 'dataset_key', 'writer_epoch'])) {
+        if (row['state'] == 'active' &&
+            (row['dataset_key'] != parts[0] || row['writer_epoch'] != epoch)) {
+          throw const FormatException('shared_history_manifest_context');
+        }
+      }
+    }
+    for (final row in await _rows('server_completed', ['dataset_key','key_prefix','fetched_at'])) {
+      if (!_digest.hasMatch(_requiredText(row['dataset_key'])) ||
+          !_keyPrefix.hasMatch(_requiredText(row['key_prefix'])) ||
+          !_finishedTime(row['fetched_at'])) {
+        throw const FormatException('shared_history_manifest_row');
+      }
+    }
+  }
+
+  Future<void> _readUploadControl() async {
+    for (final row in await _rows('upload_control', [
+      'scope', 'state', 'next_attempt_at', 'consecutive_failures',
+      'last_error_code', 'updated_at',
+    ])) {
+      _requiredText(row['scope']);
+      final failures = row['consecutive_failures'];
+      final error = row['last_error_code'];
+      final next = row['next_attempt_at'];
+      if (!_finishedTime(row['updated_at']) ||
+          failures is! int || failures < 0 ||
+          (error != null && !_text(error))) {
+        throw const FormatException('shared_history_upload_control');
+      }
+      switch (row['state']) {
+        case 'ready' when failures == 0 && next == null && error == null:
+          break;
+        // Cooling down is history. The outbox, runs and share job readers
+        // below separately require that every follow-up obligation is settled.
+        case 'cooling_down' when failures > 0 && _finishedTime(next):
+          break;
+        case 'probing' when failures > 0 && _finishedTime(next):
+          _outstanding();
+        default:
+          throw const FormatException('shared_history_upload_control_state');
+      }
+    }
   }
 
   void _checkBudget() {
@@ -386,6 +498,15 @@ class _Snapshot {
             'offline',
             'failed',
             'deferred',
+            'sent',
+            'no_pending',
+            'not_due',
+            'cooldown',
+            'busy_other_run',
+            'needs_auth',
+            'needs_consent',
+            'blocked_gate',
+            'more_pending',
           }.contains(result) ||
           (finished != null && !_finishedTime(finished)) ||
           (result == 'running' && finished != null)) {
@@ -411,26 +532,24 @@ class _Snapshot {
       }
       _outstanding();
     }
-    final finishedRebuilds = <String>{};
     for (final row in await _rows('rebuild_jobs', [
       'run_id',
       'state',
       'completed_at',
     ])) {
       final id = _requiredText(row['run_id']);
-      if (const {
-            'completed',
-            'completed_with_gaps',
-            'abandoned',
-          }.contains(row['state']) &&
-          _finishedTime(row['completed_at'])) {
-        finishedRebuilds.add(id);
-      } else {
-        _outstanding();
-      }
+      final finished = const {'completed', 'completed_with_gaps', 'abandoned'}
+              .contains(row['state']) &&
+          _finishedTime(row['completed_at']);
+      _rebuilds[id] = finished;
+      if (!finished) _outstanding();
     }
     for (final row in await _rows('rebuild_items', ['run_id', 'state'])) {
-      if (!finishedRebuilds.contains(row['run_id']) ||
+      final finished = _rebuilds[_requiredText(row['run_id'])];
+      if (finished == null) {
+        throw const FormatException('shared_history_rebuild_orphan');
+      }
+      if (!finished ||
           !const {'fetched', 'failed_permanent'}.contains(row['state'])) {
         _outstanding();
       }
@@ -441,6 +560,31 @@ class _Snapshot {
     ])).isNotEmpty) {
       _outstanding();
     }
+  }
+
+  void _readV3Status(String owner, String raw) {
+    final row = _object(raw);
+    final context = row['context'];
+    final counts = row['counts'];
+    if (!_fingerprint.hasMatch(owner) ||
+        context is! Map ||
+        context['contributor_fingerprint'] != owner ||
+        !_digest.hasMatch(_requiredText(context['dataset_key'])) ||
+        !_connectionId.hasMatch(_requiredText(context['connection_id'])) ||
+        !_text(context['consent_grant_id']) ||
+        context['writer_epoch'] is! int ||
+        (context['writer_epoch'] as int) <= 0 ||
+        counts is! Map ||
+        !const {'acked', 'published', 'waiting', 'blocked', 'not_public'}
+            .every(counts.containsKey) ||
+        counts.values.any((value) => value is! int || value < 0) ||
+        ['acked_at', 'next_retry_at'].any(
+          (key) => row[key] != null && !_finishedTime(row[key]),
+        )) {
+      throw const FormatException('shared_history_v3_status');
+    }
+    // These counts are telemetry. Actual queued receipts and uploads were
+    // checked independently, even if this cache still says they were waiting.
   }
 
   bool _hasJournalCompletion(String journalId, Map<String, Object?> row) =>
@@ -934,6 +1078,60 @@ class _Snapshot {
         if (_object(value).isEmpty) {
           throw const FormatException('shared_history_ingest_cache');
         }
+      } else if (key == 'client_notice') {
+        if (!ClientNotice.valid(_object(value))) {
+          throw const FormatException('shared_history_client_notice');
+        }
+      } else if (key == 'client_notice_shown') {
+        if (_object(value).entries.any((entry) =>
+            !_digest.hasMatch(entry.key) || entry.value is! int ||
+            (entry.value as int) < 0)) {
+          throw const FormatException('shared_history_client_notice_shown');
+        }
+      } else if (key == 'client_upgrade_required') {
+        if (value != 'true' &&
+            !RegExp(r'^[0-9]+(?:\.[0-9]+){2}(?:[+-][0-9A-Za-z.-]+)?$').hasMatch(value)) {
+          throw const FormatException('shared_history_client_upgrade');
+        }
+        _outstanding();
+      } else if (key.startsWith('v3_status:')) {
+        _readV3Status(key.substring('v3_status:'.length), value);
+      } else if (key == 'fine_estimate_resend_done' ||
+          key == 'fine_estimate_resend_cursor_version') {
+        if (!_resendVersion.hasMatch(value)) {
+          throw const FormatException('shared_history_fine_resend_version');
+        }
+        if (key == 'fine_estimate_resend_cursor_version' &&
+            _meta['fine_estimate_resend_done'] != value) {
+          _outstanding();
+        }
+      } else if (key == 'fine_estimate_resend_cursor') {
+        if (!_resendVersion.hasMatch(_meta['fine_estimate_resend_cursor_version'] ?? '')) {
+          throw const FormatException('shared_history_fine_resend_scope');
+        }
+      } else if (key.startsWith('rebuild_guide_ack:')) {
+        final scope = key.substring('rebuild_guide_ack:'.length).split('|');
+        if (scope.length != 3 || scope.first.isEmpty ||
+            !_connectionId.hasMatch(scope[1]) || !_finishedTime(value)) {
+          throw const FormatException('shared_history_rebuild_guide');
+        }
+      } else if (key.startsWith('rebuild_offered_gaps:')) {
+        final run = key.substring('rebuild_offered_gaps:'.length);
+        final gaps = jsonDecode(value);
+        if (!_rebuilds.containsKey(run) || gaps is! List ||
+            gaps.any((id) => !_text(id)) || gaps.toSet().length != gaps.length) {
+          throw const FormatException('shared_history_rebuild_gaps');
+        }
+        if (_rebuilds[run] != true) _outstanding();
+      } else if (key.startsWith('rebuild_shared_pending_v1:')) {
+        final run = key.substring('rebuild_shared_pending_v1:'.length);
+        final marker = _object(value);
+        if (!_rebuilds.containsKey(run) || marker['run_id'] != run ||
+            !_text(marker['local_dataset_id']) || marker['state'] != 'pending' ||
+            !_finishedTime(marker['updated_at'])) {
+          throw const FormatException('shared_history_rebuild_pending');
+        }
+        _outstanding();
       } else if (!const {
         'db_incarnation',
         'schema_version',
@@ -953,7 +1151,7 @@ class _Snapshot {
         'progress_report.last',
         'progress_report.maintenance',
         'progress_report.result',
-        'client_notice',
+        'manifest_scope',
       }.contains(key)) {
         throw const FormatException('shared_history_meta_namespace');
       }

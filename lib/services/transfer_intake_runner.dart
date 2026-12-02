@@ -356,11 +356,7 @@ class TransferIntakeRunner {
   }
 
   Future<TransferEvidence> _readEvidence(SharedPreferences prefs) async {
-    await prefs.reload();
-    final keys =
-        prefs.getKeys().any((k) => _matches(k, transferSharedPrefsKeys))
-        ? TransferRead.present
-        : TransferRead.absent;
+    final keys = await readSharedPrefsEvidence(prefs);
     final evidence = await _evidenceFrom(
       await _transfer(TransferChannel.evidence, {
         'sharedFiles': transferSharedFiles,
@@ -369,6 +365,13 @@ class TransferIntakeRunner {
     );
     if (evidence == null) throw const FormatException('transferEvidence');
     return evidence;
+  }
+
+  static Future<TransferRead> readSharedPrefsEvidence(SharedPreferences prefs) async {
+    await prefs.reload();
+    return prefs.getKeys().any((key) => _matches(key, transferSharedPrefsKeys))
+        ? TransferRead.present
+        : TransferRead.absent;
   }
 
   /// D274 §2.3 ①~⑥ (v4.3 F-1: claim BEFORE the re-judgment). Nothing moves unless the re-judgment applies.
@@ -566,7 +569,7 @@ class TransferIntakeRunner {
       communityFileKey: 'databases/$communityStoreFileName',
     );
     if (decision is TransferUnresolved ||
-        evidence.personalAccountChange == TransferRead.unreadable ||
+        sharedHistoryTransferReadFailed(evidence) ||
         facts.officialScopePending == TransferRead.unreadable ||
         facts.deletionPending == TransferRead.unreadable) {
       throw const FormatException('shared_history_transfer_unreadable');
@@ -605,6 +608,7 @@ class TransferIntakeRunner {
                 read.snapshotPath,
                 _secure,
                 captureRetryPath: read.captureRetryPath,
+                prefs: prefs,
               ));
       switch (activity) {
         case SharedUploadObligations.unknown:

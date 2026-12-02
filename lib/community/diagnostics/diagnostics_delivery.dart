@@ -14,6 +14,26 @@ import '../community_store.dart' show newUuidV4;
 import '../v3/run_identity.dart'
     show healthAttemptIdFromCorr, v3CorrelationPrefsKey;
 
+const diagnosticsHealthPendingPrefix = 'diagnostics_health_pending:';
+String diagnosticsHealthPendingKey(String owner) => 'diagnostics_health_pending:$owner';
+
+Map<String, dynamic> parsePendingDiagnosticsHealth(String raw, String owner) {
+  final body = jsonDecode(raw);
+  if (body is! Map<String, dynamic> ||
+      body['contract_version'] is! int ||
+      body['contract_version'] != 1 ||
+      body['kind'] != 'health' ||
+      owner.isEmpty ||
+      body['owner_user_id'] != owner ||
+      body['report_id'] is! String ||
+      (body['report_id'] as String).isEmpty ||
+      body['observed_at_client'] is! String ||
+      DateTime.tryParse(body['observed_at_client'] as String) == null) {
+    throw const FormatException('diagnostics_health_pending');
+  }
+  return body;
+}
+
 abstract class DiagnosticsQueue {
   Future<bool> claim(String owner, String lease);
   Future<void> release(String owner, String lease);
@@ -314,7 +334,7 @@ class DiagnosticsDelivery {
     final saved = _prefs.getString(key);
     Map<String, dynamic> body;
     if (saved != null) {
-      body = (jsonDecode(saved) as Map).cast<String, dynamic>();
+      body = parsePendingDiagnosticsHealth(saved, initial.owner);
     } else {
       final info = await device();
       Map<String, Object?> work = const {};

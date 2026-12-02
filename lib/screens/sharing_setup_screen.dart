@@ -207,7 +207,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     try {
       if (await SharingSetupRestartNotice.ask(context) == true && current()) {
         await _restart.confirmSharedHistory(offer, current: current);
-        if (current()) setState(() => _restartOffer = null);
+        if (current()) {
+          if (_restart.state.value == null) {
+            await _evaluateRestart();
+          } else {
+            setState(() => _restartOffer = null);
+          }
+        }
       }
     } finally {
       if (mounted) setState(() => _restartConfirming = false);

@@ -1035,13 +1035,22 @@ object TransferQuarantine {
             val next = checkNotNull(RestartRequest.parseRecord(bytes))
             val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily ?: return@synchronized false
             val capture = captureFor(captureId, engine)
-            if (currentHistoryRequest(context)?.state == "requested" ||
-                next.sourceRef != capture.fingerprint.sourceRef ||
+            if (next.sourceRef != capture.fingerprint.sourceRef ||
                 historyFingerprint(context, candidate) != capture.fingerprint) return@synchronized false
-            RestartRequest.writeV2(context, bytes, null)
-            true
+            when (RestartRequest.installInitial(context, bytes)) {
+                "installed" -> true
+                "already_requested" -> false
+                else -> throw IllegalStateException("restart_request_unreadable")
+            }
         }
     }
+
+    private fun confirmRestart(context: Context, bytes: ByteArray, engine: Any?, attached: () -> Boolean): String =
+        synchronized(lock) {
+            check(engine != null && attached() && !processFence)
+            check(checkNotNull(RestartRequest.parseRecord(bytes)).sourceRef == null)
+            RestartRequest.installInitial(context, bytes)
+        }
 
     private fun beginHistory(
         context: Context, id: String, captureId: String, engine: Any?, attached: () -> Boolean,
@@ -1365,6 +1374,7 @@ object TransferQuarantine {
     )
 
     val sharedHistoryArgumentKeys: Map<String, Set<String>> = mapOf(
+        "transferRestartConfirm" to setOf("request"),
         "transferRestartInspectHistory" to emptySet(),
         "transferRestartReleaseHistory" to setOf("captureId"),
         "transferRestartConfirmHistory" to setOf("captureId", "request"),
@@ -1397,6 +1407,7 @@ object TransferQuarantine {
             "transferEvidence" -> plain(evidence(context, texts("sharedFiles"), engine))
             "transferRestartEligibility" -> RestartControl.eligibility(context).wire()
             "transferRestartClaim" -> { RestartControl.claimColdOwner(context); null }
+            "transferRestartConfirm" -> confirmRestart(context, text("request").toByteArray(), engine, isAttached)
             "transferRestartInspectHistory" -> inspectSharedHistory(context, engine, isAttached)
             "transferRestartReleaseHistory" -> { releaseHistory(text("captureId"), engine); null }
             "transferRestartConfirmHistory" -> confirmHistory(context, text("captureId"), text("request").toByteArray(), engine, isAttached)

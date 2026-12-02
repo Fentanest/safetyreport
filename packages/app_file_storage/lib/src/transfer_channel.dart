@@ -17,6 +17,7 @@ abstract final class TransferChannel {
   /// D274 user-confirmed sharing restart (design §5.2 I0-4).
   static const restartEligibility = 'transferRestartEligibility';
   static const restartClaim = 'transferRestartClaim';
+  static const restartConfirm = 'transferRestartConfirm';
   static const restartBegin = 'transferRestartBegin';
   static const restartInspectHistory = 'transferRestartInspectHistory';
   static const restartReleaseHistory = 'transferRestartReleaseHistory';
@@ -50,6 +51,7 @@ abstract final class TransferChannel {
 
   /// D251 V4 has its own typed request and source capture protocol.
   static const Map<String, Set<String>> sharedHistoryArgumentKeys = {
+    restartConfirm: {'request'},
     restartInspectHistory: {},
     restartReleaseHistory: {'captureId'},
     restartConfirmHistory: {'captureId', 'request'},

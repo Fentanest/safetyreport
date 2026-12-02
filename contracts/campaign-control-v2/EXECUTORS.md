@@ -317,7 +317,7 @@ source/native evidence must kill listed supplement mutations;assets alone NOT_RU
 
 ## F7 D251 V4 sharing setup
 
-The additional Android executor is described by `sharing-restart-history-golden.json`.
+The additional Android executor is defined in [the V4 F7 appendix](SHARING-RESTART-HISTORY-V4.md) and described by `sharing-restart-history-golden.json`.
 The existing general evaluator and case 61 retain their original five-target contract.
 The sharing setup executor first verifies the extra native evidence and the read-only
 all-scope upload obligations. It records the v2 request after explicit confirmation and

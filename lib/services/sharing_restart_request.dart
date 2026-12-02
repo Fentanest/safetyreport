@@ -11,7 +11,8 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:app_file_storage/app_file_storage.dart' show PrivateFiles;
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseStorage, PrivateFiles, TransferChannel;
 import 'package:path/path.dart' as p;
 
 import '../community/creation_scope_record.dart';
@@ -318,6 +319,8 @@ final class RestartRequestUnreadable extends SharingRestartRequestRead {
   final String reason;
 }
 
+enum InitialRestartInstall { installed, alreadyRequested, unreadable }
+
 final class SharingRestartRequestStore {
   SharingRestartRequestStore({String? noBackupRoot}) : _root = noBackupRoot;
 
@@ -384,5 +387,35 @@ final class SharingRestartRequestStore {
   /// 원자 교체로 쓴다. 실패는 그대로 던진다(호출자는 "확인됨"으로 다루지 않는다).
   Future<void> write(SharingRestartRecord record) async {
     await PrivateFiles.writeText(await file(), jsonEncode(record.toWire()));
+  }
+
+  /// Both formats compare and install their first request in the OWNER.
+  Future<InitialRestartInstall> installLegacy(SharingRestartRecord record) async {
+    if (record.sourceRef != null ||
+        record.state != SharingRestartRequestState.requested ||
+        record.failedStarts != 0) {
+      throw const FormatException('sharing_restart_initial_request');
+    }
+    if (_root != null && !DatabaseStorage.platform.coordinated) {
+      // An explicitly supplied path is used by file-only host tests.
+      final old = await read();
+      if (old is RestartRequestUnreadable) return InitialRestartInstall.unreadable;
+      if (old is RestartRequestPresent &&
+          old.record.state == SharingRestartRequestState.requested) {
+        return InitialRestartInstall.alreadyRequested;
+      }
+      await write(record);
+      return InitialRestartInstall.installed;
+    }
+    const method = TransferChannel.restartConfirm;
+    final reply = await DatabaseStorage.channel.invokeMethod<String>(method,
+      TransferChannel.arguments(method, {'request': jsonEncode(record.toWire())}),
+    );
+    return switch (reply) {
+      'installed' => InitialRestartInstall.installed,
+      'already_requested' => InitialRestartInstall.alreadyRequested,
+      'unreadable' => InitialRestartInstall.unreadable,
+      _ => throw const FormatException('sharing_restart_initial_reply'),
+    };
   }
 }
