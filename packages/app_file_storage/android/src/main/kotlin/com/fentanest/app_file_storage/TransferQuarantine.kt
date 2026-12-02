@@ -57,6 +57,7 @@ object TransferQuarantine {
     private val transferRoutes = setOf("decisiveAbsent", "cRowNeverBound")
     const val ROUTE_USER_RESTART = "userRestart"
     private const val HISTORY_RESTART = "user_confirmed_shared_control_history_restart"
+    @Volatile internal var historyStepForTest: ((String) -> Unit)? = null
     private fun reasonFor(route: String) = if (route == ROUTE_USER_RESTART) "user_confirmed_restart" else "transferred_in_T2"
 
     /* userRestart only: the exact no_backup names it may record and move (design §2.2). Each pattern is the name
@@ -746,6 +747,7 @@ object TransferQuarantine {
         AndroidStateIo.rename(tmp, File(dir, GENESIS))
         AndroidStateIo.syncDirectory(dir)
         check(readGenesisIn(dir, id) == state) { "restart_genesis_write" }
+        historyStepForTest?.invoke("genesis_${state.wire}")
     }
 
     /** The genesis record of the user restart [id]: NONE (no record), STARTED or CONSUMED. Read failure throws. */
@@ -1192,6 +1194,7 @@ object TransferQuarantine {
         if (sourceRef == null) syncDir(root) else {
             AndroidStateIo.syncDirectory(root)
             AndroidStateIo.syncDirectory(root.parentFile!!)
+            historyStepForTest?.invoke("manifest_directory_synced")
         }
         return parse(File(dir, "manifest.json").readText(), id)
     }
@@ -1274,11 +1277,18 @@ object TransferQuarantine {
             check(target.isFile && sha256(target) == recorded && incoming == recorded) { "quarantine_keys" }
             return@synchronized
         }
+        val history = manifest.getString("reason") == HISTORY_RESTART
         val tmp = File(dir, "keys.json.tmp")
         RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(keys); raf.fd.sync() }
+        if (history) historyStepForTest?.invoke("keys_file_synced")
         check(tmp.renameTo(target))
-        if (manifest.getString("reason") == HISTORY_RESTART) AndroidStateIo.syncDirectory(dir) else syncDir(dir)
+        if (history) {
+            historyStepForTest?.invoke("keys_renamed")
+            AndroidStateIo.syncDirectory(dir)
+            historyStepForTest?.invoke("keys_directory_synced")
+        } else syncDir(dir)
         writeManifest(dir, manifest.put("state", "keysRecorded").put("keys", JSONObject().put("file", "keys.json").put("sha256", sha256(target))))
+        if (history) historyStepForTest?.invoke("keys_recorded")
     }
 
     /** Review F6 P3-C: the keys record is format 2 ONLY — prefs values (already plaintext app files) and, for secure

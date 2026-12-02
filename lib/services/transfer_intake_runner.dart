@@ -12,7 +12,7 @@ import 'package:app_file_storage/app_file_storage.dart'
     show DatabaseStorage, PrivateFiles, TransferChannel;
 
 import 'dart:convert';
-import 'dart:io' show Platform;
+import 'dart:io' show Directory, Platform;
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -505,7 +505,14 @@ class TransferIntakeRunner {
       final target = await CreationScopeRecord.canonicalize(
         await _communityPath(),
       );
-      final slot = await CreationScopeRecord.fileFor(target);
+      // The framework can spell its trusted no-backup root through an alias.
+      // Resolve that root only. OWNER still verifies all names below it.
+      final root = Directory(await CreationScopeRoots.resolve());
+      final canonicalRoot = await root.parent.resolveSymbolicLinks();
+      final slot = await CreationScopeRecord.fileFor(
+        target,
+        scopeRoot: p.join(canonicalRoot, p.basename(root.path)),
+      );
       await PrivateFiles.ensureDirectory(slot.parent);
       final hold = await PrivateFiles.holdExclusiveLock(
         creationScopeLockFile(slot),
