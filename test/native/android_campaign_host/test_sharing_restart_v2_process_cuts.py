@@ -31,6 +31,14 @@ DB = "databases/community.db"
 PERSONAL = "databases/standalone_reports.db"
 PREFS = "shared_prefs/UserActionPublication.xml"
 FILES = (CONTROL, PIN, DB, DB + "-shm", DB + "-wal", PREFS)
+# Captured from the production login/confirmation and connection writers
+# with offline Auth and account responses.
+SECURE_WRITER_FIXTURE = ROOT / "test/fixtures/sharing_restart_writer_secure.json"
+SHARED_SECURE_KEYS = (
+    "community_session_v1",
+    "community_connection_v1",
+    "community_consumed_callback_v1",
+)
 
 
 class CutReached(Exception):
@@ -591,9 +599,10 @@ def dart_fixture(base, root):
     with sqlite3.connect(root / PERSONAL) as personal:
         personal.execute("CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     (root / "fixture-prefs.json").write_text('{"flutter.sharing_selected_v1":true,"flutter.fixture_private":"personal"}')
+    writer_values = load(SECURE_WRITER_FIXTURE)
+    assert writer_values.keys() == set(SHARED_SECURE_KEYS)
     (root / "fixture-secure.json").write_text(json.dumps({
-        "community_session_v1": '{"synthetic":"terminal"}',
-        "private-fixture": "personal",
+        **writer_values, "private-fixture": "personal",
     }))
 
 
@@ -604,6 +613,7 @@ def dart_replay(cut, base, scratch, flutter, environment):
         personal_digest = sha(root / PERSONAL)
         prefs = root / "fixture-prefs.json"
         secure = root / "fixture-secure.json"
+        original_secure = load(secure)
         before = {name: sha(root / name) for name in (CONTROL, PIN, PREFS)}
         with AndroidHost(root) as setup:
             request = setup.confirm()
@@ -628,7 +638,10 @@ def dart_replay(cut, base, scratch, flutter, environment):
         assert load(prefs) == {"flutter.fixture_private": "personal"}
         assert load(secure) == {
             "private-fixture": "personal",
-            f"sr_transfer_quarantine_v1:{ident}:community_session_v1": '{"synthetic":"terminal"}',
+            **{
+                f"sr_transfer_quarantine_v1:{ident}:{key}": original_secure[key]
+                for key in SHARED_SECURE_KEYS
+            },
         }
         print("PASS", cut, flush=True)
 
