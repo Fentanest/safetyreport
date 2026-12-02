@@ -90,7 +90,14 @@ void main() {
       Future<bool> change() => SyncOperationAdmission.runAccountChange(
         (guard) async {
           await guard.check();
-          expect(guard.leaseToken, startsWith('p1:'));
+          expect(
+            guard.leaseToken,
+            matches(
+              RegExp(
+                r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+              ),
+            ),
+          );
           return true;
         },
         false,

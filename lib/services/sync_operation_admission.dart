@@ -31,6 +31,10 @@ class _SyncOwner {
   _SyncOwner({this.shortSql = false})
     : leaseId = '${LeaseLiveness.system.mint()}${shortSql ? '-sql' : ''}';
 
+  _SyncOwner.accountChange()
+    : leaseId = newUuidV4(),
+      shortSql = false;
+
   final String leaseId;
   final bool shortSql;
   final done = Completer<void>();
@@ -494,7 +498,7 @@ class SyncOperationAdmission {
         return busy;
       }
     }
-    final owner = _SyncOwner();
+    final owner = _SyncOwner.accountChange();
     _owner = owner;
     CommunityStore? store;
     Timer? heartbeat;

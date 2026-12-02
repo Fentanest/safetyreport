@@ -95,6 +95,10 @@ void main() {
           'DOMAIN exact receipt/request recovery',
         ),
         'lib/community/v3/upload_gate.dart': (1, 'DOMAIN'),
+        'lib/community/v3/normal_superseded_recovery.dart': (
+          2,
+          'DOMAIN superseded report-state/receipt recovery',
+        ),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
         // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
