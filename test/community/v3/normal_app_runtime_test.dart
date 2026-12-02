@@ -46,6 +46,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+// flutter_test supplies the stack_trace version used by the test runner.
+// ignore: depend_on_referenced_packages
+import 'package:stack_trace/stack_trace.dart' show Chain;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
@@ -207,6 +210,20 @@ void main() {
   late Completer<void> attestationCalled;
   late Completer<void> releaseAttestation;
   late Completer<void> rawStarted;
+
+  V3Http makeApi({StatusReadCache? statusReads}) => V3Http(
+    origin: 'https://example.supabase.co',
+    publicKey: 'synthetic',
+    client: client,
+    token: ({rejected}) async => bearer,
+    current: () async => true,
+    statusReads: statusReads,
+    sendGate: () async {
+      budgetCalls++;
+      return true;
+    },
+  );
+
   setUp(() async {
     f = NormalSourceFixture();
     await f.open();
@@ -381,17 +398,7 @@ void main() {
       }
       return http.Response(jsonEncode(response), 200);
     });
-    api = V3Http(
-      origin: 'https://example.supabase.co',
-      publicKey: 'synthetic',
-      client: client,
-      token: ({rejected}) async => bearer,
-      current: () async => true,
-      sendGate: () async {
-        budgetCalls++;
-        return true;
-      },
-    );
+    api = makeApi();
   });
   tearDown(() async {
     final oldCloud = CloudAvailability.shared;
@@ -965,7 +972,12 @@ void main() {
       );
       expect(firstPage, hasLength(20));
       expect(firstPage.last['event_id'], original['event_id']);
-      final outcome = await recoveryUpload();
+      // The production transport reuses a successful account status read.
+      // This recovery has one stable status and no simulated time advance.
+      api = makeApi(statusReads: StatusReadCache(now: () => f.now));
+      // Keep VM error stacks without capturing a test-runner stack chain
+      // for every async SQLite callback during the full-page upload.
+      final outcome = await Chain.disable(recoveryUpload);
       expect(outcome['acked'], greaterThan(1));
       final event = f.server.sent
           .expand((batch) => batch['events'] as List)
@@ -1008,6 +1020,10 @@ void main() {
         context: f.context,
       );
       expect(backlog.completed, outcome['acked']);
+      expect(
+        routes.where((route) => route == 'community-account/status'),
+        hasLength(1),
+      );
     },
   );
 
