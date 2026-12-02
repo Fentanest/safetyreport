@@ -169,12 +169,15 @@ class Harness:
         if test_path.exists():
             raise RuntimeError(f"Host source already exists in {label}")
         shutil.copy2(HERE / "D251Host.kt", test_path)
-        for source_name in ("producer_test.dart", "rating_test.dart"):
-            shutil.copy2(HERE / source_name, checkout / f"test/d251_{source_name}")
+        for source_name, dest_name in (
+            ("producer_driver.dart", "d251_producer_test.dart"),
+            ("rating_driver.dart", "d251_rating_test.dart"),
+        ):
+            shutil.copy2(HERE / source_name, checkout / "test" / dest_name)
         if label in {"target", "v2.7.10"}:
             shutil.copy2(HERE / "D251Target.kt", test_path.with_name("D251Target.kt"))
         if label == "target":
-            shutil.copy2(HERE / "product_test.dart", checkout / "test/d251_product_test.dart")
+            shutil.copy2(HERE / "product_driver.dart", checkout / "test/d251_product_test.dart")
         temp = checkout / "jvm"
         temp.mkdir()
         env = self.env | {"TMPDIR": str(temp), "JAVA_TOOL_OPTIONS": f"-Djava.io.tmpdir={temp}"}
