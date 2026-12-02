@@ -1,0 +1,21 @@
+allprojects {
+    afterEvaluate { p ->
+        def destination = [
+            community_attestation: System.getProperty("d251.classpath"),
+            app: System.getProperty("d251.appClasspath"),
+        ][p.name]
+        if (destination != null) {
+            tasks.register("exportD251Classpath") {
+                dependsOn("compileDebugJavaWithJavac", "compileDebugUnitTestJavaWithJavac",
+                    "processDebugUnitTestJavaRes", "processDebugJavaRes")
+                if (p.name == "community_attestation") {
+                    dependsOn("packageDebugUnitTestForUnitTest", "generateDebugUnitTestConfig")
+                }
+                doLast {
+                    new File(destination).text = tasks.named("testDebugUnitTest").get()
+                        .classpath.files.collect { it.absolutePath }.join(File.pathSeparator)
+                }
+            }
+        }
+    }
+}
