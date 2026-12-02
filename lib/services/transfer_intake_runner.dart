@@ -8,7 +8,8 @@
 // shared keys after their raw values were durably recorded; nothing quarantined is ever read back as input.
 // A failure is never swallowed: it is returned so main keeps the community side closed for this session, and
 // the next start resumes the SAME quarantine (never a second genesis).
-import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseStorage, PrivateFiles, TransferChannel;
 
 import 'dart:convert';
 import 'dart:io' show Platform;
@@ -21,18 +22,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/campaign/control/control_v2_transport.dart'
     show controlV2NewNonce;
+import '../community/auth/auth_commit_fence.dart' show AuthSessionWriterLatch;
 import '../community/community_store.dart' show communityStoreFileName;
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/creation_scope_record.dart';
+import '../community/creation_activation_port.dart' show creationScopeLockFile;
 import '../community/installation_identity_port.dart';
 import '../community/sharing_restart_state.dart';
 import 'app_storage_scope.dart';
 import 'control_bootstrap_inspection.dart';
+import 'local_db_service.dart';
 import 'orphan_db_recovery.dart';
 import 'sharing_restart_facts.dart';
 import 'sharing_restart_judge.dart';
 import 'sharing_restart_native.dart';
 import 'sharing_restart_request.dart';
+import 'shared_history_upload_obligations.dart';
 import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
 import 'transfer_owner_facts.dart';
@@ -133,7 +138,8 @@ class TransferIntakeOutcome {
       restart is RestartStepNone &&
       evidence == null &&
       switch (failure) {
-        PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily') => true,
+        PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily') =>
+          true,
         _ => false,
       };
 }
@@ -146,6 +152,9 @@ class TransferIntakeRunner {
     bool? android,
     SharingRestartRequestStore? restartRequests,
     SharingRestartNative? restartNative,
+    SharedHistoryRestartChannel? sharedHistory,
+    Future<SharedUploadObligations> Function(String?)? readSharedUpload,
+    Future<T> Function<T>(Future<T> Function())? sharedHistoryWriterFence,
     Future<TransferRead> Function()? readPersonalChange,
     Future<String> Function()? communityKey,
     Future<InstallationIdentityRead> Function()? installationIdentity,
@@ -165,6 +174,11 @@ class TransferIntakeRunner {
        _restartRequests = restartRequests ?? SharingRestartRequestStore(),
        _restartNative =
            restartNative ?? ChannelSharingRestartNative(channel: channel),
+       _sharedHistory =
+           sharedHistory ?? SharedHistoryRestartChannel(channel: channel),
+       _readSharedUpload = readSharedUpload,
+       _sharedHistoryWriterFence =
+           sharedHistoryWriterFence ?? _withSharedHistoryWriterFence,
        _readPersonalChange =
            readPersonalChange ?? inspectTransferPersonalChange,
        _communityKey = communityKey ?? _defaultCommunityKey,
@@ -179,6 +193,9 @@ class TransferIntakeRunner {
   final bool _android;
   final SharingRestartRequestStore _restartRequests;
   final SharingRestartNative _restartNative;
+  final SharedHistoryRestartChannel _sharedHistory;
+  final Future<SharedUploadObligations> Function(String?)? _readSharedUpload;
+  final Future<T> Function<T>(Future<T> Function()) _sharedHistoryWriterFence;
   final Future<TransferRead> Function() _readPersonalChange;
   final Future<String> Function() _communityKey;
   final Future<InstallationIdentityRead> Function() _installationIdentity;
@@ -375,6 +392,7 @@ class TransferIntakeRunner {
         }
         record = r;
     }
+    if (record.isSharedHistory) return _restartSharedHistory(record);
     try {
       await _restartNative.claim();
     } on RestartClaimRefused catch (e) {
@@ -407,7 +425,7 @@ class TransferIntakeRunner {
       }
       final decision = decideTransfer(evidence);
       final apply = judgeRestartApply(
-        requestedVerdict: record.eligibility,
+        requestedVerdict: record.eligibility!,
         requestedSourceReason: record.sourceReason,
         native: await _restartNative.eligibility(),
         facts: restartFactsAtStart(
@@ -443,6 +461,156 @@ class TransferIntakeRunner {
         SharingRestartStepFailure(SharingRestartStepFailure.stepFailed, e),
       );
     }
+  }
+
+  Future<SharingRestartStep> _restartSharedHistory(
+    SharingRestartRecord record,
+  ) async {
+    try {
+      return await _sharedHistoryWriterFence(() async {
+        try {
+          await _restartNative.claim();
+          return await _applySharedHistoryRestart(record);
+        } catch (error) {
+          final failure = SharingRestartStepFailure(
+            error is RestartClaimRefused
+                ? SharingRestartStepFailure.claimRefused
+                : SharingRestartStepFailure.stepFailed,
+            error is RestartClaimRefused ? error : 'shared_history_restart',
+          );
+          try {
+            final next = record.failedStart();
+            await _sharedHistory.update(next);
+            return RestartStepFailed(failure, failedStarts: next.failedStarts);
+          } catch (_) {
+            return RestartStepFailed(failure);
+          }
+        }
+      });
+    } catch (_) {
+      return const RestartStepFailed(
+        SharingRestartStepFailure(
+          SharingRestartStepFailure.stepFailed,
+          'shared_history_writer_unavailable',
+        ),
+      );
+    }
+  }
+
+  static Future<T> _withSharedHistoryWriterFence<T>(
+    Future<T> Function() body,
+  ) => AuthSessionWriterLatch().run(() async {
+    final personalPath = await LocalDbService.getDbPath();
+    return DatabaseStorage.withExchange(personalPath, () async {
+      final target = await CreationScopeRecord.canonicalize(
+        await _communityPath(),
+      );
+      final slot = await CreationScopeRecord.fileFor(target);
+      await PrivateFiles.ensureDirectory(slot.parent);
+      final hold = await PrivateFiles.holdExclusiveLock(
+        creationScopeLockFile(slot),
+      );
+      try {
+        return await body();
+      } finally {
+        await hold.release();
+      }
+    }, waitForDrain: false);
+  });
+
+  Future<SharingRestartStep> _applySharedHistoryRestart(
+    SharingRestartRecord record,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final evidence = await _readEvidence(prefs);
+    final id = record.restartId;
+    if (evidence.userRestartId == id) {
+      switch (await _sharedHistory.resume(id)) {
+        case SharedHistoryManifestState.moving:
+          await _moveRecordReset(prefs, id);
+        case SharedHistoryManifestState.keysRecorded:
+          await _resetKeys(prefs);
+          await _complete(id);
+        case SharedHistoryManifestState.complete:
+          break;
+      }
+      await _sharedHistory.update(record.applied());
+      return const RestartStepApplied();
+    }
+    Future<SharingRestartStep> refuse(
+      String wire,
+      SharingRestartRefusal reason,
+    ) async {
+      await _sharedHistory.update(record.notApplied(wire));
+      return RestartStepNotApplied(reason);
+    }
+
+    final decision = decideTransfer(evidence);
+    final facts = restartFactsAtStart(
+      android: _android,
+      evidence: evidence,
+      decision: decision,
+      personalChange: evidence.personalAccountChange,
+      communityFileKey: 'databases/$communityStoreFileName',
+    );
+    if (decision is TransferUnresolved ||
+        evidence.personalAccountChange == TransferRead.unreadable ||
+        facts.officialScopePending == TransferRead.unreadable ||
+        facts.deletionPending == TransferRead.unreadable) {
+      throw const FormatException('shared_history_transfer_unreadable');
+    }
+    if (sharedHistoryRestartBlock(facts) case final reason?) {
+      if (reason == SharingRestartRefusal.sharedStoreUnreadable) {
+        throw const FormatException('shared_history_store_unreadable');
+      }
+      return refuse(reason.wire, reason);
+    }
+    return _sharedHistory.withCapture((read) async {
+      if (read is SharedHistoryUnknown) {
+        throw const FormatException('shared_history_source_unreadable');
+      }
+      if (read case SharedHistoryNotApplicable(
+        original: NativeEligibilityNotEligible(
+          reason: SharingRestartRefusal.healthy,
+        ),
+      )) {
+        await _sharedHistory.update(
+          record.notApplied(SharingRestartOutcome.nowHealthy),
+        );
+        return const RestartStepNotApplied(null);
+      }
+      Future<SharingRestartStep> changed() => refuse(
+        SharedHistoryRestartRefusal.sourceChanged.wire,
+        SharingRestartRefusal.sourceReasonChanged,
+      );
+      if (read is! SharedHistoryCapture || read.sourceRef != record.sourceRef) {
+        return changed();
+      }
+      final activity =
+          await (_readSharedUpload?.call(read.snapshotPath) ??
+              readSharedUploadObligations(
+                read.snapshotPath,
+                _secure,
+                captureRetryPath: read.captureRetryPath,
+              ));
+      switch (activity) {
+        case SharedUploadObligations.unknown:
+          throw const FormatException('shared_history_obligations_unreadable');
+        case SharedUploadObligations.outstanding:
+          return refuse(
+            SharedHistoryRestartRefusal.outstanding.wire,
+            SharingRestartRefusal.sourceReasonChanged,
+          );
+        case SharedUploadObligations.idle:
+          if (await _sharedHistory.begin(id, read) ==
+              SharedHistoryBegin.sourceChanged) {
+            return changed();
+          }
+          await _moveRecordReset(prefs, id);
+          await _sharedHistory.update(record.applied());
+          return const RestartStepApplied();
+      }
+    });
   }
 
   /// R2 수리 1회차: the step did not finish again. The record stays `requested` (the next start retries) and

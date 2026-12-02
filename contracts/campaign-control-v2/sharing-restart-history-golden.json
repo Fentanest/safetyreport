@@ -1,0 +1,44 @@
+{
+  "id": "F7-D251-V4",
+  "executor": "dart_native",
+  "platforms": {
+    "android": "runtime",
+    "ios": "DEFERRED_IOS"
+  },
+  "f7ExtensionSha256": "1b9057e5e259fb3e26badfa305b1195c821a37ad6de7ae552f489d674c2b98ed",
+  "cases": [
+    {
+      "source": "lost_family_with_product_counter",
+      "ordinaryOffer": 0,
+      "setupOffer": 1,
+      "requestsBeforeConfirmation": 0,
+      "movesBeforeColdStart": 0,
+      "genesis": 1
+    },
+    {
+      "source": "none_planned_with_matching_pin",
+      "ordinaryOffer": 0,
+      "setupOffer": 1,
+      "requestsBeforeConfirmation": 0,
+      "movesBeforeColdStart": 0,
+      "genesis": 1
+    },
+    {
+      "source": "changed_source_before_begin",
+      "moves": 0
+    },
+    {
+      "source": "outstanding_upload_before_begin",
+      "moves": 0
+    },
+    {
+      "source": "unreadable_obligation",
+      "moves": 0
+    },
+    {
+      "source": "complete_then_response_lost",
+      "secondManifest": 0,
+      "secondGenesis": 0
+    }
+  ]
+}

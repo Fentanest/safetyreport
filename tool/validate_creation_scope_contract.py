@@ -11,7 +11,28 @@ a=c['creationScope49']
 assert a['revision']==v['revision']=='optlink-4.9'
 assert a['decision']=='D241'
 assert a['ownerAudit']['commit']=='14f1ff50e4eac4b60182518d7433e685493e916d'
-assert hashlib.sha256((f/a['document']).read_bytes()).hexdigest()==a['documentSha256']
+# The legacy intake catalog pins the original document. The D251 V4 F7
+# extension is covered independently and does not revise any pinned source catalog.
+document = (f/a['document']).read_bytes()
+start_marker = b'<!-- D251 V4 F7 BEGIN -->\n'
+end_marker = b'<!-- D251 V4 F7 END -->\n\n'
+assert document.count(start_marker) == document.count(end_marker) == 1
+prefix, extension_tail = document.split(start_marker)
+extension, suffix = extension_tail.split(end_marker)
+assert hashlib.sha256(prefix + suffix).hexdigest() == a['documentSha256']
+history_golden = json.loads((f/'sharing-restart-history-golden.json').read_text())
+assert hashlib.sha256(start_marker + extension + end_marker[:-1]).hexdigest() == history_golden['f7ExtensionSha256']
+assert history_golden['id'] == 'F7-D251-V4'
+assert history_golden['platforms'] == {'android': 'runtime', 'ios': 'DEFERRED_IOS'}
+history_cases = {case['source']: case for case in history_golden['cases']}
+for source in ['lost_family_with_product_counter', 'none_planned_with_matching_pin']:
+    case = history_cases[source]
+    assert (case['ordinaryOffer'], case['setupOffer'], case['requestsBeforeConfirmation'],
+            case['movesBeforeColdStart'], case['genesis']) == (0, 1, 0, 0, 1)
+for source in ['changed_source_before_begin', 'outstanding_upload_before_begin', 'unreadable_obligation']:
+    assert history_cases[source]['moves'] == 0
+assert history_cases['complete_then_response_lost']['secondManifest'] == 0
+assert history_cases['complete_then_response_lost']['secondGenesis'] == 0
 assert s['x-sourceEvidenceRules']['coverage']['catalogSha256']==hashlib.sha256((f/'intake-source-coverage.json').read_bytes()).hexdigest()
 assert a['publication']['readFormats']==[1,2] and a['publication']['writeFormat']==2
 assert a['creationRecord']['storageFormatVersion']==1 and a['creationRecord']['sqlNewReceiptVersion']==2

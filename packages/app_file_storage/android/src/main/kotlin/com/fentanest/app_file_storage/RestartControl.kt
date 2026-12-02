@@ -83,7 +83,27 @@ interface RestartControlPort {
     /** Design §2.3 ③: take `campaign_owner.lock` as the control owner of this process. Refusal throws
      * [RestartClaimRefused]. */
     fun claimColdOwner(context: Context)
+
+    fun <T> withSharedHistoryRead(
+        context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+    ): T = read(SharedHistoryControlRead(RestartEligibility.unreadable("port_missing"), SharedHistoryCandidate.Unknown))
+
+    fun sharedFamilyForRestart(): List<String> = throw IllegalStateException("restart_port_missing")
 }
+
+sealed interface SharedHistoryCandidate {
+    data object NotApplicable : SharedHistoryCandidate
+    data object Unknown : SharedHistoryCandidate
+    data class AbsentFamily(val kind: Kind, val lineage: List<String>, val nativeRef: String) : SharedHistoryCandidate {
+        enum class Kind(val wire: String) { NO_PLAN("no_plan"), PLANNED_NONE("planned_none") }
+    }
+}
+
+data class SharedHistoryControlRead(
+    val original: RestartEligibility,
+    val candidate: SharedHistoryCandidate,
+    val checkCommitLease: (() -> Unit)? = null,
+)
 
 class RestartClaimRefused(val reason: String) : RuntimeException(reason)
 
@@ -107,4 +127,12 @@ object RestartControl {
 
     fun claimColdOwner(context: Context) =
         (port ?: throw IllegalStateException("restart_port_missing")).claimColdOwner(context)
+
+    internal fun <T> withSharedHistoryRead(
+        context: Context, coldEngine: Any? = null, read: (SharedHistoryControlRead) -> T,
+    ): T = (port ?: throw IllegalStateException("restart_port_missing"))
+        .withSharedHistoryRead(context, coldEngine, read)
+
+    internal fun sharedFamilyForRestart(): List<String> =
+        (port ?: throw IllegalStateException("restart_port_missing")).sharedFamilyForRestart()
 }

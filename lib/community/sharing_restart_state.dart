@@ -151,6 +151,12 @@ final class RestartNeedsUnlinkHandling extends SharingRestartOffer {
   const RestartNeedsUnlinkHandling();
 }
 
+/// Only the sharing setup route keeps this offer. Existing restart verdicts retain their wire values.
+final class SharingSetupRestartOffer {
+  const SharingSetupRestartOffer(this.sourceRef);
+  final String sourceRef;
+}
+
 /// 화면이 그리는 공유 새로 시작 상태(FLOW). R2가 정하고 F2가 그린다. 정상으로 돌아간 경우
 /// (`now_healthy`)는 상태를 만들지 않는다 — 공유가 평소대로 돈다.
 sealed class CommunityRestartState {

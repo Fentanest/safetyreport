@@ -120,14 +120,54 @@ internal object CampaignControl {
     }
     /** D274 §2.3 ② (owner-lock table): the restart step of main() takes the owner first. A process that already took
      * it (any get()/recover()/port before) yields: the restart is not applied in this process. */
+    private var restartColdOwner: CampaignOwnerLock? = null
+
     @Synchronized internal fun claimColdOwner(context:Context) {
         supportedProcess(context)
         if(owner!=null)throw com.fentanest.app_file_storage.RestartClaimRefused("control_already_open")
-        ownerFor(context.applicationContext)
+        restartColdOwner = ownerFor(context.applicationContext)
     }
     /** D274 §1.2.2 verdict port: read only, never refused by the restart record (the re-judge runs while it is
      * `requested`), reuses the claim's owner. */
     @Synchronized internal fun restartEligibility(context:Context):com.fentanest.app_file_storage.RestartEligibility {
+        return readRestartEligibility(context)
+    }
+
+    @Synchronized internal fun <T> withSharedHistoryRead(
+        context: Context,
+        coldEngine: Any?,
+        read: (com.fentanest.app_file_storage.SharedHistoryControlRead) -> T,
+    ): T {
+        val checkCommitLease: (() -> Unit)? = coldEngine?.let { binding ->
+            check(owner != null && owner === restartColdOwner && instance == null && recovery == null) {
+                "restart_cold_owner_changed"
+            }
+            val engine = binding as BinaryMessenger
+            val session = synchronized(sessionBindings) { checkNotNull(sessionBindings[engine]) }
+            val root = context.applicationContext.noBackupFilesDir
+            val authLease = SessionOperationFence.requireEngineHold(root, session.engineId)
+            val proof = checkNotNull(owner).storageProof()
+            val verify: () -> Unit = {
+                check(SessionOperationFence.requireEngineHold(root, session.engineId) == authLease)
+                proof.check()
+            }
+            verify
+        }
+        var candidate: com.fentanest.app_file_storage.SharedHistoryCandidate =
+            com.fentanest.app_file_storage.SharedHistoryCandidate.NotApplicable
+        val eligibility = try {
+            readRestartEligibility(context) { candidate = it }
+        } catch (_: Exception) {
+            candidate = com.fentanest.app_file_storage.SharedHistoryCandidate.Unknown
+            com.fentanest.app_file_storage.RestartEligibility.unreadable("port_threw")
+        }
+        return read(com.fentanest.app_file_storage.SharedHistoryControlRead(eligibility, candidate, checkCommitLease))
+    }
+
+    private fun readRestartEligibility(
+        context: Context,
+        sharedHistory: ((com.fentanest.app_file_storage.SharedHistoryCandidate) -> Unit)? = null,
+    ): com.fentanest.app_file_storage.RestartEligibility {
         supportedProcess(context)
         val app=context.applicationContext
         instance?.let {ledger ->
@@ -138,7 +178,7 @@ internal object CampaignControl {
         val lock=ownerFor(app)
         val io=ControlRecoveryIo(app,app.noBackupFilesDir){lock.storageProof().check()}
         val copies=RestartControlPortImpl.cacheCopies(app)
-        return RestartControlPortImpl.fromFiles(app,io,copies,ControlRecoveryArchive(app,lock,io,ControlRecoveryJournal(io),::ordinaryInstance))
+        return RestartControlPortImpl.fromFiles(app,io,copies,ControlRecoveryArchive(app,lock,io,ControlRecoveryJournal(io),::ordinaryInstance), sharedHistory)
     }
     @Synchronized internal fun restartControlLineage(context:Context):List<String> = RestartControlPortImpl.lineage(context.applicationContext)
     @Synchronized fun get(context:Context):CampaignLedger {
@@ -314,6 +354,13 @@ internal object CampaignControl {
             com.fentanest.app_file_storage.TransferQuarantine.hasUserRestartHistory(app)
         ) return false
         val current = ControlRecoveryInventory(app, io, probe).captureForD370(ignoreOwnJournal = false)
+        return canOpenD370UnboundLedger(app, current, pin)
+    }
+
+    internal fun canOpenD370UnboundLedger(app: Context, current: D370NativeInventory, pin: OriginAuditPin?): Boolean {
+        if (ControlFamilyVerdict.historyNamePresent(app) ||
+            com.fentanest.app_file_storage.TransferQuarantine.hasUserRestartHistory(app)
+        ) return false
         if (pin != null) return qualifyD370AliasSources(pin, current) != null
         val ordinary = current.ordinary.json().getJSONObject("sources")
         if (ordinary.text("native.shared_worklogs") != "malformed" ||

@@ -10,12 +10,15 @@ import 'dart:math' show Random;
 import 'package:app_file_storage/app_file_storage.dart'
     show DatabaseStorage, TransferChannel;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import '../services/app_storage_scope.dart';
 import '../services/control_bootstrap_inspection.dart';
 import '../services/sharing_restart_facts.dart';
 import '../services/sharing_restart_judge.dart';
 import '../services/sharing_restart_native.dart';
 import '../services/sharing_restart_request.dart';
+import '../services/shared_history_upload_obligations.dart';
 import '../services/transfer_family.g.dart';
 import '../services/transfer_intake.dart';
 import '../services/runner_legacy_transfer_evidence.dart';
@@ -30,6 +33,8 @@ typedef RestartUnlinkProbe = Future<RestartUnlinkCheck> Function();
 final class SharingRestartService {
   SharingRestartService({
     SharingRestartNative? native,
+    SharedHistoryRestartChannel? sharedHistory,
+    Future<SharedUploadObligations> Function(String?)? readSharedUpload,
     SharingRestartRequestStore? requests,
     Future<SharingRestartFacts> Function()? readFacts,
     this.unlinkProbe,
@@ -38,6 +43,8 @@ final class SharingRestartService {
     bool? android,
     TransferDecision? Function()? startupDecision,
   }) : _native = native ?? ChannelSharingRestartNative(),
+       _sharedHistory = sharedHistory ?? SharedHistoryRestartChannel(),
+       _readSharedUpload = readSharedUpload,
        _requests = requests ?? SharingRestartRequestStore(),
        _readFactsOverride = readFacts,
        _newId = newId,
@@ -52,6 +59,8 @@ final class SharingRestartService {
   static final instance = SharingRestartService();
 
   final SharingRestartNative _native;
+  final SharedHistoryRestartChannel _sharedHistory;
+  final Future<SharedUploadObligations> Function(String?)? _readSharedUpload;
   final SharingRestartRequestStore _requests;
   final Future<SharingRestartFacts> Function()? _readFactsOverride;
   RestartUnlinkProbe? unlinkProbe;
@@ -102,6 +111,59 @@ final class SharingRestartService {
   /// 다시 판정하지 않는다. 같은 때 두 번 불리면 하나로 묶는다.
   Future<void> evaluate() =>
       _evaluating ??= _evaluate().whenComplete(() => _evaluating = null);
+
+  static Future<SharedUploadObligations> _readUploadObligations(
+    SharedHistoryCapture capture,
+  ) => readSharedUploadObligations(
+    capture.snapshotPath,
+    const FlutterSecureStorage(
+      aOptions: appSecureStorageOptions,
+      iOptions: appIosSecureStorageOptions,
+    ),
+    captureRetryPath: capture.captureRetryPath,
+  );
+
+  /// Keep the existing offer, deletion, handling, and request states in their usual order.
+  Future<SharingSetupRestartOffer?> evaluateForSharingSetup() async {
+    if (!_android) return null;
+    await evaluate();
+    if (state.value != null) return null;
+    try {
+      return await _readSetupOffer(
+        (capture) async => SharingSetupRestartOffer(capture.sourceRef),
+      );
+    } on Exception {
+      return null;
+    }
+  }
+
+  Future<T?> _readSetupOffer<T>(
+    Future<T?> Function(SharedHistoryCapture) use,
+  ) async {
+    final original = await _native.eligibility();
+    if (original is! NativeEligibilityNotEligible ||
+        !const {
+          SharingRestartRefusal.controlFamilyLost,
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        }.contains(original.reason)) {
+      return null;
+    }
+    if (_startupDecision() is! NotTransferred) return null;
+    final facts = _withUnlink(await _readFacts(), await _probeUnlink());
+    if (sharedHistoryRestartBlock(facts) != null ||
+        facts.unlink == RestartUnlinkCheck.unknown) {
+      return null;
+    }
+    return _sharedHistory.withCapture((read) async {
+      if (read is! SharedHistoryCapture ||
+          await (_readSharedUpload?.call(read.snapshotPath) ??
+                  _readUploadObligations(read)) !=
+              SharedUploadObligations.idle) {
+        return null;
+      }
+      return use(read);
+    });
+  }
 
   Future<void> _evaluate() async {
     loadStartup();
@@ -170,6 +232,16 @@ final class SharingRestartService {
     final offered = _offered;
     if (offered == null) return;
     try {
+      final existing = await _requests.read();
+      if (existing is RestartRequestUnreadable ||
+          existing is RestartRequestPresent &&
+              existing.record.state == SharingRestartRequestState.requested) {
+        _offered = null;
+        state.value = existing is RestartRequestUnreadable
+            ? const CommunityRestartRequestUnreadable()
+            : const CommunityRestartPendingRelaunch();
+        return;
+      }
       await _requests.write(
         SharingRestartRecord.requested(
           restartId: (_newId ?? _uuidV4)(),
@@ -191,6 +263,68 @@ final class SharingRestartService {
     }
     _offered = null;
     state.value = const CommunityRestartPendingRelaunch();
+  }
+
+  Future<void> confirmSharedHistory(
+    SharingSetupRestartOffer offer, {
+    required bool Function() current,
+  }) => _confirming ??= _confirmSharedHistory(
+    offer,
+    current,
+  ).whenComplete(() => _confirming = null);
+
+  Future<void> _confirmSharedHistory(
+    SharingSetupRestartOffer offer,
+    bool Function() current,
+  ) async {
+    if (!current()) return;
+    SharingRestartRecord? attempted;
+    try {
+      final old = await _requests.read();
+      if (!current()) return;
+      if (old is RestartRequestUnreadable) {
+        state.value = const CommunityRestartRequestUnreadable();
+        return;
+      }
+      if (old is RestartRequestPresent &&
+          old.record.state == SharingRestartRequestState.requested) {
+        state.value = const CommunityRestartPendingRelaunch();
+        return;
+      }
+      final confirmed = await _readSetupOffer((capture) async {
+        if (!current() ||
+            state.value != null ||
+            capture.sourceRef != offer.sourceRef) {
+          return false;
+        }
+        final record = attempted = SharingRestartRecord.requestedSharedHistory(
+          restartId: (_newId ?? _uuidV4)(),
+          sourceRef: capture.sourceRef,
+          requestedAtSec: _nowSec(),
+        );
+        return _sharedHistory.confirm(capture, record);
+      });
+      if (confirmed != true) return;
+      _offered = null;
+      state.value = const CommunityRestartPendingRelaunch();
+    } catch (_) {
+      final read = await _requests.read();
+      if (attempted != null &&
+          read is RestartRequestPresent &&
+          read.record.state == SharingRestartRequestState.requested &&
+          read.record.restartId == attempted!.restartId &&
+          read.record.sourceRef == attempted!.sourceRef) {
+        _offered = null;
+        state.value = const CommunityRestartPendingRelaunch();
+        return;
+      }
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_restart_request_write_failed',
+      );
+      state.value = const CommunityRestartConfirmFailed();
+    }
   }
 
   Future<RestartUnlinkCheck> _probeUnlink() async {

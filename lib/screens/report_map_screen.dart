@@ -1313,7 +1313,12 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 ),
               if (!sharing.canEnter) ...[
                 if (gate?.canEnter == true) const SizedBox(height: 4),
-                if (!checking && !unavailable)
+                if (unavailable)
+                  TextButton(
+                    onPressed: _openSharingSetup,
+                    child: const Text('공유 설정으로 이동'),
+                  )
+                else if (!checking)
                   MapShareSetupButton(
                     compact: compact,
                     onPressed: _openSharingSetup,

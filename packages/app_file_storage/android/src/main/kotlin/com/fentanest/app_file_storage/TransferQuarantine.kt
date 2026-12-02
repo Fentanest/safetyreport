@@ -56,6 +56,7 @@ object TransferQuarantine {
     /** T2 routes (device transfer) and the D274 user-confirmed sharing restart (design v4.2 §2.2, I0-4). */
     private val transferRoutes = setOf("decisiveAbsent", "cRowNeverBound")
     const val ROUTE_USER_RESTART = "userRestart"
+    private const val HISTORY_RESTART = "user_confirmed_shared_control_history_restart"
     private fun reasonFor(route: String) = if (route == ROUTE_USER_RESTART) "user_confirmed_restart" else "transferred_in_T2"
 
     /* userRestart only: the exact no_backup names it may record and move (design §2.2). Each pattern is the name
@@ -246,6 +247,11 @@ object TransferQuarantine {
             foregroundWaiters.firstOrNull { it.engine === engine }?.also { foregroundWaiters.remove(it) }
         }
         abandoned?.wake?.invoke("detached")
+        if (fileQueueDrained) synchronized(lock) {
+            historyCaptures.filterValues { it.engine === engine }.forEach { (id, capture) ->
+                releaseHistoryLocked(id, capture)
+            }
+        }
         wakeForeground()
     }
 
@@ -562,20 +568,27 @@ object TransferQuarantine {
             for (child in children) source.treeSize(root, "$relative/$child")
             val bytes = source.bytes(root, "$relative/manifest.json", 32 * 1024 * 1024)
                 ?: throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
-            parse(bytes.decodeToString(), name)
+            parse(bytes.decodeToString(), name).also { validateHistoryMovePaths(context, it) }
         }
     }
 
     internal fun parse(text: String, id: String): JSONObject {
         val m = JSONObject(text)
-        require(m.keys().asSequence().toSet() == setOf("formatVersion", "quarantineId", "route", "content", "reason", "state", "files", "sharedDbIncarnation", "keys", "createdAtMs"))
-        require(m.getInt("formatVersion") == FORMAT && m.getString("quarantineId") == id)
+        val version = m.get("formatVersion")
+        val history = version == 2
+        val fields = setOf("formatVersion", "quarantineId", "route", "content", "reason", "state", "files", "sharedDbIncarnation", "keys", "createdAtMs")
+        require(m.keys().asSequence().toSet() == (if (history) fields + "sourceRef" else fields))
+        require((version == FORMAT || history) && m.getString("quarantineId") == id)
         val route = m.getString("route")
         require(route in transferRoutes + ROUTE_USER_RESTART && m.getString("content") in setOf("sharedFiles", "sharedPrefsKeysOnly"))
-        require(m.getString("reason") == reasonFor(route) && m.getString("state") in setOf("moving", "keysRecorded", "complete"))
+        require(m.getString("reason") == (if (history) HISTORY_RESTART else reasonFor(route)) &&
+            m.getString("state") in setOf("moving", "keysRecorded", "complete"))
+        if (history) require(uuid.matches(id) && route == ROUTE_USER_RESTART && m.get("sourceRef") is String &&
+            RestartRequest.sourceRefPattern.matches(m.getString("sourceRef")) && m.getString("content") == "sharedFiles")
         val files = m.getJSONArray("files")
         var lastRank = 0
         val keys = mutableSetOf<String>()
+        val paths = mutableSetOf<String>()
         for (i in 0 until files.length()) {
             val f = files.getJSONObject(i)
             require(f.keys().asSequence().toSet() == setOf("path", "bytes", "sha256", "moveAs"))
@@ -586,6 +599,8 @@ object TransferQuarantine {
                 require(m.getString("content") == "sharedFiles")
                 val path = f.getString("path")
                 val rank = restartRank(path)
+                if (history) require(paths.add(path) &&
+                    (rank != 0 || path == "no_backup/campaign_control_recovery_v1.json")) { "restart_history_file" }
                 require(rank >= lastRank) { "restart_order" }
                 lastRank = rank
                 if (rank < 3) require(f.getString("moveAs") == path)
@@ -670,6 +685,10 @@ object TransferQuarantine {
         manifests(context).any { it.getString("route") == ROUTE_USER_RESTART && it.getString("state") == "complete" }
     }
 
+    fun noRestartOrTransferHistory(context: Context): Boolean = synchronized(lock) {
+        manifests(context).isEmpty()
+    }
+
     /** The id of the user restart whose genesis is still permitted (see [completeUserRestart]), or null. */
     fun restartGenesisTarget(context: Context): String? = synchronized(lock) {
         val open = manifests(context).filter(::isGenesisTarget).filter { m ->
@@ -689,7 +708,8 @@ object TransferQuarantine {
 
     private fun isGenesisTarget(m: JSONObject): Boolean =
         m.getString("route") == ROUTE_USER_RESTART && m.getString("state") == "complete" &&
-            m.getJSONArray("files").let { files -> (0 until files.length()).any { controlFamily.matches(files.getJSONObject(it).getString("path")) } }
+            (m.getString("reason") == HISTORY_RESTART ||
+                m.getJSONArray("files").let { files -> (0 until files.length()).any { controlFamily.matches(files.getJSONObject(it).getString("path")) } })
 
     /** The quarantine folder of a genesis target; anything else (unknown id, T2 route, unfinished, no control
      * family moved) is refused. */
@@ -779,24 +799,303 @@ object TransferQuarantine {
         val tmp = File(dir, "manifest.json.tmp")
         RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(manifest.toString().toByteArray()); raf.fd.sync() }
         check(tmp.renameTo(File(dir, "manifest.json"))) { "quarantine_manifest" }
-        syncDir(dir)
+        if (manifest.getString("reason") == HISTORY_RESTART) AndroidStateIo.syncDirectory(dir) else syncDir(dir)
     }
 
     /** The userRestart move list (design §2.2): the port's control lineage (exact names only), the pin, the four
      * creation-scope names of THE community store's key, then the Dart shared family (shared roots only). The
      * key Dart passes must be the key of `databases/community.db` (CreationScopeRecord rule): a personal DB's
      * record is never in this list. */
-    private fun restartEntries(context: Context, content: String, communityKey: String, sharedFiles: List<String>): List<String> {
+    private fun restartEntries(
+        context: Context, content: String, communityKey: String, sharedFiles: List<String>,
+        lineage: List<String> = RestartControl.controlLineage(context),
+    ): List<String> {
         require(content == "sharedFiles") { "restart_content" }
         require(communityKeyPattern.matches(communityKey)) { "restart_community_key" }
         val community = CreationScopeRecord.canonicalize(File(dataRoot(context), "databases/community.db").path)
         require(CreationScopeRecord.keyFor(community) == communityKey) { "restart_community_key" }
-        val lineage = RestartControl.controlLineage(context)
         for (rel in lineage) require(relative.matches(rel) && restartRank(rel) == 0) { "restart_lineage_name" }
         for (rel in sharedFiles) shared(context, rel)
         val all = lineage + PIN + creationScopeNames(communityKey) + sharedFiles
         require(all.toSet().size == all.size) { "restart_duplicate" }
         return all
+    }
+
+    private fun validateHistoryMovePaths(context: Context, manifest: JSONObject) {
+        if (manifest.getString("reason") != HISTORY_RESTART) return
+        val family = RestartControl.sharedFamilyForRestart()
+        val key = CreationScopeRecord.keyFor(CreationScopeRecord.canonicalize(File(dataRoot(context), "databases/$SHARED_DB").path))
+        val allowed = listOf("no_backup/campaign_control_recovery_v1.json", PIN) + creationScopeNames(key) + family
+        val files = manifest.getJSONArray("files")
+        var last = 0
+        for (i in 0 until files.length()) {
+            val file = files.getJSONObject(i)
+            val path = file.getString("path")
+            val moveAs = file.getString("moveAs")
+            val order = allowed.indexOf(moveAs)
+            require(order >= last)
+            last = order
+            require(path == moveAs || moveAs == "app_flutter/community_capture_retry.json.events-v1" &&
+                path.startsWith("$moveAs/") && path.count { it == '/' } == 2)
+            if (!path.startsWith("no_backup/")) shared(context, path)
+        }
+    }
+
+    private data class HistoryFingerprint(val sourceRef: String, val revision: String)
+    private data class HistoryCapture(
+        val engine: Any, val fingerprint: HistoryFingerprint, val kind: SharedHistoryCandidate.AbsentFamily.Kind,
+        val directory: File,
+    )
+
+    private val historyCaptures = mutableMapOf<String, HistoryCapture>()
+    private const val SHARED_DB = "community.db"
+    private const val CAPTURE_RETRY = "community_capture_retry.json"
+    private val allowedHistoryReasons = setOf("control_family_lost", "legacy_adoption_in_progress")
+
+    /**
+     * The original stays closed. An export is a normalized, independent copy for the Dart domain reader.
+     * Identities, incarnation and sourceRef are read from the very same copy, including committed WAL.
+     */
+    private fun historyFingerprint(
+        context: Context, candidate: SharedHistoryCandidate.AbsentFamily, exported: File? = null,
+    ): HistoryFingerprint {
+        val source = RecoveryReadStorage(context)
+        val native = candidate.nativeRef
+        require(RestartRequest.sourceRefPattern.matches(native))
+        val auxiliary = RestartControl.sharedFamilyForRestart().filter { rel ->
+            rel !in setOf("databases/$SHARED_DB", "databases/$SHARED_DB-wal", "databases/$SHARED_DB-shm", "databases/$SHARED_DB-journal",
+                "app_flutter/$CAPTURE_RETRY", "app_flutter/$CAPTURE_RETRY.events-v1")
+        }
+        val stability = JSONObject()
+        for (rel in auxiliary) {
+            val (state, _) = readShared(context, rel, source)
+            require(state != TransferRead.UNREADABLE)
+            if (state == TransferRead.ABSENT) continue
+            // These writers may still hold a shared publish, capture retry or native issuance obligation.
+            // A native size-only read cannot certify a terminal state.
+            require(rel in setOf(
+                "shared_prefs/community_native_work.xml",
+                "shared_prefs/UserActionPublication.xml",
+                "databases/$SHARED_DB.publish-lock",
+            ))
+            val observed = checkNotNull(source.fingerprint(RecoveryReadStorage.Root.DATA, rel))
+            stability.put(rel, observed.second)
+        }
+        stability.put("captureRetry", captureRetryFingerprint(source, exported))
+        return source.sqlite(RecoveryReadStorage.Root.DATABASES, SHARED_DB) { copy ->
+            val dbIdentity = if (copy == null) "absent" else {
+                SQLiteDatabase.openDatabase(copy.file.path, null, SQLiteDatabase.OPEN_READWRITE, android.database.DatabaseErrorHandler { }).use { sql ->
+                    sql.rawQuery("PRAGMA quick_check", null).use {
+                        require(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext())
+                    }
+                    val incarnation = sql.rawQuery("SELECT value FROM meta WHERE key='db_incarnation'", null).use { row ->
+                        require(row.moveToFirst() && row.getType(0) == android.database.Cursor.FIELD_TYPE_STRING)
+                        row.getString(0).also { require(uuid.matches(it) && !row.moveToNext()) }
+                    }
+                    if (exported != null) {
+                        sql.rawQuery("PRAGMA journal_mode=DELETE", null).use { row ->
+                            require(row.moveToFirst() && row.getString(0) == "delete")
+                        }
+                    }
+                    "${copy.baseIdentity}:$incarnation"
+                }.also { if (exported != null) copy.file.copyTo(File(exported, SHARED_DB)) }
+            }
+            val reference = digestText(JSONArray(listOf("shared-history-v2", native, dbIdentity)).toString())
+            val revision = digestText(JSONArray(listOf(reference, copy?.contentFingerprint, stability.toString())).toString())
+            HistoryFingerprint(reference, revision)
+        }
+    }
+
+    private fun captureRetryFingerprint(source: RecoveryReadStorage, exported: File?): JSONObject {
+        val role = RecoveryReadStorage.Root.FLUTTER
+        fun names(): List<String> = source.names(role).orEmpty().filter { it.startsWith(CAPTURE_RETRY) }.sorted()
+        val slots = names()
+        val events = "$CAPTURE_RETRY.events-v1"
+        require(slots.all { it == CAPTURE_RETRY || it == events }) { "restart_capture_retry_publication" }
+        val rows = if (events in slots) checkNotNull(source.names(role, events)).sorted() else emptyList()
+        require(rows.size <= 512 && rows.all { Regex("$U[.]json").matches(it) })
+        val files = slots.filter { it == CAPTURE_RETRY } + rows.map { "$events/$it" }
+        val fingerprints = JSONObject()
+        for (name in files) {
+            val bytes = checkNotNull(source.bytes(role, name, 512 * 1024))
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+            fingerprints.put(name, hash.joinToString("") { "%02x".format(it) })
+            if (exported != null) {
+                val target = File(exported, name)
+                check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+                target.writeBytes(bytes)
+            }
+            check(checkNotNull(source.bytes(role, name, 512 * 1024)).contentEquals(bytes))
+        }
+        check(names() == slots)
+        if (events in slots) check(source.names(role, events)?.sorted() == rows)
+        return fingerprints
+    }
+
+    private fun digestText(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+        .joinToString("") { "%02x".format(it) }
+
+    private fun inspectSharedHistory(context: Context, engine: Any?, attached: () -> Boolean): Map<String, Any?> =
+        RestartControl.withSharedHistoryRead(context) { control ->
+            val original = control.original.wire()
+            val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily
+            if (candidate == null) return@withSharedHistoryRead mapOf(
+                "original" to original,
+                "status" to if (control.candidate == SharedHistoryCandidate.Unknown ||
+                    control.original.verdict == RestartVerdict.UNREADABLE) "unknown" else "not_applicable",
+            )
+            synchronized(lock) {
+                check(engine != null && attached()) { "restart_engine_unavailable" }
+                check(control.original.reason in allowedHistoryReasons)
+                val id = UUID.randomUUID().toString()
+                val area = RecoveryFileIo.openCacheSubdir(context, "sharing-restart-reads")
+                for (name in area.root.list() ?: throw java.io.IOException("restart_snapshot_inventory")) {
+                    if (uuid.matches(name) && !historyCaptures.containsKey(name)) {
+                        removeHistoryCopy(File(area.root, name))
+                    }
+                }
+                require(historyCaptures.size < 8)
+                val directory = File(area.root, id)
+                check(directory.mkdir())
+                try {
+                    val fingerprint = historyFingerprint(context, candidate, directory)
+                    val db = File(directory, SHARED_DB)
+                    val retry = File(directory, CAPTURE_RETRY)
+                    historyCaptures[id] = HistoryCapture(engine, fingerprint, candidate.kind, directory)
+                    mapOf("original" to original, "status" to "absent_family", "kind" to candidate.kind.wire,
+                        "sourceRef" to fingerprint.sourceRef, "captureId" to id,
+                        "snapshotPath" to db.takeIf { it.isFile }?.path,
+                        "captureRetryPath" to retry.takeIf { it.isFile || File(directory, "$CAPTURE_RETRY.events-v1").isDirectory }?.path)
+                } catch (_: Exception) {
+                    removeHistoryCopy(directory)
+                    mapOf("original" to original, "status" to "unknown")
+                }
+            }
+        }
+
+    private fun releaseHistory(id: String, engine: Any?) = synchronized(lock) {
+        val capture = historyCaptures[id] ?: return@synchronized
+        check(capture.engine === engine)
+        releaseHistoryLocked(id, capture)
+    }
+
+    private fun releaseHistoryLocked(id: String, capture: HistoryCapture) {
+        removeHistoryCopy(capture.directory)
+        historyCaptures.remove(id)
+    }
+
+    private fun removeHistoryCopy(directory: File) {
+        check(!isLink(directory) && directory.deleteRecursively()) { "restart_snapshot_cleanup" }
+    }
+
+    private fun captureFor(id: String, engine: Any?): HistoryCapture =
+        checkNotNull(historyCaptures[id]?.takeIf { it.engine === engine }) { "restart_capture_changed" }
+
+    private fun requireHistoryFence(context: Context, engine: Any?, attached: () -> Boolean) {
+        synchronized(workerAdmission) {
+            check(engine != null && attached() && fenceOwner === engine && processFence &&
+                startupEngine?.get() === engine && activeWorkers.isEmpty()) { "restart_history_writer_active" }
+        }
+        val binding = checkNotNull(engine)
+        val paths = File(dataRoot(context), "databases")
+        val personalName = if (context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+                .getBoolean("flutter.standaloneDemoMode", false)) "standalone_reports_demo.db" else "standalone_reports.db"
+        DatabaseBridge.requireOwnerExchange(File(paths, personalName), binding)
+        PrivateFiles.requireOwnerSlotHold(context, File(paths, SHARED_DB).path, binding)
+    }
+
+    private fun currentHistoryRequest(context: Context): RestartRequest.Record? =
+        when (val current = RestartRequest.read(context)) {
+            RestartRequest.Read.Absent -> null
+            is RestartRequest.Read.Present -> current.record
+            RestartRequest.Read.Unreadable -> throw IllegalStateException("restart_request_unreadable")
+        }
+
+    private fun confirmHistory(
+        context: Context, captureId: String, bytes: ByteArray, engine: Any?, attached: () -> Boolean,
+    ): Boolean = RestartControl.withSharedHistoryRead(context) { control ->
+        synchronized(lock) {
+            check(engine != null && attached())
+            if (processFence) return@synchronized false
+            val next = checkNotNull(RestartRequest.parseRecord(bytes))
+            val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily ?: return@synchronized false
+            val capture = captureFor(captureId, engine)
+            if (currentHistoryRequest(context)?.state == "requested" ||
+                next.sourceRef != capture.fingerprint.sourceRef ||
+                historyFingerprint(context, candidate) != capture.fingerprint) return@synchronized false
+            RestartRequest.writeV2(context, bytes, null)
+            true
+        }
+    }
+
+    private fun beginHistory(
+        context: Context, id: String, captureId: String, engine: Any?, attached: () -> Boolean,
+    ): String = RestartControl.withSharedHistoryRead(context, coldEngine = checkNotNull(engine)) { control ->
+        synchronized(lock) {
+            requireHistoryFence(context, engine, attached)
+            val request = checkNotNull(currentHistoryRequest(context))
+            check(request.id == id && request.state == "requested" && request.sourceRef != null)
+            if (control.candidate == SharedHistoryCandidate.Unknown ||
+                control.original.verdict == RestartVerdict.UNREADABLE) throw IllegalStateException("restart_history_unreadable")
+            val candidate = control.candidate as? SharedHistoryCandidate.AbsentFamily ?: return@synchronized "source_changed"
+            val capture = captureFor(captureId, engine)
+            val current = historyFingerprint(context, candidate)
+            if (capture.kind != candidate.kind || current != capture.fingerprint ||
+                request.sourceRef != current.sourceRef) return@synchronized "source_changed"
+            val family = RestartControl.sharedFamilyForRestart()
+            val key = CreationScopeRecord.keyFor(CreationScopeRecord.canonicalize(File(dataRoot(context), "databases/$SHARED_DB").path))
+            val ordered = restartEntries(context, "sharedFiles", key, family, candidate.lineage)
+            beginLocked(context, id, ROUTE_USER_RESTART, "sharedFiles", ordered, current.sourceRef) {
+                requireHistoryFence(context, engine, attached)
+                checkNotNull(control.checkCommitLease).invoke()
+                check(currentHistoryRequest(context) == request)
+                check(historyFingerprint(context, candidate) == current)
+                for (rel in listOf("", "-wal", "-shm", "-journal")) {
+                    check(readRestart(context, "no_backup/campaign_control_v1.db$rel") == TransferRead.ABSENT)
+                }
+            }
+            "started"
+        }
+    }
+
+    private fun verifyHistoryManifest(context: Context, request: RestartRequest.Record): JSONObject = manifests(context)
+        .single { it.getString("quarantineId") == request.id }
+        .also {
+            require(it.getString("reason") == HISTORY_RESTART && it.getString("sourceRef") == request.sourceRef)
+            if (it.getString("state") != "moving") {
+                val dir = File(namespace(context), request.id)
+                val keys = StoragePaths.within(dir, File(dir, "keys.json"))
+                check(keys.isFile && it.getJSONObject("keys").getString("file") == "keys.json" &&
+                    sha256(keys) == it.getJSONObject("keys").getString("sha256")) { "quarantine_keys" }
+                checkKeysRecord(request.id, keys.readBytes())
+            }
+        }
+
+    private fun validateHistoryStep(context: Context, manifest: JSONObject, engine: Any?, attached: () -> Boolean) {
+        if (manifest.getString("reason") != HISTORY_RESTART) return
+        requireHistoryFence(context, engine, attached)
+        val request = checkNotNull(currentHistoryRequest(context))
+        check(request.state == "requested" && request.id == manifest.getString("quarantineId") &&
+            request.sourceRef == manifest.getString("sourceRef"))
+        validateHistoryMovePaths(context, manifest)
+    }
+
+    private fun resumeHistory(context: Context, id: String, engine: Any?, attached: () -> Boolean) = synchronized(lock) {
+        requireHistoryFence(context, engine, attached)
+        val request = checkNotNull(currentHistoryRequest(context))
+        check(request.id == id && request.state == "requested" && request.sourceRef != null)
+        verifyHistoryManifest(context, request).getString("state")
+    }
+
+    private fun updateHistory(context: Context, bytes: ByteArray, engine: Any?, attached: () -> Boolean) = synchronized(lock) {
+        requireHistoryFence(context, engine, attached)
+        val current = checkNotNull(currentHistoryRequest(context))
+        val next = checkNotNull(RestartRequest.parseRecord(bytes))
+        if (next.state == "applied") {
+            check(verifyHistoryManifest(context, current).getString("state") == "complete")
+        }
+        if (next.state == "not_applied") check(manifests(context).none { it.getString("quarantineId") == current.id })
+        RestartRequest.writeV2(context, bytes, current)
     }
 
     /** T3 step 1: the manifest is durable BEFORE any byte moves. Directories are recorded file by file and move
@@ -809,13 +1108,15 @@ object TransferQuarantine {
         // the lineage during restart.
         val ordered = if (route == ROUTE_USER_RESTART) restartEntries(context, content, communityKey!!, sharedFiles) else sharedFiles
         return synchronized(lock) {
+            if (route == ROUTE_USER_RESTART) {
+                val pending = RestartRequest.read(context)
+                check((pending as? RestartRequest.Read.Present)?.record?.sourceRef == null) { "restart_v2_requires_own_begin" }
+            }
             beginLocked(context, id, route, content, ordered)
         }
     }
 
-    private fun beginLocked(context: Context, id: String, route: String, content: String, ordered: List<String>): JSONObject {
-        require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
-        // 1. Read and hash every source BEFORE anything exists on disk (a failure here leaves nothing).
+    private fun describeSources(context: Context, route: String, ordered: List<String>): JSONArray {
         val files = JSONArray()
         for (rel in ordered) {
             if (route == ROUTE_USER_RESTART && rel.startsWith("no_backup/")) {
@@ -835,11 +1136,23 @@ object TransferQuarantine {
                     .put("bytes", child.length()).put("sha256", sha256(child)).put("moveAs", rel))
             } else files.put(JSONObject().put("path", rel).put("bytes", source.length()).put("sha256", sha256(source)).put("moveAs", rel))
         }
-        val manifest = JSONObject().put("formatVersion", FORMAT).put("quarantineId", id).put("route", route).put("content", content)
-            .put("reason", reasonFor(route)).put("state", "moving").put("files", files)
+        return files
+    }
+
+    private fun beginLocked(
+        context: Context, id: String, route: String, content: String, ordered: List<String>,
+        sourceRef: String? = null, beforeCommit: () -> Unit = {},
+    ): JSONObject {
+        require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
+        val files = describeSources(context, route, ordered)
+        val manifest = JSONObject().put("formatVersion", if (sourceRef == null) FORMAT else 2)
+            .put("quarantineId", id).put("route", route).put("content", content)
+            .put("reason", if (sourceRef == null) reasonFor(route) else HISTORY_RESTART).put("state", "moving").put("files", files)
             .put("sharedDbIncarnation", incarnation(context)).put("keys", JSONObject.NULL).put("createdAtMs", System.currentTimeMillis())
+        if (sourceRef != null) manifest.put("sourceRef", sourceRef)
         beginStepForTest?.invoke("hashed")
         parse(manifest.toString(), id) // the manifest this begin would publish obeys the route's own rules
+        validateHistoryMovePaths(context, manifest)
         // 2. Stage the complete manifest under a name no reader treats as a quarantine. A stale stage from an earlier
         //    interrupted begin never received a moved file (moves target committed quarantines only): clear it.
         val root = namespace(context)
@@ -854,18 +1167,27 @@ object TransferQuarantine {
         beginStepForTest?.invoke("manifestWritten")
         // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
         val dir = File(root, id)
+        beforeCommit()
+        if (sourceRef != null) {
+            check(describeSources(context, route, ordered).toString() == files.toString()) { "restart_history_files_changed" }
+        }
         check(!dir.exists() && stage.renameTo(dir)) { "quarantine_commit" }
         // The rename is the commit; the directory sync only makes it durable. Interrupted here, the quarantine is
         // already complete under its own name (review F6 P3-A).
         beginStepForTest?.invoke("committed")
-        syncDir(root)
+        if (sourceRef == null) syncDir(root) else {
+            AndroidStateIo.syncDirectory(root)
+            AndroidStateIo.syncDirectory(root.parentFile!!)
+        }
         return parse(File(dir, "manifest.json").readText(), id)
     }
 
     /** T3 step 2 (idempotent, resumable): move each recorded entry, verify bytes, reset moved prefs in memory. */
-    fun move(context: Context, id: String) = synchronized(lock) {
+    fun move(context: Context, id: String, engine: Any? = null, attached: () -> Boolean = { true }) = synchronized(lock) {
         val dir = File(namespace(context), id)
         val manifest = parse(File(dir, "manifest.json").readText(), id)
+        validateHistoryStep(context, manifest, engine, attached)
+        val history = manifest.getString("reason") == HISTORY_RESTART
         check(manifest.getString("state") == "moving") { "quarantine_not_moving" }
         val files = manifest.getJSONArray("files")
         val route = manifest.getString("route")
@@ -877,10 +1199,28 @@ object TransferQuarantine {
             when {
                 sourceThere && !target.exists() -> {
                     check(!isLink(source)) { "transfer_link" }
+                    if (history) {
+                        val expected = (0 until files.length()).map { files.getJSONObject(it) }
+                            .filter { it.getString("moveAs") == unit }
+                        val live = if (source.isDirectory) tree(source) else listOf(source)
+                        check(live.map { it.relativeTo(dataRoot(context)).invariantSeparatorsPath }.toSet() ==
+                            expected.map { it.getString("path") }.toSet()) { "quarantine_inventory_changed" }
+                        for (f in expected) {
+                            val file = entry(context, f.getString("path"), route)
+                            check(file.length() == f.getLong("bytes") && sha256(file) == f.getString("sha256")) {
+                                "quarantine_source_bytes"
+                            }
+                        }
+                    }
                     check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
                     if (source.isFile) RandomAccessFile(source, "rw").use { it.fd.sync() }
                     check(source.renameTo(target)) { "quarantine_move" }
-                    syncDir(source.parentFile!!); syncDir(target.parentFile!!)
+                    if (history) {
+                        AndroidStateIo.syncDirectory(source.parentFile!!)
+                        AndroidStateIo.syncDirectory(target.parentFile!!)
+                    } else {
+                        syncDir(source.parentFile!!); syncDir(target.parentFile!!)
+                    }
                     moveStepForTest?.invoke(unit)
                 }
                 !sourceThere && target.exists() -> Unit // moved before a crash; verified below
@@ -903,9 +1243,12 @@ object TransferQuarantine {
     }
 
     /** T3 step 3: the raw shared prefs/secure values (written by Dart, never logged) and their sha256. */
-    fun recordKeys(context: Context, id: String, keys: ByteArray) = synchronized(lock) {
+    fun recordKeys(
+        context: Context, id: String, keys: ByteArray, engine: Any? = null, attached: () -> Boolean = { true },
+    ) = synchronized(lock) {
         val dir = File(namespace(context), id)
         val manifest = parse(File(dir, "manifest.json").readText(), id)
+        validateHistoryStep(context, manifest, engine, attached)
         check(manifest.getString("state") in setOf("moving", "keysRecorded")) { "quarantine_state" }
         checkKeysRecord(id, keys)
         val target = File(dir, "keys.json")
@@ -919,7 +1262,8 @@ object TransferQuarantine {
         }
         val tmp = File(dir, "keys.json.tmp")
         RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(keys); raf.fd.sync() }
-        check(tmp.renameTo(target)); syncDir(dir)
+        check(tmp.renameTo(target))
+        if (manifest.getString("reason") == HISTORY_RESTART) AndroidStateIo.syncDirectory(dir) else syncDir(dir)
         writeManifest(dir, manifest.put("state", "keysRecorded").put("keys", JSONObject().put("file", "keys.json").put("sha256", sha256(target))))
     }
 
@@ -944,9 +1288,10 @@ object TransferQuarantine {
     }
 
     /** T3 step 4: closed. The quarantined bytes stay; they are never read back as input. */
-    fun complete(context: Context, id: String) = synchronized(lock) {
+    fun complete(context: Context, id: String, engine: Any? = null, attached: () -> Boolean = { true }) = synchronized(lock) {
         val dir = File(namespace(context), id)
         val manifest = parse(File(dir, "manifest.json").readText(), id)
+        validateHistoryStep(context, manifest, engine, attached)
         if (manifest.getString("state") == "complete") return@synchronized
         check(manifest.getString("state") == "keysRecorded") { "quarantine_state" }
         writeManifest(dir, manifest.put("state", "complete"))
@@ -995,11 +1340,20 @@ object TransferQuarantine {
         "transferManifestIncarnations" to emptySet(),
     )
 
+    val sharedHistoryArgumentKeys: Map<String, Set<String>> = mapOf(
+        "transferRestartInspectHistory" to emptySet(),
+        "transferRestartReleaseHistory" to setOf("captureId"),
+        "transferRestartConfirmHistory" to setOf("captureId", "request"),
+        "transferRestartBeginHistory" to setOf("id", "captureId"),
+        "transferRestartResumeHistory" to setOf("id"),
+        "transferRestartUpdateHistory" to setOf("request"),
+    )
+
     fun call(
         context: Context, method: String, arguments: Any?, engine: Any? = null,
         isAttached: () -> Boolean = { true },
     ): Any? {
-        val keys = argumentKeys[method] ?: throw IllegalArgumentException("transfer_method")
+        val keys = argumentKeys[method] ?: sharedHistoryArgumentKeys[method] ?: throw IllegalArgumentException("transfer_method")
         val args: Map<*, *> = when (arguments) {
             null -> emptyMap<Any, Any>()
             else -> requireArgumentMap(method, arguments)
@@ -1019,15 +1373,24 @@ object TransferQuarantine {
             "transferEvidence" -> plain(evidence(context, texts("sharedFiles"), engine))
             "transferRestartEligibility" -> RestartControl.eligibility(context).wire()
             "transferRestartClaim" -> { RestartControl.claimColdOwner(context); null }
+            "transferRestartInspectHistory" -> inspectSharedHistory(context, engine, isAttached)
+            "transferRestartReleaseHistory" -> { releaseHistory(text("captureId"), engine); null }
+            "transferRestartConfirmHistory" -> confirmHistory(context, text("captureId"), text("request").toByteArray(), engine, isAttached)
+            "transferRestartBeginHistory" -> beginHistory(context, text("id"), text("captureId"), engine, isAttached)
+            "transferRestartResumeHistory" -> resumeHistory(context, text("id"), engine, isAttached)
+            "transferRestartUpdateHistory" -> { updateHistory(context, text("request").toByteArray(), engine, isAttached); null }
             "transferSweepTemporaryCopies" -> { sweepTemporaryCopies(context); null }
             "transferQuarantineBegin" -> plain(begin(context, text("id"), text("route"), text("content"), texts("sharedFiles")))
             // D274 I0-4 (v4.2a 6d): its own exact key set; the route and content are fixed here, never Dart's.
-            "transferRestartBegin" -> plain(begin(context, text("id"), ROUTE_USER_RESTART, "sharedFiles", texts("sharedFiles"), text("communityKey")))
-            "transferQuarantineMove" -> { move(context, text("id")); null }
-            "transferQuarantineRecordKeys" -> {
-                recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys")); null
+            "transferRestartBegin" -> {
+                check(RestartRequest.read(context) !is RestartRequest.Read.Unreadable) { "restart_request_unreadable" }
+                plain(begin(context, text("id"), ROUTE_USER_RESTART, "sharedFiles", texts("sharedFiles"), text("communityKey")))
             }
-            "transferQuarantineComplete" -> { complete(context, text("id")); null }
+            "transferQuarantineMove" -> { move(context, text("id"), engine, isAttached); null }
+            "transferQuarantineRecordKeys" -> {
+                recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys"), engine, isAttached); null
+            }
+            "transferQuarantineComplete" -> { complete(context, text("id"), engine, isAttached); null }
             "transferFenceCommunity" -> fenceCommunity(engine, isAttached)
             "transferReleaseCommunityFence" -> { releaseCommunityFence(engine); null }
             "transferCommunityOpenAllowed" -> {

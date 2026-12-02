@@ -27,6 +27,8 @@ import '../community/gate/account_change_contract.dart';
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
+import '../community/sharing_restart_service.dart';
+import '../community/sharing_restart_state.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
 import '../providers/report_provider.dart';
@@ -47,6 +49,7 @@ import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
+import '../widgets/sharing_restart_notice.dart';
 import 'sharing_reconfirmation_view.dart';
 import 'sharing_account_change_view.dart';
 import 'settings_screen.dart';
@@ -70,6 +73,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.reconfirmationCandidate,
     this.openOfficialLogin,
     this.openNormalSharing = false,
+    this.restart,
   });
 
   static Future<void> open(BuildContext context, {WidgetBuilder? builder}) =>
@@ -81,6 +85,7 @@ class SharingSetupScreen extends StatefulWidget {
   final ReconfirmationCandidate? reconfirmationCandidate;
   final VoidCallback? openOfficialLogin;
   final bool openNormalSharing;
+  final SharingRestartService? restart;
   final CommunityGate? gate;
   final CommunityAuthService? auth;
   final DirectKakaoOwner? localOwner;
@@ -124,6 +129,105 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   CommunityAuthService get _auth =>
       widget.auth ?? CommunityAuthService.instance;
   CommunityGate get _gate => widget.gate ?? context.read<CommunityGate>();
+  SharingRestartService get _restart =>
+      widget.restart ?? SharingRestartService.instance;
+  CommunityGate? _restartGate;
+  SharingSetupRestartOffer? _restartOffer;
+  Object? _restartAccount;
+  Object? _restartReadAccount;
+  int _restartGeneration = 0;
+  bool _awaitedStartup = false;
+  bool _recheckedStartup = false;
+  bool _restartConfirming = false;
+
+  Object _restartAccountKey() {
+    final account = _auth.state.value;
+    return (
+      account.phase,
+      account.settledSessionStamp,
+      account.candidate,
+      widget.officialUsername ??
+          context.read<ReportProvider?>()?.standaloneUsername,
+    );
+  }
+
+  Future<void> _evaluateRestart() async {
+    final generation = ++_restartGeneration;
+    if (const {
+      SharingStartupPhase.preparing,
+      SharingStartupPhase.waitingForWorker,
+      SharingStartupPhase.changedFamily,
+    }.contains(_restartGate?.sharingStartup)) {
+      return;
+    }
+    final account = _restartAccountKey();
+    _restartReadAccount = account;
+    final offer = await _restart.evaluateForSharingSetup();
+    if (!mounted ||
+        generation != _restartGeneration ||
+        account != _restartAccountKey()) {
+      return;
+    }
+    setState(() {
+      _restartOffer = offer;
+      _restartAccount = account;
+    });
+  }
+
+  void _onRestartStartupChanged() {
+    switch (_restartGate?.sharingStartup) {
+      case SharingStartupPhase.waitingForWorker ||
+          SharingStartupPhase.preparing ||
+          SharingStartupPhase.changedFamily:
+        _awaitedStartup = true;
+      case SharingStartupPhase.ready || SharingStartupPhase.unavailable:
+        if (_awaitedStartup && !_recheckedStartup) {
+          _recheckedStartup = true;
+          unawaited(_evaluateRestart());
+        }
+      case null:
+        break;
+    }
+  }
+
+  Future<void> _confirmSetupRestart() async {
+    final offer = _restartOffer;
+    if (_restartConfirming ||
+        offer == null ||
+        _restartAccount != _restartAccountKey()) {
+      return;
+    }
+    final generation = _restartGeneration;
+    bool current() =>
+        mounted &&
+        generation == _restartGeneration &&
+        _restartAccount == _restartAccountKey() &&
+        identical(_restartOffer, offer);
+    setState(() => _restartConfirming = true);
+    try {
+      if (await SharingSetupRestartNotice.ask(context) == true && current()) {
+        await _restart.confirmSharedHistory(offer, current: current);
+        if (current()) setState(() => _restartOffer = null);
+      }
+    } finally {
+      if (mounted) setState(() => _restartConfirming = false);
+    }
+  }
+
+  Widget? _restartNotice(CommunityRestartState? state) {
+    if (state != null && state is! CommunityRestartDeletionFirst) {
+      return SharingRestartNotice(
+        state: state,
+        onConfirmRestart: _restart.confirm,
+      );
+    }
+    if (_restartOffer == null || _restartAccount != _restartAccountKey()) {
+      return null;
+    }
+    return SharingSetupRestartNotice(
+      onPressed: _restartConfirming ? null : _confirmSetupRestart,
+    );
+  }
 
   bool _consentChecked = false;
   bool _busy = false;
@@ -389,13 +493,19 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     super.initState();
     _auth.state.addListener(_onAuthChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_readReconfirmation());
+      if (!mounted) return;
+      _restartGate = widget.gate ?? context.read<CommunityGate?>();
+      _restartGate?.addListener(_onRestartStartupChanged);
+      _onRestartStartupChanged();
+      unawaited(_evaluateRestart());
+      unawaited(_readReconfirmation());
     });
   }
 
   @override
   void dispose() {
     _progressTimer?.cancel();
+    _restartGate?.removeListener(_onRestartStartupChanged);
     _auth.state.removeListener(_onAuthChanged);
     unawaited(_auth.cancelSharingRecovery(_loginScreen));
     unawaited(_auth.cancelSharingSetupLogin(_loginScreen));
@@ -403,6 +513,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   void _onAuthChanged() {
+    if (_restartReadAccount != null &&
+        _restartReadAccount != _restartAccountKey()) {
+      _restartGeneration++;
+      setState(() => _restartOffer = null);
+      unawaited(_evaluateRestart());
+    }
     if (_readingReconfirmation ||
         _reconfirmationCandidate != null ||
         _pendingReconfirmation != null ||
@@ -998,6 +1114,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     );
     if (mounted && flow == _flowId) {
       setState(() => _error = '$message ($safeCode)');
+      unawaited(_evaluateRestart());
     }
   }
 
@@ -1580,7 +1697,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ValueListenableBuilder(
+    valueListenable: _restart.state,
+    builder: (context, state, _) => _buildSetup(context, _restartNotice(state)),
+  );
+
+  Widget _buildSetup(BuildContext context, Widget? restartNotice) {
     final recovery = _reconfirmationCandidate;
     final pendingReconfirmation = _pendingReconfirmation;
     if (!_readingReconfirmation && recovery == null && pendingReconfirmation == null &&
@@ -1593,9 +1715,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         body: SafeArea(
           child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: recovery == null && pendingReconfirmation == null
-                ? const LinearProgressIndicator()
-                : SharingReconfirmationView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ?restartNotice,
+                if (recovery == null && pendingReconfirmation == null)
+                  const LinearProgressIndicator()
+                else
+                  SharingReconfirmationView(
                     maskedUsername: recovery?.maskedUsername ?? '',
                     postBindReapproval: recovery?.isPostBindReapproval == true,
                     initialResult: pendingReconfirmation,
@@ -1633,6 +1760,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                             Navigator.maybePop(context);
                           },
                   ),
+              ],
+            ),
           ),
         ),
       );
@@ -1650,6 +1779,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (restartNotice != null) ...[
+                restartNotice,
+                const SizedBox(height: 16),
+              ],
               if (showProgress)
                 _buildProgress()
               else if (showProgressUnavailable)

@@ -1,0 +1,94 @@
+{
+  "cases": [
+    {
+      "name": "requested",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": "requested",
+      "pending": true
+    },
+    {
+      "name": "retry",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":2,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": "requested",
+      "pending": true
+    },
+    {
+      "name": "applied",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"applied\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"outcome\":\"applied\",\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": "applied",
+      "pending": false
+    },
+    {
+      "name": "changed source",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":\"shared_history_source_changed\",\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "new obligation",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":\"shared_upload_outstanding\",\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "missing sourceRef",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "upper-case sourceRef",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCDE0ABCD\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "trailing whitespace in sourceRef",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\\n\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v1 reason in v2",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\",\"sourceReason\":null}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v1 eligibility in v2",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"control_row_unreadable\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "floating version",
+      "text": "{\"formatVersion\":2.0,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v2 eligibility in v1",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":null,\"sourceReason\":null}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "requested with an outcome",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":\"applied\",\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "wrong applied id",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"applied\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":0,\"quarantineId\":null,\"outcome\":\"applied\",\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "negative failedStarts",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"requestedAtSec\":1794880000,\"failedStarts\":-1,\"quarantineId\":null,\"outcome\":null,\"sourceRef\":\"abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcde0abcd\"}",
+      "state": null,
+      "pending": true
+    }
+  ]
+}

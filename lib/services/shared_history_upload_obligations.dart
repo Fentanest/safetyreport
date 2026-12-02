@@ -1,0 +1,936 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:sqflite/sqflite.dart';
+
+import '../community/attestation/session_contract.dart';
+import '../community/auth/auth_commit_fence.dart';
+import '../community/capture/capture_retry_store.dart';
+import '../community/community_store.dart' show communityStoreSchemaVersion;
+import '../community/sharing/first_share_confirmation.dart';
+import '../community/upload/share_full_sync_job.dart';
+import '../community/upload/share_job_progress.dart';
+import '../community/upload/share_upload_service.dart';
+import '../community/upload/upload_policy.dart';
+import '../community/v3/normal_observation.dart';
+import '../community/v3/legacy_outbox.dart';
+import '../community/v3/metadata.dart';
+import '../community/v3/persistence.dart';
+import '../community/v3/recovery_frozen_snapshot.dart';
+
+enum SharedUploadObligations { idle, outstanding, unknown }
+
+/// Reads only the OWNER's verified private copy and the original secure slots.
+/// This is independent of the older restart's communityRows reply.
+Future<SharedUploadObligations> readSharedUploadObligations(
+  String? snapshotPath,
+  FlutterSecureStorage secure, {
+  String? captureRetryPath,
+}) async {
+  try {
+    final before = await secure.readAll();
+    final secureSlots = await readRecoveryFrozenSecureReadSet(storage: secure);
+    final secureResult = _secureObligations(before);
+    final SharedUploadObligations sqlResult;
+    if (snapshotPath == null) {
+      sqlResult = SharedUploadObligations.idle;
+    } else {
+      final db = await openReadOnlyDatabase(
+        snapshotPath,
+        singleInstance: false,
+      );
+      try {
+        sqlResult = await db.transaction(
+          (tx) => _Snapshot(tx, secureSlots).read(),
+          exclusive: false,
+        );
+      } finally {
+        await db.close();
+      }
+    }
+    final after = await secure.readAll();
+    if (before.length != after.length ||
+        before.entries.any((e) => after[e.key] != e.value)) {
+      return SharedUploadObligations.unknown;
+    }
+    final capture =
+        captureRetryPath == null ||
+            (await CaptureRetryStore.captureRetryIds(
+              File(captureRetryPath),
+            )).isEmpty
+        ? SharedUploadObligations.idle
+        : SharedUploadObligations.outstanding;
+    return _combine(capture, _combine(secureResult, sqlResult));
+  } on Exception {
+    return SharedUploadObligations.unknown;
+  } on TypeError {
+    return SharedUploadObligations.unknown;
+  }
+}
+
+SharedUploadObligations _combine(
+  SharedUploadObligations first,
+  SharedUploadObligations second,
+) {
+  if (first == SharedUploadObligations.unknown ||
+      second == SharedUploadObligations.unknown) {
+    return SharedUploadObligations.unknown;
+  }
+  if (first == SharedUploadObligations.outstanding ||
+      second == SharedUploadObligations.outstanding) {
+    return SharedUploadObligations.outstanding;
+  }
+  return SharedUploadObligations.idle;
+}
+
+Map<String, Object?> _object(Object? text) {
+  if (text is! String || text.isEmpty) {
+    throw const FormatException('shared_history_value');
+  }
+  final decoded = jsonDecode(text);
+  if (decoded is! Map<String, Object?>) {
+    throw const FormatException('shared_history_object');
+  }
+  return decoded;
+}
+
+bool _text(Object? value) => value is String && value.isNotEmpty;
+
+SharedUploadObligations _secureObligations(Map<String, String> secure) {
+  var result = SharedUploadObligations.idle;
+  for (final entry in secure.entries) {
+    final key = entry.key;
+    if (!key.startsWith('community_')) continue;
+    if (entry.value.length > 1024 * 1024) {
+      return SharedUploadObligations.unknown;
+    }
+    switch (key) {
+      case v3PendingStorageKey:
+      case v3UploadSessionStorageKey:
+        final slot = _object(entry.value);
+        if (slot.keys.toSet().difference({'scope', 'value'}).isNotEmpty ||
+            !_text(slot['scope']) ||
+            slot['value'] is! Map<String, Object?>) {
+          return SharedUploadObligations.unknown;
+        }
+        final value = slot['value'] as Map<String, Object?>;
+        if (key == v3UploadSessionStorageKey) {
+          IssuedUploadSession.fromJson(value);
+        } else {
+          final request = value['request'], nonce = value['nonce'];
+          if (request is! Map ||
+              nonce is! Map ||
+              nonce['protocol'] != 3 ||
+              !_text(request['challenge_id']) ||
+              request['challenge_id'] != nonce['challenge_id'] ||
+              !_text(nonce['request_hash']) ||
+              !_text(nonce['key_fingerprint'])) {
+            return SharedUploadObligations.unknown;
+          }
+          result = SharedUploadObligations.outstanding;
+        }
+      case 'community_pending_login_v1':
+        _object(entry.value);
+        result = SharedUploadObligations.outstanding;
+      case 'community_session_v1':
+      case 'community_connection_v1':
+      case 'community_consumed_callback_v1':
+        if (_object(entry.value).isEmpty) {
+          return SharedUploadObligations.unknown;
+        }
+      default:
+        if (key.startsWith('community_consent_history_v1:')) {
+          if (_object(entry.value).isEmpty) {
+            return SharedUploadObligations.unknown;
+          }
+        } else if (key.startsWith('community_v3_session_wait_') ||
+            key.startsWith('community_v3_session_rejected_')) {
+          if (entry.value.isEmpty) return SharedUploadObligations.unknown;
+          result = SharedUploadObligations.outstanding;
+        } else {
+          return SharedUploadObligations.unknown;
+        }
+    }
+  }
+  return result;
+}
+
+class _Snapshot {
+  _Snapshot(this.db, this.secure);
+  final Transaction db;
+  final RecoveryFrozenSecureReadSet secure;
+  final _budget = Stopwatch()..start();
+  static const _rowLimit = 32000;
+  static const _baseTables = {
+    'meta',
+    'context',
+    'outbox',
+    'source_journal',
+    'upload_runs',
+    'schedule_runs',
+    'leases',
+    'rebuild_jobs',
+    'rebuild_items',
+    'report_latest',
+    'report_latest_staging',
+    'detail_status',
+    'server_completed',
+  };
+  static const _lazyTables = {
+    'auth_authority',
+    'auth_transition_preparation',
+    'v3_client_state',
+    'v3_source_queue',
+    'v3_source_cursor',
+    'legacy_outbox_disposition',
+    'legacy_outbox_handoff',
+    'legacy_outbox_history',
+    'legacy_outbox_resolution',
+    'legacy_outbox_scan',
+    'legacy_outbox_deferred_scan',
+    'legacy_outbox_handoff_items',
+    'raw_backfill_items',
+    'raw_backfill_supplements',
+    'raw_body_blobs',
+  };
+
+  var _result = SharedUploadObligations.idle;
+  late final Set<String> _tables;
+  late final Map<String, String> _meta;
+  final _transportAccounts = <String>{};
+  final _settledJournal = <String, List<Map<String, Object?>>>{};
+  final _terminalEvents = <(String, String)>{};
+  final _closedJournal = <String>{};
+
+  Future<SharedUploadObligations> read() async {
+    _tables = {
+      for (final row in await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      ))
+        row['name'] as String,
+    };
+    if (!_tables.containsAll(_baseTables) ||
+        (await db.rawQuery(
+          'SELECT 1 FROM pragma_foreign_key_check LIMIT 1',
+        )).isNotEmpty) {
+      return SharedUploadObligations.unknown;
+    }
+    _meta = {
+      for (final row in await _rows('meta', ['key', 'value']))
+        _requiredText(row['key']): row['value'] as String,
+    };
+    final version = int.tryParse(_meta['schema_version'] ?? '');
+    if (version == null ||
+        version < 1 ||
+        version > communityStoreSchemaVersion ||
+        (version >= 2 && !_tables.contains('upload_control'))) {
+      return SharedUploadObligations.unknown;
+    }
+    for (final table in _tables.difference({
+      ..._baseTables,
+      ..._lazyTables,
+      'upload_control',
+    })) {
+      if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(table) ||
+          (await db.rawQuery('SELECT 1 FROM "$table" LIMIT 1')).isNotEmpty) {
+        return SharedUploadObligations.unknown;
+      }
+    }
+    final authority = AuthCommitFence.authorityFromRows(
+      tablePresent: _tables.contains('auth_authority'),
+      rows: await _rows('auth_authority', null),
+    );
+    if (authority?.phase == AuthPhase.transitioning ||
+        authority?.phase == AuthPhase.reauthRequired ||
+        (await _rows('auth_transition_preparation', null)).isNotEmpty) {
+      _outstanding();
+    }
+    if (authority?.ownerId case final owner?) _transportAccounts.add(owner);
+    await _transport();
+    await _journalAndRuns();
+    await _jobs();
+    await _backfill();
+    _checkBudget();
+    return _result;
+  }
+
+  void _checkBudget() {
+    if (_budget.elapsed > const Duration(seconds: 8)) {
+      throw const FormatException('shared_history_read_limit');
+    }
+  }
+
+  Future<List<Map<String, Object?>>> _rows(
+    String table,
+    List<String>? columns,
+  ) async {
+    _checkBudget();
+    if (!_tables.contains(table)) return const [];
+    final count =
+        (await db.rawQuery('SELECT COUNT(*) n FROM $table')).single['n'] as int;
+    if (count > _rowLimit) {
+      throw const FormatException('shared_history_row_limit');
+    }
+    final rows = <Map<String, Object?>>[];
+    for (var offset = 0; offset < count; offset += 128) {
+      _checkBudget();
+      rows.addAll(
+        await db.query(table, columns: columns, limit: 128, offset: offset),
+      );
+    }
+    if (rows.length != count) {
+      throw const FormatException('shared_history_row_count');
+    }
+    if (columns != null) {
+      final actual = (await db.rawQuery(
+        'PRAGMA table_info($table)',
+      )).map((row) => row['name']);
+      if (!columns.every(actual.contains)) {
+        throw const FormatException('shared_history_columns');
+      }
+    }
+    return rows;
+  }
+
+  void _outstanding() => _result = SharedUploadObligations.outstanding;
+
+  String _requiredText(Object? value) {
+    if (value is! String || value.isEmpty) {
+      throw const FormatException('shared_history_required_value');
+    }
+    return value;
+  }
+
+  bool _finishedTime(Object? value) =>
+      value is String && DateTime.tryParse(value) != null;
+
+  Future<void> _journalAndRuns() async {
+    final journal = <String, bool>{};
+    for (final row in await _rows('source_journal', [
+      'event_id',
+      'personal_save_state',
+      'eligible',
+      'ack_status',
+      'acked_at',
+      'receipt_id',
+      'projection_status',
+      'blocked_reason',
+      'dataset_key',
+      'contributor_fingerprint',
+      'connection_id',
+      'consent_grant_id',
+      'writer_epoch',
+    ])) {
+      final id = _requiredText(row['event_id']);
+      final save = row['personal_save_state'];
+      final eligible = row['eligible'];
+      if (!const {'saved', 'pending', 'failed'}.contains(save) ||
+          (eligible != 0 && eligible != 1)) {
+        throw const FormatException('shared_history_journal');
+      }
+      var settled = false;
+      if (row['ack_status'] != null) {
+        HistoricalUploadAckProjection.fromJournal(row);
+        settled =
+            _finishedTime(row['acked_at']) &&
+            const {
+              'published',
+              'stale_ignored',
+              'quarantined',
+            }.contains(row['projection_status']);
+      }
+      if (!settled &&
+          (save == 'pending' ||
+              eligible == 1 ||
+              row['blocked_reason'] != null)) {
+        // A V3 proof can settle a journal event even when its old ACK column is empty.
+        final valid = _hasJournalCompletion(id, row);
+        if (!valid) _outstanding();
+        settled = valid;
+      }
+      if (journal.containsKey(id)) {
+        throw const FormatException('shared_history_event');
+      }
+      journal[id] = settled;
+      if (settled) _closedJournal.add(id);
+    }
+    for (final row in await _rows('outbox', ['event_id', 'state'])) {
+      final id = _requiredText(row['event_id']);
+      if (!journal.containsKey(id)) {
+        throw const FormatException('shared_history_outbox_origin');
+      }
+      switch (row['state']) {
+        case 'pending' || 'in_flight' || 'retry_wait' || 'auth_required':
+          _outstanding();
+        case 'blocked' || 'dead_letter':
+          if (journal[id] != true) _outstanding();
+        default:
+          throw const FormatException('shared_history_outbox_state');
+      }
+    }
+    for (final row in await _rows('upload_runs', ['result', 'finished_at'])) {
+      final result = row['result'];
+      if (result == 'running' || row['finished_at'] == null) {
+        _outstanding();
+      } else if (!const {
+            'no_change',
+            'success',
+            'partial',
+            'auth_required',
+            'consent_required',
+            'connection_required',
+            'offline',
+            'failed',
+            'deferred',
+          }.contains(result) ||
+          !_finishedTime(row['finished_at'])) {
+        throw const FormatException('shared_history_run_state');
+      }
+    }
+    for (final row in await _rows('schedule_runs', ['state', 'finished_at'])) {
+      switch (row['state']) {
+        case 'due' || 'running' || 'deferred':
+          _outstanding();
+        case 'succeeded' || 'failed':
+          if (!_finishedTime(row['finished_at'])) _outstanding();
+        default:
+          throw const FormatException('shared_history_schedule_state');
+      }
+    }
+    for (final row in await _rows('leases', ['name', 'owner', 'until'])) {
+      _requiredText(row['name']);
+      _requiredText(row['owner']);
+      if (!_finishedTime(row['until'])) {
+        throw const FormatException('shared_history_lease');
+      }
+      _outstanding();
+    }
+    final finishedRebuilds = <String>{};
+    for (final row in await _rows('rebuild_jobs', [
+      'run_id',
+      'state',
+      'completed_at',
+    ])) {
+      final id = _requiredText(row['run_id']);
+      if (const {
+            'completed',
+            'completed_with_gaps',
+            'abandoned',
+          }.contains(row['state']) &&
+          _finishedTime(row['completed_at'])) {
+        finishedRebuilds.add(id);
+      } else {
+        _outstanding();
+      }
+    }
+    for (final row in await _rows('rebuild_items', ['run_id', 'state'])) {
+      if (!finishedRebuilds.contains(row['run_id']) ||
+          !const {'fetched', 'failed_permanent'}.contains(row['state'])) {
+        _outstanding();
+      }
+    }
+    if ((await _rows('report_latest_staging', [
+      'run_id',
+      'event_id',
+    ])).isNotEmpty) {
+      _outstanding();
+    }
+  }
+
+  bool _hasJournalCompletion(String journalId, Map<String, Object?> row) =>
+      _settledJournal[journalId]?.any((tracking) {
+        final account = tracking['account_id'];
+        final binding = tracking['binding'];
+        return account is String &&
+            binding is Map &&
+            normalContributor(account) == row['contributor_fingerprint'] &&
+            tracking['dataset_key'] == row['dataset_key'] &&
+            sameNormalBinding(binding, row);
+      }) ??
+      false;
+
+  Future<void> _jobs() async {
+    const prefix = 'share_full_sync:v1:';
+    final checkpoints = <String>{};
+    for (final entry in _meta.entries.where((e) => e.key.startsWith(prefix))) {
+      final address = entry.key.substring(prefix.length);
+      final ref = address.split(':').first;
+      if (!RegExp(r'^[0-9a-f]{64}$').hasMatch(ref)) {
+        throw const FormatException('shared_history_job_scope');
+      }
+      if (address != ref) {
+        if (!address.startsWith('$ref:collected:') ||
+            address.length <= ref.length + 11) {
+          throw const FormatException('shared_history_job_key');
+        }
+        _object(entry.value);
+        checkpoints.add(ref);
+        continue;
+      }
+      final job = _object(entry.value);
+      if (job['scope'] != ref ||
+          job['generation'] is! int ||
+          (job['generation'] as int) < 0 ||
+          job['paused'] is! bool ||
+          job['collection_complete'] is! bool ||
+          !_finishedTime(job['updated_at']) ||
+          !const {
+            'queued',
+            'collecting',
+            'waiting',
+            'paused',
+            'confirming',
+            'complete',
+          }.contains(job['phase'])) {
+        throw const FormatException('shared_history_job');
+      }
+      if (job['collection_complete'] != true || job['paused'] == true) {
+        _outstanding();
+        continue;
+      }
+      final scope = await _jobScope(ref);
+      if (scope == null) {
+        throw const FormatException('shared_history_job_identity');
+      }
+      final persisted = await ShareFullSyncJobs(
+        db: db,
+        write: <T>(Future<T> Function(Transaction) _) async =>
+            throw StateError('read_only'),
+      ).read(scope);
+      if (persisted == null) {
+        throw const FormatException('shared_history_job_missing');
+      }
+      final progress = await readShareJobProgress(
+        db: db,
+        scope: scope,
+        job: persisted,
+      );
+      if (progress.phase != ShareUploadPhase.complete) _outstanding();
+    }
+    if (checkpoints.any((ref) => !_meta.containsKey('$prefix$ref'))) {
+      throw const FormatException('shared_history_job_orphan');
+    }
+  }
+
+  Future<ShareUploadScope?> _jobScope(String ref) async {
+    if (_transportAccounts.length > 64) {
+      throw const FormatException('shared_history_job_scope_limit');
+    }
+    final candidates = <ShareUploadScope>{};
+    for (final account in _transportAccounts) {
+      final scope = await _jobScopeForAccount(ref, account);
+      if (scope != null) candidates.add(scope);
+    }
+    return candidates.singleOrNull;
+  }
+
+  Future<ShareUploadScope?> _jobScopeForAccount(
+    String ref,
+    String owner,
+  ) async {
+    final rows = await db.rawQuery(
+      '''
+      SELECT DISTINCT j.project_namespace,j.local_dataset_id,j.dataset_key,j.consent_grant_id
+      FROM source_journal j WHERE j.contributor_fingerprint=? AND j.dataset_key IS NOT NULL
+      AND j.consent_grant_id IS NOT NULL LIMIT 257''',
+      [normalContributor(owner)],
+    );
+    if (rows.length > 256) {
+      throw const FormatException('shared_history_job_scope_limit');
+    }
+    final scopes = [
+      for (final row in rows)
+        ShareUploadScope(
+          projectNamespace: _requiredText(row['project_namespace']),
+          ownerId: owner,
+          datasetKey: _requiredText(row['dataset_key']),
+          localDatasetId: _requiredText(row['local_dataset_id']),
+          consentGrantId: _requiredText(row['consent_grant_id']),
+        ),
+    ];
+    return scopes
+        .where((scope) => normalObligationScope(scope) == ref)
+        .singleOrNull;
+  }
+
+  Future<void> _transport() async {
+    for (final row in await _rows('v3_source_queue', [
+      'scope',
+      'item_id',
+      'delivery',
+    ])) {
+      _requiredText(row['scope']);
+      _requiredText(row['item_id']);
+      switch (row['delivery']) {
+        case 'pending':
+          _outstanding();
+        case 'delivered' || 'superseded':
+          break;
+        default:
+          throw const FormatException('shared_history_queue');
+      }
+    }
+    for (final row in await _rows('v3_source_cursor', ['scope', 'complete'])) {
+      _requiredText(row['scope']);
+      if (row['complete'] == 0) {
+        _outstanding();
+      } else if (row['complete'] != 1) {
+        throw const FormatException('shared_history_cursor');
+      }
+    }
+    for (final row in await _rows('legacy_outbox_scan', [
+      'scope',
+      'complete',
+    ])) {
+      _requiredText(row['scope']);
+      if (row['complete'] == 0) {
+        _outstanding();
+      } else if (row['complete'] != 1) {
+        throw const FormatException('shared_history_legacy_scan');
+      }
+    }
+    // All transport relations are keyed by the persisted storage scope and event, never just event ID.
+    final events = <(String, String), Map<String, Map<String, Object?>>>{};
+    final heads = <(String, String)>{};
+    if (_tables.contains('v3_client_state')) {
+      final payloadBytes =
+          (await db.rawQuery(
+                'SELECT COALESCE(SUM(length(CAST(value AS BLOB))),0) n FROM v3_client_state',
+              )).single['n']
+              as int;
+      if (payloadBytes > 16 * 1024 * 1024) {
+        throw const FormatException('shared_history_payload_limit');
+      }
+    }
+    for (final row in await _rows('v3_client_state', [
+      'scope',
+      'key',
+      'value',
+    ])) {
+      final scope = _requiredText(row['scope']),
+          key = _requiredText(row['key']);
+      final value = _object(row['value']);
+      if (key.startsWith('head:')) {
+        final event = value['event'];
+        if (event is! Map) throw const FormatException('shared_history_head');
+        heads.add((scope, _requiredText(event['event_id'])));
+      }
+      final separator = key.indexOf(':');
+      if (separator < 1 || separator == key.length - 1) {
+        continue; // The frozen reader validates non-event keys.
+      }
+      final type = key.substring(0, separator),
+          id = key.substring(separator + 1);
+      if (!const {
+        'batch',
+        'qbatch',
+        'renewal',
+        'quarantined',
+        'superseded',
+        'ack',
+        'qack',
+        'late_ack',
+        'receipt',
+        'receipt_due',
+        'tracking',
+      }.contains(type)) {
+        continue;
+      }
+      final event = events.putIfAbsent((scope, id), () => {});
+      if (event.containsKey(type)) {
+        throw const FormatException('shared_history_transport_duplicate');
+      }
+      event[type] = value;
+    }
+    final frozen = await inspectRecoveryFrozenSnapshot(
+      db,
+      secureReadSet: secure,
+    );
+    switch (frozen.disposition) {
+      case RecoveryFrozenDisposition.invalid ||
+          RecoveryFrozenDisposition.unsupported ||
+          RecoveryFrozenDisposition.unreadable:
+        throw const FormatException('shared_history_transport_unknown');
+      case RecoveryFrozenDisposition.remoteUnknown:
+        _outstanding();
+      case RecoveryFrozenDisposition.coherent ||
+          RecoveryFrozenDisposition.empty:
+        if (frozen.frozenRequestCount > 0) _outstanding();
+    }
+    for (final entry in events.entries) {
+      final event = entry.value;
+      final receipt = event['receipt'];
+      final due = event['receipt_due'];
+      final tracking = event['tracking'];
+      final acknowledgement = (tracking?['ack'] as Map?)?['results'];
+      final rejected =
+          acknowledgement is List &&
+          acknowledgement.length == 1 &&
+          acknowledgement.single is Map &&
+          (acknowledgement.single as Map)['status'] == 'rejected';
+      final terminal =
+          v3ReceiptPollingFinished(receipt) ||
+          rejected ||
+          v3ServerSupersededTrackingCandidate(tracking);
+      if (due != null &&
+          (receipt == null && event['tracking'] == null || terminal)) {
+        throw const FormatException('shared_history_polling_relation');
+      }
+      if (receipt != null && receipt['_validated'] != true) {
+        throw const FormatException('shared_history_receipt');
+      }
+      if (event.containsKey('renewal') ||
+          event.containsKey('batch') ||
+          !terminal) {
+        _outstanding();
+        continue;
+      }
+      _terminalEvents.add(entry.key);
+      if (tracking != null) {
+        final observation = tracking['observation'];
+        final owner = tracking['account_id'];
+        if (owner is String && owner.isNotEmpty) _transportAccounts.add(owner);
+        final journalId = observation is Map
+            ? observation['journal_event_id']
+            : null;
+        if (journalId is String && journalId.isNotEmpty) {
+          _settledJournal.putIfAbsent(journalId, () => []).add(tracking);
+        }
+      }
+    }
+    if (heads.difference(_terminalEvents).isNotEmpty) _outstanding();
+    await _legacyHandoff();
+  }
+
+  Future<void> _legacyHandoff() async {
+    final handoffs = <String, Map<String, Object?>>{};
+    for (final row in await _rows('legacy_outbox_handoff', [
+      'origin',
+      'value',
+    ])) {
+      final origin = _requiredText(row['origin']);
+      final value = readLegacyOwnedMetadata(row['value']);
+      final scope = value['storage_scope'];
+      final stage = value['stage'];
+      final event = value['event_id'];
+      if (value['origin'] != origin ||
+          !_text(scope) ||
+          !_text(value['item_id']) ||
+          !const {
+            'reserved',
+            'event_bound',
+            'sealed_history',
+          }.contains(stage)) {
+        throw const FormatException('shared_history_handoff');
+      }
+      handoffs[origin] = value;
+      if (stage == 'reserved' ||
+          event is! String ||
+          !_terminalEvents.contains((scope as String, event))) {
+        _outstanding();
+      }
+    }
+    for (final row in await _rows('legacy_outbox_handoff_items', [
+      'origin',
+      'item_id',
+      'storage_scope',
+      'stage',
+    ])) {
+      final value = handoffs[row['origin']];
+      if (value == null ||
+          value['item_id'] != row['item_id'] ||
+          value['storage_scope'] != row['storage_scope'] ||
+          value['stage'] != row['stage']) {
+        throw const FormatException('shared_history_handoff_index');
+      }
+    }
+    final dispositions = <String, Map<String, Object?>>{};
+    final settledOrigins = <String>{};
+    for (final row in await _rows('legacy_outbox_disposition', [
+      'id',
+      'version',
+      'decision',
+      'value',
+      'origin',
+    ])) {
+      final id = _requiredText(row['id']);
+      final decision = row['decision'];
+      final value = readLegacyOwnedMetadata(row['value']);
+      if (value['id'] != id ||
+          value['decision'] != decision ||
+          value['version'] != row['version'] ||
+          value['version'] is! int) {
+        throw const FormatException('shared_history_disposition');
+      }
+      dispositions[id] = value;
+      switch (decision) {
+        case 'waiting' || 'transferred':
+          _outstanding();
+        case 'closed_stored' || 'closed_unsent' || 'sealed':
+          final handoff = handoffs[row['origin']];
+          final scope = handoff?['storage_scope'], event = handoff?['event_id'];
+          if (scope is! String ||
+              event is! String ||
+              !_terminalEvents.contains((scope, event))) {
+            _outstanding();
+          } else {
+            settledOrigins.add(_requiredText(row['origin']));
+          }
+        default:
+          throw const FormatException('shared_history_disposition');
+      }
+    }
+    for (final row in await _rows('legacy_outbox_history', [
+      'id',
+      'version',
+      'value',
+    ])) {
+      final value = readLegacyOwnedMetadata(row['value']);
+      final current = dispositions[row['id']];
+      final version = row['version'];
+      if (value['id'] != row['id'] ||
+          value['version'] != version ||
+          version is! int ||
+          current == null ||
+          version >= (current['version'] as int)) {
+        throw const FormatException('shared_history_legacy_history');
+      }
+    }
+    for (final row in await _rows('legacy_outbox_resolution', [
+      'origin',
+      'seq',
+      'id',
+      'digest',
+    ])) {
+      final origin = _requiredText(row['origin']);
+      final sequence = row['seq'];
+      if (!_text(row['id']) ||
+          sequence is! int ||
+          sequence < 1 ||
+          !RegExp(r'^[0-9a-f]{64}$').hasMatch(_requiredText(row['digest'])) ||
+          !dispositions.values.any(
+            (value) =>
+                value['origin'] == origin &&
+                value['resolution_seq'] is int &&
+                (value['resolution_seq'] as int) >= sequence,
+          )) {
+        throw const FormatException('shared_history_resolution');
+      }
+      if (!settledOrigins.contains(origin)) _outstanding();
+    }
+    for (final row in await _rows('legacy_outbox_deferred_scan', [
+      'scope',
+      'next_retry_ms',
+      'value',
+    ])) {
+      _requiredText(row['scope']);
+      if (row['next_retry_ms'] is! int || _object(row['value']).isEmpty) {
+        throw const FormatException('shared_history_deferred_scan');
+      }
+      _outstanding();
+    }
+  }
+
+  Future<void> _backfill() async {
+    for (final row in await _rows('raw_backfill_items', [
+      'run_id',
+      'state',
+      'detail_json',
+    ])) {
+      _requiredText(row['run_id']);
+      _object(row['detail_json']);
+      final state = _requiredText(row['state']);
+      if (!const {'stored', 'not_eligible'}.contains(state)) _outstanding();
+    }
+    for (final row in await _rows('raw_backfill_supplements', [
+      'kind',
+      'status',
+    ])) {
+      final status = _requiredText(row['status']);
+      switch (row['kind']) {
+        case 'rating' || 'photo':
+          if (status == 'success' || status == 'none') break;
+          if (status != 'failure' && !status.startsWith('failure:')) {
+            throw const FormatException('shared_history_supplement');
+          }
+          _outstanding();
+        case 'list':
+          if (_object(status).isEmpty) {
+            throw const FormatException('shared_history_supplement');
+          }
+          _outstanding();
+        default:
+          throw const FormatException('shared_history_supplement_kind');
+      }
+    }
+    for (final entry in _meta.entries) {
+      final key = entry.key, value = entry.value;
+      if (key.startsWith('share_full_sync:v1:')) continue;
+      if (key.startsWith('raw_receipt:')) {
+        if (value != 'stored' ||
+            !_closedJournal.contains(key.substring('raw_receipt:'.length))) {
+          throw const FormatException('shared_history_raw_receipt');
+        }
+      } else if (key == 'raw_backfill') {
+        final marker = _object(value);
+        if (marker['state'] != 'done' ||
+            !_text(marker['local_dataset_id']) ||
+            !_text(marker['dataset_key']) ||
+            !_text(marker['contributor_fingerprint'])) {
+          _outstanding();
+        }
+      } else if (key == 'offline_capture') {
+        final capture = _object(value);
+        if (!_text(capture['local_dataset_id']) ||
+            !_text(capture['dataset_key']) ||
+            !_text(capture['account'])) {
+          throw const FormatException('shared_history_offline_scope');
+        }
+      } else if (key == firstShareConfirmationKey) {
+        FirstShareConfirmation.parse(value);
+        final scope = _object(value)['scope'];
+        if (!_meta.containsKey('share_full_sync:v1:$scope')) _outstanding();
+      } else if (const {
+            'revoke_pending',
+            'raw_login_manual',
+            'raw_login_pauses',
+            'writer_reconnect_pending_v1',
+            'official_account_change_shared_scope_v1',
+            'raw_backfill_retry',
+          }.contains(key) ||
+          key.startsWith('deletion_pending:')) {
+        if (value.isEmpty) {
+          throw const FormatException('shared_history_shared_meta');
+        }
+        _outstanding();
+      } else if (key == 'ingest_status') {
+        if (_object(value).isEmpty) {
+          throw const FormatException('shared_history_ingest_cache');
+        }
+      } else if (!const {
+        'db_incarnation',
+        'schema_version',
+        'local_dataset_id',
+        'dataset_history',
+        'creation_receipt',
+        'next_revision',
+        'work_generation',
+        'source_generation',
+        'access_explicit_denial_v1',
+        'access_denial_revision_v1',
+        'legacy_outbox_schema_v1',
+        'legacy_db_instance',
+        'control_creation_v1',
+        'raw_contract_scope',
+        'sharing_capture_origin_v1',
+        'progress_report.last',
+        'progress_report.maintenance',
+        'progress_report.result',
+        'client_notice',
+      }.contains(key)) {
+        throw const FormatException('shared_history_meta_namespace');
+      }
+    }
+  }
+}

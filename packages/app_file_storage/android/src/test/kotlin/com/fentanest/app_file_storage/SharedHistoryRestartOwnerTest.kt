@@ -1,0 +1,227 @@
+package com.fentanest.app_file_storage
+
+import android.app.Application
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+import java.nio.channels.FileChannel
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.nio.file.StandardOpenOption.READ
+
+@RunWith(RobolectricTestRunner::class)
+@Config(manifest = Config.NONE, application = Application::class, sdk = [33])
+class SharedHistoryRestartOwnerTest {
+    private val app: Context get() = RuntimeEnvironment.getApplication()
+    private val root: File get() = TransferQuarantine.dataRoot(app)
+    private val noBackup: File get() = app.noBackupFilesDir
+    private val engine = Any()
+    private val owner = "owner-v2"
+    private val id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    private val db: File get() = File(root, "databases/community.db")
+    private val record: File get() = File(noBackup, "sharing-restart/request.json")
+    private val quarantine: File get() = File(TransferQuarantine.namespace(app), id)
+    private var nativeRef = "ab".repeat(32)
+    private var claim = false
+
+    @Before fun prepare() {
+        File(root, "databases").mkdirs()
+        app.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE).edit().clear().commit()
+        // Robolectric's path stat is a stub, while fstat of the held descriptor is real.
+        PrivateFiles.pathIdentityForTest = { file ->
+            val stat = Files.readAttributes(file.toPath(), "unix:dev,ino")
+            longArrayOf((stat["dev"] as Number).toLong(), (stat["ino"] as Number).toLong())
+        }
+        NativeStorage.systemCallsForTest = object : StorageSystemCalls {
+            override fun syncDirectory(directory: File) = FileChannel.open(directory.toPath(), READ).use { it.force(true) }
+            override fun rename(from: File, to: File) { Files.move(from.toPath(), to.toPath(), ATOMIC_MOVE, REPLACE_EXISTING) }
+            override fun remove(file: File) { Files.delete(file.toPath()) }
+        }
+        RestartControl.port = object : RestartControlPort {
+            override fun eligibility(context: Context) = RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "control_family_lost", null, null)
+            override fun controlLineage(context: Context) = emptyList<String>()
+            override fun claimColdOwner(context: Context) { claim = true }
+            override fun sharedFamilyForRestart() = listOf("databases/community.db")
+            override fun <T> withSharedHistoryRead(
+                context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+            ): T {
+                check(coldEngine == null || (claim && coldEngine === engine))
+                return read(SharedHistoryControlRead(
+                    eligibility(context),
+                    SharedHistoryCandidate.AbsentFamily(SharedHistoryCandidate.AbsentFamily.Kind.NO_PLAN, emptyList(), nativeRef),
+                    { check(claim && coldEngine === engine) },
+                ))
+            }
+        }
+        DatabaseBridge.attach(owner, engine)
+    }
+
+    @After fun clean() {
+        TransferQuarantine.detachForeground(engine, fileQueueDrained = true)
+        if (TransferQuarantine.processFence) TransferQuarantine.processFence = false
+        DatabaseBridge.detach(owner)
+        RestartControl.port = null
+        RestartRequest.writeStepForTest = null
+        TransferQuarantine.beginStepForTest = null
+        TransferQuarantine.moveStepForTest = null
+        NativeStorage.systemCallsForTest = null
+        PrivateFiles.pathIdentityForTest = null
+        File(noBackup, "sharing-restart").deleteRecursively()
+        TransferQuarantine.namespace(app).deleteRecursively()
+    }
+
+    private fun call(method: String, vararg args: Pair<String, Any?>, binding: Any = engine): Any? =
+        TransferQuarantine.call(app, method, args.toMap(), binding)
+
+    private fun request(ref: String) = JSONObject().put("formatVersion", 2).put("restartId", id)
+        .put("state", "requested").put("eligibility", "shared_control_history_blocked").put("sourceRef", ref)
+        .put("requestedAtSec", 2).put("failedStarts", 0).put("quarantineId", JSONObject.NULL).put("outcome", JSONObject.NULL)
+
+    private fun capture() = call("transferRestartInspectHistory") as Map<*, *>
+    private fun confirm(capture: Map<*, *>): Any? = call(
+        "transferRestartConfirmHistory", "captureId" to capture["captureId"],
+        "request" to request(capture["sourceRef"] as String).toString(),
+    )
+    private fun begin(capture: Map<*, *>): Any? =
+        call("transferRestartBeginHistory", "captureId" to capture["captureId"], "id" to id)
+
+    private fun <T> withFences(body: () -> T): T {
+        call("transferFenceCommunity")
+        val personal = File(root, "databases/standalone_reports.db")
+        val drain = DatabaseBridge.call(app, "dbDrain", mapOf("path" to personal.path), owner)
+        val exchange = DatabaseBridge.call(app, "dbExchange", mapOf("token" to drain), owner)
+        val slot = CreationScopeRecord.fileFor(CreationScopeRecord.root(app), db.path)
+        slot.parentFile!!.mkdirs()
+        val hold = PrivateFiles.holdExclusive(app, slot.path + ".lock", engine)
+        try {
+            call("transferRestartClaim")
+            return body()
+        } finally {
+            PrivateFiles.releaseHold(hold)
+            DatabaseBridge.call(app, "dbRelease", mapOf("token" to exchange), owner)
+            DatabaseBridge.call(app, "dbRelease", mapOf("token" to drain), owner)
+            call("transferReleaseCommunityFence")
+        }
+    }
+
+    @Test fun requestFixtureIsStrictAndMalformedIsPending() {
+        val fixture = listOf("../test/fixtures/sharing_restart_request_v2.json", "packages/app_file_storage/test/fixtures/sharing_restart_request_v2.json")
+            .map(::File).first(File::isFile)
+        val cases = JSONObject(fixture.readText()).getJSONArray("cases")
+        record.parentFile!!.mkdirs()
+        for (i in 0 until cases.length()) {
+            val item = cases.getJSONObject(i)
+            val name = item.getString("name")
+            val text = item.getString("text")
+            record.writeText(text)
+            assertEquals(name, item.get("state").takeUnless { it == JSONObject.NULL }, RestartRequest.parse(text.toByteArray()))
+            assertEquals(name, item.getBoolean("pending"), TransferQuarantine.restartRequestPending(app))
+        }
+    }
+
+    @Test fun requestCutsLeaveNoRequestOrTheSameDurableRequest() {
+        for (point in listOf("request_written", "request_file_synced", "request_moved", "request_directory_synced")) {
+            record.parentFile!!.deleteRecursively()
+            val source = capture()
+            RestartRequest.writeStepForTest = { if (it == point) error("cut") }
+            assertThrows(IllegalStateException::class.java) { confirm(source) }
+            val survives = point in setOf("request_moved", "request_directory_synced")
+            assertEquals(point, survives, TransferQuarantine.restartRequestPending(app))
+            RestartRequest.writeStepForTest = null
+            assertEquals(!survives, confirm(source))
+            assertEquals(id, (RestartRequest.read(app) as RestartRequest.Read.Present).record.id)
+            assertFalse(quarantine.exists())
+            call("transferRestartReleaseHistory", "captureId" to source["captureId"])
+        }
+    }
+
+    @Test fun v2FencesOneEmptyMoveAndOneGenesis() {
+        val personal = File(root, "databases/standalone_reports.db").apply { writeText("personal records") }
+        val work = File(noBackup, "work_logs/state.json").apply { parentFile!!.mkdirs(); writeText("work log") }
+        val originals = listOf(personal, work).associateWith { it.readBytes() }
+        val source = capture()
+        assertEquals("absent_family", source["status"])
+        assertEquals(true, confirm(source))
+        assertEquals(false, confirm(source))
+        assertFalse(quarantine.exists())
+        assertThrows(IllegalStateException::class.java) { begin(source) }
+        assertThrows(IllegalStateException::class.java) {
+            call("transferRestartBegin", "id" to id, "sharedFiles" to emptyList<String>(),
+                "communityKey" to CreationScopeRecord.keyFor(db.path))
+        }
+        withFences {
+            val ref = nativeRef
+            nativeRef = "ef".repeat(32)
+            assertEquals("source_changed", begin(source))
+            nativeRef = ref
+            assertFalse(quarantine.exists())
+            for (point in listOf("hashed", "staged", "manifestWritten")) {
+                TransferQuarantine.beginStepForTest = { if (it == point) error("cut") }
+                assertThrows(IllegalStateException::class.java) { begin(source) }
+                assertFalse(point, quarantine.exists())
+            }
+            TransferQuarantine.beginStepForTest = { if (it == "committed") error("cut") }
+            assertThrows(IllegalStateException::class.java) { begin(source) }
+            TransferQuarantine.beginStepForTest = null
+            val manifest = JSONObject(File(quarantine, "manifest.json").readText())
+            assertEquals("user_confirmed_shared_control_history_restart", manifest.getString("reason"))
+            assertEquals(0, manifest.getJSONArray("files").length())
+            assertEquals("moving", call("transferRestartResumeHistory", "id" to id))
+            assertThrows(IllegalStateException::class.java) { call("transferQuarantineMove", "id" to id, binding = Any()) }
+            call("transferQuarantineMove", "id" to id)
+            val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+            call("transferQuarantineRecordKeys", "id" to id, "keys" to keys)
+            assertEquals("keysRecorded", call("transferRestartResumeHistory", "id" to id))
+            call("transferQuarantineComplete", "id" to id)
+            assertEquals("complete", call("transferRestartResumeHistory", "id" to id))
+            val applied = request(source["sourceRef"] as String).put("state", "applied")
+                .put("outcome", "applied").put("quarantineId", id)
+            call("transferRestartUpdateHistory", "request" to applied.toString())
+        }
+        assertEquals(id, TransferQuarantine.restartGenesisTarget(app))
+        TransferQuarantine.markRestartGenesisStarted(app, id)
+        TransferQuarantine.markRestartGenesisConsumed(app, id)
+        assertNull(TransferQuarantine.restartGenesisTarget(app))
+        assertFalse(TransferQuarantine.restartRequestPending(app))
+        originals.forEach { (file, bytes) -> assertArrayEquals(bytes, file.readBytes()) }
+    }
+
+    @Test fun dbChangesInvalidateCaptureAndACommittedMoveResumesByItsManifest() {
+        SQLiteDatabase.openOrCreateDatabase(db, null).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(id))
+        }
+        val source = capture()
+        assertEquals("absent_family", source["status"])
+        assertTrue(File(source["snapshotPath"] as String).isFile)
+        assertEquals(true, confirm(source))
+        withFences {
+            SQLiteDatabase.openDatabase(db.path, null, SQLiteDatabase.OPEN_READWRITE).use { sql ->
+                sql.execSQL("INSERT INTO meta VALUES ('next_revision','2')")
+            }
+            assertEquals("source_changed", begin(source))
+            assertFalse(quarantine.exists())
+            val sameIncarnation = capture()
+            assertEquals(source["sourceRef"], sameIncarnation["sourceRef"])
+            val bytes = db.readBytes()
+            assertEquals("started", begin(sameIncarnation))
+            TransferQuarantine.moveStepForTest = { error("cut") }
+            assertThrows(IllegalStateException::class.java) { call("transferQuarantineMove", "id" to id) }
+            TransferQuarantine.moveStepForTest = null
+            assertFalse(db.exists())
+            assertEquals("moving", call("transferRestartResumeHistory", "id" to id))
+            call("transferQuarantineMove", "id" to id)
+            assertArrayEquals(bytes, File(quarantine, "files/databases/community.db").readBytes())
+        }
+    }
+}

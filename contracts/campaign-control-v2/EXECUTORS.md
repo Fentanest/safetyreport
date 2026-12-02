@@ -314,3 +314,14 @@ Dart source delivery task (not fake readiness),read actual cached reply from nat
 Also verify wrong packet reject,ordinary Received/Closed cannot clear result pin,
 ResultReceived loss duplicate dedup,late RPC error never restores Pending. The same
 source/native evidence must kill listed supplement mutations;assets alone NOT_RUN.
+
+## F7 D251 V4 sharing setup
+
+The additional Android executor is described by `sharing-restart-history-golden.json`.
+The existing general evaluator and case 61 retain their original five-target contract.
+The sharing setup executor first verifies the extra native evidence and the read-only
+all-scope upload obligations. It records the v2 request after explicit confirmation and
+uses the existing fenced cold start and quarantine steps. Host checks exercise the
+native source classification, the OWNER journal, the setup widget and the Dart runner.
+Physical Android update, process death and server relink checks require the corresponding
+runtime environment.

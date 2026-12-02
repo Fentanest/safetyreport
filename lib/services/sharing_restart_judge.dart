@@ -64,6 +64,36 @@ final class SharingRestartFacts {
 /// 원천 이유 판정은 계획이 독립 기록 확인 단계에 멈췄을 때만 본다.
 const _sourceCheckPhase = 'awaiting_source';
 
+/// V4 needs a successful account, transfer, and shared-store read. A stable
+/// previous shared account or previously activated database is permitted.
+SharingRestartRefusal? sharedHistoryRestartBlock(SharingRestartFacts facts) {
+  if (!facts.android) return SharingRestartRefusal.notAndroid;
+  if (facts.transferBlock case final block?) return block;
+  if (facts.personalChange != TransferRead.absent) {
+    return SharingRestartRefusal.personalAccountChange;
+  }
+  if (facts.officialScopePending != TransferRead.absent) {
+    return SharingRestartRefusal.officialScopePending;
+  }
+  if (facts.deletionPending == TransferRead.present) {
+    return SharingRestartRefusal.deletionPending;
+  }
+  if (facts.deletionPending == TransferRead.unreadable ||
+      facts.communityFile == TransferRead.unreadable ||
+      facts.dbIncarnation.state == TransferRead.unreadable ||
+      facts.authorityDbUuid.state == TransferRead.unreadable ||
+      (facts.communityFile == TransferRead.present &&
+          facts.dbIncarnation.state != TransferRead.present) ||
+      (facts.authorityDbUuid.value != null &&
+          facts.authorityDbUuid.value != facts.dbIncarnation.value)) {
+    return SharingRestartRefusal.sharedStoreUnreadable;
+  }
+  if (facts.unlink == RestartUnlinkCheck.unlinked) {
+    return SharingRestartRefusal.kakaoUnlinked;
+  }
+  return null;
+}
+
 /// 멈춘 공유 화면에서 제안할지(설계 §1.2·§1.3).
 SharingRestartOffer judgeRestartOffer(
   NativeRestartEligibility native,

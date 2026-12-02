@@ -5,6 +5,9 @@ import com.fentanest.app_file_storage.RecoveryFileIo
 import com.fentanest.app_file_storage.RestartControlPort
 import com.fentanest.app_file_storage.RestartEligibility
 import com.fentanest.app_file_storage.RestartVerdict
+import com.fentanest.app_file_storage.SharedHistoryCandidate
+import com.fentanest.app_file_storage.SharedHistoryControlRead
+import com.fentanest.app_file_storage.TransferQuarantine
 import java.io.File
 
 /** D274 R1: the native control owner's answer to OWNER's sharing-restart questions (I0-2). Every call runs inside the
@@ -13,6 +16,10 @@ internal object RestartControlPortImpl : RestartControlPort {
     override fun eligibility(context:Context):RestartEligibility = CampaignControl.restartEligibility(context)
     override fun controlLineage(context:Context):List<String> = CampaignControl.restartControlLineage(context)
     override fun claimColdOwner(context:Context) = CampaignControl.claimColdOwner(context)
+    override fun sharedFamilyForRestart(): List<String> = transferFamilyPaths.toList()
+    override fun <T> withSharedHistoryRead(
+        context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+    ): T = CampaignControl.withSharedHistoryRead(context, coldEngine, read)
 
     /** The exact root names the native control writes (ControlRecoveryJournal/Archive/Candidate/Probe,
      * ControlPublishNames, QuarantineManifest + CheckedAtomicState). The same names OWNER's userRestart accepts. */
@@ -71,12 +78,20 @@ internal object RestartControlPortImpl : RestartControlPort {
 
     /** No instance in this process: the §1.2 table from the files, writes 0 to the family, journal, pin, plan, archive
      * and OWNER manifest. [archive] checks a retained plan's archive bytes (read only). */
-    internal fun fromFiles(app:Context,io:ControlRecoveryIo,copies:RecoveryFileIo,archive:ControlRecoveryArchive):RestartEligibility {
+    internal fun fromFiles(
+        app:Context, io:ControlRecoveryIo, copies:RecoveryFileIo, archive:ControlRecoveryArchive,
+        sharedHistory: ((SharedHistoryCandidate) -> Unit)? = null,
+    ):RestartEligibility {
         if(!com.fentanest.app_file_storage.TransferQuarantine.controlOpenAllowed(app))return ne("quarantine_unfinished")
-        try {lineage(app)}catch(_:IllegalArgumentException){return unreadable("lineage_unclassified")}
+        val names = try {lineage(app)}catch(_:IllegalArgumentException){return unreadable("lineage_unclassified")}
         val retained=try {ControlRecoveryJournal(io).read(promote=false)}catch(_:Exception){return unreadable("journal_unreadable")}
         if(retained!=null && retained.phase!=RecoveryJournalPhase.APPROVED) {
-            if(retained.origin!=RecoveryOrigin.CONTROL)return ne("legacy_adoption_in_progress")
+            if(retained.origin!=RecoveryOrigin.CONTROL) {
+                sharedHistory?.invoke(inspectSharedHistory(app, io, names, retained) {
+                    ControlRecoveryProbe(io, copies).inspect()
+                })
+                return ne("legacy_adoption_in_progress")
+            }
             if(retained.continuity?.bound==null)return verdict(RestartVerdict.UNBOUND_DAMAGE)
             if(retained.phase!=RecoveryJournalPhase.PLANNED && !archive.archiveIntact(retained))return ne("archive_or_candidate_mismatch")
             // Before the first open of the candidate its bytes are the pinned stage bytes (a file hash, no open).
@@ -127,10 +142,14 @@ internal object RestartControlPortImpl : RestartControlPort {
                 approved->if(retained!!.origin==RecoveryOrigin.CONTROL)ne("archive_or_candidate_mismatch") else ne("healthy")
                 else->{
                     val stored=ControlRecoveryOriginAudit(io).load()
-                    val audit=stored?.audit ?: ControlRecoveryInventory(app,io,probe).capture()
+                    val capture = sharedHistory?.let { ControlRecoveryInventory(app,io,probe).captureSharedHistory() }
+                    val audit=stored?.audit ?: capture?.capture?.ordinary ?: ControlRecoveryInventory(app,io,probe).capture()
                     // ③ (family, journal absent; history present): adoption always refuses on the history, so
                     // "adoption in progress" is not a fact (D274-R1-BLANKS A, user decision D320: not a target).
-                    if(ControlFamilyVerdict.freshGenesis(app,io,audit,stored!=null))ne("healthy") else ne("control_family_lost")
+                    if(ControlFamilyVerdict.freshGenesis(app,io,audit,stored!=null))ne("healthy") else {
+                        sharedHistory?.invoke(inspectSharedHistory(app, io, names, null, stored, capture) { probe })
+                        ne("control_family_lost")
+                    }
                 }
             }
             RecoveryProbeKind.HEALTHY->{
@@ -142,6 +161,103 @@ internal object RestartControlPortImpl : RestartControlPort {
                 }
             }
         }
+    }
+
+    private fun inspectSharedHistory(
+        app: Context,
+        io: ControlRecoveryIo,
+        names: List<String>,
+        plan: RecoveryPlan?,
+        capturedPin: OriginAuditPin? = null,
+        capturedAudit: ControlRecoveryInventory.SharedHistoryRead? = null,
+        probe: () -> RecoveryProbeResult,
+    ): SharedHistoryCandidate = try {
+        classifySharedHistory(app, io, names, plan, capturedPin, capturedAudit, probe)
+    } catch (_: Exception) {
+        SharedHistoryCandidate.Unknown
+    }
+
+    private val planLineage = listOf("no_backup/campaign_control_recovery_v1.json")
+    private val planEffects = setOf("file.control_history", "native.creation", "native.current_generation")
+    private val typedAuditHistory = planEffects + setOf(
+        "native.control_valid_row", "native.original_control_rows", "native.activation",
+        "native.attestation_key", "native.sequence_inventory",
+    )
+
+    private fun classifySharedHistory(
+        app: Context,
+        io: ControlRecoveryIo,
+        names: List<String>,
+        plan: RecoveryPlan?,
+        capturedPin: OriginAuditPin?,
+        capturedAudit: ControlRecoveryInventory.SharedHistoryRead?,
+        probe: () -> RecoveryProbeResult,
+    ): SharedHistoryCandidate {
+        val no = SharedHistoryCandidate.NotApplicable
+        val unknown = SharedHistoryCandidate.Unknown
+        if (names != if (plan == null) emptyList<String>() else planLineage) return no
+        if (ControlFamilyVerdict.quarantineStatus(app) != "clean" ||
+            !TransferQuarantine.noRestartOrTransferHistory(app)) return no
+        val original = probe()
+        if (original.kind != RecoveryProbeKind.NEEDS_SOURCE || original.emptyShape != "absent" ||
+            original.inventory.any { it.present } || original.priorRowsStatus != "absent" ||
+            original.continuity != null || original.controlMetadata != null) return no
+        val pin = if (capturedAudit == null) ControlRecoveryOriginAudit(io).load() else capturedPin
+        val current = capturedAudit ?: ControlRecoveryInventory(app, io, original).captureSharedHistory()
+        if (pin != null && qualifyD370AliasSources(pin, current.capture) != null) return no
+        if (plan == null && CampaignControl.canOpenD370UnboundLedger(app, current.capture, pin)) return no
+        if (ControlFamilyVerdict.freshGenesis(app, io, pin?.audit ?: current.capture.ordinary, pin != null)) return no
+        if (current.rejectedWork) return unknown
+        val sources = current.capture.ordinary.json().getJSONObject("sources")
+        val present = mutableSetOf<String>()
+        for (key in sources.keys()) {
+            when (sources.text(key)) {
+                "absent" -> if (plan != null && key in planEffects) return unknown
+                "present" -> {
+                    if (key == "native.issuance_probe" || key == "native.unclassified") return unknown
+                    if (key in planEffects && plan == null) return unknown
+                    if (key in typedAuditHistory && key !in planEffects) present += key
+                }
+                "malformed" -> if (key == "native.shared_worklogs" && current.validRetentionGap) {
+                    present += key
+                } else return unknown
+                else -> return unknown
+            }
+        }
+        if (current.typedWork) present += "typed_work"
+        val pinned = pin?.audit?.json()?.getJSONObject("sources")
+        val pinnedHistory = pinned?.keys()?.asSequence()?.filter { key ->
+            val value = pinned.text(key)
+            if (value !in setOf("absent", "present") ||
+                (value == "present" && key in setOf("native.issuance_probe", "native.unclassified"))) {
+                throw IllegalArgumentException("restart_pin_unverified_source")
+            }
+            value == "present" && (key in typedAuditHistory || (key in setOf("native.shared_work", "native.shared_worklogs") && current.typedWork))
+        }?.toSet().orEmpty()
+        if (pin?.producerWorkLogs in setOf(NativeHistoryRead.MALFORMED, NativeHistoryRead.UNREADABLE)) return unknown
+        if (plan != null) {
+            if (pin == null || plan.origin != RecoveryOrigin.NONE || plan.phase != RecoveryJournalPhase.PLANNED ||
+                plan.inventory.any { it.present } || plan.nativeAudit != pin.audit.encoded ||
+                listOf(plan.continuity, plan.candidateHash, plan.approvalNonce, plan.verifiedRevision,
+                    plan.legacyEvidence, plan.legacyProgram, plan.publication, plan.controlProgram).any { it != null } ||
+                pinnedHistory.isEmpty()) return no
+        } else if (pinnedHistory.isEmpty() && present.isEmpty()) {
+            return no
+        }
+        // Repeat names and immutable slots after capturing independent readers. The owner repeats the decision
+        // before publication under the cold claim. Neither the log counters nor live time enter the identity.
+        if (lineage(app) != names || io.inventory().any { it.present } ||
+            ControlRecoveryOriginAudit(io).load() != pin ||
+            ControlRecoveryJournal(io).read(promote = false) != plan) return unknown
+        val kind = if (plan == null) SharedHistoryCandidate.AbsentFamily.Kind.NO_PLAN
+            else SharedHistoryCandidate.AbsentFamily.Kind.PLANNED_NONE
+        val root = android.system.Os.stat(app.noBackupFilesDir.canonicalPath)
+        val ref = digest(canonical(obj(
+            "kind" to kind.wire, "install" to "${root.st_dev}:${root.st_ino}",
+            "pin" to pin?.json(), "plan" to plan?.json(),
+            "verifiedHistory" to if (pinnedHistory.isEmpty()) present.sorted().firstOrNull() else "pinned",
+        )))
+        return SharedHistoryCandidate.AbsentFamily(kind, names, ref)
     }
     private fun sha256(file:File):String {
         val md=java.security.MessageDigest.getInstance("SHA-256")

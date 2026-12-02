@@ -18,10 +18,23 @@ import java.nio.charset.CodingErrorAction
 internal object RestartRequest {
     const val DIRECTORY = "sharing-restart"
     const val FILE = "request.json"
+    const val SHARED_HISTORY = "shared_control_history_blocked"
+    val sourceRefPattern = Regex("[0-9a-f]{64}")
+    @Volatile internal var writeStepForTest: ((String) -> Unit)? = null
+    data class Record(
+        val state: String,
+        val id: String,
+        val sourceRef: String?,
+        val requestedAtSec: Long,
+        val failedStarts: Long,
+        val outcome: String?,
+    )
 
     sealed class Read {
         object Absent : Read()
-        data class Present(val state: String) : Read()
+        data class Present(val record: Record) : Read() {
+            val state get() = record.state
+        }
         object Unreadable : Read()
     }
 
@@ -49,11 +62,41 @@ internal object RestartRequest {
                 val names = dir.list() ?: throw java.io.IOException("restart request inventory")
                 if (FILE !in names) Read.Absent else {
                     val file = StoragePaths.within(noBackup, File(dir, FILE))
-                    if (!file.isFile) Read.Unreadable else parse(file.readBytes())?.let { Read.Present(it) } ?: Read.Unreadable
+                    if (!file.isFile) Read.Unreadable else parseRecord(file.readBytes())?.let { Read.Present(it) } ?: Read.Unreadable
                 }
             }
         }
     } catch (_: Exception) { Read.Unreadable }
+
+    /** Called with OWNER's request/publication monitor held. This slot is outside the move inventory. */
+    fun writeV2(context: Context, bytes: ByteArray, current: Record?) {
+        val next = checkNotNull(parseRecord(bytes))
+        require(next.sourceRef != null)
+        if (current == null) {
+            check(next.state == "requested" && next.failedStarts == 0L)
+        } else {
+            check(current.state == "requested" && current.id == next.id &&
+                current.sourceRef == next.sourceRef && current.requestedAtSec == next.requestedAtSec)
+            if (next.state == "requested") check(next.failedStarts == current.failedStarts + 1)
+            else check(next.failedStarts == current.failedStarts)
+        }
+        val root = context.applicationContext.noBackupFilesDir.canonicalFile
+        val dir = File(root, DIRECTORY)
+        check(!StoragePaths.isLink(dir))
+        if (!dir.exists()) {
+            check(dir.mkdir())
+            AndroidStateIo.syncDirectory(root)
+        }
+        val io = RecoveryFileIo.open(context, dir)
+        val stage = io.ownedSubfolder("staging")
+        stage.sweepAtomicStaging()
+        io.writeAtomicFrom(
+            stage, File(dir, FILE), bytes, AtomicPlace.REPLACE,
+            { writeStepForTest?.invoke(it) },
+            AtomicMovePoints("request_written", "request_file_synced", "request_moved", "request_directory_synced"),
+        )
+        check((read(context) as? Read.Present)?.record == next)
+    }
 
     private val uuidV4 = Regex("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
     private val keys = setOf("formatVersion", "restartId", "state", "eligibility", "sourceReason", "requestedAtSec", "quarantineId", "outcome", "failedStarts")
@@ -72,19 +115,30 @@ internal object RestartRequest {
     )
 
     /** The record's state when R2 would read it as a valid record, else null. */
-    fun parse(bytes: ByteArray): String? {
+    fun parse(bytes: ByteArray): String? = parseRecord(bytes)?.state
+
+    fun parseRecord(bytes: ByteArray): Record? {
         val text = try {
             Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
                 .decode(ByteBuffer.wrap(bytes)).toString()
         } catch (_: Exception) { return null }
         val w = try { DartJson(text).document() } catch (_: IllegalArgumentException) { return null }
-        if (w !is Map<*, *> || w.keys != keys) return null
+        if (w !is Map<*, *>) return null
         val version = w["formatVersion"]
-        if (!(version is Long && version == 1L)) return null // R2 bbb18de6: an int 1 only (1.0 is a violation)
+        if (version !is Long || version !in 1L..2L) return null
+        val sharedHistory = version == 2L
+        if (w.keys != (if (sharedHistory) keys - "sourceReason" + "sourceRef" else keys)) return null
         val id = w["restartId"] as? String ?: return null
         val at = w["requestedAtSec"] as? Long ?: return null
         val state = (w["state"] as? String)?.takeIf { it in states } ?: return null
-        val verdict = (w["eligibility"] as? String)?.takeIf { it in verdicts } ?: return null
+        val verdict = w["eligibility"] as? String ?: return null
+        val sourceRef = if (sharedHistory) {
+            if (verdict != SHARED_HISTORY) return null
+            (w["sourceRef"] as? String)?.takeIf(sourceRefPattern::matches) ?: return null
+        } else {
+            if (verdict !in verdicts) return null
+            null
+        }
         val rawReason = w["sourceReason"]
         if (rawReason != null && !(rawReason is String && rawReason in sourceReasons)) return null
         val q = w["quarantineId"]; val o = w["outcome"]
@@ -95,9 +149,10 @@ internal object RestartRequest {
         val ok = when (state) {
             "requested" -> q == null && o == null
             "applied" -> q == id && o == "applied"
-            else -> q == null && (o == "now_healthy" || (o as? String)?.let { it in refusals } == true)
+            else -> q == null && (o == "now_healthy" || o in refusals ||
+                (sharedHistory && o in setOf("shared_history_source_changed", "shared_upload_outstanding")))
         }
-        return if (ok) state else null
+        return if (ok) Record(state, id, sourceRef, at, failed, o as String?) else null
     }
 
     /**
