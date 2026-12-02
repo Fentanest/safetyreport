@@ -334,7 +334,7 @@ class DiagnosticsDelivery {
     final saved = _prefs.getString(key);
     Map<String, dynamic> body;
     if (saved != null) {
-      body = parsePendingDiagnosticsHealth(saved, initial.owner);
+      body = (jsonDecode(saved) as Map).cast<String, dynamic>();
     } else {
       final info = await device();
       Map<String, Object?> work = const {};

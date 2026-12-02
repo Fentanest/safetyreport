@@ -12,6 +12,7 @@ import '../community/client_notice.dart';
 import '../community/community_store.dart' show communityStoreSchemaVersion;
 import '../community/consent_history.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
+import '../community/ownership/common_status.dart';
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/upload/share_full_sync_job.dart';
 import '../community/upload/share_job_progress.dart';
@@ -26,14 +27,35 @@ import 'community_auth_service.dart';
 
 enum SharedUploadObligations { idle, outstanding, unknown }
 
-/// Reads only the OWNER's verified private copy and the original secure slots.
-/// This is independent of the older restart's communityRows reply.
+typedef SharedHistoryRestartEvidence = ({
+  SharedUploadObligations obligations,
+  bool unlinkNoticePending,
+});
+
 Future<SharedUploadObligations> readSharedUploadObligations(
   String? snapshotPath,
   FlutterSecureStorage secure, {
   String? captureRetryPath,
   SharedPreferences? prefs,
+}) async => (await readSharedHistoryRestartEvidence(
+  snapshotPath,
+  secure,
+  captureRetryPath: captureRetryPath,
+  prefs: prefs,
+)).obligations;
+
+/// Reads only the OWNER's verified private copy and the original secure slots.
+/// This is independent of the older restart's communityRows reply.
+Future<SharedHistoryRestartEvidence> readSharedHistoryRestartEvidence(
+  String? snapshotPath,
+  FlutterSecureStorage secure, {
+  String? captureRetryPath,
+  SharedPreferences? prefs,
 }) async {
+  const unreadable = (
+    obligations: SharedUploadObligations.unknown,
+    unlinkNoticePending: false,
+  );
   try {
     final pendingHealth = prefs == null
         ? const <String, String>{}
@@ -41,9 +63,14 @@ Future<SharedUploadObligations> readSharedUploadObligations(
     final before = await secure.readAll();
     final secureSlots = await readRecoveryFrozenSecureReadSet(storage: secure);
     if (!secureSlots.matchesInventory(before)) {
-      return SharedUploadObligations.unknown;
+      return unreadable;
     }
-    final secureResult = _secureObligations(before);
+    final probe = before[CommunityAuthService.kakaoUnlinkProbeKey];
+    if (probe != null && probe.length > 1024 * 1024) return unreadable;
+    final unlinkStage = probe == null
+        ? null
+        : KakaoUnlinkProbe.readStoredStage(probe);
+    final secureResult = _secureObligations(before, unlinkStage);
     final SharedUploadObligations sqlResult;
     if (snapshotPath == null) {
       sqlResult = SharedUploadObligations.idle;
@@ -65,7 +92,7 @@ Future<SharedUploadObligations> readSharedUploadObligations(
     if (!_sameInventory(before, after) ||
         (prefs != null &&
             !_sameInventory(pendingHealth, await _readPendingHealth(prefs)))) {
-      return SharedUploadObligations.unknown;
+      return unreadable;
     }
     final capture =
         captureRetryPath == null ||
@@ -77,11 +104,19 @@ Future<SharedUploadObligations> readSharedUploadObligations(
     final diagnostics = pendingHealth.isEmpty
         ? SharedUploadObligations.idle
         : SharedUploadObligations.outstanding;
-    return _combine(diagnostics, _combine(capture, _combine(secureResult, sqlResult)));
+    return (
+      obligations: _combine(
+        diagnostics,
+        _combine(capture, _combine(secureResult, sqlResult)),
+      ),
+      unlinkNoticePending:
+          !before.containsKey(CommunityAuthService.sessionKey) &&
+          unlinkStage == KakaoUnlinkStage.notice,
+    );
   } on Exception {
-    return SharedUploadObligations.unknown;
+    return unreadable;
   } on TypeError {
-    return SharedUploadObligations.unknown;
+    return unreadable;
   }
 }
 
@@ -137,9 +172,14 @@ final _keyPrefix = RegExp(r'^[0-9a-f]{24}$');
 final _project = RegExp(r'^[0-9a-f]{16}$');
 final _fingerprint = RegExp(r'^[0-9a-f]{32}$');
 final _connectionId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
-final _resendVersion = RegExp(r'^\d{4}-\d{2}-\d{2}\.\d+\|mobile-parser-\d+$');
+final _resendVersion = RegExp(
+  r'^\d{4}-\d{2}-\d{2}\.\d+\|mobile-parser-\d+(?:\|v3:[0-9a-f]{64})?$',
+);
 
-SharedUploadObligations _secureObligations(Map<String, String> secure) {
+SharedUploadObligations _secureObligations(
+  Map<String, String> secure,
+  KakaoUnlinkStage? unlinkStage,
+) {
   var result = SharedUploadObligations.idle;
   for (final entry in secure.entries) {
     final key = entry.key;
@@ -194,7 +234,7 @@ SharedUploadObligations _secureObligations(Map<String, String> secure) {
           return SharedUploadObligations.unknown;
         }
       case CommunityAuthService.kakaoUnlinkProbeKey:
-        if (KakaoUnlinkProbe.readStoredStage(entry.value) != KakaoUnlinkStage.notice) {
+        if (unlinkStage != KakaoUnlinkStage.notice) {
           result = SharedUploadObligations.outstanding;
         }
       default:
@@ -311,7 +351,13 @@ class _Snapshot {
     await _transport();
     await _journalAndRuns();
     await _jobs();
-    await _backfill();
+    final database = _meta['db_incarnation'];
+    final owner = authority?.ownerId;
+    final ownershipKeys =
+        database != null && owner != null && authority?.dbUuid == database
+        ? initialOwnershipCacheKeys(_meta, database, owner)
+        : const <String>{};
+    await _backfill(ownershipKeys);
     _checkBudget();
     return _result;
   }
@@ -507,6 +553,7 @@ class _Snapshot {
             'needs_consent',
             'blocked_gate',
             'more_pending',
+            'writer_superseded',
           }.contains(result) ||
           (finished != null && !_finishedTime(finished)) ||
           (result == 'running' && finished != null)) {
@@ -981,7 +1028,7 @@ class _Snapshot {
     }
   }
 
-  Future<void> _backfill() async {
+  Future<void> _backfill(Set<String> ownershipKeys) async {
     for (final row in await _rows('raw_backfill_items', [
       'run_id',
       'state',
@@ -1022,7 +1069,10 @@ class _Snapshot {
     }
     for (final entry in _meta.entries) {
       final key = entry.key, value = entry.value;
-      if (key.startsWith('share_full_sync:v1:')) continue;
+      if (key.startsWith('share_full_sync:v1:') ||
+          ownershipKeys.contains(key)) {
+        continue;
+      }
       if (key.startsWith('raw_receipt:')) {
         if (value != 'stored' ||
             !_closedJournal.contains(key.substring('raw_receipt:'.length))) {

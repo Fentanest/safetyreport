@@ -602,14 +602,25 @@ class TransferIntakeRunner {
       if (read is! SharedHistoryCapture || read.sourceRef != record.sourceRef) {
         return changed();
       }
-      final activity =
-          await (_readSharedUpload?.call(read.snapshotPath) ??
-              readSharedUploadObligations(
-                read.snapshotPath,
-                _secure,
-                captureRetryPath: read.captureRetryPath,
-                prefs: prefs,
-              ));
+      final override = _readSharedUpload;
+      final (
+        obligations: activity,
+        unlinkNoticePending: unlinkNoticePending,
+      ) = override == null
+          ? await readSharedHistoryRestartEvidence(
+              read.snapshotPath,
+              _secure,
+              captureRetryPath: read.captureRetryPath,
+              prefs: prefs,
+            )
+          : (
+              obligations: await override(read.snapshotPath),
+              unlinkNoticePending: false,
+            );
+      if (unlinkNoticePending) {
+        const reason = SharingRestartRefusal.kakaoUnlinked;
+        return refuse(reason.wire, reason);
+      }
       switch (activity) {
         case SharedUploadObligations.unknown:
           throw const FormatException('shared_history_obligations_unreadable');

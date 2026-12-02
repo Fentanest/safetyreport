@@ -100,8 +100,9 @@ final class SharingRestartService {
   static CommunityRestartState? startupState(SharingRestartStep step) =>
       switch (step) {
         RestartStepNone() || RestartStepApplied() => null,
-        // 이제 정상: 멈춤 문구를 보이지 않는다.
-        RestartStepNotApplied(reason: null) => null,
+        // 연결 해제는 CommunityGate의 기존 안내가 맡는다.
+        RestartStepNotApplied(reason: null || SharingRestartRefusal.kakaoUnlinked) =>
+          null,
         RestartStepNotApplied(:final reason?) => CommunityRestartNotApplied(
           reason,
         ),
@@ -119,9 +120,9 @@ final class SharingRestartService {
   Future<void> evaluate() =>
       _evaluating ??= _evaluate().whenComplete(() => _evaluating = null);
 
-  static Future<SharedUploadObligations> _readUploadObligations(
+  static Future<SharedHistoryRestartEvidence> _readRestartEvidence(
     SharedHistoryCapture capture,
-  ) async => readSharedUploadObligations(
+  ) async => readSharedHistoryRestartEvidence(
     capture.snapshotPath,
     const FlutterSecureStorage(
       aOptions: appSecureStorageOptions,
@@ -180,12 +181,22 @@ final class SharingRestartService {
         _setupReadFailed('sharing_restart_setup_source_unreadable');
       }
       if (read is! SharedHistoryCapture) return null;
-      final obligations = await (_readSharedUpload?.call(read.snapshotPath) ??
-          _readUploadObligations(read));
+      final override = _readSharedUpload;
+      final (
+        obligations: obligations,
+        unlinkNoticePending: unlinkNoticePending,
+      ) = override == null
+          ? await _readRestartEvidence(read)
+          : (
+              obligations: await override(read.snapshotPath),
+              unlinkNoticePending: false,
+            );
       if (obligations == SharedUploadObligations.unknown) {
         _setupReadFailed('sharing_restart_setup_obligations_unreadable');
       }
-      if (obligations != SharedUploadObligations.idle) return null;
+      if (unlinkNoticePending || obligations != SharedUploadObligations.idle) {
+        return null;
+      }
       return use(read);
     });
   }
@@ -426,7 +437,7 @@ final class SharingRestartService {
     return restartFactsAtStart(
       android: _android,
       evidence: evidence,
-      decision: decision,
+      decision: strictSharedHistory ? decideTransfer(evidence) : decision,
       personalChange: personal,
       communityFileKey: 'databases/$communityStoreFileName',
     );

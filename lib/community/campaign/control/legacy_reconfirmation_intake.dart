@@ -169,45 +169,6 @@ Object _reconfirmationIngestEvidence(String raw) {
   return raw;
 }
 
-/// An activated approval may already have caused the ordinary status reader
-/// to cache the initial, empty ownership snapshot for this exact account.
-/// This cache records no restriction or work and supplies no upload proof.
-Set<String> _initialOwnershipCache(
-  Map<String, String> meta,
-  String database,
-  String owner,
-) {
-  final key = ownershipUploadKey(database, owner);
-  final snapshotKey = '$key:snapshot';
-  final stampKey = '$key:snapshot_meta';
-  final rawControl = meta[key];
-  final rawSnapshot = meta[snapshotKey];
-  final rawStamp = meta[stampKey];
-  if (rawControl == null || rawSnapshot == null || rawStamp == null) {
-    return const {};
-  }
-  try {
-    final control = AccountUploadControl.parse(jsonDecode(rawControl));
-    final snapshot = OwnershipSnapshot.fromStored(jsonDecode(rawSnapshot), null);
-    final stamp = jsonDecode(rawStamp);
-    if (!control.blocked &&
-        control.revision == BigInt.zero &&
-        snapshot.revision == '0' &&
-        snapshot.exclusions.isEmpty &&
-        snapshot.reuploads.isEmpty &&
-        reconfirmationKeys(stamp, {'at_ms', 'control'}) &&
-        stamp is Map &&
-        stamp['at_ms'] is int &&
-        (stamp['at_ms'] as int) >= 0 &&
-        stamp['control'] == '0') {
-      return {key, snapshotKey, stampKey};
-    }
-  } on FormatException {
-    // Invalid cache rows remain an outstanding ownership condition.
-  }
-  return const {};
-}
-
 Never _noReconfirmation(
   ReconfirmationLocalFailure reason, [
   ReconfirmationReason? diagnostic,
@@ -769,7 +730,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     final hasActivatedLogin =
         progress?.activated == true && login.tag != null && pendingTag == null;
     final initialOwnershipCache = hasActivatedLogin && database != null
-        ? _initialOwnershipCache(meta, database, login.owner)
+        ? initialOwnershipCacheKeys(meta, database, login.owner)
         : const <String>{};
     if (meta.keys.any(
           (key) =>

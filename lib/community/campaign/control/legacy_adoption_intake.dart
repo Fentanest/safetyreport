@@ -71,8 +71,7 @@ import '../../auth/shared_scope_assessment.dart' show hasPendingSharedAccountCha
 import '../../sharing/first_share_confirmation.dart';
 import '../../sharing/sharing_assembly.dart' show readStoredRevocationRevision;
 import '../../sharing/sharing_status.dart' show LocalCaptureOrigin;
-import '../../ownership/admission.dart' show AccountUploadControl, ownershipUploadKey;
-import '../../ownership/common_status.dart' show OwnershipSnapshot;
+import '../../ownership/common_status.dart' show initialOwnershipCacheKeys;
 import '../../upload/share_upload_service.dart' show ShareUploadScope;
 import '../../v3/normal_observation.dart' show normalContributor;
 import '../../capture/capture_retry_store.dart';

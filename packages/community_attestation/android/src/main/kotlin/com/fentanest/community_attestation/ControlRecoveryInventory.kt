@@ -306,7 +306,16 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                         val stream = streams.getJSONObject(epoch)
                         !stream.has("pending") && !stream.has("probe") && !stream.optBoolean("blocked")
                     }
-                    unfinishedWorkLog = !settled || !noPending
+                    val active = committed.getJSONObject("active")
+                    val activeShared = active.keys().asSequence().any { id ->
+                        val scope = active.getJSONObject(id)
+                        when (scope.text("category")) {
+                            "upload", "campaign", "challenge", "attestation", "schedule" -> true
+                            "bootstrap" -> scope.text("owner") != "unbound"
+                            else -> false
+                        }
+                    }
+                    unfinishedWorkLog = !settled || !noPending || activeShared
                     validRetentionGap = legacyGap && onlyRetentionGaps && !unfinishedWorkLog
                     validCompletedSchedule = records.any {
                         val row = it.getJSONObject("row")

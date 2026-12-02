@@ -321,12 +321,21 @@ final class RestartRequestUnreadable extends SharingRestartRequestRead {
 
 enum InitialRestartInstall { installed, alreadyRequested, unreadable }
 
+typedef _InitialRestartInstaller =
+    Future<InitialRestartInstall> Function(
+      SharingRestartRequestStore,
+      SharingRestartRecord,
+    );
+
 final class SharingRestartRequestStore {
-  SharingRestartRequestStore({String? noBackupRoot}) : _root = noBackupRoot;
+  SharingRestartRequestStore({String? noBackupRoot})
+    : _root = noBackupRoot,
+      _installInitial = noBackupRoot == null ? _installInOwner : _installInFile;
 
   static const directory = 'sharing-restart';
   static const fileName = 'request.json';
   final String? _root;
+  final _InitialRestartInstaller _installInitial;
 
   /// 루트는 OWNER가 확정한 no-backup 루트다(creation-scope family 디렉터리의 부모, `dbNoBackupRoot`).
   Future<File> file() async {
@@ -389,27 +398,28 @@ final class SharingRestartRequestStore {
     await PrivateFiles.writeText(await file(), jsonEncode(record.toWire()));
   }
 
-  /// Both formats compare and install their first request in the OWNER.
-  Future<InitialRestartInstall> installLegacy(SharingRestartRecord record) async {
+  /// The default store shares the OWNER's initial request slot with V4.
+  Future<InitialRestartInstall> installLegacy(
+    SharingRestartRecord record,
+  ) async {
     if (record.sourceRef != null ||
         record.state != SharingRestartRequestState.requested ||
         record.failedStarts != 0) {
       throw const FormatException('sharing_restart_initial_request');
     }
-    if (_root != null && !DatabaseStorage.platform.coordinated) {
-      // An explicitly supplied path is used by file-only host tests.
-      final old = await read();
-      if (old is RestartRequestUnreadable) return InitialRestartInstall.unreadable;
-      if (old is RestartRequestPresent &&
-          old.record.state == SharingRestartRequestState.requested) {
-        return InitialRestartInstall.alreadyRequested;
-      }
-      await write(record);
-      return InitialRestartInstall.installed;
-    }
+    return _installInitial(this, record);
+  }
+
+  static Future<InitialRestartInstall> _installInOwner(
+    SharingRestartRequestStore _,
+    SharingRestartRecord record,
+  ) async {
     const method = TransferChannel.restartConfirm;
-    final reply = await DatabaseStorage.channel.invokeMethod<String>(method,
-      TransferChannel.arguments(method, {'request': jsonEncode(record.toWire())}),
+    final reply = await DatabaseStorage.channel.invokeMethod<String>(
+      method,
+      TransferChannel.arguments(method, {
+        'request': jsonEncode(record.toWire()),
+      }),
     );
     return switch (reply) {
       'installed' => InitialRestartInstall.installed,
@@ -417,5 +427,22 @@ final class SharingRestartRequestStore {
       'unreadable' => InitialRestartInstall.unreadable,
       _ => throw const FormatException('sharing_restart_initial_reply'),
     };
+  }
+
+  /// Installs into the explicitly injected filesystem slot.
+  static Future<InitialRestartInstall> _installInFile(
+    SharingRestartRequestStore store,
+    SharingRestartRecord record,
+  ) async {
+    final old = await store.read();
+    if (old is RestartRequestUnreadable) {
+      return InitialRestartInstall.unreadable;
+    }
+    if (old is RestartRequestPresent &&
+        old.record.state == SharingRestartRequestState.requested) {
+      return InitialRestartInstall.alreadyRequested;
+    }
+    await store.write(record);
+    return InitialRestartInstall.installed;
   }
 }
