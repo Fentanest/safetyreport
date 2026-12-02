@@ -1247,9 +1247,11 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
                           context.mounted) {
                         final notice = gate.notice;
                         if (notice != null) {
-                          ScaffoldMessenger.of(
+                          showSrSnack(
                             context,
-                          ).showSnackBar(SnackBar(content: Text(notice)));
+                            notice,
+                            kind: SrSnackKind.error,
+                          );
                         }
                       }
                     },
