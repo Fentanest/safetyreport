@@ -9,21 +9,28 @@ import '../community/attestation/session_contract.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/capture/capture_retry_store.dart';
 import '../community/client_notice.dart';
-import '../community/community_store.dart' show communityStoreSchemaVersion;
+import '../community/community_store.dart'
+    show CommunityCreationReceipt, communityStoreSchemaVersion, contextFields;
 import '../community/consent_history.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
+import '../community/gate/access_evidence.dart' show explicitAccessDenial;
 import '../community/ownership/common_status.dart';
 import '../community/sharing/first_share_confirmation.dart';
+import '../community/sharing/sharing_status.dart'
+    show LocalCaptureOrigin, LocalCaptureOriginKind, validCaptureOriginUtc;
 import '../community/upload/share_full_sync_job.dart';
 import '../community/upload/share_job_progress.dart';
 import '../community/upload/share_upload_service.dart';
 import '../community/upload/upload_policy.dart';
 import '../community/v3/normal_observation.dart';
+import '../community/v3/wire.dart' show v3Hash;
 import '../community/v3/legacy_outbox.dart';
 import '../community/v3/metadata.dart';
 import '../community/v3/persistence.dart';
 import '../community/v3/recovery_frozen_snapshot.dart';
 import 'community_auth_service.dart';
+
+part 'shared_history_stored_values.dart';
 
 enum SharedUploadObligations { idle, outstanding, unknown }
 
@@ -167,6 +174,8 @@ Map<String, Object?> _object(Object? text) {
 }
 
 bool _text(Object? value) => value is String && value.isNotEmpty;
+bool _finishedTime(Object? value) =>
+    value is String && DateTime.tryParse(value) != null;
 final _digest = RegExp(r'^[0-9a-f]{64}$');
 final _keyPrefix = RegExp(r'^[0-9a-f]{24}$');
 final _project = RegExp(r'^[0-9a-f]{16}$');
@@ -190,30 +199,17 @@ SharedUploadObligations _secureObligations(
     switch (key) {
       case v3PendingStorageKey:
       case v3UploadSessionStorageKey:
-        final slot = _object(entry.value);
-        if (slot.keys.toSet().difference({'scope', 'value'}).isNotEmpty ||
-            !_text(slot['scope']) ||
-            slot['value'] is! Map<String, Object?>) {
-          return SharedUploadObligations.unknown;
-        }
-        final value = slot['value'] as Map<String, Object?>;
+        final slot = _secureSlot(entry.value);
         if (key == v3UploadSessionStorageKey) {
-          IssuedUploadSession.fromJson(value);
+          _requireStored(_digest.hasMatch(slot.scope), 'upload_session_scope');
+          _readStoredUploadSession(slot.value);
         } else {
-          final request = value['request'], nonce = value['nonce'];
-          if (request is! Map ||
-              nonce is! Map ||
-              nonce['protocol'] != 3 ||
-              !_text(request['challenge_id']) ||
-              request['challenge_id'] != nonce['challenge_id'] ||
-              !_text(nonce['request_hash']) ||
-              !_text(nonce['key_fingerprint'])) {
-            return SharedUploadObligations.unknown;
-          }
+          _requireStored(_digest.hasMatch(slot.scope), 'attestation_scope');
+          _readAttestationPending(slot.value);
           result = SharedUploadObligations.outstanding;
         }
-      case 'community_pending_login_v1':
-        _object(entry.value);
+      case CommunityAuthService.pendingLoginKey:
+        CommunityAuthService.validateStoredPendingLogin(entry.value);
         result = SharedUploadObligations.outstanding;
       case CommunityAuthService.sessionKey:
         if (CommunityAuthService.storedSessionNeedsReauthentication(entry.value)) {
@@ -239,12 +235,19 @@ SharedUploadObligations _secureObligations(
         }
       default:
         if (key.startsWith('community_consent_history_v1:')) {
+          _requireStored(
+            key.length > 'community_consent_history_v1:'.length,
+            'consent_key',
+          );
           if (ConsentHistory.storedWithdrawalPending(entry.value)) {
             result = SharedUploadObligations.outstanding;
           }
-        } else if (key.startsWith('community_v3_session_wait_') ||
-            key.startsWith('community_v3_session_rejected_')) {
-          if (entry.value.isEmpty) return SharedUploadObligations.unknown;
+        } else if (key.startsWith('community_v3_session_wait_')) {
+          if (_readSessionWait(key, entry.value)) {
+            result = SharedUploadObligations.outstanding;
+          }
+        } else if (key.startsWith('community_v3_session_rejected_')) {
+          _readSessionRejection(key, entry.value);
           result = SharedUploadObligations.outstanding;
         } else {
           return SharedUploadObligations.unknown;
@@ -463,9 +466,6 @@ class _Snapshot {
     return value;
   }
 
-  bool _finishedTime(Object? value) =>
-      value is String && DateTime.tryParse(value) != null;
-
   Future<void> _journalAndRuns() async {
     final journal = <String, bool>{};
     for (final row in await _rows('source_journal', [
@@ -613,20 +613,21 @@ class _Snapshot {
     final row = _object(raw);
     final context = row['context'];
     final counts = row['counts'];
-    if (!_fingerprint.hasMatch(owner) ||
+    if (!_keys(row, {'context', 'counts', 'acked_at', 'next_retry_at'}) ||
+        !_fingerprint.hasMatch(owner) ||
         context is! Map ||
         context['contributor_fingerprint'] != owner ||
-        !_digest.hasMatch(_requiredText(context['dataset_key'])) ||
-        !_connectionId.hasMatch(_requiredText(context['connection_id'])) ||
-        !_text(context['consent_grant_id']) ||
-        context['writer_epoch'] is! int ||
-        (context['writer_epoch'] as int) <= 0 ||
+        !_captureBinding(context, full: false) ||
         counts is! Map ||
-        !const {'acked', 'published', 'waiting', 'blocked', 'not_public'}
-            .every(counts.containsKey) ||
+        !_keys(counts, {'acked', 'published', 'waiting', 'blocked', 'not_public'}, {
+          'sent', 'superseded', 'quarantined', 'schema_rejected',
+          'ownership_blocked', 'ownership_excluded', 'ownership_excluded_local',
+          'ownership_snapshot_pending', 'ownership_unconfirmed',
+          'yielded_for_fresh_status',
+        }) ||
         counts.values.any((value) => value is! int || value < 0) ||
         ['acked_at', 'next_retry_at'].any(
-          (key) => row[key] != null && !_finishedTime(row[key]),
+          (key) => row[key] != null && !validCaptureOriginUtc(row[key]),
         )) {
       throw const FormatException('shared_history_v3_status');
     }
@@ -660,17 +661,25 @@ class _Snapshot {
             address.length <= ref.length + 11) {
           throw const FormatException('shared_history_job_key');
         }
-        _object(entry.value);
+        _readCollectionCheckpoint(
+          address.substring(ref.length + ':collected:'.length),
+          entry.value,
+        );
         checkpoints.add(ref);
         continue;
       }
       final job = _object(entry.value);
-      if (job['scope'] != ref ||
+      if (!_keys(job, {
+            'scope', 'generation', 'paused', 'collection_complete', 'phase',
+            'updated_at',
+          }, {'created_reason', 'next_retry_ms', 'token', 'wait_reason'}) ||
+          !_validJobDetails(job) ||
+          job['scope'] != ref ||
           job['generation'] is! int ||
           (job['generation'] as int) < 0 ||
           job['paused'] is! bool ||
           job['collection_complete'] is! bool ||
-          !_finishedTime(job['updated_at']) ||
+          !validCaptureOriginUtc(job['updated_at']) ||
           !const {
             'queued',
             'collecting',
@@ -1080,14 +1089,12 @@ class _Snapshot {
         }
       } else if (key == 'raw_backfill') {
         final marker = _object(value);
-        if (!_text(marker['local_dataset_id']) ||
-            !_text(marker['dataset_key']) ||
-            !_text(marker['contributor_fingerprint'])) {
-          throw const FormatException('shared_history_backfill_scope');
-        }
+        _readBackfillMarker(marker);
         switch (marker['state']) {
           case 'done':
-            if (marker['listing_complete'] != true) {
+            final counts = marker['stats'] as Map;
+            if (marker['listing_complete'] != true ||
+                ['pending', 'queued', 'holds'].any((key) => counts[key] != 0)) {
               throw const FormatException('shared_history_backfill_listing');
             }
           case 'waiting_optimize' ||
@@ -1101,14 +1108,14 @@ class _Snapshot {
             throw const FormatException('shared_history_backfill_marker');
         }
       } else if (key == 'offline_capture') {
-        final capture = _object(value);
-        if (!_text(capture['local_dataset_id']) ||
-            !_text(capture['dataset_key']) ||
-            !_text(capture['account'])) {
-          throw const FormatException('shared_history_offline_scope');
-        }
+        _readOfflineCapture(value);
       } else if (key == firstShareConfirmationKey) {
-        FirstShareConfirmation.parse(value);
+        final confirmation = FirstShareConfirmation.parse(value);
+        _requireStored(
+          _connectionId.hasMatch(confirmation.id) &&
+              _connectionId.hasMatch(confirmation.database),
+          'first_share_confirmation',
+        );
         final scope = _object(value)['scope'];
         if (!_meta.containsKey('share_full_sync:v1:$scope')) _outstanding();
       } else if (const {
@@ -1120,16 +1127,12 @@ class _Snapshot {
             'raw_backfill_retry',
           }.contains(key) ||
           key.startsWith('deletion_pending:')) {
-        if (value.isEmpty) {
-          throw const FormatException('shared_history_shared_meta');
-        }
+        _readPendingMeta(key, value);
         _outstanding();
       } else if (key == 'ingest_status') {
-        if (_object(value).isEmpty) {
-          throw const FormatException('shared_history_ingest_cache');
-        }
+        _readIngestStatus(value);
       } else if (key == 'client_notice') {
-        if (!ClientNotice.valid(_object(value))) {
+        if (!_validStoredNotice(_object(value))) {
           throw const FormatException('shared_history_client_notice');
         }
       } else if (key == 'client_notice_shown') {
@@ -1156,13 +1159,16 @@ class _Snapshot {
           _outstanding();
         }
       } else if (key == 'fine_estimate_resend_cursor') {
-        if (!_resendVersion.hasMatch(_meta['fine_estimate_resend_cursor_version'] ?? '')) {
+        // The writer uses the empty string as the initial-page cursor.
+        if ((value.isNotEmpty && value.trim().isEmpty) || !_resendVersion.hasMatch(
+          _meta['fine_estimate_resend_cursor_version'] ?? '',
+        )) {
           throw const FormatException('shared_history_fine_resend_scope');
         }
       } else if (key.startsWith('rebuild_guide_ack:')) {
         final scope = key.substring('rebuild_guide_ack:'.length).split('|');
-        if (scope.length != 3 || scope.first.isEmpty ||
-            !_connectionId.hasMatch(scope[1]) || !_finishedTime(value)) {
+        if (scope.length != 3 || scope.first.trim().isEmpty ||
+            !_connectionId.hasMatch(scope[1]) || !validCaptureOriginUtc(value)) {
           throw const FormatException('shared_history_rebuild_guide');
         }
       } else if (key.startsWith('rebuild_offered_gaps:')) {
@@ -1176,34 +1182,16 @@ class _Snapshot {
       } else if (key.startsWith('rebuild_shared_pending_v1:')) {
         final run = key.substring('rebuild_shared_pending_v1:'.length);
         final marker = _object(value);
-        if (!_rebuilds.containsKey(run) || marker['run_id'] != run ||
-            !_text(marker['local_dataset_id']) || marker['state'] != 'pending' ||
-            !_finishedTime(marker['updated_at'])) {
+        if (!_keys(marker, {'run_id', 'local_dataset_id', 'state', 'updated_at'}) ||
+            !_rebuilds.containsKey(run) || marker['run_id'] != run ||
+            !_matches(_connectionId, marker['local_dataset_id']) ||
+            marker['state'] != 'pending' ||
+            !validCaptureOriginUtc(marker['updated_at'])) {
           throw const FormatException('shared_history_rebuild_pending');
         }
         _outstanding();
-      } else if (!const {
-        'db_incarnation',
-        'schema_version',
-        'local_dataset_id',
-        'dataset_history',
-        'creation_receipt',
-        'next_revision',
-        'work_generation',
-        'source_generation',
-        'access_explicit_denial_v1',
-        'access_denial_revision_v1',
-        'legacy_outbox_schema_v1',
-        'legacy_db_instance',
-        'control_creation_v1',
-        'raw_contract_scope',
-        'sharing_capture_origin_v1',
-        'progress_report.last',
-        'progress_report.maintenance',
-        'progress_report.result',
-        'manifest_scope',
-      }.contains(key)) {
-        throw const FormatException('shared_history_meta_namespace');
+      } else {
+        _readStoreMeta(key, value);
       }
     }
   }

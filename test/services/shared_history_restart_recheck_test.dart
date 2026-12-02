@@ -67,10 +67,10 @@ void main() {
           'creationOperationId': _id,
           'installationId': installId,
           'dbUuid': incarnation,
-          'logicalStore': communityStoreFileName,
-          'phase': 'active',
+          'logicalStore': store.db.path,
+          'phase': 'activated',
           'revision': 1,
-          'activation': _id,
+          'activation': null,
         }),
       );
 
@@ -440,12 +440,21 @@ void main() {
         where: 'run_id = ?',
         whereArgs: [_other],
       );
-      await store.setMeta('writer_reconnect_pending_v1', '{"owner":"$_id"}');
+      const reconnectKey = 'writer_reconnect_pending_v1';
+      await store.setMeta(reconnectKey, jsonEncode({
+        'fingerprint': 'a' * 32,
+        'dataset': 'b' * 64,
+        'connection': _id,
+        'grant': _id,
+        'local': (await store.meta('local_dataset_id'))!,
+      }));
       await expectOffer(SharedUploadObligations.outstanding);
+      await store.setMeta(reconnectKey, '{"owner":"$_id"}');
+      await expectOffer(SharedUploadObligations.unknown);
       await store.db.delete(
         'meta',
         where: 'key = ?',
-        whereArgs: ['writer_reconnect_pending_v1'],
+        whereArgs: [reconnectKey],
       );
       await store.db.update('upload_runs', {'finished_at': null});
       await expectOffer(SharedUploadObligations.outstanding);

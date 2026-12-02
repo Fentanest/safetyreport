@@ -29,11 +29,19 @@ class ConsentHistory {
     final row = jsonDecode(raw);
     if (row is! Map<String, Object?> ||
         row.isEmpty ||
+        !row.keys.every(const {
+          'local_revoke', 'suspended', 'accepted_explicitly',
+          'catchup_lineage_changed', 'g1_seeded', 'result', 'consent_state',
+          'grant_id', 'catchup_grant', 'transitions', 'reset_completed_at',
+          'last_g1', 'last_success_at', 'status',
+        }.contains) ||
+        (row.containsKey('status') && row['status'] is! Map) ||
         [
           'local_revoke',
           'suspended',
           'accepted_explicitly',
           'catchup_lineage_changed',
+          'g1_seeded',
         ].any((key) => row.containsKey(key) && row[key] is! bool) ||
         (row.containsKey('result') &&
             (!_storedText(row['result']) || row['local_revoke'] is! bool)) ||
@@ -50,8 +58,14 @@ class ConsentHistory {
             transitions.any(
               (entry) =>
                   entry is! Map ||
+                  !entry.keys.every(const {
+                    'state', 'source', 'at', 'consent_state', 'grant_id',
+                  }.contains) ||
                   !_storedText(entry['state']) ||
                   !_storedText(entry['source']) ||
+                  (entry['consent_state'] != null &&
+                      !_storedText(entry['consent_state'])) ||
+                  (entry['grant_id'] != null && !_storedText(entry['grant_id'])) ||
                   entry['at'] is! String ||
                   DateTime.tryParse(entry['at'] as String) == null,
             ))) {
@@ -74,6 +88,9 @@ class ConsentHistory {
         row.containsKey('last_g1') || row.containsKey('last_success_at');
     if (hasG1 &&
         (verified is! Map ||
+            !verified.keys.every(const {
+              'at', 'member', 'dataset', 'session', 'seeded', 'migrated',
+            }.contains) ||
             verifiedAt is! int ||
             verifiedAt < 0 ||
             (row.containsKey('last_success_at')

@@ -1515,6 +1515,14 @@ class CommunityAuthService implements SharedScopeSessionReader {
     final session = _StoredSession.decode(raw);
     if (value is! Map<String, Object?> ||
         session == null ||
+        !value.keys.every(const {
+          'v', 'access_token', 'refresh_token', 'expires_at', 'user_id',
+          'login_instance', 'display_name', 'has_email', 'connected_at',
+          'state', 'kakao_id',
+        }.contains) ||
+        ['login_instance', 'kakao_id'].any((key) =>
+            value.containsKey(key) &&
+              (value[key] is! String || (value[key] as String).isEmpty)) ||
         value['v'] is! int ||
         value['v'] != 1 ||
         session.userId.isEmpty ||
@@ -1535,6 +1543,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
           session.refreshToken.isEmpty && value['expires_at'] == 0 => true,
       _ => throw const FormatException('sharing_restart_session_state'),
     };
+  }
+
+  /// V4 observes the login slot without expiring, restoring, or deleting it.
+  static void validateStoredPendingLogin(String raw) {
+    final row = jsonDecode(raw);
+    if (_PendingLogin.decode(raw, strict: true) == null ||
+        row is! Map ||
+        !row.keys.every(const {
+          'v', 'attempt_id', 'verifier', 'started_at', 'sharing_setup',
+        }.contains)) {
+      throw const FormatException('sharing_restart_pending_login');
+    }
   }
 
   static bool isConsumedCallbackFingerprint(String raw) =>

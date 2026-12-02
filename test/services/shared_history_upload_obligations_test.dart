@@ -126,6 +126,41 @@ void main() {
     () async {
       FlutterSecureStorage.setMockInitialValues({
         'community_v3_attestation_pending': jsonEncode({
+          'scope': 'a' * 64,
+          'value': {
+            'request': {
+              'protocol': 3,
+              'request_id': _event,
+              'attempt_id': _event,
+              'challenge_id': _event,
+              'provider': 'play_integrity',
+              'integrity_token': 'fixture',
+              'client_reported_device': {
+                'manufacturer': null,
+                'model': null,
+                'android_release': '15',
+                'sdk': 35,
+                'security_patch': null,
+              },
+            },
+            'nonce': {
+              'protocol': 3,
+              'challenge_id': _event,
+              'nonce': 'fixture',
+              'request_hash': 'a' * 43,
+              'expires_at': _time,
+              'key_id': _event,
+              'key_fingerprint': 'a' * 64,
+            },
+          },
+        }),
+      });
+      expect(
+        await readSharedUploadObligations(null, _secure),
+        SharedUploadObligations.outstanding,
+      );
+      FlutterSecureStorage.setMockInitialValues({
+        'community_v3_attestation_pending': jsonEncode({
           'scope': 'fixture-scope',
           'value': {
             'request': {'challenge_id': _event},
@@ -140,7 +175,7 @@ void main() {
       });
       expect(
         await readSharedUploadObligations(null, _secure),
-        SharedUploadObligations.outstanding,
+        SharedUploadObligations.unknown,
       );
       FlutterSecureStorage.setMockInitialValues({
         'community_v3_attestation_pending': '{',

@@ -310,14 +310,31 @@ void main() {
       );
       FlutterSecureStorage.setMockInitialValues({
         v3PendingStorageKey: jsonEncode({
-          'scope': 'different-account',
+          'scope': 'c' * 64,
           'value': {
-            'request': {'challenge_id': _event},
+            'request': {
+              'protocol': 3,
+              'request_id': _event,
+              'attempt_id': _event,
+              'challenge_id': _event,
+              'provider': 'play_integrity',
+              'integrity_token': 'fixture',
+              'client_reported_device': {
+                'manufacturer': null,
+                'model': null,
+                'android_release': '15',
+                'sdk': 35,
+                'security_patch': null,
+              },
+            },
             'nonce': {
               'challenge_id': _event,
               'key_fingerprint': 'b' * 64,
               'request_hash': 'a' * 43,
               'protocol': 3,
+              'nonce': 'fixture',
+              'expires_at': _time,
+              'key_id': _event,
             },
           },
         }),
