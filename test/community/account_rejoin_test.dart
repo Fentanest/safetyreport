@@ -454,7 +454,7 @@ void main() {
           return unlinkAnswer;
         }
         if (req.url.path.endsWith('/binding-check')) {
-          return http.Response('{"protocol":1,"state":"mine"}', 200);
+          return http.Response('{"protocol":2,"state":"mine"}', 200);
         }
         final bearer = (req.headers['Authorization'] ?? '').replaceFirst(
           'Bearer ',

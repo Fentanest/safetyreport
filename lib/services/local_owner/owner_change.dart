@@ -390,8 +390,9 @@ abstract final class LocalOwnerChange {
     String? scopeRoot,
   }) async {
     final revision = conflict['binding_revision'];
-    if (conflict['protocol'] is! int ||
-        conflict['protocol'] != 1 ||
+    final protocol = conflict['protocol'];
+    if (protocol is! int ||
+        (protocol != 1 && protocol != 2) ||
         conflict['state'] != 'other' ||
         revision is! String ||
         !_uuid.hasMatch(revision)) {
@@ -524,8 +525,9 @@ abstract final class LocalOwnerChange {
       expectedBindingRevision: a._bindingRevision,
     );
     _memory(review);
-    if (result['protocol'] is! int ||
-        result['protocol'] != 1 ||
+    final protocol = result['protocol'];
+    if (protocol is! int ||
+        (protocol != 1 && protocol != 2) ||
         result.length != 2) {
       _reject(OwnerChangeFailure.unavailable);
     }

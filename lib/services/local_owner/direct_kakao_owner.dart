@@ -30,20 +30,22 @@ abstract class DirectKakaoBackend {
   );
 }
 
+const _kakaoEmailLabel = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?';
+final _kakaoEmailShape = RegExp(
+  r'^([A-Za-z0-9][A-Za-z0-9._+%-]{0,63})@'
+  '($_kakaoEmailLabel(?:\\.$_kakaoEmailLabel)+)\$',
+);
+
 /// 표시 전용 카카오 이메일 가림. 저장·주인/계정 대조·서버 전송에 쓰지 않는다.
 /// 규칙: 정규식 불일치 시 null. 로컬부 2자 이하 `***`, 3~4자 앞 2글자+`***`,
 /// 5자 이상 앞 3글자+`***`. 도메인은 마지막 `.` 기준 host 1자 이하면 `***`+tld,
 /// 2자 이상이면 첫 글자+`***`+tld. 원문·전체 도메인은 노출하지 않는다.
 String? maskKakaoEmail(String? email) {
-  if (email == null) return null;
-  if (!RegExp(
-    r'^[A-Za-z0-9][A-Za-z0-9._+%-]*@[^\s@]+\.[^\s@]+$',
-  ).hasMatch(email)) {
-    return null;
-  }
-  final at = email.lastIndexOf('@');
-  final local = email.substring(0, at);
-  final domain = email.substring(at + 1);
+  if (email == null || email.length > 254) return null;
+  final match = _kakaoEmailShape.firstMatch(email);
+  if (match == null) return null;
+  final local = match[1]!;
+  final domain = match[2]!;
   final String maskedLocal;
   if (local.length <= 2) {
     maskedLocal = '***';
@@ -53,7 +55,6 @@ String? maskKakaoEmail(String? email) {
     maskedLocal = '${local.substring(0, 3)}***';
   }
   final dot = domain.lastIndexOf('.');
-  if (dot < 0) return null;
   final host = domain.substring(0, dot);
   final tld = domain.substring(dot);
   final String maskedDomain;

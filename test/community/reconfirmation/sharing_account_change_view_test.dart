@@ -105,8 +105,8 @@ void main() {
     (tester) async {
       await show(tester, result: ready);
       buttons('마무리하고 공유 계속하기', '나중에');
-      expect(find.text('이전 아이디 이전***'), findsOneWidget);
-      expect(find.text('지금 아이디 현재***'), findsOneWidget);
+      expect(find.text('이전 아이디 이전전***'), findsOneWidget);
+      expect(find.text('지금 아이디 현재전***'), findsOneWidget);
       expect(find.textContaining('전체아이디'), findsNothing);
       expect(
         find.text('다른 휴대폰(시험 폰)에서 이전 계정 공유가 켜져 있어요. 마무리하면 그 공유도 멈춰요.'),

@@ -100,6 +100,7 @@ void main() {
           'DOMAIN superseded report-state/receipt recovery',
         ),
         'lib/community/v3/app_runtime.dart': (1, 'FACTORY'),
+        'lib/community/attestation/takeover_proof.dart': (1, 'FACTORY'),
         // status source: `?? http.Client()` handed only to CommunityAccountClient -> egress
         'lib/community/upload/community_uploader.dart': (2, 'FACTORY'),
         'lib/community/upload/community_ingest_client.dart': (1, 'FACTORY'),

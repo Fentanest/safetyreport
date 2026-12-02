@@ -266,7 +266,7 @@ class FakeAccountServer {
     if (path.endsWith('/binding-check')) {
       final override = onBindingCheck;
       if (override != null) return override(req);
-      return http.Response('{"protocol":1,"state":"mine"}', 200);
+      return http.Response('{"protocol":2,"state":"mine"}', 200);
     }
     if (path.endsWith('/status')) {
       statusCalls++;

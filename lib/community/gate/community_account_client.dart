@@ -91,18 +91,31 @@ class CommunityAccountClient {
     required String datasetKey,
     String? expectedBindingRevision,
   }) async {
-    final result = await _post(
-      'binding-check',
-      {
-        'dataset_key': datasetKey,
-        'expected_binding_revision': ?expectedBindingRevision,
-      },
-      accessToken,
-    );
-    return CommunityBindingCheck.parse(
-      result,
-      rechecking: expectedBindingRevision != null,
-    );
+    Future<CommunityBindingCheck> check(int protocol) async {
+      final result = await _post(
+        'binding-check',
+        {
+          'protocol': protocol,
+          'dataset_key': datasetKey,
+          'expected_binding_revision': ?expectedBindingRevision,
+        },
+        accessToken,
+      );
+      return CommunityBindingCheck.parse(
+        result,
+        rechecking: expectedBindingRevision != null,
+        protocol: protocol,
+      );
+    }
+
+    try {
+      return await check(2);
+    } on CommunityAccountError catch (error) {
+      if (error.code != 'unsupported_protocol' || error.httpStatus != 400) {
+        rethrow;
+      }
+      return check(1);
+    }
   }
 
   Future<CommunityAccountStatus> status({
@@ -700,15 +713,25 @@ final class CommunityBindingCheck {
   );
   static final _nickname = RegExp(r'^(?:[\p{L}\p{N}\p{S}])?\*\*$', unicode: true);
   static final _email = RegExp(r'^(?:[A-Za-z0-9])?\*\*@\*\*\*$');
+  static final _emailV2 = RegExp(
+    r'^(?:\*{3}|[A-Za-z0-9][A-Za-z0-9._+%-]{1,2}\*{3})'
+    r'@(?:\*{3}|[A-Za-z0-9]\*{3})\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$',
+  );
 
   static CommunityBindingCheck parse(
-    Map<String, Object?> body, {required bool rechecking}
-  ) {
+    Map<String, Object?> body, {
+    required bool rechecking,
+    required int protocol,
+  }) {
     const invalid = CommunityAccountError(
       code: 'binding_check_invalid',
       message: '연결 정보를 확인하지 못했어요. 다시 시도해 주세요.',
     );
-    if (body['protocol'] is! int || body['protocol'] != 1) throw invalid;
+    if ((protocol != 1 && protocol != 2) ||
+        body['protocol'] is! int ||
+        body['protocol'] != protocol) {
+      throw invalid;
+    }
     final state = switch (body['state']) {
       'mine' when !rechecking => CommunityBindingState.mine,
       'unbound' when !rechecking => CommunityBindingState.unbound,
@@ -725,21 +748,28 @@ final class CommunityBindingCheck {
     }
     final revision = body['binding_revision'];
     final hint = body['hint'];
-    if (body.length != 4 || revision is! String || !_revision.hasMatch(revision) ||
-        hint is! Map || hint.length != 2 ||
-        !hint.containsKey('nickname_masked') || !hint.containsKey('email_masked')) {
+    if (body.length != 4 ||
+        revision is! String ||
+        !_revision.hasMatch(revision) ||
+        hint is! Map ||
+        !hint.containsKey('email_masked') ||
+        (protocol == 2
+            ? hint.length != 1
+            : hint.length != 2 || !hint.containsKey('nickname_masked'))) {
       throw invalid;
     }
     final nickname = hint['nickname_masked'];
     final email = hint['email_masked'];
-    if ((nickname != null && (nickname is! String || !_nickname.hasMatch(nickname))) ||
-        (email != null && (email is! String || !_email.hasMatch(email)))) {
+    final emailPattern = protocol == 2 ? _emailV2 : _email;
+    if ((nickname != null &&
+            (nickname is! String || !_nickname.hasMatch(nickname))) ||
+        (email != null && (email is! String || !emailPattern.hasMatch(email)))) {
       throw invalid;
     }
     return CommunityBindingCheck._(
       state,
       Map.unmodifiable({
-        'protocol': 1,
+        'protocol': protocol,
         'state': 'other',
         'binding_revision': revision,
         'hint': Map.unmodifiable(hint),

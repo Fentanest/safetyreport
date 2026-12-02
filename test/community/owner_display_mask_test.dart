@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
@@ -7,6 +11,26 @@ import 'package:safetyreport/widgets/local_owner_confirmation.dart';
 
 void main() {
   group('maskKakaoEmail', () {
+    final fixture = File(
+      'test/fixtures/community-account/binding-check-b4-email.json',
+    );
+    final samples = (jsonDecode(fixture.readAsStringSync()) as List)
+        .cast<Map<String, dynamic>>();
+    for (final sample in samples) {
+      test('matches server B4 fixture: ${sample['name']}', () {
+        final masked = maskKakaoEmail(sample['email'] as String?);
+        expect(masked, sample['masked']);
+        final binding = CommunityBindingCheck.parse({
+          'protocol': 2,
+          'state': 'other',
+          'binding_revision': '12345678-1234-4234-8234-123456789abc',
+          'hint': {'email_masked': sample['masked']},
+        }, rechecking: false, protocol: 2);
+        expect(binding.maskedEmail, masked);
+        expect(binding.maskedNickname, isNull);
+      });
+    }
+
     test('brief examples', () {
       expect(maskKakaoEmail('better0101@naver.com'), 'bet***@n***.com');
       expect(maskKakaoEmail('ab@naver.com'), '***@n***.com');

@@ -1760,7 +1760,6 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         Text(blocked
             ? '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요.'
             : '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.'),
-        if (conflict.maskedNickname case final nickname?) Text('닉네임 $nickname'),
         if (conflict.maskedEmail case final email?) Text('이메일 $email'),
         const SizedBox(height: 16),
         if (!blocked)

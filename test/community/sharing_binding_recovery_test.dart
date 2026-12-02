@@ -39,6 +39,7 @@ const _revision = '337fb236-707c-421d-83d8-70dc668d0ab6';
 const _hint = '이 안전신문고 아이디에 이미 연결한 카카오 계정이 있어요. 그 계정으로 로그인해 주세요.';
 const _wrong = '방금 로그인한 계정은 이 아이디에 연결한 계정과 달라요.';
 const _localMismatch = '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요.';
+const _unsupportedProtocol = {'error': {'code': 'unsupported_protocol'}};
 
 http.Response _json(Object body, [int status = 200]) =>
     http.Response.bytes(utf8.encode(jsonEncode(body)), status);
@@ -165,15 +166,28 @@ void main() {
                 ? 'active'
                 : 'none',
           )
+          ..['official_account'] = {
+            'dataset_key': datasetKeyForOfficialId(_official),
+          }
+          ..['active_writer'] =
+              server.conflictUnlessTakeover &&
+                  !server.registerTakeovers.contains(true)
+              ? {'target_token': takeoverFixtureTarget}
+              : null
           ..['connection'] = server.registerTakeovers.contains(true)
-              ? {'status': 'active', 'bound_to_current_session': true}
+              ? {
+                  'connection_id': 'conn-1',
+                  'writer_epoch': 3,
+                  'status': 'active',
+                  'bound_to_current_session': true,
+                }
               : null;
 
     server = FakeAccountServer(status: status);
     server.onBindingCheck = (request) {
       final bearer = request.headers['authorization'];
       final body = jsonDecode(request.body) as Map;
-      expect(body['protocol'], 1);
+      expect(body['protocol'], 2);
       expect(body['dataset_key'], datasetKeyForOfficialId(_official));
       if (body.containsKey('expected_binding_revision')) {
         expect(bearer?.endsWith(_b), isTrue);
@@ -181,7 +195,7 @@ void main() {
         expect(body.length, 3);
         bReads++;
         return _json({
-          'protocol': 1,
+          'protocol': 2,
           'state': wrongBinding
               ? 'wrong_account'
               : changeDuringConfirmation && bReads == 2
@@ -190,15 +204,15 @@ void main() {
         });
       }
       expect(body.length, 2);
-      if (malformed) return _json({'protocol': 1});
+      if (malformed) return _json({'protocol': 2});
       if (bearer?.endsWith(_b) == true) {
-        return _json({'protocol': 1, 'state': 'mine'});
+        return _json({'protocol': 2, 'state': 'mine'});
       }
       return _json({
-        'protocol': 1,
+        'protocol': 2,
         'state': 'other',
         'binding_revision': _revision,
-        'hint': {'nickname_masked': '하**', 'email_masked': 'm**@***'},
+        'hint': {'email_masked': 'moc***@e***.invalid'},
       });
     };
     final retiredHere = retired;
@@ -243,6 +257,7 @@ void main() {
       deviceLabel: () => 'fixture-phone',
       platformName: () => 'android',
       accountClient: server.accountClient(),
+      takeoverProofForTest: fakeTakeoverProof,
     );
     SharingScope.install(SharingStatusService(store: store));
   });
@@ -290,8 +305,8 @@ void main() {
   Future<void> chooseB(WidgetTester tester) async {
     await _until(tester, find.text('연결한 계정으로 로그인'));
     expect(find.text(_hint), findsOneWidget);
-    expect(find.text('닉네임 하**'), findsOneWidget);
-    expect(find.text('이메일 m**@***'), findsOneWidget);
+    expect(find.textContaining('닉네임'), findsNothing);
+    expect(find.text('이메일 moc***@e***.invalid'), findsOneWidget);
     expect(server.count('/status'), 0);
     expect(server.count('/consent'), 0);
     expect(server.count('/connections'), 0);
@@ -458,13 +473,20 @@ void main() {
       expect(gate.writerConflict, isNotNull);
       await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
       await _until(tester, transferDialogTitle);
-      // 자동 확인의 등록은 막힌 채, 사용자가 다시 공유를 시작할 때만 일반 등록으로 확인한다.
-      expect(server.registerTakeovers, [false, false]);
+      // 이미 확인한 충돌을 유지하고, 이전을 명시 승인하기 전에는 다시 등록하지 않는다.
+      expect(server.registerTakeovers, [false]);
       expect(starts, isEmpty);
       await _tap(tester, find.text('옮기기'));
       await _until(tester, find.text('공유하고 있어요.'));
       expect(server.count('/consent'), 1);
-      expect(server.registerTakeovers, [false, false, true]);
+      expect(server.registerTakeovers, [false, true]);
+      final request = server.requests.lastWhere(
+        (request) => request.url.path.endsWith('/connections'),
+      );
+      final takeover = jsonDecode(request.body) as Map;
+      expect(takeover['protocol'], 3);
+      expect(takeover['expected_writer_token'], takeoverFixtureTarget);
+      expect(takeover['proof_id'], '10000000-0000-4000-8000-000000000004');
       expect(starts.length, 1);
       expect(await auth.sessionKakaoId(), _b);
       await unmount(tester);
@@ -513,7 +535,7 @@ void main() {
       if (server.count('/connections') != 0) {
         expect(request.headers['authorization'], endsWith(_b));
         expect((jsonDecode(request.body) as Map).length, 2);
-        return _json({'protocol': 1, 'state': 'account_bound_elsewhere'});
+        return _json({'protocol': 2, 'state': 'account_bound_elsewhere'});
       }
       return initialCheck(request);
     };
@@ -775,8 +797,32 @@ void main() {
     },
   );
 
+  testWidgets('binding conflict hides a v1 nickname after fallback', (tester) async {
+    await seedLegacyUnsharedOwnerChange(store);
+    final protocols = <int>[];
+    server.onBindingCheck = (request) {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final protocol = body['protocol'] as int;
+      protocols.add(protocol);
+      if (protocol == 2) return _json(_unsupportedProtocol, 400);
+      return _json({
+        'protocol': 1,
+        'state': 'other',
+        'binding_revision': _revision,
+        'hint': {'nickname_masked': '하**', 'email_masked': 'm**@***'},
+      });
+    };
+    await begin(tester);
+    await _until(tester, find.text('연결한 계정으로 로그인'));
+    expect(find.text('이메일 m**@***'), findsOneWidget);
+    expect(find.textContaining('닉네임'), findsNothing);
+    expect(find.textContaining('하**'), findsNothing);
+    expect(protocols, [2, 1]);
+    await unmount(tester);
+  });
+
   test(
-    'binding check consumes every response in the pinned server fixture',
+    'binding check falls back to every response in the pinned v1 fixture',
     () async {
       final bytes = await File(
         'test/fixtures/community-account/binding-check-v1.json',
@@ -811,11 +857,16 @@ void main() {
         };
         final requestBody = requests[rechecking ? 'recheck' : 'initial'] as Map;
         final body = entry.value as Map<String, Object?>;
+        final protocols = <int>[];
         server.onBindingCheck = (request) {
           expect(request.method, 'POST');
           expect(request.url.path, endsWith('/${fixture['action']}'));
           expect(request.headers['authorization'], 'Bearer fixture-token');
-          expect(jsonDecode(request.body), requestBody);
+          final sent = jsonDecode(request.body) as Map<String, dynamic>;
+          final protocol = sent['protocol'] as int;
+          protocols.add(protocol);
+          expect(sent, {...requestBody, 'protocol': protocol});
+          if (protocol == 2) return _json(_unsupportedProtocol, 400);
           return _json(body);
         };
         final response = await server.accountClient().bindingCheck(
@@ -825,6 +876,7 @@ void main() {
               requestBody['expected_binding_revision'] as String?,
         );
         expect(response.state, state, reason: entry.key);
+        expect(protocols, [2, 1], reason: entry.key);
         expect(response.raw, body, reason: entry.key);
         final hint = body['hint'] as Map?;
         expect(
@@ -878,7 +930,7 @@ void main() {
           );
 
       server.onBindingCheck = (_) =>
-          http.Response('{"protocol":1,"state":"unbound"}', 404);
+          http.Response('{"protocol":2,"state":"unbound"}', 404);
       await expectLater(
         read(),
         throwsA(
@@ -891,10 +943,10 @@ void main() {
       );
 
       server.onBindingCheck = (_) => _json({
-        'protocol': 1,
+        'protocol': 2,
         'state': 'other',
         'binding_revision': _revision,
-        'hint': {'nickname_masked': null, 'email_masked': 'full@example.test'},
+        'hint': {'email_masked': 'full@example.test'},
       });
       await expectLater(
         read(),
@@ -928,4 +980,137 @@ void main() {
       );
     },
   );
+
+  test('binding check rejects extra v2 keys and unsafe masks', () async {
+    const valid = {
+      'protocol': 2,
+      'state': 'other',
+      'binding_revision': _revision,
+      'hint': {'email_masked': 'abc***@e***.test'},
+    };
+    final invalid = [
+      {...valid, 'protocol': 1},
+      {...valid, 'protocol': 2.0},
+      {...valid, 'extra': true},
+      {...valid, 'hint': {}},
+      {...valid, 'hint': {'nickname_masked': '하**'}},
+      {
+        ...valid,
+        'hint': {'email_masked': null, 'nickname_masked': null},
+      },
+      {
+        ...valid,
+        'hint': {'email_masked': null, 'extra': true},
+      },
+      for (final email in [
+        42,
+        'm**@***',
+        'abcd***@e***.test',
+        'abc***@example.test',
+        'abc***@e***.-test',
+        'abc***@e***.test-',
+        'abc***@e***.test\n',
+        'abc***@e***.te\u0000st',
+        'abc***@e***.te\u202est',
+        'a b***@e***.test',
+      ])
+        {...valid, 'hint': {'email_masked': email}},
+    ];
+    for (final response in invalid) {
+      final before = server.count('/binding-check');
+      server.onBindingCheck = (_) => _json(response);
+      await expectLater(
+        server.accountClient().bindingCheck(
+          accessToken: 'fixture-token',
+          datasetKey: datasetKeyForOfficialId(_official),
+        ),
+        throwsA(
+          isA<CommunityAccountError>().having(
+            (e) => e.code,
+            'code',
+            'binding_check_invalid',
+          ),
+        ),
+        reason: jsonEncode(response),
+      );
+      expect(server.count('/binding-check'), before + 1);
+    }
+  });
+
+  test('binding check fallback rejects a v2 hint in a v1 success', () async {
+    server.onBindingCheck = (request) {
+      final body = jsonDecode(request.body) as Map;
+      if (body['protocol'] == 2) return _json(_unsupportedProtocol, 400);
+      return _json({
+        'protocol': 1,
+        'state': 'other',
+        'binding_revision': _revision,
+        'hint': {'nickname_masked': null, 'email_masked': 'abc***@e***.test'},
+      });
+    };
+    await expectLater(
+      server.accountClient().bindingCheck(
+        accessToken: 'fixture-token',
+        datasetKey: datasetKeyForOfficialId(_official),
+      ),
+      throwsA(
+        isA<CommunityAccountError>().having(
+          (e) => e.code,
+          'code',
+          'binding_check_invalid',
+        ),
+      ),
+    );
+    expect(server.count('/binding-check'), 2);
+  });
+
+  test('binding check only falls back on HTTP 400 unsupported_protocol', () async {
+    Future<CommunityBindingCheck> read() => server.accountClient().bindingCheck(
+      accessToken: 'fixture-token',
+      datasetKey: datasetKeyForOfficialId(_official),
+    );
+    final protocols = <int>[];
+    for (final (status, code) in [
+      (400, 'invalid_request'),
+      (401, 'auth_required'),
+      (403, 'kakao_required'),
+      (429, 'rate_limited'),
+      (500, 'server_error'),
+      (429, 'unsupported_protocol'),
+      (null, 'offline'),
+    ]) {
+      protocols.clear();
+      server.onBindingCheck = (request) {
+        protocols.add((jsonDecode(request.body) as Map)['protocol'] as int);
+        if (status == null) throw http.ClientException('fixture offline');
+        return _json({'error': {'code': code}}, status);
+      };
+      await expectLater(
+        read(),
+        throwsA(
+          isA<CommunityAccountError>()
+              .having((e) => e.code, 'code', code)
+              .having((e) => e.httpStatus, 'status', status),
+        ),
+      );
+      expect(protocols, [2], reason: '$status $code');
+    }
+
+    protocols.clear();
+    server.onBindingCheck = (request) {
+      protocols.add((jsonDecode(request.body) as Map)['protocol'] as int);
+      return _json(_unsupportedProtocol, 400);
+    };
+    await expectLater(
+      read(),
+      throwsA(
+        isA<CommunityAccountError>().having(
+          (e) => e.code,
+          'code',
+          'unsupported_protocol',
+        ),
+      ),
+    );
+    expect(protocols, [2, 1]);
+  });
 }

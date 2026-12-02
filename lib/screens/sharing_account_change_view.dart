@@ -3,13 +3,9 @@ import 'package:flutter/material.dart';
 import '../community/campaign/control/legacy_adoption_intake.dart'
     show PendingAccountChangeFailure;
 import '../community/gate/account_change_contract.dart';
+import '../community/reconfirmation/official_account_reconfirmation.dart';
 
 const _unknownPrevious = '이전 아이디는 이 휴대폰에 남아 있지 않아요.';
-
-String _masked(String username) {
-  final letters = username.characters;
-  return letters.length <= 2 ? '***' : '${letters.take(2).join()}***';
-}
 
 class PendingOfficialChangeView extends StatelessWidget {
   const PendingOfficialChangeView({
@@ -74,9 +70,9 @@ class PendingOfficialChangeView extends StatelessWidget {
               Text(
                 previousUsername == null
                     ? _unknownPrevious
-                    : '이전 아이디 ${_masked(previousUsername!)}',
+                    : '이전 아이디 ${maskOfficialUsername(previousUsername!)}',
               ),
-              Text('지금 아이디 ${_masked(currentUsername)}'),
+              Text('지금 아이디 ${maskOfficialUsername(currentUsername)}'),
               for (final writer in verdict.activeWriters)
                 if (writer.connectionId != localConnectionId)
                   Text(
