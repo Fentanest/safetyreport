@@ -96,6 +96,7 @@ void main() {
       scopeRoot: '${root.path}/scope',
       factory: databaseFactoryFfi,
     );
+    await store.rotateDataset('fixture', newDatasetId: _id);
     requests = SharingRestartRequestStore(noBackupRoot: root.path);
     calls = [];
     manifest = null;
@@ -388,12 +389,18 @@ void main() {
   for (final entry in neutral.entries) {
     test('${entry.key} validates writer values on both reads', () async {
       final (valid, malformed) = entry.value;
+      if (entry.key == 'access_explicit_denial_v1') {
+        await store.setMeta('access_denial_revision_v1', '1');
+      }
       if (entry.key == 'fine_estimate_resend_cursor') {
         const version = '2026-10-13.2|mobile-parser-13';
         await store.setMeta('fine_estimate_resend_done', version);
         await store.setMeta('fine_estimate_resend_cursor_version', version);
       }
-      await store.setMeta(entry.key, valid);
+      final writerValue = entry.key == 'db_incarnation'
+          ? (await store.meta(entry.key))!
+          : valid;
+      await store.setMeta(entry.key, writerValue);
       expect(await read(), SharedUploadObligations.idle);
       await confirm();
       await store.setMeta(entry.key, malformed);
@@ -526,12 +533,34 @@ void main() {
       'source_id': 'source',
       'journal_event_id': _id,
       'journal_revision': 1,
-      'eligible': true,
+      'eligible': false,
       'raw_ready': true,
       'raw_sha256': dataset,
       'supplement_sha256': dataset,
       'saved_at': at,
     };
+    await store.transaction((tx) async {
+      await tx.insert('source_journal', {
+        'event_id': _id,
+        'project_namespace': 'fixture',
+        'local_dataset_id': _id,
+        'source_report_id': 'source',
+        'source_revision': await store.nextRevision(tx),
+        'event_type': 'report',
+        'captured_at': at,
+        'capture_trigger': 'fixture',
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-13',
+        'payload_json': '{}',
+        'payload_sha256': dataset,
+        'eligible': 0,
+        'personal_save_state': 'saved',
+        'raw_event_json': jsonEncode({
+          'raw': {'sha256': dataset},
+          'supplement_sha256': dataset,
+        }),
+      });
+    });
     await store.setMeta(jobKey, jsonEncode(job));
     await store.setMeta(checkpointKey, jsonEncode(checkpoint));
     expect(await read(), SharedUploadObligations.outstanding);
@@ -572,7 +601,7 @@ void main() {
       final first = {
         'id': _id,
         'scope': dataset,
-        'database': _id,
+        'database': (await store.meta('db_incarnation'))!,
         'login': _id,
         'revocation': 0,
         'new_consent': false,

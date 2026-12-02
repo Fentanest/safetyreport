@@ -285,7 +285,8 @@ void main() {
       await store.setMeta('fine_estimate_resend_done', version);
       await store.setMeta('fine_estimate_resend_cursor_version', version);
       await store.setMeta('fine_estimate_resend_cursor', 'fixture');
-      await store.setMeta('rebuild_guide_ack:fixture-version|$_id|', _at);
+      final local = await store.localDatasetId();
+      await store.setMeta('rebuild_guide_ack:fixture-version|$local|', _at);
       expect(await read(store.db.path), SharedUploadObligations.idle);
       await store.setMeta(
         'fine_estimate_resend_cursor_version',

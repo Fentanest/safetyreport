@@ -15,6 +15,7 @@ import '../community/consent_history.dart';
 import '../community/diagnostics/diagnostics_delivery.dart';
 import '../community/gate/access_evidence.dart' show explicitAccessDenial;
 import '../community/ownership/common_status.dart';
+import '../community/report/report_env.dart' show ReportEnv;
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_status.dart'
     show LocalCaptureOrigin, LocalCaptureOriginKind, validCaptureOriginUtc;
@@ -299,11 +300,13 @@ class _Snapshot {
   var _result = SharedUploadObligations.idle;
   late final Set<String> _tables;
   late final Map<String, String> _meta;
+  late final Set<String> _datasets;
   final _transportAccounts = <String>{};
   final _settledJournal = <String, List<Map<String, Object?>>>{};
   final _terminalEvents = <(String, String)>{};
   final _closedJournal = <String>{};
-  final _rebuilds = <String, bool>{};
+  final _rebuilds = <String, ({Object? dataset, Object? state, bool finished})>{};
+  final _rebuildFailures = <String, Set<String>>{};
 
   Future<SharedUploadObligations> read() async {
     _tables = {
@@ -322,6 +325,7 @@ class _Snapshot {
       for (final row in await _rows('meta', ['key', 'value']))
         _requiredText(row['key']): row['value'] as String,
     };
+    _datasets = _readDatasetLineage(_meta);
     final version = int.tryParse(_meta['schema_version'] ?? '');
     if (version == null ||
         version < 1 ||
@@ -343,6 +347,10 @@ class _Snapshot {
       tablePresent: _tables.contains('auth_authority'),
       rows: await _rows('auth_authority', null),
     );
+    final database = _meta['db_incarnation'];
+    if (authority != null && authority.dbUuid != database) {
+      throw const FormatException('shared_history_auth_database');
+    }
     if (authority?.phase == AuthPhase.transitioning ||
         authority?.phase == AuthPhase.reauthRequired ||
         (await _rows('auth_transition_preparation', null)).isNotEmpty) {
@@ -354,7 +362,6 @@ class _Snapshot {
     await _transport();
     await _journalAndRuns();
     await _jobs();
-    final database = _meta['db_incarnation'];
     final owner = authority?.ownerId;
     final ownershipKeys =
         database != null && owner != null && authority?.dbUuid == database
@@ -367,6 +374,7 @@ class _Snapshot {
 
   Future<void> _readManifest() async {
     final scope = _meta['manifest_scope'];
+    String? manifestDataset;
     if (scope != null) {
       final parts = scope.split(':');
       final epoch = parts.length == 2 ? int.tryParse(parts[1]) : null;
@@ -374,6 +382,7 @@ class _Snapshot {
           !_digest.hasMatch(parts[0])) {
         throw const FormatException('shared_history_manifest_scope');
       }
+      manifestDataset = parts[0];
       for (final row in await _rows('context', ['state', 'dataset_key', 'writer_epoch'])) {
         if (row['state'] == 'active' &&
             (row['dataset_key'] != parts[0] || row['writer_epoch'] != epoch)) {
@@ -381,11 +390,19 @@ class _Snapshot {
         }
       }
     }
+    String? manifestTime;
     for (final row in await _rows('server_completed', ['dataset_key','key_prefix','fetched_at'])) {
       if (!_digest.hasMatch(_requiredText(row['dataset_key'])) ||
           !_keyPrefix.hasMatch(_requiredText(row['key_prefix'])) ||
           !_finishedTime(row['fetched_at'])) {
         throw const FormatException('shared_history_manifest_row');
+      }
+      if (scope != null && row['dataset_key'] == manifestDataset) {
+        final at = row['fetched_at'] as String;
+        if (manifestTime != null && at != manifestTime) {
+          throw const FormatException('shared_history_manifest_batch');
+        }
+        manifestTime = at;
       }
     }
   }
@@ -468,8 +485,10 @@ class _Snapshot {
 
   Future<void> _journalAndRuns() async {
     final journal = <String, bool>{};
+    final nextRevision = int.tryParse(_meta['next_revision'] ?? '');
     for (final row in await _rows('source_journal', [
       'event_id',
+      'source_revision',
       'personal_save_state',
       'eligible',
       'ack_status',
@@ -486,6 +505,11 @@ class _Snapshot {
       final id = _requiredText(row['event_id']);
       final save = row['personal_save_state'];
       final eligible = row['eligible'];
+      final revision = row['source_revision'];
+      if (revision is! int || revision <= 0 ||
+          nextRevision == null || revision >= nextRevision) {
+        throw const FormatException('shared_history_journal_revision');
+      }
       if (!const {'saved', 'pending', 'failed'}.contains(save) ||
           (eligible != 0 && eligible != 1)) {
         throw const FormatException('shared_history_journal');
@@ -581,6 +605,7 @@ class _Snapshot {
     }
     for (final row in await _rows('rebuild_jobs', [
       'run_id',
+      'local_dataset_id',
       'state',
       'completed_at',
     ])) {
@@ -588,17 +613,25 @@ class _Snapshot {
       final finished = const {'completed', 'completed_with_gaps', 'abandoned'}
               .contains(row['state']) &&
           _finishedTime(row['completed_at']);
-      _rebuilds[id] = finished;
+      _rebuilds[id] = (
+        dataset: row['local_dataset_id'],
+        state: row['state'],
+        finished: finished,
+      );
       if (!finished) _outstanding();
     }
-    for (final row in await _rows('rebuild_items', ['run_id', 'state'])) {
-      final finished = _rebuilds[_requiredText(row['run_id'])];
-      if (finished == null) {
+    for (final row in await _rows('rebuild_items', ['run_id', 'source_report_id', 'state'])) {
+      final run = _requiredText(row['run_id']);
+      final job = _rebuilds[run];
+      if (job == null) {
         throw const FormatException('shared_history_rebuild_orphan');
       }
-      if (!finished ||
+      if (!job.finished ||
           !const {'fetched', 'failed_permanent'}.contains(row['state'])) {
         _outstanding();
+      }
+      if (row['state'] == 'failed_permanent') {
+        (_rebuildFailures[run] ??= {}).add(_requiredText(row['source_report_id']));
       }
     }
     if ((await _rows('report_latest_staging', [
@@ -626,6 +659,7 @@ class _Snapshot {
           'yielded_for_fresh_status',
         }) ||
         counts.values.any((value) => value is! int || value < 0) ||
+        ((counts['waiting'] as int) > 0) != (row['next_retry_at'] != null) ||
         ['acked_at', 'next_retry_at'].any(
           (key) => row[key] != null && !validCaptureOriginUtc(row[key]),
         )) {
@@ -715,6 +749,32 @@ class _Snapshot {
     }
     if (checkpoints.any((ref) => !_meta.containsKey('$prefix$ref'))) {
       throw const FormatException('shared_history_job_orphan');
+    }
+    if (checkpoints.isNotEmpty) await _verifyCheckpointJournal();
+  }
+
+  Future<void> _verifyCheckpointJournal() async {
+    // checkedIn writes these values from one saved event. ACK compaction
+    // retains its content hashes, while later observations get new event IDs.
+    final broken = await db.rawQuery(r'''
+      SELECT 1 FROM meta cp
+      LEFT JOIN source_journal j
+        ON j.event_id = json_extract(cp.value,'$.journal_event_id')
+      WHERE cp.key GLOB 'share_full_sync:v1:*:collected:*'
+        AND (j.event_id IS NULL OR j.personal_save_state != 'saved'
+          OR j.source_report_id IS NOT json_extract(cp.value,'$.source_id')
+          OR j.source_revision IS NOT json_extract(cp.value,'$.journal_revision')
+          OR j.eligible IS NOT json_extract(cp.value,'$.eligible')
+          OR json_extract(CASE WHEN json_valid(j.raw_event_json)
+              THEN j.raw_event_json END,'$.raw.sha256')
+            IS NOT json_extract(cp.value,'$.raw_sha256')
+          OR json_extract(CASE WHEN json_valid(j.raw_event_json)
+              THEN j.raw_event_json END,'$.supplement_sha256')
+            IS NOT json_extract(cp.value,'$.supplement_sha256'))
+      LIMIT 1
+    ''');
+    if (broken.isNotEmpty) {
+      throw const FormatException('shared_history_job_checkpoint_origin');
     }
   }
 
@@ -1090,30 +1150,22 @@ class _Snapshot {
       } else if (key == 'raw_backfill') {
         final marker = _object(value);
         _readBackfillMarker(marker);
-        switch (marker['state']) {
-          case 'done':
-            final counts = marker['stats'] as Map;
-            if (marker['listing_complete'] != true ||
-                ['pending', 'queued', 'holds'].any((key) => counts[key] != 0)) {
-              throw const FormatException('shared_history_backfill_listing');
-            }
-          case 'waiting_optimize' ||
-              'listing' ||
-              'filling' ||
-              'uploading' ||
-              'holds' ||
-              'paused':
-            _outstanding();
-          default:
-            throw const FormatException('shared_history_backfill_marker');
-        }
+        _requireStored(
+          _datasets.contains(marker['local_dataset_id']), 'backfill_dataset',
+        );
+        if (marker['state'] != 'done') _outstanding();
       } else if (key == 'offline_capture') {
-        _readOfflineCapture(value);
+        _readOfflineCapture(value, _datasets);
       } else if (key == firstShareConfirmationKey) {
         final confirmation = FirstShareConfirmation.parse(value);
+        final savedOrigin = _meta['sharing_capture_origin_v1'];
+        final revision = savedOrigin == null
+            ? 0
+            : _object(savedOrigin)['revocation_revision'];
         _requireStored(
           _connectionId.hasMatch(confirmation.id) &&
-              _connectionId.hasMatch(confirmation.database),
+              confirmation.database == _meta['db_incarnation'] &&
+              revision is int && confirmation.revocation <= revision,
           'first_share_confirmation',
         );
         final scope = _object(value)['scope'];
@@ -1128,6 +1180,11 @@ class _Snapshot {
           }.contains(key) ||
           key.startsWith('deletion_pending:')) {
         _readPendingMeta(key, value);
+        if (key == 'writer_reconnect_pending_v1') {
+          _requireStored(
+            _datasets.contains(_object(value)['local']), 'reconnect_dataset',
+          );
+        }
         _outstanding();
       } else if (key == 'ingest_status') {
         _readIngestStatus(value);
@@ -1168,30 +1225,52 @@ class _Snapshot {
       } else if (key.startsWith('rebuild_guide_ack:')) {
         final scope = key.substring('rebuild_guide_ack:'.length).split('|');
         if (scope.length != 3 || scope.first.trim().isEmpty ||
-            !_connectionId.hasMatch(scope[1]) || !validCaptureOriginUtc(value)) {
+            !_datasets.contains(scope[1]) || !validCaptureOriginUtc(value)) {
           throw const FormatException('shared_history_rebuild_guide');
         }
       } else if (key.startsWith('rebuild_offered_gaps:')) {
         final run = key.substring('rebuild_offered_gaps:'.length);
         final gaps = jsonDecode(value);
-        if (!_rebuilds.containsKey(run) || gaps is! List ||
+        final job = _rebuilds[run];
+        if (job == null || gaps is! List ||
             gaps.any((id) => !_text(id)) || gaps.toSet().length != gaps.length) {
           throw const FormatException('shared_history_rebuild_gaps');
         }
-        if (_rebuilds[run] != true) _outstanding();
+        if (job.finished && const {'completed','completed_with_gaps'}.contains(job.state)) {
+          final failures = _rebuildFailures[run] ?? const <String>{};
+          if (gaps.length != failures.length ||
+              !gaps.every(failures.contains) ||
+              (job.state == 'completed_with_gaps') != gaps.isNotEmpty) {
+            throw const FormatException('shared_history_rebuild_gap_binding');
+          }
+        }
+        if (!job.finished) _outstanding();
       } else if (key.startsWith('rebuild_shared_pending_v1:')) {
         final run = key.substring('rebuild_shared_pending_v1:'.length);
         final marker = _object(value);
+        final job = _rebuilds[run];
         if (!_keys(marker, {'run_id', 'local_dataset_id', 'state', 'updated_at'}) ||
-            !_rebuilds.containsKey(run) || marker['run_id'] != run ||
+            job == null || marker['run_id'] != run ||
             !_matches(_connectionId, marker['local_dataset_id']) ||
+            !_datasets.contains(marker['local_dataset_id']) ||
+            marker['local_dataset_id'] != job.dataset ||
+            !job.finished ||
+            !const {'completed','completed_with_gaps'}.contains(job.state) ||
             marker['state'] != 'pending' ||
             !validCaptureOriginUtc(marker['updated_at'])) {
           throw const FormatException('shared_history_rebuild_pending');
         }
         _outstanding();
+      } else if (key == 'sharing_capture_origin_v1') {
+        _readCaptureOrigin(value, _meta['db_incarnation'], _datasets);
+      } else if (key == 'access_explicit_denial_v1') {
+        _requireStored(
+          explicitAccessDenial(value) &&
+              _counter(_meta['access_denial_revision_v1'] ?? '', min: 1),
+          'access_denial_binding',
+        );
       } else {
-        _readStoreMeta(key, value);
+        _readStoreMeta(key, value, database: _meta['db_incarnation']);
       }
     }
   }

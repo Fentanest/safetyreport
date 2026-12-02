@@ -58,6 +58,7 @@ void main() {
 
   for (final state in ['blocked', 'dead_letter']) {
     test('$state requires the original terminal evidence', () async {
+      await store.raiseRevisionFloor(1);
       await store.db.insert('source_journal', {
         'event_id': _event,
         'project_namespace': 'fixture',

@@ -112,6 +112,25 @@ class ConsentHistory {
         !explicitAcceptance) {
       throw const FormatException('sharing_restart_consent_history');
     }
+    // event() writes its effective result and the new tail together.
+    // acceptedExplicitly/markG1/clearG1 do not rewrite those fields.
+    if (transitions is List) {
+      if (transitions.isEmpty || !row.containsKey('result')) {
+        throw const FormatException('sharing_restart_consent_tail');
+      }
+      final latest = transitions.last as Map;
+      if (latest['state'] != row['result'] ||
+          (latest.containsKey('consent_state') &&
+              latest['consent_state'] != row['consent_state']) ||
+          (latest.containsKey('grant_id') && latest['grant_id'] != row['grant_id'])) {
+        throw const FormatException('sharing_restart_consent_tail');
+      }
+    }
+    if ((row['catchup_lineage_changed'] == true && row['catchup_grant'] == null) ||
+        (row['suspended'] == true && row['result'] != 'suspended') ||
+        (row['local_revoke'] == true && row['result'] == 'ok')) {
+      throw const FormatException('sharing_restart_consent_conflict');
+    }
     if (row['result'] == 'revoke_pending') return true;
     if (row['local_revoke'] != true) return false;
     if (resetAt == null) return true;

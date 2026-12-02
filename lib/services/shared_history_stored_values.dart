@@ -164,12 +164,11 @@ bool _validStoredNotice(Map<String, Object?> row) =>
     _nullableTime(row['deadline']);
 
 final _decimal = RegExp(r'^(0|[1-9][0-9]*)$');
-final _day = RegExp(r'^\d{4}-\d{2}-\d{2}$');
 
 bool _counter(String raw, {int min = 0}) =>
     _decimal.hasMatch(raw) && (int.tryParse(raw) ?? -1) >= min;
 
-void _readStoreMeta(String key, String raw) {
+void _readStoreMeta(String key, String raw, {required String? database}) {
   final valid = switch (key) {
     'db_incarnation' ||
     'local_dataset_id' ||
@@ -178,12 +177,8 @@ void _readStoreMeta(String key, String raw) {
     'work_generation' ||
     'source_generation' ||
     'access_denial_revision_v1' => _counter(raw),
-    'access_explicit_denial_v1' => explicitAccessDenial(raw),
-    'dataset_history' => _datasetHistory(jsonDecode(raw)),
-    'creation_receipt' => _creationReceipt(raw),
-    'sharing_capture_origin_v1' =>
-      LocalCaptureOrigin.parseStored(raw).kind !=
-          LocalCaptureOriginKind.unavailable,
+    'dataset_history' => true, // _readDatasetLineage checked every row.
+    'creation_receipt' => _creationReceipt(raw, database),
     'progress_report.last' => _progressLast(_object(raw)),
     'progress_report.maintenance' => _progressMaintenance(_object(raw)),
     'progress_report.result' => _progressResult(_object(raw)),
@@ -197,19 +192,29 @@ void _readStoreMeta(String key, String raw) {
   _requireStored(valid, 'store_meta');
 }
 
-bool _datasetHistory(Object? value) =>
-    value is List &&
-    value.every(
-      (row) =>
-          row is Map &&
-          _keys(row, {'dataset_id', 'reason', 'rotated_at'}) &&
-          (row['dataset_id'] == null ||
-              _matches(_connectionId, row['dataset_id'])) &&
-          _text(row['reason']) &&
-          validCaptureOriginUtc(row['rotated_at']),
-    );
+Set<String> _readDatasetLineage(Map<String, String> meta) {
+  final current = meta['local_dataset_id'];
+  final raw = meta['dataset_history'];
+  final history = raw == null ? const [] : jsonDecode(raw);
+  if (history is! List || (history.isNotEmpty && current == null)) {
+    throw const FormatException('shared_history_dataset_history');
+  }
+  final ids = <String>{?current};
+  for (final row in history) {
+    if (row is! Map ||
+        !_keys(row, {'dataset_id', 'reason', 'rotated_at'}) ||
+        (row['dataset_id'] != null &&
+            !_matches(_connectionId, row['dataset_id'])) ||
+        !_text(row['reason']) ||
+        !validCaptureOriginUtc(row['rotated_at'])) {
+      throw const FormatException('shared_history_dataset_history');
+    }
+    if (row['dataset_id'] case final String previous) ids.add(previous);
+  }
+  return ids;
+}
 
-bool _creationReceipt(String raw) {
+bool _creationReceipt(String raw, String? database) {
   final row = _object(raw);
   final receipt = CommunityCreationReceipt.parse(raw);
   if (row['v'] is! int ||
@@ -219,15 +224,34 @@ bool _creationReceipt(String raw) {
   }
   return row['v'] == 1
       ? _keys(row, {'v', 'creator', 'operation', 'created_at'})
-      : _matches(_connectionId, receipt.dbUuid) &&
+      : database != null &&
+            receipt.dbUuid == database &&
+            _matches(_connectionId, receipt.dbUuid) &&
             _matches(_connectionId, receipt.creationOperationId) &&
-            (receipt.installationId == null ||
-                _matches(_connectionId, receipt.installationId)) &&
+            _matches(_connectionId, receipt.installationId) &&
             const {'PREPARED', 'activated'}.contains(receipt.phase) &&
-            _positive(receipt.revision) &&
-            (receipt.activation == null ||
-                _matches(_digest, receipt.activation));
+            receipt.revision == 1 &&
+            receipt.activation == null;
 }
+
+void _readCaptureOrigin(String raw, String? database, Set<String> datasets) {
+  final origin = LocalCaptureOrigin.parseStored(raw);
+  _requireStored(
+    origin.kind != LocalCaptureOriginKind.unavailable &&
+        (!origin.isKnownGrant ||
+            datasets.contains(origin.localDatasetId) &&
+                (origin.dbIncarnation == null ||
+                    origin.dbIncarnation == database) &&
+                (origin.contributorFingerprint == null ||
+                    origin.contributorFingerprint ==
+                        normalContributor(origin.ownerId!)) &&
+                (origin.connectionId == null) == (origin.writerEpoch == null)),
+    'capture_origin_binding',
+  );
+}
+
+final _lastKstDayMs = DateTime.utc(9999, 12, 31, 14, 59, 59, 999)
+    .millisecondsSinceEpoch;
 
 bool _progressLast(Map row) {
   if (!_keys(row, {'attempt_at'}, {'sent_at', 'key', 'day', 'state'}) ||
@@ -235,9 +259,20 @@ bool _progressLast(Map row) {
     return false;
   }
   if (row.length == 1) return true;
-  return _uint(row['sent_at']) &&
-      _text(row['key']) &&
-      _matches(_day, row['day']) &&
+  final sent = row['sent_at'], key = row['key'];
+  if (sent is! int || sent < 0 || sent > _lastKstDayMs || key is! String) {
+    return false;
+  }
+  final parts = key.split('|');
+  return parts.length == 7 &&
+      parts.first == row['state'] &&
+      ['true', 'false', 'null'].contains(parts[4]) &&
+      ['true', 'false', 'null'].contains(parts[5]) &&
+      ['true', 'false', 'null'].contains(parts[6]) &&
+      row['day'] ==
+          ReportEnv.kstDate(
+        DateTime.fromMillisecondsSinceEpoch(sent, isUtc: true),
+          ) &&
       const {
         'waiting_optimize',
         'listing',
@@ -300,10 +335,24 @@ bool _validJobDetails(Map row) =>
         ShareUploadWaitReason.values.any(
           (reason) => reason.name == row['wait_reason'],
         )) &&
-    (row['collection_complete'] != true ||
-        row['phase'] == 'confirming' ||
-        row['phase'] == 'complete') &&
-    (row['phase'] != 'paused' || row['paused'] == true);
+    _consistentJobState(row);
+
+bool _consistentJobState(Map row) {
+  final complete = row['collection_complete'] == true;
+  final paused = row['paused'] == true;
+  final hasToken = row['token'] != null;
+  final timer = row['next_retry_ms'];
+  return switch (row['phase']) {
+    'queued' => !complete && !paused && !hasToken,
+    'collecting' =>
+      !complete && !paused && hasToken && _positive(row['generation']),
+    'waiting' => !complete && !paused && !hasToken && timer != null,
+    'paused' => !complete && paused && !hasToken && timer == null,
+    'confirming' || 'complete' =>
+      complete && !paused && !hasToken && timer == null,
+    _ => false,
+  };
+}
 
 void _readCollectionCheckpoint(String source, String raw) {
   final row = _object(raw);
@@ -442,6 +491,8 @@ bool _officialContext(Object? value) =>
 
 bool _deletion(Map row) {
   final scope = row['scope'];
+  final requestBoundary = row['request_rowid'];
+  final throughBoundary = row['through_rowid'];
   return _keys(
         row,
         {'state', 'at'},
@@ -449,9 +500,12 @@ bool _deletion(Map row) {
       ) &&
       const {'prepared', 'confirmed'}.contains(row['state']) &&
       validCaptureOriginUtc(row['at']) &&
-      (!row.containsKey('request_rowid') || _uint(row['request_rowid'])) &&
+      row.containsKey('request_rowid') == row.containsKey('scope') &&
+      (!row.containsKey('request_rowid') || _uint(requestBoundary)) &&
       (!row.containsKey('through_rowid') ||
-          row['state'] == 'confirmed' && _uint(row['through_rowid'])) &&
+          row['state'] == 'confirmed' &&
+              throughBoundary is int &&
+              throughBoundary >= (requestBoundary as int? ?? 0)) &&
       (scope == null && !row.containsKey('scope') ||
           scope is Map &&
               scope.isNotEmpty &&
@@ -544,6 +598,36 @@ void _readBackfillMarker(Map marker) {
             _uint(marker['campaign_generation'])),
     'backfill_marker',
   );
+  // The publish writer derives both copies of holds and all counts from
+  // one summary. The stored snapshot may precede later independent item writes.
+  final counts = (marker['stats'] as Map).cast<String, int>();
+  final unavailable = counts['raw_unavailable']!;
+  final total = counts['total']!, available = counts['available']!;
+  final sent = counts['sent']!, holds = counts['holds']!;
+  final phase = marker['phase'];
+  final listed = marker['listing_complete'] == true;
+  final state = marker['state'];
+  _requireStored(
+    marker['holds'] == holds &&
+        unavailable <= total &&
+        available == total - unavailable &&
+        sent <= available &&
+        listed == (phase != 'listing') &&
+        switch (state) {
+          'done' =>
+            phase == 'uploading' &&
+                holds == 0 &&
+                counts['pending'] == 0 &&
+                counts['queued'] == 0 &&
+                sent == total &&
+                (marker['failure_counts'] as Map).isEmpty,
+          'listing' || 'filling' || 'uploading' => state == phase,
+          'holds' => phase == 'uploading' && holds > 0,
+          'waiting_optimize' || 'paused' => true,
+          _ => false,
+        },
+    'backfill_summary',
+  );
 }
 
 bool _countMap(Object? value) =>
@@ -560,9 +644,16 @@ void _readIngestStatus(String raw) {
                 row['ownership_block_version'] == 1) &&
         consent is Map &&
         _keys(consent, {'state', 'grant_id', 'policy_version'}) &&
-        const {null, 'none', 'active', 'revoked'}.contains(consent['state']) &&
+        const {
+          null,
+          'none',
+          'active',
+          'revoked',
+          'outdated',
+        }.contains(consent['state']) &&
         _nullableText(consent['grant_id']) &&
         _nullableText(consent['policy_version']) &&
+        _consistentIngestConsent(consent) &&
         ingest is Map &&
         _keys(ingest, {'contracts', 'raw_policy_version'}) &&
         _nullableText(ingest['raw_policy_version']) &&
@@ -571,6 +662,16 @@ void _readIngestStatus(String raw) {
                 (ingest['contracts'] as List).every(_positive)),
     'ingest_cache',
   );
+}
+
+bool _consistentIngestConsent(Map consent) {
+  final hasGrant = consent['grant_id'] != null;
+  final hasPolicy = consent['policy_version'] != null;
+  return switch (consent['state']) {
+    'active' || 'outdated' => hasGrant && hasPolicy,
+    'none' || 'revoked' || null => !hasGrant && !hasPolicy,
+    _ => false,
+  };
 }
 
 bool _captureBinding(Map row, {required bool full}) {
@@ -608,7 +709,7 @@ bool _captureBinding(Map row, {required bool full}) {
       _nullableText(row['inactive_reason']);
 }
 
-void _readOfflineCapture(String raw) {
+void _readOfflineCapture(String raw, Set<String> datasets) {
   final row = _object(raw);
   final context = row['context'], reason = row['blocked_reason'];
   _requireStored(
@@ -621,6 +722,7 @@ void _readOfflineCapture(String raw) {
         }) &&
         _matches(_fingerprint, row['account']) &&
         _matches(_connectionId, row['local_dataset_id']) &&
+        datasets.contains(row['local_dataset_id']) &&
         _matches(_digest, row['dataset_key']) &&
         (context == null
             ? const {'consent_denied', 'consent_unknown'}.contains(reason)
