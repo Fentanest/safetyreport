@@ -370,6 +370,7 @@ run_step last true
         File('tool/verify_refactoring.sh').readAsStringSync());
     fixture('tool/flutter-version', '0.0.0\n');
     fixture('tool/verify_java_runtime.py', '');
+    fixture('tool/verify_preflight.py', '');
     fixture('android/local.properties', 'sdk.dir=/fixture\n');
     fixture('android/gradlew', '');
     fixture('android/gradle/wrapper/gradle-wrapper.jar', '');
@@ -440,6 +441,7 @@ run_parallel_lanes() { echo 'unexpected parallel execution' >&2; exit 87; }
     fixture('tool/verify_refactoring.sh', File('tool/verify_refactoring.sh').readAsStringSync());
     fixture('tool/flutter-version', '0.0.0\n');
     fixture('tool/verify_java_runtime.py', '');
+    fixture('tool/verify_preflight.py', '');
     fixture('tool/verify_shards.py', '''
 import os, pathlib, sys
 if sys.argv[1] == 'receipt':

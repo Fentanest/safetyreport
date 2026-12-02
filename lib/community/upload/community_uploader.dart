@@ -188,6 +188,12 @@ class UploadRunResult {
 
   /// gate 확정 뒤 scope에서 계산된 keyed id인지. false면 임의 UUID다.
   final bool runIdKeyed;
+
+  void recordDiagnostic() => RuntimeDiagnostics.uploadRunResult(
+    result,
+    errorCode: errorCode,
+    retrySharingGate: retrySharingGate,
+  );
 }
 
 /// 지도 탭 패널용 상태(현재 context 계정 것만, UC-1 §1-7). 원문·토큰 없음. 시각은 UTC ISO.
@@ -740,15 +746,48 @@ class CommunityUploader {
   /// 진행 중 실행이 끝난 뒤 자기 실행을 하고 그 결과를 돌려준다(enqueue 가 빠지지 않게, PC 와 같음).
   Future<UploadRunResult> requestCommunityUpload(String trigger) =>
       sharing.uploadFreshness == null || _active != null
-      ? RuntimeDiagnostics.uploadFailureScope(
-          () => _requestWhileSharing(trigger),
+      ? _traceUploadRequest(
+          trigger,
+          () => RuntimeDiagnostics.uploadFailureScope(
+            () => _requestWhileSharing(trigger),
+          ),
         )
       : drainFreshUpload(trigger);
+
+  Future<UploadRunResult> _traceUploadRequest(
+    String trigger,
+    Future<UploadRunResult> Function() request,
+  ) {
+    if (RuntimeDiagnostics.currentUploadProgress != null) return request();
+    return RuntimeDiagnostics.traceUploadRun(
+      UploadProgress(now: _now),
+      trigger,
+      () async {
+        final result = await request();
+        result.recordDiagnostic();
+        return result;
+      },
+    );
+  }
 
   /// Called by the foreground controller or headless dispatch after its
   /// independent preparation. Each segment completes all resource cleanup
   /// before this coordinator can start a new status check.
   Future<UploadRunResult> drainFreshUpload(
+    String trigger, {
+    bool Function()? canContinue,
+    Future<UploadRunResult> Function(Future<UploadRunResult> Function())?
+    runSegment,
+  }) => _traceUploadRequest(
+    trigger,
+    () => _drainFreshUpload(
+      trigger,
+      canContinue: canContinue,
+      runSegment: runSegment,
+    ),
+  );
+
+  Future<UploadRunResult> _drainFreshUpload(
     String trigger, {
     bool Function()? canContinue,
     Future<UploadRunResult> Function(Future<UploadRunResult> Function())?
@@ -777,6 +816,10 @@ class CommunityUploader {
           (!await slice.matches(await _openStore()) ||
               canContinue?.call() == false ||
               participation?.isLive == false)) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: 'context_mismatch',
+        );
         return finish(const UploadRunResult(
           runId: '',
           result: 'blocked_gate',
@@ -789,8 +832,15 @@ class CommunityUploader {
           CloudAvailability.operationWriteExecutor != null ||
           SharingStatusService.insideUploadLease;
       if (!inherited) {
-        final readiness = await sharing.ensureUploadEntry();
+        final readiness = await RuntimeDiagnostics.uploadStep(
+          UploadStep.sharingCheck,
+          sharing.ensureUploadEntry,
+        );
         if (readiness != SharingServerDecision.allowed) {
+          RuntimeDiagnostics.uploadStall(
+            UploadStallPhase.sharingActive,
+            code: 'sharing_not_allowed',
+          );
           return finish(UploadRunResult(
             runId: '',
             result: 'blocked_gate',
@@ -801,6 +851,10 @@ class CommunityUploader {
         }
       }
       if (canContinue?.call() == false || participation?.isLive == false) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: 'busy_other_run',
+        );
         return const UploadRunResult(
           runId: '',
           result: 'busy_other_run',
@@ -935,10 +989,16 @@ class CommunityUploader {
         return joined;
       }
     }
+    final progress = RuntimeDiagnostics.currentUploadProgress;
+    if (progress == null) {
+      // A detached request can outlive the trace it inherited while joining.
+      return _traceUploadRequest(
+        trigger,
+        () => _requestCommunityUpload(trigger, arrived, slice, resuming),
+      );
+    }
     final effective = effectiveTrigger(trigger);
     final done = Completer<UploadRunResult>();
-    final progress =
-        RuntimeDiagnostics.currentUploadProgress ?? UploadProgress();
     _active = (
       result: done.future,
       sequence: ++_runSeq,
@@ -946,14 +1006,10 @@ class CommunityUploader {
       progress: progress,
     );
     done.complete(
-      RuntimeDiagnostics.withUploadProgress(progress, () async {
-        try {
-          return await _runOwned(effective, slice);
-        } finally {
-          // The owner body has unwound and awaited resource cleanup before
-          // handing off. Its age never authorizes a replacement.
-          _active = null;
-        }
+      _runOwned(effective, slice).whenComplete(() {
+        // The owner body has unwound and awaited resource cleanup before
+        // handing off. Its age never authorizes a replacement.
+        _active = null;
       }),
     );
     return done.future;
@@ -1050,12 +1106,13 @@ class CommunityUploader {
             runIdKeyed: resolvedKeyed ?? false,
           );
         } catch (e, trace) {
+          final coalesced = e is AuthFenceWait && e.code == 'driver_Coalesced';
+          if (!coalesced) RuntimeDiagnostics.uploadRunException(e, trace);
           RuntimeDiagnostics.failureLocation(
             RuntimeDiagFailureStage.upload,
             e,
             trace,
           );
-          final coalesced = e is AuthFenceWait && e.code == 'driver_Coalesced';
           result = UploadRunResult(
             runId: resolvedRunId,
             result: coalesced ? 'busy_other_run' : 'failed',
@@ -1073,6 +1130,7 @@ class CommunityUploader {
         }
       }
     } catch (error, trace) {
+      RuntimeDiagnostics.uploadRunException(error, trace);
       RuntimeDiagnostics.failureLocation(
         RuntimeDiagFailureStage.uploadPreflight,
         error,
@@ -1096,6 +1154,7 @@ class CommunityUploader {
         } catch (error, trace) {
           // The work has already settled. Report release failure and leave
           // the persisted lease to govern admission of the next request.
+          RuntimeDiagnostics.uploadRunException(error, trace);
           RuntimeDiagnostics.failureLocation(
             RuntimeDiagFailureStage.upload,
             error,

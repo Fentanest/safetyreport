@@ -62,6 +62,7 @@ enum RuntimeDiagEvent {
   uploadStall,
   uploadStep,
   uploadJoin,
+  uploadRun,
   reconfirmation,
 }
 
@@ -288,10 +289,58 @@ enum UploadStep {
 
 enum UploadJoin { controller, uploader }
 
-/// Isolate-local observation of one owner, never a source of authority.
+enum UploadRunOutcome { succeeded, waiting, rejected, exception, interrupted }
+
+/// Observation of one attempt. Correlate the isolate-local sequence with the
+/// existing pid and source fields when reading logs from multiple isolates.
 class UploadProgress {
+  UploadProgress({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  static int _nextRun = 0;
+  final int uploadRun = ++_nextRun;
+  final DateTime Function() _now;
   final _pending = <(Object, UploadStep)>[];
   UploadStep? _lastCompleted;
+  ({Object error, StackTrace stack, UploadStep step, Object? parent})?
+  _stepFailure;
+  UploadStallPhase? _stallPhase;
+  UploadRunOutcome? _outcome;
+  String? _reason;
+  String? _failedStep;
+  late DateTime _lastProgressAt;
+  bool _started = false;
+  bool _ended = false;
+
+  UploadStep? get _pendingStep => _pending.isEmpty ? null : _pending.last.$2;
+
+  void _advance() {
+    try {
+      _lastProgressAt = _now().toUtc();
+    } catch (_) {
+      // A clock injected for the caller must not break observation or work.
+      _lastProgressAt = DateTime.now().toUtc();
+    }
+  }
+
+  void _finish(UploadRunOutcome outcome, String reason, {String? failedStep}) {
+    // An actual interruption takes precedence over anything the unwinding
+    // work returns. Preserve the first exception if cleanup also fails.
+    if (_ended ||
+        _outcome == UploadRunOutcome.interrupted ||
+        (_outcome == UploadRunOutcome.exception &&
+            outcome != UploadRunOutcome.interrupted)) {
+      return;
+    }
+    _outcome = outcome;
+    _reason = reason;
+    _failedStep = outcome == UploadRunOutcome.succeeded
+        ? null
+        : failedStep ??
+              _stallPhase?.name ??
+              _pendingStep?.name ??
+              _lastCompleted?.name ??
+              UploadStallPhase.preflight.name;
+  }
 }
 
 enum RuntimeDiagChannel { campaignControl, communityWork, campaignControlV2 }
@@ -929,16 +978,154 @@ class RuntimeDiagnostics {
   static final _uploadProgressKey = Object();
   static int _uploadStepCall = 0;
 
-  static UploadProgress? get currentUploadProgress =>
-      Zone.current[_uploadProgressKey] as UploadProgress?;
+  static UploadProgress? get currentUploadProgress {
+    final progress = Zone.current[_uploadProgressKey] as UploadProgress?;
+    return progress?._ended == true ? null : progress;
+  }
 
   static Future<T> withUploadProgress<T>(
     UploadProgress progress,
     Future<T> Function() action,
   ) => runZoned(action, zoneValues: {_uploadProgressKey: progress});
 
-  static void uploadJoined(UploadJoin join, UploadProgress progress) {
+  static const _uploadTriggers = {
+    'realtime',
+    'recovery',
+    'manual',
+    'midnight',
+    'reshare',
+    'rebuild',
+  };
+  static const _uploadResultOutcomes = {
+    'sent': UploadRunOutcome.succeeded,
+    'no_pending': UploadRunOutcome.succeeded,
+    'server_superseded': UploadRunOutcome.succeeded,
+    'cooldown': UploadRunOutcome.waiting,
+    'busy_other_run': UploadRunOutcome.waiting,
+    'more_pending': UploadRunOutcome.waiting,
+    'partial': UploadRunOutcome.waiting,
+    'not_due': UploadRunOutcome.waiting,
+    'ownership_unconfirmed': UploadRunOutcome.waiting,
+    'gate_retry_scheduled': UploadRunOutcome.waiting,
+    'needs_auth': UploadRunOutcome.rejected,
+    'needs_consent': UploadRunOutcome.rejected,
+    'blocked_gate': UploadRunOutcome.rejected,
+    'writer_superseded': UploadRunOutcome.rejected,
+    'ownership_blocked': UploadRunOutcome.rejected,
+    'failed': UploadRunOutcome.rejected,
+  };
+
+  static Future<T> traceUploadRun<T>(
+    UploadProgress progress,
+    String trigger,
+    Future<T> Function() action,
+  ) => withUploadProgress(progress, () async {
+    progress._advance();
+    progress._started = true;
+    _uploadRunEvent(progress, trigger, RuntimeDiagStage.start);
+    try {
+      return await action();
+    } catch (error, stack) {
+      uploadRunException(error, stack);
+      rethrow;
+    } finally {
+      uploadRunEnded(progress, trigger);
+    }
+  });
+
+  static void uploadRunResult(
+    String result, {
+    String? errorCode,
+    bool retrySharingGate = false,
+    UploadStallPhase? phase,
+  }) {
+    final progress = currentUploadProgress;
+    if (progress == null) return;
+    final outcome = result == 'blocked_gate' && retrySharingGate
+        ? UploadRunOutcome.waiting
+        : _uploadResultOutcomes[result] ?? UploadRunOutcome.rejected;
+    final reason = outcome == UploadRunOutcome.succeeded
+        ? result
+        : errorCode ?? result;
+    progress._finish(
+      outcome,
+      _uploadResultOutcomes.containsKey(reason) || _stallCodes.contains(reason)
+          ? reason
+          : 'other',
+      failedStep: phase?.name,
+    );
+  }
+
+  static void uploadRunException(
+    Object error,
+    StackTrace stack, {
+    UploadStallPhase? phase,
+  }) {
+    final progress = currentUploadProgress;
+    if (progress == null) return;
+    final failure = progress._stepFailure;
+    final propagated =
+        identical(failure?.error, error) &&
+        identical(failure?.stack, stack) &&
+        identical(failure?.parent, progress._pending.lastOrNull?.$1);
+    progress._finish(
+      UploadRunOutcome.exception,
+      _uploadError(error),
+      failedStep: propagated ? failure!.step.name : phase?.name,
+    );
+  }
+
+  static void uploadRunInterrupted(
+    UploadProgress progress, {
+    bool rewired = false,
+  }) {
+    progress._finish(
+      UploadRunOutcome.interrupted,
+      rewired ? 'rewired' : 'stopped',
+      failedStep: progress._pendingStep?.name,
+    );
+  }
+
+  static void uploadRunEnded(UploadProgress progress, String trigger) {
+    if (progress._ended) return;
+    if (progress._outcome == null) {
+      progress._finish(UploadRunOutcome.exception, 'other');
+    }
+    progress._ended = true;
+    _uploadRunEvent(progress, trigger, RuntimeDiagStage.ended);
+  }
+
+  static void _uploadRunEvent(
+    UploadProgress progress,
+    String trigger,
+    RuntimeDiagStage stage,
+  ) {
     if (!enabled) return;
+    try {
+      _write({
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.uploadRun.name,
+        'stage': stage.name,
+        'upload_run': progress.uploadRun,
+        'trigger': _uploadTriggers.contains(trigger) ? trigger : 'other',
+        'last_progress_at': progress._lastProgressAt.toIso8601String(),
+        if (stage == RuntimeDiagStage.ended) ...{
+          'outcome': progress._outcome!.name,
+          'reason': progress._reason!,
+          'failed_step': ?progress._failedStep,
+          'last_completed': ?progress._lastCompleted?.name,
+        },
+      });
+    } catch (_) {
+      // A diagnostic sink cannot change an upload's result.
+    }
+  }
+
+  static void uploadJoined(UploadJoin join, UploadProgress progress) {
+    if (!enabled || !progress._started || progress._ended) return;
     final now = _stallClock.elapsedMilliseconds;
     final last = _lastUploadJoin[join];
     if (last != null && now - last < _uploadLogIntervalMs) return;
@@ -947,9 +1134,8 @@ class RuntimeDiagnostics {
       RuntimeDiagEvent.uploadJoin,
       RuntimeDiagStage.observed,
       join: join,
-      pendingUploadStep: progress._pending.isEmpty
-          ? null
-          : progress._pending.last.$2,
+      joinedUploadRun: progress.uploadRun,
+      pendingUploadStep: progress._pendingStep,
       lastCompletedUploadStep: progress._lastCompleted,
     );
   }
@@ -961,10 +1147,14 @@ class RuntimeDiagnostics {
     UploadStep phase,
     Future<T> Function() action,
   ) async {
-    if (!enabled) return action();
     final progress = currentUploadProgress;
+    if (!enabled && progress == null) return action();
+    final parent = progress?._pending.lastOrNull?.$1;
     final marker = Object();
-    progress?._pending.add((marker, phase));
+    if (progress != null) {
+      progress._pending.add((marker, phase));
+      progress._advance();
+    }
     Timer? sample;
     int? call;
     void start() {
@@ -985,16 +1175,34 @@ class RuntimeDiagnostics {
       );
     }
 
-    start();
+    if (enabled) start();
     var stage = RuntimeDiagStage.error;
     try {
       final result = await action();
       stage = RuntimeDiagStage.result;
       return result;
+    } catch (error, stack) {
+      if (progress != null) {
+        final nested = progress._stepFailure;
+        // Preserve the innermost phase only when its error reaches its parent.
+        // A later sibling can throw the same const exception at another phase.
+        final propagated =
+            identical(nested?.error, error) &&
+            identical(nested?.stack, stack) &&
+            identical(nested?.parent, marker);
+        progress._stepFailure = (
+          error: error,
+          stack: stack,
+          step: propagated ? nested!.step : phase,
+          parent: parent,
+        );
+      }
+      rethrow;
     } finally {
       sample?.cancel();
       if (progress != null) {
         progress._pending.removeWhere((step) => identical(step.$1, marker));
+        progress._advance();
         if (stage == RuntimeDiagStage.result) progress._lastCompleted = phase;
       }
       if (call != null) {
@@ -1035,6 +1243,7 @@ class RuntimeDiagnostics {
     String? manifestLeaseStage,
     int? manifestPagesRead,
   }) {
+    currentUploadProgress?._stallPhase = phase;
     if (!enabled) return;
     final reason = _stallCodes.contains(code)
         ? code!
@@ -1118,6 +1327,7 @@ class RuntimeDiagnostics {
     String? manifestLeaseStage,
     int? manifestPagesRead,
     UploadJoin? join,
+    int? joinedUploadRun,
     UploadStep? pendingUploadStep,
     UploadStep? lastCompletedUploadStep,
   }) {
@@ -1129,8 +1339,15 @@ class RuntimeDiagnostics {
     }
     if (!enabled) return;
     try {
+      final uploadRun = switch (event) {
+        RuntimeDiagEvent.uploadJoin => joinedUploadRun,
+        RuntimeDiagEvent.uploadStep ||
+        RuntimeDiagEvent.uploadStall => currentUploadProgress?.uploadRun,
+        _ => null,
+      };
       final record = <String, Object>{
         'v': 1,
+        'upload_run': ?uploadRun,
         if (event == RuntimeDiagEvent.uploadStall &&
             const {'acquire', 'renew', 'commit'}.contains(manifestLeaseStage))
           'manifest_lease_stage': manifestLeaseStage!,
@@ -1156,11 +1373,15 @@ class RuntimeDiagnostics {
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;
         record[key] = allowed.contains(text) ? text : 'other';
-        if (!allowed.contains(text)) record['${key}_ref'] = _ref(text);
+        if (uploadRun == null && !allowed.contains(text)) {
+          record['${key}_ref'] = _ref(text);
+        }
       }
 
       void ref(String key, String? text) {
-        if (text != null) record['${key}_ref'] = _ref(text);
+        if (uploadRun == null && text != null) {
+          record['${key}_ref'] = _ref(text);
+        }
       }
 
       void count(String key, int? n) {
@@ -1217,19 +1438,22 @@ class RuntimeDiagnostics {
             ? _uploadError(error)
             : _error(error);
       }
-      final line = '$tag ${jsonEncode(record)}';
-      final output = sink;
-      if (output != null) {
-        output(line);
-      } else {
-        // print is intentional: debugPrint/developer.log can be filtered or
-        // throttled differently; stdout remains present in Android release.
-        // ignore: avoid_print
-        print(line);
-      }
+      _write(record);
     } catch (_) {
       // Observability never changes the caller's grant, return, exception or
       // original Future/Close obligation. In particular there is no retry here.
+    }
+  }
+
+  static void _write(Map<String, Object> record) {
+    final line = '$tag ${jsonEncode(record)}';
+    final output = sink;
+    if (output != null) {
+      output(line);
+    } else {
+      // stdout remains present in Android release.
+      // ignore: avoid_print
+      print(line);
     }
   }
 
@@ -1251,6 +1475,7 @@ class RuntimeDiagnostics {
     if (!enabled) return;
     try {
       final type = error.runtimeType.toString();
+      final progress = currentUploadProgress;
       final record = <String, Object>{
         'v': 1,
         'pid': pid,
@@ -1259,6 +1484,7 @@ class RuntimeDiagnostics {
         'event': 'failureLocation',
         'stage': stage.name,
         'run': run ?? failureRun(),
+        if (progress != null) 'upload_run': progress.uploadRun,
         'error': error is TypeError ? 'type' : _error(error),
         'error_type': _typeName.hasMatch(type) ? type : 'other',
       };
@@ -1269,14 +1495,7 @@ class RuntimeDiagnostics {
         record['line'] = int.parse(frame[2]!);
         break;
       }
-      final line = '$tag ${jsonEncode(record)}';
-      final output = sink;
-      if (output != null) {
-        output(line);
-      } else {
-        // ignore: avoid_print
-        print(line);
-      }
+      _write(record);
     } catch (_) {
       // Observation cannot replace the original failure or cleanup.
     }

@@ -95,9 +95,17 @@ Flutter·Dart·셸은 `TMPDIR`, SQLite는 `SQLITE_TMPDIR`, JVM은 `JAVA_TOOL_OPT
 3. 생성된 `svc.sh` 서비스 이름이 기존 PC 서비스 `actions.runner.Fentanest-safetyreport.Git-Ubuntu26.service`와 같다. 234의 모바일 디렉터리에서만 `svc.sh`의 `SVC_NAME`과 서비스 설명을 모바일 이름 `actions.runner.Fentanest-safetyreport-mobile.Git-Ubuntu26.service`에 맞춘 뒤 `sudo ./svc.sh install better0101`로 설치한다. 시작 및 중지는 이 모바일 서비스 이름으로 실행한다.
 4. 234의 전용 디스크 경로, 타이머, 시작 훅을 확인한다. 서명 파일은 러너 계정의 `~/mysafetyreport-android/`에 준비한다. `gh workflow run verify.yml --ref <브랜치>`로 실측한다. 기존 `-f distributed_verify=true` 입력도 같은 경로를 실행한다. 13단계 ledger와 종료코드가 검증 결과다.
 
-234의 모바일 서비스 기본 JDK는 OpenJDK 17이고, verify job은 checkout 뒤 `actions/setup-java`로 Temurin 21을 선택한다. 기존 빌드 job의 Gradle 실행은 서비스의 `JAVA_HOME`을 사용한다. 직접 verify를 실행할 때는 워크플로와 같이 Temurin 21의 `JAVA_HOME`과 `PATH`를 설정한다. Gradle의 Java/Kotlin 17 출력 대상은 유지한다.
+234의 dev APK·alpha AAB·production AAB 빌드는 모바일 서비스의 `JAVA_HOME`인 OpenJDK 17을 사용한다. 같은 234에서 verify job은 checkout 뒤 `actions/setup-java`로 Temurin 21을 선택한다. 직접 verify를 실행할 때는 워크플로와 같이 Temurin 21의 `JAVA_HOME`과 `PATH`를 설정한다. Gradle의 Java·Kotlin 바이트코드 출력 대상은 JVM 17이다. [Android 빌드와 사전 검사의 JDK 차이](../../docs/architecture/android-runtime.md)
 
-새 호스트에는 `build-essential clang cmake ninja-build pkg-config unzip zip libgtk-3-dev liblzma-dev libsqlite3-dev openjdk-17-jdk fonts-noto-cjk`가 필요하다. 위젯 검사는 Noto Sans CJK의 시스템 경로를 읽고, 일부 날짜 검사는 서울 시간대를 기준으로 단언한다. 모바일 서비스에 `TZ`를 지정해 호스트 시간대와 독립적으로 검사한다.
+`bash tool/verify_refactoring.sh`를 직접 실행할 때 다음 조건을 확인한다.
+
+- 한글 골든 시험에는 `/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc`가 필요하다. Ubuntu에서 `sudo apt-get install -y fonts-noto-cjk`로 설치한다.
+- 워크플로 조건식 시험에는 PATH의 Node.js 22 이상을 사용한다. verify job은 `actions/setup-node`로 Node 22를 준비한다.
+- `bash tool/verify_fixture_tags.sh`로 이전 버전 fixture가 참조하는 `v2.7.5` 태그를 받아 둔다. verify job은 checkout 직후 이 명령을 실행한다.
+- 날짜 fixture가 한국 시각을 사용하도록 검사 스크립트는 `TZ=Asia/Seoul`을 내보낸다.
+- Gradle 캐시를 옮겼다면 `GRADLE_USER_HOME`을 지정한다. 234에서는 `/var/lib/safetyreport-ci/gradle`을 사용하며, 미지정 시 네이티브 호스트 빌더는 `~/.gradle`을 조회한다.
+
+새 호스트의 Ubuntu 패키지는 `build-essential clang cmake ninja-build pkg-config unzip zip libgtk-3-dev liblzma-dev libsqlite3-dev openjdk-17-jdk fonts-noto-cjk`다.
 
 서명 빌드를 라우팅할 때는 대상 호스트에 워크플로가 참조하는 키 속성 파일과 업로드 키스토어가 준비되어 있는지 확인한다.
 
