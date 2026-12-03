@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Variant priority exceeds both main and the Flutter debug manifest. -->
+    <uses-permission tools:node="removeAll" />
+    <uses-permission-sdk-23 tools:node="removeAll" />
+    <queries tools:node="removeAll" />
+    <application android:name="android.app.Application" android:label="안전신문고 B18 시험"
+        tools:replace="android:name,android:label">
+        <activity tools:node="removeAll" />
+        <provider tools:node="removeAll" />
+        <service tools:node="removeAll" />
+        <receiver tools:node="removeAll" />
+        <activity-alias tools:node="removeAll" />
+        <activity android:name="com.fentanest.mysafetyreport.b18.B18Activity"
+            android:exported="true" android:theme="@style/LaunchTheme">
+            <meta-data android:name="io.flutter.embedding.android.NormalTheme"
+                android:resource="@style/NormalTheme" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

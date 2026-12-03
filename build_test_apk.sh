@@ -97,6 +97,9 @@ else
 fi
 
 cp "$SCRIPT_DIR/$APK_SRC" "$APK_DEST"
+if [[ "$MODE" == "release" ]]; then
+    python3 "$SCRIPT_DIR/tool/check_b18_artifact.py" --release "$APK_DEST"
+fi
 
 echo ""
 echo "✅ 완료: $APK_DEST"

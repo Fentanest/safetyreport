@@ -212,6 +212,7 @@ else
   fi
   APK_PATH="$SCRIPT_DIR/build/app/outputs/flutter-apk/mysafetyreport$NAME_SUFFIX.apk"
   cp "$APK_BUILT" "$APK_PATH"
+  python3 tool/check_b18_artifact.py --release "$APK_PATH"
   preserve_android_outputs "$SCRIPT_DIR" apk "$APK_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
 fi
 
@@ -231,6 +232,7 @@ else
 fi
 mkdir -p "$(dirname "$AAB_PATH")"
 cp "$AAB_BUILT" "$AAB_PATH"
+python3 tool/check_b18_artifact.py --release "$AAB_PATH"
 preserve_android_outputs "$SCRIPT_DIR" aab "$AAB_PATH" "$DIST_DIR" "$EXPECT_RELEASE_KEY" "$PROFILE_MAPPING"
 
 printf '%s\n' "$ANDROID_BUILD_PROFILE" > "$DIST_DIR/build-profile.txt"

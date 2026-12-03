@@ -1,0 +1,29 @@
+// Applied by the app and both plugin modules. Keep the B18 variant opt-in so
+// ordinary Flutter task names, output paths and dependency variants stay stable.
+def b18Enabled = providers.environmentVariable("SR_B18_BUILD").orNull == "1"
+if (b18Enabled && plugins.hasPlugin("com.android.library")) {
+    android {
+        flavorDimensions += "environment"
+        productFlavors { b18 { dimension "environment" } }
+    }
+}
+androidComponents {
+    beforeVariants(selector().all()) { variant ->
+        if (b18Enabled && variant.name != "b18Debug") variant.enable = false
+    }
+}
+
+def b18Source = { File input ->
+    input.toPath().normalize().any { part -> part.toString() in ["b18", "b18Debug"] }
+}
+tasks.configureEach { task ->
+    def name = task.name
+    if (name ==~ /(?i)(compile.*(Kotlin|JavaWithJavac)|merge.*Assets|process.*Manifest)/ &&
+            !name.toLowerCase(Locale.ROOT).contains("b18debug")) {
+        doFirst {
+            if (inputs.files.files.any(b18Source)) {
+                throw new GradleException("B18 source entered a non-B18 Android task: ${path}")
+            }
+        }
+    }
+}

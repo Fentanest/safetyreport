@@ -14,6 +14,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_b18_artifact import inspect as verify_b18_isolation
 import staging_internal_policy as policy  # noqa: E402  (the single upload-branch/versionName definition)
 
 PKG = 'com.fentanest.mysafetyreport'
@@ -94,6 +95,7 @@ def main():
     args = parser.parse_args()
     profile = PROFILES[args.profile]
     meta, aab, digest = artifact(args.directory, args.version_code, args.aab, args.profile)
+    verify_b18_isolation(aab, expected=digest)
     print(json.dumps({'version_code': args.version_code, 'aab_sha256': digest, 'source_commit': meta['commit']}))
     if args.validate_only:
         return

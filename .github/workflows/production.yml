@@ -338,17 +338,18 @@ jobs:
     - name: Resolve AAB and AAB mapping.txt paths
       id: paths
       run: |
-        AAB_PATH=$(find artifacts/aab -type f -name '*.aab' | head -n1)
+        mapfile -t AAB_FILES < <(find artifacts/aab -type f -name '*.aab')
         MAPPING_PATH=$(find artifacts/mapping -type f -path '*/aab/mapping.txt' | head -n1)
-        if [[ -z "$AAB_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 파일을 찾지 못했습니다."
+        if (( ${#AAB_FILES[@]} != 1 )); then
+          echo "::error::다운로드한 artifact 에 AAB가 정확히 하나 있어야 합니다."
           exit 1
         fi
         if [[ -z "$MAPPING_PATH" ]]; then
           echo "::error::다운로드한 artifact 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
           exit 1
         fi
-        echo "aab=$AAB_PATH" >> "$GITHUB_OUTPUT"
+        python3 tool/check_b18_artifact.py --release "${AAB_FILES[0]}" \
+          --build-record artifacts/mapping --github-output "$GITHUB_OUTPUT"
         echo "mapping=$MAPPING_PATH" >> "$GITHUB_OUTPUT"
 
     # r0adkll/upload-google-play v1.1.5 를 커밋 SHA 로 고정(build-apk.yml 과 동일한 SHA).

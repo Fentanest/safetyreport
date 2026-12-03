@@ -20,6 +20,24 @@ if (keystorePropertiesFile.exists()) {
 val allowDebugSignedRelease = System.getenv("ALLOW_DEBUG_SIGNED_RELEASE") == "1"
 
 val stagingRequested = System.getenv("SR_STAGING_BUILD") == "1" || gradle.startParameter.taskNames.any { it.contains("Staging", ignoreCase = true) }
+val b18Package = "com.fentanest.mysafetyreport.b18gate"
+val requestedApplicationId = System.getenv("SR_TEST_APPLICATION_ID")
+val b18Requested = System.getenv("SR_B18_BUILD") == "1"
+val b18Entry = rootProject.file("../integration_test/b18/main.dart").canonicalFile
+val selectedTarget = project.findProperty("target")?.toString()?.let {
+    rootProject.projectDir.parentFile.resolve(it).canonicalFile
+}
+val gradleTasks = gradle.startParameter.taskNames.map { it.substringAfterLast(':') }
+if (b18Requested || requestedApplicationId == b18Package || selectedTarget == b18Entry ||
+    gradleTasks.any { it.contains("b18", ignoreCase = true) }) {
+    require(b18Requested && !stagingRequested && requestedApplicationId == b18Package &&
+        selectedTarget == b18Entry && gradleTasks.isNotEmpty() &&
+        gradleTasks.all { it.contains("B18Debug") }) {
+        "B18 requires SR_B18_BUILD=1, its exact package and Dart target, and explicit B18Debug tasks"
+    }
+}
+apply(from = rootProject.file("b18-boundary.gradle"))
+
 if ((project.findProperty("target")?.toString() ?: "").replace('\\','/').endsWith("lib/staging_main.dart")) {
     require(stagingRequested) { "staging entry must use the isolated staging flavor" }
 }
@@ -54,9 +72,19 @@ android {
         productFlavors { create("staging") { dimension = "environment" } }
     }
 
+    if (b18Requested) {
+        flavorDimensions += "environment"
+        productFlavors {
+            create("b18") {
+                dimension = "environment"
+                applicationId = b18Package
+            }
+        }
+    }
+
     defaultConfig {
         // Fixture/profile APK uses a separate sandbox on the test emulator.
-        applicationId = System.getenv("SR_TEST_APPLICATION_ID") ?: "com.fentanest.mysafetyreport"
+        applicationId = requestedApplicationId ?: "com.fentanest.mysafetyreport"
         // 직접 카카오 로그인 키의 원천은 하나다: Flutter `--dart-define=KAKAO_NATIVE_APP_KEY=…`.
         // 앱(Dart)은 그 값을 String.fromEnvironment로 컴파일해 넣고, Gradle은 Flutter가 넘기는 같은 값
         // (`-Pdart-defines`, base64 항목을 쉼표로 이은 것)을 읽어 복귀 scheme(kakao<키>://oauth)에 쓴다.
@@ -92,7 +120,7 @@ android {
                     generateSequence<Class<*>>(task.javaClass) { it.superclass }
                         .any { it.name in appPackagingTypes }
             }
-            if (packaging && kakaoNativeAppKey.isEmpty()) {
+            if (packaging && !b18Requested && kakaoNativeAppKey.isEmpty()) {
                 throw GradleException(
                     "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
                         "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +

@@ -19,6 +19,8 @@ android {
     }
     testOptions { unitTests.includeAndroidResources = true }
 }
+// The Flutter app pairs the b18Debug library variants using the same dimension.
+apply from: file("../../../android/b18-boundary.gradle")
 kotlin { compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 } }
 repositories { google(); mavenCentral() }
 dependencies {

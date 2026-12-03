@@ -259,6 +259,7 @@ jobs:
         test -n "$KAKAO_NATIVE_APP_KEY"
         ALLOW_DEBUG_SIGNED_RELEASE=1 "$FLUTTER_BIN" build apk --release --target lib/main.dart --target-platform android-arm64 --build-name "$(python3 tool/staging_internal_policy.py --version-name)" --build-number "$CHECK_VERSION_CODE" "--dart-define=KAKAO_NATIVE_APP_KEY=$KAKAO_NATIVE_APP_KEY"
         python3 tool/check_staging_artifacts.py --production build/app/outputs/flutter-apk/app-release.apk
+        python3 tool/check_b18_artifact.py --release build/app/outputs/flutter-apk/app-release.apk
         # Flutter packaging creates the ignored Gradle wrapper on a fresh checkout.
         SR_STAGING_BUILD=1 bash android/gradlew -p android :app:testStagingDebugUnitTest --tests '*StagingStorageContextTest'
 
@@ -389,17 +390,18 @@ jobs:
     - name: Resolve AAB and AAB mapping.txt paths
       id: paths
       run: |
-        AAB_PATH=$(find artifacts/aab -type f -name '*.aab' | head -n1)
+        mapfile -t AAB_FILES < <(find artifacts/aab -type f -name '*.aab')
         MAPPING_PATH=$(find artifacts/mapping -type f -path '*/aab/mapping.txt' | head -n1)
-        if [[ -z "$AAB_PATH" ]]; then
-          echo "::error::다운로드한 artifact 에서 AAB 파일을 찾지 못했습니다."
+        if (( ${#AAB_FILES[@]} != 1 )); then
+          echo "::error::다운로드한 artifact 에 AAB가 정확히 하나 있어야 합니다."
           exit 1
         fi
         if [[ -z "$MAPPING_PATH" ]]; then
           echo "::error::다운로드한 artifact 에서 AAB 의 mapping.txt 를 찾지 못했습니다."
           exit 1
         fi
-        echo "aab=$AAB_PATH" >> "$GITHUB_OUTPUT"
+        python3 tool/check_b18_artifact.py --release "${AAB_FILES[0]}" \
+          --build-record artifacts/mapping --github-output "$GITHUB_OUTPUT"
         echo "mapping=$MAPPING_PATH" >> "$GITHUB_OUTPUT"
 
     # r0adkll/upload-google-play v1.1.5 를 커밋 SHA 로 고정(태그 → 커밋 확인:
@@ -553,8 +555,12 @@ jobs:
           pip install --quiet google-auth requests
           REVIEW_ARGS=()
           if [[ "$AUTOMATIC_INTERNAL_COMMIT" == true ]]; then REVIEW_ARGS+=(--automatic-internal); fi
-          AAB_PATH=$(find reuse-aab -type f -name '*.aab' | head -n1)
-          test -n "$AAB_PATH"
+          mapfile -t AAB_FILES < <(find reuse-aab -type f -name '*.aab')
+          if (( ${#AAB_FILES[@]} != 1 )); then
+            echo "::error::재사용 artifact 에 AAB가 정확히 하나 있어야 합니다."
+            exit 1
+          fi
+          AAB_PATH="${AAB_FILES[0]}"
           PROFILE_ARGS=()
           if [[ "${{ inputs.profile }}" == preview-internal ]]; then PROFILE_ARGS+=(--profile preview-internal --upload-mapping); fi
           python3 tool/recover_staging_internal.py "${PROFILE_ARGS[@]}" --directory reuse-artifact --aab "$AAB_PATH" --source-run "$SOURCE_RUN" --version-code "$SOURCE_CODE" "${REVIEW_ARGS[@]}"
