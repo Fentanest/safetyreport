@@ -1,5 +1,23 @@
 // Case 61 exercises the Android OWNER host and a disposable local server.
 // Expected values stay in the runner and are compared with measured results.
+//
+// Verify builds the Android host. The two server tests also need the private
+// map and auth sources, Supabase CLI and a disposable Docker stack, which
+// verify.yml does not provision.
+//
+// Local reproduction: compose map cb13d6f with auth 5926b33 using map's
+// scripts/integration/compose_supabase.mjs compose --auth <auth> --manifest
+// <local-manifest> --out <stack>. In a copy of the map migration manifest set
+// staging.project_id to sr-case61-integ-local, ports.api to 57721 and
+// function_env.AUTH_JWT_ISSUER to http://127.0.0.1:57721/auth/v1. Use free
+// private db, shadow and inspector ports. Start with supabase start --workdir
+// <stack> and build the Android host with tool/build_native_control_hosts.sh all.
+// From the mobile root:
+//   SR_CASE61_STACK=<stack> SR_CONTROL_RECOVERY_HOST="$PWD/.agent-runs/control-recovery-host/campaign-recovery-host" \
+//     flutter test --no-pub test/native/android_campaign_host/dart_sharing_restart_golden_test.dart \
+//     --name 'restart_relink_takeover_and_reconcile|server deletion on local stack'
+// Set SR_CASE61_SUPABASE to the CLI path if it is outside PATH. Stop the
+// disposable project with supabase stop --workdir <stack> --no-backup.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
