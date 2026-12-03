@@ -773,8 +773,24 @@ class CommunityStore {
   Future<void> deactivateContext(
     String reason, {
     DatabaseExecutor? executor,
+    bool preserveUnshared = false,
   }) async {
     Future<void> apply(DatabaseExecutor tx) async {
+      if (preserveUnshared) {
+        final existing = await context(tx);
+        // 미공유 폰에는 빈 context 행을 만들지 않는다. 이미 있는 빈 비활성 행
+        // (중립 placeholder, 철회·거절 뒤 남은 행)도 건드리지 않아 다른 이유로
+        // 덮어쓰지 않는다.
+        if (existing == null) return;
+        final emptyInactive =
+            existing['state'] == 'inactive' &&
+            existing.containsKey('verified_at') &&
+            existing['verified_at'] == null &&
+            contextFields.every(
+              (field) => existing.containsKey(field) && existing[field] == null,
+            );
+        if (emptyInactive) return;
+      }
       final n = await tx.rawUpdate(
         "UPDATE context SET state='inactive', inactive_reason=? WHERE id=1",
         [reason],

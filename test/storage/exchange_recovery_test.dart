@@ -198,6 +198,70 @@ void main() {
       expect(await File('${old.path}.exchange.json').exists(), isFalse);
     },
   );
+  for (final recover in [false, true]) {
+    final operation = recover ? 'recover' : 'publish';
+    final exchangeReason = recover
+        ? 'database_exchange_recovery'
+        : 'database_exchange';
+    for (final (name, before) in <(String, Map<String, Object?>?)>[
+      ('no context', null),
+      for (final reason in ['gate:kakao_required', 'consent_revoked'])
+        (reason, {'state': 'inactive', 'inactive_reason': reason}),
+      (
+        'active sharing context',
+        {
+          'state': 'active',
+          'verified_at': '2026-12-01T00:00:00.000Z',
+          for (final field in contextFields)
+            field: field == 'writer_epoch' ? 7 : 'fixture-$field',
+        },
+      ),
+    ]) {
+      test('$operation preserves sharing evidence with $name', () async {
+        if (before != null) {
+          await store.db.insert('context', {'id': 1, ...before});
+        }
+        final original = await store.context();
+        final current = File('${root.path}/personal.db')
+          ..writeAsStringSync('old-file');
+        final prepared = File('${root.path}/prepared.db')
+          ..writeAsStringSync('new-file');
+        if (recover) {
+          final backup = await current.copy(
+            '${current.path}.exchange-good-fixture.db',
+          );
+          await journal('prepared', current.path, backup.path, prepared.path);
+          await LocalDatabaseExchange.recover(current.path, store: store);
+          expect(await current.readAsString(), 'old-file');
+          expect(await store.localDatasetId(), 'old-dataset');
+        } else {
+          await LocalDatabaseExchange.publish(
+            destination: current.path,
+            prepared: prepared.path,
+            reason: 'restore',
+            store: store,
+            commit: () async {
+              await prepared.rename(current.path);
+            },
+          );
+          expect(await current.readAsString(), 'new-file');
+          expect(await store.localDatasetId(), isNot('old-dataset'));
+        }
+        expect(await File('${current.path}.exchange.json').exists(), isFalse);
+        expect(
+          await store.context(),
+          original != null && original['state'] == 'active'
+              ? {
+                  ...original,
+                  'state': 'inactive',
+                  'inactive_reason': exchangeReason,
+                }
+              : original,
+        );
+      });
+    }
+  }
+
   test(
     'crash after rename retains the new file and completes its dataset identity',
     () async {

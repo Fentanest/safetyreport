@@ -32,6 +32,8 @@ import 'package:safetyreport/community/upload/community_uploader.dart'
 import 'package:safetyreport/services/file_storage.dart'
     show DatabaseStorageBusy;
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_database_exchange.dart';
+import 'package:safetyreport/widgets/device_sharing_status.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -70,12 +72,18 @@ void main() {
   late StubAuthService auth;
   late FakeAccountServer server;
 
+  Future<CommunityStore> openStore() => CommunityStore.open(
+    scopeRoot: '$dbPath.scope',
+    path: dbPath,
+    factory: databaseFactoryFfi,
+  );
+
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     setUpSecureStorage();
     tmp = await Directory.systemTemp.createTemp('gate_state_test');
     dbPath = '${tmp.path}/community.db';
-    store = await CommunityStore.open(scopeRoot: '$dbPath.scope', path: dbPath, factory: databaseFactoryFfi);
+    store = await openStore();
     auth = StubAuthService();
     auth.setPhase(CommunityAccountPhase.connected);
     server = FakeAccountServer();
@@ -349,7 +357,54 @@ void main() {
       }
     }
 
-    for (final reason in ['mode_change', 'dataset_change']) {
+    const exchangeReasons = [
+      'database_exchange',
+      'database_exchange_recovery',
+    ];
+
+    test(
+      'personal restore keeps the sharing check settled after restart',
+      () async {
+        final originalGate = await makeStorageOnlyGate();
+        expect((await originalGate.refreshNow()).state, 'kakao_required');
+        expect(await store.context(), isNull);
+        final destination = '${tmp.path}/personal.db';
+        final prepared = '${tmp.path}/prepared.db';
+        for (final (path, reportId) in [(destination, 1), (prepared, 2)]) {
+          final db = await databaseFactoryFfi.openDatabase(path);
+          try {
+            await db.execute('CREATE TABLE reports(id INTEGER PRIMARY KEY)');
+            await db.insert('reports', {'id': reportId});
+          } finally {
+            await db.close();
+          }
+        }
+        await LocalDatabaseExchange.publish(
+          destination: destination,
+          prepared: prepared,
+          reason: 'restore',
+          store: store,
+          commit: () async {
+            await File(prepared).rename(destination);
+          },
+        );
+        expect(await store.context(), isNull);
+
+        await CommunityStore.closeForTest(dbPath);
+        store = await openStore();
+        final restartedGate = await makeStorageOnlyGate();
+        expect((await restartedGate.refreshNow()).state, 'kakao_required');
+        expect(restartedGate.isChecked, isTrue);
+        expect(
+          deviceSharingChecking(await restartedGate.deviceSharingVerdict),
+          isFalse,
+        );
+        expect(await store.context(), isNull);
+        expect(server.statusCalls, 0);
+      },
+    );
+
+    for (final reason in ['mode_change', 'dataset_change', ...exchangeReasons]) {
       test('empty $reason context allows the signed-out check', () async {
         final gate = await makeStorageOnlyGate();
         await store.deactivateContext(reason);
@@ -381,11 +436,19 @@ void main() {
           'verified_at': '2026-12-01T00:00:00.000Z',
         },
       ),
+      for (final reason in exchangeReasons)
+        for (final (field, value) in [
+          ('dataset_key', 'fixture-dataset'),
+          ('verified_at', '2026-12-01T00:00:00.000Z'),
+        ])
+          (
+            '$reason with saved $field',
+            {'state': 'inactive', 'inactive_reason': reason, field: value},
+          ),
       for (final reason in [
         'consent_revoked',
         'cloud_unavailable',
         'official_account_change',
-        'database_exchange',
         'gate:suspended',
         null,
       ])

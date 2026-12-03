@@ -2707,6 +2707,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             ..._neutralContextReasons,
             'mode_change',
             'dataset_change',
+            'database_exchange',
+            'database_exchange_recovery',
           }.contains(row['inactive_reason']));
 
   Future<bool> _hasPriorSharedAccountChange(CommunityStore? store) async {

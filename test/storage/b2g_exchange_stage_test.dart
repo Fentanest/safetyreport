@@ -52,6 +52,7 @@ class _EndAtDeactivate implements CommunityStore {
   Future<void> deactivateContext(
     String reason, {
     DatabaseExecutor? executor,
+    bool preserveUnshared = false,
   }) async => Isolate.exit();
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
