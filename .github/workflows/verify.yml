@@ -29,7 +29,8 @@ permissions:
 jobs:
   verify:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
-    runs-on: [self-hosted, Linux, X64, "234"]
+    # Only one runner on host 234 has this label. Overlapping verify jobs cause test timeouts.
+    runs-on: [self-hosted, Linux, X64, "234-verify"]
     env:
       PUBLISH_REUSE_PROOF: ${{ github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, format('{0}/.github/workflows/verify.yml@', github.repository)) }}
     steps:

@@ -7,6 +7,12 @@ import 'package:yaml/yaml.dart';
 
 void main() {
   test('every self-hosted mobile job brackets work with scratch cleanup', () {
+    const runnerLabels = {
+      'verify.yml/verify': '234-verify',
+      'build-apk.yml/build-aab': '234',
+      'build-dev-apk.yml/build-dev-apk': '234',
+      'production.yml/build-aab': '234',
+    };
     final checked = <String>{};
     for (final file in Directory(
       '.github/workflows',
@@ -20,7 +26,11 @@ void main() {
         if (!RegExp(r'self-hosted|\b23[45]\b').hasMatch(runsOn)) continue;
         final where = '${file.uri.pathSegments.last}/${entry.key}';
         checked.add(where);
-        expect(job['runs-on'], ['self-hosted', 'Linux', 'X64', '234'], reason: where);
+        expect(
+          job['runs-on'],
+          ['self-hosted', 'Linux', 'X64', runnerLabels[where]],
+          reason: where,
+        );
         final steps = (job['steps'] as YamlList).cast<YamlMap>();
         final checkout = steps.indexWhere(
           (step) => '${step['uses']}'.startsWith('actions/checkout@'),
@@ -50,14 +60,6 @@ void main() {
       }
     }
 
-    expect(
-      checked,
-      unorderedEquals([
-        'verify.yml/verify',
-        'build-apk.yml/build-aab',
-        'build-dev-apk.yml/build-dev-apk',
-        'production.yml/build-aab',
-      ]),
-    );
+    expect(checked, unorderedEquals(runnerLabels.keys));
   });
 }
