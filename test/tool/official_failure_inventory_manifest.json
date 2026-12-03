@@ -244,7 +244,7 @@
     "test": "경로·헤더(버전 헤더 포함)·본문"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#502929497be1",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#e5f4d0acda8a",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",
@@ -252,7 +252,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#502929497be1",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#e5f4d0acda8a",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",
@@ -852,7 +852,7 @@
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#7bcda350a08d",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#4b8134121ca4",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -860,7 +860,7 @@
     "test": "scope change prevents POST"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#7bcda350a08d",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#4b8134121ca4",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -2226,7 +2226,7 @@
     "test": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.finishIfRejoined#reach-finally#0#5f194c6f55aa",
+    "id": "lib/community/soft_reset.dart#CommunityReset.finishIfRejoined#reach-finally#0#b31033832e3f",
     "disposition": "no_official_transport",
     "reason": "기존 공유 세션과 철회 기록을 대조한 뒤 revoke lease를 종료한다. 공식 서버로 요청하지 않는다.",
     "owner": "CommunityReset.finishIfRejoined",

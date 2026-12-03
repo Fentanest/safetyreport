@@ -13,6 +13,7 @@ typedef _SharingBinding = ({
 class AuthControlSharing {
   static _SharingBinding? _foreground;
   static final _workerKey = Object();
+  static final _resetRetirementKey = Object();
   static _SharingBinding? get _current =>
       Zone.current[_workerKey] as _SharingBinding? ?? _foreground;
 
@@ -50,7 +51,35 @@ class AuthControlSharing {
 
   static Future<bool> mayPrepare() => _allowed(preparation: true);
   static Future<bool> mayRunBusiness() => _allowed(preparation: false);
-  static Future<void> requirePreparation() async {
+
+  /// A confirmed reset can retire its old session even when there is no
+  /// sharing service at startup. The scope is for that local logout only.
+  static Future<T> withResetRetirement<T>(
+    Future<bool> Function() isCurrent,
+    Future<T> Function() body,
+  ) async {
+    var open = true;
+    try {
+      return await runZoned(
+        body,
+        zoneValues: {
+          _resetRetirementKey: () async => open && await isCurrent(),
+        },
+      );
+    } finally {
+      open = false;
+    }
+  }
+
+  static Future<void> requirePreparation({
+    bool allowResetRetirement = false,
+  }) async {
+    final isCurrent =
+        Zone.current[_resetRetirementKey] as Future<bool> Function()?;
+    if (allowResetRetirement && isCurrent != null) {
+      if (!await isCurrent()) throw const AuthFenceWait('auth_session_changed');
+      return;
+    }
     if (!await mayPrepare()) throw const AuthFenceWait('sharing_not_allowed');
   }
 

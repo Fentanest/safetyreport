@@ -56,6 +56,7 @@ void main() {
   PersistentShareUploadService? jobService;
   late int channelCalls;
   late int candidateLogouts, proofCalls, candidateStatusCalls;
+  late Completer<void> candidateLogout;
   late bool connectedBeforeConfirmation;
   late bool hasPriorConsent, confirmedInUi, revokedOnConfirmation;
   late String exchangeMember;
@@ -78,6 +79,7 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
     OwnershipBroker.resetEngineForTest();
     candidateLogouts = 0;
+    candidateLogout = Completer<void>();
     proofCalls = 0;
     candidateStatusCalls = 0;
     channelCalls = 0;
@@ -147,6 +149,7 @@ void main() {
             );
           case '/auth/v1/logout':
             candidateLogouts++;
+            candidateLogout.complete();
             return http.Response('{}', 204);
           default:
             throw StateError('unexpected auth endpoint ${request.url.path}');
@@ -339,22 +342,18 @@ void main() {
     ),
   );
 
-  Future<void> until(WidgetTester tester, bool Function() condition) async {
-    final limit = DateTime.now().add(const Duration(seconds: 50));
-    while (!condition() && DateTime.now().isBefore(limit)) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 15)),
-      );
-      await tester.pump();
-    }
-  }
-
   Future<void> openAndPrepare(WidgetTester tester) async {
     final previousExchanges = exchanges;
-    await tester.tap(find.byKey(const Key('map-share-setup-button')));
+    await tester.runAsync(() async {
+      await tester.tap(find.byKey(const Key('map-share-setup-button')));
+      await tester.pumpAndSettle();
+      final login = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupLogin')),
+      );
+      // The button's void-typed wrapper returns the login Future.
+      await (Function.apply(login.onPressed!, const []) as Future<void>);
+    });
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('sharingSetupLogin')));
-    await until(tester, () => exchanges == previousExchanges + 1);
     expect(exchanges, previousExchanges + 1);
     expect(directBackend.attempts.length, 0);
   }
@@ -362,8 +361,7 @@ void main() {
   Future<void> login(WidgetTester tester) async {
     await openAndPrepare(tester);
     final key = hasPriorConsent ? _existingKey : _consentKey;
-    await until(tester, () => find.byKey(key).evaluate().isNotEmpty);
-    await tester.pumpAndSettle();
+    expect(find.byKey(key), findsOneWidget);
     expect(find.byType(CommunityConfirmDialog), findsNothing);
     expect(tester.takeException(), isNull);
   }
@@ -438,16 +436,9 @@ void main() {
         // Keep the host-backed consent action in the real async zone until
         // the authenticated transition and writer check actually finish.
         await tester.runAsync(consent.onPressed! as Future<void> Function());
-        // The collector can report before the fixture's post-start DB read.
-        await until(
-          tester,
-          () =>
-              (started.isNotEmpty && sent.isNotEmpty) ||
-              find
-                  .textContaining('공유 시작을 마치지 못했어요. 다시 시도해 주세요.')
-                  .evaluate()
-                  .isNotEmpty,
-        );
+        final service = jobService;
+        if (service != null) await tester.runAsync(service.idle);
+        await tester.pump();
         expect(
           candidateStatusCalls,
           1,
@@ -476,9 +467,6 @@ void main() {
         ), isTrue);
         expect(find.byType(CommunityConfirmDialog), findsNothing);
         expect(tester.takeException(), isNull);
-        await tester.runAsync(() async {
-          await jobService!.idle();
-        });
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
       },
@@ -500,17 +488,8 @@ void main() {
 
       confirmedInUi = true;
       final confirm = tester.widget<FilledButton>(find.byKey(_existingKey));
-      await tester.runAsync(() async {
-        confirm.onPressed!();
-      });
-      await until(
-        tester,
-        () =>
-            gate.state.state == 'consent_required' &&
-            tester
-                .widgetList<FilledButton>(find.byKey(_existingKey))
-                .any((button) => button.onPressed != null),
-      );
+      await tester.runAsync(confirm.onPressed! as Future<void> Function());
+      await tester.pump();
       expect(auth.state.value.phase, CommunityAccountPhase.connected);
       expect(gate.state.state, 'consent_required');
       expect(gate.canEnter, isFalse);
@@ -555,20 +534,24 @@ void main() {
     timeout: const Timeout(Duration(seconds: 80)),
   );
 
-  Future<void> waitUntilSignedOut(WidgetTester tester, int logouts) async {
-    await until(
-      tester,
-      () =>
-          candidateLogouts == logouts &&
-          auth.state.value.phase == CommunityAccountPhase.disconnected,
-    );
+  Future<void> waitUntilSignedOut(
+    WidgetTester tester,
+    int logouts, {
+    bool goBack = false,
+  }) async {
+    await tester.runAsync(() async {
+      if (goBack) {
+        // The pop starts cancellation. Its signal must complete in this zone.
+        candidateLogout = Completer<void>();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      await candidateLogout.future;
+      await gate.idleForTest();
+    });
     expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
     expect(auth.state.value.candidate, isNull);
     expect(candidateLogouts, logouts);
-    var idle = false;
-    unawaited(gate.idleForTest().then((_) => idle = true));
-    await until(tester, () => idle);
-    expect(idle, isTrue);
   }
 
   testWidgets(
@@ -577,9 +560,7 @@ void main() {
       await tester.pumpWidget(app());
       await login(tester);
       final first = auth.state.value.candidate;
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await waitUntilSignedOut(tester, 1);
+      await waitUntilSignedOut(tester, 1, goBack: true);
 
       await login(tester);
       expect(auth.state.value.candidate, isNot(same(first)));
@@ -590,9 +571,7 @@ void main() {
       expect(channelCalls, 0);
       expect(started, isEmpty);
       expect(sent, isEmpty);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await waitUntilSignedOut(tester, 2);
+      await waitUntilSignedOut(tester, 2, goBack: true);
       await tester.pumpWidget(const SizedBox.shrink());
     },
     timeout: const Timeout(Duration(seconds: 80)),
@@ -606,7 +585,6 @@ void main() {
       await openAndPrepare(tester);
       final warning = find.text('지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요.');
 
-      await until(tester, () => warning.evaluate().isNotEmpty);
       await waitUntilSignedOut(tester, 1);
       expect(warning, findsOneWidget);
       expect(find.byType(CommunityConfirmDialog), findsNothing);

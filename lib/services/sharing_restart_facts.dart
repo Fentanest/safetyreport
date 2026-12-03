@@ -94,6 +94,24 @@ SharingRestartRefusal? transferBlockFrom(TransferDecision decision) =>
       NotTransferred() => null,
     };
 
+/// F6 can prove that a device was not transferred despite an unreadable
+/// independent input. V4 also requires a complete read before moving files.
+bool sharedHistoryTransferReadFailed(TransferEvidence evidence) =>
+    evidence.ledger == TransferLedger.unreadable ||
+    evidence.sharedFiles.containsValue(TransferRead.unreadable) ||
+    [
+      evidence.nativeControlFamily,
+      evidence.ownerCreationRecord,
+      evidence.attestationSequence,
+      evidence.nativeWorkState,
+      evidence.cRowMismatch,
+      evidence.personalAccountChange,
+      evidence.sharedPrefsKeys,
+      evidence.creationReceipt.state,
+      evidence.sharedDbIncarnation.state,
+      evidence.communityRows.state,
+    ].contains(TransferRead.unreadable);
+
 /// 다음 시작의 재판정 사실(fence 안). community 행은 evidence, 개인 쪽은 개인 판독.
 SharingRestartFacts restartFactsAtStart({
   required bool android,

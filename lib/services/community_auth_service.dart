@@ -5,6 +5,7 @@ import '../community/gate/community_account_client.dart';
 import '../community/gate/account_change_contract.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/auth_control_sharing.dart';
 import '../community/auth/official_account_change_completion.dart';
 import '../community/auth/same_account_resolution.dart';
 import '../community/auth/shared_scope_types.dart';
@@ -1488,6 +1489,78 @@ class CommunityAuthService implements SharedScopeSessionReader {
   SharingRecoveryCandidate? _recoveryCandidate;
   bool _recoveryPreparing = false;
 
+  /// The persisted connection shape written by the gate.
+  static Map<String, Object?>? parseStoredConnection(String raw) {
+    final value = jsonDecode(raw);
+    if (!reconfirmationKeys(value, {
+          'v', 'connection_id', 'dataset_key', 'writer_epoch',
+          'project_namespace', 'connection_secret',
+        }) ||
+        value is! Map<String, Object?> ||
+        value['v'] != 1 ||
+        value['connection_id'] is! String ||
+        value['dataset_key'] is! String ||
+        value['writer_epoch'] is! int ||
+        value['project_namespace'] is! String ||
+        value['connection_secret'] is! String ||
+        (value['connection_secret'] as String).trim().isEmpty) {
+      return null;
+    }
+    return value;
+  }
+
+  /// Validate the writer's stored session without restoring or refreshing it.
+  /// An expired access token with a retained refresh token is an active session.
+  static bool storedSessionNeedsReauthentication(String raw) {
+    final value = jsonDecode(raw);
+    final session = _StoredSession.decode(raw);
+    if (value is! Map<String, Object?> ||
+        session == null ||
+        !value.keys.every(const {
+          'v', 'access_token', 'refresh_token', 'expires_at', 'user_id',
+          'login_instance', 'display_name', 'has_email', 'connected_at',
+          'state', 'kakao_id',
+        }.contains) ||
+        ['login_instance', 'kakao_id'].any((key) =>
+            value.containsKey(key) &&
+              (value[key] is! String || (value[key] as String).isEmpty)) ||
+        value['v'] is! int ||
+        value['v'] != 1 ||
+        session.userId.isEmpty ||
+        value['expires_at'] is! int ||
+        (value['expires_at'] as int) < 0 ||
+        value['access_token'] is! String ||
+        value['refresh_token'] is! String ||
+        value['display_name'] is! String ||
+        value['has_email'] is! bool ||
+        !value.containsKey('connected_at') ||
+        (value['connected_at'] != null && session.connectedAt == null)) {
+      throw const FormatException('sharing_restart_session');
+    }
+    return switch (value['state']) {
+      'active' when session.isActive && session.accessToken.isNotEmpty &&
+          (value['expires_at'] as int) > 0 => false,
+      'reauth_required' when session.accessToken.isEmpty &&
+          session.refreshToken.isEmpty && value['expires_at'] == 0 => true,
+      _ => throw const FormatException('sharing_restart_session_state'),
+    };
+  }
+
+  /// V4 observes the login slot without expiring, restoring, or deleting it.
+  static void validateStoredPendingLogin(String raw) {
+    final row = jsonDecode(raw);
+    if (_PendingLogin.decode(raw, strict: true) == null ||
+        row is! Map ||
+        !row.keys.every(const {
+          'v', 'attempt_id', 'verifier', 'started_at', 'sharing_setup',
+        }.contains)) {
+      throw const FormatException('sharing_restart_pending_login');
+    }
+  }
+
+  static bool isConsumedCallbackFingerprint(String raw) =>
+      RegExp(r'^[0-9a-f]{64}$').hasMatch(raw);
+
   Future<({
     LegacyOwnerLogin login, String connectionId, String dataset, int epoch,
     String project, String storageDigest, String? consentGrant,
@@ -1535,20 +1608,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
         (consent['consent_state'] == 'active' ||
             (!consent.containsKey('consent_state') && g1 is Map &&
                 g1['member'] == login.member && g1['seeded'] != true));
-    final connection = jsonDecode(raw);
-    if (!reconfirmationKeys(connection, {
-      'v', 'connection_id', 'dataset_key', 'writer_epoch',
-      'project_namespace', 'connection_secret',
-    }) || connection is! Map ||
-        connection['v'] != 1 ||
-        connection['connection_id'] is! String ||
-        connection['dataset_key'] is! String ||
-        connection['writer_epoch'] is! int ||
-        connection['project_namespace'] is! String ||
-        connection['connection_secret'] is! String ||
-        (connection['connection_secret'] as String).trim().isEmpty) {
-      return null;
-    }
+    final connection = parseStoredConnection(raw);
+    if (connection == null) return null;
     return (
       login: login, connectionId: connection['connection_id'] as String,
       dataset: connection['dataset_key'] as String,
@@ -3066,7 +3127,63 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// 세션이 바뀜(`auth_session_changed`), 계정 변경 줄이 바쁨. 확인은 줄을 잡은 뒤
   /// 전환을 시작하기 전([beforeBegin])에 하므로, 멈춰도 미완 전환이 남지 않는다.
   /// 세션이 이미 없으면 할 일이 없다.
-  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) async {
+  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) =>
+      _retireLocalSession(
+        (session) => probe.matches(session.userId, session.loginInstance),
+      );
+
+  /// Resume a confirmed reset locally. Pin the login instance as well as the
+  /// account so a login that wins the authentication transition is preserved.
+  Future<void> retireResetSession(
+    String account, {
+    required Future<bool> Function() cleanupIsCurrent,
+  }) async {
+    final session = await _readSessionStrict();
+    if (session == null || normalContributor(session.userId) != account) return;
+    // Installation can bind or adopt shared storage. It uses the ordinary
+    // sharing preparation policy, before the local retirement scope opens.
+    if (sessionTransitions == null) {
+      await AuthProductLifecycle.ensureInstalled();
+    }
+    await AuthControlSharing.withResetRetirement(
+      () async =>
+          _sameLogin(session, await _readSessionStrict()) &&
+          await cleanupIsCurrent(),
+      () => _retireLocalSession(
+        (current) => _sameLogin(session, current),
+        cleanupIsCurrent: cleanupIsCurrent,
+        resetAccount: account,
+      ),
+    );
+  }
+
+  /// Settle the confirmed unlink that led to a resumed local session reset.
+  /// The caller holds the session writer latch.
+  Future<void> finishResetUnlink(String account) async {
+    final raw = await _storage.read(key: kakaoUnlinkProbeKey);
+    if (raw == null) return;
+    final probe = KakaoUnlinkProbe._decode(raw);
+    if (probe == null ||
+        probe.stage != KakaoUnlinkStage.confirmed ||
+        normalContributor(probe.userId) != account) {
+      return;
+    }
+    final session = await _readSessionStrict();
+    if (session == null) {
+      if (raw == await _storage.read(key: kakaoUnlinkProbeKey)) {
+        await markKakaoUnlinkNotice(probe);
+      }
+    } else if (!probe.matches(session.userId, session.loginInstance) &&
+        raw == await _storage.read(key: kakaoUnlinkProbeKey)) {
+      await clearKakaoUnlinkProbe(probe);
+    }
+  }
+
+  Future<void> _retireLocalSession(
+    bool Function(_StoredSession) matches, {
+    Future<bool> Function()? cleanupIsCurrent,
+    String? resetAccount,
+  }) async {
     /// true: 저장 세션이 [probe] 의 것이다. false: 세션이 이미 없다.
     Future<bool> expected() async {
       if (await _loginBusy()) {
@@ -3074,7 +3191,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
       final current = await _readSessionStrict();
       if (current == null) return false;
-      if (!probe.matches(current.userId, current.loginInstance)) {
+      if (!matches(current) ||
+          (cleanupIsCurrent != null && !await cleanupIsCurrent())) {
         throw const AuthFenceWait('auth_session_changed');
       }
       return true;
@@ -3088,7 +3206,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
     if (!await expected()) return;
     await _changeSession(
-      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
+      AuthSessionChange(
+        AuthTransitionTarget.logout(),
+        explicitRecovery: true,
+        resetAccount: resetAccount,
+      ),
       () async {
         if (!await expected()) return;
         _accountIdentityRevision++;
@@ -3642,6 +3764,24 @@ enum KakaoUnlinkStage {
 /// 끊김 확인 칸의 내용. 한 세션(userId + loginInstance)에 묶인다.
 /// 토큰을 담으므로 로그·문자열로 내보내지 않는다(`toString` 을 두지 않는다).
 class KakaoUnlinkProbe {
+  static KakaoUnlinkStage readStoredStage(String raw) {
+    final value = jsonDecode(raw);
+    final probe = _decode(raw);
+    if (probe == null ||
+        value is! Map<String, Object?> ||
+        value['v'] is! int ||
+        value.keys.any((key) =>
+            !const {'v', 'user_id', 'login_instance', 'access_token', 'stage'}
+                .contains(key)) ||
+        (value.containsKey('login_instance') &&
+            (probe.loginInstance == null || probe.loginInstance!.isEmpty)) ||
+        (probe.stage != KakaoUnlinkStage.ask &&
+            value.containsKey('access_token'))) {
+      throw const FormatException('sharing_restart_unlink');
+    }
+    return probe.stage;
+  }
+
   const KakaoUnlinkProbe._({
     required this.userId,
     required this.loginInstance,

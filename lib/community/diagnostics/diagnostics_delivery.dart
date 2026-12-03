@@ -14,6 +14,84 @@ import '../community_store.dart' show newUuidV4;
 import '../v3/run_identity.dart'
     show healthAttemptIdFromCorr, v3CorrelationPrefsKey;
 
+const diagnosticsHealthPendingPrefix = 'diagnostics_health_pending:';
+String diagnosticsHealthPendingKey(String owner) => 'diagnostics_health_pending:$owner';
+
+Map<String, dynamic> parsePendingDiagnosticsHealth(String raw, String owner) {
+  final body = jsonDecode(raw);
+  const optional = {
+    'install_id', 'app_version', 'stage', 'result_code',
+    'work_available_count', 'last_work_at_client', 'next_work_at_client',
+    'app_standby_bucket', 'battery_restricted', 'attempt_id',
+    'client_reported_device',
+  };
+  bool nullableCode(Object? value) => value == null ||
+      value is String && RegExp(r'^[a-z0-9_]+$').hasMatch(value);
+  bool nullableText(Object? value) => value == null ||
+      value is String && value.isNotEmpty;
+  bool utc(Object? value) {
+    if (value is! String ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$')
+            .hasMatch(value)) {
+      return false;
+    }
+    return DateTime.tryParse(value)?.toIso8601String().startsWith(
+      value.substring(0, 19),
+    ) == true;
+  }
+  bool nullableTime(Object? value) => value == null || utc(value);
+  const required = {
+    'contract_version', 'kind', 'owner_user_id', 'report_id',
+    'observed_at_client',
+  };
+  if (body is! Map<String, dynamic> ||
+      body.keys.any((key) => !required.contains(key) && !optional.contains(key)) ||
+      body['contract_version'] is! int ||
+      body['contract_version'] != 1 ||
+      body['kind'] != 'health' ||
+      owner.isEmpty ||
+      body['owner_user_id'] != owner ||
+      body['report_id'] is! String ||
+      (body['report_id'] as String).isEmpty ||
+      !utc(body['observed_at_client']) ||
+      ![body['install_id'], body['app_version'], body['attempt_id']]
+          .every(nullableText) ||
+      (body.containsKey('stage') &&
+          !const {'health','bootstrap','work_log'}.contains(body['stage'])) ||
+      (body.containsKey('result_code') &&
+          (body['result_code'] == null || !nullableCode(body['result_code']))) ||
+      body['work_available_count'] != null ||
+      !nullableTime(body['last_work_at_client']) ||
+      !nullableTime(body['next_work_at_client']) ||
+      (body.containsKey('app_standby_bucket') &&
+          (body['app_standby_bucket'] == null ||
+          !nullableCode(body['app_standby_bucket']))) ||
+      (body['battery_restricted'] != null && body['battery_restricted'] is! bool)) {
+    throw const FormatException('diagnostics_health_pending');
+  }
+  if (body.containsKey('client_reported_device')) {
+    final device = body['client_reported_device'];
+    const limits = {'manufacturer': 80, 'model': 80, 'android_version': 32};
+    if (device is! Map ||
+        device.length != 5 ||
+        !device.keys.every({
+          ...limits.keys, 'sdk', 'security_patch_date',
+        }.contains) ||
+        limits.entries.any((rule) =>
+          !nullableText(device[rule.key]) ||
+          ((device[rule.key] as String?)?.runes.length ?? 0) > rule.value,
+        ) ||
+        (device['sdk'] != null &&
+            (device['sdk'] is! int || (device['sdk'] as int) <= 0)) ||
+        (device['security_patch_date'] != null &&
+            (device['security_patch_date'] is! String ||
+            !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(device['security_patch_date'] as String)))) {
+      throw const FormatException('diagnostics_health_device');
+    }
+  }
+  return body;
+}
+
 abstract class DiagnosticsQueue {
   Future<bool> claim(String owner, String lease);
   Future<void> release(String owner, String lease);

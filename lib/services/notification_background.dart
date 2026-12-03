@@ -84,7 +84,10 @@ Future<void> runNotificationBackground() async {
         (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false)) {
       return;
     }
-    final store = await CommunityStore.open();
+    final store = await openCommunityStoreAtBackgroundStartup(
+      openStore: CommunityStore.open,
+    );
+    if (store == null) return;
     if (standalone) {
       // 공유 상태 조립(백그라운드 단일 입구). 미연동이면 설치 없이 끝난다(206 요청 0).
       // 판정 실패·서버 장애는 비활성으로 추정하지 않는다 — 개인 수집은 아래에서

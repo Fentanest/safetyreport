@@ -10,16 +10,24 @@ import 'dart:math' show Random;
 import 'package:app_file_storage/app_file_storage.dart'
     show DatabaseStorage, TransferChannel;
 import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
+import '../services/app_storage_scope.dart';
 import '../services/control_bootstrap_inspection.dart';
 import '../services/sharing_restart_facts.dart';
 import '../services/sharing_restart_judge.dart';
 import '../services/sharing_restart_native.dart';
 import '../services/sharing_restart_request.dart';
+import '../services/shared_history_upload_obligations.dart';
 import '../services/transfer_family.g.dart';
 import '../services/transfer_intake.dart';
 import '../services/runner_legacy_transfer_evidence.dart';
 import '../services/transfer_intake_runner.dart';
+import '../services/transfer_owner_facts.dart';
+import 'installation_identity_port.dart';
 import 'community_store.dart' show communityStoreFileName;
 import 'diagnostics/runtime_diagnostics.dart';
 import 'sharing_restart_state.dart';
@@ -30,6 +38,8 @@ typedef RestartUnlinkProbe = Future<RestartUnlinkCheck> Function();
 final class SharingRestartService {
   SharingRestartService({
     SharingRestartNative? native,
+    SharedHistoryRestartChannel? sharedHistory,
+    Future<SharedUploadObligations> Function(String?)? readSharedUpload,
     SharingRestartRequestStore? requests,
     Future<SharingRestartFacts> Function()? readFacts,
     this.unlinkProbe,
@@ -38,6 +48,8 @@ final class SharingRestartService {
     bool? android,
     TransferDecision? Function()? startupDecision,
   }) : _native = native ?? ChannelSharingRestartNative(),
+       _sharedHistory = sharedHistory ?? SharedHistoryRestartChannel(),
+       _readSharedUpload = readSharedUpload,
        _requests = requests ?? SharingRestartRequestStore(),
        _readFactsOverride = readFacts,
        _newId = newId,
@@ -45,6 +57,7 @@ final class SharingRestartService {
            nowSec ??
            (() => DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000),
        _android = android ?? Platform.isAndroid,
+       _requiresStartupEvidence = startupDecision == null,
        _startupDecision =
            startupDecision ??
            (() => MainProcessTransferEvidence.outcome?.decision);
@@ -52,12 +65,15 @@ final class SharingRestartService {
   static final instance = SharingRestartService();
 
   final SharingRestartNative _native;
+  final SharedHistoryRestartChannel _sharedHistory;
+  final Future<SharedUploadObligations> Function(String?)? _readSharedUpload;
   final SharingRestartRequestStore _requests;
   final Future<SharingRestartFacts> Function()? _readFactsOverride;
   RestartUnlinkProbe? unlinkProbe;
   final String Function()? _newId;
   final int Function() _nowSec;
   final bool _android;
+  final bool _requiresStartupEvidence;
   final TransferDecision? Function() _startupDecision;
 
   /// 화면이 그리는 상태. null = 그릴 것 없음.
@@ -84,8 +100,9 @@ final class SharingRestartService {
   static CommunityRestartState? startupState(SharingRestartStep step) =>
       switch (step) {
         RestartStepNone() || RestartStepApplied() => null,
-        // 이제 정상: 멈춤 문구를 보이지 않는다.
-        RestartStepNotApplied(reason: null) => null,
+        // 연결 해제는 CommunityGate의 기존 안내가 맡는다.
+        RestartStepNotApplied(reason: null || SharingRestartRefusal.kakaoUnlinked) =>
+          null,
         RestartStepNotApplied(:final reason?) => CommunityRestartNotApplied(
           reason,
         ),
@@ -102,6 +119,91 @@ final class SharingRestartService {
   /// 다시 판정하지 않는다. 같은 때 두 번 불리면 하나로 묶는다.
   Future<void> evaluate() =>
       _evaluating ??= _evaluate().whenComplete(() => _evaluating = null);
+
+  static Future<SharedHistoryRestartEvidence> _readRestartEvidence(
+    SharedHistoryCapture capture,
+  ) async => readSharedHistoryRestartEvidence(
+    capture.snapshotPath,
+    const FlutterSecureStorage(
+      aOptions: appSecureStorageOptions,
+      iOptions: appIosSecureStorageOptions,
+    ),
+    captureRetryPath: capture.captureRetryPath,
+    prefs: await SharedPreferences.getInstance(),
+  );
+
+  /// Keep the existing offer, deletion, handling, and request states in their usual order.
+  Future<SharingSetupRestartOffer?> evaluateForSharingSetup() async {
+    if (!_android) return null;
+    await evaluate();
+    if (state.value != null) return null;
+    try {
+      return await _readSetupOffer(
+        (capture) async => SharingSetupRestartOffer(capture.sourceRef),
+      );
+    } on Exception {
+      _setupReadFailed('sharing_restart_setup_read_failed');
+      return null;
+    }
+  }
+
+  Future<T?> _readSetupOffer<T>(
+    Future<T?> Function(SharedHistoryCapture) use,
+  ) async {
+    final original = await _native.eligibility();
+    if (original is! NativeEligibilityNotEligible ||
+        !const {
+          SharingRestartRefusal.controlFamilyLost,
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        }.contains(original.reason)) {
+      return null;
+    }
+    if (_startupDecision() is! NotTransferred) return null;
+    if (_requiresStartupEvidence) {
+      final startup = MainProcessTransferEvidence.outcome;
+      final evidence = startup?.evidence;
+      if (startup?.failure != null ||
+          evidence == null ||
+          sharedHistoryTransferReadFailed(evidence)) {
+        _setupReadFailed('sharing_restart_setup_transfer_unreadable');
+        return null;
+      }
+    }
+    // The V4 obligation reader checks the saved unlink state without
+    // contacting the server or applying the unlink.
+    final facts = await _readFacts(strictSharedHistory: true);
+    if (sharedHistoryRestartBlock(facts) != null ||
+        facts.unlink == RestartUnlinkCheck.unknown) {
+      return null;
+    }
+    return _sharedHistory.withCapture((read) async {
+      if (read is SharedHistoryUnknown) {
+        _setupReadFailed('sharing_restart_setup_source_unreadable');
+      }
+      if (read is! SharedHistoryCapture) return null;
+      final override = _readSharedUpload;
+      final (
+        obligations: obligations,
+        unlinkNoticePending: unlinkNoticePending,
+      ) = override == null
+          ? await _readRestartEvidence(read)
+          : (
+              obligations: await override(read.snapshotPath),
+              unlinkNoticePending: false,
+            );
+      if (obligations == SharedUploadObligations.unknown) {
+        _setupReadFailed('sharing_restart_setup_obligations_unreadable');
+      }
+      if (unlinkNoticePending || obligations != SharedUploadObligations.idle) {
+        return null;
+      }
+      return use(read);
+    });
+  }
+
+  static void _setupReadFailed(String code) => RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.channel, RuntimeDiagStage.error, code: code,
+  );
 
   Future<void> _evaluate() async {
     loadStartup();
@@ -170,7 +272,7 @@ final class SharingRestartService {
     final offered = _offered;
     if (offered == null) return;
     try {
-      await _requests.write(
+      final installed = await _requests.installLegacy(
         SharingRestartRecord.requested(
           restartId: (_newId ?? _uuidV4)(),
           eligibility: offered.verdict,
@@ -178,6 +280,11 @@ final class SharingRestartService {
           requestedAtSec: _nowSec(),
         ),
       );
+      if (installed == InitialRestartInstall.unreadable) {
+        _offered = null;
+        state.value = const CommunityRestartRequestUnreadable();
+        return;
+      }
     } catch (error) {
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.channel,
@@ -191,6 +298,68 @@ final class SharingRestartService {
     }
     _offered = null;
     state.value = const CommunityRestartPendingRelaunch();
+  }
+
+  Future<void> confirmSharedHistory(
+    SharingSetupRestartOffer offer, {
+    required bool Function() current,
+  }) => _confirming ??= _confirmSharedHistory(
+    offer,
+    current,
+  ).whenComplete(() => _confirming = null);
+
+  Future<void> _confirmSharedHistory(
+    SharingSetupRestartOffer offer,
+    bool Function() current,
+  ) async {
+    if (!current()) return;
+    SharingRestartRecord? attempted;
+    try {
+      final old = await _requests.read();
+      if (!current()) return;
+      if (old is RestartRequestUnreadable) {
+        state.value = const CommunityRestartRequestUnreadable();
+        return;
+      }
+      if (old is RestartRequestPresent &&
+          old.record.state == SharingRestartRequestState.requested) {
+        state.value = const CommunityRestartPendingRelaunch();
+        return;
+      }
+      final confirmed = await _readSetupOffer((capture) async {
+        if (!current() ||
+            state.value != null ||
+            capture.sourceRef != offer.sourceRef) {
+          return false;
+        }
+        final record = attempted = SharingRestartRecord.requestedSharedHistory(
+          restartId: (_newId ?? _uuidV4)(),
+          sourceRef: capture.sourceRef,
+          requestedAtSec: _nowSec(),
+        );
+        return _sharedHistory.confirm(capture, record);
+      });
+      if (confirmed != true) return;
+      _offered = null;
+      state.value = const CommunityRestartPendingRelaunch();
+    } catch (_) {
+      final read = await _requests.read();
+      if (attempted != null &&
+          read is RestartRequestPresent &&
+          read.record.state == SharingRestartRequestState.requested &&
+          read.record.restartId == attempted!.restartId &&
+          read.record.sourceRef == attempted!.sourceRef) {
+        _offered = null;
+        state.value = const CommunityRestartPendingRelaunch();
+        return;
+      }
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_restart_request_write_failed',
+      );
+      state.value = const CommunityRestartConfirmFailed();
+    }
   }
 
   Future<RestartUnlinkCheck> _probeUnlink() async {
@@ -218,15 +387,21 @@ final class SharingRestartService {
     unlink: unlink,
   );
 
-  Future<SharingRestartFacts> _readFacts() async {
+  Future<SharingRestartFacts> _readFacts({bool strictSharedHistory = false}) async {
     final override = _readFactsOverride;
     if (override != null) return override();
     final decision =
         _startupDecision() ??
         const TransferUnresolved('startup evidence unavailable');
     final personal = await inspectTransferPersonalChange(snapshot: true);
-    final TransferEvidence? evidence;
+    TransferEvidence? evidence;
     try {
+      var keys = TransferRead.unreadable;
+      if (strictSharedHistory) {
+        keys = await TransferIntakeRunner.readSharedPrefsEvidence(
+          await SharedPreferences.getInstance(),
+        );
+      }
       // The OWNER reader verifies the source family and opens a private
       // snapshot. Even a read-only SQLite open of the original can create WAL.
       evidence = TransferEvidence.fromWire(
@@ -237,16 +412,32 @@ final class SharingRestartService {
           }),
         ),
         expectedSharedFiles: transferSharedFiles,
-        sharedPrefsKeys: TransferRead.unreadable,
+        sharedPrefsKeys: keys,
       );
+      if (strictSharedHistory && evidence != null) {
+        evidence = evidence.withOwnerFacts(
+          cRowMismatch: await cRowMismatchFrom(
+            evidence.creationReceipt,
+            installation: InstallationIdentityPort.inspectExisting,
+            creationRecord: () async => creationRecordRead(
+              p.join(await getDatabasesPath(), communityStoreFileName),
+            ),
+          ),
+          personalAccountChange: personal,
+        );
+      }
     } catch (_) {
       return _unreadableFacts(decision, personal);
     }
     if (evidence == null) return _unreadableFacts(decision, personal);
+    if (strictSharedHistory && sharedHistoryTransferReadFailed(evidence)) {
+      _setupReadFailed('sharing_restart_setup_transfer_unreadable');
+      return _unreadableFacts(decision, personal);
+    }
     return restartFactsAtStart(
       android: _android,
       evidence: evidence,
-      decision: decision,
+      decision: strictSharedHistory ? decideTransfer(evidence) : decision,
       personalChange: personal,
       communityFileKey: 'databases/$communityStoreFileName',
     );

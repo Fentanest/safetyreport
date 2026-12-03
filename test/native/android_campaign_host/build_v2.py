@@ -17,13 +17,15 @@ ROOT = Path(__file__).resolve().parents[3]
 OUT = Path(os.environ.get('CAMPAIGN_HOST_OUT', str(ROOT / '.agent-runs/control-v2-host')))
 OUT.mkdir(parents=True, exist_ok=True)
 manifest = json.loads(Path(__file__).with_name('toolchain.json').read_text())
+gradle_home = Path(os.environ.get('GRADLE_USER_HOME') or Path.home() / '.gradle').expanduser()
+gradle_cache = gradle_home / 'caches/modules-2/files-2.1'
 for name, item in manifest.items():
     if not name.endswith('.jar'):
         continue
     dest = OUT / name
     if not dest.exists():
         candidates = [ROOT / '.agent-runs/control-v2-host' / name, ROOT / '.agent-runs/control-capacity-v275' / name]
-        candidates.extend((Path.home() / '.gradle/caches/modules-2/files-2.1').glob('**/' + item['url'].rsplit('/', 1)[1]))
+        candidates.extend(gradle_cache.glob('**/' + item['url'].rsplit('/', 1)[1]))
         cached = next((p for p in candidates if p.is_file() and hashlib.sha256(p.read_bytes()).hexdigest() == item['sha256']), None)
         if cached:
             shutil.copyfile(cached, dest)

@@ -26,7 +26,10 @@ object OwnerTransferEvidence : OwnerTransferReader {
      * folder no key can be fixed: only a folder with no record family file at all is absent.
      */
     override fun creationRecordFamily(context: Context): TransferRead = try {
-        val scope = CreationScopeRecord.root(context)
+        // Resolve the OS-supplied root spelling, never the record directory
+        // below it. An absent child under a trusted alias is still absent.
+        val configured = CreationScopeRecord.root(context)
+        val scope = File(checkNotNull(configured.parentFile).canonicalFile, configured.name)
         when {
             StoragePaths.isLink(scope) -> TransferRead.UNREADABLE
             !scope.exists() -> TransferRead.ABSENT

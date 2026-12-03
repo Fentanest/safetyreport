@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'admission.dart' show AccountUploadControl;
+import 'admission.dart' show AccountUploadControl, ownershipUploadKey;
 
 /// D88 final contract (server 8ac117f6): authenticated own status v2.
 /// Closed DTOs; anything unknown or inconsistent is NOT an admission basis.
@@ -259,6 +259,46 @@ class OwnershipSnapshot {
   }
 
   String get compact => jsonEncode(toJson());
+}
+
+/// The initial empty snapshot for this database and account records no
+/// restrictions or reuploads. All three cache slots must agree.
+Set<String> initialOwnershipCacheKeys(
+  Map<String, String> meta,
+  String database,
+  String owner,
+) {
+  final key = ownershipUploadKey(database, owner);
+  final snapshotKey = '$key:snapshot';
+  final stampKey = '$key:snapshot_meta';
+  final rawControl = meta[key];
+  final rawSnapshot = meta[snapshotKey];
+  final rawStamp = meta[stampKey];
+  if (rawControl == null || rawSnapshot == null || rawStamp == null) {
+    return const {};
+  }
+  try {
+    final control = AccountUploadControl.parse(jsonDecode(rawControl));
+    final snapshot = OwnershipSnapshot.fromStored(
+      jsonDecode(rawSnapshot),
+      null,
+    );
+    final stamp = _closed(jsonDecode(rawStamp), {'at_ms', 'control'});
+    final at = stamp['at_ms'];
+    if (!control.blocked &&
+        control.revision == BigInt.zero &&
+        snapshot.revision == '0' &&
+        snapshot.exclusions.isEmpty &&
+        snapshot.reuploads.isEmpty &&
+        at is int &&
+        at >= 0 &&
+        stamp['control'] == '0') {
+      return {key, snapshotKey, stampKey};
+    }
+  } on FormatException {
+    // An invalid cache cannot establish that there is no ownership work.
+  }
+  return const {};
 }
 
 typedef OwnershipPageFetch =

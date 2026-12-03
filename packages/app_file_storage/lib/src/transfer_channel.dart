@@ -17,7 +17,14 @@ abstract final class TransferChannel {
   /// D274 user-confirmed sharing restart (design §5.2 I0-4).
   static const restartEligibility = 'transferRestartEligibility';
   static const restartClaim = 'transferRestartClaim';
+  static const restartConfirm = 'transferRestartConfirm';
   static const restartBegin = 'transferRestartBegin';
+  static const restartInspectHistory = 'transferRestartInspectHistory';
+  static const restartReleaseHistory = 'transferRestartReleaseHistory';
+  static const restartConfirmHistory = 'transferRestartConfirmHistory';
+  static const restartBeginHistory = 'transferRestartBeginHistory';
+  static const restartResumeHistory = 'transferRestartResumeHistory';
+  static const restartUpdateHistory = 'transferRestartUpdateHistory';
 
   /// Removes temporary community copies a dead process left (design v4.5); the local data wipe calls it.
   static const sweepTemporaryCopies = 'transferSweepTemporaryCopies';
@@ -42,13 +49,24 @@ abstract final class TransferChannel {
     manifestIncarnations: {},
   };
 
+  /// D251 V4 has its own typed request and source capture protocol.
+  static const Map<String, Set<String>> sharedHistoryArgumentKeys = {
+    restartConfirm: {'request'},
+    restartInspectHistory: {},
+    restartReleaseHistory: {'captureId'},
+    restartConfirmHistory: {'captureId', 'request'},
+    restartBeginHistory: {'id', 'captureId'},
+    restartResumeHistory: {'id'},
+    restartUpdateHistory: {'request'},
+  };
+
   /// The arguments for [method], checked against [argumentKeys]: an unknown method, a missing or an extra key is a
   /// programming error here, never a channel call the native side has to reject.
   static Map<String, Object?> arguments(
     String method, [
     Map<String, Object?> values = const {},
   ]) {
-    final keys = argumentKeys[method];
+    final keys = argumentKeys[method] ?? sharedHistoryArgumentKeys[method];
     if (keys == null) throw ArgumentError.value(method, 'method');
     final given = values.keys.toSet();
     if (given.length != keys.length || !given.containsAll(keys)) {

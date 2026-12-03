@@ -1,0 +1,5 @@
+{
+  "community_session_v1": "{\"v\":1,\"access_token\":\"acc-1\",\"refresh_token\":\"ref-1\",\"expires_at\":1893459600,\"user_id\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"login_instance\":\"e35e9500-bfd7-4254-aa48-2a9025bda3b5\",\"display_name\":\"fixture\",\"has_email\":true,\"connected_at\":\"2030-01-01T00:00:00.000Z\",\"state\":\"active\",\"kakao_id\":\"920001\"}",
+  "community_connection_v1": "{\"v\":1,\"connection_id\":\"c64ef7f1-9ad3-4cb4-9c34-ff92339aa629\",\"connection_secret\":\"fk93HtpntSbi7ZNSDnzmoRQYZN5-P3teMUi48JjFtN4\",\"dataset_key\":\"f632247bd41998932633854a6652c4851eaf7800cedd81906de5d59e77133879\",\"project_namespace\":\"e1ba2cf93e0543a5\",\"writer_epoch\":7}",
+  "community_consumed_callback_v1": "73587053a3052a6a41eda44d44a5d0781f7a16fa7f06e62b7b279acfb94c8cff"
+}

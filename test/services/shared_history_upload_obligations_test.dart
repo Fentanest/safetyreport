@@ -1,0 +1,190 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/services/shared_history_upload_obligations.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+const _secure = FlutterSecureStorage();
+const _event = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const _time = '2026-12-02T00:00:00.000Z';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  late CommunityStore store;
+  late String path;
+
+  setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final dir = await Directory.systemTemp.createTemp('history-obligations');
+    path = '${dir.path}/community.db';
+    store = await CommunityStore.open(
+      path: path,
+      scopeRoot: '${dir.path}/scope',
+      factory: databaseFactoryFfi,
+    );
+    addTearDown(() async {
+      await store.db.close();
+      await dir.delete(recursive: true);
+    });
+  });
+
+  Future<SharedUploadObligations> read() =>
+      readSharedUploadObligations(path, _secure);
+
+  test('a valid store with absent lazy tables is idle', () async {
+    expect(await read(), SharedUploadObligations.idle);
+  });
+
+  test('a queued full-sync job alone is still an obligation', () async {
+    final ref = 'd' * 64;
+    await store.setMeta(
+      'share_full_sync:v1:$ref',
+      jsonEncode({
+        'scope': ref,
+        'generation': 0,
+        'paused': false,
+        'collection_complete': false,
+        'phase': 'queued',
+        'updated_at': _time,
+      }),
+    );
+    expect(await read(), SharedUploadObligations.outstanding);
+  });
+
+  for (final state in ['blocked', 'dead_letter']) {
+    test('$state requires the original terminal evidence', () async {
+      await store.raiseRevisionFloor(1);
+      await store.db.insert('source_journal', {
+        'event_id': _event,
+        'project_namespace': 'fixture',
+        'local_dataset_id': 'fixture-dataset',
+        'source_report_id': 'fixture-report',
+        'source_revision': 1,
+        'event_type': 'report',
+        'captured_at': _time,
+        'capture_trigger': 'fixture',
+        'schema_version': 1,
+        'parser_version': '1',
+        'payload_json': '{}',
+        'payload_sha256': 'c' * 64,
+        'eligible': 1,
+        'personal_save_state': 'saved',
+      });
+      await store.db.insert('outbox', {
+        'event_id': _event,
+        'state': state,
+        'enqueued_at': _time,
+        'enqueued_trigger': 'fixture',
+      });
+      expect(await read(), SharedUploadObligations.outstanding);
+      await store.db.update('source_journal', {
+        'ack_status': 'accepted',
+        'receipt_id': _event,
+        'acked_at': _time,
+        'projection_status': 'published',
+      });
+      expect(await read(), SharedUploadObligations.idle);
+    });
+  }
+
+  test(
+    'unknown schemas, damaged JSON and due-only rows cannot be called idle',
+    () async {
+      await store.db.execute('CREATE TABLE future_writer(wire TEXT)');
+      await store.db.insert('future_writer', {'wire': 'unknown'});
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.db.execute('DROP TABLE future_writer');
+      await store.db.execute(
+        'CREATE TABLE v3_client_state(scope TEXT NOT NULL,key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': 'fixture-scope-a',
+        'key': 'receipt_due:$_event',
+        'value': '{"ms":1}',
+      });
+      await store.db.insert('v3_client_state', {
+        'scope': 'fixture-scope-b',
+        'key': 'receipt:$_event',
+        'value': '{',
+      });
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.db.delete(
+        'v3_client_state',
+        where: 'scope=?',
+        whereArgs: ['fixture-scope-b'],
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    },
+  );
+
+  test(
+    'pending secure request is an obligation even without a shared database',
+    () async {
+      FlutterSecureStorage.setMockInitialValues({
+        'community_v3_attestation_pending': jsonEncode({
+          'scope': 'a' * 64,
+          'value': {
+            'request': {
+              'protocol': 3,
+              'request_id': _event,
+              'attempt_id': _event,
+              'challenge_id': _event,
+              'provider': 'play_integrity',
+              'integrity_token': 'fixture',
+              'client_reported_device': {
+                'manufacturer': null,
+                'model': null,
+                'android_release': '15',
+                'sdk': 35,
+                'security_patch': null,
+              },
+            },
+            'nonce': {
+              'protocol': 3,
+              'challenge_id': _event,
+              'nonce': 'fixture',
+              'request_hash': 'a' * 43,
+              'expires_at': _time,
+              'key_id': _event,
+              'key_fingerprint': 'a' * 64,
+            },
+          },
+        }),
+      });
+      expect(
+        await readSharedUploadObligations(null, _secure),
+        SharedUploadObligations.outstanding,
+      );
+      FlutterSecureStorage.setMockInitialValues({
+        'community_v3_attestation_pending': jsonEncode({
+          'scope': 'fixture-scope',
+          'value': {
+            'request': {'challenge_id': _event},
+            'nonce': {
+              'protocol': 3,
+              'challenge_id': _event,
+              'request_hash': 'a' * 43,
+              'key_fingerprint': 'a' * 64,
+            },
+          },
+        }),
+      });
+      expect(
+        await readSharedUploadObligations(null, _secure),
+        SharedUploadObligations.unknown,
+      );
+      FlutterSecureStorage.setMockInitialValues({
+        'community_v3_attestation_pending': '{',
+      });
+      expect(
+        await readSharedUploadObligations(null, _secure),
+        SharedUploadObligations.unknown,
+      );
+    },
+  );
+}

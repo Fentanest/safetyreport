@@ -3,6 +3,47 @@ import 'package:flutter/material.dart';
 import '../community/sharing_recovery_texts.dart';
 import '../community/sharing_restart_state.dart';
 
+class SharingSetupRestartNotice extends StatelessWidget {
+  const SharingSetupRestartNotice({super.key, required this.onPressed});
+
+  final VoidCallback? onPressed;
+
+  static const proposal =
+      '이 휴대폰에 남은 기록으로는 공유를 이어갈 수 없어요. 휴대폰에 저장한 신고는 그대로 두고 공유를 새로 시작할 수 있어요.';
+  static const confirmation =
+      '공유를 새로 시작할까요? 예전 공유 기록은 따로 보관해요. 휴대폰에 저장한 신고와 사진, 메모는 그대로예요. 다음에 앱을 열면 카카오로 다시 로그인하고 공유할 기기를 확인해 주세요. 다른 휴대폰에서 공유 중이면 이 휴대폰으로 옮길지 다시 물어봐요.';
+
+  static Future<bool?> ask(BuildContext context) => showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      content: const Text(confirmation),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(false),
+          child: const Text('취소'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(dialogContext).pop(true),
+          child: const Text('새로 시작'),
+        ),
+      ],
+    ),
+  );
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      const Text(proposal),
+      FilledButton(
+        key: const Key('sharingSetupRestart'),
+        onPressed: onPressed,
+        child: const Text('공유 새로 시작'),
+      ),
+    ],
+  );
+}
+
 /// 멈춘 공유 화면의 "공유 새로 시작" 안내 (D274-F2).
 ///
 /// 판정은 하지 않는다. R2가 정한 [state]를 받아 승인된 글과 버튼만 그린다.

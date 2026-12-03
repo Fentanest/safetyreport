@@ -8,6 +8,7 @@ class AuthSessionChange {
     this.explicitRecovery = false,
     this.beforeLegacyBegin,
     this.reconfirmation,
+    this.resetAccount,
   }) : operationId = operationId ?? newUuidV4();
   final AuthTransitionTarget target;
   final String operationId;
@@ -16,6 +17,9 @@ class AuthSessionChange {
   /// Only startup migration uses the expected-absent CAS and this in-latch check.
   final Future<bool> Function()? beforeLegacyBegin;
   final ReconfirmationExecution? reconfirmation;
+  // A resumed reset can retire its login while another account still owns
+  // the stored sharing context.
+  final String? resetAccount;
   AuthTransitionRequest? _prepared;
 }
 
@@ -78,6 +82,11 @@ class ControllerSessionTransitions implements AuthSessionTransitions {
           if (approved != null && change.beforeLegacyBegin != null) {
             await approved.requireOriginalContext(tx);
           } else {
+            final resetAccount = change.resetAccount;
+            if (resetAccount != null) {
+              final context = await controller.fence.store.context(tx);
+              if (context?['contributor_fingerprint'] != resetAccount) return;
+            }
             await controller.fence.store.deactivateContext(
               'auth_identity_transition', executor: tx,
             );

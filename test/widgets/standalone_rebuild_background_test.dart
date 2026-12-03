@@ -316,9 +316,8 @@ void main() {
               key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
           final image = await boundary.toImage(pixelRatio: 2);
           final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
-          await File(
-            '${Directory.systemTemp.path}/rebuild-card-$name.png',
-          ).writeAsBytes(bytes!.buffer.asUint8List());
+          // PNG 바이트 생성까지 검증하고 파일은 남기지 않는다(이슈 94: TMPDIR 누수 제거).
+          expect(bytes!.buffer.asUint8List(), isNotEmpty);
           image.dispose();
         });
 

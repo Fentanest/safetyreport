@@ -5,9 +5,14 @@
 // 응답은 엄격히 판독한다: 키가 어긋나거나 모르는 값이면 "알 수 없음"으로 다루고, 다른 값으로 바꾸지 않는다.
 // O2가 OWNER `TransferChannel.argumentKeys`에 같은 표를 넣으면 [SharingRestartChannelNames.argumentKeys]와
 // 같아야 한다(시험이 두 표를 비교한다 — 통합 때).
+import 'dart:convert';
+
+import 'package:app_file_storage/app_file_storage.dart'
+    show DatabaseStorage, TransferChannel;
 import 'package:flutter/services.dart';
 
 import '../community/sharing_restart_state.dart';
+import 'sharing_restart_request.dart';
 
 abstract final class SharingRestartChannelNames {
   static const eligibility = 'transferRestartEligibility';
@@ -139,6 +144,179 @@ final class NativeEligibilityNotEligible extends NativeRestartEligibility {
 final class NativeEligibilityUnreadable extends NativeRestartEligibility {
   const NativeEligibilityUnreadable(this.reason);
   final SharingRestartRefusal reason;
+}
+
+enum SharedHistoryEvidenceKind { noPlan, plannedNone }
+
+sealed class NativeSharedHistoryRead {
+  const NativeSharedHistoryRead();
+
+  static NativeSharedHistoryRead fromWire(Object? value) {
+    if (value is! Map) return const SharedHistoryUnknown();
+    final original = NativeRestartEligibility.fromWire(value['original']);
+    final status = value['status'];
+    if (status == 'not_applicable' &&
+        value.length == 2 &&
+        original is! NativeEligibilityUnreadable) {
+      return SharedHistoryNotApplicable(original);
+    }
+    if (status == 'outstanding' &&
+        value.length == 2 &&
+        original is NativeEligibilityNotEligible &&
+        const {
+          SharingRestartRefusal.controlFamilyLost,
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        }.contains(original.reason)) {
+      return const SharedHistoryOutstanding();
+    }
+    if (status != 'absent_family' ||
+        value.length != 7 ||
+        !value.containsKey('snapshotPath') ||
+        !value.containsKey('captureRetryPath') ||
+        original is! NativeEligibilityNotEligible ||
+        !const {
+          SharingRestartRefusal.controlFamilyLost,
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        }.contains(original.reason)) {
+      return const SharedHistoryUnknown();
+    }
+    final kind = switch (value['kind']) {
+      'no_plan' => SharedHistoryEvidenceKind.noPlan,
+      'planned_none' => SharedHistoryEvidenceKind.plannedNone,
+      _ => null,
+    };
+    final ref = value['sourceRef'];
+    final id = value['captureId'];
+    final path = value['snapshotPath'];
+    final retry = value['captureRetryPath'];
+    if (kind == null ||
+        !SharingRestartRecord.validSourceRef(ref) ||
+        id is! String ||
+        !_uuid.hasMatch(id) ||
+        !allowedCopy(path, id, 'community.db') ||
+        !allowedCopy(retry, id, 'community_capture_retry.json')) {
+      return const SharedHistoryUnknown();
+    }
+    if ((kind == SharedHistoryEvidenceKind.noPlan) !=
+        (original.reason == SharingRestartRefusal.controlFamilyLost)) {
+      return const SharedHistoryUnknown();
+    }
+    return SharedHistoryCapture(
+      kind: kind,
+      sourceRef: ref as String,
+      captureId: id,
+      snapshotPath: path as String?,
+      captureRetryPath: retry as String?,
+    );
+  }
+
+  static bool allowedCopy(Object? path, String id, String name) =>
+      path == null ||
+      path is String &&
+          path.startsWith('/') &&
+          path.endsWith('/sharing-restart-reads/$id/$name');
+}
+
+final class SharedHistoryNotApplicable extends NativeSharedHistoryRead {
+  const SharedHistoryNotApplicable(this.original);
+  final NativeRestartEligibility original;
+}
+
+final class SharedHistoryUnknown extends NativeSharedHistoryRead {
+  const SharedHistoryUnknown();
+}
+
+final class SharedHistoryOutstanding extends NativeSharedHistoryRead {
+  const SharedHistoryOutstanding();
+}
+
+final class SharedHistoryCapture extends NativeSharedHistoryRead {
+  const SharedHistoryCapture({
+    required this.kind,
+    required this.sourceRef,
+    required this.captureId,
+    required this.snapshotPath,
+    this.captureRetryPath,
+  });
+  final SharedHistoryEvidenceKind kind;
+  final String sourceRef;
+  final String captureId;
+  final String? snapshotPath;
+  final String? captureRetryPath;
+}
+
+enum SharedHistoryBegin { started, sourceChanged, outstanding }
+
+enum SharedHistoryManifestState { moving, keysRecorded, complete }
+
+/// The extra calls are confined to the setup screen and the v2 startup route.
+class SharedHistoryRestartChannel {
+  SharedHistoryRestartChannel({MethodChannel? channel})
+    : _channel = channel ?? DatabaseStorage.channel;
+  final MethodChannel _channel;
+
+  Future<Object?> _call(
+    String method, [
+    Map<String, Object?> args = const {},
+  ]) => _channel.invokeMethod<Object?>(
+    method,
+    TransferChannel.arguments(method, args),
+  );
+
+  Future<T> withCapture<T>(
+    Future<T> Function(NativeSharedHistoryRead) read,
+  ) async {
+    final evidence = NativeSharedHistoryRead.fromWire(
+      await _call(TransferChannel.restartInspectHistory),
+    );
+    try {
+      return await read(evidence);
+    } finally {
+      if (evidence is SharedHistoryCapture) {
+        await _call(TransferChannel.restartReleaseHistory, {
+          'captureId': evidence.captureId,
+        });
+      }
+    }
+  }
+
+  Future<bool> confirm(
+    SharedHistoryCapture capture,
+    SharingRestartRecord request,
+  ) async => switch (await _call(TransferChannel.restartConfirmHistory, {
+    'captureId': capture.captureId,
+    'request': jsonEncode(request.toWire()),
+  })) {
+    true => true,
+    false => false,
+    _ => throw const FormatException('restart_history_confirmation'),
+  };
+
+  Future<SharedHistoryBegin> begin(
+    String id,
+    SharedHistoryCapture capture,
+  ) async => switch (await _call(TransferChannel.restartBeginHistory, {
+    'id': id,
+    'captureId': capture.captureId,
+  })) {
+    'started' => SharedHistoryBegin.started,
+    'source_changed' => SharedHistoryBegin.sourceChanged,
+    'outstanding' => SharedHistoryBegin.outstanding,
+    _ => throw const FormatException('restart_history_begin'),
+  };
+
+  Future<SharedHistoryManifestState> resume(String id) async =>
+      switch (await _call(TransferChannel.restartResumeHistory, {'id': id})) {
+        'moving' => SharedHistoryManifestState.moving,
+        'keysRecorded' => SharedHistoryManifestState.keysRecorded,
+        'complete' => SharedHistoryManifestState.complete,
+        _ => throw const FormatException('restart_history_manifest'),
+      };
+
+  Future<void> update(SharingRestartRecord request) async => _call(
+    TransferChannel.restartUpdateHistory,
+    {'request': jsonEncode(request.toWire())},
+  );
 }
 
 /// claim이 거절됐다(이 프로세스가 이미 제어를 썼다). 결함 신호다.
