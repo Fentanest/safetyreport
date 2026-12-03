@@ -1606,6 +1606,13 @@ void main() {
   });
 
   testWidgets('첫 진입 맞춘 카메라 타일이 회색으로 고착되지 않는다', (tester) async {
+    // 타일 PNG의 디코딩을 끝낸 뒤 지도를 띄워 앞 테스트의 이미지 캐시에 의존하지 않는다.
+    await tester.pumpWidget(const SizedBox.shrink());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(
+      () => precacheImage(MemoryImage(_transparentPng), context),
+    );
+
     final base = _payload();
     final cluster = ReportMapPoint(
       isCluster: true,
