@@ -45,8 +45,11 @@ if [[ $# != 0 ]]; then
     exit 2
 fi
 
+# Preserve the shared packaging contract. This offline APK has no Kakao
+# callbacks and must never take a real application key from the environment.
 SR_B18_BUILD=1 SR_TEST_APPLICATION_ID="$package" "$FLUTTER_BIN" build apk \
-    --debug --flavor b18 --target "$target" --target-platform android-arm64
+    --debug --flavor b18 --target "$target" --target-platform android-arm64 \
+    --dart-define=KAKAO_NATIVE_APP_KEY=b18gate
 apk=build/app/outputs/flutter-apk/app-b18-debug.apk
 python3 tool/check_b18_artifact.py --fixture "$apk"
 signing=$(android_signing_cert apk "$apk")

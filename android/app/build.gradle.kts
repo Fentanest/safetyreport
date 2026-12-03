@@ -120,7 +120,7 @@ android {
                     generateSequence<Class<*>>(task.javaClass) { it.superclass }
                         .any { it.name in appPackagingTypes }
             }
-            if (packaging && !b18Requested && kakaoNativeAppKey.isEmpty()) {
+            if (packaging && kakaoNativeAppKey.isEmpty()) {
                 throw GradleException(
                     "KAKAO_NATIVE_APP_KEY dart-define이 비어 있어 Android 패키징을 중단합니다. " +
                         "직접 카카오 로그인에 필요한 네이티브 앱 키를 --dart-define=KAKAO_NATIVE_APP_KEY=… 로 넘겨 주세요 " +
