@@ -280,8 +280,38 @@ class MapOsmAttribution extends StatelessWidget {
   }
 }
 
+/// 지도 위에 직접 그리는 짧은 안내 문구. 타일·마커 이름표와 겹쳐도 읽히도록
+/// 기존 오버레이와 같은 재질(반투명 표면·테두리·둥근 모서리)을 쓴다.
+class MapOverlayNotice extends StatelessWidget {
+  const MapOverlayNotice({super.key, required this.text, this.textAlign = TextAlign.end});
+
+  final String text;
+  final TextAlign textAlign;
+
+  @override
+  Widget build(BuildContext context) {
+    final sr = context.sr;
+    return Material(
+      color: sr.surface.withValues(alpha: 0.96),
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(SrRadius.lg),
+        side: BorderSide(color: sr.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Text(
+          text,
+          textAlign: textAlign,
+          style: TextStyle(fontSize: 12, color: sr.textPrimary, height: 1.3),
+        ),
+      ),
+    );
+  }
+}
+
 /// 신고 지도 오른쪽 위의 '지도에 자료 공유하기' 버튼. 공유를 선택하지 않은 폰에만 보인다.
-/// 같은 재질(반투명 표면·테두리·둥근 모서리, 높이 44). [compact] 면 아이콘만 둥글게 보인다.
+/// 같은 재질(반투명 표면·테두리·둥근 모서리, 높이 44). [compact] 면 짧은 라벨('자료 공유하기')의 알약형으로 보인다.
 class MapShareSetupButton extends StatelessWidget {
   const MapShareSetupButton({
     super.key,
@@ -310,46 +340,39 @@ class MapShareSetupButton extends StatelessWidget {
         excludeSemantics: true,
         child: Material(
           color: sr.surface.withValues(alpha: 0.96),
-          shape: compact
-              ? CircleBorder(side: BorderSide(color: sr.border))
-              : RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(999),
-                  side: BorderSide(color: sr.border),
-                ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(999),
+            side: BorderSide(color: sr.border),
+          ),
           clipBehavior: Clip.antiAlias,
           child: InkWell(
             key: const ValueKey('map-share-setup-button'),
             onTap: onPressed,
             child: ConstrainedBox(
               constraints: const BoxConstraints(minHeight: 44, minWidth: 44),
-              child: compact
-                  ? Center(
-                      widthFactor: 1,
-                      heightFactor: 1,
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: icon,
-                      ),
-                    )
-                  : Padding(
-                      padding: const EdgeInsets.fromLTRB(8, 0, 12, 0),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          icon,
-                          const SizedBox(width: 8),
-                          Text(
-                            '지도에 자료 공유하기',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w700,
-                              color: sr.textPrimary,
-                              height: 1.2,
-                            ),
-                          ),
-                        ],
+              child: Padding(
+                padding: compact
+                    ? const EdgeInsets.fromLTRB(6, 4, 10, 4)
+                    : const EdgeInsets.fromLTRB(8, 4, 12, 4),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    icon,
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        compact ? '자료 공유하기' : '지도에 자료 공유하기',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: sr.textPrimary,
+                          height: 1.2,
+                        ),
                       ),
                     ),
+                  ],
+                ),
+              ),
             ),
           ),
         ),

@@ -1041,7 +1041,10 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 style: const TextStyle(fontSize: 14, height: 1.45),
               ),
               const SizedBox(height: 16),
-              _buildCommunityEntry(compactCommunityButton),
+              _buildCommunityEntry(
+                compactCommunityButton,
+                crossAxisAlignment: CrossAxisAlignment.center,
+              ),
             ],
           ),
         ),
@@ -1301,7 +1304,10 @@ class _ReportMapScreenState extends State<ReportMapScreen>
 
   /// Reading the community map and sending from this phone have separate
   /// entry points. Opening the tab starts neither setup nor a server check.
-  Widget _buildCommunityEntry(bool compact) {
+  Widget _buildCommunityEntry(
+    bool compact, {
+    CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.end,
+  }) {
     final gate = context.read<CommunityGate?>();
     return DeviceSharingStatusBuilder(
       gate: gate,
@@ -1312,7 +1318,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           key: _reconfirmationCardKey,
           fallback: Column(
             mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.end,
+            crossAxisAlignment: crossAxisAlignment,
             children: [
               if (gate?.canEnter == true)
                 MapCommunityMapButton(
@@ -1322,9 +1328,17 @@ class _ReportMapScreenState extends State<ReportMapScreen>
               if (!sharing.canEnter) ...[
                 if (gate?.canEnter == true) const SizedBox(height: 4),
                 if (unavailable)
-                  TextButton(
-                    onPressed: _openSharingSetup,
-                    child: const Text('공유 설정으로 이동'),
+                  Material(
+                    color: context.sr.surface.withValues(alpha: 0.96),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      side: BorderSide(color: context.sr.border),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: TextButton(
+                      onPressed: _openSharingSetup,
+                      child: const Text('공유 설정으로 이동'),
+                    ),
                   )
                 else if (!checking)
                   MapShareSetupButton(
@@ -1332,8 +1346,8 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     onPressed: _openSharingSetup,
                   ),
                 const SizedBox(height: 4),
-                Text(
-                  checking
+                MapOverlayNotice(
+                  text: checking
                       ? '이 휴대폰의 공유 상태를 확인하고 있어요.'
                       : unavailable
                       ? '이 휴대폰의 공유 준비를 마치지 못했어요.'
@@ -1342,11 +1356,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       : sharing.state == 'kakao_reauth_required'
                       ? '공유하려면 다시 로그인해 주세요.'
                       : '공유하지 않아도 앱을 계속 쓸 수 있어요.',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: context.sr.textSecondary,
-                    height: 1.3,
-                  ),
+                  textAlign: crossAxisAlignment == CrossAxisAlignment.center
+                      ? TextAlign.center
+                      : TextAlign.end,
                 ),
               ],
             ],

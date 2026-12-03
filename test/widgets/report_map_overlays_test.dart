@@ -249,4 +249,84 @@ void main() {
     );
     expect(errors, isEmpty, reason: describeErrors(errors));
   });
+
+  for (final brightness in Brightness.values) {
+    testWidgets('공유 안내 문구 표면 대비·좁은 폭 넘침 없음 (${brightness.name})', (
+      tester,
+    ) async {
+      const notice = '공유하지 않아도 앱을 계속 쓸 수 있어요.';
+      final errors = await pumpThemed(
+        tester,
+        const Align(
+          alignment: Alignment.topRight,
+          child: MapOverlayNotice(text: notice),
+        ),
+        brightness: brightness,
+        textScale: 2.0,
+        width: 260,
+      );
+      expect(errors, isEmpty, reason: describeErrors(errors));
+      expect(
+        find.descendant(
+          of: find.byType(MapOverlayNotice),
+          matching: find.text(notice),
+        ),
+        findsOneWidget,
+      );
+      final sr = brightness == Brightness.dark
+          ? SrColors.dark
+          : SrColors.light;
+      expect(
+        contrastRatio(
+          _textColor(tester, notice),
+          sr.surface.withValues(alpha: 0.96),
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+    });
+
+    testWidgets('좁은 화면 공유 버튼은 짧은 라벨 알약형이다 (${brightness.name})', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      final errors = await pumpThemed(
+        tester,
+        Align(
+          alignment: Alignment.topRight,
+          child: MapShareSetupButton(compact: true, onPressed: () {}),
+        ),
+        brightness: brightness,
+        textScale: 2.0,
+        width: 260,
+      );
+      expect(errors, isEmpty, reason: describeErrors(errors));
+      // 아이콘만이 아니라 짧은 라벨을 함께 보인다.
+      expect(find.text('자료 공유하기'), findsOneWidget);
+      expect(
+        tester
+            .widget<Material>(find.ancestor(
+              of: find.byKey(const ValueKey('map-share-setup-button')),
+              matching: find.byType(Material),
+            ).first)
+            .shape,
+        isA<RoundedRectangleBorder>(),
+      );
+      expect(find.bySemanticsLabel('지도에 자료 공유하기'), findsOneWidget);
+      expect(
+        tester.getSize(find.byKey(const ValueKey('map-share-setup-button'))).height,
+        greaterThanOrEqualTo(44),
+      );
+      final sr = brightness == Brightness.dark
+          ? SrColors.dark
+          : SrColors.light;
+      expect(
+        contrastRatio(
+          _textColor(tester, '자료 공유하기'),
+          sr.surface.withValues(alpha: 0.96),
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      semantics.dispose();
+    });
+  }
 }

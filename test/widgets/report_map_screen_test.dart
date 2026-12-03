@@ -1688,4 +1688,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final brightness in Brightness.values) {
+    for (final scale in [1.3, 2.0]) {
+      testWidgets('좁은 화면 공유 안내는 표면 위·겹침 없이·짧은 라벨로 보인다 ${brightness.name}-$scale', (
+        tester,
+      ) async {
+        const notice = '공유하지 않아도 앱을 계속 쓸 수 있어요.';
+        final h = _Harness(sharingActive: false);
+        h.brightness.value = brightness;
+        await h.pump(
+          tester,
+          size: const Size(360, 800),
+          textScale: scale,
+        );
+        await tester.pump(const Duration(seconds: 1));
+        await h.settle(tester);
+        expect(tester.takeException(), isNull);
+
+        // 안내 문구는 표면(MapOverlayNotice) 안에 그려진다.
+        expect(
+          find.descendant(
+            of: find.byType(MapOverlayNotice),
+            matching: find.text(notice),
+          ),
+          findsOneWidget,
+        );
+        final noticeMaterial = tester.widget<Material>(
+          find
+              .ancestor(
+                of: find.byType(MapOverlayNotice),
+                matching: find.byType(Material),
+              )
+              .first,
+        );
+        expect(noticeMaterial.color, isNotNull);
+        expect(noticeMaterial.color!.a, greaterThan(0.9));
+
+        // 범례·안내·공유 버튼이 서로 겹치지 않는다.
+        final legendRect = tester.getRect(find.byType(MapFineRateLegend));
+        final noticeRect = tester.getRect(find.byType(MapOverlayNotice));
+        final shareRect = tester.getRect(
+          find.byKey(const ValueKey('map-share-setup-button')),
+        );
+        expect(legendRect.overlaps(noticeRect), isFalse);
+        expect(legendRect.overlaps(shareRect), isFalse);
+        expect(noticeRect.overlaps(shareRect), isFalse);
+
+        // 좁은 화면(compact)에서도 짧은 라벨이 보이고 탭하면 공유 설정이 열린다.
+        expect(find.text('자료 공유하기'), findsOneWidget);
+        await tester.tap(find.byKey(const ValueKey('map-share-setup-button')));
+        await h.settle(tester);
+        expect(find.byType(SharingSetupScreen), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
 }
