@@ -64,6 +64,7 @@ enum RuntimeDiagEvent {
   uploadJoin,
   uploadRun,
   reconfirmation,
+  rebuildDetail,
 }
 
 enum SharingStatusCheck {
@@ -665,6 +666,7 @@ class RuntimeDiagnostics {
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',
     'personal_save_mark_failed',
+    'rebuild_detail_retry_limit',
     'upload_pause_unreadable',
     'upload_pause_malformed',
     'community_recovery_gate_store_present',

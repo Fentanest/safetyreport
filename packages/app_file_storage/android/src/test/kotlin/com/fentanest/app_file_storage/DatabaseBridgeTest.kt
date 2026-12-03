@@ -160,6 +160,75 @@ class DatabaseBridgeTest {
         }
     }
 
+    @Test fun detachedBackupExchangeCanBeReclaimedAfterItsBorrowedHandleCloses() {
+        val app = RuntimeEnvironment.getApplication()
+        val dest = File(app.getDatabasePath("standalone_reports.db").parentFile, "backups/pre-rebuild-run-reclaim.db")
+        val old = "old-backup-engine"
+        val next = "new-backup-engine"
+        fun call(owner: String, method: String, args: Map<String, Any>) = DatabaseBridge.call(app, method, args, owner)
+        fun release(owner: String, token: String) = call(owner, "dbRelease", mapOf("token" to token))
+        val path = mapOf("path" to dest.path)
+        val host = "aabbccdd"
+        DatabaseBridge.attach(old)
+        DatabaseBridge.attach(next)
+        val drain = call(old, "dbDrain", path) as String
+        val exchange = call(old, "dbExchange", mapOf("token" to drain)) as String
+        val borrowed = call(old, "dbBorrow", mapOf("token" to exchange, "hostId" to host, "reservation" to 7)) as String
+        call(old, "dbTag", mapOf("token" to borrowed, "hostId" to host, "sqliteId" to 5))
+        var leaseOwner = old
+        var borrowedReleased = false
+        try {
+            assertEquals(3, DatabaseBridge.detach(old))
+            assertThrows(DatabaseCoordinator.Busy::class.java) { call(next, "dbDrain", path) }
+            assertNull(call(next, "dbReclaimResult", path))
+            val claim = call(next, "dbReclaimClaim", path) as Map<*, *>
+            val claimId = claim["claimId"] as String
+            try {
+                assertEquals(1, (call(next, "dbDetachedOwners", path) as List<*>).size)
+                val operation = path + mapOf("claimId" to claimId, "owner" to old)
+                assertThrows(IllegalStateException::class.java) { call(next, "dbExchangeAdopt", operation) }
+                assertEquals(0, call(next, "dbReclaimFinish", operation + mapOf("hostId" to "eeff0011", "closedIds" to listOf(5))))
+                assertThrows(IllegalStateException::class.java) { call(next, "dbExchangeAdopt", operation) }
+                assertEquals(1, call(next, "dbReclaimFinish", operation + mapOf("hostId" to host, "closedIds" to listOf(5))))
+                borrowedReleased = true
+                assertEquals(mapOf("drain" to drain, "exchange" to exchange), call(next, "dbExchangeAdopt", operation))
+                leaseOwner = next
+            } finally {
+                call(next, "dbReclaimDone", mapOf("claimId" to claimId, "released" to 1))
+            }
+        } finally {
+            if (!borrowedReleased) release(old, borrowed)
+            release(leaseOwner, exchange)
+            release(leaseOwner, drain)
+            DatabaseBridge.detach(old)
+            assertEquals(0, DatabaseBridge.detach(next))
+        }
+        DatabaseBridge.attach(next)
+        try {
+            val fresh = call(next, "dbDrain", path) as String
+            try {
+                assertTrue((call(old, "dbDetachedOwners", path) as List<*>).isEmpty())
+            } finally {
+                release(next, fresh)
+            }
+        } finally {
+            assertEquals(0, DatabaseBridge.detach(next))
+        }
+    }
+
+    @Test fun backupReclaimRejectsUnmanagedAndLinkedPaths() {
+        val app = RuntimeEnvironment.getApplication()
+        val root = app.getDatabasePath("standalone_reports.db").parentFile!!
+        root.mkdirs()
+        fun result(path: File) = DatabaseBridge.call(app, "dbReclaimResult", mapOf("path" to path.path))
+        assertThrows(IllegalStateException::class.java) { result(File(root, "backups/other.db")) }
+        assertThrows(IllegalStateException::class.java) { result(File(root, "other/pre-rebuild-run-1.db")) }
+        val outside = File(app.cacheDir, "not-backups").apply { mkdirs() }
+        java.nio.file.Files.createSymbolicLink(File(root, "backups").toPath(), outside.toPath())
+        assertThrows(IllegalArgumentException::class.java) { result(File(root, "backups/pre-rebuild-run-1.db")) }
+        assertTrue(outside.listFiles()!!.isEmpty())
+    }
+
     @Test fun missingValidateTokenIsANamedErrorNotANullPointer() {
         val app=RuntimeEnvironment.getApplication()
         val db=app.getDatabasePath("standalone_reports.db");db.parentFile!!.mkdirs()

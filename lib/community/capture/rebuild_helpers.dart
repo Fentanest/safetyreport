@@ -7,7 +7,8 @@ import '../../services/raw_detail.dart' show decompressAndVerifyRawDetail;
 import 'canonical_json.dart';
 // rebuild 모드 상세 오류 분류 + staging 병합 (rebuild.md).
 //
-// - 네트워크·5xx·타임아웃 → failed_retryable (최대 5회, 그 뒤 permanent)
+// - 재시도 가능한 상세 오류는 failed_retryable로 남긴다. 5건 연속 또는
+//   한 신고에서 5회 누적되면 사용자가 이어서 진행할 때까지 수집을 멈춘다.
 // - 접근 거절·삭제된 원본 → failed_permanent (+ 당시 목록 라벨을 last_list_label 에)
 // - 로그인 실패·토큰 만료 → run 전체 paused(auth) — 호출자가 먼저 rethrow 한다.
 import 'package:sqflite/sqflite.dart';
@@ -26,8 +27,36 @@ class PermanentDetailFailure implements Exception {
 String classifyDetailError(Object error) =>
     error is PermanentDetailFailure ? 'failed_permanent' : 'failed_retryable';
 
-String nextItemStateAfterFailure(int attemptsAfterIncrement) =>
-    'failed_retryable';
+const rebuildDetailRetryLimit = 5;
+const rebuildDetailRetryLimitReason = 'rebuild_detail_retry_limit';
+const rebuildDetailRetryLimitNotice =
+    '신고 내용을 여러 번 가져오지 못해 잠시 멈췄어요. 잠시 뒤 [이어서 진행]을 눌러 주세요.';
+
+typedef RebuildDetailFailure = ({
+  String state,
+  int consecutiveFailures,
+  bool pause,
+});
+
+RebuildDetailFailure rebuildDetailFailureAfterAttempt(
+  Object error, {
+  required int attempts,
+  int previousConsecutiveFailures = 0,
+  bool loginRequired = false,
+}) {
+  final state = classifyDetailError(error);
+  final retryable = state == 'failed_retryable';
+  final consecutiveFailures = retryable ? previousConsecutiveFailures + 1 : 0;
+  return (
+    state: state,
+    consecutiveFailures: consecutiveFailures,
+    pause:
+        retryable &&
+        !loginRequired &&
+        (consecutiveFailures >= rebuildDetailRetryLimit ||
+            attempts >= rebuildDetailRetryLimit),
+  );
+}
 
 /// Retired unscoped merge entry. The normal pump uses
 /// mergeNormalRebuildStaging with its original authenticated transaction.
