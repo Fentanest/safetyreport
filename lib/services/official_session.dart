@@ -78,18 +78,30 @@ class OfficialSession {
   bool cookieLive(String name) =>
       (cookies[name]?.isNotEmpty ?? false) && _live(name);
 
-  bool get ready =>
-      token.isNotEmpty && (cookies['JSESSIONID']?.isNotEmpty ?? false);
+  /// 새·옛 이름 가운데 하나라도 값이 있으면 세션 쿠키가 있다.
+  static bool hasSessionCookie(Map<String, String> cookies) =>
+      (cookies[sessionCookie]?.isNotEmpty ?? false) ||
+      (cookies[legacySessionCookie]?.isNotEmpty ?? false);
+
+  /// 값이 있고 만료되지 않은 세션 쿠키가 있는지(새·옛 이름 모두 본다).
+  bool get sessionCookieLive =>
+      cookieLive(sessionCookie) || cookieLive(legacySessionCookie);
+
+  bool get ready => token.isNotEmpty && hasSessionCookie(cookies);
   String get cookieHeader => [
     for (final name in allCookies ? cookies.keys : cookieNames)
       if (cookieLive(name)) '$name=${cookies[name]}',
   ].join('; ');
+  // 2026-12-03부터 포털 세션 쿠키에도 __Host- 접두사가 붙는다. 옛 이름도 함께 받는다.
+  static const sessionCookie = '__Host-JSESSIONID';
+  static const legacySessionCookie = 'JSESSIONID';
   static const accessCookie = '__Host-safepeople.accessToken';
   static const refreshCookie = '__Host-safepeople.refreshToken';
   static const legacyAccessCookie = 'safepeople.accessToken';
   static const legacyRefreshCookie = 'safepeople.refreshToken';
   static const cookieNames = [
-    'JSESSIONID',
+    sessionCookie,
+    legacySessionCookie,
     'WMONID',
     // 2026-11-26부터 포털 토큰 쿠키에 __Host- 접두사가 붙는다.
     accessCookie,

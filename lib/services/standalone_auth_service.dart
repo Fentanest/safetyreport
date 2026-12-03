@@ -191,7 +191,7 @@ class StandaloneAuthService {
     'Origin': 'https://www.safetyreport.go.kr',
   };
 
-  // ── 로그인 (dart:io HttpClient + 명시적 JSESSIONID 전달) ──────────────
+  // ── 로그인 (dart:io HttpClient + 명시적 세션 쿠키 전달) ──────────────
 
   /// RSA 공개키 조회 → 비밀번호 암호화(hex) → OAuth2 토큰 발급
   /// [saveCredentials] true이면 재로그인용 비밀번호를 secure storage에 저장
@@ -355,7 +355,7 @@ class StandaloneAuthService {
         );
       }
 
-      // JSESSIONID 쿠키 추출 — 서버가 RSA 키를 세션에 바인딩하므로 토큰 요청에 필수
+      // 세션 쿠키 추출 — 서버가 RSA 키를 세션에 바인딩하므로 토큰 요청에 필수
       // dart:io HttpClient의 자동 쿠키 관리가 Flutter Android에서 불안정하므로 수동 처리
       var cookies = OfficialSession.mergeCookies({}, keyRes.cookies);
       var cookieExpiry = OfficialSession.mergeExpiry(
@@ -447,7 +447,7 @@ class StandaloneAuthService {
           final desc = errJson['error_description'] as String?;
           if (desc != null && desc.isNotEmpty) detail = desc;
         } catch (_) {}
-        // RSA 복호화 실패는 세션(JSESSIONID) 문제라 비밀번호 탓이 아니다 — 다시 시도하면 된다.
+        // RSA 복호화 실패는 세션 쿠키 문제라 비밀번호 탓이 아니다 — 다시 시도하면 된다.
         if (detail.contains('RSA')) {
           throw AuthTemporarilyUnavailableException(
             '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
@@ -482,7 +482,7 @@ class StandaloneAuthService {
         );
       }
 
-      if (cookies['JSESSIONID']?.isNotEmpty != true) {
+      if (!OfficialSession.hasSessionCookie(cookies)) {
         throw const AuthTemporarilyUnavailableException(
           '안전신문고 로그인을 확인하지 못했어요. 잠시 후 다시 시도해 주세요.',
         );
@@ -588,8 +588,8 @@ class StandaloneAuthService {
   /// 포털 리프레시 토큰 쿠키로 새 액세스 토큰을 받는다. 포털 웹 `LoginUtil.refreshAuthIfNeeded` 와 같은
   /// 요청이다(`client_id=web&grant_type=refresh_token`, 토큰은 쿠키로만 간다).
   ///
-  /// 2026-10-30 실측: 리프레시 쿠키만 보내면 400 `session has expired` — 같은 세션의 쿠키(JSESSIONID 포함)를
-  /// 함께 보내야 한다. 성공하면 액세스·리프레시 토큰과 JSESSIONID 가 모두 바뀌고 이전 리프레시 토큰은 다시 쓸 수 없다.
+  /// 2026-10-30 실측: 리프레시 쿠키만 보내면 400 `session has expired` — 같은 세션의 쿠키를
+  /// 함께 보내야 한다. 성공하면 액세스·리프레시 토큰과 세션 쿠키가 모두 바뀌고 이전 리프레시 토큰은 다시 쓸 수 없다.
   /// 리프레시 쿠키는 30분짜리다. 성공하면 새 토큰, 쿠키가 없거나 만료됐거나 거부·오류면 null — 호출하는 쪽이
   /// 비밀번호 로그인으로 넘어간다. 실패 응답이 지우라고 보낸 쿠키는 저장하지 않는다(비밀번호 로그인이 새로 받는다).
   static Future<String?> _refreshWithCookie(
@@ -642,7 +642,7 @@ class StandaloneAuthService {
         OfficialSession.mergeCookies(const {}, res.cookies),
       );
       final token = issued.token;
-      if (token == null || cookies['JSESSIONID']?.isNotEmpty != true) {
+      if (token == null || !OfficialSession.hasSessionCookie(cookies)) {
         return null;
       }
       if (isIosApp) SafepeopleClientIdentity.requireSupported();
@@ -743,7 +743,7 @@ class StandaloneAuthService {
     );
     if (session == null ||
         !session.ready ||
-        !session.cookieLive('JSESSIONID') ||
+        !session.sessionCookieLive ||
         session.username.trim().toLowerCase() != account ||
         session.epoch != (prefs.getString(_sessionEpochKey) ?? '') ||
         (session.expiresAt != null &&
