@@ -389,43 +389,80 @@ void main() {
     expect(vehicle.headers['Cookie'], contains('SEARCHID=s1'));
   });
 
-  test('a forced re-login keeps the stored app cookies', () async {
-    var expired = false;
-    var loginCount = 0;
-    handler = (request) async {
-      if (request.url.path == '/api/usr/login') {
-        loginCount++;
-        logins++;
-        return response(
-          {
-            'resCd': '0',
-            'accessToken': 'native-secret-$logins',
-            'loginList': [
-              {'cId': 'tester', 'cPhone2': '01012345678'},
-            ],
-          },
-          headers: loginCount == 1
-              ? {
-                  'set-cookie':
-                      'JSESSIONID=native-cookie-secret; Path=/,KEEP=k1; Path=/',
-                }
-              : {'set-cookie': 'JSESSIONID=rotated; Path=/'},
+  for (final prefix in ['', '__Host-', '__Secure-']) {
+    test(
+      'app login, re-login and detail preserve "$prefix" cookie names',
+      () async {
+        final sessionName = '${prefix}JSESSIONID';
+        final initial = {
+          sessionName: 'native-cookie-secret',
+          '${prefix}WMONID': 'monitor',
+          '${prefix}safepeople.accessToken': 'cookie-access',
+          '${prefix}safepeople.refreshToken': 'cookie-refresh',
+          '${prefix}safepeople.loginState': 'Y',
+          '${prefix}KEEP': 'k1',
+        };
+        var expired = false;
+        handler = (request) async {
+          if (request.url.path == '/api/usr/login') {
+            logins++;
+            final updates = logins == 1 ? initial : {sessionName: 'rotated'};
+            return response(
+              {
+                'resCd': '0',
+                'accessToken': 'native-secret-$logins',
+                'loginList': [
+                  {'cId': 'tester', 'cPhone2': '01012345678'},
+                ],
+              },
+              headers: {
+                'set-cookie': updates.entries
+                    .map((e) => '${e.key}=${e.value}; Secure; Path=/')
+                    .join(', '),
+              },
+            );
+          }
+          if (request.url.path.endsWith('mySingoDetail') && !expired) {
+            expired = true;
+            return response({}, status: 401, code: '401');
+          }
+          return null;
+        };
+
+        await StandaloneApiService.fetchReportDetail('SYN1');
+        expect(logins, 2);
+        final loginRequests = requests.where(
+          (r) => r.url.path == '/api/usr/login',
         );
-      }
-      if (request.url.path.endsWith('mySingoDetail') && !expired) {
-        expired = true;
-        return response({}, status: 401, code: '401');
-      }
-      return null;
-    };
-    await StandaloneApiService.fetchReportDetail('SYN1');
-    final relogin = requests.where((r) => r.url.path == '/api/usr/login').last;
-    expect(relogin.headers['Cookie'], contains('KEEP=k1'));
-    final after = requests.lastWhere(
-      (r) => r.url.path.endsWith('mySingoDetail'),
+        expect(loginRequests.first.headers['Cookie'], isNull);
+        expect(
+          loginRequests.last.headers['Cookie']?.split('; '),
+          unorderedEquals(initial.entries.map((e) => '${e.key}=${e.value}')),
+        );
+        final details = requests.where(
+          (r) => r.url.path.endsWith('mySingoDetail'),
+        );
+        expect(
+          details.first.headers['Cookie']?.split('; '),
+          unorderedEquals(initial.entries.map((e) => '${e.key}=${e.value}')),
+        );
+        final rotated = {...initial, sessionName: 'rotated'};
+        expect(
+          details.last.headers['Cookie']?.split('; '),
+          unorderedEquals(rotated.entries.map((e) => '${e.key}=${e.value}')),
+        );
+        final scope = (await StandaloneAuthService.nativeCredentials())!;
+        expect(
+          (await StandaloneAuthService.readNativeSession(scope))!.cookies,
+          rotated,
+        );
+        expect((await StandaloneAuthService.storedSession())!.cookies, {
+          'JSESSIONID': 'portal-cookie-secret',
+        });
+        expect(portalCalls, 0);
+      },
     );
-    expect(after.headers['Cookie'], 'JSESSIONID=rotated; KEEP=k1');
-  });
+  }
 
   test('ambiguous agency search result uses the portal', () async {
     useNewAnswer();

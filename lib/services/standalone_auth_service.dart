@@ -469,7 +469,10 @@ class StandaloneAuthService {
 
       final ({String? token, int expiresAt}) issued;
       try {
-        issued = _issuedToken(tokenBody, cookies);
+        issued = _issuedToken(
+          tokenBody,
+          OfficialSession.mergeCookies(const {}, tokenRes.cookies),
+        );
       } catch (_) {
         throw const AuthTemporarilyUnavailableException(
           '안전신문고 로그인 응답을 읽지 못했어요. 잠시 후 다시 시도해 주세요.',
@@ -561,14 +564,10 @@ class StandaloneAuthService {
     Map<String, String> cookies,
   ) {
     final data = jsonDecode(body) as Map<String, dynamic>;
-    var token = data['access_token'] as String?;
-    if (token == null || token.isEmpty) {
-      token = cookies[OfficialSession.accessCookie];
-    }
-    if (token == null || token.isEmpty) {
-      token = cookies[OfficialSession.legacyAccessCookie];
-    }
-    if (token != null && token.isEmpty) token = null;
+    final bodyToken = data['access_token'] as String?;
+    final token = bodyToken != null && bodyToken.isNotEmpty
+        ? bodyToken
+        : OfficialSession.accessTokenFromCookies(cookies);
     // JWT exp 는 기기 시계와 비교하므로 시계가 빠르면 방금 받은 토큰도 만료로 보인다. 그때는 600초를 쓴다
     // (그렇지 않으면 요청마다 다시 로그인한다). 실제로 만료됐으면 401 재로그인이 맡는다.
     final jwtLeft = token == null ? null : _jwtExpiryInSeconds(token);
@@ -605,8 +604,7 @@ class StandaloneAuthService {
     if (session == null ||
         session.username != username ||
         !session.ready ||
-        !(session.cookieLive(OfficialSession.refreshCookie) ||
-            session.cookieLive(OfficialSession.legacyRefreshCookie))) {
+        !session.refreshCookieLive) {
       return null;
     }
     final client = _newClient();
