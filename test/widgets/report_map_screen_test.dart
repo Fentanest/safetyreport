@@ -1715,7 +1715,7 @@ void main() {
         );
         final noticeMaterial = tester.widget<Material>(
           find
-              .ancestor(
+              .descendant(
                 of: find.byType(MapOverlayNotice),
                 matching: find.byType(Material),
               )
@@ -1723,6 +1723,7 @@ void main() {
         );
         expect(noticeMaterial.color, isNotNull);
         expect(noticeMaterial.color!.a, greaterThan(0.9));
+        expect(noticeMaterial.shape, isA<RoundedRectangleBorder>());
 
         // 범례·안내·공유 버튼이 서로 겹치지 않는다.
         final legendRect = tester.getRect(find.byType(MapFineRateLegend));
