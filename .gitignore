@@ -77,3 +77,6 @@ docs/images/readme/raw/
 # Deterministic iOS copies of original storage scenario assertions.
 /test/.generated_ios_s1/
 /integration_test/.generated_ios_s1/
+
+# D251 historical writer replay harness scratch dirs
+.d251-*/
