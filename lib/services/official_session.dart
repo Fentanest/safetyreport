@@ -16,7 +16,7 @@ class OfficialMemberInfoException implements Exception, UserFacingError {
 
 /// 공식 사이트 토큰과 서버 세션을 한 저장 단위로 묶는다. 로그에 출력하지 않는다.
 ///
-/// 포털 세션은 [cookieNames]을 다룬다. 2026-10-30 실측부터 포털 `/oauth/token` 이
+/// 포털 세션은 기본 이름과 보안 접두사가 붙은 변형을 다룬다. 포털 `/oauth/token` 이
 /// 토큰을 JSON 본문 대신 `Set-Cookie`로 내리므로
 /// 이 이름들도 보관·전송한다. 앱용 세션([allCookies] true)은 공식 앱의 쿠키 저장소처럼
 /// 앱용 주소가 준 쿠키를 이름 제한 없이 모두 보관·전송한다(2026-10-24 사용자 결정).
@@ -78,38 +78,52 @@ class OfficialSession {
   bool cookieLive(String name) =>
       (cookies[name]?.isNotEmpty ?? false) && _live(name);
 
-  /// 새·옛 이름 가운데 하나라도 값이 있으면 세션 쿠키가 있다.
+  /// 이름 변형 가운데 하나라도 값이 있으면 세션 쿠키가 있다.
   static bool hasSessionCookie(Map<String, String> cookies) =>
-      (cookies[sessionCookie]?.isNotEmpty ?? false) ||
-      (cookies[legacySessionCookie]?.isNotEmpty ?? false);
+      _firstCookieValue(_sessionCookie, cookies) != null;
 
-  /// 값이 있고 만료되지 않은 세션 쿠키가 있는지(새·옛 이름 모두 본다).
+  /// 값이 있고 만료되지 않은 이름 변형이 있는지.
   bool get sessionCookieLive =>
-      cookieLive(sessionCookie) || cookieLive(legacySessionCookie);
+      _cookieVariants[_sessionCookie]!.any(cookieLive);
+  bool get refreshCookieLive =>
+      _cookieVariants[_refreshCookie]!.any(cookieLive);
+
+  /// 받은 포털 토큰 쿠키 가운데 가장 우선하는 이름의 값을 읽는다.
+  static String? accessTokenFromCookies(Map<String, String> cookies) =>
+      _firstCookieValue(_accessCookie, cookies);
+
+  static String? _firstCookieValue(String base, Map<String, String> cookies) {
+    for (final name in _cookieVariants[base]!) {
+      final value = cookies[name];
+      if (value != null && value.isNotEmpty) return value;
+    }
+    return null;
+  }
 
   bool get ready => token.isNotEmpty && hasSessionCookie(cookies);
   String get cookieHeader => [
-    for (final name in allCookies ? cookies.keys : cookieNames)
+    for (final name in allCookies ? cookies.keys : _portalCookieNames)
       if (cookieLive(name)) '$name=${cookies[name]}',
   ].join('; ');
-  // 2026-12-03부터 포털 세션 쿠키에도 __Host- 접두사가 붙는다. 옛 이름도 함께 받는다.
-  static const sessionCookie = '__Host-JSESSIONID';
-  static const legacySessionCookie = 'JSESSIONID';
-  static const accessCookie = '__Host-safepeople.accessToken';
-  static const refreshCookie = '__Host-safepeople.refreshToken';
-  static const legacyAccessCookie = 'safepeople.accessToken';
-  static const legacyRefreshCookie = 'safepeople.refreshToken';
-  static const cookieNames = [
-    sessionCookie,
-    legacySessionCookie,
-    'WMONID',
-    // 2026-11-26부터 포털 토큰 쿠키에 __Host- 접두사가 붙는다.
-    accessCookie,
-    refreshCookie,
-    legacyAccessCookie,
-    legacyRefreshCookie,
-    'safepeople.loginState',
-  ];
+
+  static const _sessionCookie = 'JSESSIONID';
+  static const _accessCookie = 'safepeople.accessToken';
+  static const _refreshCookie = 'safepeople.refreshToken';
+  static const _prefixes = ['__Host-', '__Secure-', ''];
+  // 접두사는 기본 이름에 한 번만 붙인다. 저장·전송·삭제에는 받은 이름을 그대로 쓴다.
+  static final _cookieVariants = {
+    for (final base in [
+      _sessionCookie,
+      'WMONID',
+      _accessCookie,
+      _refreshCookie,
+      'safepeople.loginState',
+    ])
+      base: [for (final prefix in _prefixes) '$prefix$base'],
+  };
+  static final _portalCookieNames = _cookieVariants.values
+      .expand((names) => names)
+      .toSet();
 
   static Map<String, String> mergeCookies(
     Map<String, String> previous,
@@ -118,7 +132,7 @@ class OfficialSession {
   }) {
     final result = Map<String, String>.of(previous);
     for (final c in updates) {
-      if (!allCookies && !cookieNames.contains(c.name)) continue;
+      if (!allCookies && !_portalCookieNames.contains(c.name)) continue;
       if (c.value.isEmpty ||
           (c.maxAge != null && c.maxAge! <= 0) ||
           (c.maxAge == null &&
@@ -247,14 +261,14 @@ class OfficialSession {
         cookieExpiry: m['cookie_expiry'] is Map
             ? {
                 for (final e in (m['cookie_expiry'] as Map).entries)
-                  if (allCookies || cookieNames.contains(e.key))
+                  if (allCookies || _portalCookieNames.contains(e.key))
                     e.key as String: (e.value as num).toInt(),
               }
             : const {},
         cookies: allCookies
             ? Map<String, String>.of(cookies)
             : {
-                for (final name in cookieNames)
+                for (final name in _portalCookieNames)
                   if (cookies[name] != null) name: cookies[name]!,
               },
       );

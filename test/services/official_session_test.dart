@@ -253,6 +253,7 @@ void main() {
       refreshRequests.clear();
       passwordLogins = 0;
       StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        final sessionName = useHostCookies ? '__Host-JSESSIONID' : 'JSESSIONID';
         if (req.uri.path.endsWith('getPublicKey')) {
           return _Response(
             200,
@@ -260,7 +261,7 @@ void main() {
               'RSAModulus': List.filled(128, 'c7').join(),
               'RSAExponent': '10001',
             }),
-            [Cookie('JSESSIONID', 'rsa-secret')],
+            [Cookie(sessionName, 'rsa-secret')],
           );
         }
         expect(req.uri.path, '/oauth/token');
@@ -302,7 +303,7 @@ void main() {
                 cookie('safepeople.accessToken', 'deleted', 0),
                 cookie('safepeople.refreshToken', '', 0),
               ],
-              Cookie('JSESSIONID', 'refreshed-session'),
+              Cookie(sessionName, 'refreshed-session'),
             ],
           );
         }
@@ -324,10 +325,9 @@ void main() {
             if (useHostCookies) ...[
               cookie('__Host-safepeople.accessToken', 'host-access', 600),
               cookie('__Host-safepeople.refreshToken', 'host-refresh', 1800),
-              cookie('safepeople.refreshToken', '', 0),
             ],
             cookie('safepeople.loginState', 'Y', 1800),
-            Cookie('JSESSIONID', 'login-session-$passwordLogins'),
+            Cookie(sessionName, 'login-session-$passwordLogins'),
           ],
         );
       });
@@ -403,7 +403,7 @@ void main() {
       expect(passwordLogins, 1);
     });
 
-    test('host refresh survives deletion of legacy cookies', () async {
+    test('host refresh removes both old token cookies with Max-Age=0', () async {
       useHostCookies = true;
       expect(
         await StandaloneAuthService.login('tester', 'password-secret'),
@@ -412,17 +412,34 @@ void main() {
       expect((await StandaloneAuthService.relogin()).token, 'refreshed-access');
       expect(passwordLogins, 1);
       expect(
+        {for (final c in refreshRequests.single.cookies) c.name: c.value},
+        containsPair('__Host-safepeople.refreshToken', 'host-refresh'),
+      );
+      expect(
         refreshRequests.single.cookies.map((cookie) => cookie.name),
-        contains('__Host-safepeople.refreshToken'),
+        containsAll(['safepeople.accessToken', 'safepeople.refreshToken']),
       );
       final session = (await StandaloneAuthService.storedSession())!;
-      expect(session.cookies.keys, isNot(contains('safepeople.accessToken')));
+      expect(session.cookies, isNot(contains('safepeople.accessToken')));
+      expect(session.cookies, isNot(contains('safepeople.refreshToken')));
       expect(
-        session.cookieHeader,
-        contains('__Host-safepeople.refreshToken=refreshed-refresh'),
+        session.cookieHeader.split('; '),
+        unorderedEquals([
+          '__Host-JSESSIONID=refreshed-session',
+          '__Host-safepeople.accessToken=refreshed-access',
+          '__Host-safepeople.refreshToken=refreshed-refresh',
+          'safepeople.loginState=Y',
+        ]),
       );
       expect(session.cookieLive('__Host-safepeople.refreshToken'), isTrue);
       expect(session.cookieExpiry, isNot(contains('safepeople.accessToken')));
+      expect(session.cookieExpiry, isNot(contains('safepeople.refreshToken')));
+
+      expect((await StandaloneAuthService.relogin()).token, 'refreshed-access');
+      expect(passwordLogins, 1);
+      expect({
+        for (final c in refreshRequests.last.cookies) c.name: c.value,
+      }, session.cookies);
     });
 
     test('rejected refresh falls back to password login', () async {
