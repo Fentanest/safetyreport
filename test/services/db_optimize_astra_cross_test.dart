@@ -46,6 +46,29 @@ Future<void> closeTestStore(CommunityStore store) async {
 }
 
 
+class _RetryTimer implements Timer {
+  _RetryTimer(this.delay, this._callback);
+
+  final Duration delay;
+  final void Function() _callback;
+
+  @override
+  bool isActive = true;
+
+  @override
+  int tick = 0;
+
+  @override
+  void cancel() => isActive = false;
+
+  void fire() {
+    expect(isActive, isTrue);
+    isActive = false;
+    tick++;
+    _callback();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -251,10 +274,16 @@ void main() {
   test('M5 재시도 타이머는 시각이 되면 다시 판단해 보류를 처리한다', () async {
     const held = '95000041';
     await seedReports([reportFor(held)]);
-    await writeHeldMeta(
-      held,
-      DateTime.now().toUtc().add(const Duration(milliseconds: 300)),
-    );
+    var now = DateTime.utc(2026, 11, 29);
+    final due = now.add(const Duration(milliseconds: 300));
+    final timers = <_RetryTimer>[];
+    DbOptimize.nowForTest = () => now;
+    DbOptimize.timerFactoryForTest = (delay, callback) {
+      final timer = _RetryTimer(delay, callback);
+      timers.add(timer);
+      return timer;
+    };
+    await writeHeldMeta(held, due);
     final fetched = <String>[];
     final firstFetch = Completer<void>();
     Future<void>? start() => DbOptimize.maybeStart(
@@ -270,8 +299,15 @@ void main() {
     );
     await start();
     expect(fetched, isEmpty);
-    // 타이머가 다시 판단해 가져올 때까지, 그리고 그 실행이 끝날 때까지 제품 신호로 기다린다
-    // (예전: 50ms x 100회 폴링 두 번 — 부하에서 5초 예산이 모자라면 떨어졌다).
+    expect(timers, hasLength(1));
+    final timer = timers.single;
+    expect(timer.delay, const Duration(milliseconds: 800));
+    final fireAt = now.add(timer.delay);
+    now = due.subtract(const Duration(microseconds: 1));
+    expect(DbOptimize.pendingRetryAt(await DbOptimize.readMeta()), due);
+    expect(fetched, isEmpty);
+    now = fireAt;
+    timer.fire();
     await firstFetch.future;
     expect(fetched, [held]);
     // 진행 중인 실행이 있으면 maybeStart 는 그 실행에 합류한다(끝났으면 할 일 없음으로 끝난다).
@@ -282,10 +318,16 @@ void main() {
   test('Client 전환처럼 시작이 막히면 재시도 타이머·동기화 성공 재판단이 돌지 않는다', () async {
     const held = '95000051';
     await seedReports([reportFor(held)]);
-    await writeHeldMeta(
-      held,
-      DateTime.now().toUtc().add(const Duration(milliseconds: 300)),
-    );
+    var now = DateTime.utc(2026, 11, 29);
+    final due = now.add(const Duration(milliseconds: 300));
+    final timers = <_RetryTimer>[];
+    DbOptimize.nowForTest = () => now;
+    DbOptimize.timerFactoryForTest = (delay, callback) {
+      final timer = _RetryTimer(delay, callback);
+      timers.add(timer);
+      return timer;
+    };
+    await writeHeldMeta(held, due);
     var allowed = true;
     DbOptimize.startAllowed = () => allowed;
     final fetched = <String>[];
@@ -299,9 +341,16 @@ void main() {
       },
       wait: true,
     );
+    expect(fetched, isEmpty);
+    expect(timers, hasLength(1));
+    final timer = timers.single;
+    expect(timer.delay, const Duration(milliseconds: 800));
     allowed = false;
     await DbOptimize.notifySyncSucceeded(sharing: personalOnlyInTest);
-    await Future<void>.delayed(const Duration(milliseconds: 1200));
+    expect(fetched, isEmpty);
+    expect(timer.isActive, isTrue);
+    now = now.add(timer.delay);
+    timer.fire();
     expect(fetched, isEmpty);
     expect((await DbOptimize.readMeta())!['done'], isFalse);
   });
