@@ -3140,6 +3140,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
   }) async {
     final session = await _readSessionStrict();
     if (session == null || normalContributor(session.userId) != account) return;
+    // Installation can bind or adopt shared storage. It uses the ordinary
+    // sharing preparation policy, before the local retirement scope opens.
+    if (sessionTransitions == null) {
+      await AuthProductLifecycle.ensureInstalled();
+    }
     await AuthControlSharing.withResetRetirement(
       () async =>
           _sameLogin(session, await _readSessionStrict()) &&
@@ -3147,6 +3152,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       () => _retireLocalSession(
         (current) => _sameLogin(session, current),
         cleanupIsCurrent: cleanupIsCurrent,
+        resetAccount: account,
       ),
     );
   }
@@ -3176,6 +3182,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   Future<void> _retireLocalSession(
     bool Function(_StoredSession) matches, {
     Future<bool> Function()? cleanupIsCurrent,
+    String? resetAccount,
   }) async {
     /// true: 저장 세션이 [probe] 의 것이다. false: 세션이 이미 없다.
     Future<bool> expected() async {
@@ -3199,7 +3206,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
     if (!await expected()) return;
     await _changeSession(
-      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
+      AuthSessionChange(
+        AuthTransitionTarget.logout(),
+        explicitRecovery: true,
+        resetAccount: resetAccount,
+      ),
       () async {
         if (!await expected()) return;
         _accountIdentityRevision++;

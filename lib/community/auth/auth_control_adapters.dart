@@ -1124,7 +1124,7 @@ void registerM1fAuthProduct({
       if (OwnershipBroker.engine.bootstrapCleanupPending) {
         throw const AuthFenceWait('bootstrap_cleanup_pending');
       }
-      await AuthControlSharing.requirePreparation(allowResetRetirement: true);
+      await AuthControlSharing.requirePreparation();
       CommunityStore? store;
       Future<CommunityStore> open() async => store ??=
           await openStore() ?? (throw const AuthFenceWait('store_unavailable'));

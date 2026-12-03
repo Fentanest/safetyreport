@@ -3,6 +3,7 @@ import '../services/app_storage_scope.dart';
 import '../services/native_work_scheduler.dart';
 import 'dart:async';
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -201,7 +202,7 @@ class CommunityReset {
       if (!acquired) return false;
       if (await service.sessionFingerprint() != item['account']) {
         if (!await _rejoinedSameMember(item, service)) return false;
-        await complete(store, auth: service, keepSession: true);
+        await complete(store, auth: service, keepSession: true, rejoined: true);
         return true;
       }
       final token = await service.getAccessToken();
@@ -327,7 +328,7 @@ class CommunityReset {
           !await _rejoinedSameMember(latest, service)) {
         return false;
       }
-      await complete(store, auth: service, keepSession: true);
+      await complete(store, auth: service, keepSession: true, rejoined: true);
       return true;
     } finally {
       if (acquired) await store.releaseLease('revoke', owner);
@@ -398,77 +399,35 @@ class CommunityReset {
     CommunityAuthService auth,
   ) async {
     final account = cleanup.account;
-    bool belongsToAnotherAccount(Map<String, Object?>? context) {
-      final owner = context?['contributor_fingerprint'];
-      return owner != null && owner != account;
-    }
-
-    Future<bool> cleanupIsCurrent() async =>
-        cleanup.database == await store.meta('db_incarnation') &&
-        await history.readResetCleanup(cleanup) != null;
-
-    const connectionKey = 'community_connection_v1';
     final endSession = await AuthSessionWriterLatch().run(() async {
+      if (await history.discardSupersededResetCleanup(cleanup)) return false;
       final session = await auth.strictSessionFingerprint();
-      final connection = await history.storage.read(key: connectionKey);
-      final binding = connection == null
-          ? null
-          : CommunityAuthService.parseStoredConnection(connection);
-      final result = await store.transaction((tx) async {
-        if (cleanup.database != await store.meta('db_incarnation', tx)) {
-          throw StateError('consent_reset_database_changed');
-        }
-        final row = await history.readResetCleanup(cleanup, executor: tx);
-        if (row == null) return null;
-        final context = await store.context(tx);
-        final foreignSession = session != null && session != account;
-        final unscoped = !foreignSession && !belongsToAnotherAccount(context);
-        final pendingRaw = await store.meta('revoke_pending', tx);
-        final pending = pendingRaw == null
-            ? null
-            : jsonDecode(pendingRaw) as Map;
-        final clearPending =
-            pending != null &&
-            pending['account'] == account &&
-            (row['transitions'] as List?)?.length == cleanup.transitionCount;
-        // The secure slot has no contributor field. A different account's
-        // session can only coexist with a removable slot if the old context
-        // still proves the slot's connection identity.
-        final deleteConnection =
-            connection != null &&
-            (unscoped ||
-                (binding != null &&
-                    context?['contributor_fingerprint'] == account &&
-                    const [
-                      'connection_id',
-                      'dataset_key',
-                      'writer_epoch',
-                    ].every((key) => context?[key] == binding[key])));
-        await _clearResetSql(
-          tx,
-          account: unscoped ? null : account,
-          clearPending: clearPending,
-        );
-        return (
-          deleteConnection: deleteConnection,
-          updateCache: unscoped && (pending == null || clearPending),
-        );
-      });
-      if (result == null || !await cleanupIsCurrent()) return false;
-      if (result.deleteConnection) {
-        final current = await history.storage.read(key: connectionKey);
-        if (current != null) {
-          if (current != connection) {
-            throw StateError('consent_reset_connection_changed');
-          }
-          await history.storage.delete(key: connectionKey);
-        }
+      final sameScope = session == null || session == account;
+      final ownsContext =
+          sameScope ||
+          (await store.context())?['contributor_fingerprint'] == account;
+      final progress = await _runResetSql(
+        store,
+        history,
+        cleanup,
+        session,
+        replay: true,
+      );
+      if (progress == null ||
+          !await history.markResetSqlDone(cleanup, progress)) {
+        return false;
       }
-      if (result.updateCache &&
-          !await _writeResetGateCache(cleanup.keepSession)) {
-        throw StateError('consent_reset_gate_cache_unconfirmed');
+      if (ownsContext) {
+        await _finishResetStores(
+          store,
+          history,
+          cleanup,
+          progress,
+          replay: true,
+          updateCache: sameScope,
+        );
       }
-      return result.updateCache && session == account && !cleanup.keepSession;
+      return session == account && !cleanup.keepSession;
     });
     if (endSession) {
       await auth.retireResetSession(
@@ -476,27 +435,148 @@ class CommunityReset {
         cleanupIsCurrent: () async {
           final row = await history.readResetCleanup(cleanup);
           return row != null &&
+              !ConsentHistory.resetWasSupersededByConsent(cleanup, row) &&
               (row['local_revoke'] != true ||
                   (row['transitions'] as List?)?.length ==
                       cleanup.transitionCount) &&
               cleanup.database == await store.meta('db_incarnation') &&
-              !belongsToAnotherAccount(await store.context()) &&
               await pending(store) == null;
         },
       );
     }
-    if (!cleanup.keepSession) {
-      await AuthSessionWriterLatch().run(() async {
-        if (await cleanupIsCurrent()) await auth.finishResetUnlink(account);
-      });
+    await AuthSessionWriterLatch().run(() async {
+      if (await history.discardSupersededResetCleanup(cleanup)) return;
+      if (cleanup.database != await store.meta('db_incarnation') ||
+          await history.readResetCleanup(cleanup) == null) {
+        return;
+      }
+      if (!cleanup.keepSession) {
+        if (await auth.strictSessionFingerprint() == account) {
+          throw StateError('consent_reset_session_still_present');
+        }
+        await auth.finishResetUnlink(account);
+      }
+      await history.finishResetCleanup(cleanup);
+    });
+  }
+
+  static const _connectionKey = 'community_connection_v1';
+  static const _gateCacheKey = 'community_gate_cache_v1';
+
+  static String _resetDigest(String value) =>
+      sha256.convert(utf8.encode(value)).toString();
+
+  static Future<ResetSqlProgress?> _runResetSql(
+    CommunityStore store,
+    ConsentHistory history,
+    ConsentResetCleanup cleanup,
+    String? session, {
+    String? confirmedPending,
+    bool replay = false,
+    bool rejoined = false,
+  }) async {
+    final account = cleanup.account;
+    final connection = await history.storage.read(key: _connectionKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final cache = prefs.getString(_gateCacheKey);
+    return store.transaction((tx) async {
+      if (cleanup.database != await store.meta('db_incarnation', tx)) {
+        throw StateError('consent_reset_database_changed');
+      }
+      final row = await history.readResetCleanup(cleanup, executor: tx);
+      if (row == null ||
+          (replay &&
+              ConsentHistory.resetWasSupersededByConsent(cleanup, row))) {
+        return null;
+      }
+      final prior = await history.completedResetSql(row, cleanup, tx);
+      if (prior != null) return prior;
+      final context = await store.context(tx);
+      final owner = context?['contributor_fingerprint'];
+      final unscoped =
+          !replay ||
+          ((session == null || session == account) &&
+              (owner == null || owner == account));
+      final pendingRaw = await store.meta('revoke_pending', tx);
+      final pending = pendingRaw == null ? null : jsonDecode(pendingRaw) as Map;
+      final clearPending =
+          pending != null &&
+          (pendingRaw == confirmedPending ||
+              (pending['account'] == account &&
+                  (row['transitions'] as List?)?.length ==
+                      cleanup.transitionCount));
+      final binding = connection == null || unscoped
+          ? null
+          : CommunityAuthService.parseStoredConnection(connection);
+      final deleteConnection =
+          connection != null &&
+          (unscoped ||
+              (binding != null &&
+                  owner == account &&
+                  const [
+                    'connection_id',
+                    'dataset_key',
+                    'writer_epoch',
+                  ].every((key) => context?[key] == binding[key])));
+      final progress = (
+        connection: deleteConnection ? _resetDigest(connection) : null,
+        gateCache: unscoped && (pending == null || clearPending)
+            ? (cache == null ? '' : _resetDigest(cache))
+            : null,
+      );
+      await _clearResetSql(
+        tx,
+        store,
+        account: unscoped ? null : account,
+        clearPending: clearPending,
+        rejoined: rejoined,
+      );
+      await history.recordResetSqlCommit(tx, cleanup, progress);
+      return progress;
+    });
+  }
+
+  static Future<void> _finishResetStores(
+    CommunityStore store,
+    ConsentHistory history,
+    ConsentResetCleanup cleanup,
+    ResetSqlProgress progress, {
+    bool replay = false,
+    bool updateCache = true,
+  }) async {
+    final row = await history.readResetCleanup(cleanup);
+    if (row == null ||
+        (replay && ConsentHistory.resetWasSupersededByConsent(cleanup, row)) ||
+        cleanup.database != await store.meta('db_incarnation') ||
+        await store.activeContext() != null) {
+      return;
     }
-    await history.finishResetCleanup(cleanup);
+    // Only touch the secure connection and cache observed by the SQL phase.
+    final connection = await history.storage.read(key: _connectionKey);
+    if (connection != null && progress.connection == _resetDigest(connection)) {
+      await history.storage.delete(key: _connectionKey);
+    }
+    if (!updateCache ||
+        progress.gateCache == null ||
+        (cleanup.transitionCount != null && row['local_revoke'] != true)) {
+      return;
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final cache = prefs.getString(_gateCacheKey);
+    if (progress.gateCache == (cache == null ? '' : _resetDigest(cache)) &&
+        !await _writeResetGateCache(cleanup.keepSession)) {
+      throw StateError('consent_reset_gate_cache_unconfirmed');
+    }
   }
 
   static Future<void> _clearResetSql(
-    Transaction tx, {
+    Transaction tx,
+    CommunityStore store, {
     String? account,
     required bool clearPending,
+    bool rejoined = false,
   }) async {
     await tx.rawUpdate(
       "UPDATE outbox SET state='blocked',last_error_code='consent_revoked',lease_owner=NULL,lease_until=NULL"
@@ -508,6 +588,11 @@ class CommunityReset {
       where: account == null ? null : 'contributor_fingerprint = ?',
       whereArgs: account == null ? null : [account],
     );
+    // A rejoined member reaches the consent gate as soon as the pending
+    // marker disappears. Publish its neutral context in the same commit.
+    if (rejoined) {
+      await store.deactivateContext('consent_revoked', executor: tx);
+    }
     if (account == null) {
       await tx.delete('raw_backfill_items');
       await tx.delete(
@@ -524,7 +609,7 @@ class CommunityReset {
   static Future<bool> _writeResetGateCache(bool keepSession) async {
     final prefs = await SharedPreferences.getInstance();
     return prefs.setString(
-      'community_gate_cache_v1',
+      _gateCacheKey,
       jsonEncode({
         'state': keepSession ? 'consent_required' : 'kakao_required',
         'owner': null,
@@ -540,6 +625,7 @@ class CommunityReset {
     CommunityAuthService? auth,
     FlutterSecureStorage? storage,
     bool keepSession = false,
+    bool rejoined = false,
 
     /// How the session ends when it is not kept. Default: [CommunityAuthService.disconnect]
     /// (drops whatever session is stored). A caller that may only end ONE known
@@ -547,14 +633,13 @@ class CommunityReset {
     /// everything before it is already done and safe to repeat.
     Future<void> Function()? endSession,
   }) async {
-    await stopWork(store);
+    final confirmedPending = await store.meta('revoke_pending');
     final secureStorage =
         storage ??
         const FlutterSecureStorage(
           aOptions: appSecureStorageOptions,
           iOptions: appIosSecureStorageOptions,
         );
-    await secureStorage.delete(key: writerRegistrationBlockKey);
     // The reset consumes the G1 evidence: re-login on the same account reaches the consent
     // screen (G4) instead of resetting again.
     final service = auth ?? CommunityAuthService.instance;
@@ -563,10 +648,35 @@ class CommunityReset {
     final cleanup = await history.beginResetCleanup(
       account,
       keepSession: keepSession,
+      beforeSql: () async {
+        await stopWork(store);
+        await secureStorage.delete(key: writerRegistrationBlockKey);
+      },
     );
-    await store.transaction((tx) => _clearResetSql(tx, clearPending: true));
-    await secureStorage.delete(key: 'community_connection_v1');
-    final saved = await _writeResetGateCache(keepSession);
+    if (cleanup == null) {
+      await store.transaction(
+        (tx) =>
+            _clearResetSql(tx, store, clearPending: true, rejoined: rejoined),
+      );
+      await secureStorage.delete(key: _connectionKey);
+      if (!await _writeResetGateCache(keepSession)) {
+        throw StateError('consent_reset_gate_cache_unconfirmed');
+      }
+    } else {
+      final progress = await _runResetSql(
+        store,
+        history,
+        cleanup,
+        account,
+        confirmedPending: confirmedPending,
+        rejoined: rejoined,
+      );
+      if (progress == null ||
+          !await history.markResetSqlDone(cleanup, progress)) {
+        throw StateError('consent_reset_replaced');
+      }
+      await _finishResetStores(store, history, cleanup, progress);
+    }
     if (!keepSession) {
       if (endSession != null) {
         await endSession();
@@ -574,7 +684,6 @@ class CommunityReset {
         await service.disconnect();
       }
     }
-    if (!saved) throw StateError('consent_reset_gate_cache_unconfirmed');
     if (cleanup != null) await history.finishResetCleanup(cleanup);
     _timer?.cancel();
     _timer = null;

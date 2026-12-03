@@ -12,12 +12,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/raw_backfill_runtime.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/sharing_restart_service.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
@@ -34,6 +38,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:shared_preferences_platform_interface/shared_preferences_platform_interface.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../community/auth/auth_fence_fixture.dart' show ProtectionPort;
 import '../support/auth_protocol_adapter.dart';
 
 const _connection = 'community_connection_v1';
@@ -47,6 +52,7 @@ class _Secure extends TestFlutterSecureStoragePlatform {
 
   final mutations = <String>[];
   Future<void> Function()? beforeConnectionDelete;
+  void Function(String key, String value)? beforeWrite;
 
   @override
   Future<void> delete({
@@ -65,6 +71,7 @@ class _Secure extends TestFlutterSecureStoragePlatform {
     required Map<String, String> options,
   }) {
     mutations.add(key);
+    beforeWrite?.call(key, value);
     return super.write(key: key, value: value, options: options);
   }
 }
@@ -89,6 +96,7 @@ class _Prefs extends InMemorySharedPreferencesStore {
 
 class _Transitions extends AuthProtocolAdapter {
   int calls = 0;
+  AuthSessionTransitions? delegate;
 
   @override
   Future<void> apply(
@@ -105,12 +113,22 @@ class _Transitions extends AuthProtocolAdapter {
       throwsA(isA<AuthFenceWait>()),
     );
     calls++;
-    await super.apply(
-      change,
-      effect: effect,
-      readSession: readSession,
-      beforeBegin: beforeBegin,
-    );
+    final producer = delegate;
+    if (producer != null) {
+      await producer.apply(
+        change,
+        effect: effect,
+        readSession: readSession,
+        beforeBegin: beforeBegin,
+      );
+    } else {
+      await super.apply(
+        change,
+        effect: effect,
+        readSession: readSession,
+        beforeBegin: beforeBegin,
+      );
+    }
   }
 }
 
@@ -650,98 +668,94 @@ void main() {
     },
   );
 
-  test(
-    'a cut still blocks setup and cold transfer before startup replay',
-    () async {
-      const original = {
-        'verdict': 'not_eligible',
-        'reason': 'control_family_lost',
-        'planPhase': null,
-        'planBound': null,
-      };
-      final requests = SharingRestartRequestStore(
-        noBackupRoot: '${root.path}/no_backup',
-      );
-      final calls = <String>[];
-      final database = (await store.meta('db_incarnation'))!;
-      final transfer =
-          jsonDecode(
-                await File(
-                  'test/fixtures/transfer_evidence_v3.json',
-                ).readAsString(),
-              )
-              as Map<String, dynamic>;
-      transfer['decisive']['attestationSequence'] = 'present';
-      transfer['sharedDbIncarnation'] = {
-        'state': 'present',
-        'value': database,
-        'reason': 'read',
-      };
-      messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
-        calls.add(call.method);
-        switch (call.method) {
-          case 'transferEvidence':
-            return {
-              ...transfer,
-              'sharedFiles': {
-                for (final name in transferSharedFiles)
-                  name: name == 'databases/community.db'
-                      ? {
-                          'state': 'present',
-                          'bytes': await File(store.db.path).length(),
-                        }
-                      : {'state': 'absent', 'bytes': null},
-              },
-            };
-          case 'transferRestartEligibility':
-            return original;
-          case 'transferRestartInspectHistory':
-            return {
-              'original': original,
-              'status': 'absent_family',
-              'kind': 'no_plan',
-              'sourceRef': 'a' * 64,
-              'captureId': _id,
-              'snapshotPath': store.db.path,
-              'captureRetryPath': null,
-            };
-          case 'transferRestartConfirmHistory':
-          case 'transferRestartUpdateHistory':
-            final raw = (call.arguments as Map)['request'] as String;
-            await requests.write(
-              SharingRestartRecord.fromWire(jsonDecode(raw)),
-            );
-            return call.method == 'transferRestartConfirmHistory' ? true : null;
-          case 'transferRestartBeginHistory':
-          case 'transferQuarantineMove':
-            fail('Unfinished withdrawal reached ${call.method}');
-        }
-        return null;
-      });
-      addTearDown(
-        () => messenger.setMockMethodCallHandler(DatabaseStorage.channel, null),
-      );
-      final service = SharingRestartService(
+  Future<Future<void> Function()> armedRestart() async {
+    const original = {
+      'verdict': 'not_eligible',
+      'reason': 'control_family_lost',
+      'planPhase': null,
+      'planBound': null,
+    };
+    final requests = SharingRestartRequestStore(
+      noBackupRoot: '${root.path}/no_backup',
+    );
+    final calls = <String>[];
+    final database = (await store.meta('db_incarnation'))!;
+    final transfer =
+        jsonDecode(
+              await File(
+                'test/fixtures/transfer_evidence_v3.json',
+              ).readAsString(),
+            )
+            as Map<String, dynamic>;
+    transfer['decisive']['attestationSequence'] = 'present';
+    transfer['sharedDbIncarnation'] = {
+      'state': 'present',
+      'value': database,
+      'reason': 'read',
+    };
+    messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
+      calls.add(call.method);
+      switch (call.method) {
+        case 'transferEvidence':
+          return {
+            ...transfer,
+            'sharedFiles': {
+              for (final name in transferSharedFiles)
+                name: name == 'databases/community.db'
+                    ? {
+                        'state': 'present',
+                        'bytes': await File(store.db.path).length(),
+                      }
+                    : {'state': 'absent', 'bytes': null},
+            },
+          };
+        case 'transferRestartEligibility':
+          return original;
+        case 'transferRestartInspectHistory':
+          return {
+            'original': original,
+            'status': 'absent_family',
+            'kind': 'no_plan',
+            'sourceRef': 'a' * 64,
+            'captureId': _id,
+            'snapshotPath': store.db.path,
+            'captureRetryPath': null,
+          };
+        case 'transferRestartConfirmHistory':
+        case 'transferRestartUpdateHistory':
+          final raw = (call.arguments as Map)['request'] as String;
+          await requests.write(SharingRestartRecord.fromWire(jsonDecode(raw)));
+          return call.method == 'transferRestartConfirmHistory' ? true : null;
+        case 'transferRestartBeginHistory':
+        case 'transferQuarantineMove':
+          fail('Unfinished withdrawal reached ${call.method}');
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(DatabaseStorage.channel, null),
+    );
+    final service = SharingRestartService(
+      android: true,
+      requests: requests,
+      startupDecision: () => const NotTransferred('original'),
+      readFacts: () async => SharingRestartFacts(
         android: true,
-        requests: requests,
-        startupDecision: () => const NotTransferred('original'),
-        readFacts: () async => SharingRestartFacts(
-          android: true,
-          transferBlock: null,
-          personalChange: TransferRead.absent,
-          communityFile: TransferRead.present,
-          dbIncarnation: RestartFactValue.present(database),
-          authorityDbUuid: const RestartFactValue.absent(),
-          deletionPending: TransferRead.absent,
-          officialScopePending: TransferRead.absent,
-          unlink: RestartUnlinkCheck.notChecked,
-        ),
-      );
-      addTearDown(service.state.dispose);
-      final offer = await service.evaluateForSharingSetup();
-      expect(offer, isNotNull);
-      await service.confirmSharedHistory(offer!, current: () => true);
-      await cut(_Cut.connection);
+        transferBlock: null,
+        personalChange: TransferRead.absent,
+        communityFile: TransferRead.present,
+        dbIncarnation: RestartFactValue.present(database),
+        authorityDbUuid: const RestartFactValue.absent(),
+        deletionPending: TransferRead.absent,
+        officialScopePending: TransferRead.absent,
+        unlink: RestartUnlinkCheck.notChecked,
+      ),
+    );
+    addTearDown(service.state.dispose);
+    final offer = await service.evaluateForSharingSetup();
+    expect(offer, isNotNull);
+    await service.confirmSharedHistory(offer!, current: () => true);
+    return () async {
       expect(await service.evaluateForSharingSetup(), isNull);
       final runner = TransferIntakeRunner(
         android: true,
@@ -764,8 +778,370 @@ void main() {
         ),
         isEmpty,
       );
+    };
+  }
+
+  test(
+    'a cut still blocks setup and cold transfer before startup replay',
+    () async {
+      final expectBlocked = await armedRestart();
+      await cut(_Cut.connection);
+      await expectBlocked();
       await startup();
       await expectCompleted();
     },
   );
+
+  test('a foreign context does not discharge the withdrawing login', () async {
+    final expectBlocked = await armedRestart();
+    final initialSession = fixture[CommunityAuthService.sessionKey]!;
+    final login = jsonDecode(initialSession) as Map;
+    final database = (await store.meta('db_incarnation'))!;
+    await store.db.execute(AuthCommitFence.schema);
+    await store.db.insert('auth_authority', {
+      'id': 1,
+      'format_version': 1,
+      'db_incarnation': database,
+      'auth_generation': 1,
+      'phase': 'stable',
+      'owner_id': login['user_id'],
+      'login_instance': login['login_instance'],
+    });
+    final protection = ProtectionPort()..deny = true;
+    transitions.delegate = ControllerSessionTransitions(
+      AuthTransitionController(
+        fence: AuthCommitFence(store: store, dbUuid: database),
+        protection: protection,
+      ),
+    );
+    final binding = jsonDecode(fixture[_connection]!) as Map;
+    await store.setContext({
+      'contributor_fingerprint': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      for (final key in ['connection_id', 'dataset_key', 'writer_epoch'])
+        key: binding[key],
+    });
+
+    final client = CommunityAccountClient(
+      supabaseUrl: 'https://example.invalid',
+      publishableKey: 'fixture',
+      client: MockClient(
+        (_) async => http.Response(
+          jsonEncode({
+            'protocol': 1,
+            'grant_id': _id,
+            'revoked': true,
+            'already_revoked': false,
+            'lineage_active': false,
+          }),
+          200,
+        ),
+      ),
+    );
+    await CommunityReset.begin(store, _id, auth: auth, client: client);
+    CommunityReset.pauseForegroundRetry();
+    await store.db.execute(
+      "CREATE TEMP TRIGGER cut_reset BEFORE DELETE ON meta "
+      "WHEN OLD.key = 'revoke_pending' "
+      "BEGIN SELECT RAISE(ABORT,'cut_sql'); END",
+    );
+    expect(
+      await CommunityReset.attempt(
+        store,
+        auth: auth,
+        client: client,
+        force: true,
+      ),
+      isFalse,
+    );
+    await store.db.execute('DROP TRIGGER cut_reset');
+    final foreignContext = await store.context();
+    expect(
+      foreignContext?['contributor_fingerprint'],
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+    );
+
+    await startup();
+    expect(
+      await secure.read(key: CommunityAuthService.sessionKey),
+      initialSession,
+    );
+    expect(await store.context(), foreignContext);
+    expect(saved(await row()), isNotNull);
+    expect(await v4(), SharedUploadObligations.outstanding);
+    await expectBlocked();
+
+    protection.deny = false;
+    await startup(background: true);
+    expect(await secure.read(key: CommunityAuthService.sessionKey), isNull);
+    expect(await store.context(), foreignContext);
+    expect(await secure.read(key: _connection), fixture[_connection]);
+    expect(saved(await row()), isNull);
+    expect(transitions.calls, 2);
+    expect(
+      (await row())['reset_completed_transition_count'],
+      ((await row())['transitions'] as List).length,
+    );
+    expect(
+      (await AuthCommitFence(
+        store: store,
+        dbUuid: database,
+      ).readAuthority())?.phase,
+      AuthPhase.loggedOut,
+    );
+  });
+
+  Future<void> requestRawRetry() async {
+    final sharing = SharingStatusService(store: store);
+    await RawBackfillRuntime.start(store, () async => false, sharing: sharing);
+    addTearDown(RawBackfillRuntime.stop);
+    await RawBackfillRuntime.retry(sharing: sharing);
+    expect(await store.meta('raw_backfill_retry'), 'true');
+  }
+
+  test(
+    'raw retry after keep-session cleanup and reconsent remains outstanding',
+    () async {
+      final expectBlocked = await armedRestart();
+      await cut(_Cut.connection, keep: true);
+      await writer.recordConsentAccepted();
+      await requestRawRetry();
+      await startup();
+      expect(saved(await row(), keep: true), isNull);
+      expect(await store.meta('raw_backfill_retry'), 'true');
+      expect(await v4(), SharedUploadObligations.outstanding);
+      await expectBlocked();
+    },
+  );
+
+  for (final beforeSecureProgress in [false, true]) {
+    test(
+      'SQL commit survives a cut before ${beforeSecureProgress ? "secure progress" : "connection deletion"}',
+      () async {
+        if (beforeSecureProgress) {
+          storage.beforeWrite = (key, value) {
+            if (key == ConsentHistory.key(account) &&
+                value.contains('"sql_done"')) {
+              throw StateError('cut_sql_progress');
+            }
+          };
+          await expectLater(
+            writer.softReset('account_removed', keepSession: true),
+            throwsA(
+              predicate(
+                (error) => error.toString().contains('cut_sql_progress'),
+              ),
+            ),
+          );
+          storage.beforeWrite = null;
+          expect(saved(await row(), keep: true)!['sql_done'], isNull);
+          expect(await v4(), SharedUploadObligations.outstanding);
+        } else {
+          await cut(_Cut.connection, keep: true);
+        }
+        await requestRawRetry();
+        await startup(background: true);
+        expect(await store.meta('raw_backfill_retry'), 'true');
+        expect(saved(await row(), keep: true), isNull);
+        expect(await v4(), SharedUploadObligations.outstanding);
+      },
+    );
+  }
+
+  test(
+    'completing the same withdrawal again keeps work queued after its SQL commit',
+    () async {
+      await cut(_Cut.connection, keep: true);
+      await requestRawRetry();
+      await writer.softReset('account_removed', keepSession: true);
+      expect(await store.meta('raw_backfill_retry'), 'true');
+      expect(saved(await row(), keep: true), isNull);
+      expect(await v4(), SharedUploadObligations.outstanding);
+    },
+  );
+
+  test(
+    'G4 reconsent after failed replay preserves the new login and all shared state',
+    () async {
+      var revokeCalls = 0;
+      final client = CommunityAccountClient(
+        supabaseUrl: 'https://example.invalid',
+        publishableKey: 'fixture',
+        client: MockClient((_) async {
+          revokeCalls++;
+          return http.Response(
+            jsonEncode({
+              'protocol': 1,
+              'grant_id': _id,
+              'revoked': true,
+              'already_revoked': false,
+              'lineage_active': false,
+            }),
+            200,
+          );
+        }),
+      );
+      await CommunityReset.begin(store, _id, auth: auth, client: client);
+      CommunityReset.pauseForegroundRetry();
+      await store.db.execute(
+        "CREATE TEMP TRIGGER cut_reset BEFORE DELETE ON context "
+        "BEGIN SELECT RAISE(ABORT,'cut_sql'); END",
+      );
+      Future<bool> attempt() => CommunityReset.attempt(
+        store,
+        auth: auth,
+        client: client,
+        force: true,
+      );
+      expect(await attempt(), isFalse);
+      await startup();
+      await store.db.execute('DROP TRIGGER cut_reset');
+      expect(saved(await row()), isNotNull);
+      expect(await CommunityReset.pending(store), isNotNull);
+
+      await writer.recordConsentAccepted();
+      await history.event(
+        account,
+        'ok',
+        'server-status',
+        status: {
+          'consent': {'state': 'active'},
+        },
+        grant: _id,
+      );
+      expect(await attempt(), isFalse);
+      expect(revokeCalls, 1);
+      final login =
+          jsonDecode(fixture[CommunityAuthService.sessionKey]!) as Map;
+      final newSession = jsonEncode({
+        ...login,
+        'login_instance': '2f71322a-5ae5-44cf-aaf2-c1e6f3548c55',
+      });
+      final binding = {
+        ...(jsonDecode(fixture[_connection]!) as Map),
+        'connection_id': '769189a7-e770-4a89-b218-c751af827a0c',
+      };
+      final newConnection = jsonEncode(binding);
+      await secure.write(
+        key: CommunityAuthService.sessionKey,
+        value: newSession,
+      );
+      await secure.write(key: _connection, value: newConnection);
+      await store.setContext({
+        'contributor_fingerprint': account,
+        for (final key in ['connection_id', 'dataset_key', 'writer_epoch'])
+          key: binding[key],
+      });
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_cache, '{"state":"ok"}');
+      final local = await store.localDatasetId();
+      await store.transaction((tx) async {
+        await tx.insert('source_journal', {
+          'event_id': _id,
+          'project_namespace': binding['project_namespace'],
+          'local_dataset_id': local,
+          'dataset_key': binding['dataset_key'],
+          'source_report_id': 'new-report',
+          'source_revision': await store.nextRevision(tx),
+          'event_type': 'created',
+          'captured_at': '2026-12-01T00:00:00Z',
+          'capture_trigger': 'sync',
+          'schema_version': 1,
+          'parser_version': 1,
+          'payload_json': '{}',
+          'payload_sha256': 'a' * 64,
+          'eligible': 1,
+          'contributor_fingerprint': account,
+          'connection_id': binding['connection_id'],
+          'writer_epoch': binding['writer_epoch'],
+          'consent_grant_id': _id,
+          'personal_save_state': 'saved',
+        });
+        await tx.insert('outbox', {
+          'event_id': _id,
+          'state': 'pending',
+          'enqueued_trigger': 'sync',
+          'enqueued_at': '2026-12-01T00:00:00Z',
+        });
+      });
+      final context = await store.activeContext();
+      final outbox = await store.db.query('outbox');
+      await startup();
+      expect(await CommunityReset.pending(store), isNull);
+      expect(saved(await row()), isNull);
+      expect((await row())['reset_completed_transition_count'], isNull);
+      expect(await store.activeContext(), context);
+      expect(await store.db.query('outbox'), outbox);
+      expect(
+        await secure.read(key: CommunityAuthService.sessionKey),
+        newSession,
+      );
+      expect(await secure.read(key: _connection), newConnection);
+      expect(prefs.getString(_cache), '{"state":"ok"}');
+      expect(transitions.calls, 0);
+      expect(await v4(), SharedUploadObligations.outstanding);
+    },
+  );
+
+  test(
+    'malformed SQL phase keeps the cleanup unreadable and untouched',
+    () async {
+      await cut(_Cut.connection);
+      final current = await row();
+      saved(current)!['sql_done'] = true;
+      await secure.write(
+        key: ConsentHistory.key(account),
+        value: jsonEncode(current),
+      );
+      expect(await v4(), SharedUploadObligations.unknown);
+      await startup();
+      expect(await row(), current);
+      expect(await v4(), SharedUploadObligations.unknown);
+    },
+  );
+
+  test('retirement cannot install an unprepared auth product', () async {
+    await cut(_Cut.session);
+    AuthCommitFenceBindings.sessionTransitions = null;
+    final priorBootstrap = AuthCommitFenceBindings.productBootstrap;
+    final priorInvoker = AuthControlWiring.invoker;
+    addTearDown(() {
+      AuthCommitFenceBindings.productBootstrap = priorBootstrap;
+      AuthControlWiring.invoker = priorInvoker;
+    });
+    var calls = 0;
+    var opens = 0;
+    AuthControlWiring.invoker = (method, args) async {
+      calls++;
+      throw StateError('unexpected native bootstrap: $method');
+    };
+    registerM1fAuthProduct(
+      openStore: () async {
+        opens++;
+        return store;
+      },
+    );
+    await startup();
+    expect(saved(await row()), isNotNull);
+    expect(
+      await secure.read(key: CommunityAuthService.sessionKey),
+      fixture[CommunityAuthService.sessionKey],
+    );
+    expect(await v4(), SharedUploadObligations.outstanding);
+    await expectLater(
+      AuthControlSharing.withResetRetirement(
+        () async => true,
+        () => AuthProductLifecycle.ensureInstalled(),
+      ),
+      throwsA(
+        isA<AuthFenceWait>().having(
+          (e) => e.code,
+          'code',
+          'sharing_status_unavailable',
+        ),
+      ),
+    );
+    expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+    expect(calls, 0);
+    expect(opens, 0);
+  });
 }

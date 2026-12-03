@@ -185,6 +185,7 @@ void _readStoreMeta(String key, String raw, {required String? database}) {
     // These are checked against the schema and context before reading jobs.
     'schema_version' => _counter(raw, min: 1),
     'manifest_scope' => true,
+    rawBackfillUnstickKey => raw == rawBackfillUnstickVersion,
     // No supported writer produces control_creation_v1, raw_contract_scope,
     // or legacy_outbox_schema_v1.
     _ => false,
