@@ -47,6 +47,19 @@ Future<int> mergeRebuildStaging(
 String rebuildPersonalCommitKey(String run, String source) =>
     'rebuild_personal_commit_v1:$run:$source';
 
+/// Exact, host-independent spelling of one IEEE754 binary64 for the rebuild
+/// proof only. canonicalJson() is the server contract's canonical JSON and
+/// deliberately refuses doubles, so a wrapped single-key map keeps a REAL
+/// coordinate distinct from a string column without changing that contract.
+String _proofF64Hex(double value) {
+  final bytes = ByteData(8)..setFloat64(0, value, Endian.big);
+  final hex = StringBuffer();
+  for (var i = 0; i < 8; i++) {
+    hex.write(bytes.getUint8(i).toRadixString(16).padLeft(2, '0'));
+  }
+  return hex.toString();
+}
+
 Future<Map<String, Object?>> readRebuildPersonalCommit(
   Database personal,
   String source,
@@ -77,7 +90,18 @@ Future<Map<String, Object?>> readRebuildPersonalCommit(
     'source': source,
     'personal_db': personal.path,
     'report_sha256': sha256
-        .convert(utf8.encode(canonicalJson(rows.single)))
+        .convert(
+          utf8.encode(
+            canonicalJson(
+              rows.single.map(
+                (key, value) => MapEntry(
+                  key,
+                  value is double ? {'f64': _proofF64Hex(value)} : value,
+                ),
+              ),
+            ),
+          ),
+        )
         .toString(),
     'raw_sha256': r['raw_sha256'],
     'fetched_at': r['fetched_at'],
