@@ -135,8 +135,13 @@ final class CrashStore implements CommunityStore {
   Future<void> deactivateContext(
     String reason, {
     DatabaseExecutor? executor,
+    bool preserveUnshared = false,
   }) async {
-    await real.deactivateContext(reason, executor: executor);
+    await real.deactivateContext(
+      reason,
+      executor: executor,
+      preserveUnshared: preserveUnshared,
+    );
     if (phase == 'deactivated') await freeze(marker, phase);
   }
 
