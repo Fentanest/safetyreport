@@ -141,6 +141,10 @@ final class DarwinStoragePlatform implements StoragePlatform {
     return match == null ? path : p.join(p.dirname(path), match[1]!);
   }
 
+  bool _isRebuildBackupFamily(String family) =>
+      RegExp(r'^pre-rebuild-.+\.db$').hasMatch(p.basename(family)) &&
+      p.basename(p.dirname(family)) == 'backups';
+
   Future<int> _owner() async {
     final environment = await environmentChannel
         .invokeMapMethod<String, Object?>('environment');
@@ -494,7 +498,19 @@ final class DarwinStoragePlatform implements StoragePlatform {
     if (method == 'dbIdentity') return identity(arguments['path']! as String);
     if (method == 'dbResolve') {
       final (_, path) = await _resolve(arguments['path']! as String);
-      return {'path': path, 'family': _family(path)};
+      var family = _family(path);
+      // `backups/` has no static family. While a rebuild destination is
+      // exchanged, its live lease is the only writer of that directory.
+      if (family == path && p.basename(path) == 'backups') {
+        final active = _tokens.values
+            .map((e) => e.$2)
+            .where(_isRebuildBackupFamily)
+            .toSet();
+        if (active.length == 1 && p.dirname(active.single) == path) {
+          family = active.single;
+        }
+      }
+      return {'path': path, 'family': family};
     }
     late final _Root root;
     late final String family;
@@ -564,13 +580,18 @@ final class DarwinStoragePlatform implements StoragePlatform {
       await _coordinate(context.$1, owner, 'dbCheck', {'token': token});
       final relative = p.relative(path, from: p.dirname(scopeFamily));
       final base = p.basename(scopeFamily);
-      if (!(relative == base ||
+      final own =
+          relative == base ||
           relative.startsWith('$base.') ||
-          ['-wal', '-shm', '-journal'].any(
-            (s) => relative == base + s || relative.startsWith('$base$s.'),
-          ) ||
-          relative == 'backups' ||
-          relative.startsWith('backups/pre-rebuild-'))) {
+          [
+            '-wal',
+            '-shm',
+            '-journal',
+          ].any((s) => relative == base + s || relative.startsWith('$base$s.'));
+      // A destination backup family owns its folder and its own file/temporaries;
+      // another run's backup and the personal DB body are outside that scope.
+      final backup = _isRebuildBackupFamily(scopeFamily);
+      if (!own && !(backup && p.equals(path, p.dirname(scopeFamily)))) {
         return ownedPermit();
       }
       await _checkedPath(root, path, missing: true);

@@ -242,15 +242,43 @@ internal object DatabaseBridge {
     /** ENGINE-ORPHAN 3.2: recognized ONLY for bootstrap-fenced records and their reclaim; never for personal
      * exchange/drain/restore (those keep [names]). Ordinary community opens stay unmanaged as before. */
     private val controlNames=listOf("community.db")
+    /** A rebuild backup is one file (and its sidecars/temporary copies), not a new private root. */
+    private fun rebuildBackupBase(name:String):String? =
+        Regex("^(pre-rebuild-.+?\\.db)(?:\\..*|-(?:wal|shm|journal)(?:\\..*)?)?$").matchEntire(name)?.groupValues?.get(1)
+    private fun dbRoot(context:Context)=context.getDatabasePath(names.first()).parentFile!!.canonicalFile
+    private fun backupsDir(context:Context)=File(dbRoot(context),"backups").canonicalFile
+    private fun isBackupFamily(context:Context,file:File)=
+        file.parentFile?.canonicalFile==backupsDir(context) && rebuildBackupBase(file.name)!=null
+    /** The backup's own coordinator (its lock file lives beside the backup, never at the personal DB root). */
+    private fun backupCoordinator(context:Context,file:File):DatabaseCoordinator {
+        val backups=backupsDir(context)
+        require(file.parentFile?.canonicalFile==backups && rebuildBackupBase(file.name)!=null){"database_backup_scope"}
+        return DatabaseCoordinator(StoragePaths.within(backups,File(file.path+".file-storage-connection.lock")))
+    }
+    /** `backups/` is a shared directory: it has no static family. While a rebuild destination is exchanged,
+     * its live lease is the only writer allowed to create that directory; resolving the directory to the
+     * destination family is what makes Dart attach that lease to the directory's write validation. */
+    private fun backupDirectoryFamily(context:Context,requested:File):File? {
+        val backups=backupsDir(context)
+        if(requested.canonicalFile!=backups)return null
+        StoragePaths.within(dbRoot(context),requested)
+        return held.values.filter { it.value is DatabaseCoordinator.Exchange && isBackupFamily(context,it.path) }
+            .map { it.path }.distinct().singleOrNull()
+    }
     private fun family(context:Context,path:String,control:Boolean=false):File? {
         val requested=File(path).absoluteFile
-        val root=context.getDatabasePath(names.first()).parentFile!!.canonicalFile
+        val root=dbRoot(context)
         val known=if(control) names+controlNames else names
         val looksManaged=known.any { requested.name==it || requested.name.startsWith("$it.") || requested.name in listOf("$it-wal","$it-shm","$it-journal") }
         if(requested.parentFile?.canonicalFile==root && looksManaged) StoragePaths.within(root,requested)
         val file=requested.canonicalFile
-        if(file.parentFile!=root)return null
-        return known.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
+        if(file.parentFile==root) return known.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
+        if(!control && file.parentFile==backupsDir(context)) {
+            val base=rebuildBackupBase(file.name) ?: return null
+            StoragePaths.within(backupsDir(context),requested)
+            return File(backupsDir(context),base)
+        }
+        return null
     }
     /** ENGINE-ORPHAN 3.2: a lock-free record lease fencing the original bootstrap I/O body (role activity with the
      * helper's scope reservation). Admission happens BEFORE the record exists; a failure after admission rolls it
@@ -308,7 +336,7 @@ internal object DatabaseBridge {
         StartupPartCleanup.process.ensure(context)
         fun add(path:File,value:Closeable,parent:String?=null):String=UUID.randomUUID().toString().also { held[it]=Held(path,value,owner,System.currentTimeMillis(),parent=parent) }
         fun path()=File(args["path"] as String).absoluteFile
-        fun token()=held[args["token"] as String]?:error("database_lease_missing")
+        fun token()=held[args["token"] as? String ?: error("database_lease_missing")] ?: error("database_lease_missing")
         return when(method) {
             "dbIdentity" -> {
                 val requested = path()
@@ -321,7 +349,9 @@ internal object DatabaseBridge {
                 }
             }
             "dbResolve" -> {
-                val file=path(); val family=family(context,file.path,control=args["controlBootstrap"]!=null || args["controlRecoverySource"]!=null || owner in workerDrains)
+                val file=path()
+                val control=args["controlBootstrap"]!=null || args["controlRecoverySource"]!=null || owner in workerDrains
+                val family=family(context,file.path,control=control) ?: if(!control) backupDirectoryFamily(context,file) else null
                 mapOf("path" to file.canonicalPath,"family" to (family?.path?:""))
             }
             "dbConnect" -> {
@@ -336,8 +366,14 @@ internal object DatabaseBridge {
                     // still close before this worker can stop fencing the foreground's byte snapshot.
                     add(p, Borrowed()).also { held[it]!!.tag = if (args["role"] == "activity") activityTag(args) else pendingTag(args) }
                 } else {
-                val connection=NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
-                try { NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection);add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) } } catch(e:Exception){connection.close();throw e}}
+                val backup=isBackupFamily(context,p)
+                val connection=if(backup) backupCoordinator(context,p).openConnection()
+                               else NativeStorage.personalDatabaseCoordinator(context,p.name).openConnection()
+                try {
+                    // A brand-new backup has no personal quarantine state to recover.
+                    if(!backup) NativeStorage.quarantineFiles(context,p.path).beforeOpen(connection)
+                    add(p,connection).also { if(args["role"]=="activity") held[it]!!.tag=activityTag(args) else if(args["role"]=="pending") held[it]!!.tag=pendingTag(args) }
+                } catch(e:Exception){connection.close();throw e}}
                 }
             }
             "dbTag" -> {val t=token();val role=args["role"] as String? ?: "handle"
@@ -422,9 +458,12 @@ internal object DatabaseBridge {
             "dbDetachedOwners" -> {val p=family(context,path().path,control=true)?:error("database_scope");detachedOwners(p)}
             "dbReferencedHosts" -> referencedHosts()
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
-                val decision=NativeStorage.quarantineFiles(context,t.path.path).recoverBeforeOpen(t.value)
-                check(decision.status in setOf("clean","clean_with_archive")){decision.status};null}
-            "dbDrain" -> {val p=family(context,path().path)?:error("database_scope");add(p,NativeStorage.personalDatabaseCoordinator(context,p.name).beginDrain())}
+                if(!isBackupFamily(context,t.path)) {
+                    val decision=NativeStorage.quarantineFiles(context,t.path.path).recoverBeforeOpen(t.value)
+                    check(decision.status in setOf("clean","clean_with_archive")){decision.status}
+                };null}
+            "dbDrain" -> {val p=family(context,path().path)?:error("database_scope")
+                add(p,(if(isBackupFamily(context,p)) backupCoordinator(context,p) else NativeStorage.personalDatabaseCoordinator(context,p.name)).beginDrain())}
             "dbExchange" -> {val t=token();add(t.path,(t.value as DatabaseCoordinator.Drain).tryExchange(),args["token"] as String)}
             "dbWrite" -> {val t=token()
                 if (t.value is Borrowed && t.parent == null && t.owner == owner && owner in workerDrains && t.bootstrap == null && t.path.name in controlNames) null
@@ -445,7 +484,13 @@ internal object DatabaseBridge {
                     val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
                     require(file!=dbRoot)
                     val relative=file.relativeTo(dbRoot).invariantSeparatorsPath
-                    require(relative.startsWith(t.path.name+".")||relative==t.path.name||relative in listOf(t.path.name+"-wal",t.path.name+"-shm",t.path.name+"-journal")||relative=="backups"||relative.startsWith("backups/pre-rebuild-"))
+                    val target=t.path.relativeTo(dbRoot).invariantSeparatorsPath
+                    val own=relative==target || relative.startsWith("$target.") ||
+                        listOf("-wal","-shm","-journal").any { relative==target+it || relative.startsWith(target+it+".") }
+                    // The destination family owns exactly its own backup: the backups folder, its file and
+                    // same-run temporaries. Another run's backup and the personal DB body stay outside it.
+                    require(own || (isBackupFamily(context,t.path) &&
+                        file.canonicalFile==File(dbRoot,"backups").canonicalFile && relative=="backups")){"database_file_scope"}
                 }
                 file.path
             }
