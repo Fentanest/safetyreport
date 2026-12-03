@@ -51,6 +51,18 @@ Future<CommunityStore?> openCommunityStoreForBackground() async {
   }
 }
 
+/// Worker entry, before sharing selection or status checks. Authentication
+/// opens the store separately because replay itself may need auth setup.
+Future<CommunityStore?> openCommunityStoreAtBackgroundStartup({
+  Future<CommunityStore?> Function()? openStore,
+}) async {
+  final store = await (openStore ?? openCommunityStoreForBackground)();
+  if (store != null) {
+    await CommunityReset.resumeCleanupAtStartup(() async => store);
+  }
+  return store;
+}
+
 class _BackgroundTokens implements CommunityTokenSource {
   @override
   Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) =>

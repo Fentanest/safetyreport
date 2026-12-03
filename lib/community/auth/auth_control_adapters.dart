@@ -386,7 +386,7 @@ class M1fAuthBusinessUnits implements AuthBusinessUnitProvider {
   ) async {
     try {
       if (_preparation) {
-        await AuthControlSharing.requirePreparation();
+        await AuthControlSharing.requirePreparation(allowResetRetirement: true);
       } else {
         await AuthControlSharing.requireBusiness();
       }
@@ -493,7 +493,7 @@ class M1fAuthProtection implements AuthTransitionProtectionPort {
     AuthProtectionKind kind,
     String requestId,
   ) async {
-    await AuthControlSharing.requirePreparation();
+    await AuthControlSharing.requirePreparation(allowResetRetirement: true);
     await broker.retryPendingCleanups();
     if (broker.pendingCleanups.isNotEmpty ||
         client.transport.pendingCount != 0) {

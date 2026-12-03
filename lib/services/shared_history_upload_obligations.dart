@@ -13,6 +13,8 @@ import '../community/client_notice.dart';
 import '../community/community_store.dart'
     show CommunityCreationReceipt, communityStoreSchemaVersion, contextFields;
 import '../community/consent_history.dart';
+import '../community/raw_backfill_unstick.dart'
+    show rawBackfillUnstickKey, rawBackfillUnstickVersion;
 import '../community/diagnostics/diagnostics_delivery.dart';
 import '../community/gate/access_evidence.dart' show explicitAccessDenial;
 import '../community/ownership/common_status.dart';
@@ -1193,7 +1195,10 @@ class _Snapshot {
           ownershipKeys.contains(key)) {
         continue;
       }
-      if (key.startsWith('raw_receipt:')) {
+      if (key.startsWith(ConsentHistory.resetSqlReceiptPrefix)) {
+        ConsentHistory.validateResetSqlReceipt(key, value);
+        _outstanding();
+      } else if (key.startsWith('raw_receipt:')) {
         if (value != 'stored' ||
             !_rawStoredJournal.contains(key.substring('raw_receipt:'.length))) {
           throw const FormatException('shared_history_raw_receipt');

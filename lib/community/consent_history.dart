@@ -17,19 +17,21 @@ typedef ConsentResetCleanup = ({
   String id,
   bool keepSession,
   int? transitionCount,
+  String? database,
 });
+
+typedef ResetSqlProgress = ({String? connection, String? gateCache});
 
 /// Account-scoped status transitions in app secure storage, outside report DB
 /// exports/backups. This is local history, never server authorization or a claim
 /// of tamper-proof storage on a compromised device.
 class ConsentHistory {
   ConsentHistory(this.store, {FlutterSecureStorage? storage})
-    : storage =
-          storage ??
-          const FlutterSecureStorage(
-            aOptions: appSecureStorageOptions,
-            iOptions: appIosSecureStorageOptions,
-          );
+    : storage = storage ?? _defaultStorage;
+  static const _defaultStorage = FlutterSecureStorage(
+    aOptions: appSecureStorageOptions,
+    iOptions: appIosSecureStorageOptions,
+  );
   final CommunityStore store;
   final FlutterSecureStorage storage;
   // Retaining a fresh login cannot satisfy an unfinished disconnect.
@@ -38,6 +40,57 @@ class ConsentHistory {
   static final _cleanupIdPattern = RegExp(
     r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
   );
+  static final _resetDigest = RegExp(r'^[0-9a-f]{64}$');
+  static const resetSqlReceiptPrefix = 'reset_sql_committed_v1:';
+
+  static String _resetSqlReceiptKey(ConsentResetCleanup cleanup) =>
+      '$resetSqlReceiptPrefix${cleanup.account}:${cleanup.keepSession ? 'keep' : 'end'}';
+
+  static Map<String, Object?> _sqlProgressWire(ResetSqlProgress progress) => {
+    'connection': progress.connection,
+    'gate_cache': progress.gateCache,
+  };
+
+  static ResetSqlProgress _readSqlProgress(Object? value) {
+    if (value is! Map ||
+        value.length != 2 ||
+        !value.containsKey('connection') ||
+        !value.containsKey('gate_cache')) {
+      throw const FormatException('sharing_restart_reset_sql_progress');
+    }
+    final connection = value['connection'], cache = value['gate_cache'];
+    if ((connection != null &&
+            (connection is! String || !_resetDigest.hasMatch(connection))) ||
+        (cache != null &&
+            (cache is! String ||
+                (cache.isNotEmpty && !_resetDigest.hasMatch(cache))))) {
+      throw const FormatException('sharing_restart_reset_sql_progress');
+    }
+    return (connection: connection as String?, gateCache: cache as String?);
+  }
+
+  static ({String id, ResetSqlProgress progress}) _readSqlReceipt(String raw) {
+    final value = jsonDecode(raw);
+    if (value is! Map ||
+        value.length != 2 ||
+        value['id'] is! String ||
+        !_cleanupIdPattern.hasMatch(value['id'] as String)) {
+      throw const FormatException('sharing_restart_reset_sql_receipt');
+    }
+    return (
+      id: value['id'] as String,
+      progress: _readSqlProgress(value['sql_done']),
+    );
+  }
+
+  static void validateResetSqlReceipt(String key, String value) {
+    if (!RegExp(r'^[0-9a-f]{32}:(keep|end)$')
+        .hasMatch(key.substring(resetSqlReceiptPrefix.length))) {
+      throw const FormatException('sharing_restart_reset_sql_receipt_key');
+    }
+    _readSqlReceipt(value);
+  }
+
   static bool _cleaning(Map<String, Object?> row) =>
       row.containsKey(_keepSessionCleanup) ||
       row.containsKey(_endSessionCleanup);
@@ -192,6 +245,8 @@ class ConsentHistory {
   }
 
   static final Map<String, Future<void>> _writes = {};
+  static String _leaseName(String account) => 'consent-history:$account';
+
   Future<void> _write(
     String account,
     Future<void> Function() body, {
@@ -199,7 +254,7 @@ class ConsentHistory {
   }) {
     final previous = _writes[account] ?? Future<void>.value();
     final operation = previous.then((_) async {
-      final lease = 'consent-history:$account', owner = newUuidV4();
+      final lease = _leaseName(account), owner = newUuidV4();
       const duration = Duration(seconds: 30);
       if (tryStatusRefresh != null &&
           await store.transaction((tx) async {
@@ -474,12 +529,10 @@ class ConsentHistory {
     await _consumeG1(account);
   }
 
-  static ({String id, int? count, String? database}) _readCleanup(
-    Object? raw,
-    Object? transitions,
-  ) {
+  static ({String id, int? count, String? database, ResetSqlProgress? sql})
+  _readCleanup(Object? raw, Object? transitions) {
     if (raw is! Map ||
-        raw.length != 3 ||
+        raw.length != (raw.containsKey('sql_done') ? 4 : 3) ||
         !raw.containsKey('count') ||
         !raw.containsKey('database')) {
       throw const FormatException('sharing_restart_consent_cleanup');
@@ -495,51 +548,287 @@ class ConsentHistory {
                 count > transitions.length))) {
       throw const FormatException('sharing_restart_consent_cleanup');
     }
-    return (id: id, count: count as int?, database: database as String?);
+    return (
+      id: id,
+      count: count as int?,
+      database: database as String?,
+      sql: raw.containsKey('sql_done')
+          ? _readSqlProgress(raw['sql_done'])
+          : null,
+    );
+  }
+
+  Future<ResetSqlProgress?> completedResetSql(
+    Map<String, Object?> row,
+    ConsentResetCleanup cleanup, [
+    Transaction? tx,
+  ]) async {
+    final slot = cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup;
+    final saved = _readCleanup(row[slot], row['transitions']);
+    if (saved.sql != null) return saved.sql;
+    final raw = await store.meta(_resetSqlReceiptKey(cleanup), tx);
+    if (raw == null) return null;
+    final receipt = _readSqlReceipt(raw);
+    return receipt.id == cleanup.id ? receipt.progress : null;
+  }
+
+  static String _resetSqlReceipt(
+    ConsentResetCleanup cleanup,
+    ResetSqlProgress progress,
+  ) => jsonEncode({'id': cleanup.id, 'sql_done': _sqlProgressWire(progress)});
+
+  /// The SQL commit and this receipt are atomic. A process cut before the
+  /// secure phase write must still leave proof that SQL has already run.
+  Future<void> recordResetSqlCommit(
+    Transaction tx,
+    ConsentResetCleanup cleanup,
+    ResetSqlProgress progress,
+  ) => store.setMeta(
+    _resetSqlReceiptKey(cleanup),
+    _resetSqlReceipt(cleanup, progress),
+    tx,
+  );
+
+  Future<bool> markResetSqlDone(
+    ConsentResetCleanup cleanup,
+    ResetSqlProgress progress,
+  ) async {
+    var current = false;
+    await _write(cleanup.account, () async {
+      final row = await readResetCleanup(cleanup);
+      if (row == null || cleanup.database != await store.meta('db_incarnation')) {
+        return;
+      }
+      final slot = cleanup.keepSession
+          ? _keepSessionCleanup
+          : _endSessionCleanup;
+      final saved = row[slot] as Map;
+      if (!saved.containsKey('sql_done')) {
+        saved['sql_done'] = _sqlProgressWire(progress);
+        await storage.write(key: key(cleanup.account), value: jsonEncode(row));
+      }
+      await store.db.delete(
+        'meta',
+        where: 'key = ? AND value = ?',
+        whereArgs: [
+          _resetSqlReceiptKey(cleanup),
+          _resetSqlReceipt(cleanup, progress),
+        ],
+      );
+      current = true;
+    });
+    return current;
+  }
+
+  static bool resetWasSupersededByConsent(
+    ConsentResetCleanup cleanup,
+    Map<String, Object?> row,
+  ) {
+    if (row['local_revoke'] == false) return true;
+    final count = cleanup.transitionCount;
+    final transitions = row['transitions'];
+    if (count == null || transitions is! List) return false;
+    final original = transitions[count - 1];
+    final grant = original is Map ? original['grant_id'] : null;
+    return transitions
+        .skip(count)
+        .any(
+          (entry) =>
+              entry is Map &&
+              (entry['state'] == 'ok' ||
+                  (entry['consent_state'] == 'active' &&
+                      entry['grant_id'] != null &&
+                      entry['grant_id'] != grant)),
+        );
+  }
+
+  static bool _hasLaterLocalRevoke(Map<String, Object?> row, int count) =>
+      (row['transitions'] as List)
+          .skip(count)
+          .any((entry) => entry is Map && entry['source'] == 'local-revoke');
+
+  Future<bool> discardSupersededResetCleanup(
+    ConsentResetCleanup cleanup,
+  ) async {
+    final observed = await readResetCleanup(cleanup);
+    if (observed == null || !resetWasSupersededByConsent(cleanup, observed)) {
+      return false;
+    }
+    var discarded = false;
+    await _write(cleanup.account, () async {
+      final row = await readResetCleanup(cleanup);
+      if (row == null ||
+          !resetWasSupersededByConsent(cleanup, row) ||
+          cleanup.database != await store.meta('db_incarnation')) {
+        return;
+      }
+      final key = _resetSqlReceiptKey(cleanup);
+      final receipt = await store.meta(key);
+      if (receipt != null && _readSqlReceipt(receipt).id == cleanup.id) {
+        await store.db.delete(
+          'meta',
+          where: 'key = ? AND value = ?',
+          whereArgs: [key, receipt],
+        );
+      }
+      final count = cleanup.transitionCount;
+      if (row['local_revoke'] == false &&
+          count != null &&
+          !_hasLaterLocalRevoke(row, count)) {
+        final raw = await store.meta('revoke_pending');
+        if (raw != null &&
+            (jsonDecode(raw) as Map)['account'] == cleanup.account) {
+          await store.db.delete(
+            'meta',
+            where: 'key = ? AND value = ?',
+            whereArgs: ['revoke_pending', raw],
+          );
+        }
+      }
+      // Later consent supersedes the old cleanup, but provides no completion
+      // proof for a withdrawal at a different transition count.
+      row.remove(
+        cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup,
+      );
+      await storage.write(
+        key: ConsentHistory.key(cleanup.account),
+        value: jsonEncode(row),
+      );
+      discarded = true;
+    });
+    return discarded;
   }
 
   /// Capture the operation before SQL, connection and optional session cleanup.
   Future<ConsentResetCleanup?> beginResetCleanup(
     String? account, {
     required bool keepSession,
+    Future<void> Function()? beforeSql,
   }) async {
-    if (account != null) return _consumeG1(account, keepSession: keepSession);
+    if (account != null) {
+      return _consumeG1(
+        account,
+        keepSession: keepSession,
+        beforeSql: beforeSql,
+      );
+    }
 
     // A retry after logout has no session fingerprint. Resume only an
     // unambiguous saved operation, with its original transition count.
-    final database = await store.meta('db_incarnation');
-    if (database == null) return null;
     final entries = await storage.readAll();
-    if (entries.containsKey(AppPrefsKeys.communitySession)) return null;
-    final slot = keepSession ? _keepSessionCleanup : _endSessionCleanup;
-    final prefix = key('');
+    if (entries.containsKey(AppPrefsKeys.communitySession)) {
+      await beforeSql?.call();
+      return null;
+    }
+    final database = await store.meta('db_incarnation');
+    if (database == null) {
+      await beforeSql?.call();
+      return null;
+    }
     ConsentResetCleanup? pending;
+    for (final saved in _pendingResetCleanups(
+      entries,
+      keepSession: keepSession,
+    )) {
+      if (saved.database != database) continue;
+      if (pending != null) {
+        await beforeSql?.call();
+        return null; // no session to identify which account
+      }
+      pending = saved;
+    }
+    final row = pending == null ? null : await readResetCleanup(pending);
+    if (row == null || await completedResetSql(row, pending!) == null) {
+      await beforeSql?.call();
+    }
+    return pending;
+  }
+
+  static Future<List<ConsentResetCleanup>> pendingResetCleanups({
+    FlutterSecureStorage? storage,
+  }) async =>
+      _pendingResetCleanups(await (storage ?? _defaultStorage).readAll())
+          .toList();
+
+  Future<bool> hasCleanupForCurrentWithdrawal(String account) async {
+    final row = await latest(account);
+    final transitions = row?['transitions'];
+    if (row == null || transitions is! List) {
+      return false;
+    }
+    return [_keepSessionCleanup, _endSessionCleanup].any((slot) {
+      if (!row.containsKey(slot)) return false;
+      final count = _readCleanup(row[slot], transitions).count;
+      if (count == null) return false;
+      return row['local_revoke'] == false
+          ? !_hasLaterLocalRevoke(row, count)
+          : row['local_revoke'] == true && count == transitions.length;
+    });
+  }
+
+  static Iterable<ConsentResetCleanup> _pendingResetCleanups(
+    Map<String, String> entries, {
+    bool? keepSession,
+  }) sync* {
+    final prefix = key('');
     for (final entry in entries.entries.where(
       (entry) => entry.key.startsWith(prefix),
     )) {
       final row = jsonDecode(entry.value);
-      if (row is! Map || !row.containsKey(slot)) continue;
-      final saved = _readCleanup(row[slot], row['transitions']);
-      if (saved.database != database) continue;
-      if (pending != null) return null; // no session to identify which account
-      pending = (
-        account: entry.key.substring(prefix.length),
-        id: saved.id,
-        keepSession: keepSession,
-        transitionCount: saved.count,
-      );
+      if (row is! Map) continue;
+      for (final slot in [
+        if (keepSession != false) _keepSessionCleanup,
+        if (keepSession != true) _endSessionCleanup,
+      ]) {
+        if (!row.containsKey(slot)) continue;
+        final saved = _readCleanup(row[slot], row['transitions']);
+        yield (
+          account: entry.key.substring(prefix.length),
+          id: saved.id,
+          keepSession: slot == _keepSessionCleanup,
+          transitionCount: saved.count,
+          database: saved.database,
+        );
+      }
     }
-    return pending;
+  }
+
+  Future<Map<String, Object?>?> readResetCleanup(
+    ConsentResetCleanup cleanup, {
+    Transaction? executor,
+  }) async {
+    if (executor != null) {
+      // A transition writer that already acquired its lease can still be
+      // publishing the secure row. Keep the SQL revoke marker in that case.
+      final lease = await store.leaseRow(_leaseName(cleanup.account), executor);
+      if (lease != null &&
+          DateTime.parse(lease['until'] as String).isAfter(DateTime.now())) {
+        throw StateError('consent_reset_history_busy');
+      }
+    }
+    final row = await latest(cleanup.account);
+    final slot = cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup;
+    if (row == null || !row.containsKey(slot)) return null;
+    final saved = _readCleanup(row[slot], row['transitions']);
+    return saved.id == cleanup.id &&
+            saved.count == cleanup.transitionCount &&
+            saved.database == cleanup.database
+        ? row
+        : null;
   }
 
   Future<ConsentResetCleanup?> _consumeG1(
     String account, {
     bool? keepSession,
+    Future<void> Function()? beforeSql,
   }) async {
     ConsentResetCleanup? cleanup;
     await _write(account, () async {
       final previous = await latest(account);
-      if (previous == null) return;
+      if (previous == null) {
+        await beforeSql?.call();
+        return;
+      }
       previous.remove('last_g1');
       previous.remove('last_success_at');
       previous['reset_completed_at'] = DateTime.now().toUtc().toIso8601String();
@@ -562,14 +851,28 @@ class ConsentHistory {
         }
         // A retry cannot use a newer consent event to settle an older reset.
         final boundCount = prior == null ? count : prior.count;
-        final id = newUuidV4();
-        previous[slot] = {'id': id, 'count': boundCount, 'database': database};
-        cleanup = (
+        final id = prior != null && count == prior.count
+            ? prior.id
+            : newUuidV4();
+        final operation = (
           account: account,
           id: id,
           keepSession: keepSession,
           transitionCount: boundCount,
+          database: database,
         );
+        if (id != prior?.id ||
+            await completedResetSql(previous, operation) == null) {
+          await beforeSql?.call();
+        }
+        if (id != prior?.id) {
+          previous[slot] = {
+            'id': id,
+            'count': boundCount,
+            'database': database,
+          };
+        }
+        cleanup = operation;
       } else if (count != null && !_cleaning(previous)) {
         previous['reset_completed_transition_count'] = count;
       }
@@ -581,14 +884,14 @@ class ConsentHistory {
   Future<void> finishResetCleanup(
     ConsentResetCleanup cleanup,
   ) => _write(cleanup.account, () async {
-    final current = await latest(cleanup.account);
+    final current = await readResetCleanup(cleanup);
     final slot = cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup;
-    if (current == null || !current.containsKey(slot)) return;
-    final saved = _readCleanup(current[slot], current['transitions']);
-    if (saved.id != cleanup.id ||
-        saved.count != cleanup.transitionCount ||
-        saved.database != await store.meta('db_incarnation')) {
+    if (current == null ||
+        cleanup.database != await store.meta('db_incarnation')) {
       return;
+    }
+    if (!(current[slot] as Map).containsKey('sql_done')) {
+      throw StateError('consent_reset_sql_unconfirmed');
     }
     // Only this invocation (or a retry of its durable ticket) can release it.
     // The other session policy, if in flight, continues to block V4.

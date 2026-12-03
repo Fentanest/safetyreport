@@ -5,6 +5,7 @@ import '../community/gate/community_account_client.dart';
 import '../community/gate/account_change_contract.dart';
 import 'app_storage_scope.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/auth_control_sharing.dart';
 import '../community/auth/official_account_change_completion.dart';
 import '../community/auth/same_account_resolution.dart';
 import '../community/auth/shared_scope_types.dart';
@@ -3126,7 +3127,63 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// 세션이 바뀜(`auth_session_changed`), 계정 변경 줄이 바쁨. 확인은 줄을 잡은 뒤
   /// 전환을 시작하기 전([beforeBegin])에 하므로, 멈춰도 미완 전환이 남지 않는다.
   /// 세션이 이미 없으면 할 일이 없다.
-  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) async {
+  Future<void> retireKakaoUnlinkedSession(KakaoUnlinkProbe probe) =>
+      _retireLocalSession(
+        (session) => probe.matches(session.userId, session.loginInstance),
+      );
+
+  /// Resume a confirmed reset locally. Pin the login instance as well as the
+  /// account so a login that wins the authentication transition is preserved.
+  Future<void> retireResetSession(
+    String account, {
+    required Future<bool> Function() cleanupIsCurrent,
+  }) async {
+    final session = await _readSessionStrict();
+    if (session == null || normalContributor(session.userId) != account) return;
+    // Installation can bind or adopt shared storage. It uses the ordinary
+    // sharing preparation policy, before the local retirement scope opens.
+    if (sessionTransitions == null) {
+      await AuthProductLifecycle.ensureInstalled();
+    }
+    await AuthControlSharing.withResetRetirement(
+      () async =>
+          _sameLogin(session, await _readSessionStrict()) &&
+          await cleanupIsCurrent(),
+      () => _retireLocalSession(
+        (current) => _sameLogin(session, current),
+        cleanupIsCurrent: cleanupIsCurrent,
+        resetAccount: account,
+      ),
+    );
+  }
+
+  /// Settle the confirmed unlink that led to a resumed local session reset.
+  /// The caller holds the session writer latch.
+  Future<void> finishResetUnlink(String account) async {
+    final raw = await _storage.read(key: kakaoUnlinkProbeKey);
+    if (raw == null) return;
+    final probe = KakaoUnlinkProbe._decode(raw);
+    if (probe == null ||
+        probe.stage != KakaoUnlinkStage.confirmed ||
+        normalContributor(probe.userId) != account) {
+      return;
+    }
+    final session = await _readSessionStrict();
+    if (session == null) {
+      if (raw == await _storage.read(key: kakaoUnlinkProbeKey)) {
+        await markKakaoUnlinkNotice(probe);
+      }
+    } else if (!probe.matches(session.userId, session.loginInstance) &&
+        raw == await _storage.read(key: kakaoUnlinkProbeKey)) {
+      await clearKakaoUnlinkProbe(probe);
+    }
+  }
+
+  Future<void> _retireLocalSession(
+    bool Function(_StoredSession) matches, {
+    Future<bool> Function()? cleanupIsCurrent,
+    String? resetAccount,
+  }) async {
     /// true: 저장 세션이 [probe] 의 것이다. false: 세션이 이미 없다.
     Future<bool> expected() async {
       if (await _loginBusy()) {
@@ -3134,7 +3191,8 @@ class CommunityAuthService implements SharedScopeSessionReader {
       }
       final current = await _readSessionStrict();
       if (current == null) return false;
-      if (!probe.matches(current.userId, current.loginInstance)) {
+      if (!matches(current) ||
+          (cleanupIsCurrent != null && !await cleanupIsCurrent())) {
         throw const AuthFenceWait('auth_session_changed');
       }
       return true;
@@ -3148,7 +3206,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
     if (!await expected()) return;
     await _changeSession(
-      AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
+      AuthSessionChange(
+        AuthTransitionTarget.logout(),
+        explicitRecovery: true,
+        resetAccount: resetAccount,
+      ),
       () async {
         if (!await expected()) return;
         _accountIdentityRevision++;
