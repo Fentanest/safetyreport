@@ -50,7 +50,7 @@ running ──철회·로그아웃·권한 상실·사용자 일시정지──�
 - `preparing_backup`: PC = sqlite3 backup API → `<data>/backups/pre-rebuild-<run_id>.db` + `PRAGMA integrity_check`; 모바일 = 같은 일관된 사본 → `<앱폴더>/backups/pre-rebuild-<run_id>.db` + integrity_check(2026-09-27 전에는 `VACUUM INTO` 였으나 Android 7~10 에서 실패). 실패·공간 부족 → failed(개인 DB 무변경).
 - `running`: 이번 run 의 목록 수집이 **전 페이지 성공**이어야 `list_complete=1` 과 함께 목록 ID 를 `rebuild_items(pending)` 으로 등록(부분 실패 → failed, 0건 성공 금지). 상세는 pending·failed_retryable 만(checkpoint). 각 상세는 일반 수집과 같은 저장 경로(capture → 개인 저장, override 보존). PC 명령 `--force --rebuild <run_id>`, 모바일 `SyncEngine(fullSync, rebuildRunId)`.
   - 목록에서 사라진 기존 행은 **삭제하지 않는다**(orphan, 건수만 counts 에).
-  - 상세 오류 분류: 네트워크·5xx·타임아웃 → failed_retryable(PC 최대 5회), 접근 거절·삭제된 원본(사이트가 명확히 없음을 응답) → failed_permanent, 로그인 실패·토큰 만료 → run 전체 paused(auth). 모바일에서는 재시도 가능한 실패가 5건 연속이거나 한 신고에서 누적 5회이면 항목을 보존한 채 멈추고, 사용자가 [이어서 진행]을 눌러야 다시 시도한다.
+  - 상세 오류 분류: 네트워크·5xx·타임아웃 → failed_retryable(최대 5회), 접근 거절·삭제된 원본(사이트가 명확히 없음을 응답) → failed_permanent, 로그인 실패·토큰 만료 → run 전체 paused(auth).
 - `validating`: list_complete=1 ∧ pending·failed_retryable 0. failed_permanent 가 있으면 화면에 누락 N건과 ID 범위를 보여 주고 사용자가 수락해야 `completed_with_gaps`.
 - `committing`(community.db 한 트랜잭션): staging 행을 `report_latest` 에 **upsert(병합)** — staging 에 없는 신고(무변경은 staging 에 기존 포인터가 들어 있고, 영구 실패·목록 부재는 staging 에 없음)는 기존 행을 그대로 둔다(carry-forward, 삭제 없음). `source_generation` 증가, job completed, 완료 시각. 개인 DB 는 이미 제자리 갱신됨.
 - 시작 때(`running` 진입 전) 중앙 manifest 전 페이지로 `server_completed` 를 새로 받는다(재설치·writer 전환 뒤 정정 누락 방지). 실패하면 `prerequisites_required:manifest_unavailable` 로 머물고 크롤을 시작하지 않는다.
