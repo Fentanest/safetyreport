@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show Transaction;
 import 'package:workmanager/workmanager.dart';
 import '../services/community_auth_config.dart';
 import '../services/community_auth_service.dart';
@@ -14,8 +15,10 @@ import '../services/maintenance_service.dart';
 import '../services/standalone_auth_service.dart';
 import '../services/sync_engine.dart';
 import '../services/sync_operation_admission.dart';
+import 'auth/auth_commit_fence.dart' show AuthSessionWriterLatch;
 import 'community_store.dart';
 import 'consent_history.dart';
+import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_account_client.dart';
 import 'raw_backfill_runtime.dart';
 import 'upload/upload_controller.dart';
@@ -158,6 +161,15 @@ class CommunityReset {
       _timer?.cancel();
       _timer = null;
       return true;
+    }
+    // The server already confirmed this transition. A failed startup replay
+    // keeps the local ticket for the next startup, without another revoke RPC.
+    final account = item['account'];
+    final history = ConsentHistory(store);
+    if (account is String &&
+        await history.hasCleanupForCurrentWithdrawal(account)) {
+      pauseForegroundRetry();
+      return false;
     }
     if (!force &&
         DateTime.now().millisecondsSinceEpoch / 1000 <
@@ -308,6 +320,10 @@ class CommunityReset {
       final latest = await pending(store);
       if (latest == null ||
           jsonEncode(latest) != jsonEncode(item) ||
+          (latest['account'] is String &&
+              await ConsentHistory(
+                store,
+              ).hasCleanupForCurrentWithdrawal(latest['account'] as String)) ||
           !await _rejoinedSameMember(latest, service)) {
         return false;
       }
@@ -328,6 +344,193 @@ class CommunityReset {
     final then = item?['session_connected_at'] as String?;
     final now = await service.sessionConnectedAt();
     return then != null && now != null && then != now;
+  }
+
+  /// Replay only the local half of a server-confirmed reset. The original
+  /// writer stopped sharing work before saving the cleanup record.
+  static Future<void> resumeCleanupAtStartup(
+    Future<CommunityStore?> Function() openStore, {
+    CommunityAuthService? auth,
+    FlutterSecureStorage? storage,
+  }) async {
+    final List<ConsentResetCleanup> pending;
+    final CommunityStore store;
+    try {
+      pending = await ConsentHistory.pendingResetCleanups(storage: storage);
+      if (pending.isEmpty) return;
+      store =
+          await openStore() ??
+          (throw StateError('consent_reset_store_unavailable'));
+    } catch (_) {
+      _cleanupDiagnostic('consent_reset_resume_failed');
+      return;
+    }
+    final history = ConsentHistory(store, storage: storage);
+    for (final cleanup in pending) {
+      try {
+        if (cleanup.database == null ||
+            cleanup.database != await store.meta('db_incarnation')) {
+          _cleanupDiagnostic('consent_reset_database_changed');
+          continue;
+        }
+        await _resumeCleanup(
+          store,
+          history,
+          cleanup,
+          auth ?? CommunityAuthService.instance,
+        );
+      } catch (_) {
+        _cleanupDiagnostic('consent_reset_resume_failed');
+      }
+    }
+  }
+
+  static void _cleanupDiagnostic(String code) => RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.channel,
+    RuntimeDiagStage.error,
+    code: code,
+  );
+
+  static Future<void> _resumeCleanup(
+    CommunityStore store,
+    ConsentHistory history,
+    ConsentResetCleanup cleanup,
+    CommunityAuthService auth,
+  ) async {
+    final account = cleanup.account;
+    bool belongsToAnotherAccount(Map<String, Object?>? context) {
+      final owner = context?['contributor_fingerprint'];
+      return owner != null && owner != account;
+    }
+
+    Future<bool> cleanupIsCurrent() async =>
+        cleanup.database == await store.meta('db_incarnation') &&
+        await history.readResetCleanup(cleanup) != null;
+
+    const connectionKey = 'community_connection_v1';
+    final endSession = await AuthSessionWriterLatch().run(() async {
+      final session = await auth.strictSessionFingerprint();
+      final connection = await history.storage.read(key: connectionKey);
+      final binding = connection == null
+          ? null
+          : CommunityAuthService.parseStoredConnection(connection);
+      final result = await store.transaction((tx) async {
+        if (cleanup.database != await store.meta('db_incarnation', tx)) {
+          throw StateError('consent_reset_database_changed');
+        }
+        final row = await history.readResetCleanup(cleanup, executor: tx);
+        if (row == null) return null;
+        final context = await store.context(tx);
+        final foreignSession = session != null && session != account;
+        final unscoped = !foreignSession && !belongsToAnotherAccount(context);
+        final pendingRaw = await store.meta('revoke_pending', tx);
+        final pending = pendingRaw == null
+            ? null
+            : jsonDecode(pendingRaw) as Map;
+        final clearPending =
+            pending != null &&
+            pending['account'] == account &&
+            (row['transitions'] as List?)?.length == cleanup.transitionCount;
+        // The secure slot has no contributor field. A different account's
+        // session can only coexist with a removable slot if the old context
+        // still proves the slot's connection identity.
+        final deleteConnection =
+            connection != null &&
+            (unscoped ||
+                (binding != null &&
+                    context?['contributor_fingerprint'] == account &&
+                    const [
+                      'connection_id',
+                      'dataset_key',
+                      'writer_epoch',
+                    ].every((key) => context?[key] == binding[key])));
+        await _clearResetSql(
+          tx,
+          account: unscoped ? null : account,
+          clearPending: clearPending,
+        );
+        return (
+          deleteConnection: deleteConnection,
+          updateCache: unscoped && (pending == null || clearPending),
+        );
+      });
+      if (result == null || !await cleanupIsCurrent()) return false;
+      if (result.deleteConnection) {
+        final current = await history.storage.read(key: connectionKey);
+        if (current != null) {
+          if (current != connection) {
+            throw StateError('consent_reset_connection_changed');
+          }
+          await history.storage.delete(key: connectionKey);
+        }
+      }
+      if (result.updateCache &&
+          !await _writeResetGateCache(cleanup.keepSession)) {
+        throw StateError('consent_reset_gate_cache_unconfirmed');
+      }
+      return result.updateCache && session == account && !cleanup.keepSession;
+    });
+    if (endSession) {
+      await auth.retireResetSession(
+        account,
+        cleanupIsCurrent: () async {
+          final row = await history.readResetCleanup(cleanup);
+          return row != null &&
+              (row['local_revoke'] != true ||
+                  (row['transitions'] as List?)?.length ==
+                      cleanup.transitionCount) &&
+              cleanup.database == await store.meta('db_incarnation') &&
+              !belongsToAnotherAccount(await store.context()) &&
+              await pending(store) == null;
+        },
+      );
+    }
+    if (!cleanup.keepSession) {
+      await AuthSessionWriterLatch().run(() async {
+        if (await cleanupIsCurrent()) await auth.finishResetUnlink(account);
+      });
+    }
+    await history.finishResetCleanup(cleanup);
+  }
+
+  static Future<void> _clearResetSql(
+    Transaction tx, {
+    String? account,
+    required bool clearPending,
+  }) async {
+    await tx.rawUpdate(
+      "UPDATE outbox SET state='blocked',last_error_code='consent_revoked',lease_owner=NULL,lease_until=NULL"
+      "${account == null ? '' : ' WHERE event_id IN (SELECT event_id FROM source_journal WHERE contributor_fingerprint = ?)'}",
+      account == null ? null : [account],
+    );
+    await tx.delete(
+      'context',
+      where: account == null ? null : 'contributor_fingerprint = ?',
+      whereArgs: account == null ? null : [account],
+    );
+    if (account == null) {
+      await tx.delete('raw_backfill_items');
+      await tx.delete(
+        'meta',
+        where:
+            "key IN ('raw_backfill','raw_backfill_retry','raw_login_manual','raw_login_pauses','offline_capture','ingest_status','raw_contract_scope') OR key LIKE 'raw_receipt:%'",
+      );
+    }
+    if (clearPending) {
+      await tx.delete('meta', where: 'key = ?', whereArgs: ['revoke_pending']);
+    }
+  }
+
+  static Future<bool> _writeResetGateCache(bool keepSession) async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.setString(
+      'community_gate_cache_v1',
+      jsonEncode({
+        'state': keepSession ? 'consent_required' : 'kakao_required',
+        'owner': null,
+        'verified_at': 0,
+      }),
+    );
   }
 
   /// [keepSession]: the revoke finished on a login made after it was requested. Everything before
@@ -361,28 +564,9 @@ class CommunityReset {
       account,
       keepSession: keepSession,
     );
-    await store.transaction((tx) async {
-      await tx.rawUpdate(
-        "UPDATE outbox SET state='blocked',last_error_code='consent_revoked',lease_owner=NULL,lease_until=NULL",
-      );
-      await tx.delete('context');
-      await tx.delete('raw_backfill_items');
-      await tx.delete(
-        'meta',
-        where:
-            "key IN ('raw_backfill','raw_backfill_retry','raw_login_manual','raw_login_pauses','offline_capture','ingest_status','revoke_pending','raw_contract_scope') OR key LIKE 'raw_receipt:%'",
-      );
-    });
+    await store.transaction((tx) => _clearResetSql(tx, clearPending: true));
     await secureStorage.delete(key: 'community_connection_v1');
-    final prefs = await SharedPreferences.getInstance();
-    final saved = await prefs.setString(
-      'community_gate_cache_v1',
-      jsonEncode({
-        'state': keepSession ? 'consent_required' : 'kakao_required',
-        'owner': null,
-        'verified_at': 0,
-      }),
-    );
+    final saved = await _writeResetGateCache(keepSession);
     if (!keepSession) {
       if (endSession != null) {
         await endSession();

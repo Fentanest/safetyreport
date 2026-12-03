@@ -442,6 +442,8 @@ class RuntimeDiagnostics {
       (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
+    'consent_reset_resume_failed',
+    'consent_reset_database_changed',
     ..._nativeInstallWaits,
     // D290 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
     'kakao_unlink_token',

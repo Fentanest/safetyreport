@@ -247,7 +247,9 @@ Future<String> _dispatchFixedBackgroundTask(
         prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true) {
       return 'not_eligible';
     }
-    final store = await openCommunityStoreForBackground();
+    final store = await openCommunityStoreAtBackgroundStartup(
+      openStore: openStore,
+    );
     if (store == null) return 'deferred';
     final outcome = await installBackgroundSharing(store, prefs);
     switch (outcome) {
@@ -267,12 +269,15 @@ Future<String> _dispatchFixedBackgroundTask(
     return runCommunityStatusTask(openStore: openStore, verifyGate: verifyGate);
   }
   if (task == CommunityReset.retryTask) {
-    final store = await CommunityStore.open();
+    final store = await openCommunityStoreAtBackgroundStartup(
+      openStore: openStore ?? CommunityStore.open,
+    );
+    if (store == null) return 'deferred';
     // 철회 재시도도 공유 판정 문 뒤에 둔다(P2-4b). 진행 중인 철회는 표시가
     // 남아 있어 문을 통과한다. 판정을 읽지 못하면 다음 기회에 다시 본다.
     bool mayQuery = false;
     try {
-      mayQuery = await mayQuerySharingBackground();
+      mayQuery = await mayQuerySharingBackground(openStore: () async => store);
     } catch (_) {
       return 'deferred';
     }
@@ -348,7 +353,9 @@ Future<String> runCommunityStatusTask({
     if (!await SecureStorageMigration.isDone(prefs)) {
       return 'bootstrap_required';
     }
-    final store = await (openStore ?? openCommunityStoreForBackground)();
+    final store = await openCommunityStoreAtBackgroundStartup(
+      openStore: openStore,
+    );
     if (store == null) return 'bootstrap_failed';
     if (await _independentSharingHold(store)) return 'deferred';
     final admission = await SharingWorkAdmission.read(store);
@@ -450,7 +457,9 @@ Future<bool> runCommunityUploadTask(
   if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return true;
   // v10 이관 또는 v11 신규 설치 준비 표시 전에는 백그라운드가 보안 저장소를 열지 않는다.
   if (!await SecureStorageMigration.isDone(prefs)) return true;
-  final store = await (openStore ?? openCommunityStoreForBackground)();
+  final store = await openCommunityStoreAtBackgroundStartup(
+    openStore: openStore,
+  );
   if (store == null) return false; // community.db 를 열지 못함 — 저장 전 실패
   // An independent hold is a completed no-op. Only unknown/incomplete
   // recovery asks WorkManager for another attempt.
@@ -958,6 +967,7 @@ class BackgroundLoginCheck {
     if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return false;
     // 보안 저장소 v10 이관은 포그라운드 앱만 한다(비밀번호를 읽기 전에 확인).
     if (!await SecureStorageMigration.isDone(prefs)) return false;
+    await CommunityReset.resumeCleanupAtStartup(openCommunityStoreForBackground);
     // 최근에 앱이 로그인해 둔 토큰이 살아 있으면 점검할 필요가 없다.
     if (await StandaloneAuthService.isTokenValid()) {
       return false;

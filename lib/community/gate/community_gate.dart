@@ -385,6 +385,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     _notifyIfChanged();
   }
 
+  Future<void>? _startupResetCleanup;
+
   /// 시작 때 공용 저장소를 열지 못해 저장소 없이 만들어진 게이트에, 앱 안 회복이 연 저장소를
   /// 한 번 붙인다(검수 3회차 P2). 이미 같은 저장소가 붙어 있으면 [GateStoreAttach.sameStore]
   /// (중간에 멈춘 회복을 이어 가는 경우), 다른 저장소가 붙어 있으면 바꾸지 않고
@@ -400,6 +402,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return GateStoreAttach.otherStore;
     }
     if (prepare != null) await prepare();
+    await (_startupResetCleanup ??= CommunityReset.resumeCleanupAtStartup(
+      () async => store,
+      auth: _auth,
+      storage: _secureStorage,
+    ));
     if (current != null) return GateStoreAttach.sameStore;
     _storeSlot = store;
     CloudAvailability.shared?.addListener(_cloudChanged);
