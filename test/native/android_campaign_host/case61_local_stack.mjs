@@ -76,7 +76,8 @@ async function prepare() {
   // The composed migrations leave ingest disabled. Enable it only in the
   // disposable project created for this test.
   sql(`update private.community_v3_config
-    set enabled=true, advertise_v3=true, target_parser_version='fixture-v1',
+    set enabled=true, advertise_v3=true, takeover_proof_required=true,
+        target_parser_version='fixture-v1',
         parser_compatibility='community-v3-parser-1'
     where singleton`);
 
@@ -116,12 +117,42 @@ async function prepare() {
     }, {token});
     return {
       origin, publishable, session, sessionId, uid: user.id, member,
-      signer, fingerprint, keyId, grantId: consent.grant_id,
+      signer, publicKey, fingerprint, keyId, grantId: consent.grant_id,
     };
   } catch (error) {
     await send('/auth/v1/admin/users/' + user.id, null, {admin: true, method: 'DELETE'});
     throw error;
   }
+}
+
+function issueTakeoverProof({uid, authSessionId, body}) {
+  const user = uuid(uid);
+  const session = uuid(authSessionId);
+  const {integrity_token: token, ...request} = body;
+  assert.equal(request.protocol, 3);
+  assert.equal(request.provider, 'play_integrity');
+  const challenge = JSON.parse(sql(`select json_build_object(
+      'keyId', key_id, 'requestHash', request_hash)
+    from private.community_v3_nonces
+    where challenge_id=${uuid(request.challenge_id)} and user_id=${user}
+      and auth_session_id=${session} and purpose='takeover'`));
+  assert.match(challenge.requestHash, /^[a-zA-Z0-9_-]{43}$/);
+  assert.equal(token, 'case61-' + challenge.requestHash);
+
+  // Supply the result of the synthetic device verifier to the same commit RPC
+  // used by the edge handler. PostgreSQL issues and binds the proof to the
+  // real nonce, and the registration route must consume it.
+  const verified = {
+    ...challenge, provider: 'play_integrity', subject: uid,
+    trustLevel: 'MEETS_DEVICE_INTEGRITY',
+    verifiedVerdict: {fixture: 'case61', requestHashMatches: true},
+    verifierVersion: 'case61',
+  };
+  const proof = JSON.parse(sql(`select public.internal_community_v3_session_commit(
+    ${user},${session},${json(request)},${quote(sha(token))},
+    ${quote(sha(canonical(body)))},${json(verified)})`));
+  assert.equal(proof.purpose, 'takeover');
+  return proof;
 }
 
 async function upload(fixture, connection, report, revision) {
@@ -198,6 +229,9 @@ try {
   switch (input.op) {
     case 'prepare':
       result = await prepare();
+      break;
+    case 'issueTakeoverProof':
+      result = issueTakeoverProof(input);
       break;
     case 'upload':
       result = await upload(input.fixture, input.connection, input.report, input.revision);

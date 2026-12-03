@@ -94,8 +94,31 @@ class _PersonalStartProvider extends ReportProvider {
 // Run the real settings save and root routing. Keep post-entry background
 // maintenance out of the setup test's storage lifetime.
 class _InitialSetupProvider extends ReportProvider {
+  Future<void> Function()? pendingSave;
+
   @override
   Future<void> onPersonalGatePassed() async {}
+
+  @override
+  Future<void> setStandaloneConfig(
+    String username, {
+    required String phoneNumber,
+    bool isDemoMode = false,
+    Future<bool> Function()? confirmAccountReset,
+  }) {
+    final result = Completer<void>();
+    pendingSave = () {
+      final write = super.setStandaloneConfig(
+        username,
+        phoneNumber: phoneNumber,
+        isDemoMode: isDemoMode,
+        confirmAccountReset: confirmAccountReset,
+      );
+      result.complete(write);
+      return write;
+    };
+    return result.future;
+  }
 }
 
 class _InquiryLauncher extends UrlLauncherPlatform {
@@ -190,7 +213,9 @@ Future<void> _resetDb() async {
 
 void main() {
   sqfliteFfiInit();
-  databaseFactory = databaseFactoryFfi;
+  // This widget fixture exercises SQLite on the host without a second
+  // isolate competing for scheduling between fake-clock frames.
+  databaseFactory = databaseFactoryFfiNoIsolate;
   late Directory dbDir;
   late CommunityAuthService previousAuth;
 
@@ -359,7 +384,7 @@ void main() {
 
   Future<void> finishFirstSetup(
     WidgetTester tester,
-    ReportProvider provider,
+    _InitialSetupProvider provider,
     String user,
   ) async {
     final proceed = find.descendant(
@@ -378,12 +403,30 @@ void main() {
     );
     await tester.ensureVisible(proceed);
     await tester.tap(proceed);
+    const setupTimeout = Duration(seconds: 10);
+    final elapsed = Stopwatch()..start();
+    await pumpUntil(
+      tester,
+      () => provider.pendingSave != null,
+      reason: 'the setup screen requests the settings save',
+      timeout: setupTimeout - elapsed.elapsed,
+    );
+    final save = provider.pendingSave!;
+    provider.pendingSave = null;
+    // The real SQLite save can process its I/O completions continuously in
+    // runAsync. Pump widget frames again once the save has finished.
+    final saved = await tester.runAsync(() async {
+      await save().timeout(setupTimeout - elapsed.elapsed);
+      return true;
+    });
+    expect(saved, isTrue);
     await pumpUntil(
       tester,
       () =>
           provider.isConfigured &&
           find.byType(MainNavigationScreen).evaluate().isNotEmpty,
       reason: 'the existing settings save and dashboard opens',
+      timeout: setupTimeout - elapsed.elapsed,
     );
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(AppPrefsKeys.standaloneUsername), user);

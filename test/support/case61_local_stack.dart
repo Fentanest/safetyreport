@@ -1,9 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:community_attestation/community_attestation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
+import 'package:safetyreport/community/attestation/takeover_proof.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/capture/community_capture.dart'
     show sourceReportKeyPrefix;
@@ -21,6 +24,29 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 const _origin = 'http://127.0.0.1:57721';
+const _fixtureCloudProjectNumber = 1;
+
+final class _FixtureAttestationProvider implements AttestationProvider {
+  _FixtureAttestationProvider(this.publicKey);
+
+  final Map<String, Object?> publicKey;
+
+  @override
+  Future<Map<String, Object?>> key() async => {'public_key_jwk': publicKey};
+
+  @override
+  Future<Uint8List> sign(Uint8List bytes) =>
+      throw UnsupportedError('Case 61 takeover proof uses a nonce token');
+
+  @override
+  Future<String> token({
+    required int cloudProjectNumber,
+    required String requestHash,
+  }) async {
+    expect(cloudProjectNumber, _fixtureCloudProjectNumber);
+    return 'case61-$requestHash';
+  }
+}
 
 bool case61LocalStackAvailable({String? workdir}) {
   final dir =
@@ -37,6 +63,9 @@ bool case61LocalStackAvailable({String? workdir}) {
 /// Keep all requests on the disposable stack and record the actual register
 /// request and response used by the product gate.
 final class _LocalRequests extends http.BaseClient {
+  _LocalRequests({this.issueFixtureProof});
+
+  final Future<Object?> Function(Map<String, dynamic>)? issueFixtureProof;
   final _http = http.Client();
   final registrations = <Map<String, dynamic>>[];
 
@@ -45,14 +74,31 @@ final class _LocalRequests extends http.BaseClient {
     if (request.url.origin != _origin) {
       throw StateError('case61_connection_outside_fixture');
     }
+    if (request.url.path ==
+            '/functions/v1/community-ingest-v3/attestation/session' &&
+        issueFixtureProof != null) {
+      // Replace the Google decode boundary for this disposable stack. The
+      // nonce and takeover registration still traverse the real HTTP routes.
+      final body = jsonDecode((request as http.Request).body)
+          as Map<String, dynamic>;
+      final proof = await issueFixtureProof!(body);
+      return http.StreamedResponse(
+        Stream.value(utf8.encode(jsonEncode(proof))),
+        200,
+        headers: {'content-type': 'application/json'},
+        request: request,
+      );
+    }
     final response = await _http.send(request);
     if (!request.url.path.endsWith('/community-account/connections')) {
       return response;
     }
     final captured = await http.Response.fromStream(response);
+    final registration = jsonDecode((request as http.Request).body) as Map;
     registrations.add({
-      'takeover':
-          (jsonDecode((request as http.Request).body) as Map)['takeover'],
+      'takeover': registration['takeover'],
+      'protocol': registration['protocol'],
+      'proof_id': registration['proof_id'],
       'reply': jsonDecode(captured.body),
     });
     return http.StreamedResponse(
@@ -141,7 +187,14 @@ Future<Map<String, Object?>> verifyCase61Relink({
   final report = 'CASE61${DateTime.now().microsecondsSinceEpoch}';
   final previousOverrides = HttpOverrides.current;
   HttpOverrides.global = null;
-  final requests = _LocalRequests();
+  final requests = _LocalRequests(
+    issueFixtureProof: (body) => _localFixture({
+      'op': 'issueTakeoverProof',
+      'uid': uid,
+      'authSessionId': fixture['sessionId'],
+      'body': body,
+    }),
+  );
   final account = CommunityAccountClient(
     supabaseUrl: _origin,
     publishableKey: key,
@@ -238,6 +291,28 @@ Future<Map<String, Object?>> verifyCase61Relink({
         appMode: () => 'standalone',
         deviceLabel: () => 'case61 restarted writer',
         platformName: () => 'android',
+        takeoverProofForTest: ({
+          required store,
+          required owner,
+          required authGeneration,
+          required dataset,
+          required binding,
+          required current,
+        }) => acquireTakeoverProof(
+          store: store,
+          config: config,
+          accessToken: token,
+          owner: owner,
+          authGeneration: authGeneration,
+          dataset: dataset,
+          binding: binding,
+          current: current,
+          client: requests,
+          provider: _FixtureAttestationProvider(
+            (fixture['publicKey'] as Map).cast<String, Object?>(),
+          ),
+          cloudProjectNumber: _fixtureCloudProjectNumber,
+        ),
       );
       final conflicts = <WriterConflict>{};
       void observe() {
@@ -261,6 +336,10 @@ Future<Map<String, Object?>> verifyCase61Relink({
         expect(context, isNotNull);
         expect(requests.registrations.map((r) => r['takeover']), [false, true]);
         final registration = requests.registrations.last;
+        expect(registration['protocol'], 3);
+        expect(registration['proof_id'], isA<String>().having(
+          (id) => id.isNotEmpty, 'nonempty', isTrue,
+        ));
         // The active writer context becomes available after the gate refresh.
         // This is the same manifest check that precedes collection on a new writer.
         final refreshed = await CommunityWiring.refreshManifest(
