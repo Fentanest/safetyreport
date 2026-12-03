@@ -129,4 +129,63 @@ class DatabaseBridgeTest {
         call("engine-new","dbRelease",mapOf("token" to exchange));call("engine-new","dbRelease",mapOf("token" to drain2))
         assertEquals(0,DatabaseBridge.detach("engine-new"))
     }
+
+    /** The rebuild destination is its own family: its folder/file/same-run temporaries are writable with
+     * that lease, while another run, the personal DB body and files outside `backups/` stay outside it. */
+    @Test fun rebuildBackupDestinationFamilyScopesOnlyItsOwnRun() {
+        val app=RuntimeEnvironment.getApplication()
+        val db=app.getDatabasePath("standalone_reports.db");db.parentFile!!.mkdirs()
+        val backups=File(db.parentFile,"backups")
+        val dest=File(backups,"pre-rebuild-run-1.db")
+        val temporary=File(backups,"pre-rebuild-run-1.db.abc123.tmp")
+        val otherRun=File(backups,"pre-rebuild-run-2.db")
+        fun call(method:String,args:Map<String,Any>)=DatabaseBridge.call(app,method,args)
+        fun family(path:File)=call("dbResolve",mapOf("path" to path.path)) as Map<*,*>
+        assertEquals(dest.path,family(dest)["family"])
+        assertEquals(dest.path,family(temporary)["family"])
+        assertNotEquals(dest.path,family(otherRun)["family"])
+        val drain=call("dbDrain",mapOf("path" to dest.path)) as String
+        val exchange=call("dbExchange",mapOf("token" to drain)) as String
+        try {
+            // The shared `backups/` directory resolves to the live destination lease.
+            assertEquals(dest.path,family(backups)["family"])
+            assertEquals(backups.canonicalPath,call("dbValidateFile",mapOf("path" to backups.path,"token" to exchange)))
+            assertEquals(dest.canonicalPath,call("dbValidateFile",mapOf("path" to dest.path,"token" to exchange)))
+            assertEquals(temporary.canonicalPath,call("dbValidateFile",mapOf("path" to temporary.path,"token" to exchange)))
+            for(refused in listOf(otherRun,db,File(db.parentFile,"outside.db"),File(backups,"unrelated.db")))
+                try { call("dbValidateFile",mapOf("path" to refused.path,"token" to exchange));fail("refused ${refused.name}") }
+                catch(_:IllegalArgumentException){}
+        } finally {
+            call("dbRelease",mapOf("token" to exchange));call("dbRelease",mapOf("token" to drain))
+        }
+    }
+
+    @Test fun missingValidateTokenIsANamedErrorNotANullPointer() {
+        val app=RuntimeEnvironment.getApplication()
+        val db=app.getDatabasePath("standalone_reports.db");db.parentFile!!.mkdirs()
+        val error=assertThrows(IllegalStateException::class.java) {
+            DatabaseBridge.call(app,"dbValidateFile",mapOf("path" to db.path))
+        }
+        assertEquals("database_lease_missing",error.message)
+    }
+
+    @Test fun personalFamilyExchangeKeepsItsOwnScopeAndCannotWriteBackupFiles() {
+        val app=RuntimeEnvironment.getApplication()
+        val db=app.getDatabasePath("standalone_reports.db");db.parentFile!!.mkdirs()
+        val backups=File(db.parentFile,"backups").apply { mkdirs() }
+        val destination=File(backups,"pre-rebuild-run-1.db")
+        fun call(method:String,args:Map<String,Any>)=DatabaseBridge.call(app,method,args)
+        val connection=call("dbConnect",mapOf("path" to db.path)) as String
+        call("dbRelease",mapOf("token" to connection))
+        val drain=call("dbDrain",mapOf("path" to db.path)) as String
+        val exchange=call("dbExchange",mapOf("token" to drain)) as String
+        try {
+            assertEquals(db.canonicalPath,call("dbValidateFile",mapOf("path" to db.path,"token" to exchange)))
+            for(refused in listOf(destination,backups))
+                try { call("dbValidateFile",mapOf("path" to refused.path,"token" to exchange));fail("refused ${refused.name}") }
+                catch(_:IllegalArgumentException){}
+        } finally {
+            call("dbRelease",mapOf("token" to exchange));call("dbRelease",mapOf("token" to drain))
+        }
+    }
 }

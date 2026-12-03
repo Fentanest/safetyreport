@@ -1348,49 +1348,56 @@ class CommunityRebuild extends ChangeNotifier {
         return const RebuildBackupResult(ok: false, error: 'no_personal_db');
       }
       final dir = p.join(p.dirname(personalPath), 'backups');
-      await DatabaseFiles.ensureDirectory(Directory(dir));
       final dest = p.join(dir, 'pre-rebuild-$runId.db');
-      // Recover a completed snapshot whose job update was interrupted. Never
-      // overwrite it with an already partially rebuilt personal database.
-      if (await File(dest).exists()) {
-        return await _validBackup(dest)
-            ? RebuildBackupResult(ok: true, ref: dest, check: 'ok')
-            : const RebuildBackupResult(
-                ok: false,
-                error: 'backup_missing_or_invalid',
-              );
-      }
-      final temporary = '$dest.${newUuidV4()}.tmp';
-      try {
-        final personal = await LocalDbService.db;
-        if (File(personal.path).absolute.path !=
-            File(personalPath).absolute.path) {
-          throw StateError('rebuild_personal_db_changed');
+      // The destination owns the exchange, not the live personal DB: the source
+      // stays on its read snapshot so this rebuild's own work guard is not
+      // conflicted. Android refuses every write below the DB root without the
+      // lease, so the folder, the snapshot copy and the rename all share it.
+      return await DatabaseStorage.withExchange(dest, () async {
+        await DatabaseFiles.ensureDirectory(Directory(dir));
+        // Recover a completed snapshot whose job update was interrupted. Never
+        // overwrite it with an already partially rebuilt personal database.
+        if (await File(dest).exists()) {
+          return await _validBackup(dest)
+              ? RebuildBackupResult(ok: true, ref: dest, check: 'ok')
+              : const RebuildBackupResult(
+                  ok: false,
+                  error: 'backup_missing_or_invalid',
+                );
         }
-        // Keep the original managed source connection/file lease alive and
-        // copy one read snapshot. Exchanging the live source would conflict
-        // with this very rebuild's background-work guard.
-        await personal.transaction(
-          (snapshot) => copyReadOnlyDatabaseSnapshot(
-            personalPath,
-            temporary,
-            sourceSnapshot: snapshot,
-          ),
-          exclusive: false,
-        );
-        await SyncOperationAdmission.protectWrite(() async {
-          if (await File(dest).exists()) {
-            throw StateError('backup_already_exists');
+        final temporary = '$dest.${newUuidV4()}.tmp';
+        try {
+          final personal = await LocalDbService.db;
+          if (File(personal.path).absolute.path !=
+              File(personalPath).absolute.path) {
+            throw StateError('rebuild_personal_db_changed');
           }
-          await DatabaseStorage.withExchange(
-            dest,
-            () => DatabaseFiles.rename(File(temporary), File(dest)),
+          // Keep the original managed source connection/file lease alive and
+          // copy one read snapshot. Exchanging the live source would conflict
+          // with this very rebuild's background-work guard.
+          await personal.transaction(
+            (snapshot) => copyReadOnlyDatabaseSnapshot(
+              personalPath,
+              temporary,
+              sourceSnapshot: snapshot,
+            ),
+            exclusive: false,
           );
-        });
-      } catch (e) {
-        return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
-      }
-      return RebuildBackupResult(ok: true, ref: dest, check: 'ok');
+          await SyncOperationAdmission.protectWrite(() async {
+            if (await File(dest).exists()) {
+              throw StateError('backup_already_exists');
+            }
+            await DatabaseFiles.rename(File(temporary), File(dest));
+          });
+        } catch (e) {
+          return RebuildBackupResult(
+            ok: false,
+            error: 'backup_failed',
+            cause: e,
+          );
+        }
+        return RebuildBackupResult(ok: true, ref: dest, check: 'ok');
+      });
     } catch (e) {
       return RebuildBackupResult(ok: false, error: 'backup_failed', cause: e);
     }
