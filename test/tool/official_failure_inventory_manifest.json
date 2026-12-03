@@ -1940,7 +1940,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1950,7 +1950,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1960,7 +1960,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1970,7 +1970,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#b04f42493c67",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#29c63fe5d23b",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1980,7 +1980,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1990,7 +1990,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2000,7 +2000,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2010,7 +2010,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2020,7 +2020,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2030,7 +2030,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2040,9 +2040,9 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#25d12d0b0d00",
     "disposition": "reviewed_owner",
-    "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
+    "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 다시 불러오기에서 반복 실패하면 남은 작업을 보존하고 다음 상세 요청 전에 멈춘다. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
     "testFile": "test/services/sync_failure_surface_test.dart",
     "test": "iOS item detail failures retain kinds and continue to the next report",

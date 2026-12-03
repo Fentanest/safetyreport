@@ -58,9 +58,15 @@ void main() {
     });
 
     test('일시 오류는 재시도 소진 후에도 의무를 보존', () {
-      expect(nextItemStateAfterFailure(1), equals('failed_retryable'));
-      expect(nextItemStateAfterFailure(4), equals('failed_retryable'));
-      expect(nextItemStateAfterFailure(5), equals('failed_retryable'));
+      final error = Exception('HTTP 503');
+      for (final attempts in [1, 4, 5]) {
+        final failure = rebuildDetailFailureAfterAttempt(
+          error,
+          attempts: attempts,
+        );
+        expect(failure.state, equals('failed_retryable'));
+        expect(failure.pause, attempts == 5);
+      }
     });
 
     test('registerRebuildItems: pending 등록·fetched 유지(재개)', () async {
