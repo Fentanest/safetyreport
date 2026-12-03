@@ -1,7 +1,7 @@
 import '../services/performance_trace.dart';
 import '../services/map_presentation.dart';
 import '../widgets/local_paged_report_list.dart';
-import 'dart:async' show TimeoutException, Timer;
+import 'dart:async' show TimeoutException, Timer, scheduleMicrotask;
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals;
@@ -1124,28 +1124,26 @@ class _ReportMapScreenState extends State<ReportMapScreen>
             ),
             mapController: _mapController,
             options: MapOptions(
+              initialCameraFit:
+                  _viewport == null && currentLocation == null
+                  ? (cache.fitBounds == null
+                        ? null
+                        : CameraFit.bounds(
+                            bounds: cache.fitBounds!,
+                            padding: const EdgeInsets.all(32),
+                            maxZoom: 15,
+                          ))
+                  : null,
               onMapReady: () {
                 // 첫 조회는 뷰포트를 모르는 전국 집계라 한 원으로 몰려 보인다.
-                // 위치·제스처와 관계없이, 지도가 붙어 크기가 정해진 첫 프레임 뒤
-                // 현재 영역을 한 번 읽어 구 단위 묶음으로 나눈다. 위치가 먼저
-                // 도착했던 경우의 이동도 이 조회가 함께 반영한다.
-                // 이 화면의 첫 지도(아직 읽은 화면 범위가 없음)이고 현재 위치가 없으면, 읽기 전에
-                // 먼저 자료 범위에 맞춘다. 묶음 점의 평균 위치를 크게 확대한 채 읽으면 그 근처에
-                // 신고가 없어 점이 0이 되었다(S20-MAP-ENTRY). 이미 범위를 읽은 뒤 다시 만든
-                // 지도(가렸다 다시 보임·필터 전환)는 예전처럼 그 범위를 이어 쓴다(SQ-P02).
-                final fit = cache.fitBounds;
-                if (fit != null &&
-                    _viewport == null &&
-                    _currentLocation == null) {
-                  _mapController.fitCamera(
-                    CameraFit.bounds(
-                      bounds: fit,
-                      padding: const EdgeInsets.all(32),
-                      maxZoom: 15,
-                    ),
-                  );
-                }
-                _scheduleViewportLoad(_mapController.camera);
+                // 지도가 붙은 뒤 현재 영역을 한 번 읽어 구 단위 묶음으로 나눈다.
+                // initialCameraFit이 nonRotatedSizeChange 뒤에 적용되므로,
+                // 맞춘 뒤의 카메라는 microtask에서 읽어 첫 타일 경합을 피한다.
+                // 이미 범위를 읽은 뒤 다시 만든 지도(가렸다 다시 보임·필터 전환)는
+                // 그 범위를 이어 쓴다(SQ-P02).
+                scheduleMicrotask(() {
+                  if (mounted) _scheduleViewportLoad(_mapController.camera);
+                });
               },
               onPositionChanged: (camera, hasGesture) {
                 if (hasGesture) _scheduleViewportLoad(camera);
@@ -1157,6 +1155,16 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                     event.oldCamera.nonRotatedSize.width > 0 &&
                     event.oldCamera.nonRotatedSize.height > 0) {
                   _scheduleViewportLoad(event.camera);
+                }
+                // 첫 레이아웃이 0 크기였다가 실제 크기를 뒤늦게 받은 경우에도
+                // 맞춘 뒤 카메라로 빠짐없이 조회한다.
+                if (event is MapEventNonRotatedSizeChange &&
+                    _viewport == null &&
+                    event.camera.nonRotatedSize.width > 0 &&
+                    event.camera.nonRotatedSize.height > 0) {
+                  scheduleMicrotask(() {
+                    if (mounted) _scheduleViewportLoad(_mapController.camera);
+                  });
                 }
               },
               initialCenter: center,

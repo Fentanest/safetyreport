@@ -1605,4 +1605,87 @@ void main() {
     expect(find.text('공유 중'), findsNothing);
   });
 
+  testWidgets('첫 진입 맞춘 카메라 타일이 회색으로 고착되지 않는다', (tester) async {
+    final base = _payload();
+    final cluster = ReportMapPoint(
+      isCluster: true,
+      lat: 36.4,
+      lng: 127.9,
+      address: '전국 묶음',
+      region: '',
+      total: 10,
+      minLat: 35.18,
+      maxLat: 37.55,
+      minLng: 126.98,
+      maxLng: 129.07,
+      statusBreakdown: const [],
+      dispositionBreakdown: const [],
+      agencyBreakdown: const [],
+      categoryBreakdown: const [],
+    );
+    final h = _Harness(
+      mapPayload: ReportMapPayload(
+        points: [cluster],
+        meta: ReportMapMeta(
+          availableYears: base.meta.availableYears,
+          currentYear: base.meta.currentYear,
+          selectedCategory: base.meta.selectedCategory,
+          dedupeMode: base.meta.dedupeMode,
+          pinBasis: base.meta.pinBasis,
+          totalReports: 10,
+          geocodedReports: 10,
+          missingReports: 0,
+          addressGroups: 1,
+          agencyCount: 0,
+        ),
+      ),
+    );
+    await h.pump(tester);
+    await tester.pump(const Duration(seconds: 1));
+    await h.settle(tester);
+    await tester.pumpAndSettle();
+    await h.settle(tester);
+
+    // 틀이 붙은 뒤 처음 한 번만 현재 영역을 다시 읽는다.
+    expect(h.loads, 2);
+    final tileRaws = find.descendant(
+      of: find.byType(TileLayer),
+      matching: find.byType(RawImage),
+    );
+    expect(tileRaws, findsWidgets);
+    for (final raw in tester.widgetList<RawImage>(tileRaws)) {
+      expect(raw.image, isNotNull);
+    }
+
+    // 단일 묶음 점의 사전 추측 배율(14)보다 맞춘 뒤 배율이 작아야 한다.
+    final controller = tester
+        .widget<FlutterMap>(find.byType(FlutterMap))
+        .mapController!;
+    expect(controller.camera.zoom, lessThan(14.0));
+    final fitted = controller.camera.visibleBounds;
+    final second = h.lastBounds!;
+    expect(second[0], closeTo(fitted.south, 1e-6));
+    expect(second[1], closeTo(fitted.west, 1e-6));
+    expect(second[2], closeTo(fitted.north, 1e-6));
+    expect(second[3], closeTo(fitted.east, 1e-6));
+
+    // 필터 전환으로 지도가 다시 붙어도 타일이 깨지지 않고 이전 범위를 유지한다.
+    final boundsBefore = List<double>.of(second);
+    await tester.tap(find.widgetWithText(ChoiceChip, '주소'));
+    await tester.pump(const Duration(seconds: 1));
+    await h.settle(tester);
+    await tester.pumpAndSettle();
+    await h.settle(tester);
+    final remountedRaws = find.descendant(
+      of: find.byType(TileLayer),
+      matching: find.byType(RawImage),
+    );
+    expect(remountedRaws, findsWidgets);
+    for (final raw in tester.widgetList<RawImage>(remountedRaws)) {
+      expect(raw.image, isNotNull);
+    }
+    expect(h.lastBounds, boundsBefore);
+    expect(tester.takeException(), isNull);
+  });
+
 }
