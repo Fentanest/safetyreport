@@ -3,11 +3,11 @@ package com.fentanest.mysafetyreport.b18
 import android.util.Log
 import com.fentanest.app_file_storage.B18StorageVariant
 import com.fentanest.community_attestation.B18AttestationVariant
-import io.flutter.embedding.android.FlutterFragmentActivity
+import com.fentanest.mysafetyreport.AppExitActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
-class B18Activity : FlutterFragmentActivity() {
+class B18Activity : AppExitActivity() {
     private var syncStartRequests = 0
 
     override fun finish() {
