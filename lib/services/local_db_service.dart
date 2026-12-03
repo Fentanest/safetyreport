@@ -5725,7 +5725,7 @@ class LocalDbService {
   }) async {
     try {
       final store = await CommunityStore.open(scopeRoot: scopeRoot);
-      await store.deactivateContext(reason);
+      await store.deactivateContext(reason, preserveUnshared: true);
       await store.rotateDataset(reason);
     } catch (e) {
       throw Exception(

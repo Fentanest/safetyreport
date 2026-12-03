@@ -67,9 +67,12 @@ bool _unsharedContext(Map context) =>
     _emptyInactiveContext(context) &&
     (context['inactive_reason'] == null ||
         _preSharingGateReasons.contains(context['inactive_reason']) ||
-        (const {'mode_change', 'dataset_change'}.contains(
-              context['inactive_reason'],
-            ) &&
+        (const {
+              'mode_change',
+              'dataset_change',
+              'database_exchange',
+              'database_exchange_recovery',
+            }.contains(context['inactive_reason']) &&
             _contextScopeColumns.every(context.containsKey)) ||
         context['inactive_reason'] == 'official_account_change');
 

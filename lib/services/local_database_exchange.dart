@@ -66,7 +66,7 @@ class LocalDatabaseExchange {
     };
     await _write(journal, record);
     try {
-      await store.deactivateContext('database_exchange');
+      await store.deactivateContext('database_exchange', preserveUnshared: true);
       record['stage'] = 'publishing';
       await _write(journal, record);
       await store.rotateDataset(
@@ -230,7 +230,10 @@ class LocalDatabaseExchange {
         );
       });
     }
-    await s.deactivateContext('database_exchange_recovery');
+    await s.deactivateContext(
+      'database_exchange_recovery',
+      preserveUnshared: true,
+    );
     // A process kill skips the kernel's finally. Only after this journal and
     // the winning complete DB are proven can its owned partial copies be lost.
     for (final partial in [

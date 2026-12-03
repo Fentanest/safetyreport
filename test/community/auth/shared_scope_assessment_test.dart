@@ -147,7 +147,12 @@ void main() {
     },
   );
 
-  for (final reason in ['mode_change', 'dataset_change']) {
+  for (final reason in [
+    'mode_change',
+    'dataset_change',
+    'database_exchange',
+    'database_exchange_recovery',
+  ]) {
     test(
       'empty $reason context records no remote obligation or denial',
       () async {
@@ -175,8 +180,12 @@ void main() {
     test(
       '$reason with a saved identity still counts as shared evidence',
       () async {
-        await f.store.setContext({'dataset_key': 'fixture-dataset'});
-        await f.store.deactivateContext(reason);
+        await f.store.db.insert('context', {
+          'id': 1,
+          'state': 'inactive',
+          'inactive_reason': reason,
+          'dataset_key': 'fixture-dataset',
+        });
         expect((await reader.assess()).kind, SharedScopeKind.presentStable);
       },
     );
