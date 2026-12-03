@@ -1,6 +1,12 @@
 import 'package:flutter/foundation.dart'
-    show ValueListenable, ValueNotifier, visibleForTesting;
-import 'package:flutter/services.dart' show SystemNavigator;
+    show
+        TargetPlatform,
+        ValueListenable,
+        ValueNotifier,
+        defaultTargetPlatform,
+        kIsWeb,
+        visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel, SystemNavigator;
 
 import 'local_db_service.dart';
 import 'owned_control_disposal.dart';
@@ -17,6 +23,9 @@ class AppExit {
   AppExit._();
 
   static const limit = Duration(seconds: 3);
+  static const _exitChannel = MethodChannel(
+    'com.fentanest.mysafetyreport/app_exit',
+  );
 
   @visibleForTesting
   static Future<void> Function() closeDatabase = LocalDbService.closeDb;
@@ -24,7 +33,14 @@ class AppExit {
   static bool Function() backgroundWork = () =>
       LocalDbService.hasBackgroundWork;
   @visibleForTesting
-  static Future<void> Function() pop = SystemNavigator.pop;
+  static Future<void> Function() pop = _finishApp;
+
+  static Future<void> _finishApp() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return _exitChannel.invokeMethod<void>('finish');
+    }
+    return SystemNavigator.pop();
+  }
 
   static Future<void> closeDatabaseBeforeExit() async {
     if (backgroundWork()) return;
