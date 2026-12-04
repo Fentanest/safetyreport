@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io' show FileSystemException;
+import 'package:sqflite/sqflite.dart' show DatabaseException;
+import '../capture/community_capture.dart' show CaptureStoreUnavailable;
 import '../sharing/sharing_status.dart';
 import '../v3/client.dart';
 import 'share_full_sync_job.dart';
@@ -55,8 +58,38 @@ class PersistentShareUploadService implements ShareUploadService {
   final Map<String, Future<void>> _running = {};
   final Set<String> _paused = {};
 
+  /// 공유를 허용하지 않는 이유를 원천 값에서 정한다. 허용이면 null.
+  /// 선택 안 함은 로컬 선택 기록, 서버 거절은 게이트가 알려 준 상태 이름,
+  /// 범위는 지금의 로컬 동의 범위와 이 작업의 범위 비교에서 나온다.
+  Future<ShareUploadWaitReason?> _blockReason(ShareUploadScope scope) async {
+    if (!await sharing.mayQueryServer()) {
+      return ShareUploadWaitReason.sharingNotSelected;
+    }
+    final status = await sharing.check();
+    if (!status.isSharingActive) {
+      return shareWaitReasonForGateState(status.blockedState);
+    }
+    final current = await currentScope();
+    if (current == scope) return null;
+    return current == null
+        ? ShareUploadWaitReason.consentRequired
+        : ShareUploadWaitReason.scopeChanged;
+  }
+
   Future<bool> _allowed(ShareUploadScope scope) async =>
-      await sharing.isSharingActive() && await currentScope() == scope;
+      await _blockReason(scope) == null;
+
+  /// 거절됐으면 그 이유를 작업 행에 남기고 돌려준다. 허용이면 남아 있던 이전
+  /// 허용 검사 사유를 지우고 null을 돌려준다.
+  Future<ShareUploadWaitReason?> _settleGate(ShareUploadScope scope) async {
+    final reason = await _blockReason(scope);
+    if (reason == null) {
+      await jobs.clearGateBlock(scope);
+    } else {
+      await jobs.recordGateBlock(scope, reason);
+    }
+    return reason;
+  }
 
   @override
   Future<ShareUploadProgress?> readProgress(ShareUploadScope scope) async {
@@ -69,7 +102,7 @@ class PersistentShareUploadService implements ShareUploadService {
     ShareUploadScope scope, {
     required ShareUploadStartReason reason,
   }) async {
-    if (!await _allowed(scope)) {
+    if (await _settleGate(scope) != null) {
       throw const V3Failure('sharing_not_allowed', retryable: false);
     }
     final job = await jobs.request(scope, reason);
@@ -132,7 +165,7 @@ class PersistentShareUploadService implements ShareUploadService {
   }
 
   Future<void> _run(ShareUploadScope scope) async {
-    if (!await _allowed(scope)) return;
+    if (await _settleGate(scope) != null) return;
     final attempt = await jobs.claim(scope);
     if (attempt == null) {
       await scheduleExistingWake(scope, await jobs.nextDue(scope));
@@ -148,7 +181,17 @@ class PersistentShareUploadService implements ShareUploadService {
     try {
       final outcome = await collect(attempt, shouldContinue);
       // The collector's result cannot upgrade a paused/replaced attempt.
-      if (!await shouldContinue() || !await _allowed(scope)) return;
+      if (!await shouldContinue()) return;
+      final blocked = await _blockReason(scope);
+      if (blocked != null) {
+        await jobs.finish(
+          attempt,
+          collectionComplete: false,
+          waitReason: blocked,
+          retryAfter: ShareFullSyncJobs.retryDelay,
+        );
+        return;
+      }
       await jobs.finish(
         attempt,
         collectionComplete: outcome.complete,
@@ -164,7 +207,7 @@ class PersistentShareUploadService implements ShareUploadService {
         await jobs.finish(
           attempt,
           collectionComplete: false,
-          waitReason: ShareUploadWaitReason.storageUnavailable,
+          waitReason: shareWaitReasonForCollectorError(error),
           retryAfter: const Duration(minutes: 1),
         );
       } on ShareJobStale {
@@ -178,3 +221,38 @@ class PersistentShareUploadService implements ShareUploadService {
     }
   }
 }
+
+/// 게이트가 알려 준 상태 이름 → 멈춤 사유. 이름이 없거나 이 표에 없는 상태
+/// (확인 못 함·설정 오류·앱 업데이트 필요 등)는 추정하지 않고 원인 미확정이다.
+ShareUploadWaitReason shareWaitReasonForGateState(String? state) =>
+    switch (state) {
+      'consent_required' ||
+      'revoke_pending' ||
+      'suspended' ||
+      'server_consent_required' => ShareUploadWaitReason.consentRequired,
+      'kakao_required' ||
+      'kakao_reauth_required' ||
+      'official_account_required' => ShareUploadWaitReason.authenticationRequired,
+      'update_required' => ShareUploadWaitReason.updateRequired,
+      'writer_conflict' ||
+      'writer_superseded' ||
+      'connection_superseded' ||
+      'connection_suspended' => ShareUploadWaitReason.connectionRequired,
+      'official_account_mismatch' ||
+      'official_account_taken' ||
+      'official_account_change_required' ||
+      'ownership_blocked' ||
+      'ownership_excluded' ||
+      'db_owner_mismatch' ||
+      'client_account_mismatch' => ShareUploadWaitReason.scopeChanged,
+      _ => ShareUploadWaitReason.causeUnknown,
+    };
+
+/// 수집 중 던져진 예외 → 멈춤 사유. 저장소 쪽 오류로 확인된 종류만
+/// storageUnavailable이다. 나머지는 원인 미확정이다.
+ShareUploadWaitReason shareWaitReasonForCollectorError(Object error) =>
+    error is CaptureStoreUnavailable ||
+        error is DatabaseException ||
+        error is FileSystemException
+    ? ShareUploadWaitReason.storageUnavailable
+    : ShareUploadWaitReason.causeUnknown;

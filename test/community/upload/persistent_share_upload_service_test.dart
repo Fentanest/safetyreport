@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/capture/community_capture.dart' show CaptureStoreUnavailable;
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
 import 'package:safetyreport/community/upload/share_full_sync_job.dart';
@@ -193,7 +194,7 @@ void main() {
   test(
     'collector storage failure remains waiting and observable, never complete or empty success',
     () async {
-      collect = (a, c) async => throw StateError('synthetic_storage_fault');
+      collect = (a, c) async => throw CaptureStoreUnavailable('synthetic_storage_fault');
       await service.startOrResume(
         f.scope,
         reason: ShareUploadStartReason.consentGranted,

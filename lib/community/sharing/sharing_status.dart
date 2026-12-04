@@ -274,10 +274,19 @@ Future<LocalCaptureOrigin> readLocalCaptureOriginFrom(
 /// 로컬 표시만으로 업로드를 허용하지 않는다. [isSharingActive]는 서버 허용이
 /// 함께 있어야 true다.
 class SharingStatus {
-  const SharingStatus({required this.mayQueryServer, required this.server});
+  const SharingStatus({
+    required this.mayQueryServer,
+    required this.server,
+    this.blockedState,
+  });
 
   final bool mayQueryServer;
   final SharingServerDecision server;
+
+  /// 서버 확인이 허용이 아닐 때 게이트가 알려 준 상태 이름. 판정(denied/unknown)이
+  /// 버리는 "왜 막혔는가"를 공유 작업의 멈춤 사유로 옮기려고 함께 싣는다.
+  /// 상태를 알려 주지 않는 확인(예: [SharingServerCheck])에서는 null이다.
+  final String? blockedState;
 
   bool get isSharingActive =>
       mayQueryServer && server == SharingServerDecision.allowed;
@@ -294,6 +303,10 @@ class SharingStatus {
 /// 실제 구현을 넣는다. 네트워크·세션 오류는 [check]가
 /// [SharingServerDecision.unknown]으로 바꾸어 fail-closed로 둔다.
 typedef SharingServerCheck = Future<SharingServerDecision> Function();
+
+/// [SharingServerCheck]와 같되, 허용이 아니면 게이트의 상태 이름도 돌려준다.
+typedef SharingGateCheck =
+    Future<({SharingServerDecision decision, String? blockedState})> Function();
 
 /// "이 폰이 공유를 선택했고 서버가 허용한 상태인가"의 단일 판정.
 ///
@@ -381,16 +394,19 @@ final class PersonalOnlyCapture implements LocalCaptureJudge {
 class SharingStatusService implements LocalCaptureJudge {
   SharingStatusService({
     SharingServerCheck? serverCheck,
+    SharingGateCheck? gateCheck,
     this.uploadFreshness,
     Future<bool> Function()? priorConsentEvidence,
     CommunityStore? store,
     Future<LocalCaptureOrigin> Function()? captureOriginReader,
   }) : _serverCheck = serverCheck,
+       _gateCheck = gateCheck,
        _priorConsentEvidence = priorConsentEvidence,
        _store = store,
        _captureOriginReader = captureOriginReader;
 
   final SharingServerCheck? _serverCheck;
+  final SharingGateCheck? _gateCheck;
   final Future<SharingServerDecision> Function(Duration maxAge, bool refresh)?
   uploadFreshness;
 
@@ -475,14 +491,23 @@ class SharingStatusService implements LocalCaptureJudge {
       );
     }
     final serverCheck = _serverCheck;
-    if (serverCheck == null) {
+    final gateCheck = _gateCheck;
+    if (serverCheck == null && gateCheck == null) {
       return const SharingStatus(
         mayQueryServer: true,
         server: SharingServerDecision.unknown,
       );
     }
     try {
-      final decision = await serverCheck();
+      if (gateCheck != null) {
+        final gate = await gateCheck();
+        return SharingStatus(
+          mayQueryServer: true,
+          server: gate.decision,
+          blockedState: gate.blockedState,
+        );
+      }
+      final decision = await serverCheck!();
       return SharingStatus(mayQueryServer: true, server: decision);
     } on AuthFreshSharingRequired {
       rethrow;

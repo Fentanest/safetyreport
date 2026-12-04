@@ -1,3 +1,5 @@
+import '../../services/official_ios_transport.dart'
+    show OfficialIosTransportException;
 import '../../services/sync_engine.dart';
 import '../../services/sync_operation_admission.dart';
 import '../capture/local_capture_draft.dart';
@@ -98,13 +100,7 @@ PersistentShareUploadService buildDefaultShareUploadService({
           !missingRaw;
       return ShareCollectionOutcome(
         complete: complete,
-        waitReason: result.busy
-            ? ShareUploadWaitReason.otherSyncRunning
-            : result.httpStatuses.contains(429)
-            ? ShareUploadWaitReason.officialRateLimited
-            : complete
-            ? null
-            : ShareUploadWaitReason.storageUnavailable,
+        waitReason: complete ? null : shareWaitReasonForSyncResult(result),
         retryAfter: result.busy
             ? ShareFullSyncJobs.retryDelay
             : const Duration(minutes: 1),
@@ -112,4 +108,49 @@ PersistentShareUploadService buildDefaultShareUploadService({
     },
   );
   return service;
+}
+
+/// 수집이 끝나지 못한 이유를 [SyncRunResult]의 값에서 정한다. 값이 가리키지
+/// 않는 실패(목록·상세 오류의 글자뿐인 메시지, 중지, 원본 미준비)는 저장소나
+/// 네트워크 탓으로 추정하지 않고 원인 미확정으로 둔다.
+ShareUploadWaitReason shareWaitReasonForSyncResult(SyncRunResult result) {
+  if (result.busy) return ShareUploadWaitReason.otherSyncRunning;
+  if (result.httpStatuses.contains(429)) {
+    return ShareUploadWaitReason.officialRateLimited;
+  }
+  switch (result.admissionReason) {
+    case SyncAdmissionReason.ownershipBlocked:
+      return ShareUploadWaitReason.scopeChanged;
+    // SyncRunResult.startNotice는 이 둘을 같은 안내 하나(SyncStartNotice.account:
+    // 카카오 로그인과 공유 동의를 다시 확인 → 계정 확인 화면)로 묶는다. 그 안내가
+    // 첫 걸음으로 요구하는 로그인 다시 확인으로 기록한다.
+    case SyncAdmissionReason.communityBlocked:
+      return ShareUploadWaitReason.authenticationRequired;
+    case null:
+      break;
+  }
+  final message = result.errorMessage;
+  if (message == 'local_account_unverified') {
+    return ShareUploadWaitReason.authenticationRequired;
+  }
+  if (message != null && message.startsWith('community_store_unavailable')) {
+    return ShareUploadWaitReason.storageUnavailable;
+  }
+  if (message == SyncEngine.rebuildBlockedMessage) {
+    return ShareUploadWaitReason.otherSyncRunning;
+  }
+  switch (result.failureKind) {
+    case SyncFailureKind.authentication:
+      return ShareUploadWaitReason.authenticationRequired;
+    case SyncFailureKind.network:
+      return ShareUploadWaitReason.networkUnavailable;
+    case null:
+      break;
+  }
+  final failure = result.officialFailure;
+  if (failure is OfficialIosTransportException &&
+      {'network', 'timeout', 'tls'}.contains(failure.code)) {
+    return ShareUploadWaitReason.networkUnavailable;
+  }
+  return ShareUploadWaitReason.causeUnknown;
 }

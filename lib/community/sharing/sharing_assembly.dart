@@ -163,11 +163,16 @@ SharingStatusService assembleSharingStatus({
                 ? SharingServerDecision.allowed
                 : sharingDecisionForBlockedGate(state.state);
           },
-    serverCheck: () async {
+    gateCheck: () async {
       final state = await requireFreshSharing();
-      if (state.canEnter) return SharingServerDecision.allowed;
+      if (state.canEnter) {
+        return (decision: SharingServerDecision.allowed, blockedState: null);
+      }
       // 서버가 공유를 거부했음이 분명한 상태만 denied. 일시·확인 중은 unknown.
-      return sharingDecisionForBlockedGate(state.state);
+      return (
+        decision: sharingDecisionForBlockedGate(state.state),
+        blockedState: state.state,
+      );
     },
     priorConsentEvidence: () => sharingConsentEvidence(
       store: store,

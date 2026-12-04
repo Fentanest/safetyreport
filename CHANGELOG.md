@@ -1,7 +1,19 @@
+## 2026-12-05 — 강제 종료가 남긴 임대가 자료 주인 변경을 막지 않게 함(이슈 137)
+
+- 원인: 자료 주인 변경 입구(`shared_scope_assessment.dart` `requirePrivateOwnerChangeScope`, 862-866)가 `leases`의 만료 전 행을 소유자 생존과 무관하게 모두 막았다. 다른 곳(`sync_operation_admission.dart:229`, `upload_background.dart:160`, `v3/product_authority.dart:243,351`)은 `CommunityStore.isLeaseOwnerDead`(`LeaseLiveness.judge`)로 죽은 소유자를 넘겨받는데 이 검사만 빠져 있었다. 2.7.7 K20 시험에서 계정 변경 도중 앱을 강제 종료하면 `personal_sync` 임대(5분)가 남아, 다시 시도한 주인 변경이 실제 작업이 없는데도 `owner_change_busy`로 막혔다.
+- 수리: 만료 전 임대 가운데 `LeaseLiveness.judge`가 **dead**로 확정한 소유자의 행만 막는 조건에서 뺀다. alive와 unknown(옛 형식 uuid 소유자 포함)은 지금처럼 막는다. 임대 행은 추정으로 지우지 않는다. 죽은 `personal_sync` 임대는 이후 계정 변경이 `acquireLease`의 기존 죽은 소유자 넘겨받기 규칙으로 가져간다.
+- `upload_runs`의 `running`/`success`/`partial` 행과 `rebuild_jobs`의 미완료 행 검사는 그대로 둔다. `upload_runs`에는 소유자·프로세스 열이 없고 현재 writer는 `finished_at`을 항상 채우므로, 남은 `running` 행이 죽은 실행의 잔재인지 가릴 원천 값이 없다. `rebuild_jobs`는 살아 있는 `rebuild`/`personal_sync` 임대 유무로 중단된 실행을 `paused`로 바꾸는 별도 경로(`community_rebuild.dart` `refresh`, 950-1000)가 이미 있다.
+
+## 2026-12-05 — 공유 작업이 멈춘 이유를 원천 값으로 기록(이슈 153)
+
+- 원인: 공유 허용 검사가 거절하면 작업 행에 아무것도 남기지 않았고(`persistent_share_upload_service.dart` `_run`·`startOrResume`), 수집이 끝나지 못하면 이유를 가리지 않고 모두 `storageUnavailable`로 적었다(`share_upload_defaults.dart`, 수집 예외 catch). 게이트가 알려 주는 거절 상태 이름도 `SharingServerDecision`으로 줄면서 버려졌다.
+- 수리: `SharingStatus.blockedState`(게이트 상태 이름)와 `SharingGateCheck`를 더해 거절 이유를 끝까지 전달한다. 거절하면 그 이유(선택 안 함·동의·로그인·연결·범위)를 기존 작업 행에 남기고, 다시 허용되면 지운다. 행이 없으면 만들지 않는다. 수집 결과는 `SyncRunResult`의 값에서만 이유를 정하고(바쁨·429·소유 보류·저장소 열기 실패·다시 불러오기 중·공식 연결 오류), 가리킬 값이 없으면 새 이유 `causeUnknown`(「잠시 멈췄어요 / 잠시 뒤 자동으로 다시 해요.」)으로 둔다. `storageUnavailable`은 저장소 오류로 확인된 예외·결과에서만 쓴다.
+
 ## 2026-12-05 — 공유 진행 화면 단계별 문구·넘겨받기 확인 중 안내
 
 - 공유 진행 화면 제목·설명을 상태별로 나눴다(확인 중·확인 끝/전송 중·저장 확인 중·멈춤 사유·완료). 전체 건수는 검증된 값이 없어 「아직 알 수 없어요」로 말한다. 저장 확인 중은 같은 범위의 서버 처리 근거(`serverProcessingReports`)가 남은 전송 전부일 때만 쓴다. 사용자 일시중지를 시작하는 화면 경로가 없어 [다시 시작] 버튼은 만들지 않았다.
 - 휴대폰 옮기기에서 서버가 요청을 받은 뒤 결과를 모르는 경우(`ambiguousAfterSend`)는 안내 글이 비어 있어도 「실패」가 아니라 「확인하고 있어요」로 보인다(`sharing_setup_screen.dart`가 결과 종류로 문구를 고른다).
+- 후속: 동기화가 멈춘 이유를 예외 타입으로 가려 `SyncRunResult.failureKind`(네트워크·공식 로그인)에 싣고 각각 `networkUnavailable`·`authenticationRequired`로 기록한다. 서버가 최소 버전을 올린 경우는 새 사유 `updateRequired`(「앱 업데이트가 필요해요」, 업데이트 화면으로 가는 버튼). 원인 미확정 문구는 「자동으로 다시 시도해요. 계속 멈춰 있으면 설정의 도움·문의로 알려 주세요.」.
 
 ## 2026-12-05 — 다시 불러오기 상태를 개인 자료로 옮김(이슈 152)
 

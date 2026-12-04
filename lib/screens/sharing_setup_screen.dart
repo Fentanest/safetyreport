@@ -29,6 +29,8 @@ import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
 import '../community/sharing_restart_service.dart';
+import '../community/update_requirement.dart';
+import 'update_required_screen.dart';
 import '../community/sharing_restart_state.dart';
 import '../community/v3/app_runtime.dart' show V3AppRuntime;
 import '../community/v3/client.dart' show V3Failure;
@@ -2082,6 +2084,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           '저장 공간을 읽지 못했어요',
           '잠시 뒤 자동으로 다시 해요. 계속 멈춰 있으면 휴대폰 저장 공간이 남아 있는지 확인해 주세요.',
         ),
+        ShareUploadWaitReason.causeUnknown => (
+          '잠시 멈췄어요',
+          '자동으로 다시 시도해요. 계속 멈춰 있으면 설정의 도움·문의로 알려 주세요.',
+        ),
+        ShareUploadWaitReason.updateRequired => (
+          '앱 업데이트가 필요해요',
+          'Play 스토어에서 업데이트하면 이어서 해요.',
+        ),
         // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소 오류와 구분).
         ShareUploadWaitReason.historicalEvidenceUnconfirmed => (
           '예전 전송 기록을 확인하는 중이에요',
@@ -2134,6 +2144,17 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       ShareUploadWaitReason.scopeChanged => (
         '설정 열기',
         () => settings(false),
+      ),
+      ShareUploadWaitReason.updateRequired => (
+        '업데이트하기',
+        () async {
+          final requirement = UpdateRequirement.current.value;
+          await Navigator.of(context).push<void>(
+            MaterialPageRoute(
+              builder: (_) => UpdateRequiredScreen(requirement: requirement),
+            ),
+          );
+        },
       ),
       ShareUploadWaitReason.connectionRequired => (
         '다시 연결하기',
