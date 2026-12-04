@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -3458,12 +3459,21 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
           await setMeta('creation_receipt', 'malformed creation receipt');
         case 'transfer_in_progress':
           await _withRestartStorage((_, storage) async {
-            await storage('transferQuarantineBegin', {
+            // Leave a real moving manifest before running the offer matrix.
+            // The fixture engine must hold the same fence and observation as
+            // an ordinary foreground writer before it can publish a QID.
+            expect(await storage(TransferChannel.fenceCommunity, {}), isNull);
+            await storage(TransferChannel.evidence, {
+              'sharedFiles': transferSharedFiles,
+            });
+            final manifest = (await storage(TransferChannel.quarantineBegin, {
               'id': _case61DifferentUuid,
               'route': TransferRoute.decisiveAbsent.name,
               'content': TransferContent.sharedFiles.name,
               'sharedFiles': transferSharedFiles,
-            });
+            })) as Map<Object?, Object?>;
+            expect(manifest['quarantineId'], _case61DifferentUuid);
+            expect(manifest['state'], 'moving');
           });
         case 'personal_account_change':
           final db = await LocalDbService.db;
