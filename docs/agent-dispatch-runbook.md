@@ -18,7 +18,7 @@
 | Astra(Neon 계획 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토, 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
 | Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사(D438). 한도 초과가 확인되면 Flash로 다시 부른다 |
 | Flash | `antigravity/gemini-3.8-flash-high` | `full-access` | (없음) | Hydrogen 한도 초과 때 조사 |
-| Terra(DeepSeek, 12-05~) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | (기본) | Hydrogen·Flash가 모두 한도 초과일 때만 조사 대체 |
+| Terra(Hydrogen, 12-05~) | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | Hydrogen·Flash가 모두 한도 초과일 때만 조사 대체 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442) |
 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
 

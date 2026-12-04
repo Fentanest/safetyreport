@@ -50,7 +50,7 @@ flutter test               # 2026-09-24: 121 passed (골든은 `golden` 태그, 
 
 ## 에이전트 배정 (safetyreport 계열 정본의 사본)
 
-> 정본은 `~/projects/safetyreport/AGENTS.md`의 이 절이다. 각 레포 AGENTS.md의 같은 절은 사본이다. 고칠 때는 정본을 먼저 고친 뒤 사본을 모두 같은 글로 맞춘다(2026-10-31 사용자 결정). 작업자를 띄우는 곳은 **Paseo**다(2026-11-10 D138). 총괄은 Claude다(2026-11-21 D343). Sol·Astra는 6.2를 쓴다(D335)는 **2026-12-05 사용자 결정으로 바뀌었다: Codex가 맡던 역할(Sol·Terra)은 OpenCode 유료 DeepSeek V4.1 Flash(`opencode-go/deepseek-v4.1-flash`), Astra 역할은 Gemini Neon(`gemini-4-neon-high`)이 맡는다.** Sol·Astra·Terra는 역할 이름으로 남긴다. 그때 이미 돌고 있던 Codex 세션(결정 담당 Hermes 등)은 그대로 둔다. **2026-11-28 사용자 결정(D437)으로 부총괄 Neon을 두었고, Claude 총괄이 없을 때의 대리(임시) 총괄도 Neon이다(D454, D338의 「대리 총괄 없음」을 대체).** 구현·수리는 총괄 → Neon → 구현자 순서로 맡기고, 검수는 지시한 Neon이 하며, 통합 직전에 총괄이 직접 감사한다(D446). 이 결정으로 D39의 대척점 모델 정식 검수(Sol·Sonnet)는 없어졌고 Sonnet은 표에서 뺐다. 조사 모델은 곧 없어지는 argon 대신 Hydrogen을 쓴다(D438). 어려운 작업은 Neon이 직접 고치고 별도 Opus가 검수하며(D440), 3회 규칙은 5회 규칙으로 바꿨다(D441). 시험 기기는 기기 전용 Neon이 맡는다(D442).
+> 정본은 `~/projects/safetyreport/AGENTS.md`의 이 절이다. 각 레포 AGENTS.md의 같은 절은 사본이다. 고칠 때는 정본을 먼저 고친 뒤 사본을 모두 같은 글로 맞춘다(2026-10-31 사용자 결정). 작업자를 띄우는 곳은 **Paseo**다(2026-11-10 D138). 총괄은 Claude다(2026-11-21 D343). Sol·Astra는 6.2를 쓴다(D335)는 **2026-12-05 사용자 결정으로 바뀌었다: Codex가 맡던 Sol 역할은 OpenCode 유료 DeepSeek V4.1 Flash(`opencode-go/deepseek-v4.1-flash`), Astra 역할은 Gemini Neon(`gemini-4-neon-high`), Terra 역할(조사 대체)은 Gemini Hydrogen(`gemini-4-hydrogen-high`)이 맡는다.** Sol·Astra·Terra는 역할 이름으로 남긴다. 그때 이미 돌고 있던 Codex 세션(결정 담당 Hermes 등)은 그대로 둔다. **2026-11-28 사용자 결정(D437)으로 부총괄 Neon을 두었고, Claude 총괄이 없을 때의 대리(임시) 총괄도 Neon이다(D454, D338의 「대리 총괄 없음」을 대체).** 구현·수리는 총괄 → Neon → 구현자 순서로 맡기고, 검수는 지시한 Neon이 하며, 통합 직전에 총괄이 직접 감사한다(D446). 이 결정으로 D39의 대척점 모델 정식 검수(Sol·Sonnet)는 없어졌고 Sonnet은 표에서 뺐다. 조사 모델은 곧 없어지는 argon 대신 Hydrogen을 쓴다(D438). 어려운 작업은 Neon이 직접 고치고 별도 Opus가 검수하며(D440), 3회 규칙은 5회 규칙으로 바꿨다(D441). 시험 기기는 기기 전용 Neon이 맡는다(D442).
 
 | 역할 | 에이전트 | `create_agent`의 `provider` | `modeId` | `thinkingOptionId` |
 |---|---|---|---|---|
@@ -63,7 +63,7 @@ flutter test               # 2026-09-24: 121 passed (골든은 `golden` 태그, 
 | **계획**: `!계획!`·`!계획만!` 요청 때와 큰 기능의 계획 기술검토·반박, 그리고 **5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결** | Astra(Neon 계획 세션) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) |
 | **웹 검색·조사·리서치** | Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) |
 | 조사: Hydrogen이 한도에 걸렸을 때 | Flash | `antigravity/gemini-3.8-flash-high` | `full-access` | (없음) |
-| 조사 대체: **Hydrogen·Flash가 모두 한도에 걸렸을 때만** | Terra(DeepSeek) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | (기본) |
+| 조사 대체: **Hydrogen·Flash가 모두 한도에 걸렸을 때만** | Terra(Hydrogen) | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) |
 | Claude 작업자: 디자인, Neon이 직접 고친 것의 검수, 기기 전용 Neon이 한도일 때의 기기 시험 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) |
 | 자문(필요할 때만, "advisor 호출"): 검수·구현을 대신하지 않는다 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) |
 
