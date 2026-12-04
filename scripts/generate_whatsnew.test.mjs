@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, mkdir, readFile, readdir, rm } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +15,73 @@ const SAMPLE_V213 = `**나만의 안전신문고 Android 앱 v2.1.3 · 빌드 41
 
 **Full Changelog**: https://github.com/Fentanest/safetyreport-mobile/compare/v2.1.2...v2.1.3
 `;
+
+const RELEASES_DIR = new URL('../docs/releases/', import.meta.url);
+
+test('인용문 안 마침표가 있는 v2.7.17 목록 항목을 온전히 남긴다', () => {
+  const bullet = '예전 앱 백업을 복원하거나 신고 데이터를 교체한 뒤, 공유를 사용하지 않는 휴대폰의 지도와 설정에서 「이 휴대폰의 공유 상태를 확인하고 있어요.」 안내가 계속 뜨던 문제를 고쳤어요.';
+  assert.equal(generateWhatsNew(`**제목**\n- ${bullet}`), `• ${bullet}`);
+});
+
+test('닫는 따옴표와 괄호까지 문장에 포함해 자른다', () => {
+  const firstSentence = '앱에서 (「다시 시도해 주세요.」)라고 표시했나요?';
+  const quotedSentence = '안내는 (「다시 시도해 주세요.」)';
+  for (const sentence of [firstSentence, quotedSentence, '안내는 "다시 시도해 주세요!"']) {
+    const expected = `• ${sentence}`;
+    const markdown = `**제목**\n- ${sentence} 다음 화면으로 이동해요.`;
+    assert.equal(generateWhatsNew(markdown, expected.length), expected);
+  }
+});
+
+test('v2.5.0의 "처리 중..." 목록 항목을 뒤 문장과 함께 온전히 남긴다', () => {
+  const original = '카카오 로그인 창을 닫고 돌아오면 버튼이 "처리 중..."에 멈춰 있던 문제';
+  const bullet = `${original}. 다음 화면에서 다시 시도할 수 있어요.`;
+  assert.equal(generateWhatsNew(`**제목**\n- ${bullet}`), `• ${bullet}`);
+});
+
+test('공백이 뒤따르는 문장 중간의 말줄임표에서 자르지 않는다', () => {
+  const prefix = '처리 중...';
+  const markdown = `**제목**\n- ${prefix} 잠시 기다려 주세요.`;
+  assert.equal(generateWhatsNew(markdown, `• ${prefix}`.length), '');
+});
+
+test('끝맺음 기호가 없는 마지막 문장을 남긴다', () => {
+  const bullet = '문제를 고쳤어요. 그리고 새 안내 문구';
+  assert.equal(generateWhatsNew(`**제목**\n- ${bullet}`), `• ${bullet}`);
+});
+
+test('v2.7.17 결과의 여섯째 줄이 원문 항목 전체이고 500자 이내다', async () => {
+  const markdown = await readFile(new URL('v2.7.17.md', RELEASES_DIR), 'utf8');
+  const bullet = markdown.split('\n').filter(line => line.startsWith('- '))[5].slice(2);
+  const out = generateWhatsNew(markdown);
+  assert.equal(out.split('\n')[5], `• ${bullet}`);
+  assert.ok(out.length <= PLAY_WHATS_NEW_LIMIT);
+});
+
+test('모든 버전별 출시 노트의 목록 항목을 나눴다가 이으면 원문이 보존된다', async () => {
+  const releaseNotes = (await readdir(RELEASES_DIR)).filter(name => /^v.*\.md$/.test(name));
+  assert.ok(releaseNotes.length > 0);
+  const normalizeWhitespace = text => text.trim().replace(/\s+/g, ' ');
+  const differences = [];
+
+  for (const name of releaseNotes) {
+    const markdown = await readFile(new URL(name, RELEASES_DIR), 'utf8');
+    for (const [index, line] of markdown.split('\n').entries()) {
+      const bullet = line.trim().match(/^-\s*(.+)$/)?.[1];
+      if (!bullet) continue;
+
+      const original = bullet.replace(/\*\*/g, '').replace(/`/g, '').trim();
+      if (!original) continue;
+
+      const out = generateWhatsNew(`**제목**\n${line}`, Infinity);
+      if (normalizeWhitespace(out) !== normalizeWhitespace(`• ${original}`)) {
+        differences.push(`${name}:${index + 1}\n  원문: ${original}\n  결과: ${out}`);
+      }
+    }
+  }
+
+  assert.deepEqual(differences, []);
+});
 
 test('제목과 Full Changelog 줄을 제거하고 목록을 "• "로 바꾼다', () => {
   const out = generateWhatsNew(SAMPLE_V213);
