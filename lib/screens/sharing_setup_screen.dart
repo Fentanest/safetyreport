@@ -2080,7 +2080,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ),
         ShareUploadWaitReason.storageUnavailable => (
           '저장 공간을 읽지 못했어요',
-          '휴대폰 저장 공간을 확인한 뒤 앱을 다시 열어 주세요.',
+          '잠시 뒤 자동으로 다시 해요. 계속 멈춰 있으면 휴대폰 저장 공간이 남아 있는지 확인해 주세요.',
         ),
         // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소 오류와 구분).
         ShareUploadWaitReason.historicalEvidenceUnconfirmed => (
@@ -2149,6 +2149,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final progress = _progress;
     final words = progress == null ? null : _progressWords(progress);
     return Column(
+      key: const Key('sharingProgress'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(

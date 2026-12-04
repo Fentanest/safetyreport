@@ -1016,6 +1016,36 @@ void main() {
     await tester.pumpWidget(Container());
   });
 
+  testWidgets('storage-unavailable pause never tells the user to reopen the app', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.paused,
+          checkedReports: 5,
+          completedReports: 1,
+          pendingReports: 4,
+          collectionComplete: false,
+          updatedAt: DateTime.utc(2026, 11, 14),
+          waitReason: ShareUploadWaitReason.storageUnavailable,
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.text('저장 공간을 읽지 못했어요'), findsOneWidget);
+    expect(
+      find.text('잠시 뒤 자동으로 다시 해요. 계속 멈춰 있으면 휴대폰 저장 공간이 남아 있는지 확인해 주세요.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('앱을 다시 열'), findsNothing);
+    await tester.pumpWidget(Container());
+  });
+
   testWidgets('already sharing opens progress directly', (tester) async {
     auth.setPhase(CommunityAccountPhase.connected);
     gate.enter = true;
