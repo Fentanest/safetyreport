@@ -6,6 +6,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+// Reuse the parser pinned in the Flutter test tools' dependency graph.
+// ignore: depend_on_referenced_packages
+import 'package:yaml/yaml.dart';
 
 const _gate = 'python3 tool/release_gate_first_bind.py';
 
@@ -452,6 +455,28 @@ for (const badInput of [
     expect(_jobCondition(job('finalize')), '!cancelled() && $main && $ready && $build && $uploaded');
     expect(job('cleanup-artifacts'), contains('    needs: play-production'));
     expect(_jobCondition(job('cleanup-artifacts')), '!cancelled() && $main && $uploaded');
+  });
+
+  test('production sends for review by default and forwards an explicit hold', () {
+    final workflow = loadYaml(
+      File('.github/workflows/production.yml').readAsStringSync(),
+    ) as YamlMap;
+    final input = workflow['on']['workflow_dispatch']['inputs']['send_for_review'];
+    expect(input, isA<YamlMap>());
+    expect(input['type'], 'boolean');
+    expect(input['default'], isTrue);
+
+    final steps =
+        (workflow['jobs']['play-production']['steps'] as YamlList)
+            .cast<YamlMap>();
+    final upload = steps.singleWhere(
+      (step) => '${step['uses']}'.startsWith('r0adkll/upload-google-play@'),
+    );
+    expect(
+      upload['with']['changesNotSentForReview'],
+      r'${{ !inputs.send_for_review }}',
+      reason: 'false must send true to the Play action and the default sends false',
+    );
   });
 
   // Root rule behind the 2.7.6 skipped uploads: a job `if:` without a status function gets an implicit

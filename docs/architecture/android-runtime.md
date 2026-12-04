@@ -510,7 +510,7 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
 
 ### CI `production.yml` — 정식 릴리즈 (2026-10-13 신설)
 
-`workflow_dispatch`(입력 `version`, SemVer `x.y.z`), `github.ref == 'refs/heads/main'` 인 job 만 돈다.
+`workflow_dispatch`로 실행한다. `version`에는 SemVer `x.y.z`를 입력한다. `github.ref == 'refs/heads/main'` 인 job 만 돈다.
 `build-apk.yml` 과 같은 concurrency group 을 써서 alpha 실행과 직렬화한다. group 은 2026-10-16 부터 브랜치와 무관한 고정값
 `mobile-play-version-code` 다(예전 `mobile-build-${{ github.ref }}` 는 다른 브랜치의 alpha 와 main 정식 릴리스가 같은
 'Play 최대 versionCode + 1' 을 동시에 읽을 수 있었다). GitHub concurrency 는 group 당 실행 1 + 대기 1 이라 대기 중 새 실행이
@@ -533,6 +533,9 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
    `WHATSNEW_ALLOW_MISSING` 미설정 — 비어 있으면 그대로 실패)로 변환한다. 스토어 안내 줄·Full Changelog 는
    unreleased.md 에 없으므로 Play 노트에 섞이지 않는다. 500자 초과 시 기존 규칙(문장 단위로 자름, 말줄임표
    없음)을 그대로 따른다.
+   `send_for_review` 기본값은 `true`다. `false`로 실행하면 Play에 심사 제출 보류를 요청한다. 업로드에 성공하면
+   `finalize`가 이어서 실행되므로 GitHub에 출시 기록이 먼저 생길 수 있다. Play Console 게시 개요에서 출시와 함께 심사받을
+   항목을 확인하고 제출한다.
 6. **finalize**(permissions: contents: write): 실행 커밋(`github.sha`) 위에 커밋 하나를 만들어 main 에 push한다 —
    `docs/releases/v<version>.md`(1단계 직전 태그로 Full Changelog 링크를 채운 최종 노트: 제목+빌드 번호 → unreleased
    본문 → 스토어 안내 → Full Changelog), `docs/releases/unreleased.md`(안내 주석 한 줄만 남기고 비움),
@@ -623,7 +626,7 @@ Dart가 빈 보안 저장소를 확인하고 v11 준비 표시를 저장한 뒤 
 - alpha 출시 노트: 실행 때 입력한 `whatsnew` → `docs/releases/unreleased.md`(미출시 누적 노트, 비었으면 건너뜀) →
   `테스트 빌드 <이름> (<versionCode>) · <커밋>` 순. 버전별 노트(`v<이름>.md`)는 alpha 에 쓰지 않는다.
 - 다음 버전 번호는 정식 릴리스 때 정한다(버그 수정/기능 추가 판단). 그 사이 사용자에게 보이는 변경은
-  `docs/releases/unreleased.md` 한 파일에 쌓는다. **정식 릴리스 절차는 `production.yml` workflow_dispatch 실행
+  `docs/releases/unreleased.md` 한 파일에 쌓는다. **기본 설정에서는 정식 릴리스 절차가 `production.yml` workflow_dispatch 실행
   하나로 끝난다**: 버전(SemVer) 입력 → 그 워크플로가 빌드·Play production 업로드·`docs/releases/v<버전>.md` 확정
   (unreleased.md 본문 + 직전 태그 Full Changelog 링크)·`unreleased.md` 비우기·`VERSION` 갱신·main(+가능하면 dev)
   커밋·태그·GitHub Release 를 전부 한다. 사람이 미리 `docs/releases/v<버전>.md` 를 직접 쓰거나 `VERSION` 을 손으로

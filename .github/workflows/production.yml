@@ -36,6 +36,10 @@ on:
         description: '같은 커밋 또는 미출시 노트만 다른 조상에서 성공한 verify.yml 수동 실행 ID (선택)'
         type: string
         default: ''
+      send_for_review:
+        description: 'Play 업로드 후 바로 심사 제출. 끄면 Play Console 게시 개요에서 직접 제출한다.'
+        type: boolean
+        default: true
 
 # build-apk.yml(alpha) 과 같은 group — 두 워크플로가 동시에 같은 '최대 versionCode' 를 읽고 같은 번호로
 # 올리지 않도록 직렬화한다(취소 없이 대기). group 은 브랜치와 무관한 고정값이다(2026-10-16): 예전
@@ -363,6 +367,7 @@ jobs:
         releaseFiles: ${{ steps.paths.outputs.aab }}
         track: production
         status: completed
+        changesNotSentForReview: ${{ !inputs.send_for_review }}
         mappingFile: ${{ steps.paths.outputs.mapping }}
         whatsNewDirectory: whatsnew
 
