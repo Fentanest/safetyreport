@@ -6,8 +6,9 @@ import '../community/gate/community_gate.dart';
 /// The onboarding and rebuild actions share the same explicit confirmation.
 Future<bool?> confirmWriterTakeover(
   BuildContext context,
-  CommunityGate gate,
-) async {
+  CommunityGate gate, {
+  void Function(TakeoverOutcome outcome)? onOutcome,
+}) async {
   final generation = gate.generation;
   final expected = await gate.prepareTakeoverTarget();
   if (!context.mounted || generation != gate.generation) return null;
@@ -36,8 +37,19 @@ Future<bool?> confirmWriterTakeover(
     expected: expected,
     confirmationCurrent: () async => context.mounted,
   );
+  onOutcome?.call(outcome);
   return outcome == TakeoverOutcome.succeeded;
 }
+
+/// 옮기기 실패 안내. 서버가 요청을 받은 뒤라 결과를 모를 때(ambiguousAfterSend)는
+/// notice가 비어 있어도 「못했어요」가 아니라 확인 중으로 말한다.
+String takeoverFailureText(
+  TakeoverOutcome? outcome,
+  CommunityGate gate,
+  String fallback,
+) => outcome == TakeoverOutcome.ambiguousAfterSend
+    ? takeoverCheckingMessage
+    : gate.notice ?? fallback;
 
 /// Shared by settings, the upload panel and dashboard. No action is performed
 /// until the user accepts the device-switch explanation.
@@ -127,7 +139,11 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
         setState(
           () => _error = gate.reconnectPreparationFailed
               ? null
-              : gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+              : takeoverFailureText(
+                  outcome,
+                  gate,
+                  '다시 연결하지 못했어요. 잠시 뒤 다시 눌러 주세요.',
+                ),
         );
       }
     } catch (_) {

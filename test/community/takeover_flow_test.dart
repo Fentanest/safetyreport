@@ -458,6 +458,52 @@ void main() {
     expect(await store.activeContext(), isNull);
   });
 
+  test('takeoverFailureText words by outcome, not by whichever notice is left', () async {
+    registerStatus = 409;
+    registerCode = 'writer_conflict';
+    await gate.requestTakeoverOutcome(expected: await prepare());
+    expect(gate.notice, isNotNull);
+    expect(gate.notice, isNot(takeoverCheckingMessage));
+    expect(
+      takeoverFailureText(TakeoverOutcome.ambiguousAfterSend, gate, 'fb'),
+      takeoverCheckingMessage,
+    );
+    for (final other in [
+      TakeoverOutcome.rejectedBeforeCommit,
+      TakeoverOutcome.scopeChanged,
+      TakeoverOutcome.superseded,
+      null,
+    ]) {
+      expect(takeoverFailureText(other, gate, 'fb'), gate.notice);
+    }
+  });
+
+  testWidgets('reconnect banner says checking after the server committed', (
+    tester,
+  ) async {
+    loseStatus = true;
+    loseStatusHttp = 409;
+    await tester.runAsync(prepare);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: WriterReconnectNotice(gate: gate)),
+      ),
+    );
+    await tester.tap(find.text(WriterReconnectNotice.button));
+    await pumpUntil(
+      tester,
+      () => find.text('취소').evaluate().isNotEmpty,
+      reason: 'target confirmed',
+    );
+    await tester.tap(find.text('다시 연결'));
+    await pumpUntil(
+      tester,
+      () => find.text(takeoverCheckingMessage).evaluate().isNotEmpty,
+      reason: 'checking text',
+    );
+    expect(find.textContaining('다시 연결하지 못했어요'), findsNothing);
+  });
+
   for (final failure in ['receipt', 'status', 'superseded']) {
     test('cold restart recovers the same request after $failure', () async {
       final expected = await prepare();
