@@ -197,6 +197,31 @@ class CommunityBackgroundWorkerTest {
         assertArrayEquals(bytes, legacy.readBytes())
     }
 
+    @Test fun personalWorkStatusUsesOnlyTheCommittedLegacyGeneration() {
+        val context = object : android.content.ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+                check(name != "community_native_work") { "legacy prefs loader called" }
+                return super.getSharedPreferences(name, mode)
+            }
+        }
+        val base = java.io.File(app.applicationInfo.dataDir, PersonalLoginWork.LEGACY_PATH)
+        val backup = java.io.File(base.path + ".bak")
+        fun xml(at: Long) = """<map><string name="${PersonalLoginWork.LAST_KEY}">${PersonalLoginWork.Last("old", "executed", at).json()}</string></map>"""
+        backup.writeText(xml(10))
+        base.writeText(xml(20))
+        repeat(2) { assertEquals(10L, CommunityBackgroundWorker.status(context)["last_at_ms"]) }
+        backup.writeText("<map/>")
+        assertNull("an uncommitted last result is not a fallback", CommunityBackgroundWorker.status(context)["last_at_ms"])
+        backup.writeText(xml(10))
+        java.io.File(app.noBackupFilesDir, "personal-login-work-v1.json").writeText(
+            org.json.JSONObject().put("last", PersonalLoginWork.Last("new", "executed", 30).json().toString()).toString(),
+        )
+        assertEquals(30L, CommunityBackgroundWorker.status(context)["last_at_ms"])
+        assertEquals(xml(10), backup.readText())
+        assertEquals(xml(20), base.readText())
+    }
+
     @Test fun personalRegistrationUpgradesTheLegacyWorkerWithoutUsingTheRestoredDefinition() {
         val manager = WorkManager.getInstance(app) as WorkManagerImpl
         val unique = PersonalLoginWork.NAME

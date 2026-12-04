@@ -179,6 +179,28 @@ class ControlRecoveryPersonalWorkTest {
         assertTrue(read().rejectedWork)
     }
 
+    @Test fun legacyBackupIsTheOnlyGenerationThatCanProveRegistration() = world().use { w ->
+        seedWork(w)
+        val storage = io(w)
+        fun read() = ControlRecoveryInventory(w.app, storage, ControlRecoveryProbe(storage).inspect()).captureSharedHistory()
+        val base = File(w.app.applicationInfo.dataDir, PersonalLoginWork.LEGACY_PATH).apply { parentFile!!.mkdirs() }
+        val backup = File(base.path + ".bak")
+        val definition = """<string name="${PersonalLoginWork.DEFINITION_KEY}">${PersonalLoginWork.DEFINITION}</string>"""
+        val schema = """<int name="${PersonalLoginWork.SCHEMA_KEY}" value="1"/>"""
+        fun committed(hasSchema: Boolean) = "<map>$definition${if (hasSchema) schema else ""}</map>"
+        val uncommitted = committed(true)
+        base.writeText(uncommitted)
+        backup.writeText(committed(false))
+        assertFalse(read().typedWork)
+        assertEquals(uncommitted, base.readText())
+        assertEquals(committed(false), backup.readText())
+        backup.writeText(committed(true))
+        assertTrue(base.delete())
+        repeat(2) { assertTrue(read().typedWork) }
+        assertFalse(base.exists())
+        assertEquals(committed(true), backup.readText())
+    }
+
     @Test fun workNameClassTagsAndPayloadMustAgreeOnTheSameRow() {
         val cases = mapOf(
             "shared upload" to WorkRow("community-upload-wake-v3", community, login.tags, login.input),

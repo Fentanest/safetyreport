@@ -332,6 +332,9 @@ D251 stage 1 additionally recognizes the exact personal startup producers (catal
   own WorkSpec before it can serve as verified producer evidence. Parts from two files
   cannot form a registration. The legacy XML is read in place. Its shared and unknown
   entries still participate in history checks, even when the current personal state is valid.
+  For a verified personal XML family with a backup, work status and CONTROL use only
+  the backup as the committed legacy generation. They cannot borrow a last result or
+  registration fields from the uncommitted base.
 
 An `executed` outcome for the shared status or diagnostics task, any other unique name/task
 (upload, campaign, attestation, retry chains), an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
@@ -610,15 +613,19 @@ prefs keep transferring as today (no contract change).
   existing Fault/recovery rows. T2 is evaluated before D228/F3/D244/D246. (E9) A complete
   `userRestart` manifest (F7) makes (a) false: the restart is this installation's own history.
 - D519 keeps `shared_prefs/community_native_work.xml` in the candidate family and in both
-  Android backup exclusions. Ordinary T2 and its new T3 manifest exclude it if a stable,
-  single committed XML contains only an exact D251 personal definition (D), integer schema
-  marker (S), and/or last result (L) in these combinations: D, L, DS, DL, DSL. A last-result
-  registration failure requires the exact pair `registration` and `schedule_registration_failed`.
-  Normal empty maps are absent. All bytes of any shared or unclassified XML are retained
-  together. Damaged or ambiguous XML families, including a lone or coexisting `.bak`,
-  stop the ordinary read without recovery writes. The new noBackup personal file stays
-  outside the transfer family. Existing manifests and user-confirmed restart continue to
-  refer to their original sources and bytes.
+  Android backup exclusions. Ordinary T2 and its new T3 manifest exclude a stable single
+  base, a lone `.bak`, or a stable base and `.bak` if each present XML independently contains
+  only exact D251 personal definition (D), XML int schema 1 (S), and/or last result (L) in
+  D, L, DS, DL or DSL. A registration failure requires the exact pair `registration` and
+  `schedule_registration_failed`. A valid empty map has no content and qualifies on its own.
+  A single shared or unclassified base retains all its bytes for ordinary transfer. In a
+  backup family, any shared, unclassified or damaged generation stops the read. Staging,
+  links and unstable reads also stop it. Every path's presence, byte length and SHA are
+  bound to the classification and rechecked before publication or opening. The reader
+  changes no files and invokes no platform prefs loader. The new noBackup personal file
+  stays outside transfer. An open quarantine owning the XML refuses all progress with
+  active companions. User-confirmed restart cannot capture, confirm, publish or resume
+  a legacy XML family with companions because it cannot represent that family.
 - Before a shared Worker records a result or creates an engine, its admission reserves
   a slot and checks disk for unfinished or unreadable quarantine manifests. The foreground
   waits for approved Workers, their child registrations and failure commits, and their native

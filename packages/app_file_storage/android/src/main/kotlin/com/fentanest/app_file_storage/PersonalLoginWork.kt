@@ -70,24 +70,50 @@ object PersonalLoginWork {
         }
     }
 
-    // Only committed base bytes enter the reader. A legacy backup or a staging
-    // file makes this source unresolved, including when the base is absent.
-    fun legacyPrefs(source: RecoveryReadStorage): Map<String, Any> =
-        legacyPrefsBytes(source)?.let(::parsePrefs).orEmpty()
+    private val legacyPaths = listOf(LEGACY_PATH, "$LEGACY_PATH.bak", "$LEGACY_PATH.tmp", "$LEGACY_PATH.new")
 
-    internal fun legacyPrefsBytes(source: RecoveryReadStorage): ByteArray? {
+    internal data class LegacyFamily(
+        val fingerprints: Map<String, Pair<Long, String>?>,
+        val base: ByteArray?,
+        val backupValues: Map<String, Any>?,
+    )
+
+    fun legacyPrefs(source: RecoveryReadStorage): Map<String, Any> =
+        readLegacyFamily(source).let { it.backupValues ?: it.base?.let(::parsePrefs).orEmpty() }
+
+    internal fun requireNoLegacyCompanions(source: RecoveryReadStorage) {
+        if (legacyPaths.drop(1).any { source.fingerprint(RecoveryReadStorage.Root.DATA, it) != null }) {
+            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        }
+    }
+
+    internal fun readLegacyFamily(source: RecoveryReadStorage): LegacyFamily {
         val root = RecoveryReadStorage.Root.DATA
-        val family = listOf(LEGACY_PATH, "$LEGACY_PATH.bak", "$LEGACY_PATH.tmp", "$LEGACY_PATH.new")
-        val before = family.map { source.fingerprint(root, it) }
-        if (before.drop(1).any { it != null }) {
+        fun fingerprints() = legacyPaths.associateWith { source.fingerprint(root, it) }
+        val before = fingerprints()
+        if (legacyPaths.drop(2).any { before[it] != null }) {
             throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
         }
-        val bytes = source.bytes(root, LEGACY_PATH, MAX_PREFS_BYTES)
-        if (family.map { source.fingerprint(root, it) } != before ||
-            bytes?.let { it.size.toLong() to digest(it) } != before.first()) {
+        val images = legacyPaths.take(2).associateWith { source.bytes(root, it, MAX_PREFS_BYTES) }
+        if (fingerprints() != before ||
+            images.any { (path, bytes) -> bytes?.let { it.size.toLong() to digest(it) } != before[path] }) {
             throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
         }
-        return bytes
+        val base = images[LEGACY_PATH]
+        val backup = images[legacyPaths[1]]
+        val committed = backup?.let {
+            // Android's rollback uses only the backup. Neither generation may
+            // contain shared or unclassified bytes before we exclude the family.
+            try {
+                val backupValues = parsePrefs(it)
+                require(onlyLegacyPersonal(backupValues))
+                if (base != null) require(onlyLegacyPersonal(parsePrefs(base)))
+                backupValues
+            } catch (_: Exception) {
+                throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+            }
+        }
+        return LegacyFamily(before, base, committed)
     }
 
     private fun digest(bytes: ByteArray) = java.security.MessageDigest.getInstance("SHA-256")

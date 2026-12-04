@@ -290,6 +290,51 @@ class SharedHistoryRestartOwnerTest {
         }
     }
 
+    @Test fun restartCannotConfirmOrMoveAnUnrepresentableLegacyBackupFamily() {
+        val captured = capture()
+        val base = File(root, PersonalLoginWork.LEGACY_PATH).apply { parentFile!!.mkdirs() }
+        val backup = File(base.path + ".bak")
+        for (hasBase in listOf(false, true)) {
+            if (hasBase) base.writeText("<map/>")
+            backup.writeText("<map/>")
+            assertThrows(RecoverySourceFailure::class.java) { capture() }
+            assertThrows(RecoverySourceFailure::class.java) { confirm(captured) }
+            assertFalse(record.exists())
+            assertThrows(RecoverySourceFailure::class.java) {
+                TransferQuarantine.begin(app, id, "userRestart", "sharedFiles",
+                    listOf(PersonalLoginWork.LEGACY_PATH), CreationScopeRecord.keyFor(db.path))
+            }
+            assertFalse(quarantine.exists())
+            assertEquals("<map/>", backup.readText())
+            assertEquals(hasBase, base.exists())
+        }
+    }
+
+    @Test fun publishedHistoryCannotResumeAfterAnActiveBackupAppears() {
+        val base = File(root, PersonalLoginWork.LEGACY_PATH).apply {
+            parentFile!!.mkdirs()
+            writeText("""<map><string name="ordinary-history">original</string></map>""")
+        }
+        val captured = capture()
+        assertEquals(true, confirm(captured))
+        withFences {
+            assertEquals("started", begin(captured))
+            val manifest = File(quarantine, "manifest.json")
+            val original = manifest.readBytes()
+            val backup = File(base.path + ".bak").apply { writeText("<map/>") }
+            assertThrows(RecoverySourceFailure::class.java) {
+                call("transferRestartResumeHistory", "id" to id)
+            }
+            assertThrows(RecoverySourceFailure::class.java) {
+                call("transferQuarantineMove", "id" to id)
+            }
+            assertArrayEquals(original, manifest.readBytes())
+            assertEquals("<map/>", backup.readText())
+            assertTrue(base.isFile)
+            assertFalse(File(quarantine, "files/${PersonalLoginWork.LEGACY_PATH}").exists())
+        }
+    }
+
     @Test fun dbChangesInvalidateCaptureAndACommittedMoveResumesByItsManifest() {
         SQLiteDatabase.openOrCreateDatabase(db, null).use { sql ->
             sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")

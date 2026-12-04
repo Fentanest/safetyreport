@@ -1404,7 +1404,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "83563b2385b45804d564b3f0c19e04cf78175451425ca745397206d211d33ca6",
+    "documentSha256": "2335f11d3679edee93d39bb67d0a1bac79855ad959e65d1ad10555165f6b0de4",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1539,7 +1539,7 @@
       ],
       "transferredSharedNative": [
         {
-          "ordinaryContent": "D519: only a stable single committed legacy XML with exactly a D251 personal definition (D), schema (S), and/or last result (L) in D, L, DS, DL, DSL is excluded; an empty map stays absent. Mixed and unknown values retain all original bytes. Ambiguous file families refuse the read. Prior manifest and userRestart rules stay in effect.",
+          "ordinaryContent": "D519: for ordinary T2/T3, stable base, lone .bak, or base and .bak are absent only if each present document is a valid empty map or exact personal D, L, DS, DL, DSL. A backed-up shared, unknown or malformed generation, staging, linkage or instability refuses the read. A single shared base is preserved whole. Per-path existence, size and SHA from classification are rechecked before publication/opening. Open QIDs owning the XML and userRestart with active companions refuse progress before altering data.",
           "sources": [
             "native.shared_work#prefs"
           ],
@@ -1929,7 +1929,7 @@
           "localStore": {
             "file": "no_backup/personal-login-work-v1.json",
             "registration": "definition and schema are published together after confirmation of the current active exact periodic WorkSpec; CONTROL requires a complete legacy or current pair, each independent of the other, with exact WorkSpec evidence",
-            "last": "the native registration, worker and personal schedule-failure diagnostic writers share one atomic record. The work status also reads valid legacy last values in place."
+            "last": "the native registration, worker and personal schedule-failure diagnostic writers share one atomic record. With a verified backup family, workStatus and CONTROL use bak as the only committed legacy generation and never combine it with base values. All reads leave the file family unchanged."
           },
           "workLogs": "The private login check runs outside shared schedule tracking. Existing completed and request_failed rows and unbound retention gaps remain rejecting."
         },

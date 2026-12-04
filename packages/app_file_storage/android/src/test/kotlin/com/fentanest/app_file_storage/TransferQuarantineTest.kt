@@ -156,19 +156,170 @@ class TransferQuarantineTest {
         assertTrue(legacy.exists())
     }
 
-    @Test fun ordinaryEvidenceRefusesLegacyBackupFamilyWithoutRecovery() {
-        val legacy = file(PersonalLoginWork.LEGACY_PATH)
-        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak").apply { writeText("<map/>") }
-        val before = sha(backup)
-        repeat(2) {
-            val error = assertThrows(RecoverySourceFailure::class.java) {
-                TransferQuarantine.evidence(app, family)
-            }
-            assertEquals(RecoverySourceFailure.Kind.changedFamily, error.kind)
-            assertEquals(before, sha(backup))
-            if (it == 0) legacy.writeText("""<map><string name="unknown">shared</string></map>""")
+    private fun personalXml(run: String = "old", withSchema: Boolean = true): String {
+        val definition = """<string name="${PersonalLoginWork.DEFINITION_KEY}">${PersonalLoginWork.DEFINITION}</string>"""
+        val schema = if (withSchema) """<int name="${PersonalLoginWork.SCHEMA_KEY}" value="1"/>""" else ""
+        val last = """<string name="${PersonalLoginWork.LAST_KEY}">{"task":"${PersonalLoginWork.TASK}","run_id":"$run","outcome":"executed","at_ms":10}</string>"""
+        return "<map>$definition$schema$last</map>"
+    }
+
+    private fun noLegacyPrefsLoader(): Context = object : android.content.ContextWrapper(app) {
+        override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences {
+            check(name != "community_native_work") { "legacy prefs loader called" }
+            return super.getSharedPreferences(name, mode)
         }
-        assertTrue(legacy.exists())
+    }
+
+    @Test fun committedPersonalBackupIsExcludedFromNewQuarantinesAcrossStarts() {
+        decisive(TransferRead.ABSENT)
+        val context = noLegacyPrefsLoader()
+        val active = file(PersonalLoginWork.LEGACY_PATH)
+        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak")
+        val candidates = family
+        for (hasBase in listOf(false, true)) {
+            val backupXml = if (hasBase) personalXml(withSchema = false) else personalXml()
+            backup.writeText(backupXml)
+            if (hasBase) active.writeText(personalXml("new").replace("at_ms\":10", "at_ms\":20"))
+            else active.delete()
+            val expected = mapOf(active to active.takeIf(File::isFile)?.let(::sha), backup to sha(backup))
+            fun unchanged() = expected.forEach { (path, hash) -> assertEquals(hash, path.takeIf(File::isFile)?.let(::sha)) }
+            repeat(2) {
+                val files = TransferQuarantine.evidence(context, candidates).getJSONObject("sharedFiles")
+                assertEquals("absent", files.getJSONObject(PersonalLoginWork.LEGACY_PATH).getString("state"))
+                assertEquals("absent", files.getJSONObject("databases/community.db").getString("state"))
+                unchanged()
+            }
+            for (db in listOf(false, true)) {
+                if (db) communityDb()
+                val id = UUID.randomUUID().toString()
+                val content = if (db) "sharedFiles" else "sharedPrefsKeysOnly"
+                val manifest = TransferQuarantine.begin(context, id, "decisiveAbsent", content, candidates)
+                assertEquals(if (db) 1 else 0, manifest.getJSONArray("files").length())
+                if (db) assertEquals("databases/community.db", manifest.getJSONArray("files").getJSONObject(0).getString("path"))
+                TransferQuarantine.move(context, id)
+                // Reenter through evidence in a new startup with only the old QID.
+                assertEquals(id, TransferQuarantine.evidence(context, candidates).getJSONObject("quarantine").getString("id"))
+                TransferQuarantine.move(context, id)
+                TransferQuarantine.recordKeys(context, id, keysV2(id))
+                TransferQuarantine.complete(context, id)
+                val onDisk = File(TransferQuarantine.namespace(context), "$id/manifest.json")
+                assertEquals("complete", JSONObject(onDisk.readText()).getString("state"))
+                unchanged()
+            }
+        }
+    }
+
+    @Test fun legacyBackupFamilyRequiresBothGenerationsToBeExactAndStable() {
+        val context = noLegacyPrefsLoader()
+        val active = file(PersonalLoginWork.LEGACY_PATH).apply { delete() }
+        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak").apply { writeText("<map/>") }
+        fun observed() = TransferQuarantine.evidence(context, family).getJSONObject("sharedFiles")
+            .getJSONObject(PersonalLoginWork.LEGACY_PATH).getString("state")
+        assertEquals("absent", observed())
+        val shared = """<map><string name="unknown">shared</string></map>"""
+        val malformed = listOf(
+            shared, "", "<map>", personalXml().replace("<int", "<long"),
+            personalXml().replace("</map>", """<int name="${PersonalLoginWork.SCHEMA_KEY}" value="1"/></map>"""),
+        )
+        for (bad in malformed) for (badBackup in listOf(false, true)) {
+            backup.writeText(if (badBackup) bad else personalXml())
+            active.writeText(if (badBackup) personalXml() else bad)
+            val before = listOf(sha(backup), sha(active))
+            assertEquals(RecoverySourceFailure.Kind.changedFamily,
+                assertThrows(RecoverySourceFailure::class.java) { observed() }.kind)
+            assertEquals(before, listOf(sha(backup), sha(active)))
+        }
+        for (suffix in listOf(".tmp", ".new")) for (hasBackup in listOf(false, true)) {
+            active.delete()
+            if (hasBackup) backup.writeText(personalXml()) else backup.delete()
+            val stage = file("${PersonalLoginWork.LEGACY_PATH}$suffix").apply { writeText(personalXml()) }
+            assertEquals(RecoverySourceFailure.Kind.changedFamily,
+                assertThrows(RecoverySourceFailure::class.java) { observed() }.kind)
+            assertTrue(stage.isFile)
+            stage.delete()
+        }
+        active.writeText(personalXml())
+        assertTrue(backup.delete())
+        Files.createSymbolicLink(backup.toPath(), active.toPath())
+        assertEquals(RecoverySourceFailure.Kind.unsafePath,
+            assertThrows(RecoverySourceFailure::class.java) { observed() }.kind)
+    }
+
+    @Test fun changedPersonalBackupBytesOrExistenceInvalidateAnOrdinaryDecision() {
+        val context = noLegacyPrefsLoader()
+        decisive(TransferRead.ABSENT)
+        val active = file(PersonalLoginWork.LEGACY_PATH).apply { writeText(personalXml()) }
+        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak").apply { writeText(personalXml()) }
+        val engine = Any()
+        fun call(method: String, args: Map<String, Any?>? = null) =
+            TransferQuarantine.call(context, method, args, engine)
+        fun observe() = call("transferEvidence", mapOf("sharedFiles" to family))
+        call("transferFenceCommunity")
+        try {
+            observe()
+            val originalSize = backup.length()
+            backup.writeText(personalXml("ALT"))
+            assertEquals(originalSize, backup.length())
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, assertThrows(RecoverySourceFailure::class.java) {
+                call("transferReleaseCommunityFence", mapOf("allowSharedWork" to true))
+            }.kind)
+            backup.writeBytes(active.readBytes())
+            observe()
+            assertTrue(active.delete()) // The committed generation and its bytes are unchanged.
+            val id = UUID.randomUUID().toString()
+            val args = mapOf("id" to id, "route" to "decisiveAbsent", "content" to "sharedPrefsKeysOnly", "sharedFiles" to family)
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, assertThrows(RecoverySourceFailure::class.java) {
+                call("transferQuarantineBegin", args)
+            }.kind)
+            assertFalse(File(TransferQuarantine.namespace(context), id).exists())
+            observe()
+            val manifest = call("transferQuarantineBegin", args) as Map<*, *>
+            assertEquals(emptyList<Any>(), manifest["files"])
+        } finally {
+            if (!TransferQuarantine.processFence) call("transferFenceCommunity")
+            call("transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
+        }
+    }
+
+    @Test fun oldXmlOwningQuarantineStopsAllProgressBeforeAnEarlierDbMove() {
+        decisive(TransferRead.ABSENT)
+        val context = noLegacyPrefsLoader()
+        val active = file(PersonalLoginWork.LEGACY_PATH).apply { writeText("""<map><string name="shared">original</string></map>""") }
+        val activeDb = communityDb()
+        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak")
+        val id = UUID.randomUUID().toString()
+        TransferQuarantine.begin(context, id, "decisiveAbsent", "sharedFiles", family)
+        val dir = File(TransferQuarantine.namespace(context), id)
+        val archived = File(dir, "files/${PersonalLoginWork.LEGACY_PATH}").apply { parentFile!!.mkdirs() }
+        assertTrue(active.renameTo(archived))
+        backup.writeText(personalXml())
+        val manifest = File(dir, "manifest.json")
+        val recordedKeys = File(dir, "keys.json")
+        for (hasBase in listOf(false, true)) {
+            if (hasBase) {
+                active.writeText(personalXml("new"))
+                // The keys rename can precede its phase update in an old PID.
+                recordedKeys.writeBytes(keysV2(id, mapOf("old-key" to "old-value")))
+            }
+            val before = listOf(manifest, archived, activeDb, backup).associateWith(::sha)
+            val activeSha = active.takeIf(File::isFile)?.let(::sha)
+            val keysSha = recordedKeys.takeIf(File::isFile)?.let(::sha)
+            val actions = listOf(
+                { TransferQuarantine.evidence(context, family); Unit },
+                { TransferQuarantine.move(context, id) },
+                { TransferQuarantine.recordKeys(context, id, keysV2(id)) },
+                { TransferQuarantine.complete(context, id) },
+            )
+            actions.forEach { action ->
+                assertEquals(RecoverySourceFailure.Kind.changedFamily,
+                    assertThrows(RecoverySourceFailure::class.java) { action() }.kind)
+                before.forEach { (path, hash) -> assertEquals(hash, sha(path)) }
+                assertEquals(activeSha, active.takeIf(File::isFile)?.let(::sha))
+                assertEquals("moving", JSONObject(manifest.readText()).getString("state"))
+                assertEquals(keysSha, recordedKeys.takeIf(File::isFile)?.let(::sha))
+                assertFalse(File(dir, "files/databases/community.db").exists())
+            }
+        }
     }
 
     @Test fun previouslyJournaledPersonalXmlStillConflictsWithAnIdenticalActiveCopy() {

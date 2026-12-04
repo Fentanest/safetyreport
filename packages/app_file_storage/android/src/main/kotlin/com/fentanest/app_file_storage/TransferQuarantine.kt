@@ -117,7 +117,7 @@ object TransferQuarantine {
         val candidates: List<String>,
         val wire: String,
         val sources: String?,
-        val legacy: Pair<Long, String>?,
+        val legacy: Map<String, Pair<Long, String>?>?,
     )
 
     /** Private native proof of what the original process actually inspected. */
@@ -434,11 +434,13 @@ object TransferQuarantine {
     }
 
     private fun readOrdinaryShared(
-        context: Context, rel: String, source: RecoveryReadStorage,
+        context: Context, rel: String, source: RecoveryReadStorage, legacy: PersonalLoginWork.LegacyFamily?,
     ): Pair<TransferRead, Long?> {
         if (rel != PersonalLoginWork.LEGACY_PATH) return readShared(context, rel, source)
         return try {
-            val bytes = PersonalLoginWork.legacyPrefsBytes(source) ?: return TransferRead.ABSENT to null
+            val family = legacy ?: PersonalLoginWork.readLegacyFamily(source)
+            if (family.backupValues != null) return TransferRead.ABSENT to null
+            val bytes = family.base ?: return TransferRead.ABSENT to null
             val values = PersonalLoginWork.parsePrefs(bytes)
             if (PersonalLoginWork.onlyLegacyPersonal(values)) TransferRead.ABSENT to null
             else TransferRead.PRESENT to bytes.size.toLong()
@@ -677,13 +679,26 @@ object TransferQuarantine {
     /** `transferEvidence` v3 (wire fixed in the F6 interface section). */
     fun evidence(context: Context, sharedFiles: List<String>): JSONObject = evidence(context, sharedFiles, null)
 
-    private fun evidence(context: Context, sharedFiles: List<String>, engine: Any?): JSONObject = synchronized(lock) {
+    private fun evidence(context: Context, sharedFiles: List<String>, engine: Any?): JSONObject =
+        readEvidence(context, sharedFiles, engine).wire
+
+    private data class EvidenceRead(val wire: JSONObject, val legacy: PersonalLoginWork.LegacyFamily?)
+
+    private fun readEvidence(context: Context, sharedFiles: List<String>, engine: Any?): EvidenceRead = synchronized(lock) {
         val participates = engine != null && startupEngine?.get() === engine && processFence
-        if (participates) startupObservation = null
+        if (participates) {
+            startupObservation = null
+            decisionObservation = null
+        }
         val source = RecoveryReadStorage(context)
+        val list = manifests(context, source)
+        val open = list.filter { it.getString("state") != "complete" }
+        require(open.size <= 1) { "quarantine_multiple_open" }
+        if (open.any(::ownsLegacyFamily)) PersonalLoginWork.requireNoLegacyCompanions(source)
+        val legacy = if (PersonalLoginWork.LEGACY_PATH in sharedFiles) PersonalLoginWork.readLegacyFamily(source) else null
         val files = JSONObject()
         for (rel in sharedFiles) {
-            val (state, bytes) = readOrdinaryShared(context, rel, source)
+            val (state, bytes) = readOrdinaryShared(context, rel, source, legacy)
             files.put(rel, JSONObject().put("state", state.wire).put("bytes", bytes ?: JSONObject.NULL))
         }
         val native = TransferDecisive.reader?.let { reader ->
@@ -692,9 +707,6 @@ object TransferQuarantine {
         val owner = OwnerTransfer.reader
         fun ownerRead(read: (OwnerTransferReader) -> TransferRead): TransferRead =
             owner?.let { try { read(it) } catch (error: RecoverySourceFailure) { throw error } catch (_: Exception) { TransferRead.UNREADABLE } } ?: TransferRead.UNREADABLE
-        val list = manifests(context, source)
-        val open = list.filter { it.getString("state") != "complete" }
-        require(open.size <= 1) { "quarantine_multiple_open" }
         val quarantine = when {
             open.isNotEmpty() -> JSONObject().put("state", "inProgress").put("id", open[0].getString("quarantineId")).put("phase", open[0].getString("state"))
             list.isNotEmpty() -> JSONObject().put("state", "complete").put("id", list.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId")).put("phase", JSONObject.NULL)
@@ -728,20 +740,18 @@ object TransferQuarantine {
             }
             .put("userRestart", userRestart)
             .put("communityRows", community.rows)
-        if (participates) decisionObservation = captureDecisionObservation(context, sharedFiles, response)
-        response
+        EvidenceRead(response, legacy).also {
+            if (participates) decisionObservation = captureDecisionObservation(context, sharedFiles, it)
+        }
     }
 
     private fun captureDecisionObservation(
-        context: Context, candidates: List<String>, wire: JSONObject = evidence(context, candidates, null),
+        context: Context, candidates: List<String>, read: EvidenceRead = readEvidence(context, candidates, null),
     ): DecisionObservation {
-        val states = wire.getJSONObject("sharedFiles")
+        val states = read.wire.getJSONObject("sharedFiles")
         val readable = candidates.none { states.getJSONObject(it).getString("state") == TransferRead.UNREADABLE.wire }
-        val files = if (readable) describeSources(context, "decisiveAbsent", candidates).toString() else null
-        val legacy = if (PersonalLoginWork.LEGACY_PATH in candidates) {
-            RecoveryReadStorage(context).fingerprint(RecoveryReadStorage.Root.DATA, PersonalLoginWork.LEGACY_PATH)
-        } else null
-        return DecisionObservation(candidates.toList(), wire.toString(), files, legacy)
+        val files = if (readable) describeSources(context, "decisiveAbsent", candidates, read.legacy).toString() else null
+        return DecisionObservation(candidates.toList(), read.wire.toString(), files, read.legacy?.fingerprints)
     }
 
     private fun verifyDecisionObservation(context: Context, observed: DecisionObservation) {
@@ -753,9 +763,9 @@ object TransferQuarantine {
     private fun mutateObserved(context: Context, engine: Any?, mutate: () -> Unit): Nothing? = synchronized(lock) {
         val observed = decisionObservation.takeIf { engine != null && startupEngine?.get() === engine && processFence }
         observed?.let { verifyDecisionObservation(context, it) }
-        afterMutationStarts<Unit> {
-            mutate()
-            if (observed != null) decisionObservation = captureDecisionObservation(context, observed.candidates)
+        mutate()
+        if (observed != null) {
+            decisionObservation = afterMutationStarts { captureDecisionObservation(context, observed.candidates) }
         }
         null
     }
@@ -967,6 +977,7 @@ object TransferQuarantine {
         context: Context, candidate: SharedHistoryCandidate.AbsentFamily, exported: File? = null,
     ): HistoryFingerprint {
         val source = RecoveryReadStorage(context)
+        PersonalLoginWork.requireNoLegacyCompanions(source)
         val native = candidate.nativeRef
         require(RestartRequest.sourceRefPattern.matches(native))
         val auxiliary = RestartControl.sharedFamilyForRestart().filter { rel ->
@@ -1070,6 +1081,7 @@ object TransferQuarantine {
             synchronized(lock) {
                 check(engine != null && attached()) { "restart_engine_unavailable" }
                 check(control.original.reason in allowedHistoryReasons)
+                PersonalLoginWork.requireNoLegacyCompanions(RecoveryReadStorage(context))
                 val id = UUID.randomUUID().toString()
                 val area = RecoveryFileIo.openCacheSubdir(context, "sharing-restart-reads")
                 for (name in area.root.list() ?: throw java.io.IOException("restart_snapshot_inventory")) {
@@ -1157,6 +1169,7 @@ object TransferQuarantine {
         synchronized(lock) {
             check(engine != null && attached() && !processFence)
             check(checkNotNull(RestartRequest.parseRecord(bytes)).sourceRef == null)
+            PersonalLoginWork.requireNoLegacyCompanions(RecoveryReadStorage(context))
             RestartRequest.installInitial(context, bytes)
         }
 
@@ -1195,6 +1208,7 @@ object TransferQuarantine {
         .single { it.getString("quarantineId") == request.id }
         .also {
             require(it.getString("reason") == HISTORY_RESTART && it.getString("sourceRef") == request.sourceRef)
+            PersonalLoginWork.requireNoLegacyCompanions(RecoveryReadStorage(context))
             if (it.getString("state") != "moving") {
                 val dir = File(namespace(context), request.id)
                 val keys = StoragePaths.within(dir, File(dir, "keys.json"))
@@ -1204,13 +1218,28 @@ object TransferQuarantine {
             }
         }
 
-    private fun validateHistoryStep(context: Context, manifest: JSONObject, engine: Any?, attached: () -> Boolean) {
+    private fun ownsLegacyFamily(manifest: JSONObject): Boolean {
+        if (manifest.getString("route") == ROUTE_USER_RESTART) return true
+        val files = manifest.getJSONArray("files")
+        return (0 until files.length()).any {
+            files.getJSONObject(it).getString("moveAs") == PersonalLoginWork.LEGACY_PATH
+        }
+    }
+
+    private fun validateQuarantineStep(context: Context, manifest: JSONObject, engine: Any?, attached: () -> Boolean) {
+        if (ownsLegacyFamily(manifest)) PersonalLoginWork.requireNoLegacyCompanions(RecoveryReadStorage(context))
         if (manifest.getString("reason") != HISTORY_RESTART) return
         requireHistoryFence(context, engine, attached)
         val request = checkNotNull(currentHistoryRequest(context))
         check(request.state == "requested" && request.id == manifest.getString("quarantineId") &&
             request.sourceRef == manifest.getString("sourceRef"))
         validateHistoryMovePaths(context, manifest)
+    }
+
+    private fun mutableManifest(context: Context, id: String): JSONObject {
+        val inventory = manifests(context)
+        require(inventory.count { it.getString("state") != "complete" } <= 1) { "quarantine_multiple_open" }
+        return inventory.single { it.getString("quarantineId") == id }
     }
 
     private fun resumeHistory(context: Context, id: String, engine: Any?, attached: () -> Boolean) = synchronized(lock) {
@@ -1249,7 +1278,9 @@ object TransferQuarantine {
         }
     }
 
-    private fun describeSources(context: Context, route: String, ordered: List<String>): JSONArray {
+    private fun describeSources(
+        context: Context, route: String, ordered: List<String>, legacy: PersonalLoginWork.LegacyFamily?,
+    ): JSONArray {
         val files = JSONArray()
         val reader = RecoveryReadStorage(context)
         for (rel in ordered) {
@@ -1262,9 +1293,14 @@ object TransferQuarantine {
                 continue
             }
             val (state, _) = if (route == ROUTE_USER_RESTART) readShared(context, rel, reader)
-            else readOrdinaryShared(context, rel, reader)
+            else readOrdinaryShared(context, rel, reader, legacy)
             check(state != TransferRead.UNREADABLE) { "quarantine_unreadable_source" }
             if (state == TransferRead.ABSENT) continue
+            if (rel == PersonalLoginWork.LEGACY_PATH && legacy != null) {
+                val (bytes, sha) = checkNotNull(legacy.fingerprints[rel])
+                files.put(JSONObject().put("path", rel).put("bytes", bytes).put("sha256", sha).put("moveAs", rel))
+                continue
+            }
             val source = shared(context, rel)
             if (source.isDirectory) for (child in tree(source)) {
                 files.put(JSONObject().put("path", child.relativeTo(dataRoot(context)).invariantSeparatorsPath)
@@ -1279,7 +1315,12 @@ object TransferQuarantine {
         sourceRef: String? = null, beforeCommit: (JSONArray) -> Unit = {},
     ): JSONObject {
         require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
-        val files = describeSources(context, route, ordered)
+        val legacySource = RecoveryReadStorage(context)
+        if (route == ROUTE_USER_RESTART) PersonalLoginWork.requireNoLegacyCompanions(legacySource)
+        val legacy = if (route != ROUTE_USER_RESTART && PersonalLoginWork.LEGACY_PATH in ordered) {
+            PersonalLoginWork.readLegacyFamily(legacySource)
+        } else null
+        val files = describeSources(context, route, ordered, legacy)
         val manifest = JSONObject().put("formatVersion", if (sourceRef == null) FORMAT else 2)
             .put("quarantineId", id).put("route", route).put("content", content)
             .put("reason", if (sourceRef == null) reasonFor(route) else HISTORY_RESTART).put("state", "moving").put("files", files)
@@ -1303,8 +1344,12 @@ object TransferQuarantine {
         // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
         val dir = File(root, id)
         beforeCommit(files)
+        if (route == ROUTE_USER_RESTART) PersonalLoginWork.requireNoLegacyCompanions(legacySource)
+        if (legacy != null && PersonalLoginWork.readLegacyFamily(legacySource).fingerprints != legacy.fingerprints) {
+            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        }
         if (sourceRef != null) {
-            check(describeSources(context, route, ordered).toString() == files.toString()) { "restart_history_files_changed" }
+            check(describeSources(context, route, ordered, null).toString() == files.toString()) { "restart_history_files_changed" }
         }
         check(!dir.exists() && stage.renameTo(dir)) { "quarantine_commit" }
         // The rename is the commit; the directory sync only makes it durable. Interrupted here, the quarantine is
@@ -1323,61 +1368,63 @@ object TransferQuarantine {
     /** T3 step 2 (idempotent, resumable): move each recorded entry, verify bytes, reset moved prefs in memory. */
     fun move(context: Context, id: String, engine: Any? = null, attached: () -> Boolean = { true }) = synchronized(lock) {
         val dir = File(namespace(context), id)
-        val manifest = parse(File(dir, "manifest.json").readText(), id)
-        validateHistoryStep(context, manifest, engine, attached)
+        val manifest = mutableManifest(context, id)
+        validateQuarantineStep(context, manifest, engine, attached)
         val history = manifest.getString("reason") == HISTORY_RESTART
         check(manifest.getString("state") == "moving") { "quarantine_not_moving" }
         val files = manifest.getJSONArray("files")
         val route = manifest.getString("route")
         val units = (0 until files.length()).map { files.getJSONObject(it).getString("moveAs") }.distinct()
-        for (unit in units) {
-            val source = entry(context, unit, route)
-            val target = File(dir, "files/$unit")
-            val sourceThere = source.exists() || isLink(source)
-            when {
-                sourceThere && !target.exists() -> {
-                    check(!isLink(source)) { "transfer_link" }
-                    if (history) {
-                        val expected = (0 until files.length()).map { files.getJSONObject(it) }
-                            .filter { it.getString("moveAs") == unit }
-                        val live = if (source.isDirectory) tree(source) else listOf(source)
-                        check(live.map { it.relativeTo(dataRoot(context)).invariantSeparatorsPath }.toSet() ==
-                            expected.map { it.getString("path") }.toSet()) { "quarantine_inventory_changed" }
-                        for (f in expected) {
-                            val file = entry(context, f.getString("path"), route)
-                            check(file.length() == f.getLong("bytes") && sha256(file) == f.getString("sha256")) {
-                                "quarantine_source_bytes"
+        afterMutationStarts<Unit> {
+            for (unit in units) {
+                val source = entry(context, unit, route)
+                val target = File(dir, "files/$unit")
+                val sourceThere = source.exists() || isLink(source)
+                when {
+                    sourceThere && !target.exists() -> {
+                        check(!isLink(source)) { "transfer_link" }
+                        if (history) {
+                            val expected = (0 until files.length()).map { files.getJSONObject(it) }
+                                .filter { it.getString("moveAs") == unit }
+                            val live = if (source.isDirectory) tree(source) else listOf(source)
+                            check(live.map { it.relativeTo(dataRoot(context)).invariantSeparatorsPath }.toSet() ==
+                                expected.map { it.getString("path") }.toSet()) { "quarantine_inventory_changed" }
+                            for (f in expected) {
+                                val file = entry(context, f.getString("path"), route)
+                                check(file.length() == f.getLong("bytes") && sha256(file) == f.getString("sha256")) {
+                                    "quarantine_source_bytes"
+                                }
                             }
                         }
+                        check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+                        if (source.isFile) RandomAccessFile(source, "rw").use { it.fd.sync() }
+                        check(source.renameTo(target)) { "quarantine_move" }
+                        if (history) {
+                            AndroidStateIo.syncDirectory(source.parentFile!!)
+                            AndroidStateIo.syncDirectory(target.parentFile!!)
+                        } else {
+                            syncDir(source.parentFile!!); syncDir(target.parentFile!!)
+                        }
+                        moveStepForTest?.invoke(unit)
                     }
-                    check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
-                    if (source.isFile) RandomAccessFile(source, "rw").use { it.fd.sync() }
-                    check(source.renameTo(target)) { "quarantine_move" }
-                    if (history) {
-                        AndroidStateIo.syncDirectory(source.parentFile!!)
-                        AndroidStateIo.syncDirectory(target.parentFile!!)
-                    } else {
-                        syncDir(source.parentFile!!); syncDir(target.parentFile!!)
+                    !sourceThere && target.exists() -> Unit // moved before a crash; verified below
+                    sourceThere && target.exists() -> {
+                        // A prefs file re-created EMPTY by the reset after a crash is not new content; anything else is a conflict.
+                        val name = prefsName(unit)
+                        check(name != null && context.getSharedPreferences(name, Context.MODE_PRIVATE).all.isEmpty()) { "quarantine_conflict" }
                     }
-                    moveStepForTest?.invoke(unit)
+                    else -> error("quarantine_missing")
                 }
-                !sourceThere && target.exists() -> Unit // moved before a crash; verified below
-                sourceThere && target.exists() -> {
-                    // A prefs file re-created EMPTY by the reset after a crash is not new content; anything else is a conflict.
-                    val name = prefsName(unit)
-                    check(name != null && context.getSharedPreferences(name, Context.MODE_PRIVATE).all.isEmpty()) { "quarantine_conflict" }
-                }
-                else -> error("quarantine_missing")
             }
+            for (i in 0 until files.length()) {
+                val f = files.getJSONObject(i)
+                val moved = File(dir, "files/" + f.getString("path"))
+                check(moved.isFile && moved.length() == f.getLong("bytes") && sha256(moved) == f.getString("sha256")) { "quarantine_bytes" }
+            }
+            // Moved prefs files are still cached by this process: reset the cache so no later commit writes the
+            // transferred values back (the raw bytes are in the quarantine).
+            for (unit in units) prefsName(unit)?.let { check(context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()) }
         }
-        for (i in 0 until files.length()) {
-            val f = files.getJSONObject(i)
-            val moved = File(dir, "files/" + f.getString("path"))
-            check(moved.isFile && moved.length() == f.getLong("bytes") && sha256(moved) == f.getString("sha256")) { "quarantine_bytes" }
-        }
-        // Moved prefs files are still cached by this process: reset the cache so no later commit writes the
-        // transferred values back (the raw bytes are in the quarantine).
-        for (unit in units) prefsName(unit)?.let { check(context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()) }
     }
 
     /** T3 step 3: the raw shared prefs/secure values (written by Dart, never logged) and their sha256. */
@@ -1385,8 +1432,8 @@ object TransferQuarantine {
         context: Context, id: String, keys: ByteArray, engine: Any? = null, attached: () -> Boolean = { true },
     ) = synchronized(lock) {
         val dir = File(namespace(context), id)
-        val manifest = parse(File(dir, "manifest.json").readText(), id)
-        validateHistoryStep(context, manifest, engine, attached)
+        val manifest = mutableManifest(context, id)
+        validateQuarantineStep(context, manifest, engine, attached)
         check(manifest.getString("state") in setOf("moving", "keysRecorded")) { "quarantine_state" }
         checkKeysRecord(id, keys)
         val target = File(dir, "keys.json")
@@ -1398,18 +1445,20 @@ object TransferQuarantine {
             check(target.isFile && sha256(target) == recorded && incoming == recorded) { "quarantine_keys" }
             return@synchronized
         }
-        val history = manifest.getString("reason") == HISTORY_RESTART
-        val tmp = File(dir, "keys.json.tmp")
-        RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(keys); raf.fd.sync() }
-        if (history) historyStepForTest?.invoke("keys_file_synced")
-        check(tmp.renameTo(target))
-        if (history) {
-            historyStepForTest?.invoke("keys_renamed")
-            AndroidStateIo.syncDirectory(dir)
-            historyStepForTest?.invoke("keys_directory_synced")
-        } else syncDir(dir)
-        writeManifest(dir, manifest.put("state", "keysRecorded").put("keys", JSONObject().put("file", "keys.json").put("sha256", sha256(target))))
-        if (history) historyStepForTest?.invoke("keys_recorded")
+        afterMutationStarts<Unit> {
+            val history = manifest.getString("reason") == HISTORY_RESTART
+            val tmp = File(dir, "keys.json.tmp")
+            RandomAccessFile(tmp, "rw").use { raf -> raf.setLength(0); raf.write(keys); raf.fd.sync() }
+            if (history) historyStepForTest?.invoke("keys_file_synced")
+            check(tmp.renameTo(target))
+            if (history) {
+                historyStepForTest?.invoke("keys_renamed")
+                AndroidStateIo.syncDirectory(dir)
+                historyStepForTest?.invoke("keys_directory_synced")
+            } else syncDir(dir)
+            writeManifest(dir, manifest.put("state", "keysRecorded").put("keys", JSONObject().put("file", "keys.json").put("sha256", sha256(target))))
+            if (history) historyStepForTest?.invoke("keys_recorded")
+        }
     }
 
     /** Review F6 P3-C: the keys record is format 2 ONLY — prefs values (already plaintext app files) and, for secure
@@ -1435,11 +1484,11 @@ object TransferQuarantine {
     /** T3 step 4: closed. The quarantined bytes stay; they are never read back as input. */
     fun complete(context: Context, id: String, engine: Any? = null, attached: () -> Boolean = { true }) = synchronized(lock) {
         val dir = File(namespace(context), id)
-        val manifest = parse(File(dir, "manifest.json").readText(), id)
-        validateHistoryStep(context, manifest, engine, attached)
+        val manifest = mutableManifest(context, id)
+        validateQuarantineStep(context, manifest, engine, attached)
         if (manifest.getString("state") == "complete") return@synchronized
         check(manifest.getString("state") == "keysRecorded") { "quarantine_state" }
-        writeManifest(dir, manifest.put("state", "complete"))
+        afterMutationStarts { writeManifest(dir, manifest.put("state", "complete")) }
     }
 
     /** For the D246 lineage check (§5.2(3)): every quarantine manifest's recorded incarnation. Read-only. */
