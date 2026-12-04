@@ -619,6 +619,14 @@ prefs keep transferring as today (no contract change).
   stop the ordinary read without recovery writes. The new noBackup personal file stays
   outside the transfer family. Existing manifests and user-confirmed restart continue to
   refer to their original sources and bytes.
+- Before a shared Worker records a result or creates an engine, its admission reserves
+  a slot and checks disk for unfinished or unreadable quarantine manifests. The foreground
+  waits for approved Workers, their child registrations and failure commits, and their native
+  tail before taking the fence. Independent shared registration and cancellation require
+  a confirmed sharing opening. Android commits `community_schedule_failure` in that same
+  admission. A refusal to admit writes no failure key. A changed decision input requires a
+  fresh read before ordinary publication or opening. A cold shared Worker can still run
+  before the first foreground read when there is no open manifest.
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable

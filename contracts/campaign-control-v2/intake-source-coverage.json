@@ -1404,7 +1404,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "a508b223ea7a5ac2d7bbddb1f178d6b7eccd5dc6d9c0bd02f65d3a02e413e774",
+    "documentSha256": "d42e83a5cf5932bcca2d8ea17d1980b99e89b25abcfceece7f8fbf9783bb60f7",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1477,6 +1477,11 @@
         "path": "no_backup/personal-login-work-v1.json",
         "stagingPath": "no_backup/personal-login-work-v1.json.pending",
         "policy": "D519: excluded by the OS noBackup root; outside T2/T3 and restart candidates"
+      },
+      "writerOwnership": {
+        "openQuarantine": "Shared Worker admission reserves a slot before its off-main manifest read. Open or unreadable inventory refuses admission before started and engine creation.",
+        "foreground": "The fence drains already approved Workers, child registrations, Android failure commits for the D248 Flutter key, and the native tail. An independent shared writer requires an approved opening and remains excluded during the decision and quarantine.",
+        "revalidation": "Observed native evidence and candidate bytes, and the Dart shared prefs values, must still agree before ordinary publication or opening. Cold Workers may run before any foreground evidence when the manifest inventory has no open entry."
       },
       "document": "CREATION-SCOPE.md §6 T2 (D247)",
       "rule": "the T2(a) DECISIVE set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); transferable native shared state belongs to the transferred shared family (T1 excluded, T3 raw values quarantined then reset) and never defeats T2(a)",
@@ -1703,7 +1708,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "b7cb9a22b985444fece3fd52ddf5352e544000e15fc04302f4f409624267d97d",
+        "sha256": "8c3cac58fa4c82f7b350c1d24ba29b745b63f1b131dd0ad7f8e4687d5f8cb66d",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],

@@ -172,9 +172,10 @@
       "key": "community_schedule_failure",
       "match": "exact",
       "class": "shared",
-      "reason": "공유 작업 예약 실패와 이전 설치에서 남은 실패 표식. D248은 원래 값의 보관과 초기화를 유지한다. D519 이후 정확한 개인 로그인 점검 실패는 별도 기기 전용 파일에 기록한다.",
+      "reason": "공유 작업 예약 실패와 이전 설치에서 남은 실패 표식. D248은 원래 값의 보관과 초기화를 유지한다. Android에서는 승인받은 네이티브 예약 또는 진단이 같은 소유권 아래 커밋한다. 승인 거절은 이 키를 생성하지 않으며 정확한 개인 로그인 점검 실패는 기기 전용 파일에 기록한다.",
       "sites": [
-        "lib/services/native_work_scheduler.dart:111@a1ac003b0"
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityAttestationPlugin.kt:78@089fb732b",
+        "lib/services/native_work_scheduler.dart:138@089fb732b"
       ],
       "intakeTrace": "neutral"
     },
@@ -1434,6 +1435,49 @@
       "reason": "D256 검수 P1 열쇠 확인: 이 저장 공간·플러그인 대체 위치의 감싼 AES 키 항목이 있는지만 읽음(값 복호화 0)",
       "sites": [
         "android/app/src/main/kotlin/com/fentanest/mysafetyreport/SecureStorageRecovery.kt:59@073f7afc"
+      ]
+    },
+    {
+      "site": "lib/services/transfer_intake_runner.dart|get|key",
+      "class": "shared",
+      "carries": [
+        "exact:communityOwnerQuarantined",
+        "exact:community_access_revision_v1",
+        "exact:community_bootstrap_failure",
+        "exact:community_client_account_lock_v1",
+        "exact:community_gate_cache_v1",
+        "exact:community_midnight_offset_seconds_v1",
+        "exact:community_processing_identity_v1",
+        "exact:community_schedule_failure",
+        "exact:community_server_consent_lock",
+        "exact:community_update_requirement_v1",
+        "exact:setup_progress.done",
+        "exact:setup_progress.last",
+        "exact:setup_progress.rejected",
+        "exact:sharing_had_valid_consent_v1",
+        "exact:sharing_recovery_confirmed_v1",
+        "exact:sharing_recovery_grant_v1",
+        "exact:sharing_selected_v1",
+        "exact:user_action.gate_action",
+        "exact:user_action.items",
+        "exact:user_action.items_scope",
+        "exact:user_action.official_action",
+        "exact:user_action.writer_superseded",
+        "exact:user_action_alert",
+        "exact:work_log_writer_failure",
+        "prefix:attestation_issue_v3:",
+        "prefix:diagnostics_health_override:",
+        "prefix:diagnostics_health_pending:",
+        "prefix:diagnostics_last_attempt:",
+        "prefix:diagnostics_quota:",
+        "prefix:diagnostics_retry:",
+        "prefix:user_action.last_day.",
+        "prefix:user_action.last_scope.",
+        "prefix:v3_corr:"
+      ],
+      "reason": "D519: 공유 키의 실제 값을 판독 결과에 묶어 격리 게시·공유 개방 전 다시 대조한다. 개인 키는 제외한다.",
+      "sites": [
+        "lib/services/transfer_intake_runner.dart:773@089fb732b"
       ]
     },
     {
