@@ -19,6 +19,8 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/rebuild_personal_commit.dart';
 
 class _Engine extends RebuildEngine {
+  _Engine({this.stageInto});
+  final CommunityStore? stageInto;
   final runs = <String>[];
   @override
   Future<RebuildRunOutcome> run({required String runId}) async {
@@ -28,6 +30,15 @@ class _Engine extends RebuildEngine {
       await saveSyntheticRebuildCommit(null, runId, id);
     }
     await seedPersonalRebuildItem(runId, 'gap-1', 'failed_permanent');
+    if (stageInto != null) {
+      await stageInto!.db.insert('report_latest_staging', {
+        'run_id': runId,
+        'source_report_id': 'r-1',
+        'event_id': 'event-1',
+        'payload_sha256': 'x',
+        'eligible': 1,
+      });
+    }
     await (await LocalDbService.db).transaction(
       (tx) => PersonalRebuildState.updateJob(tx, runId, {'list_complete': 1}),
     );
@@ -76,8 +87,9 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityRebuild make(CommunityStore shared, _Engine engine, {String ns = namespace}) {
+  CommunityRebuild make(CommunityStore shared, _Engine engine, {String ns = namespace, List<String>? wakes}) {
     final r = CommunityRebuild(
+      onSharingPending: wakes?.add,
       store: shared,
       localDatasetId: shared.localDatasetId,
       sourceNamespace: () async => ns,
@@ -254,6 +266,62 @@ void main() {
     }
     expect(rebuild, contains('rebuild_v2'));
     expect(rebuild, contains('공유 lease tx → 개인 tx'));
+  });
+
+  Future<String?> publishState(String run) async {
+    final rows = await (await LocalDbService.db).query('sync_meta', where: 'key=?', whereArgs: [PersonalRebuildState.publishKey(run)]);
+    return rows.isEmpty ? null : (jsonDecode(rows.single['value']! as String) as Map)['state'] as String;
+  }
+
+  group('original grant publication handoff', () {
+    test('staged rows: the personal run completes, the shared marker is written once and the pump is woken', () async {
+      final wakes = <String>[];
+      final r = make(store, _Engine(stageInto: store), wakes: wakes);
+      await r.acknowledgeGuide();
+      await r.start(confirmedBy: 'user');
+      await r.acceptGaps();
+      expect(r.state, RebuildStates.completedWithGaps);
+      final run = r.job!['run_id'] as String;
+      expect(await publishState(run), 'handed');
+      final marker = jsonDecode((await store.meta('rebuild_shared_pending_v1:$run'))!) as Map;
+      expect(marker['origin'], 'personal_v2');
+      expect(wakes, [run]);
+      await r.load(); // 두 번째 판독은 중복 인계·wake 가 없다
+      expect(wakes, [run]);
+    });
+
+    test('a cut before the shared marker keeps the completion and the next start hands it over once', () async {
+      await store.db.execute(
+        "CREATE TRIGGER cut_pub BEFORE INSERT ON meta WHEN NEW.key GLOB 'rebuild_shared_pending_v1:*' BEGIN SELECT RAISE(ABORT,'cut'); END",
+      );
+      final wakes = <String>[];
+      final r = make(store, _Engine(stageInto: store), wakes: wakes);
+      await r.acknowledgeGuide();
+      await r.start(confirmedBy: 'user');
+      await r.acceptGaps();
+      expect(r.state, RebuildStates.completedWithGaps, reason: '공유 실패가 개인 완료를 되돌리지 않는다');
+      final run = r.job!['run_id'] as String;
+      expect(await publishState(run), 'pending');
+      expect(wakes, isEmpty);
+      await store.db.execute('DROP TRIGGER cut_pub');
+      final next = make(store, _Engine(), wakes: wakes);
+      await next.load(); // 다음 기동
+      expect(await publishState(run), 'handed');
+      expect(wakes, [run]);
+      await make(store, _Engine(), wakes: wakes).load();
+      expect(wakes, [run], reason: '중복 인계 0');
+    });
+
+    test('no staged rows (replaced shared DB): nothing to publish and no marker', () async {
+      final wakes = <String>[];
+      final r = make(store, _Engine(), wakes: wakes);
+      await r.acknowledgeGuide();
+      await r.start(confirmedBy: 'user');
+      await r.acceptGaps();
+      expect(r.state, RebuildStates.completedWithGaps);
+      expect(await store.meta('rebuild_shared_pending_v1:${r.job!['run_id']}'), isNull);
+      expect(wakes, isEmpty);
+    });
   });
 
   group('PersonalRebuildState', () {
