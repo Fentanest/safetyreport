@@ -813,7 +813,8 @@ void main() {
     await _settle(tester);
     await tester.tap(find.text('최종 동의하고 공유 시작'));
     await _settle(tester);
-    expect(find.text('공유하고 있어요.'), findsNothing);
+    expect(find.text('신고를 확인하고 있어요'), findsNothing);
+    expect(find.textContaining('신고 확인 '), findsNothing);
     expectStartFailure('share_job_not_started');
   });
 
@@ -855,10 +856,94 @@ void main() {
       ),
     );
     await _settle(tester);
-    expect(find.textContaining('예전 기록을 확인하지 못해'), findsOneWidget);
+    expect(find.text('예전 전송 기록을 확인하는 중이에요'), findsOneWidget);
+    expect(find.textContaining('완료로 세지 않아요'), findsOneWidget);
+    expect(find.text('공유를 마쳤어요'), findsNothing);
     expect(find.textContaining('신고 확인 10건'), findsOneWidget);
     expect(find.text('전송 완료'), findsNothing);
   });
+
+  for (final c in <(String, ShareUploadProgress Function(ShareUploadScope), List<String>, List<String>)>[
+    (
+      'collection done, one report left to send',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.confirming,
+        checkedReports: 120,
+        completedReports: 119,
+        pendingReports: 1,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['신고 확인은 끝났어요', '1건을 차례로 보내고 있어요'],
+      ['공유를 마쳤어요', '저장됐는지 확인하고 있어요'],
+    ),
+    (
+      'server is processing every remaining report',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.confirming,
+        checkedReports: 120,
+        completedReports: 119,
+        pendingReports: 1,
+        serverProcessingReports: 1,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['저장됐는지 확인하고 있어요'],
+      ['공유를 마쳤어요', '신고 확인은 끝났어요'],
+    ),
+    (
+      'collecting with an unknown total',
+      _progress,
+      ['신고를 확인하고 있어요', '전체가 몇 건인지는 아직 알 수 없어요', '지금까지 10건을 확인했어요'],
+      ['공유를 마쳤어요'],
+    ),
+    (
+      'paused by the user keeps its reason',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.paused,
+        checkedReports: 40,
+        completedReports: 10,
+        pendingReports: 30,
+        collectionComplete: false,
+        updatedAt: DateTime.utc(2026, 11, 14),
+        waitReason: ShareUploadWaitReason.userPaused,
+      ),
+      ['잠시 멈춰 있어요', '확인한 40건, 남은 전송 30건은 그대로 있어요'],
+      ['공유를 마쳤어요', '다시 시작'],
+    ),
+    (
+      'complete',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.complete,
+        checkedReports: 12,
+        completedReports: 12,
+        pendingReports: 0,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['공유를 마쳤어요', '확인한 12건을 모두 보냈어요'],
+      ['저장됐는지 확인하고 있어요'],
+    ),
+  ]) {
+    testWidgets('progress wording: ${c.$1}', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      await tester.pumpWidget(app(progressFor: c.$2));
+      await _settle(tester);
+      for (final shown in c.$3) {
+        expect(find.textContaining(shown), findsOneWidget, reason: shown);
+      }
+      for (final hidden in c.$4) {
+        expect(find.textContaining(hidden), findsNothing, reason: hidden);
+      }
+      await tester.pumpWidget(Container());
+    });
+  }
 
   testWidgets('already sharing opens progress directly', (tester) async {
     auth.setPhase(CommunityAccountPhase.connected);

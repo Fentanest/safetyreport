@@ -118,10 +118,13 @@ class ShareUploadProgress {
     required DateTime updatedAt,
     this.waitReason,
     this.unconfirmedReports = 0,
+    this.serverProcessingReports = 0,
     DateTime? nextRetryAt,
   }) : updatedAt = updatedAt.toUtc(),
        nextRetryAt = nextRetryAt?.toUtc() {
     if (unconfirmedReports < 0 ||
+        serverProcessingReports < 0 ||
+        serverProcessingReports > pendingReports ||
         checkedReports < 0 ||
         completedReports < 0 ||
         pendingReports < 0 ||
@@ -155,6 +158,10 @@ class ShareUploadProgress {
   /// Persisted checkpoint/source evidence could not be attributed or verified.
   /// Kept outside N/M/K: it blocks completion without inventing a saved report.
   final int unconfirmedReports;
+
+  /// Part of K whose upload the server already accepted and is still
+  /// processing (same scope receipt evidence as the share card). 0 when unknown.
+  final int serverProcessingReports;
 
   /// Collection can finish while K remains. It must not imply job completion.
   final bool collectionComplete;

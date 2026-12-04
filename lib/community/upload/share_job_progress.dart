@@ -66,6 +66,7 @@ Future<ShareUploadProgress> readShareJobProgress({
     completedReports: backlog.completed,
     pendingReports: k,
     unconfirmedReports: unknown,
+    serverProcessingReports: backlog.serverProcessing,
     collectionComplete: collected,
     updatedAt: DateTime.parse(job['updated_at'] as String),
     nextRetryAt: job['next_retry_ms'] is int
