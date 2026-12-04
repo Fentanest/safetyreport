@@ -14,11 +14,16 @@ import java.nio.file.Files
 internal class K1aWorld(private val withOwner:Boolean):AutoCloseable {
     val base=RuntimeEnvironment.getApplication();val root:File=Files.createTempDirectory("k1a-").toFile();private val prefix=uuid()
     val app=object:ContextWrapper(base) {
+        override fun getApplicationInfo() = android.content.pm.ApplicationInfo(base.applicationInfo).apply {
+            dataDir = root.path
+        }
         override fun getApplicationContext():Context=this
         override fun getNoBackupFilesDir()=root
         override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
         override fun getDatabasePath(name:String)=File(root,"databases/$name")
-        override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("$prefix-$name",mode)
+        override fun getSharedPreferences(name: String, mode: Int) =
+            if (name == "community_native_work") nativeWorkPrefsAt(base, root)
+            else base.getSharedPreferences("$prefix-$name", mode)
     }
     val control=File(root,"campaign_control_v1.db")
     var owner:CampaignOwnerLock?=null
@@ -73,4 +78,11 @@ internal fun resetCampaignControlForTest() {
         if(name=="owner")(field.get(null) as? CampaignOwnerLock)?.let {closeOwnerForTest(it)}
         field.set(null,null)
     }
+}
+
+/** Host-only bridge to Android's file-based SharedPreferences implementation. */
+internal fun nativeWorkPrefsAt(base: Context, dataDir: File): android.content.SharedPreferences {
+    val file = File(dataDir, com.fentanest.app_file_storage.PersonalLoginWork.LEGACY_PATH)
+    return Context::class.java.getMethod("getSharedPreferences", File::class.java, Int::class.javaPrimitiveType)
+        .invoke(base, file, Context.MODE_PRIVATE) as android.content.SharedPreferences
 }

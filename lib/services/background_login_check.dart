@@ -952,8 +952,7 @@ Future<RebuildPersonalAccess> _headlessPersonalCheck(
 /// 조치 알림은 UserActionNotifier의 공통 게시 경로를 사용한다.
 /// 예전 문자열 알림 키는 이관 시 마지막 요청 시각을 읽는 용도로만 남긴다.
 class BackgroundLoginCheck {
-  static const taskName = 'standaloneDailyLoginCheck';
-  static const _uniqueName = 'standalone-daily-login-check';
+  static const taskName = personalLoginTaskName;
 
   /// 같은 사유로 매일 알리지 않는다.
   static const alertCooldown = Duration(hours: 72);
@@ -1020,10 +1019,10 @@ class BackgroundLoginCheck {
     if (!schedulingEnabled) return;
     try {
       await const NativeWorkScheduler().registerPeriodicTask(
-        _uniqueName,
+        personalLoginWorkName,
         taskName,
-        frequency: const Duration(hours: 24),
-        initialDelay: const Duration(hours: 6),
+        frequency: personalLoginFrequency,
+        initialDelay: personalLoginDelay,
         constraints: Constraints(
           networkType: NetworkType.connected,
           requiresBatteryNotLow: true,
@@ -1031,7 +1030,7 @@ class BackgroundLoginCheck {
         existingWorkPolicy: ExistingPeriodicWorkPolicy.keep,
       );
     } catch (_) {
-      // 플러그인이 없는 환경(테스트 등)에서는 조용히 넘어간다.
+      // 예약 진단은 스케줄러가 기록한다. 개인 신고 조회는 계속한다.
     }
   }
 
@@ -1039,7 +1038,7 @@ class BackgroundLoginCheck {
   static Future<void> cancel() async {
     if (!schedulingEnabled) return;
     try {
-      await const NativeWorkScheduler().cancelByUniqueName(_uniqueName);
+      await const NativeWorkScheduler().cancelByUniqueName(personalLoginWorkName);
     } catch (_) {}
   }
 }

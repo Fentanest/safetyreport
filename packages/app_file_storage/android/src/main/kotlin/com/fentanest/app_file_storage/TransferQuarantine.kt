@@ -387,6 +387,22 @@ object TransferQuarantine {
         TransferRead.UNREADABLE to null
     }
 
+    private fun readOrdinaryShared(
+        context: Context, rel: String, source: RecoveryReadStorage,
+    ): Pair<TransferRead, Long?> {
+        if (rel != PersonalLoginWork.LEGACY_PATH) return readShared(context, rel, source)
+        return try {
+            val bytes = PersonalLoginWork.legacyPrefsBytes(source) ?: return TransferRead.ABSENT to null
+            val values = PersonalLoginWork.parsePrefs(bytes)
+            if (PersonalLoginWork.onlyLegacyPersonal(values)) TransferRead.ABSENT to null
+            else TransferRead.PRESENT to bytes.size.toLong()
+        } catch (error: RecoverySourceFailure) {
+            throw error
+        } catch (_: Exception) {
+            TransferRead.UNREADABLE to null
+        }
+    }
+
     private fun sharedPrefsHaveEntries(source: RecoveryReadStorage, relative: String): Boolean {
         val root = RecoveryReadStorage.Root.DATA
         // SharedPreferences treats its backup as committed. Inspect it from
@@ -621,7 +637,7 @@ object TransferQuarantine {
         val source = RecoveryReadStorage(context)
         val files = JSONObject()
         for (rel in sharedFiles) {
-            val (state, bytes) = readShared(context, rel, source)
+            val (state, bytes) = readOrdinaryShared(context, rel, source)
             files.put(rel, JSONObject().put("state", state.wire).put("bytes", bytes ?: JSONObject.NULL))
         }
         val native = TransferDecisive.reader?.let { reader ->
@@ -1146,6 +1162,7 @@ object TransferQuarantine {
 
     private fun describeSources(context: Context, route: String, ordered: List<String>): JSONArray {
         val files = JSONArray()
+        val reader = RecoveryReadStorage(context)
         for (rel in ordered) {
             if (route == ROUTE_USER_RESTART && rel.startsWith("no_backup/")) {
                 val state = readRestart(context, rel)
@@ -1155,7 +1172,8 @@ object TransferQuarantine {
                 files.put(JSONObject().put("path", rel).put("bytes", source.length()).put("sha256", sha256(source)).put("moveAs", rel))
                 continue
             }
-            val (state, _) = readShared(context, rel)
+            val (state, _) = if (route == ROUTE_USER_RESTART) readShared(context, rel, reader)
+            else readOrdinaryShared(context, rel, reader)
             check(state != TransferRead.UNREADABLE) { "quarantine_unreadable_source" }
             if (state == TransferRead.ABSENT) continue
             val source = shared(context, rel)

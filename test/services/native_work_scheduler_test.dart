@@ -108,6 +108,41 @@ void main() {
       );
     },
   );
+  for (final transportFailure in [false, true]) {
+    test(
+      'personal registration failure stays outside shared prefs ($transportFailure)',
+      () async {
+        const personalDiagnostics = MethodChannel(
+          'com.fentanest.app_file_storage/files',
+        );
+        final calls = <MethodCall>[];
+        messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+          call,
+        ) async {
+          if (transportFailure) throw MissingPluginException();
+          return {'registered': false};
+        });
+        messenger.setMockMethodCallHandler(personalDiagnostics, (call) async {
+          calls.add(call);
+          return true;
+        });
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(personalDiagnostics, null),
+        );
+
+        await BackgroundLoginCheck.schedule();
+
+        expect(calls.single.method, 'recordPersonalLoginScheduleFailure');
+        expect(calls.single.arguments, isNull);
+        expect(
+          (await SharedPreferences.getInstance()).containsKey(
+            'community_schedule_failure',
+          ),
+          isFalse,
+        );
+      },
+    );
+  }
   test('unknown old task is explicit, not successful no-op', () async {
     expect(
       await dispatchFixedBackgroundTask('unknown-legacy-task'),

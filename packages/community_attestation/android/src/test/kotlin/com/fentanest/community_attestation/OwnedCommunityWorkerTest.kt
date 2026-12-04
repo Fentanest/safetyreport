@@ -5,6 +5,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.os.Looper
 import androidx.work.*
 import androidx.work.testing.TestListenableWorkerBuilder
+import com.fentanest.app_file_storage.PersonalLoginWork
 import com.fentanest.app_file_storage.TransferQuarantine
 import io.flutter.plugin.common.*
 import org.json.JSONObject
@@ -160,6 +161,31 @@ class OwnedCommunityWorkerTest {
             engine.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
             assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
             assertEquals(1, engine.destroyed)
+        }
+    }
+    @Test fun existingPersonalWorkerRecordsStartFinishAndStopBeforeAnyRegistration() {
+        installStorageHostIo()
+        try {
+            val prefs = app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE)
+            val (worker, result) = start(PersonalLoginWork.TASK)
+            val started = PersonalLoginWork.read(app)
+            assertFalse(started.registered)
+            assertEquals("started", started.last?.outcome)
+            assertEquals(worker.id.toString(), started.last?.runId)
+
+            val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+            created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+            assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
+            assertEquals("not_eligible", PersonalLoginWork.read(app).last?.outcome)
+
+            val (interrupted, _) = start(PersonalLoginWork.TASK)
+            interrupted.onStopped()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("interrupted", PersonalLoginWork.read(app).last?.outcome)
+            assertEquals(interrupted.id.toString(), PersonalLoginWork.read(app).last?.runId)
+            assertTrue(prefs.all.isEmpty())
+        } finally {
+            clearStorageHostIo()
         }
     }
     @Test fun neverAttachedWorkerReadyAndFinishUseOneNativeSessionWithZeroControlGet() {

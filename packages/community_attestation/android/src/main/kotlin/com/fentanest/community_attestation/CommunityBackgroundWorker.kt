@@ -7,6 +7,9 @@ import android.os.Handler
 import android.os.Looper
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.work.*
+import androidx.work.impl.WorkManagerImpl
+import com.fentanest.app_file_storage.PersonalLoginWork
+import com.fentanest.app_file_storage.RecoveryReadStorage
 import com.fentanest.app_file_storage.TransferQuarantine
 import com.google.common.util.concurrent.ListenableFuture
 import io.flutter.FlutterInjector
@@ -14,6 +17,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,6 +43,10 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         private const val PREFS = "community_native_work"
         private const val UPLOAD_WAKE = "community-upload-wake-v3"
         private val recoveryScheduling = Any()
+        private val personalScheduling = Any()
+        private val personalInput = Data.Builder().putString("task", PersonalLoginWork.TASK).build()
+        private val personalConstraints = Constraints.Builder()
+            .setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(true).build()
 
         private fun scheduleRecovery(
             manager: WorkManager, unique: String, request: OneTimeWorkRequest, requesterWorkId: String?
@@ -105,19 +113,87 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         }
         fun record(context: Context, task: String, run: String, outcome: String) {
             recordObserverForTest?.invoke()
+            if (task == PersonalLoginWork.TASK) {
+                PersonalLoginWork.record(context, run, outcome)
+                return
+            }
             context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("last:$task", JSONObject()
                 .put("task",task).put("run_id",run).put("outcome",outcome).put("at_ms",System.currentTimeMillis()).toString()).commit()
         }
         fun status(context:Context):Map<String,Any?> {
-            val rows=context.applicationContext.getSharedPreferences(PREFS,Context.MODE_PRIVATE).all.filter {it.key.startsWith("last:")&&!it.key.contains("diagnostics")}.values.mapNotNull {runCatching {JSONObject(it as String)}.getOrNull()}
-            val latest=rows.maxByOrNull {it.optLong("at_ms")}
+            val prefs = PersonalLoginWork.legacyPrefs(RecoveryReadStorage(context))
+            val rows = prefs.filterKeys {
+                it.startsWith("last:") && !it.contains("diagnostics") && it != PersonalLoginWork.LAST_KEY
+            }.values.mapNotNull { runCatching { JSONObject(it as String) }.getOrNull() }
+            val legacyLast = (prefs[PersonalLoginWork.LAST_KEY] as? String)?.let {
+                runCatching { PersonalLoginWork.parseLast(it) }.getOrNull()
+            }
+            val personalLast = PersonalLoginWork.read(context).last
+            val latest = (rows + listOfNotNull(personalLast?.json(), legacyLast?.json()))
+                .maxByOrNull { it.optLong("at_ms") }
             val next=runCatching {WorkManager.getInstance(context).getWorkInfosByTag(CommunityBackgroundWorker::class.java.name).get().filter {!it.state.isFinished&&it.nextScheduleTimeMillis<Long.MAX_VALUE}.minOfOrNull {it.nextScheduleTimeMillis}}.getOrNull()
             return mapOf("last_at_ms" to latest?.optLong("at_ms"),"last_outcome" to latest?.optString("outcome"),"next_at_ms" to next)
         }
+        private fun activePersonalDefinitionMatches(manager: WorkManager): Boolean {
+            val db = (manager as WorkManagerImpl).workDatabase
+            val worker = CommunityBackgroundWorker::class.java.name
+            return db.runInTransaction(Callable {
+                val active = db.workSpecDao().getWorkSpecIdAndStatesForName(PersonalLoginWork.NAME)
+                    .filterNot { it.state.isFinished }
+                val id = active.singleOrNull()?.id ?: return@Callable false
+                val spec = checkNotNull(db.workSpecDao().getWorkSpec(id))
+                db.workNameDao().getNamesForWorkSpecId(id) == listOf(PersonalLoginWork.NAME) &&
+                    db.workTagDao().getTagsForWorkSpecId(id).toSet() ==
+                        setOf(worker, "community-task:${PersonalLoginWork.TASK}") &&
+                    spec.workerClassName == worker && spec.input == personalInput &&
+                    spec.intervalDuration == PersonalLoginWork.FREQUENCY &&
+                    spec.flexDuration == PersonalLoginWork.FREQUENCY &&
+                    spec.initialDelay == PersonalLoginWork.DELAY &&
+                    spec.constraints == personalConstraints
+            })
+        }
+
+        private fun schedulePersonal(context: Context): Map<String, Any> = synchronized(personalScheduling) {
+            try {
+                val manager = WorkManager.getInstance(context)
+                val policy = if (activePersonalDefinitionMatches(manager)) {
+                    ExistingPeriodicWorkPolicy.KEEP
+                } else {
+                    ExistingPeriodicWorkPolicy.UPDATE
+                }
+                val request = PeriodicWorkRequest.Builder(
+                    CommunityBackgroundWorker::class.java, PersonalLoginWork.FREQUENCY, TimeUnit.MILLISECONDS,
+                ).setInputData(personalInput).addTag("community-task:${PersonalLoginWork.TASK}")
+                    .setConstraints(personalConstraints)
+                    .setInitialDelay(PersonalLoginWork.DELAY, TimeUnit.MILLISECONDS).build()
+                manager.enqueueUniquePeriodicWork(PersonalLoginWork.NAME, policy, request).result.get()
+                val infos = manager.getWorkInfosForUniqueWork(PersonalLoginWork.NAME).get()
+                check(activePersonalDefinitionMatches(manager)) { "schedule_not_confirmed" }
+                PersonalLoginWork.confirmRegistration(context)
+                mapOf("registered" to true, "states" to infos.map { it.state.name })
+            } catch (error: Exception) {
+                try {
+                    record(context, PersonalLoginWork.TASK, "registration", "schedule_registration_failed")
+                } catch (storageError: Exception) {
+                    error.addSuppressed(storageError)
+                }
+                throw error
+            }
+        }
+
+        fun cancelPersonal(context: Context) = synchronized(personalScheduling) {
+            WorkManager.getInstance(context).cancelUniqueWork(PersonalLoginWork.NAME).result.get()
+            Unit
+        }
+
         fun schedule(context: Context, unique: String, task: String, frequency: Long?, delay: Long, policy: String, batteryNotLow: Boolean, requesterWorkId: String? = null): Map<String, Any> {
             require(!RetiredCampaignWork.isRetiredRegistration(unique,task)) { "feature_retired" }
             require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(unique) && Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
             require(delay >= 0 && (frequency == null || frequency >= TimeUnit.MINUTES.toMillis(15)))
+            if (PersonalLoginWork.isRegistration(unique, task, frequency, delay, batteryNotLow)) {
+                return schedulePersonal(context)
+            }
+            require(unique != PersonalLoginWork.NAME && task != PersonalLoginWork.TASK) { "personal_login_work_definition" }
             val manager = WorkManager.getInstance(context)
             val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).setRequiresBatteryNotLow(batteryNotLow).build()
@@ -168,12 +244,17 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         var engineLost = false
         fun report(outcome:String) {
             if(!workResultSent.compareAndSet(false,true))return
-            // This prefs file is part of the foreground's transfer inputs.
-            transferAdmission?.whileActive { record(applicationContext,task,id.toString(),outcome) }
-            completion.set(when(outcome) {
+            val recordedOutcome = try {
+                recordWorkerOutcome(task, outcome)
+                outcome
+            } catch (error: Exception) {
+                android.util.Log.e("CommunityBackgroundWorker", "work result persistence failed", error)
+                "bootstrap_failed"
+            }
+            completion.set(when(recordedOutcome) {
                 "bootstrap_failed","bootstrap_required"->Result.retry()
                 "unknown_task"->Result.failure()
-                else->Result.success(Data.Builder().putString("outcome",outcome).build())
+                else->Result.success(Data.Builder().putString("outcome",recordedOutcome).build())
             })
         }
         fun destroyConfirmed(alreadyLost: Boolean = false) {
@@ -215,7 +296,7 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                         session.releaseSerialIfTerminal()
                         return@post
                     }
-                    record(applicationContext,task,id.toString(),"started")
+                    recordWorkerOutcome(task, "started")
                     CampaignControl.completionContext.set(session)
                     val created=try {
                         checkNotNull(transferAdmission).constructEngine {
@@ -312,13 +393,26 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
         launchEngine()
         "community-fixed-entrypoint"
     }
+    private fun recordWorkerOutcome(task: String, outcome: String) {
+        if (task == PersonalLoginWork.TASK) {
+            record(applicationContext, task, id.toString(), outcome)
+        } else {
+            // Shared worker results remain inside the worker's transfer admission.
+            transferAdmission?.whileActive { record(applicationContext, task, id.toString(), outcome) }
+        }
+    }
+
     override fun onStopped() {
         val task=inputData.getString("task") ?: "unknown"
         if(RetiredCampaignWork.isRetiredTask(task)) {super.onStopped();return}
         workResultSent.set(true)
         val session=completionSession
         if(session?.scopeClosed==true) {super.onStopped();return}
-        transferAdmission?.whileActive { record(applicationContext,task,id.toString(),"interrupted") }
+        try {
+            recordWorkerOutcome(task, "interrupted")
+        } catch (error: Exception) {
+            android.util.Log.e("CommunityBackgroundWorker", "work interruption persistence failed", error)
+        }
         if (Looper.myLooper() == Looper.getMainLooper()) requestRetirement?.invoke()
         else main.post { requestRetirement?.invoke() }
         // Neither WM stop nor engine destruction is a completion source.

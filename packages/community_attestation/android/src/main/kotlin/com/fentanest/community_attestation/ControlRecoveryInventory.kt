@@ -7,6 +7,7 @@ import androidx.work.Data
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import com.fentanest.app_file_storage.PersonalLoginWork
 import com.fentanest.app_file_storage.RecoveryReadStorage
 import com.fentanest.app_file_storage.RecoveryReadStorage.Root
 import com.fentanest.app_file_storage.RecoverySourceFailure
@@ -94,7 +95,7 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
     }
     private fun sharedWork(): NativeHistoryRead {
         var positive = false
-        val prefs = app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).all
+        val prefs = PersonalLoginWork.legacyPrefs(source)
         for ((key, value) in prefs) {
             if (inspectSharedHistory && inspectSharingWorkPreference(key, value)) {
                 positive = true
@@ -103,21 +104,20 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
             when {
                 key == "diagnostics_retry_chain_retired_v2" -> require(value is Boolean)
                 key == "diagnostics_last_engine" -> require(value is Number && value.toLong() >= 0)
-                key == "definition:$personalLoginWork" -> require(value == personalLoginDefinition)
-                key == "schema:$personalLoginWork" -> require(value == 1 || value == 1L)
+                key == "definition:${PersonalLoginWork.NAME}" -> require(value == PersonalLoginWork.DEFINITION)
+                key == "schema:${PersonalLoginWork.NAME}" -> require(value == 1 || value == 1L)
                 key in neutralWorkDefinitions -> require(value == neutralWorkDefinitions.getValue(key))
                 key in neutralWorkSchemas -> require((value as? Number)?.toLong() == 1L)
-                key in neutralWorkLast || key == personalLoginLast -> {
+                key in neutralWorkLast || key == PersonalLoginWork.LAST_KEY -> {
                     require(value is String)
                     val row = ControlRecoveryJson.objectFrom(value.toByteArray())
                     require(row.text("task") == key.removePrefix("last:"))
                     require(row.number("at_ms") >= 0)
                     val outcome = row.text("outcome")
-                    val personal = key == personalLoginLast
+                    val personal = key == PersonalLoginWork.LAST_KEY
                     if (personal) {
-                        require(row.keys().asSequence().toSet() == setOf("task", "run_id", "outcome", "at_ms"))
-                        require((row.opt("run_id") as? String)?.isNotEmpty() == true)
-                        if (outcome !in neutralWorkOutcomes + setOf("executed", "schedule_registration_failed")) {
+                        if (PersonalLoginWork.parseLast(value) == null) {
+                            positive = true
                             unverifiedWorkPrefs = true
                         }
                     }
@@ -132,8 +132,8 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 }
             }
         }
-        val personalPrefs = prefs.containsKey("definition:$personalLoginWork") &&
-            prefs.containsKey("schema:$personalLoginWork")
+        val personalPrefs = PersonalLoginWork.legacyRegistered(prefs) ||
+            PersonalLoginWork.read(app).registered
         if (readWorkSnapshots(source, listOf(Root.NO_BACKUP, Root.DATABASES),
                 personalRegistration = { if (inspectSharedHistory && personalPrefs) validPersonalRegistration = true },
                 sharedRegistration = if (!inspectSharedHistory) null else { name, task, completed ->
@@ -453,11 +453,7 @@ private val neutralWorkTags=setOf("community-task:community-status-check-v3","co
 private val neutralWorkClass="com.fentanest.community_attestation.CommunityBackgroundWorker"
 private const val notificationWorkClass="com.fentanest.mysafetyreport.NotificationWork"
 private val notificationWorkNames=setOf("notification-processing","notification-processing-recovery")
-private const val personalLoginWork="standalone-daily-login-check"
-private const val personalLoginTask="standaloneDailyLoginCheck"
-private const val personalLoginDefinition="fixed-entry-v1|standaloneDailyLoginCheck|86400000|21600000|true"
-private const val personalLoginLast="last:standaloneDailyLoginCheck"
-private val personalLoginData=Data.Builder().putString("task",personalLoginTask).build()
+private val personalLoginData=Data.Builder().putString("task",PersonalLoginWork.TASK).build()
 private val sharingWorkNames = mapOf(
     "community-upload-periodic" to "community-upload-periodic",
     "community-upload-wake-v3" to "community-upload-periodic",
@@ -554,14 +550,14 @@ internal fun readCommunityWorkDbTagsFiles(
                         in notificationWorkNames -> worker == notificationWorkClass &&
                             tags == setOf(notificationWorkClass) &&
                             hasInput && matchesPersonalWorkInput(row, Data.EMPTY)
-                        personalLoginWork -> worker == neutralWorkClass &&
-                            tags == setOf("community-task:$personalLoginTask", neutralWorkClass) &&
+                        PersonalLoginWork.NAME -> worker == neutralWorkClass &&
+                            tags == setOf("community-task:${PersonalLoginWork.TASK}", neutralWorkClass) &&
                             hasInput && matchesPersonalWorkInput(row, personalLoginData)
                         else -> worker == neutralWorkClass && names.isNotEmpty() &&
                             names.all { it in neutralWorkNames || communityDiagnosticsNext.matches(it) } &&
                             tags.all { it in neutralWorkTags }
                     }
-                    if (neutral && names.singleOrNull() == personalLoginWork) personalRegistration()
+                    if (neutral && names.singleOrNull() == PersonalLoginWork.NAME) personalRegistration()
                     if (!neutral) {
                         found = true
                         val name = names.singleOrNull()
@@ -621,6 +617,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     }
     companion object {
         private val previousOwnerCatalogHashes = setOf(
+            "07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb", // D519 retains the source vector and its aggregation.
             "1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed",
             "366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd",
             "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539", // 2.7.9 retained writer catalog

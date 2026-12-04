@@ -9,6 +9,7 @@ import androidx.work.impl.WorkDatabase
 import androidx.work.impl.model.WorkName
 import androidx.work.impl.model.WorkSpec
 import androidx.work.impl.model.WorkTag
+import com.fentanest.app_file_storage.PersonalLoginWork
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -44,7 +45,12 @@ class ControlRecoveryPersonalWorkTest {
         WorkRow("notification-processing-recovery", notification, setOf(notification)),
         login,
     )
+    // Fixed catalogs of installations that can already have a stored pin and plan.
     private val oldCatalogs = listOf(
+        "07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb",
+        "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
+        "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
+        "b7d9a21b1ea3cdadcf7b67fbc8285a71ce80bd2df98c5e1b8d07be9c222126ee",
         "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539",
         "1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed",
         "366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd",
@@ -154,6 +160,22 @@ class ControlRecoveryPersonalWorkTest {
     private fun assertWorkTrace(w: K1aWorld, label: String) {
         val read = capture(w).first.json().getJSONObject("sources").text("native.shared_work")
         assertTrue("$label: $read", read in setOf("present", "malformed"))
+    }
+
+    @Test fun localRegistrationEvidenceDoesNotMaskAnOldSharedOrUnclassifiedValue() = world().use { w ->
+        seedWork(w)
+        PersonalLoginWork.confirmRegistration(w.app)
+        PersonalLoginWork.record(w.app, "first-run", "executed")
+        fun read(): ControlRecoveryInventory.SharedHistoryRead {
+            val storage = io(w)
+            return ControlRecoveryInventory(w.app, storage, ControlRecoveryProbe(storage).inspect()).captureSharedHistory()
+        }
+        assertFresh(capture(w).first, capture(w).second)
+        assertTrue(read().typedWork)
+        assertFalse(read().rejectedWork)
+        assertTrue(prefs(w).edit().putBoolean("old-unclassified", true).commit())
+        assertWorkTrace(w, "unclassified legacy entry")
+        assertTrue(read().rejectedWork)
     }
 
     @Test fun workNameClassTagsAndPayloadMustAgreeOnTheSameRow() {

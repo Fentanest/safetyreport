@@ -115,6 +115,89 @@ class TransferQuarantineTest {
         target.delete()
     }
 
+    @Test fun exactPersonalOnlyXmlDoesNotCountInOrdinaryEvidenceOrManifest() {
+        decisive(TransferRead.ABSENT)
+        val legacy = file(PersonalLoginWork.LEGACY_PATH)
+        val definition = """<string name="${PersonalLoginWork.DEFINITION_KEY}">${PersonalLoginWork.DEFINITION}</string>"""
+        val schema = """<int name="${PersonalLoginWork.SCHEMA_KEY}" value="1"/>"""
+        val last = """<string name="${PersonalLoginWork.LAST_KEY}">{"task":"${PersonalLoginWork.TASK}","run_id":"registration","outcome":"schedule_registration_failed","at_ms":0}</string>"""
+        fun assertFamily(body: String, expected: String) {
+            legacy.writeText("<map>$body</map>")
+            val hash = sha(legacy)
+            val evidence = TransferQuarantine.evidence(app, family)
+            assertEquals(expected, evidence.getJSONObject("sharedFiles").getJSONObject(PersonalLoginWork.LEGACY_PATH).getString("state"))
+            assertEquals(hash, sha(legacy))
+        }
+        listOf("", definition, last, definition + last, definition + schema, definition + schema + last)
+            .forEach { assertFamily(it, "absent") }
+        listOf(schema, schema + last, definition + schema.replace("<int", "<float"),
+            last.replace(""""at_ms":0""", """"at_ms":0.0"""),
+            last.replace(""""at_ms":0""", """"at_ms":"0""""),
+            last.replace("schedule_registration_failed", "executed"),
+            definition + """<long name="diagnostics_last_engine" value="0"/>""")
+            .forEach { assertFamily(it, "present") }
+        assertFamily(definition + definition, "unreadable")
+        assertFamily(last.replace(""""at_ms":0""", """"at_ms":0,"at_ms":0"""), "unreadable")
+        assertFamily(definition + schema + last, "absent")
+        File(app.noBackupFilesDir, "personal-login-work-v1.json").writeText(
+            JSONObject().put("last", PersonalLoginWork.Last("before-reservation", "executed", 1).json().toString()).toString(),
+        )
+        communityDb()
+        val id = UUID.randomUUID().toString()
+        val manifest = TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)
+        assertEquals(1, manifest.getJSONArray("files").length())
+        assertEquals("databases/community.db", manifest.getJSONArray("files").getJSONObject(0).getString("path"))
+        assertTrue(legacy.exists())
+    }
+
+    @Test fun ordinaryEvidenceRefusesLegacyBackupFamilyWithoutRecovery() {
+        val legacy = file(PersonalLoginWork.LEGACY_PATH)
+        val backup = file("${PersonalLoginWork.LEGACY_PATH}.bak").apply { writeText("<map/>") }
+        val before = sha(backup)
+        repeat(2) {
+            val error = assertThrows(RecoverySourceFailure::class.java) {
+                TransferQuarantine.evidence(app, family)
+            }
+            assertEquals(RecoverySourceFailure.Kind.changedFamily, error.kind)
+            assertEquals(before, sha(backup))
+            if (it == 0) legacy.writeText("""<map><string name="unknown">shared</string></map>""")
+        }
+        assertTrue(legacy.exists())
+    }
+
+    @Test fun previouslyJournaledPersonalXmlStillConflictsWithAnIdenticalActiveCopy() {
+        decisive(TransferRead.ABSENT)
+        val active = file(PersonalLoginWork.LEGACY_PATH)
+        assertTrue(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit()
+            .putString(PersonalLoginWork.DEFINITION_KEY, PersonalLoginWork.DEFINITION)
+            .putInt(PersonalLoginWork.SCHEMA_KEY, 1).commit())
+        val hash = sha(active)
+        val id = UUID.randomUUID().toString()
+        val dir = File(TransferQuarantine.namespace(app), id).apply { mkdirs() }
+        val archived = File(dir, "files/${PersonalLoginWork.LEGACY_PATH}").apply {
+            parentFile!!.mkdirs()
+            active.copyTo(this)
+        }
+        val manifest = File(dir, "manifest.json").apply {
+            writeText(JSONObject()
+                .put("formatVersion", 1).put("quarantineId", id)
+                .put("route", "decisiveAbsent").put("content", "sharedFiles")
+                .put("reason", "transferred_in_T2").put("state", "moving")
+                .put("files", org.json.JSONArray().put(JSONObject()
+                    .put("path", PersonalLoginWork.LEGACY_PATH).put("moveAs", PersonalLoginWork.LEGACY_PATH)
+                    .put("bytes", active.length()).put("sha256", hash)))
+                .put("sharedDbIncarnation", TransferQuarantine.incarnation(app))
+                .put("keys", JSONObject.NULL).put("createdAtMs", 1L).toString())
+        }
+        val manifestHash = sha(manifest)
+        assertEquals(id, TransferQuarantine.evidence(app, family).getJSONObject("quarantine").getString("id"))
+        assertEquals("quarantine_conflict",
+            assertThrows(IllegalStateException::class.java) { TransferQuarantine.move(app, id) }.message)
+        assertEquals(manifestHash, sha(manifest))
+        assertEquals(hash, sha(active))
+        assertEquals(hash, sha(archived))
+    }
+
     @Test fun incarnationIsReadFromACopyAndNeverFoldedToEmpty() {
         val db = communityDb(); val before = sha(db)
         assertEquals("present", TransferQuarantine.incarnation(app).getString("state"))

@@ -136,7 +136,16 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                         call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
                         call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false,
                         requesterWorkId)
-                    "cancelWork" -> { require(!(call.argument<String>("unique") ?: "").startsWith("ccw:")) { "campaign_control_required" }; androidx.work.WorkManager.getInstance(app).cancelUniqueWork(call.argument<String>("unique") ?: "").result.get(); null }
+                    "cancelWork" -> {
+                        val unique = call.argument<String>("unique") ?: ""
+                        require(!unique.startsWith("ccw:")) { "campaign_control_required" }
+                        if (unique == com.fentanest.app_file_storage.PersonalLoginWork.NAME) {
+                            CommunityBackgroundWorker.cancelPersonal(app)
+                        } else {
+                            androidx.work.WorkManager.getInstance(app).cancelUniqueWork(unique).result.get()
+                        }
+                        null
+                    }
                     "cancelDiagnostics" -> {
                         val args=call.arguments
                         require(args==null || args is Map<*,*> && args.isEmpty()) { "diagnostics_cancel_args_invalid" }

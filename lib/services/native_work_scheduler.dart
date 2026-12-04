@@ -1,10 +1,15 @@
 import 'app_platform_capabilities.dart';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:workmanager/workmanager.dart';
 
 const communityStatusTaskName = 'community-status-check-v3';
+const personalLoginWorkName = 'standalone-daily-login-check';
+const personalLoginTaskName = 'standaloneDailyLoginCheck';
+const personalLoginFrequency = Duration(hours: 24);
+const personalLoginDelay = Duration(hours: 6);
 
 /// Current-build named-entrypoint Workers. Compatible task names remain dispatcher inputs.
 class NativeWorkScheduler {
@@ -12,6 +17,10 @@ class NativeWorkScheduler {
   static const channel = MethodChannel(
     'com.fentanest.mysafetyreport/attestation',
   );
+  static const _personalDiagnostics = MethodChannel(
+    'com.fentanest.app_file_storage/files',
+  );
+
   Future<void> registerPeriodicTask(
     String unique,
     String task, {
@@ -65,6 +74,36 @@ class NativeWorkScheduler {
         throw StateError('schedule_not_confirmed');
       }
     } catch (_) {
+      final personal =
+          unique == personalLoginWorkName &&
+          task == personalLoginTaskName &&
+          frequency == personalLoginFrequency &&
+          delay == personalLoginDelay &&
+          constraints?.requiresBatteryNotLow == true;
+      if (personal) {
+        if (isIosApp) {
+          developer.log(
+            'Personal login check scheduling is unavailable',
+            name: 'personal_login_work',
+          );
+        } else {
+          try {
+            final recorded = await _personalDiagnostics.invokeMethod<bool>(
+              'recordPersonalLoginScheduleFailure',
+            );
+            if (recorded != true) {
+              throw StateError('personal_schedule_failure_not_recorded');
+            }
+          } catch (storageError) {
+            developer.log(
+              'Personal login check registration and diagnostic recording failed',
+              name: 'personal_login_work',
+              error: storageError.runtimeType,
+            );
+          }
+        }
+        rethrow;
+      }
       // Independent of community.db, also works during its bootstrap failure.
       try {
         final prefs = await SharedPreferences.getInstance();

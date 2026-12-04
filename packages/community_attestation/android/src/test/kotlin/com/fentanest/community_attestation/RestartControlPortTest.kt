@@ -40,7 +40,9 @@ class RestartControlPortTest {
             override fun getFilesDir()=File(data,"files").also {it.mkdirs()}
             override fun getCacheDir()=File(data,"cache").also {it.mkdirs()}
             override fun getDatabasePath(name:String)=File(data,"databases/$name")
-            override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("$prefix-$name",mode)
+            override fun getSharedPreferences(name: String, mode: Int) =
+                if (name == "community_native_work") nativeWorkPrefsAt(base, data)
+                else base.getSharedPreferences("$prefix-$name", mode)
             override fun getApplicationInfo()=android.content.pm.ApplicationInfo(base.applicationInfo).also {it.dataDir=data.path}
         }
         val control=File(root,"campaign_control_v1.db")
