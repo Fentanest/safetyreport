@@ -135,7 +135,8 @@ def instrument_race_project(project):
         '      if (pause != null) await pause();\n',
     )
     rebuild = 'lib/community/rebuild/community_rebuild.dart'
-    write = '    await _store.setMeta(_guideKey(s), isoUtc(DateTime.now()));\n'
+    # 안내 확인은 개인 DB(rebuild_v2:ack 행)에 쓴다(이슈 152). 삽입 지점은 그 쓰기가 commit 된 바로 뒤의 한 줄이다.
+    write = '    // 안내 확인이 개인 DB 에 commit 됐다.(복원 경합 시험이 이 줄 바로 뒤에 끼어든다 — tool/verify_restore_regression.py)\n'
     sources[rebuild] = replace_once(
         load(rebuild, '../../'), write,
         write + '    RestoreRaceProbe.acknowledgment?.call();\n',
