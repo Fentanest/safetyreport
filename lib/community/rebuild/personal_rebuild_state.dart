@@ -177,6 +177,27 @@ class PersonalRebuildState {
     return best;
   }
 
+  /// 지금 개인 세대에 끝나지 않은 run 이 하나라도 있는가(계정 교체 배제용). 옛 세대의 행은 보지 않는다.
+  static Future<bool> hasUnfinishedRun(DatabaseExecutor x) async {
+    final current = await generation(x);
+    if (current == null) return false;
+    final (lo, hi) = _range(activePrefix);
+    final rows = await x.query(
+      'sync_meta',
+      where: 'key>=? AND key<?',
+      whereArgs: [lo, hi],
+    );
+    for (final row in rows) {
+      final parts = (row['key']! as String).substring(activePrefix.length).split('|');
+      if (parts.length != 3 || Uri.decodeComponent(parts[1]) != current) continue;
+      final job = await readJob(x, row['value']! as String);
+      if (job == null || !RebuildStatesView.inactiveTerminal.contains(job['state'])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   static Future<bool> hasTerminalOk(DatabaseExecutor x, String scope) async {
     final job = await readLatestJob(x, scope);
     return job != null && RebuildStatesView.terminalOk.contains(job['state']);

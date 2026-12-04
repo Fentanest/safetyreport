@@ -2093,7 +2093,7 @@ class SyncEngine {
           'state': state,
           'attempts': attempts,
           'last_error': error,
-          if (proof != null) 'proof': proof,
+          'proof': ?proof,
         };
       });
       await PersonalRebuildState.updateJob(tx, runId, {

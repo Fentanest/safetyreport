@@ -491,7 +491,7 @@ class CommunityRebuild extends ChangeNotifier {
           'backup_check': legacy['backup_check'],
           'last_error': legacy['last_error'],
           'gaps_accepted_at': legacy['gaps_accepted_at'],
-          if (backupSha != null) 'backup_sha256': backupSha,
+          'backup_sha256': ?backupSha,
           'adopted_from': dataset,
         };
         if (active && !backupOk) {
