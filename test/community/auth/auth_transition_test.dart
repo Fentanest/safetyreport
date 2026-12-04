@@ -290,10 +290,14 @@ void main() {
           await expectLater(
             f.controller.run(
               r,
-              effect: (_) async {},
+              effect: (_) async => fail('transition entered during sync'),
               readSession: f.readSession,
             ),
-            throwsA(isA<AuthTransitionRequired>()),
+            throwsA(isA<AuthTransitionRequired>().having(
+              (error) => error.blockedByLocalAdmission,
+              'blocked by local admission',
+              isTrue,
+            )),
           );
           expect(
             await SyncOperationAdmission.runAccountChange(
@@ -361,7 +365,11 @@ void main() {
       await AuthExecutionContext.run(f.native, (e) async {
         await expectLater(
           f.controller.run(r, effect: (_) async {}, readSession: f.readSession),
-          throwsA(isA<AuthTransitionRequired>()),
+          throwsA(isA<AuthTransitionRequired>().having(
+            (error) => error.blockedByLocalAdmission,
+            'blocked by local admission',
+            isFalse,
+          )),
         );
         expect(f.protection.enters, 0);
       });

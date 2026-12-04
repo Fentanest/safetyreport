@@ -1,5 +1,6 @@
 // 지도 공유 설정 화면: 206 로그인 → 주인 대조 → 동의문 → 최종 동의 → 공유 시작.
 // 206·카카오 SDK 없이 가짜로 돈다. 각 단계의 실패는 이 화면에만 보인다.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -22,6 +23,8 @@ import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/server_error_message.dart';
+import 'package:safetyreport/services/sync_engine.dart';
+import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -29,6 +32,7 @@ import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 
 import '../support/kakao_owner.dart';
+import 'auth/auth_fence_fixture.dart';
 import 'fake_account.dart';
 
 class _FakeGate extends CommunityGate {
@@ -147,6 +151,34 @@ class _SessionAuth extends StubAuthService {
       : 'user-uuid-1';
 }
 
+class _ObservedSessionTransitions extends ControllerSessionTransitions {
+  _ObservedSessionTransitions(super.controller);
+
+  Future<void> Function()? beforeApply;
+  int attempts = 0;
+  int effects = 0;
+
+  @override
+  Future<void> apply(
+    AuthSessionChange change, {
+    required Future<void> Function() effect,
+    required Future<ExternalAuthSession?> Function() readSession,
+    Future<bool> Function()? beforeBegin,
+  }) async {
+    attempts++;
+    await beforeApply?.call();
+    await super.apply(
+      change,
+      effect: () async {
+        effects++;
+        await effect();
+      },
+      readSession: readSession,
+      beforeBegin: beforeBegin,
+    );
+  }
+}
+
 class _FakeProvider extends ReportProvider {
   @override
   String get standaloneUsername => 'user1';
@@ -235,6 +267,7 @@ void main() {
     bool useAccountClient = true,
     CommunityAuthService? authOverride,
     DirectKakaoOwner? localOwner,
+    Future<String> Function(CommunityPolicy)? proofBuilder,
   }) {
     return MultiProvider(
       providers: [
@@ -248,7 +281,7 @@ void main() {
           localOwner: localOwner,
           accountClient: useAccountClient ? server.accountClient() : null,
           store: store,
-          proofBuilder: (_) async => 'test-proof',
+          proofBuilder: proofBuilder ?? (_) async => 'test-proof',
           recordConsent: (_) async {},
           starter: nullStarter
               ? (scope, {required reason}) async => null
@@ -307,6 +340,73 @@ void main() {
     },
   );
 
+  Future<(CommunityAuthService, DirectKakaoOwner, FakeDirectKakaoBackend)>
+  sharingCandidateAuth({
+    AuthSessionTransitions? transitions,
+    void Function()? onExchange,
+    void Function()? onBrowser,
+  }) async {
+    final originalOwner = DirectKakaoOwner(
+      backend: FakeDirectKakaoBackend(memberId: 12345),
+      nativeAppKey: 'test-key',
+    );
+    final candidate = await originalOwner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    ) as LocalOwnerVerified;
+    expect(
+      await originalOwner.accept(candidate, current: () async => true),
+      isTrue,
+    );
+
+    final backend = FakeDirectKakaoBackend();
+    final restartedOwner = DirectKakaoOwner(
+      backend: backend,
+      nativeAppKey: 'test-key',
+    );
+    final realAuth = CommunityAuthService(
+      config: testAuthConfig(),
+      sessionTransitions: transitions,
+      client: MockClient((request) async {
+        if (request.url.path == '/auth/v1/token' &&
+            request.url.queryParameters['grant_type'] == 'id_token') {
+          onExchange?.call();
+          return http.Response(
+            jsonEncode({
+              'access_token': 'sharing-fixture',
+              'refresh_token': 'refresh-fixture',
+              'expires_in': 3600,
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/auth/v1/user') {
+          return http.Response(
+            jsonEncode({
+              'id': 'fixture-user',
+              'identities': [
+                {
+                  'provider': 'kakao',
+                  'identity_data': {'sub': '12345'},
+                },
+              ],
+            }),
+            200,
+          );
+        }
+        if (request.url.path == '/auth/v1/logout') {
+          return http.Response('', 204);
+        }
+        fail('unexpected shared auth route');
+      }),
+      launcher: (_) async {
+        onBrowser?.call();
+        return false;
+      },
+    );
+    return (realAuth, restartedOwner, backend);
+  }
+
   testWidgets(
     'accepted owner enters sharing consent with zero further login screens',
     (tester) async {
@@ -314,64 +414,11 @@ void main() {
       server = FakeAccountServer(
         status: () => statusJson(consentState: 'revoked'),
       );
-      final originalOwner = DirectKakaoOwner(
-        backend: FakeDirectKakaoBackend(memberId: 12345),
-        nativeAppKey: 'test-key',
-      );
-      final candidate = await originalOwner.verify(
-        interaction: acceptTestOwner,
-        current: () => true,
-      ) as LocalOwnerVerified;
-      expect(
-        await originalOwner.accept(candidate, current: () async => true),
-        isTrue,
-      );
-
-      final backend = FakeDirectKakaoBackend();
-      final restartedOwner = DirectKakaoOwner(
-        backend: backend,
-        nativeAppKey: 'test-key',
-      );
       var browserStarts = 0;
       var exchanges = 0;
-      final realAuth = CommunityAuthService(
-        config: testAuthConfig(),
-        client: MockClient((request) async {
-          if (request.url.path == '/auth/v1/token' &&
-              request.url.queryParameters['grant_type'] == 'id_token') {
-            exchanges++;
-            return http.Response(
-              jsonEncode({
-                'access_token': 'sharing-fixture',
-                'refresh_token': 'refresh-fixture',
-                'expires_in': 3600,
-              }),
-              200,
-            );
-          }
-          if (request.url.path == '/auth/v1/user') {
-            return http.Response(
-              jsonEncode({
-                'id': 'fixture-user',
-                'identities': [
-                  {
-                    'provider': 'kakao',
-                    'identity_data': {'sub': '12345'},
-                  },
-                ],
-              }),
-              200,
-            );
-          }
-          if (request.url.path == '/auth/v1/logout') {
-            return http.Response('', 204);
-          }
-          fail('unexpected shared auth route');
-        }),
-        launcher: (_) async {
-          browserStarts++;
-          return false;
-        },
+      final (realAuth, restartedOwner, backend) = await sharingCandidateAuth(
+        onExchange: () => exchanges++,
+        onBrowser: () => browserStarts++,
       );
       await tester.pumpWidget(
         app(authOverride: realAuth, localOwner: restartedOwner),
@@ -389,6 +436,177 @@ void main() {
       expect(find.byKey(const Key('sharingSetupConsent')), findsOneWidget);
     },
   );
+
+  for (final (scenario, existing, late, unrelated) in [
+    ('existing consent', true, false, false),
+    ('new consent', false, false, false),
+    ('late sync owner', true, true, false),
+    ('unrelated auth rejection', true, true, true),
+  ]) {
+    testWidgets('B21 sharing confirmation with $scenario', (tester) async {
+      await tester.runAsync(() async {
+        final fence = FenceFixture()
+          ..factory = databaseFactoryFfiNoIsolate
+          ..session = null;
+        await fence.open(seed: false);
+        addTearDown(fence.close);
+        final transitions = _ObservedSessionTransitions(fence.controller);
+        final (realAuth, localOwner, _) = await sharingCandidateAuth(
+          transitions: transitions,
+        );
+        server.statusFn = existing
+            ? statusJson
+            : () => statusJson(consentState: 'revoked');
+        server.onConsent = () => server.statusFn = statusJson;
+        gate.otherPhoneSharing = existing;
+        Future<void> pumpUntil(bool Function() ready) async {
+          final waiting = Stopwatch()..start();
+          do {
+            await tester.pump(const Duration(milliseconds: 10));
+            if (ready()) return;
+            if (waiting.elapsed > const Duration(seconds: 5)) {
+              final screen = tester
+                  .widgetList<Text>(find.byType(Text))
+                  .map((text) => text.data)
+                  .join(' / ');
+              fail('sharing screen did not settle: $screen, $diagnostics');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+          } while (true);
+        }
+
+        var proofs = 0;
+        await tester.pumpWidget(app(
+          authOverride: realAuth,
+          localOwner: localOwner,
+          proofBuilder: (_) async {
+            proofs++;
+            return 'test-proof';
+          },
+        ));
+        final login = find.byKey(const Key('sharingSetupLogin'));
+        await pumpUntil(() => login.evaluate().isNotEmpty);
+        await tester.tap(login);
+
+        final confirm = find.byKey(Key(
+          existing ? 'sharingRecoveryConfirm' : 'sharingSetupConsent',
+        ));
+        await pumpUntil(() => confirm.evaluate().isNotEmpty);
+        if (!existing) {
+          await tester.tap(find.byType(CheckboxListTile));
+        }
+        bool canConfirm() =>
+            tester.widgetList<FilledButton>(confirm).firstOrNull?.onPressed != null;
+        await pumpUntil(canConfirm);
+
+        final release = Completer<void>();
+        Future<bool>? sync;
+        Future<void> startSync() async {
+          final entered = Completer<void>();
+          sync = SyncOperationAdmission.runPersonal(
+            () async {
+              SyncEngine.setRunningForTest(true);
+              entered.complete();
+              await release.future;
+              return true;
+            },
+            false,
+            openStore: () async => fence.store,
+          );
+          await Future.any([
+            entered.future,
+            sync!.then((_) => fail('sync admission ended before the test released it')),
+          ]);
+          expect(SyncOperationAdmission.hasOwner, isTrue);
+        }
+
+        Future<void> finishSync() async {
+          if (!release.isCompleted) release.complete();
+          try {
+            await sync;
+          } finally {
+            SyncEngine.setRunningForTest(false);
+          }
+        }
+
+        if (late) {
+          transitions.beforeApply = () async {
+            transitions.beforeApply = null;
+            await startSync();
+            if (unrelated) {
+              throw const AuthTransitionRequired(
+                ExternalAuthSession(usable: false),
+              );
+            }
+          };
+        } else {
+          await startSync();
+        }
+
+        final transferDialog = find.text('이 휴대폰으로 공유를 옮길까요?');
+        Future<void> pressConfirm() async {
+          await tester.tap(confirm);
+          await pumpUntil(
+            () => canConfirm() ||
+                transferDialog.evaluate().isNotEmpty ||
+                starts.isNotEmpty,
+          );
+        }
+
+        try {
+          await pressConfirm();
+          final guidance = find.text(
+            '동기화 중에는 공유를 시작할 수 없어요. 동기화가 끝난 뒤 다시 눌러 주세요.',
+          );
+          expect(guidance, unrelated ? findsNothing : findsOneWidget);
+          expect(
+            find.textContaining('공유 시작을 마치지 못했어요.'),
+            unrelated ? findsOneWidget : findsNothing,
+          );
+          if (late) {
+            expect(diagnostics.single['code'], 'AuthTransitionRequired');
+            expect(diagnostics.single['phase'], 'share_start_session');
+          }
+          expect(fence.protection.enters, 0);
+          expect(transitions.effects, 0);
+          expect(transitions.attempts, late ? 1 : 0);
+          expect(gate.registrations, 0);
+          expect(starts, isEmpty);
+          expect(proofs, 0);
+          expect(server.requests.where((r) => r.url.path.endsWith('/consent')), isEmpty);
+          final prefs = await SharedPreferences.getInstance();
+          if (!late) {
+            expect(prefs.getBool(AppPrefsKeys.sharingSelected), isNot(true));
+            await pressConfirm();
+            expect(guidance, findsOneWidget);
+            expect(transitions.attempts, 0);
+            expect(proofs, 0);
+            expect(server.requests.where((r) => r.url.path.endsWith('/consent')), isEmpty);
+          }
+
+          await finishSync();
+          expect(await sync, isTrue);
+          expect(SyncOperationAdmission.hasOwner, isFalse);
+          await pressConfirm();
+          expect(guidance, findsNothing);
+          expect(transitions.effects, 1, reason: '$diagnostics');
+          expect(fence.protection.enters, 1);
+          if (existing) {
+            expect(transferDialog, findsOneWidget);
+            expect(starts, isEmpty);
+            await tester.tap(find.text('취소'));
+            await _settle(tester);
+          } else {
+            expect(proofs, 1);
+            expect(starts, hasLength(1));
+          }
+        } finally {
+          await finishSync();
+          await tester.pumpWidget(Container());
+        }
+      });
+    });
+  }
 
   testWidgets('match confirms and consent starts sharing with scope', (
     tester,

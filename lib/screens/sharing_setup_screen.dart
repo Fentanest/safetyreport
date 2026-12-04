@@ -15,7 +15,8 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import '../community/auth/auth_commit_fence.dart'
+    show AuthFenceWait, AuthTransitionRequired;
 import '../community/community_store.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/gate/community_account_client.dart';
@@ -45,6 +46,8 @@ import '../services/standalone_auth_service.dart';
 import '../services/local_db_service.dart';
 import '../services/server_error_message.dart' show serverErrorMessage;
 import '../services/support_links.dart';
+import '../services/sync_engine.dart';
+import '../services/sync_operation_admission.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
@@ -1080,6 +1083,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   );
 
   static const _startFailed = '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
+  static const _syncBlocksStart =
+      '동기화 중에는 공유를 시작할 수 없어요. 동기화가 끝난 뒤 다시 눌러 주세요.';
+
+  bool get _syncOwnsAdmission =>
+      SyncEngine.isRunning && SyncOperationAdmission.hasOwner;
 
   String? _shareGateFailureCode(CommunityGate gate, {bool atStartGate = false}) {
     final state = gate.state;
@@ -1104,6 +1112,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     String stage,
     String? code, {
     String message = _startFailed,
+    bool showCode = true,
     Object? error,
     String? target,
   }) {
@@ -1119,7 +1128,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       error: error,
     );
     if (mounted && flow == _flowId) {
-      setState(() => _error = '$message ($safeCode)');
+      setState(() => _error = showCode ? '$message ($safeCode)' : message);
       unawaited(_evaluateRestart());
     }
   }
@@ -1283,6 +1292,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     var stage = 'share_start_session';
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
+      if (!mounted || flow != _flowId) return;
+      if (candidate != null && _syncOwnsAdmission) {
+        setState(() => _error = _syncBlocksStart);
+        return;
+      }
       final token = candidate == null
           ? await _auth.getAccessToken()
           : await _candidateCurrent(candidate)
@@ -1593,6 +1607,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         error: error,
       );
     } catch (error) {
+      final syncBlocked = stage == 'share_start_session' &&
+          candidate != null &&
+          error is AuthTransitionRequired &&
+          error.blockedByLocalAdmission &&
+          _syncOwnsAdmission;
       final code = switch (error) {
         AuthFenceWait(:final code) || V3Failure(:final code) => code,
         _ => null,
@@ -1608,7 +1627,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         flow,
         stage,
         gateCode ?? code,
-        message: message,
+        message: syncBlocked ? _syncBlocksStart : message,
+        showCode: !syncBlocked,
         error: error,
       );
     } finally {
