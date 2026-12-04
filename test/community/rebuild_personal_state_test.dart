@@ -218,6 +218,26 @@ void main() {
     expect(r.job!['last_error'], contains('rebuild_gaps_changed'));
   });
 
+  test('the storage contract and rebuild contract list every personal key', () {
+    final contract = File('contracts/storage-contract.json').readAsStringSync();
+    final rebuild = File('contracts/community-ingest/rebuild.md').readAsStringSync();
+    for (final key in [
+      PersonalRebuildState.generationKey,
+      PersonalRebuildState.activePrefix,
+      PersonalRebuildState.ackPrefix,
+      PersonalRebuildState.jobPrefix,
+      PersonalRebuildState.itemPrefix,
+      PersonalRebuildState.offeredPrefix,
+      PersonalRebuildState.exemptPrefix,
+      PersonalRebuildState.publishPrefix,
+      PersonalRebuildState.adoptedPrefix,
+    ]) {
+      expect(contract, contains('`$key'), reason: 'storage-contract.json 에 $key');
+    }
+    expect(rebuild, contains('rebuild_v2'));
+    expect(rebuild, contains('공유 lease tx → 개인 tx'));
+  });
+
   group('PersonalRebuildState', () {
     Future<Database> personal() => LocalDbService.db;
 
