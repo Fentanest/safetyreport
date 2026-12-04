@@ -1,4 +1,6 @@
 import '../services/app_platform_capabilities.dart';
+import '../community/attestation/attestation_issue.dart';
+import '../services/community_auth_service.dart';
 import '../community/sharing_restart_service.dart';
 import '../community/sharing_restart_state.dart';
 import '../community/sharing/sharing_status.dart';
@@ -87,6 +89,7 @@ class CommunityPanelData {
     this.receiptCheckAt,
     this.receiptWaitingCount = 0,
     this.serverProcessing = 0,
+    this.attestationIssue,
   });
 
   final bool clientMode;
@@ -138,6 +141,7 @@ class CommunityPanelData {
 
   /// 이미 보낸 신고 중 저장 확인을 기다리는 건수.
   final int receiptWaitingCount, serverProcessing;
+  final AttestationIssue? attestationIssue;
 }
 
 /// 화면 숨김·위젯 해제로 진행 중 조회를 끝내기 전에 멈췄다. 호스트가 조용히 무시한다.
@@ -198,6 +202,8 @@ Future<CommunityPanelData> loadCommunityPanelData({
   CommunityServerUploadClient? serverClient,
   SharingStatusService? sharing,
   bool Function()? isCancelled,
+  bool includeAttestationIssue = false,
+  CommunityUploader? uploaderForTest,
 }) async {
   void checkCancelled() {
     if (isCancelled?.call() == true) throw const PanelLoadCancelled();
@@ -229,11 +235,19 @@ Future<CommunityPanelData> loadCommunityPanelData({
     }
     final uploader = await read(
       UploadStep.panelBuildUploader,
-      () => buildDefaultUploader(gate: CommunityWiring.gateCheck(), sharing: sharing),
+      () async =>
+          uploaderForTest ??
+          await buildDefaultUploader(
+            gate: CommunityWiring.gateCheck(),
+            sharing: sharing,
+          ),
     );
     final UploadStatus status;
     try {
-      status = await uploader.uploadStatus(isCancelled: isCancelled);
+      status = await uploader.uploadStatus(
+        isCancelled: isCancelled,
+        includeAttestationIssue: includeAttestationIssue,
+      );
     } on NormalUploadBacklogCancelled {
       throw const PanelLoadCancelled();
     }
@@ -271,6 +285,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       receiptCheckAt: status.receiptCheckAt,
       receiptWaitingCount: status.receiptWaitingCount,
       serverProcessing: status.serverProcessing,
+      attestationIssue: status.attestationIssue,
     );
   } on PanelLoadCancelled {
     rethrow;
@@ -404,12 +419,14 @@ class CommunityUploadPanelHost extends StatefulWidget {
     this.cancellableLoader,
     this.recover,
     this.restart,
+    this.showAttestationIssue = false,
   });
 
   /// D274 공유 새로 시작. 비우면 제품 서비스([SharingRestartService.instance]). 시험이 넣는다.
   final SharingRestartService? restart;
 
   final CommunityServerUploadClient? serverClient;
+  final bool showAttestationIssue;
   final UploadPanelSharing sharing;
 
   /// 앱 안 회복. 비우면 제품 회복([CommunityAssembly.recoverInApp] — 앱의 게이트·공유 작업
@@ -456,6 +473,10 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   var _visible = false;
   var _tickerEnabled = false;
   AppLifecycleState? _lifecycle;
+  late final _attestationAuth = CommunityAuthService.instance.state;
+  late final _attestationGate = CommunityWiring.gate;
+  var _attestationRevision = 0;
+  var _loadedAttestationRevision = -1;
 
   SharingRestartService get _restart =>
       widget.restart ?? SharingRestartService.instance;
@@ -467,6 +488,11 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     WidgetsBinding.instance.addObserver(this);
     _restart.loadStartup();
     RawBackfillRuntime.changed.addListener(_onBackfillChanged);
+    if (widget.showAttestationIssue) {
+      AttestationIssueStore.addUploadViewListener(_onAttestationChanged);
+      _attestationAuth.addListener(_onAttestationChanged);
+      _attestationGate?.addListener(_onAttestationChanged);
+    }
     CommunityUploadController.instance.stateChanges.addListener(
       _onUploadStateChanged,
     );
@@ -476,6 +502,11 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     RawBackfillRuntime.changed.removeListener(_onBackfillChanged);
+    if (widget.showAttestationIssue) {
+      AttestationIssueStore.removeUploadViewListener(_onAttestationChanged);
+      _attestationAuth.removeListener(_onAttestationChanged);
+      _attestationGate?.removeListener(_onAttestationChanged);
+    }
     CommunityUploadController.instance.stateChanges.removeListener(
       _onUploadStateChanged,
     );
@@ -515,6 +546,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   /// 화면이 가려졌다: 예약 타이머를 멈추고 진행 중 조회에 취소 표시를 남긴다.
   void _hide() {
     _visible = false;
+    _attestationRevision++;
     _signalQueued = false;
     _refresh?.cancel();
     _refresh = null;
@@ -531,6 +563,12 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   /// 업로드 제어기 상태가 바뀌면 겹침 없이 갱신한다. 숨김 중에는 조회하지 않는다.
   void _onUploadStateChanged() {
     if (!mounted || !_visible) return;
+    _noteExternalChange();
+  }
+
+  void _onAttestationChanged() {
+    if (!mounted || !_visible) return;
+    setState(() => _attestationRevision++);
     _noteExternalChange();
   }
 
@@ -721,6 +759,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
         serverClient: widget.serverClient,
         sharing: _serviceForUploader,
         isCancelled: isCancelled,
+        includeAttestationIssue: widget.showAttestationIssue,
       );
     }
     return widget.loader(serverClient: widget.serverClient);
@@ -748,9 +787,13 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
       }
       released = Completer<void>();
       _activeRead = released.future;
+      final attestationRevision = _attestationRevision;
       final data = await _loadData(isCancelled: cancelled);
       if (cancelled()) return;
-      setState(() => _data = data);
+      setState(() {
+        _data = data;
+        _loadedAttestationRevision = attestationRevision;
+      });
       final delay = _nextRefreshDelay(data);
       if (delay != null) {
         _refresh = Timer(delay, () => unawaited(_reload()));
@@ -853,6 +896,10 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
           data: data,
           running: _running,
           notice: _notice,
+          attestationIssue: widget.showAttestationIssue &&
+                  _loadedAttestationRevision == _attestationRevision
+              ? data.attestationIssue
+              : null,
           onUploadNow: _uploadNow,
           onRetryRaw: () => unawaited(_retryRaw()),
           sharingEnabled: _sharing is UploadPanelSharingReady,
@@ -922,6 +969,7 @@ class CommunityUploadPanel extends StatelessWidget {
     required this.data,
     this.running = false,
     this.notice,
+    this.attestationIssue,
     this.onUploadNow,
     this.onReshare,
     this.onRetryRaw,
@@ -934,6 +982,7 @@ class CommunityUploadPanel extends StatelessWidget {
   final CommunityPanelData data;
   final bool running;
   final String? notice;
+  final AttestationIssue? attestationIssue;
   final VoidCallback? onUploadNow;
   final VoidCallback? onReshare;
   final VoidCallback? onRetryRaw;
@@ -1134,6 +1183,15 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     final uploading = _sending;
     final lines = <String>[];
+    final issue = attestationIssue;
+    if (issue != null) {
+      lines.add(issue.message);
+      if (!issue.retryable) {
+        lines.add('Play 스토어에서 설치한 앱인지 확인해 주세요.');
+      } else if (issue.reason != 'attestation_temporary') {
+        lines.add('잠시 뒤 다시 시도해 주세요.');
+      }
+    }
     if (uploading) lines.add('신고를 보내고 있어요');
     final waiting = '보내기 대기 ${data.pending}건';
     if (subtitle != waiting) lines.add(waiting);

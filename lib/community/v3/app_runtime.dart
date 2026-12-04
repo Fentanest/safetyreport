@@ -572,6 +572,7 @@ class V3AppRuntime {
       }
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
+    String? uploadIssueScope;
     try {
       final info = await provider.deviceInfo();
       Future<bool> current() async =>
@@ -711,6 +712,15 @@ class V3AppRuntime {
         }
         final environment = {'origin': api.origin, 'project': v3CloudProject};
         final localDataset = await store.localDatasetId();
+        if (context != null) {
+          uploadIssueScope = uploadAttestationIssueScope(
+            origin: api.origin,
+            authSession: authSession,
+            context: context,
+            localDataset: localDataset,
+            dbIncarnation: dbId.single['value'] as String,
+          );
+        }
         final scope = v3Hash({
           ...environment,
           'account': identity.owner,
@@ -758,6 +768,7 @@ class V3AppRuntime {
           reason: e.reason,
           retryable: e.retryable,
         ),
+        uploadScope: uploadIssueScope,
       );
       rethrow;
     } finally {

@@ -559,6 +559,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                             padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
                             child: CommunityUploadPanelHost(
                               sharing: UploadPanelSharing.installed(),
+                              showAttestationIssue: true,
                               loader:
                                   widget.communityPanelLoader ??
                                   loadCommunityPanelData,

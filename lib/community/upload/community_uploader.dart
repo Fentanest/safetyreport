@@ -1,4 +1,5 @@
 import '../lease_liveness.dart';
+import '../attestation/attestation_issue.dart';
 import '../gate/status_verification.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../v3/normal_due.dart';
@@ -11,6 +12,7 @@ import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart'
     show SyncAdmissionDenied, SyncAdmissionReason, SyncSqlParticipation;
 import '../v3/normal_backlog.dart';
+import '../v3/normal_observation.dart' show normalContributor;
 import '../gate/status_read_cache.dart';
 import '../gate/access_evidence.dart'
     show AccessEvidence, confirmedAccessDenial, unconfirmedAccessDenial;
@@ -230,10 +232,12 @@ class UploadStatus {
     this.controlUntil,
     this.controlReason,
     this.lastRequest,
+    this.attestationIssue,
   });
 
   /// False for historical v3 run totals: these are diagnostic event counts.
   final bool countsAreReports;
+  final AttestationIssue? attestationIssue;
 
   /// 대기+재시도 대기+전송 중.
   final int pending;
@@ -1221,7 +1225,10 @@ class CommunityUploader {
   }
 
   /// 지도 탭 패널용 상태.
-  Future<UploadStatus> uploadStatus({bool Function()? isCancelled}) async {
+  Future<UploadStatus> uploadStatus({
+    bool Function()? isCancelled,
+    bool includeAttestationIssue = false,
+  }) async {
     void checkCancelled() => NormalUploadBacklogCancelled.check(isCancelled);
     Future<T> read<T>(UploadStep phase, Future<T> Function() action) async {
       checkCancelled();
@@ -1344,10 +1351,10 @@ class CommunityUploader {
         }
       } catch (_) {}
     }
-    final owner = await read(
-      UploadStep.panelAccount, CommunityAuthService.instance.sessionUserId,
-    );
+    final auth = CommunityAuthService.instance;
+    final owner = await read(UploadStep.panelAccount, auth.sessionUserId);
     V3ActivePanelNumbers? v3;
+    AttestationIssue? attestationIssue;
     // Use the same local lane decision as the upload scheduler. The first run
     // may already have committed ACKs before it publishes an outcome.
     if (v3Active) {
@@ -1385,6 +1392,38 @@ class CommunityUploader {
       lastAckUnknown = lastAck == null && stored > 0;
       oldest = backlog.oldest;
       nextRetry = v3?.nextRetryAt;
+      if (includeAttestationIssue &&
+          backlog.pending > 0 &&
+          owner != null &&
+          normalContributor(owner) == fingerprint) {
+        final authSession = await auth.uploadAttestationSessionIdentity();
+        final scope = uploadAttestationIssueScope(
+          origin: supabaseUrl,
+          authSession: authSession,
+          context: ctx,
+          localDataset: local,
+          dbIncarnation: await store.meta('db_incarnation'),
+        );
+        if (scope != null) {
+          checkCancelled();
+          final issue = await AttestationIssueStore.loadForUpload(owner, scope);
+          if (issue != null &&
+              authSession == await auth.uploadAttestationSessionIdentity()) {
+            final currentContext = await store.activeContext();
+            if (currentContext != null &&
+                scope == uploadAttestationIssueScope(
+                  origin: supabaseUrl,
+                  authSession: authSession,
+                  context: currentContext,
+                  localDataset: await store.localDatasetId(),
+                  dbIncarnation: await store.meta('db_incarnation'),
+                )) {
+              attestationIssue = issue;
+            }
+          }
+        }
+        checkCancelled();
+      }
     }
     if (ctx != null) {
       // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
@@ -1460,6 +1499,7 @@ class CommunityUploader {
       controlUntil: controlUntil,
       controlReason: controlReason,
       lastRequest: lastRequest,
+      attestationIssue: attestationIssue,
     );
   }
 
