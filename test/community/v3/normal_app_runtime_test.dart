@@ -2540,7 +2540,7 @@ void main() {
           _ => 2,
         });
         expect(result.result, switch (hold) {
-          'none' => 'sent',
+          'none' => 'no_pending', // 빈 outcome 은 보낼 자료가 없던 실행이다
           'inherited' => 'more_pending',
           _ => 'blocked_gate',
         });

@@ -1948,6 +1948,10 @@ ORDER BY rl.source_report_id
               ? 'server_superseded'
               : outcome['acked'] == 0 && unconfirmed > 0
               ? 'ownership_unconfirmed'
+              // 보낸 것도 저장된 것도 없는 정상 종료는 '서버에 저장됨'(sent)이 아니라
+              // 보낼 자료가 없었던 것이다(no_pending).
+              : outcome['sent'] == 0 && outcome['acked'] == 0 && schemaRejected == 0
+              ? 'no_pending'
               : 'sent',
           madeV3Progress: advanced,
         );
