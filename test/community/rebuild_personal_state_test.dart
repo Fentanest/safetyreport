@@ -162,6 +162,24 @@ void main() {
     expect(engine.runs, isEmpty, reason: '수락은 새로 받지 않고 검증만 한다');
   });
 
+  test('a write without the exclusive lease is refused and leaves no personal row', () async {
+    // 다른 일꾼(전경/headless)이 개인 배타권을 쥐고 있다.
+    expect(
+      await store.acquireLease('personal_sync', 'other-worker', const Duration(minutes: 5)),
+      isTrue,
+    );
+    final r = make(store, _Engine());
+    await expectLater(r.acknowledgeGuide(), throwsStateError);
+    expect(await r.guideAcknowledged(), isFalse, reason: '쓰지 못한 확인을 확인했다고 보지 않는다');
+    final personal = await LocalDbService.db;
+    final rows = await personal.query('sync_meta', where: 'key GLOB ?', whereArgs: ['rebuild_v2:*']);
+    expect(rows, isEmpty);
+    await store.releaseLease('personal_sync', 'other-worker');
+    await r.acknowledgeGuide();
+    expect(await r.guideAcknowledged(), isTrue, reason: '확인 직후 새 객체에서도 유지된다');
+    expect(await make(store, _Engine()).guideAcknowledged(), isTrue);
+  });
+
   test('state never goes back to the shared tables', () async {
     final r = make(store, _Engine());
     await r.acknowledgeGuide();

@@ -17,6 +17,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
@@ -404,6 +406,140 @@ class CommunityRebuild extends ChangeNotifier {
         _ => '초기화를 마치지 못했어요. 가져온 자료는 그대로 두고 다시 시도할 수 있어요.',
       };
 
+  /// 구판이 공유 `community.db` 에 남긴 같은 범위의 run 을 개인 상태로 한 번 인계한다(이슈 152, 검토서 「구판 권위 이관」).
+  /// 개인 범위에 이미 run 이 있거나 이 범위를 이미 인계했으면 아무것도 하지 않는다. 공유에 근거가 없으면(이미 격리돼
+  /// 공유 DB 가 바뀐 구판) 추정으로 복구하지 않고 그대로 둔다 — 그때는 안내를 한 번 다시 보인다.
+  /// 읽기 오류와 쓰기 배타권 부재는 그대로 올린다("근거 없음"으로 바꾸지 않는다).
+  /// 확정 지점은 개인 tx 의 run·항목·확인·인계 식별자 commit 이다. 공유 구판 행은 지우지 않는다.
+  Future<void> _ensureAdopted() async {
+    final s = await _scope();
+    if ((s['generation']! as String).isNotEmpty) {
+      final key = _scopeKey(s);
+      final personal = await _personal;
+      if (await PersonalRebuildState.readLatestJob(personal, key) != null) return;
+    }
+    final dataset = await _localDatasetId();
+    final legacyJobs = await _store.db.rawQuery(
+      'SELECT * FROM rebuild_jobs WHERE required_version=? AND local_dataset_id=? AND source_account_namespace=? ORDER BY updated_at DESC LIMIT 1',
+      [s['required_version'], dataset, s['source_account_namespace']],
+    );
+    final legacyAck = await _store.meta(
+      '$communityRebuildGuideAckPrefix${s['required_version']}|$dataset|${s['source_account_namespace']}',
+    );
+    if (legacyJobs.isEmpty && legacyAck == null) return;
+    final legacy = legacyJobs.isEmpty
+        ? null
+        : Map<String, Object?>.from(legacyJobs.single);
+    // 읽기(공유)는 쓰기 전에 끝낸다: 순서는 공유 → 개인이다.
+    final runId = legacy?['run_id'] as String?;
+    final items = runId == null
+        ? const <Map<String, Object?>>[]
+        : await _store.db.query(
+            'rebuild_items',
+            where: 'run_id=?',
+            whereArgs: [runId],
+          );
+    final proofs = <String, Object?>{};
+    if (runId != null) {
+      for (final item in items.where((i) => i['state'] == 'fetched')) {
+        final id = item['source_report_id']! as String;
+        proofs[id] = await _store.meta(rebuildPersonalCommitKey(runId, id));
+      }
+    }
+    final offeredRaw = runId == null
+        ? null
+        : await _store.meta('rebuild_offered_gaps:$runId');
+    final active =
+        legacy != null &&
+        !RebuildStates.inactiveTerminal.contains(legacy['state']);
+    String? backupSha;
+    var backupOk = true;
+    if (active) {
+      final ref = legacy['backup_ref'] as String?;
+      if (legacy['backup_check'] == 'ok' && ref != null) {
+        backupOk = _backupOverride != null || await _validBackup(ref);
+        if (backupOk && _backupOverride == null) {
+          backupSha = sha256.convert(await File(ref).readAsBytes()).toString();
+        }
+      }
+      // 백업을 만들기 전에 끊긴 run(backup_ref 없음)은 수집 전이므로 최초 백업부터 잇는다.
+    }
+    await _writeAdmitted((tx) async {
+      final scope = await _scope(tx);
+      final key = _scopeKey(scope);
+      final adoptedKey = '${PersonalRebuildState.adoptedPrefix}${Uri.encodeComponent('$dataset|${scope['required_version']}|${scope['source_account_namespace']}')}';
+      if ((await tx.query('sync_meta', where: 'key=?', whereArgs: [adoptedKey]))
+          .isNotEmpty) {
+        return;
+      }
+      if (await PersonalRebuildState.readLatestJob(tx, key) != null) return;
+      if (legacy != null) {
+        final job = <String, Object?>{
+          'run_id': legacy['run_id'],
+          'required_version': legacy['required_version'],
+          'generation': scope['generation'],
+          'source_account_namespace': legacy['source_account_namespace'],
+          'state': legacy['state'],
+          'phase': legacy['phase'],
+          'confirmed_at': legacy['confirmed_at'],
+          'started_at': legacy['started_at'],
+          'updated_at': legacy['updated_at'],
+          'completed_at': legacy['completed_at'],
+          'list_complete': legacy['list_complete'],
+          'counts_json': legacy['counts_json'],
+          'backup_ref': legacy['backup_ref'],
+          'backup_check': legacy['backup_check'],
+          'last_error': legacy['last_error'],
+          'gaps_accepted_at': legacy['gaps_accepted_at'],
+          if (backupSha != null) 'backup_sha256': backupSha,
+          'adopted_from': dataset,
+        };
+        if (active && !backupOk) {
+          // 원 사전 백업을 확인하지 못하면 자동으로 잇지 않는다. 사유를 보이고 멈춘다.
+          job['state'] = RebuildStates.paused;
+          job['last_error'] = 'backup_missing_or_invalid';
+        }
+        for (final item in items) {
+          final id = item['source_report_id']! as String;
+          await PersonalRebuildState.registerItems(tx, runId!, [id]);
+          Object? proof;
+          final rawProof = proofs[id];
+          if (rawProof is String) {
+            final map = Map<String, Object?>.from(jsonDecode(rawProof) as Map)
+              ..remove('personal_db')
+              ..remove('local_dataset_id');
+            proof = {'run_id': runId, 'generation': scope['generation'], ...map};
+          }
+          await PersonalRebuildState.updateItem(tx, runId, id, (_) => {
+            'state': item['state'],
+            'attempts': item['attempts'],
+            'last_error': item['last_error'],
+            'last_list_label': item['last_list_label'],
+            'proof': proof,
+          });
+        }
+        if (offeredRaw != null) {
+          await PersonalRebuildState.replaceOfferedGaps(tx, runId!, [
+            for (final id in jsonDecode(offeredRaw) as List) '$id',
+          ]);
+        }
+        await PersonalRebuildState.insertJob(tx, key, job);
+      }
+      if (legacyAck != null) {
+        await PersonalRebuildState.acknowledge(tx, key, legacyAck);
+      }
+      await tx.insert('sync_meta', {
+        'key': adoptedKey,
+        'value': jsonEncode({
+          'source_dataset': dataset,
+          'run_id': runId,
+          'version': 1,
+          'adopted_at': isoUtc(DateTime.now()),
+        }),
+      });
+    });
+  }
+
   /// 개인 DB 상태 읽기(배타권 없이 가능). 쓰기는 [_write] 만 쓴다.
   Future<Database> get _personal => LocalDbService.db;
 
@@ -427,6 +563,7 @@ class CommunityRebuild extends ChangeNotifier {
   /// 이 범위 키의 안내를 사용자가 이미 확인했는가(2026-10-11 — 안내는 한 번, 다시 불러오기는 백그라운드).
   /// 확인 기록이 없더라도 이미 job 이 있으면(예전 화면에서 시작) 확인한 것으로 본다. 개인 상태만 읽는다.
   Future<bool> guideAcknowledged() async {
+    await _ensureAdopted();
     final s = await _scope();
     final key = _scopeKey(s);
     final personal = await _personal;
@@ -529,6 +666,7 @@ class CommunityRebuild extends ChangeNotifier {
   /// 완료 기준선을 적어, 첫 동기화로 신고가 생긴 뒤에도 다시 필요해지지 않는다(PC community_rebuild.required 와 같은 규칙).
   /// 읽기는 개인 상태만 쓴다. 기준선을 적는 일(쓰기)만 배타권 아래에서 하고, 배타권을 얻지 못하면 오류를 올린다.
   Future<bool> required() async {
+    await _ensureAdopted();
     final s = await _scope();
     final fresh = await _isFreshInstall();
     final personal = await _personal;
@@ -577,6 +715,7 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    if (!isExecuting) await _ensureAdopted();
     final revision = ++_viewRevision;
     final facts = await _personalDbFacts?.call();
     if (facts != null) _legacyReset = facts.legacyReset;
@@ -807,6 +946,7 @@ class CommunityRebuild extends ChangeNotifier {
           await _write((personal) async {
             await PersonalRebuildState.ensureGeneration(personal);
           });
+          await _ensureAdopted();
           _executionScope = await _scope();
           await load();
           if (RebuildStates.terminalOk.contains(state)) return true;
