@@ -14,11 +14,11 @@
 |---|---|---|---|---|
 | Neon | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 부총괄: 묶음의 원인 찾기·지시·검수·총괄 보고(D437). 어려운 작업은 직접 수정(D440). 기기 전용 세션 `neon-device`(D442) |
 | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
-| Sol | `codex/gpt-6.2-sol` | `full-access` | `high` | 구현 병렬(계약·데이터·보안·CI·통합) |
-| Astra | `codex/gpt-6.2-astra` | `full-access` | `high` | 계획 검토, 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
+| Sol(DeepSeek, 12-05~) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | (기본) | 구현 병렬(계약·데이터·보안·CI·통합) |
+| Astra(Neon 계획 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토, 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
 | Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사(D438). 한도 초과가 확인되면 Flash로 다시 부른다 |
 | Flash | `antigravity/gemini-3.8-flash-high` | `full-access` | (없음) | Hydrogen 한도 초과 때 조사 |
-| Terra | `codex/gpt-6.1-terra` | `full-access` | `high` | Hydrogen·Flash가 모두 한도 초과일 때만 조사 대체 |
+| Terra(Hydrogen, 12-05~) | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | Hydrogen·Flash가 모두 한도 초과일 때만 조사 대체 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442) |
 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
 
@@ -37,7 +37,7 @@
 총괄 Claude가 Paseo 에이전트로 실행 중이어야 한다(`PASEO_AGENT_ID`가 있고 `mcp__paseo__*` 도구가 보인다). 아니면 바깥에서 사용자의 Paseo 세션을 조작하지 말고 Paseo 안에서 Claude를 다시 열어 달라고 요청한다. 도구 문법의 정본은 Paseo 도구 설명과 `paseo --help`다.
 
 1. **작업 공간.** 총괄이 worktree를 만든 뒤(`git worktree add`) `create_workspace(isolation="local", path=<worktree 절대경로>, projectId=<총괄 작업 공간의 projectId>, title=<작업>)`로 등록하고 `workspaceId`를 받는다. `projectId`는 `list_workspaces`에서 총괄 cwd(`~/projects/safetyreport`) 행의 값을 쓴다. **빼면 Paseo가 worktree마다 새 프로젝트를 만들어 사이드바에 safetyreport 밖의 항목으로 뜬다.** 이미 등록된 경로는 `list_workspaces`로 찾아 다시 쓴다. Paseo가 브랜치·worktree를 만드는 방식(`isolation="worktree"`)은 쓰지 않는다.
-2. **기동.** `create_agent(title="sol-<작업>", provider="codex/gpt-6.2-sol", settings={modeId:"full-access", thinkingOptionId:"high"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
+2. **기동.** `create_agent(title="sol-<작업>", provider="opencode/opencode-go/deepseek-v4.1-flash", settings={modeId:"build"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
 3. **대기.** `notifyOnFinish` 알림(완료·오류·권한 요청)을 받고, 아래 「완료 감시·알람」의 백그라운드 감시도 함께 건다. 필요할 때 `get_agent_status`·`get_agent_activity`로 상태와 마지막 응답을 본다. 셸에서는 `paseo ls -a -g`·`paseo inspect <id>`·`paseo logs <id>`를 쓸 수 있다.
 4. **후속.** 같은 작업의 후속 지시는 같은 `agentId`에 `send_agent_prompt`로 보내 세션을 잇는다. 다른 작업·다른 worktree는 새 에이전트로 띄운다.
 5. **정리.** 결과를 회수해 보고한 뒤 **자기가 만든 에이전트만** 바로 `archive_agent`로 정리한다. 이어서 그 일에 쓴 작업 공간을 `archive_workspace`로 정리해 사이드바에서 뺀다(D451). 응답의 `archivedAgentIds`가 비어 있거나 정리한 에이전트뿐인지, `removedDirectory`가 `false`인지 본다. 작업 공간 정리는 폴더를 지우지 않으므로 worktree는 합쳐졌고 남길 파일이 없음을 확인한 뒤 `git worktree remove`로 따로 지운다. 아직 쓰는 에이전트가 있는 작업 공간(총괄·결정 담당처럼 홈 폴더를 함께 쓰는 것 포함)과 남이 만든 작업 공간은 정리하지 않는다. 다른 에이전트·Paseo daemon은 건드리지 않는다.

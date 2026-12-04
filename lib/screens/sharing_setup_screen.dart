@@ -53,6 +53,7 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../widgets/sharing_restart_notice.dart';
+import '../widgets/writer_reconnect_notice.dart' show confirmWriterTakeover;
 import 'sharing_reconfirmation_view.dart';
 import 'sharing_account_change_view.dart';
 import 'settings_screen.dart';
@@ -77,6 +78,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.openOfficialLogin,
     this.openNormalSharing = false,
     this.restart,
+    this.openSettings,
   });
 
   static Future<void> open(BuildContext context, {WidgetBuilder? builder}) =>
@@ -89,6 +91,10 @@ class SharingSetupScreen extends StatefulWidget {
   final VoidCallback? openOfficialLogin;
   final bool openNormalSharing;
   final SharingRestartService? restart;
+
+  /// 진행 화면의 [로그인하기]·[설정 열기]가 기존 설정 화면을 여는 길. 시험 주입용.
+  final Future<void> Function(BuildContext context, {required bool relogin})?
+  openSettings;
   final CommunityGate? gate;
   final CommunityAuthService? auth;
   final DirectKakaoOwner? localOwner;
@@ -1213,7 +1219,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (_registrationConflict(gate)) {
         await _readBindingAfterRegistrationConflict(flow);
       } else {
-        setState(() => _error = gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        // 서버가 요청을 받은 뒤(ambiguousAfterSend)에는 gate.notice가 비어 있어도
+        // 「못했어요」로 말하지 않는다. 결과 종류로 문구를 정한다.
+        setState(
+          () => _error = outcome == TakeoverOutcome.ambiguousAfterSend
+              ? takeoverCheckingMessage
+              : gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+        );
       }
     }
     return taken;
@@ -2016,40 +2028,145 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     );
   }
 
+  /// 단계별 제목·설명. 값은 영속 진행 상태에서만 읽는다. 전체 건수(분모)는
+  /// 지금 모델에 검증된 값이 없어 보이지 않고 「알 수 없어요」로 말한다.
+  (String, String) _progressWords(ShareUploadProgress p) {
+    final n = p.checkedReports;
+    final k = p.pendingReports;
+    final waitReason = p.waitReason;
+    if (p.phase == ShareUploadPhase.complete && k == 0) {
+      return ('공유를 마쳤어요', '확인한 $n건을 모두 보냈어요. 새 신고는 동기화할 때 자동으로 이어져요.');
+    }
+    if (waitReason != null &&
+        (p.phase == ShareUploadPhase.paused ||
+            p.phase == ShareUploadPhase.blocked ||
+            p.phase == ShareUploadPhase.waiting)) {
+      return switch (waitReason) {
+        ShareUploadWaitReason.userPaused => (
+          '잠시 멈춰 있어요',
+          '직접 멈춘 상태예요. 확인한 $n건, 남은 전송 $k건은 그대로 있어요.',
+        ),
+        ShareUploadWaitReason.otherSyncRunning => (
+          '다른 작업이 끝나길 기다려요',
+          '동기화가 끝나면 자동으로 이어서 해요.',
+        ),
+        ShareUploadWaitReason.officialRateLimited => (
+          '잠시 기다리고 있어요',
+          '안전신문고가 요청을 일시적으로 받지 않아요. 시간이 지나면 자동으로 이어서 해요.',
+        ),
+        ShareUploadWaitReason.networkUnavailable => (
+          '인터넷이 연결되면 이어서 해요',
+          '연결이 돌아오면 자동으로 이어져요.',
+        ),
+        ShareUploadWaitReason.authenticationRequired => (
+          '다시 확인이 필요해요',
+          '로그인을 다시 해 주세요.',
+        ),
+        ShareUploadWaitReason.connectionRequired => (
+          '다시 확인이 필요해요',
+          '이 휴대폰에서 다시 연결해 주세요.',
+        ),
+        ShareUploadWaitReason.consentRequired => (
+          '다시 확인이 필요해요',
+          '공유 동의를 다시 확인해 주세요.',
+        ),
+        ShareUploadWaitReason.sharingNotSelected => (
+          '공유가 꺼져 있어요',
+          '공유를 켜면 이어서 해요.',
+        ),
+        ShareUploadWaitReason.scopeChanged => (
+          '공유 대상이 바뀌었어요',
+          '계정이나 설정이 바뀌어 처음부터 다시 확인해야 해요.',
+        ),
+        ShareUploadWaitReason.storageUnavailable => (
+          '저장 공간을 읽지 못했어요',
+          '휴대폰 저장 공간을 확인한 뒤 앱을 다시 열어 주세요.',
+        ),
+        // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소 오류와 구분).
+        ShareUploadWaitReason.historicalEvidenceUnconfirmed => (
+          '예전 전송 기록을 확인하는 중이에요',
+          '확인이 끝나기 전에는 완료로 세지 않아요. 끝나면 자동으로 이어서 해요.',
+        ),
+      };
+    }
+    if (p.phase == ShareUploadPhase.blocked) {
+      return ('잠시 멈췄어요', '앱을 열면 자동으로 이어서 해요.');
+    }
+    if (p.collectionComplete && k > 0) {
+      // 저장 확인 중은 서버가 이미 받았다는 영수증 근거가 있을 때만 쓴다.
+      if (p.serverProcessingReports == k) {
+        return (
+          '저장됐는지 확인하고 있어요',
+          '보낸 신고가 서버에 저장됐는지 확인하는 중이에요. 잠시 걸릴 수 있어요.',
+        );
+      }
+      return ('신고 확인은 끝났어요', '$k건을 차례로 보내고 있어요. 다 보내면 지도에 보여요.');
+    }
+    if (p.phase == ShareUploadPhase.queued) {
+      return ('곧 시작해요', '신고 확인을 준비하고 있어요.');
+    }
+    return ('신고를 확인하고 있어요', '지금까지 $n건을 확인했어요. 전체가 몇 건인지는 아직 알 수 없어요.');
+  }
+
+  /// 멈춤 사유에 맞는 기존 화면으로 가는 버튼. 새 화면은 만들지 않는다.
+  /// 동의 확인(consentRequired)은 따로 열 화면이 없어 버튼을 두지 않는다.
+  (String, Future<void> Function())? _progressAction(ShareUploadProgress p) {
+    if (p.phase != ShareUploadPhase.paused &&
+        p.phase != ShareUploadPhase.blocked &&
+        p.phase != ShareUploadPhase.waiting) {
+      return null;
+    }
+    Future<void> settings(bool relogin) async {
+      final open = widget.openSettings;
+      if (open != null) return open(context, relogin: relogin);
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => SettingsScreen(openReloginOnStart: relogin),
+        ),
+      );
+    }
+
+    return switch (p.waitReason) {
+      ShareUploadWaitReason.authenticationRequired => (
+        '로그인하기',
+        () => settings(true),
+      ),
+      ShareUploadWaitReason.scopeChanged => (
+        '설정 열기',
+        () => settings(false),
+      ),
+      ShareUploadWaitReason.connectionRequired => (
+        '다시 연결하기',
+        () async {
+          await confirmWriterTakeover(context, _gate);
+        },
+      ),
+      _ => null,
+    };
+  }
+
   Widget _buildProgress() {
     final progress = _progress;
+    final words = progress == null ? null : _progressWords(progress);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const Text(
-          '공유하고 있어요.',
-          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.5),
+        Text(
+          words?.$1 ?? '진행 상태를 불러오는 중이에요',
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, height: 1.5),
         ),
         const SizedBox(height: 12),
         if (progress != null) ...[
+          Text(
+            words!.$2,
+            style: const TextStyle(fontSize: 13, height: 1.5),
+          ),
+          const SizedBox(height: 8),
           Text(
             '신고 확인 ${progress.checkedReports}건 / '
             '전송 완료 ${progress.completedReports}건 / '
             '전송 대기 ${progress.pendingReports}건',
             style: const TextStyle(fontSize: 13, height: 1.6),
-          ),
-          const SizedBox(height: 8),
-          if (progress.phase == ShareUploadPhase.blocked)
-            Text(
-              switch (progress.waitReason) {
-                ShareUploadWaitReason.userPaused => '일시 멈춤 중이에요.',
-                // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소
-                // 오류와 구분). 기록을 정리한 뒤 자동으로 이어서 해요.
-                ShareUploadWaitReason.historicalEvidenceUnconfirmed =>
-                  '예전 기록을 확인하지 못해 완료로 보지 않고 있어요. 저장 기록을 정리한 뒤 자동으로 이어서 해요.',
-                _ => '잠시 멈췄어요. 앱을 열면 자동으로 이어서 해요.',
-              },
-              style: const TextStyle(fontSize: 12, height: 1.5),
-            ),
-        ] else ...[
-          const Text(
-            '진행 상태를 불러오는 중...',
-            style: TextStyle(fontSize: 13, height: 1.5),
           ),
         ],
         const SizedBox(height: 8),
@@ -2058,6 +2175,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           style: TextStyle(fontSize: 12, height: 1.5),
         ),
         const SizedBox(height: 16),
+        if (progress != null && _progressAction(progress) != null) ...[
+          OutlinedButton(
+            key: const Key('sharingProgressAction'),
+            onPressed: _progressAction(progress)!.$2,
+            child: Text(_progressAction(progress)!.$1),
+          ),
+          const SizedBox(height: 8),
+        ],
         FilledButton.icon(
           key: const Key('sharingSetupOpenMap'),
           onPressed: _openCommunityMap,

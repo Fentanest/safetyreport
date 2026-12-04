@@ -1243,9 +1243,18 @@ class _CommunityOnboardingScreenState extends State<CommunityOnboardingScreen> {
               onPressed: gate.takingOver
                   ? null
                   : () async {
-                      if (await confirmWriterTakeover(context, gate) == false &&
+                      TakeoverOutcome? outcome;
+                      if (await confirmWriterTakeover(
+                                context,
+                                gate,
+                                onOutcome: (value) => outcome = value,
+                              ) ==
+                              false &&
                           context.mounted) {
-                        final notice = gate.notice;
+                        final notice = outcome ==
+                                TakeoverOutcome.ambiguousAfterSend
+                            ? takeoverCheckingMessage
+                            : gate.notice;
                         if (notice != null) {
                           showSrSnack(
                             context,

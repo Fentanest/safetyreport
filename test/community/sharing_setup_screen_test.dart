@@ -56,6 +56,7 @@ class _FakeGate extends CommunityGate {
   int registrations = 0;
   int proofCalls = 0;
   bool _conflict = false;
+  TakeoverOutcome? forcedOutcome;
 
   @override
   WriterConflict? get writerConflict => _conflict
@@ -80,6 +81,7 @@ class _FakeGate extends CommunityGate {
     expect(otherPhoneSharing, isTrue);
     proofCalls++;
     await onBeforeSend?.call(null);
+    if (forcedOutcome != null) return forcedOutcome!;
     registrations++;
     thisPhoneSharing = true;
     otherPhoneSharing = false;
@@ -268,6 +270,7 @@ void main() {
     CommunityAuthService? authOverride,
     DirectKakaoOwner? localOwner,
     Future<String> Function(CommunityPolicy)? proofBuilder,
+    Future<void> Function(BuildContext, {required bool relogin})? openSettings,
   }) {
     return MultiProvider(
       providers: [
@@ -301,6 +304,7 @@ void main() {
                   return progressFor?.call(scope) ?? _progress(scope);
                 }
               : null,
+          openSettings: openSettings,
           dbOwner: dbOwner ?? () async => '12345',
           officialUsername: officialUsername ?? 'user1',
           localDatasetId: () async => 'local-test',
@@ -689,6 +693,37 @@ void main() {
     });
   }
 
+  for (final (outcome, expectChecking) in [
+    (TakeoverOutcome.ambiguousAfterSend, true),
+    (TakeoverOutcome.rejectedBeforeCommit, false),
+  ]) {
+    testWidgets('takeover $outcome with an empty notice is worded by outcome', (
+      tester,
+    ) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      server.statusFn = statusJson;
+      gate.otherPhoneSharing = true;
+      gate.forcedOutcome = outcome;
+      await tester.pumpWidget(app());
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
+      await _settle(tester);
+      await tester.tap(find.text('옮기기'));
+      await _settle(tester);
+      expect(gate.notice, isNull);
+      expect(
+        find.text(takeoverCheckingMessage),
+        expectChecking ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('다시 연결하지 못했어요'),
+        expectChecking ? findsNothing : findsOneWidget,
+      );
+      expect(starts, isEmpty);
+      await tester.pumpWidget(Container());
+    });
+  }
+
   testWidgets('consent works through the gate account client fallback', (
     tester,
   ) async {
@@ -780,7 +815,8 @@ void main() {
     await _settle(tester);
     await tester.tap(find.text('최종 동의하고 공유 시작'));
     await _settle(tester);
-    expect(find.text('공유하고 있어요.'), findsNothing);
+    expect(find.text('신고를 확인하고 있어요'), findsNothing);
+    expect(find.textContaining('신고 확인 '), findsNothing);
     expectStartFailure('share_job_not_started');
   });
 
@@ -822,9 +858,162 @@ void main() {
       ),
     );
     await _settle(tester);
-    expect(find.textContaining('예전 기록을 확인하지 못해'), findsOneWidget);
+    expect(find.text('예전 전송 기록을 확인하는 중이에요'), findsOneWidget);
+    expect(find.textContaining('완료로 세지 않아요'), findsOneWidget);
+    expect(find.text('공유를 마쳤어요'), findsNothing);
     expect(find.textContaining('신고 확인 10건'), findsOneWidget);
     expect(find.text('전송 완료'), findsNothing);
+  });
+
+  for (final c in <(String, ShareUploadProgress Function(ShareUploadScope), List<String>, List<String>)>[
+    (
+      'collection done, one report left to send',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.confirming,
+        checkedReports: 120,
+        completedReports: 119,
+        pendingReports: 1,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['신고 확인은 끝났어요', '1건을 차례로 보내고 있어요'],
+      ['공유를 마쳤어요', '저장됐는지 확인하고 있어요'],
+    ),
+    (
+      'server is processing every remaining report',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.confirming,
+        checkedReports: 120,
+        completedReports: 119,
+        pendingReports: 1,
+        serverProcessingReports: 1,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['저장됐는지 확인하고 있어요'],
+      ['공유를 마쳤어요', '신고 확인은 끝났어요'],
+    ),
+    (
+      'collecting with an unknown total',
+      _progress,
+      ['신고를 확인하고 있어요', '전체가 몇 건인지는 아직 알 수 없어요', '지금까지 10건을 확인했어요'],
+      ['공유를 마쳤어요'],
+    ),
+    (
+      'paused by the user keeps its reason',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.paused,
+        checkedReports: 40,
+        completedReports: 10,
+        pendingReports: 30,
+        collectionComplete: false,
+        updatedAt: DateTime.utc(2026, 11, 14),
+        waitReason: ShareUploadWaitReason.userPaused,
+      ),
+      ['잠시 멈춰 있어요', '확인한 40건, 남은 전송 30건은 그대로 있어요'],
+      ['공유를 마쳤어요', '다시 시작'],
+    ),
+    (
+      'complete',
+      (scope) => ShareUploadProgress(
+        scope: scope,
+        phase: ShareUploadPhase.complete,
+        checkedReports: 12,
+        completedReports: 12,
+        pendingReports: 0,
+        collectionComplete: true,
+        updatedAt: DateTime.utc(2026, 11, 14),
+      ),
+      ['공유를 마쳤어요', '확인한 12건을 모두 보냈어요'],
+      ['저장됐는지 확인하고 있어요'],
+    ),
+  ]) {
+    testWidgets('progress wording: ${c.$1}', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      await tester.pumpWidget(app(progressFor: c.$2));
+      await _settle(tester);
+      for (final shown in c.$3) {
+        expect(find.textContaining(shown), findsOneWidget, reason: shown);
+      }
+      for (final hidden in c.$4) {
+        expect(find.textContaining(hidden), findsNothing, reason: hidden);
+      }
+      await tester.pumpWidget(Container());
+    });
+  }
+
+  for (final (reason, label, relogin) in <(ShareUploadWaitReason, String?, bool?)>[
+    (ShareUploadWaitReason.authenticationRequired, '로그인하기', true),
+    (ShareUploadWaitReason.scopeChanged, '설정 열기', false),
+    (ShareUploadWaitReason.connectionRequired, '다시 연결하기', null),
+    (ShareUploadWaitReason.consentRequired, null, null),
+    (ShareUploadWaitReason.networkUnavailable, null, null),
+  ]) {
+    testWidgets('progress action for ${reason.name}', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      final opened = <bool>[];
+      await tester.pumpWidget(
+        app(
+          openSettings: (context, {required relogin}) async =>
+              opened.add(relogin),
+          progressFor: (scope) => ShareUploadProgress(
+            scope: scope,
+            phase: ShareUploadPhase.paused,
+            checkedReports: 5,
+            completedReports: 1,
+            pendingReports: 4,
+            collectionComplete: false,
+            updatedAt: DateTime.utc(2026, 11, 14),
+            waitReason: reason,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final action = find.byKey(const Key('sharingProgressAction'));
+      if (label == null) {
+        expect(action, findsNothing);
+      } else {
+        expect(find.descendant(of: action, matching: find.text(label)), findsOneWidget);
+        if (relogin != null) {
+          await tester.tap(action);
+          await _settle(tester);
+          expect(opened, [relogin]);
+        }
+      }
+      expect(find.byKey(const Key('sharingSetupOpenMap')), findsOneWidget);
+      await tester.pumpWidget(Container());
+    });
+  }
+
+  testWidgets('server processing less than K still reads as sending', (tester) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.confirming,
+          checkedReports: 10,
+          completedReports: 7,
+          pendingReports: 3,
+          serverProcessingReports: 1,
+          collectionComplete: true,
+          updatedAt: DateTime.utc(2026, 11, 14),
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.text('신고 확인은 끝났어요'), findsOneWidget);
+    expect(find.text('저장됐는지 확인하고 있어요'), findsNothing);
+    await tester.pumpWidget(Container());
   });
 
   testWidgets('already sharing opens progress directly', (tester) async {
