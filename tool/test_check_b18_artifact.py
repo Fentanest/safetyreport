@@ -10,7 +10,10 @@ import tempfile
 import unittest
 import zipfile
 
-import check_b18_artifact as gate
+if __package__:
+    from . import check_b18_artifact as gate
+else:
+    import check_b18_artifact as gate
 
 
 class ArtifactTest(unittest.TestCase):
@@ -80,6 +83,7 @@ class ArtifactTest(unittest.TestCase):
                 for kind, member, content in (
                     ('Dart AOT', dart, gate.DART_MARKER),
                     ('DEX', dex, gate.NATIVE_MARKERS[0]),
+                    ('DEX', dex, b'B18Harness'),
                     ('Manifest', manifest, contaminated_manifest),
                     ('asset', asset, gate.DART_MARKER),
                 ):
@@ -141,7 +145,7 @@ class ArtifactTest(unittest.TestCase):
         )
         entries = {
             'classes.dex': b' '.join(gate.NATIVE_MARKERS),
-            'assets/flutter_assets/kernel_blob.bin': gate.DART_MARKER,
+            'assets/flutter_assets/kernel_blob.bin': b' '.join((gate.DART_MARKER, gate.DART_STAGE_TWO_MARKER)),
         }
         for application, permissions, failure in (
             (launcher, '', None),
@@ -158,6 +162,15 @@ class ArtifactTest(unittest.TestCase):
                         gate.inspect(apk, fixture=True)
                 else:
                     self.assertEqual(gate.inspect(apk, fixture=True), hashlib.sha256(apk.read_bytes()).hexdigest())
+                    for name, data in (
+                        ('classes.dex', b' '.join(m for m in gate.NATIVE_MARKERS if m != b'SR_B18_CUT')),
+                        ('assets/flutter_assets/kernel_blob.bin', gate.DART_MARKER),
+                    ):
+                        incomplete = self.artifact('incomplete.apk', entries | {
+                            'AndroidManifest.xml': manifest, name: data,
+                        })
+                        with self.assertRaisesRegex(ValueError, 'stage-two marker is absent'):
+                            gate.inspect(incomplete, fixture=True)
 
 
 if __name__ == '__main__':

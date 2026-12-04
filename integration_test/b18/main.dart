@@ -22,6 +22,7 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/app_exit_cleanup_overlay.dart';
 import 'package:safetyreport/widgets/sr_snack_bar.dart';
 
+import 'p2_cases.dart';
 import 'supplement_fixture.dart';
 
 const _marker = 'SR_B18_DART_V1';
@@ -39,11 +40,14 @@ Future<void> main() async {
   }
   try {
     await BundledSqlite.initialize();
-    LocalDbService.currentKakaoId = () async => '910001';
-    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
-    final fixtures = await B18Cases.open();
-    runApp(B18App(fixtures: fixtures));
-    _record('offline fixture ready');
+    final coldCase = await b18ColdCase();
+    runApp(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: B18StageTwo(coldCase: coldCase, openStageOne: _openStageOne),
+      ),
+    );
+    _record('B18 menu ready');
   } catch (error) {
     _record('fixture startup failed: ${error.runtimeType}');
     runApp(
@@ -53,6 +57,14 @@ Future<void> main() async {
     );
     rethrow;
   }
+}
+
+Future<void> _openStageOne() async {
+  LocalDbService.currentKakaoId = () async => '910001';
+  await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+  final fixtures = await B18Cases.open();
+  runApp(B18App(fixtures: fixtures));
+  _record('offline fixture ready');
 }
 
 class _FixtureProvider extends ReportProvider {

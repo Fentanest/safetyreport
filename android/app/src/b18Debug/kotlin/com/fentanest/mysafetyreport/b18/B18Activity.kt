@@ -17,15 +17,31 @@ class B18Activity : AppExitActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         check(packageName == "com.fentanest.mysafetyreport.b18gate")
+        val harness = B18Harness(applicationContext)
         super.configureFlutterEngine(flutterEngine)
         Log.i("SR_B18", "${B18StorageVariant.marker()} ${B18AttestationVariant.marker()}")
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
         MethodChannel(messenger, "com.fentanest.mysafetyreport/b18_fixture")
             .setMethodCallHandler { call, result ->
-                when (call.method) {
-                    "syncStartRequests" -> result.success(syncStartRequests)
-                    else -> result.notImplemented()
+                try {
+                    when (call.method) {
+                        "syncStartRequests" -> result.success(syncStartRequests)
+                        "stageTwoStatus" -> result.success(harness.status())
+                        "stageTwoPrepare" -> {
+                            harness.prepare(requireNotNull(call.argument<String>("caseId")))
+                            result.success(null)
+                        }
+                        "stageTwoArm" -> {
+                            harness.arm()
+                            result.success(null)
+                        }
+                        "stageTwoGenesisPermit" -> result.success(B18StorageVariant.genesisPermitted(applicationContext))
+                        else -> result.notImplemented()
+                    }
+                } catch (failure: Exception) {
+                    Log.e("SR_B18", "B18 fixture ${call.method} failed", failure)
+                    result.error("b18_fixture_failure", failure.message, null)
                 }
             }
         // The test application's Manifest has no services. Observe requests at

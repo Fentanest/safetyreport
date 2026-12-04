@@ -17,8 +17,17 @@ B18_PACKAGE = 'com.fentanest.mysafetyreport.b18gate'
 PRODUCT_PACKAGE = 'com.fentanest.mysafetyreport'
 B18_ACTIVITY = 'com.fentanest.mysafetyreport.b18.B18Activity'
 DART_MARKER = b'SR_B18_DART_V1'
-NATIVE_MARKERS = (b'SR_B18_STORAGE_VARIANT_V1', b'SR_B18_ATTESTATION_VARIANT_V1')
-MARKERS = (b'SR_B18_', b'b18gate', b'b18_fixture', b'B18Activity', b'B18StorageVariant', b'B18AttestationVariant')
+DART_STAGE_TWO_MARKER = b'SR_B18_P2_DART_V1'
+NATIVE_MARKERS = (
+    b'SR_B18_STORAGE_VARIANT_V1', b'SR_B18_ATTESTATION_VARIANT_V1',
+    b'SR_B18_ARM', b'SR_B18_CUT', b'SR_B18_STEP', b'SR_B18_FOREIGN ',
+    b'SR_B18_FOREIGN_TARGET_V1', b'SR_B18_LEGACY_ORIGINAL_V1',
+)
+MARKERS = (
+    b'SR_B18_', b'b18gate', b'b18_fixture', b'b18_harness', b'B18Activity',
+    b'B18StorageVariant', b'B18AttestationVariant', b'B18Harness', b'B18StageTwo',
+    b'stageTwoStatus', b'stageTwoPrepare', b'stageTwoArm', b'stageTwoGenesisPermit',
+)
 
 
 def sdk_aapt2():
@@ -119,11 +128,14 @@ def inspect(path, *, fixture=False, expected=None):
                 raise ValueError('expected manifest, DEX and release AOT inputs')
             kernels = [name for name in names if name.endswith('/kernel_blob.bin')]
             if fixture:
-                if not any(DART_MARKER in archive.read(name) for name in kernels + aot):
-                    raise ValueError('B18 Dart entry is absent')
+                if not any(
+                    DART_MARKER in data and DART_STAGE_TWO_MARKER in data
+                    for data in (archive.read(name) for name in kernels + aot)
+                ):
+                    raise ValueError('B18 Dart entry or stage-two marker is absent')
                 bytecode = b''.join(archive.read(name) for name in dex)
                 if not all(marker in bytecode for marker in NATIVE_MARKERS):
-                    raise ValueError('B18 library variant is absent')
+                    raise ValueError('B18 library variant or stage-two marker is absent')
             else:
                 for kind, members in (
                     ('Dart AOT', aot), ('DEX', dex),
