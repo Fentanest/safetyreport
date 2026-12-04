@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
@@ -20,7 +21,10 @@ import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_map_overlays.dart';
@@ -1436,6 +1440,72 @@ void main() {
     expect(unavailable, findsOneWidget);
     expect(find.text('공유 중'), findsNothing);
   });
+
+  for (final fixture in ['E1 active XML and backup', 'E2 active backup only']) {
+    testWidgets('$fixture stops checking after the startup reread fails', (tester) async {
+      const channel = MethodChannel('com.fentanest.app_file_storage/files');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final dir = Directory.systemTemp.createTempSync('map-sharing-startup-');
+      final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+      final gate = CommunityGate(
+        auth: auth,
+        appMode: () => 'standalone',
+        configStatus: () => 'ok',
+        sharingStartup: SharingStartupPhase.preparing,
+      );
+      CommunityAssembly.resetForTest();
+      addTearDown(() {
+        CommunityAssembly.resetForTest();
+        messenger.setMockMethodCallHandler(channel, null);
+        gate.dispose();
+        dir.deleteSync(recursive: true);
+      });
+      final calls = <String>[];
+      final phases = <SharingStartupPhase?>[];
+      gate.addListener(() => phases.add(gate.sharingStartup));
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call.method);
+        if (call.method == 'transferFenceCommunity') return null;
+        expect(call.method, 'transferEvidence');
+        // Both device fixtures return this refusal before any move.
+        throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+      });
+      final h = _Harness(mode: AppMode.standalone);
+      await h.pump(tester, communityGate: gate, empty: true);
+      final checking = find.text('이 휴대폰의 공유 상태를 확인하고 있어요.');
+      final setup = find.text('공유 설정으로 이동');
+      expect(checking, findsOneWidget);
+      expect(setup, findsNothing);
+      await tester.runAsync(() async {
+        await CommunityAssembly.startForeground(
+          gate: gate,
+          runTransfer: (waiting) => TransferIntakeRunner(
+            channel: channel,
+            android: true,
+            restartRequests: SharingRestartRequestStore(noBackupRoot: dir.path),
+            onWorkerWait: waiting,
+          ).run(),
+          open: () async => fail('a refused intake cannot open shared storage'),
+          startSharingWork: () async => fail('a refused intake cannot start sharing'),
+        );
+      });
+      await h.settle(tester);
+      expect(phases, contains(SharingStartupPhase.changedFamily));
+      expect(checking, findsNothing);
+      expect(find.text('이 휴대폰의 공유 준비를 마치지 못했어요.'), findsOneWidget);
+      expect(gate.retrySharingStartup, isNotNull);
+      expect(calls, [
+        'transferFenceCommunity', 'transferEvidence',
+        'transferFenceCommunity', 'transferEvidence',
+      ]);
+      expect(setup, findsOneWidget);
+      messenger.setMockMethodCallHandler(channel, null);
+      await tester.tap(setup);
+      await h.settle(tester);
+      expect(find.byType(SharingSetupScreen), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
     'the completed fixed startup failure opens sharing entry and stops automatic installation retries',

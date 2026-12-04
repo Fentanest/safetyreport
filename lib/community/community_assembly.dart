@@ -243,7 +243,6 @@ abstract final class CommunityAssembly {
         if (!transfer.communityAllowed) {
           mayRetry = transfer.canReobserveAtStartup;
           if (!mayRetry) gate.retrySharingStartup = null;
-          publish(mayRetry ? SharingStartupPhase.changedFamily : SharingStartupPhase.unavailable);
           throw transfer.failure!;
         }
         MainProcessTransferEvidence.record(transfer);
@@ -266,7 +265,8 @@ abstract final class CommunityAssembly {
           gate.retrySharingStartup = null;
           publish(SharingStartupPhase.ready);
           await gate.refreshNow(silent: true);
-        } else if (phase != SharingStartupPhase.changedFamily) {
+        } else {
+          // The reread phase ends with the attempt, even if a later start can retry.
           publish(SharingStartupPhase.unavailable);
         }
       } catch (error) {
