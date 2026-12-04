@@ -616,12 +616,18 @@ Future<void> _suite() async {
       singleInstance: false,
     );
     await applyGateLegacyExpectation(expectedDb, LocalDbService.dbVersion);
-    final expected = await snapshotGateDb(expectedDb);
-    await expectedDb.close();
     _log(
       'd.$label fixture counts ${jsonEncode(fs.counts())} digest $v264SchemaDigest',
     );
     await _restoreLikeSettings(path);
+    // 설계된 추가 행(새 개인 세대·조건부 면제 근거)만 기대에 명시한다(이슈 152).
+    await addDesignedRestoreRebuildRows(
+      expectedDb,
+      await LocalDbService.db,
+      sourceSchema: 18,
+    );
+    final expected = await snapshotGateDb(expectedDb);
+    await expectedDb.close();
     final rs = await _liveSnap();
     final dd = diffGateSnapshots(expected, rs);
     _check(

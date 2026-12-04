@@ -34,6 +34,8 @@ class _MemRebuild extends CommunityRebuild {
       );
 
   bool acknowledged;
+  Object? guideError;
+  Object? ackError;
   int acks = 0;
   final starts = <String>[];
   int pauses = 0;
@@ -80,10 +82,14 @@ class _MemRebuild extends CommunityRebuild {
   Map<String, int> counts() => memCounts;
 
   @override
-  Future<bool> guideAcknowledged() async => acknowledged;
+  Future<bool> guideAcknowledged() async {
+    if (guideError != null) throw guideError!;
+    return acknowledged;
+  }
   @override
   Future<void> acknowledgeGuide() async {
     acks++;
+    if (ackError != null) throw ackError!;
     acknowledged = true;
   }
 
@@ -156,6 +162,51 @@ void main() {
 
   StandaloneRebuildRunner newRunner() =>
       StandaloneRebuildRunner(sink: _QuietSink());
+
+  group('read errors are not missing evidence', () {
+    testWidgets('an unreadable guide record shows the retry screen, never the guide', (tester) async {
+      final rebuild = _MemRebuild(store)..guideError = StateError('read failed');
+      var done = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StandaloneRebuildGate(
+            prepare: () async => rebuild,
+            runner: newRunner(),
+            onDone: () => done++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(StandaloneRebuildGuideScreen), findsNothing);
+      expect(find.byKey(const Key('rebuildPrepareRetry')), findsOneWidget);
+      expect(done, 0);
+    });
+
+    testWidgets('a guide confirmation that cannot be saved does not start the run', (tester) async {
+      final rebuild = _MemRebuild(store)..ackError = StateError('write failed');
+      final runner = newRunner();
+      var done = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: StandaloneRebuildGate(
+            prepare: () async => rebuild,
+            runner: runner,
+            onDone: () => done++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final confirm = find.byKey(const Key('rebuildGuideConfirm'));
+      await tester.ensureVisible(confirm);
+      await tester.tap(confirm);
+      await tester.pumpAndSettle();
+      expect(rebuild.acks, 1);
+      expect(rebuild.starts, isEmpty, reason: '확인을 저장하지 못하면 시작하지 않는다');
+      expect(done, 0);
+      expect(find.byType(StandaloneRebuildGuideScreen), findsOneWidget);
+      expect(find.textContaining('확인을 저장하지 못했어요'), findsOneWidget);
+    });
+  });
 
   group('first run gate', () {
     testWidgets(

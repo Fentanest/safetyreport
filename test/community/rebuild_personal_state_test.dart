@@ -180,8 +180,10 @@ void main() {
       await store.acquireLease('personal_sync', 'other-worker', const Duration(minutes: 5)),
       isTrue,
     );
+    CommunityRebuild.exclusiveWait = const Duration(milliseconds: 200);
+    addTearDown(() => CommunityRebuild.exclusiveWait = const Duration(seconds: 3));
     final r = make(store, _Engine());
-    await expectLater(r.acknowledgeGuide(), throwsStateError);
+    await expectLater(r.acknowledgeGuide(), throwsA(isA<RebuildJudgmentPending>()));
     expect(await r.guideAcknowledged(), isFalse, reason: '쓰지 못한 확인을 확인했다고 보지 않는다');
     final personal = await LocalDbService.db;
     final rows = await personal.query('sync_meta', where: 'key GLOB ?', whereArgs: ['rebuild_v2:*']);

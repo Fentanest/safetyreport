@@ -183,4 +183,65 @@ void main() {
     final r = await launch(tester);
     expect(r.guides, 1);
   });
+
+  testWidgets('replacing the shared store inside one session re-judges with the new store (same runner, no database_closed)', (
+    tester,
+  ) async {
+    await tester.runAsync(() async {
+      await seedPersonalRebuildJob(
+        runId: 'done-run',
+        namespace: datasetKeyForOfficialId('user1'),
+        state: RebuildStates.completed,
+        phase: 'done',
+        extra: {'list_complete': 1},
+      );
+      await saveSyntheticRebuildCommit(null, 'done-run', 'r-1');
+      final personal = await LocalDbService.db;
+      await personal.transaction((tx) async {
+        final g = (await PersonalRebuildState.generation(tx))!;
+        await PersonalRebuildState.acknowledge(
+          tx,
+          PersonalRebuildState.scopeKey(communityRebuildRequiredVersion, g, datasetKeyForOfficialId('user1')),
+          '2026-11-30T00:00:00Z',
+        );
+      });
+    });
+    final runner = StandaloneRebuildRunner();
+    addTearDown(runner.dispose);
+    final provider = _StandaloneProvider();
+    Future<int> pumpWith(CommunityStore shared) async {
+      var done = 0;
+      final gate = CommunityGate(
+        store: shared,
+        sharingStartup: SharingStartupPhase.ready,
+        appMode: () => 'standalone',
+        configStatus: () => 'ok',
+      );
+      await tester.runAsync(() async {
+        await tester.pumpWidget(
+          MultiProvider(
+            providers: [
+              ChangeNotifierProvider<ReportProvider>.value(value: provider),
+              ChangeNotifierProvider<CommunityGate>.value(value: gate),
+            ],
+            child: MaterialApp(
+              home: StandaloneRebuildGate(runner: runner, onDone: () => done++),
+            ),
+          ),
+        );
+        for (var i = 0; i < 40; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+          await tester.pump();
+        }
+      });
+      expect(find.byType(StandaloneRebuildGuideScreen), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      return done;
+    }
+
+    expect(await pumpWith(store), 1);
+    // 같은 세션에서 공유 store 를 닫고 새로 연다(T2 격리·changedFamily). 같은 runner 를 그대로 쓴다.
+    await tester.runAsync(() => shareChange('T2b'));
+    expect(await pumpWith(store), 1, reason: '닫힌 store 를 쥔 옛 객체를 재사용하면 database_closed 로 실패한다');
+  });
 }

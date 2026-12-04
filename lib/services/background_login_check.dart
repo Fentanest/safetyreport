@@ -876,9 +876,10 @@ Future<bool> headlessRebuildRequired(
   RebuildPersonalCheck? personalCheck,
   SharingStatusService? sharing,
   RebuildSharingWake? onSharingPending,
-}) {
+}) async {
   final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
-  return CommunityRebuild(
+  try {
+  return await CommunityRebuild(
     store: store,
     localDatasetId: store.localDatasetId,
     scopeGeneration: () => 0,
@@ -914,6 +915,9 @@ Future<bool> headlessRebuildRequired(
     personalDbPath: LocalDbService.getDbPath,
     personalDbFacts: personalDbFacts ?? LocalDbService.personalDbFacts,
   ).required();
+  } on RebuildJudgmentPending {
+    return true; // 다른 일꾼이 배타권을 쥐고 있다 — 차단을 유지하고 다음에 다시 판정한다
+  }
 }
 
 /// D217 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.

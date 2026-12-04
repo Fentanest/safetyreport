@@ -176,13 +176,23 @@ void main() {
     expect(await jobs(), hasLength(1));
   });
 
-  test('concurrent required() records a single baseline', () async {
-    final a = rebuild();
-    final b = rebuild();
-    // 새 설치 판정: 개인 신고 0건 → 한 번만 기준선을 적는다.
-    Future<bool> fresh(CommunityRebuild r) => r.required();
-    final results = await Future.wait([fresh(a), fresh(b)]);
-    expect(results, everyElement(isA<bool>()));
-    expect((await jobs()).length, lessThanOrEqualTo(1));
+  test('concurrent fresh-install required() calls record exactly one baseline', () async {
+    CommunityRebuild fresh() {
+      final r = CommunityRebuild(
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => namespace,
+        gateFresh: () async => false,
+        personalDbFacts: () async => (reports: 0, legacyReset: null),
+      );
+      addTearDown(r.dispose);
+      return r;
+    }
+
+    expect(await Future.wait([fresh().required(), fresh().required()]), [false, false]);
+    final rows = await jobs();
+    expect(rows, hasLength(1));
+    expect(rows.single['confirmed_at'], communityRebuildFreshInstallBaseline);
   });
 }

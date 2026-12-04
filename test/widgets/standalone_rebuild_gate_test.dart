@@ -110,6 +110,33 @@ void main() {
     expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
   });
 
+  testWidgets('a judgment deferred by another worker waits quietly: no failure screen, no guide, then proceeds', (tester) async {
+    var attempts = 0;
+    var done = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StandaloneRebuildGate(
+          lockRetryDelay: Duration.zero,
+          prepare: () async {
+            attempts++;
+            if (attempts == 1) throw RebuildJudgmentPending();
+            return null;
+          },
+          onDone: () => done++,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(done, 0);
+    expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
+    expect(find.byKey(const Key('rebuildGuideConfirm')), findsNothing);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(attempts, 2);
+    expect(done, 1);
+  });
+
   testWidgets('DB in use after disposal: leaves no pending retry timer', (
     tester,
   ) async {

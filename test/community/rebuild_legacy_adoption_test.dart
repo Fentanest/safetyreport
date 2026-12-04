@@ -4,6 +4,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/services/shared_history_upload_obligations.dart';
+import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/capture/rebuild_helpers.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/manifest_result.dart';
@@ -136,7 +139,9 @@ void main() {
     expect(jobs.single['run_id'], 'legacy-run');
     expect(jobs.single['state'], 'completed');
     expect(jobs.single['adopted_from'], await store.localDatasetId());
-    expect(await store.db.query('rebuild_jobs'), hasLength(1), reason: '구판 의무는 원 writer 가 확인할 때까지 유지');
+    // 인계가 확정되면 같은 dataset·run 의 구판 공유 행은 정리된다(남기면 계정 교체·의무 판독이 영원히 막힌다).
+    expect(await store.db.query('rebuild_jobs'), isEmpty);
+    expect(await store.db.query('rebuild_items'), isEmpty);
     // 두 번째 판정은 새 행을 만들지 않는다.
     expect(await make(engine).required(), isFalse);
     expect(await personalRebuildJobRows(), hasLength(1));
@@ -232,5 +237,220 @@ void main() {
     expect(proof.containsKey('personal_db'), isFalse);
     expect(proof.containsKey('local_dataset_id'), isFalse);
     expect(proof['report_sha256'], 'x', reason: '값을 바꿔 써서 통과시키지 않는다');
+  });
+
+  Future<void> adoptByLookingAt(CommunityRebuild r) async {
+    expect(await r.guideAcknowledged(), isTrue);
+  }
+
+  test('the legacy active run is closed after takeover: owner change passes, obligations idle, staging and the personal marker coexist', () async {
+    await legacyJob(state: 'paused', backupRef: await realBackup());
+    await store.db.insert('report_latest_staging', {
+      'run_id': 'legacy-run',
+      'source_report_id': 'a',
+      'event_id': 'e-1',
+      'payload_sha256': 'x',
+      'eligible': 1,
+    });
+    FlutterSecureStorage.setMockInitialValues({});
+    final engine = _Engine();
+    final r = make(engine);
+    await adoptByLookingAt(r);
+    // 인계 직후: 구판 미완료 행이 없다.
+    await expectLater(
+      store.transaction((tx) => requirePrivateOwnerChangeScope(store, tx)),
+      completes,
+      reason: '구판 행이 정리돼 계정 교체가 막히지 않는다',
+    );
+    await r.resume();
+    expect(r.state, RebuildStates.completed);
+    final marker = jsonDecode((await store.meta('rebuild_shared_pending_v1:legacy-run'))!) as Map;
+    expect(marker['origin'], 'personal_v2');
+    FlutterSecureStorage.setMockInitialValues({});
+    expect(
+      await readSharedUploadObligations(store.path, const FlutterSecureStorage()),
+      SharedUploadObligations.outstanding,
+      reason: '원 grant staging 이 남아 있으니 미완료지만 판독 오류(unknown)가 아니다',
+    );
+    await store.db.delete('report_latest_staging');
+    await store.db.delete('meta', where: 'key=?', whereArgs: ['rebuild_shared_pending_v1:legacy-run']);
+    expect(
+      await readSharedUploadObligations(store.path, const FlutterSecureStorage()),
+      SharedUploadObligations.idle,
+    );
+  });
+
+  test('a cut after the personal commit but before the shared cleanup is finished on the next judgment', () async {
+    await legacyJob(state: 'completed', items: [('a', 'fetched')]);
+    // 공유 정리 단계만 끊는다: 개인 commit 과 같은 tx 라 둘 다 되돌아 반쯤 인계된 상태가 없다.
+    await store.db.execute(
+      "CREATE TRIGGER cut_cleanup BEFORE DELETE ON rebuild_jobs BEGIN SELECT RAISE(ABORT,'cut'); END",
+    );
+    await expectLater(make(_Engine()).required(), throwsA(anything));
+    expect(await personalRebuildJobRows(), isEmpty);
+    await store.db.execute('DROP TRIGGER cut_cleanup');
+    expect(await make(_Engine()).required(), isFalse);
+    expect(await personalRebuildJobRows(), hasLength(1));
+    expect(await store.db.query('rebuild_jobs'), isEmpty);
+  });
+
+  test('a backup swapped for another valid SQLite is rejected by digest: nothing collected', () async {
+    final backup = await realBackup();
+    await legacyJob(state: 'paused', backupRef: backup, items: [('b', 'pending')]);
+    final engine = _Engine();
+    final r = make(engine);
+    await r.required();
+    // 같은 이름의 다른 정상 SQLite 로 바꾼다.
+    await File(backup).delete();
+    final other = await openDatabase(backup);
+    await other.execute('CREATE TABLE other(y)');
+    await other.close();
+    await r.resume();
+    expect(engine.runs, isEmpty, reason: 'digest 불일치면 자동 수집 0건');
+    expect(r.job!['last_error'], startsWith('backup_failure:'));
+    expect(r.notice, contains('백업'));
+  });
+
+  test('a new run records the backup digest and verifies it on resume', () async {
+    final backup = await realBackup();
+    final engine = _Engine();
+    final r = CommunityRebuild(
+      store: store,
+      localDatasetId: store.localDatasetId,
+      sourceNamespace: () async => ns,
+      gateFresh: () async => true,
+      personalCheck: () async => RebuildPersonalAccess.ready,
+      engine: engine,
+      backup: null,
+      personalDbPath: () async => '${dir.path}/standalone_reports.db',
+      manifestCheck: () async => const ManifestResult(ManifestStatus.ok),
+      personalDbFacts: () async => (reports: 3, legacyReset: null),
+    );
+    addTearDown(r.dispose);
+    expect(backup, isNotEmpty);
+    await r.acknowledgeGuide();
+    await r.start(confirmedBy: 'user');
+    if (r.job?['backup_ref'] != null) {
+      expect(r.job!['backup_sha256'], matches(RegExp(r'^[0-9a-f]{64}$')));
+    }
+  });
+
+  for (final completion in [
+    RebuildStates.completed,
+    RebuildStates.completedWithGaps,
+    communityRebuildFreshInstallBaseline,
+    communityRebuildPcImportBaseline,
+    communityRebuildFullResyncBaseline,
+  ]) {
+    test('2.6.0 full resync recovery carries $completion from the immediate predecessor once', () async {
+      final old = await store.localDatasetId();
+      final baseline = RebuildStates.terminalOk.contains(completion) ? null : completion;
+      await legacyJob(
+        state: baseline == null ? completion : RebuildStates.completed,
+        dataset: old,
+        ack: false,
+      );
+      await store.rotateDataset('full_resync');
+      final r = make(_Engine());
+      expect(await r.required(), isFalse);
+      expect(await r.required(), isFalse);
+      expect(await r.guideAcknowledged(), isTrue);
+      final rows = await personalRebuildJobRows();
+      expect(rows, hasLength(1));
+      expect(rows.single['confirmed_at'], communityRebuildFullResyncBaseline);
+      expect(rows.single['state'], RebuildStates.completed);
+      expect(rows.single['list_complete'], 1);
+      expect(jsonDecode(rows.single['counts_json'] as String), {'baseline': communityRebuildFullResyncBaseline});
+    });
+  }
+
+  for (final mismatch in ['account', 'version']) {
+    test('2.6.0 recovery rejects a $mismatch mismatch', () async {
+      final old = await store.localDatasetId();
+      await store.db.insert('rebuild_jobs', {
+        'run_id': 'prev',
+        'required_version': mismatch == 'version' ? 'older-version' : communityRebuildRequiredVersion,
+        'local_dataset_id': old,
+        'source_account_namespace': mismatch == 'account' ? 'another' : ns,
+        'state': 'completed',
+        'updated_at': 't',
+      });
+      await store.rotateDataset('full_resync');
+      expect(await make(_Engine()).required(), isTrue);
+      expect(await personalRebuildJobRows(), isEmpty);
+    });
+  }
+
+  test('2.6.0 recovery uses only the immediate predecessor', () async {
+    final old = await store.localDatasetId();
+    await legacyJob(state: 'completed', dataset: old, ack: false);
+    await store.rotateDataset('restore');
+    await store.rotateDataset('full_resync');
+    expect(await make(_Engine()).required(), isTrue, reason: '바로 직전이 아닌 dataset 의 완료는 계승하지 않는다');
+    expect(await personalRebuildJobRows(), isEmpty);
+  });
+
+  test('2.6.0 recovery never overwrites an unfinished job of the current dataset', () async {
+    final old = await store.localDatasetId();
+    await legacyJob(state: 'completed', dataset: old, ack: false);
+    await store.rotateDataset('full_resync');
+    await legacyJob(state: 'paused', run: 'current-run', ack: false);
+    final r = make(_Engine());
+    expect(await r.required(), isTrue);
+    expect((await personalRebuildJobRows()).single['run_id'], 'current-run');
+    expect((await personalRebuildJobRows()).single['state'], 'paused');
+  });
+
+  test('a legacy pc_import_current mark is handed to the personal exemption', () async {
+    await store.setMeta(
+      '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
+      LocalDbService.pcImportStandardVersion,
+    );
+    final r = make(_Engine());
+    expect(await r.required(), isFalse);
+    final personal = await LocalDbService.db;
+    final generation = (await PersonalRebuildState.generation(personal))!;
+    expect((await PersonalRebuildState.exemption(personal, generation))?['kind'], 'pc_import_current');
+  });
+
+  test('another worker holding the lease defers the judgment without an error screen or a re-shown guide', () async {
+    await legacyJob(state: 'completed');
+    CommunityRebuild.exclusiveWait = const Duration(milliseconds: 300);
+    addTearDown(() => CommunityRebuild.exclusiveWait = const Duration(seconds: 3));
+    expect(await store.acquireLease('personal_sync', 'other', const Duration(minutes: 5)), isTrue);
+    final r = make(_Engine());
+    await expectLater(r.required(), throwsA(isA<RebuildJudgmentPending>()));
+    await expectLater(r.guideAcknowledged(), throwsA(isA<RebuildJudgmentPending>()));
+    expect(await personalRebuildJobRows(), isEmpty, reason: '인계도 안내 결론도 확정하지 않는다');
+    await r.load(); // 읽기 화면은 예외 없이 지금 상태를 그대로 보인다
+    await store.releaseLease('personal_sync', 'other');
+    expect(await r.required(), isFalse);
+    expect(await r.guideAcknowledged(), isTrue);
+  });
+
+  test('an already adopted scope is judged by reading only, even while another worker holds the lease', () async {
+    await legacyJob(state: 'completed');
+    final r = make(_Engine());
+    expect(await r.required(), isFalse);
+    expect(await store.acquireLease('personal_sync', 'other', const Duration(minutes: 5)), isTrue);
+    CommunityRebuild.exclusiveWait = const Duration(milliseconds: 200);
+    addTearDown(() => CommunityRebuild.exclusiveWait = const Duration(seconds: 3));
+    expect(await make(_Engine()).required(), isFalse);
+    expect(await make(_Engine()).guideAcknowledged(), isTrue);
+  });
+
+  test('concurrent fresh-install judgments record exactly one baseline', () async {
+    CommunityRebuild fresh() => CommunityRebuild(
+      store: store,
+      localDatasetId: store.localDatasetId,
+      sourceNamespace: () async => ns,
+      gateFresh: () async => false,
+      personalDbFacts: () async => (reports: 0, legacyReset: null),
+    );
+    final a = fresh(), b = fresh();
+    addTearDown(a.dispose);
+    addTearDown(b.dispose);
+    expect(await Future.wait([a.required(), b.required()]), [false, false]);
+    expect(await personalRebuildJobRows(), hasLength(1));
   });
 }

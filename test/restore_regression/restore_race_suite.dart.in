@@ -104,7 +104,7 @@ Future<void> _undo(RestoreWidgetFixture<_TraceRunner> f) async {
 }
 
 Future<String> _scope(RestoreWidgetFixture<_TraceRunner> f) => f.completeIo(
-  () => standaloneRebuildScope(f.provider),
+  () => standaloneRebuildScope(f.store, f.provider),
   'scope read',
 );
 

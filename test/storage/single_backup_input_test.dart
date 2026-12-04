@@ -91,8 +91,6 @@ void main() {
         singleInstance: false,
       );
       await applyGateLegacyExpectation(expectedDb, LocalDbService.dbVersion);
-      final expected = await snapshotGateDb(expectedDb);
-      await expectedDb.close();
       expect(before.counts()['reports'], greaterThan(0));
       await LocalDbService.validateBackupFiles([backup]);
       await LocalDbService.replaceFromBackupFiles(
@@ -103,6 +101,14 @@ void main() {
         ),
         scopeRoot: '${root.path}/scope',
       );
+      // 설계된 추가 행(새 세대 + 조건부 면제 근거)만 기대에 명시해 넣고, 나머지는 그대로 대조한다.
+      await addDesignedRestoreRebuildRows(
+        expectedDb,
+        await LocalDbService.db,
+        sourceSchema: 18,
+      );
+      final expected = await snapshotGateDb(expectedDb);
+      await expectedDb.close();
       final restored = await snapshotGateDb(await LocalDbService.db);
       expect(diffGateSnapshots(expected, restored), isEmpty);
       expect(await File(backup).readAsBytes(), original);

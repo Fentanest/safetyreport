@@ -240,3 +240,43 @@ bool matchesGateState(Map expected, Snap actual) {
       jsonEncode(persistentColumns(expected['columns'] as Map)) ==
           jsonEncode(persistentColumns(actual.columns));
 }
+
+
+/// 복원이 설계상 더하는 개인 다시 불러오기 행(이슈 152): 새 개인 세대 한 행, 기준을 만족한 백업이면 그 세대의 면제
+/// 근거 한 행. 실제 복원 결과에서 모양(UUID·텍스트 형식·면제 키가 새 세대에 묶임·값)을 단언한 뒤 같은 행을 기대 DB 에
+/// **명시해서** 넣는다. 그 밖의 `sync_meta` 값과 형식은 기대 변환과 한 칸씩 대조된다(느슨하게 하지 않는다).
+Future<void> addDesignedRestoreRebuildRows(
+  Database expected,
+  Database actual, {
+  required int sourceSchema,
+}) async {
+  final rows = await actual.rawQuery(
+    "SELECT key,value,typeof(value) AS t FROM sync_meta WHERE key GLOB 'rebuild_v2:*' ORDER BY key",
+  );
+  final gen = rows.where((r) => r['key'] == 'rebuild_v2:gen').toList();
+  if (gen.length != 1 ||
+      gen.single['t'] != 'text' ||
+      !RegExp(
+        r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      ).hasMatch(gen.single['value']! as String)) {
+    throw StateError('restore must add exactly one text UUID rebuild_v2:gen');
+  }
+  final generation = gen.single['value']! as String;
+  for (final r in rows) {
+    final key = r['key']! as String;
+    if (key == 'rebuild_v2:gen') continue;
+    if (key != 'rebuild_v2:exempt:${Uri.encodeComponent(generation)}' ||
+        r['t'] != 'text') {
+      throw StateError('unexpected restore-added row $key');
+    }
+    final value = jsonDecode(r['value']! as String) as Map;
+    if (value['kind'] != 'restore_current' ||
+        value['version'] != 'source-rebuild-2026-10-11.1' ||
+        value['source_schema'] != sourceSchema) {
+      throw StateError('unexpected exemption evidence $value');
+    }
+  }
+  for (final r in rows) {
+    await expected.insert('sync_meta', {'key': r['key'], 'value': r['value']});
+  }
+}
