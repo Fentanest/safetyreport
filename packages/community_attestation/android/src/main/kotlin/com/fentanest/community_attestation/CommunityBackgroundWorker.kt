@@ -18,6 +18,7 @@ import io.flutter.embedding.engine.dart.DartExecutor
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
 import java.util.concurrent.Callable
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -34,6 +35,10 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
     companion object {
         internal var recordObserverForTest:(()->Unit)?=null
         internal var engineFactoryForTest:((Context)->OwnedWorkerEngine)?=null
+        internal var admissionExecutorForTest: Executor? = null
+        private val admissionIo = Executors.newSingleThreadExecutor()
+        internal var nativeTailQueuedForTest: (() -> Unit)? = null
+        internal var nativeTailForTest: ((() -> Unit) -> Unit)? = null
         const val CONTROL = "com.fentanest.mysafetyreport/community_work"
         const val DIAGNOSTICS_TASK = "community-diagnostics-v1"
         const val DIAGNOSTICS_TAG = "community-task:$DIAGNOSTICS_TASK"
@@ -267,7 +272,13 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             CampaignControl.runningWorkers.remove(session.engineId)
             val admission = transferAdmission
             transferAdmission = null
-            admission?.closeAfterNativeTail { done -> session.afterInputDrain(CampaignControl.io, done) }
+            admission?.closeAfterNativeTail { done ->
+                nativeTailQueuedForTest?.invoke()
+                session.afterInputDrain(CampaignControl.io) {
+                    val gate = nativeTailForTest
+                    if (gate == null) done() else gate(done)
+                }
+            }
         }
         fun retire(onlyUnused: Boolean) {
             val original = engine
@@ -286,16 +297,21 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
             if (!session.rootWasEverAttached) retire(onlyUnused = true)
         }
         requestRetirement = ::stopOriginal
-        fun launchEngine() {
-            main.post {
+        fun launchEngine(admission: TransferQuarantine.WorkerAdmission?) {
+            val posted = main.post {
                 try {
-                    if(isStopped || stopping) {report("bootstrap_failed");session.releaseSerialIfTerminal();return@post}
-                    transferAdmission = TransferQuarantine.tryAdmitWorker()
-                    if (transferAdmission == null) {
+                    if (isStopped || stopping) {
+                        admission?.close()
+                        report("bootstrap_failed")
+                        session.releaseSerialIfTerminal()
+                        return@post
+                    }
+                    if (admission == null) {
                         report("bootstrap_required")
                         session.releaseSerialIfTerminal()
                         return@post
                     }
+                    transferAdmission = admission
                     recordWorkerOutcome(task, "started")
                     CampaignControl.completionContext.set(session)
                     val created=try {
@@ -388,11 +404,29 @@ class CommunityBackgroundWorker(context: Context, params: WorkerParameters) : Li
                     stopOriginal()
                 }
             }
+            if (!posted) {
+                admission?.close()
+                completion.set(Result.retry())
+                session.releaseSerialIfTerminal()
+            }
         }
         // Even diagnostics reaches Dart policy first. No pre-policy replacement work is produced here.
-        launchEngine()
+        (admissionExecutorForTest ?: admissionIo).execute {
+            val admission = if (task == PersonalLoginWork.TASK) TransferQuarantine.tryAdmitWorker()
+            else TransferQuarantine.tryAdmitSharedWorker(applicationContext)
+            launchEngine(admission)
+        }
         "community-fixed-entrypoint"
     }
+
+    internal fun trackSharedOperation(session: NativeCompletionSession): (() -> Unit)? {
+        if (completionSession !== session || inputData.getString("task") == PersonalLoginWork.TASK) return null
+        return transferAdmission?.tryTrackOperation()
+    }
+
+    internal fun ownsPersonalSession(session: NativeCompletionSession): Boolean =
+        completionSession === session && inputData.getString("task") == PersonalLoginWork.TASK &&
+            transferAdmission != null
     private fun recordWorkerOutcome(task: String, outcome: String) {
         if (task == PersonalLoginWork.TASK) {
             record(applicationContext, task, id.toString(), outcome)
@@ -429,7 +463,9 @@ class CommunityPackageUpdatedReceiver : BroadcastReceiver() {
         val pending=goAsync()
         io.execute {
             try {
-                RetiredCampaignWork.cancelExisting(context)
+                TransferQuarantine.tryAdmitSharedWorker(context)?.use {
+                    RetiredCampaignWork.cancelExisting(context)
+                }
                 // Existing normal jobs remain registered. New shared jobs are registered only
                 // by the sharing entry after its local choice/server checks, never by package update.
             } catch(_:Exception) { android.util.Log.e("RetiredCampaignWork","retired work cancellation not confirmed") }

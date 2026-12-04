@@ -111,6 +111,14 @@ object TransferQuarantine {
     private var startupEngine: java.lang.ref.WeakReference<Any>? = null
     private var startupObservation: StartupObservation? = null
     private var releasedObservation: StartupObservation? = null
+    private var decisionObservation: DecisionObservation? = null
+
+    private data class DecisionObservation(
+        val candidates: List<String>,
+        val wire: String,
+        val sources: String?,
+        val legacy: Pair<Long, String>?,
+    )
 
     /** Private native proof of what the original process actually inspected. */
     data class StartupObservation internal constructor(
@@ -133,6 +141,7 @@ object TransferQuarantine {
     // entry must allow already admitted workers to finish their reads and writes.
     private val workerAdmission = Any()
     private val activeWorkers = mutableSetOf<WorkerAdmission>()
+    private var sharedWorkOpen = false
     private val constructingWorker = ThreadLocal<WorkerAdmission>()
     private class FenceWaiter(val engine: Any, val ticket: String = UUID.randomUUID().toString()) {
         var wake: ((String) -> Unit)? = null
@@ -155,8 +164,11 @@ object TransferQuarantine {
             return try { body() } finally { constructingWorker.remove() }
         }
 
-        internal fun trackDrain(): () -> Unit = synchronized(this) {
-            check(!closed)
+        internal fun trackDrain(): () -> Unit = checkNotNull(tryTrackOperation())
+
+        /** A child of an admitted engine may finish even after a foreground waiter queues. */
+        fun tryTrackOperation(): (() -> Unit)? = synchronized(this) {
+            if (closed) return null
             drains++
             var pending = true
             val finished: () -> Unit = {
@@ -198,9 +210,30 @@ object TransferQuarantine {
     fun trackConstructingWorkerDrain(): (() -> Unit)? = constructingWorker.get()?.trackDrain()
 
     /** Admits an actual native worker before it can create a Flutter engine. */
-    fun tryAdmitWorker(): WorkerAdmission? = synchronized(workerAdmission) {
-        if (foregroundWaiters.isNotEmpty() || processFence) return null
+    fun tryAdmitWorker(): WorkerAdmission? = reserveWriter(requireOpen = false)
+
+    private fun reserveWriter(requireOpen: Boolean): WorkerAdmission? = synchronized(workerAdmission) {
+        if (foregroundWaiters.isNotEmpty() || processFence || requireOpen && !sharedWorkOpen) return null
         WorkerAdmission().also { activeWorkers.add(it) }
+    }
+
+    /** Called off the main thread. The provisional member prevents a foreground
+     * fence from overtaking the disk check. Rejection releases that same slot. */
+    fun tryAdmitSharedWorker(context: Context): WorkerAdmission? = checkedWriter(context, requireOpen = false)
+
+    fun tryAdmitSharedWriter(context: Context): WorkerAdmission? = checkedWriter(context, requireOpen = true)
+
+    private fun checkedWriter(context: Context, requireOpen: Boolean): WorkerAdmission? {
+        val admission = reserveWriter(requireOpen) ?: return null
+        var approved = false
+        try {
+            approved = synchronized(lock) { manifests(context).all { it.getString("state") == "complete" } }
+            return if (approved) admission else null
+        } catch (_: Exception) {
+            return null
+        } finally {
+            if (!approved) admission.close()
+        }
     }
 
     private fun ready(waiter: FenceWaiter): Boolean = activeWorkers.isEmpty() &&
@@ -283,22 +316,35 @@ object TransferQuarantine {
             if (waiter != null) foregroundWaiters.remove(waiter)
             fenceOwner = engine
             processFence = true
+            sharedWorkOpen = false
             startupEngine = engine?.let { java.lang.ref.WeakReference(it) }
             startupObservation = null
             releasedObservation = null
+            decisionObservation = null
             null
         }
     }
 
-    private fun releaseCommunityFence(engine: Any?) {
+    private fun releaseCommunityFence(context: Context, engine: Any?, allowSharedWork: Boolean) {
         synchronized(lock) {
             synchronized(workerAdmission) {
+                check(fenceOwner === engine) { "transfer_foreground_foreign" }
+            }
+            if (allowSharedWork) {
+                val observed = checkNotNull(decisionObservation) { "transfer_observation_required" }
+                verifyDecisionObservation(context, observed)
+                check(manifests(context).all { it.getString("state") == "complete" }) { "quarantine_still_open" }
+            }
+            synchronized(workerAdmission) {
+                // Detach can abandon the owner while the disk check is running.
                 check(fenceOwner === engine) { "transfer_foreground_foreign" }
                 if (processFence && engine != null && startupEngine?.get() === engine) {
                     releasedObservation = startupObservation
                 }
                 startupObservation = null
+                decisionObservation = null
                 fenceOwner = null
+                sharedWorkOpen = allowSharedWork
                 processFence = false
             }
         }
@@ -662,7 +708,7 @@ object TransferQuarantine {
             restarts.isNotEmpty() -> JSONObject().put("state", "complete").put("id", restarts.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId"))
             else -> JSONObject().put("state", "none").put("id", JSONObject.NULL)
         }
-        JSONObject()
+        val response = JSONObject()
             .put("version", 3)
             .put("sharedFiles", files)
             .put("decisive", JSONObject()
@@ -682,7 +728,34 @@ object TransferQuarantine {
             }
             .put("userRestart", userRestart)
             .put("communityRows", community.rows)
+        if (participates) decisionObservation = captureDecisionObservation(context, sharedFiles, response)
+        response
+    }
 
+    private fun captureDecisionObservation(
+        context: Context, candidates: List<String>, wire: JSONObject = evidence(context, candidates, null),
+    ): DecisionObservation {
+        val states = wire.getJSONObject("sharedFiles")
+        val readable = candidates.none { states.getJSONObject(it).getString("state") == TransferRead.UNREADABLE.wire }
+        val files = if (readable) describeSources(context, "decisiveAbsent", candidates).toString() else null
+        val legacy = if (PersonalLoginWork.LEGACY_PATH in candidates) {
+            RecoveryReadStorage(context).fingerprint(RecoveryReadStorage.Root.DATA, PersonalLoginWork.LEGACY_PATH)
+        } else null
+        return DecisionObservation(candidates.toList(), wire.toString(), files, legacy)
+    }
+
+    private fun verifyDecisionObservation(context: Context, observed: DecisionObservation) {
+        if (captureDecisionObservation(context, observed.candidates) != observed) {
+            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        }
+    }
+
+    private fun mutateObserved(context: Context, engine: Any?, mutate: () -> Unit): Nothing? = synchronized(lock) {
+        val observed = decisionObservation.takeIf { engine != null && startupEngine?.get() === engine && processFence }
+        observed?.let { verifyDecisionObservation(context, it) }
+        mutate()
+        if (observed != null) decisionObservation = captureDecisionObservation(context, observed.candidates)
+        null
     }
 
     /**
@@ -1187,7 +1260,7 @@ object TransferQuarantine {
 
     private fun beginLocked(
         context: Context, id: String, route: String, content: String, ordered: List<String>,
-        sourceRef: String? = null, beforeCommit: () -> Unit = {},
+        sourceRef: String? = null, beforeCommit: (JSONArray) -> Unit = {},
     ): JSONObject {
         require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
         val files = describeSources(context, route, ordered)
@@ -1213,7 +1286,7 @@ object TransferQuarantine {
         beginStepForTest?.invoke("manifestWritten")
         // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
         val dir = File(root, id)
-        beforeCommit()
+        beforeCommit(files)
         if (sourceRef != null) {
             check(describeSources(context, route, ordered).toString() == files.toString()) { "restart_history_files_changed" }
         }
@@ -1389,7 +1462,7 @@ object TransferQuarantine {
         "transferQuarantineComplete" to setOf("id"),
         "transferFenceCommunity" to emptySet(),
         "transferAwaitCommunityFence" to setOf("ticket"),
-        "transferReleaseCommunityFence" to emptySet(),
+        "transferReleaseCommunityFence" to setOf("allowSharedWork"),
         "transferCommunityOpenAllowed" to emptySet(),
         "transferManifestIncarnations" to emptySet(),
     )
@@ -1433,22 +1506,47 @@ object TransferQuarantine {
             "transferRestartReleaseHistory" -> { releaseHistory(text("captureId"), engine); null }
             "transferRestartConfirmHistory" -> confirmHistory(context, text("captureId"), text("request").toByteArray(), engine, isAttached)
             "transferRestartBeginHistory" -> beginHistory(context, text("id"), text("captureId"), engine, isAttached)
+                .also { synchronized(lock) { decisionObservation = null } }
             "transferRestartResumeHistory" -> resumeHistory(context, text("id"), engine, isAttached)
             "transferRestartUpdateHistory" -> { updateHistory(context, text("request").toByteArray(), engine, isAttached); null }
             "transferSweepTemporaryCopies" -> { sweepTemporaryCopies(context); null }
-            "transferQuarantineBegin" -> plain(begin(context, text("id"), text("route"), text("content"), texts("sharedFiles")))
+            "transferQuarantineBegin" -> {
+                val id = text("id")
+                val route = text("route")
+                val content = text("content")
+                val candidates = texts("sharedFiles")
+                if (engine == null) plain(begin(context, id, route, content, candidates))
+                else synchronized(lock) {
+                    check(processFence && startupEngine?.get() === engine && isAttached()) { "transfer_foreground_foreign" }
+                    val observed = checkNotNull(decisionObservation) { "transfer_observation_required" }
+                    require(uuid.matches(id) && route in transferRoutes && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
+                    check(observed.candidates == candidates)
+                    plain(beginLocked(context, id, route, content, candidates) { files ->
+                        verifyDecisionObservation(context, observed)
+                        if (observed.sources != files.toString() ||
+                            content == "sharedPrefsKeysOnly" && files.length() != 0) {
+                            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+                        }
+                    }).also { decisionObservation = captureDecisionObservation(context, candidates) }
+                }
+            }
             // D274 I0-4 (v4.2a 6d): its own exact key set; the route and content are fixed here, never Dart's.
             "transferRestartBegin" -> {
                 check(RestartRequest.read(context) !is RestartRequest.Read.Unreadable) { "restart_request_unreadable" }
                 plain(begin(context, text("id"), ROUTE_USER_RESTART, "sharedFiles", texts("sharedFiles"), text("communityKey")))
+                    .also { synchronized(lock) { decisionObservation = null } }
             }
-            "transferQuarantineMove" -> { move(context, text("id"), engine, isAttached); null }
-            "transferQuarantineRecordKeys" -> {
-                recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys"), engine, isAttached); null
+            "transferQuarantineMove" -> mutateObserved(context, engine) { move(context, text("id"), engine, isAttached) }
+            "transferQuarantineRecordKeys" -> mutateObserved(context, engine) {
+                recordKeys(context, text("id"), args["keys"] as? ByteArray ?: throw ChannelArgumentsInvalid(method, "keys"), engine, isAttached)
             }
-            "transferQuarantineComplete" -> { complete(context, text("id"), engine, isAttached); null }
+            "transferQuarantineComplete" -> mutateObserved(context, engine) { complete(context, text("id"), engine, isAttached) }
             "transferFenceCommunity" -> fenceCommunity(engine, isAttached)
-            "transferReleaseCommunityFence" -> { releaseCommunityFence(engine); null }
+            "transferReleaseCommunityFence" -> {
+                val allow = args["allowSharedWork"] as? Boolean ?: throw ChannelArgumentsInvalid(method, "allowSharedWork")
+                releaseCommunityFence(context, engine, allow)
+                null
+            }
             "transferCommunityOpenAllowed" -> {
                 val waiting = synchronized(workerAdmission) { foregroundWaiters.any { it.engine === engine } }
                 !waiting && communityOpenAllowed(context)

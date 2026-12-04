@@ -110,7 +110,7 @@ class SharedHistoryRestartOwnerTest {
             PrivateFiles.releaseHold(hold)
             DatabaseBridge.call(app, "dbRelease", mapOf("token" to exchange), owner)
             DatabaseBridge.call(app, "dbRelease", mapOf("token" to drain), owner)
-            call("transferReleaseCommunityFence")
+            call("transferReleaseCommunityFence", "allowSharedWork" to false)
         }
     }
 

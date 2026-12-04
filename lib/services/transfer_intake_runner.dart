@@ -320,7 +320,9 @@ class TransferIntakeRunner {
     ))._withRestart(restart);
     if (!outcome.communityAllowed) return outcome;
     try {
-      await _transfer(TransferChannel.releaseCommunityFence);
+      await _transfer(TransferChannel.releaseCommunityFence, {
+        'allowSharedWork': outcome.decision is! TransferUnresolved,
+      });
     } catch (error) {
       failures.add(TransferFailure.fenceRelease);
       return TransferIntakeOutcome(
@@ -663,13 +665,12 @@ class TransferIntakeRunner {
   ) async {
     final SharedPreferences prefs;
     final TransferRead keysRead;
+    final String prefsStamp;
     try {
       prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      keysRead =
-          prefs.getKeys().any((k) => _matches(k, transferSharedPrefsKeys))
-          ? TransferRead.present
-          : TransferRead.absent;
+      prefsStamp = _sharedPrefsStamp(prefs);
+      keysRead = prefsStamp == '{}' ? TransferRead.absent : TransferRead.present;
     } catch (error) {
       failures.add(TransferFailure.sharedPrefs);
       return TransferIntakeOutcome(
@@ -723,6 +724,9 @@ class TransferIntakeRunner {
       }
     }
     try {
+      if (decision is! TransferUnresolved) {
+        await _requireSharedPrefsStamp(prefs, prefsStamp);
+      }
       switch (decision) {
         case TransferredIn(:final route, :final content):
           final id = _newId();
@@ -732,15 +736,17 @@ class TransferIntakeRunner {
             'content': content.name,
             'sharedFiles': transferSharedFiles,
           });
-          await _moveRecordReset(prefs, id);
+          await _moveRecordReset(prefs, id, expectedPrefs: prefsStamp);
+          await _requireSharedPrefsStamp(prefs, '{}');
         case TransferResume(:final quarantineId):
           if (evidence.quarantinePhase == 'moving') {
-            await _moveRecordReset(prefs, quarantineId);
+            await _moveRecordReset(prefs, quarantineId, expectedPrefs: prefsStamp);
           } else {
             // Raw values already recorded: only the key reset (idempotent) and completion are left.
             await _resetKeys(prefs);
             await _complete(quarantineId);
           }
+          await _requireSharedPrefsStamp(prefs, '{}');
         case NotTransferred() || TransferUnresolved():
           break;
       }
@@ -762,13 +768,37 @@ class TransferIntakeRunner {
     );
   }
 
-  Future<void> _moveRecordReset(SharedPreferences prefs, String id) async {
+  static String _sharedPrefsStamp(SharedPreferences prefs) => jsonEncode({
+    for (final key in prefs.getKeys().toList()..sort())
+      if (_matches(key, transferSharedPrefsKeys)) key: prefs.get(key),
+  });
+
+  static Future<void> _requireSharedPrefsStamp(
+    SharedPreferences prefs,
+    String expected,
+  ) async {
+    await prefs.reload();
+    if (_sharedPrefsStamp(prefs) != expected) {
+      throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+    }
+  }
+
+  Future<void> _moveRecordReset(
+    SharedPreferences prefs,
+    String id, {
+    String? expectedPrefs,
+  }) async {
     await _transfer(TransferChannel.quarantineMove, {'id': id});
+    if (expectedPrefs != null) {
+      await _requireSharedPrefsStamp(prefs, expectedPrefs);
+    }
+    final raw = await _rawKeys(prefs, id);
+    if (expectedPrefs != null) {
+      await _requireSharedPrefsStamp(prefs, expectedPrefs);
+    }
     await _transfer(TransferChannel.quarantineRecordKeys, {
       'id': id,
-      'keys': Uint8List.fromList(
-        utf8.encode(jsonEncode(await _rawKeys(prefs, id))),
-      ),
+      'keys': Uint8List.fromList(utf8.encode(jsonEncode(raw))),
     });
     await _resetKeys(prefs);
     await _complete(id);

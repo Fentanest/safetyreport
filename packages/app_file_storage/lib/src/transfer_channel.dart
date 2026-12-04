@@ -44,7 +44,7 @@ abstract final class TransferChannel {
     quarantineComplete: {'id'},
     fenceCommunity: {},
     awaitCommunityFence: {'ticket'},
-    releaseCommunityFence: {},
+    releaseCommunityFence: {'allowSharedWork'},
     communityOpenAllowed: {},
     manifestIncarnations: {},
   };

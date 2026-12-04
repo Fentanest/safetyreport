@@ -73,7 +73,7 @@ class NativeWorkScheduler {
       if (receipt?['registered'] != true) {
         throw StateError('schedule_not_confirmed');
       }
-    } catch (_) {
+    } catch (error) {
       final personal =
           unique == personalLoginWorkName &&
           task == personalLoginTaskName &&
@@ -104,16 +104,41 @@ class NativeWorkScheduler {
         }
         rethrow;
       }
-      // Independent of community.db, also works during its bootstrap failure.
+      if (!isIosApp) {
+        // Android owns the shared write from admission through the durable
+        // failure record. A denied registration must never create this key.
+        if (error is! PlatformException ||
+            (error.code != 'shared_work_fenced' &&
+                error.code != 'schedule_failure_recorded')) {
+          try {
+            await channel.invokeMethod<bool>('recordSharedScheduleFailure', {
+              'task': task,
+            });
+          } on PlatformException catch (diagnostic) {
+            if (diagnostic.code != 'shared_work_fenced') {
+              developer.log(
+                'Shared work registration and diagnostic recording failed',
+                name: 'native_work_scheduler',
+                error: diagnostic.code,
+              );
+            }
+          } on MissingPluginException {
+            developer.log(
+              'Shared work diagnostic channel unavailable',
+              name: 'native_work_scheduler',
+            );
+          }
+        }
+        rethrow;
+      }
+      // The unsupported iOS path has no Android transfer family.
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(
           'community_schedule_failure',
           jsonEncode({
             'task': task,
-            'code': isIosApp
-                ? 'unsupported_ios'
-                : 'schedule_registration_failed',
+            'code': 'unsupported_ios',
             'at': DateTime.now().toUtc().toIso8601String(),
           }),
         );

@@ -116,6 +116,35 @@ void main() {
     readPersonalChange: () async => TransferRead.absent,
   );
 
+  for (final phase in ['transferEvidence', 'transferQuarantineMove']) {
+    test('requires a new read if shared prefs change at $phase', () async {
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        if (phase == 'transferQuarantineMove')
+          'community_schedule_failure': 'initial',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      answer = (method) async {
+        if (method == phase) {
+          await prefs.setString('community_schedule_failure', 'late');
+        }
+        return method == 'transferEvidence' ? _evidence() : null;
+      };
+      final out = await runner().run();
+      expect(out.failure, isA<PlatformException>()
+          .having((e) => e.details, 'details', 'changedFamily'));
+      expect(out.communityAllowed, isFalse);
+      expect(calls, isNot(contains('transferReleaseCommunityFence')));
+      if (phase == 'transferEvidence') {
+        expect(calls, isNot(contains('transferQuarantineBegin')));
+      } else {
+        expect(calls, contains('transferQuarantineMove'));
+      }
+      expect(calls, isNot(contains('transferQuarantineRecordKeys')));
+      expect(prefs.getString('community_schedule_failure'), 'late');
+    });
+  }
+
   test(
     'structural evidence failure retains the fence and emits one closed mask',
     () async {

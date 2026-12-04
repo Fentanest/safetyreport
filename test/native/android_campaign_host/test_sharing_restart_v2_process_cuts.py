@@ -177,7 +177,7 @@ class AndroidHost:
         self.ok("dbRelease", token=exchange)
         self.ok("dbRelease", token=drain)
         self.call(op="d370_auth_release", lease=lease)
-        self.ok("transferReleaseCommunityFence")
+        self.ok("transferReleaseCommunityFence", allowSharedWork=False)
 
     def apply(self):
         request = load(self.root / REQUEST)

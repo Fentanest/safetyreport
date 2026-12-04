@@ -112,7 +112,7 @@ class PluginTransferDispatchTest {
             assertEquals("ready", receive(waiting))
             assertEquals(null, invoke("transferFenceCommunity", null))
             assertEquals(null, TransferQuarantine.tryAdmitWorker())
-            invoke("transferReleaseCommunityFence", null)
+            invoke("transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
             checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
         } finally {
             release.countDown()
@@ -154,7 +154,7 @@ class PluginTransferDispatchTest {
         assertEquals(null, fence(foreground))
         TransferQuarantine.detachForeground(old, fileQueueDrained = true)
         assertTrue(TransferQuarantine.processFence)
-        TransferQuarantine.call(app, "transferReleaseCommunityFence", null, foreground)
+        TransferQuarantine.call(app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to false), foreground)
         TransferQuarantine.detachForeground(competing, fileQueueDrained = true)
         checkNotNull(TransferQuarantine.tryAdmitWorker()).close()
     }
@@ -168,7 +168,7 @@ class PluginTransferDispatchTest {
         } finally {
             admission.close()
             assertEquals(null, invoke("transferFenceCommunity", null))
-            invoke("transferReleaseCommunityFence", null)
+            invoke("transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
         }
     }
 
@@ -250,11 +250,11 @@ class PluginTransferDispatchTest {
         assertEquals(null, invoke("transferFenceCommunity", null))
         assertTrue(TransferQuarantine.processFence)
         assertEquals(false, invoke("transferCommunityOpenAllowed", null))
-        assertEquals(null, invoke("transferReleaseCommunityFence", null))
+        assertEquals(null, invoke("transferReleaseCommunityFence", mapOf("allowSharedWork" to false)))
         assertEquals(true, invoke("transferCommunityOpenAllowed", null))
         // An empty map is the same "no arguments".
         assertEquals(null, invoke("transferFenceCommunity", emptyMap<String, Any>()))
-        assertEquals(null, invoke("transferReleaseCommunityFence", emptyMap<String, Any>()))
+        assertEquals(null, invoke("transferReleaseCommunityFence", mapOf("allowSharedWork" to false)))
     }
 
     @Test fun manifestIncarnationsDispatchReadsWithoutArguments() {

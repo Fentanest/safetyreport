@@ -1,5 +1,7 @@
 package com.fentanest.community_attestation
 
+import com.fentanest.app_file_storage.PersonalLoginWork
+
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -19,6 +21,8 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
     private var workerDrain: (() -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
     companion object {
+        private val workMutationMethods = setOf("scheduleWork", "recordSharedScheduleFailure", "cancelWork", "cancelDiagnostics")
+        internal var beforeFailureCommitForTest: (() -> Unit)? = null
         const val CHANNEL = "com.fentanest.mysafetyreport/attestation"
         private val io = Executors.newSingleThreadExecutor()
         private val logIo = Executors.newSingleThreadExecutor()
@@ -41,6 +45,8 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
             }
         }
         fun errorCode(error: Throwable): String {
+            if (error is SharedWorkFenced) return "shared_work_fenced"
+            if (error is RecordedScheduleFailure) return "schedule_failure_recorded"
             val cause = generateSequence(error) { it.cause }.last()
             return when (cause) {
                 is StandardIntegrityException -> "integrity_${cause.errorCode}"
@@ -57,6 +63,19 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                 ?: throw IllegalStateException("probe_store_fenced")
             return admission.use { operation() }
         }
+    }
+
+    private class SharedWorkFenced : IllegalStateException()
+    private class RecordedScheduleFailure(cause: Exception) : IllegalStateException(cause)
+
+    private fun recordSharedScheduleFailure(task: String) {
+        val format = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.ROOT)
+        format.timeZone = java.util.TimeZone.getTimeZone("UTC")
+        val failure = org.json.JSONObject().put("task", task)
+            .put("code", "schedule_registration_failed").put("at", format.format(java.util.Date()))
+        beforeFailureCommitForTest?.invoke()
+        check(app.getSharedPreferences("FlutterSharedPreferences", android.content.Context.MODE_PRIVATE).edit()
+            .putString("flutter.community_schedule_failure", failure.toString()).commit())
     }
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         app = binding.applicationContext
@@ -94,12 +113,35 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
             }
             return
         }
-        if (call.method !in setOf("inspectExistingInstallation", "ensureInstallationForAdoption", "readReconfirmationOriginPin", "sealOfficialAccountReconfirmation", "verifyOfficialAccountReconfirmation", "key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "scheduleWork", "cancelWork", "cancelDiagnostics", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods) {
+        if (call.method !in setOf("inspectExistingInstallation", "ensureInstallationForAdoption", "readReconfirmationOriginPin", "sealOfficialAccountReconfirmation", "verifyOfficialAccountReconfirmation", "key", "sign", "token", "nextSequence", "deviceInfo", "scheduleSpike", "verify", "spikeStatus", "persistSpikeToken", "loadSpikeState", "saveSpikeState", "workStatus", "authLockAcquire", "authLockRelease", "authLockSessionAcquire", "authLockSessionRelease", "ownershipPublicationAcquire", "ownershipPublicationRelease") && call.method !in logMethods && call.method !in workMutationMethods) {
             result.notImplemented(); return
         }
-        val requesterWorkId = campaignChannel?.completionSession?.runId
-        (if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io).execute {
+        val session = campaignChannel?.completionSession
+        val requesterWorkId = session?.runId
+        val workArgs = call.arguments as? Map<*, *>
+        val unique = (workArgs?.get("unique") as? String).orEmpty()
+        val task = (workArgs?.get("task") as? String).orEmpty()
+        val frequency = (workArgs?.get("frequency_ms") as? Number)?.toLong()
+        val delay = (workArgs?.get("delay_ms") as? Number)?.toLong() ?: 0L
+        val battery = workArgs?.get("battery_not_low") == true
+        val personal = when (call.method) {
+            "scheduleWork" -> PersonalLoginWork.isRegistration(unique, task, frequency, delay, battery)
+            "cancelWork" -> unique == PersonalLoginWork.NAME
+            else -> false
+        }
+        val sharedMutation = call.method in workMutationMethods && !personal
+        val workerSession = session?.takeIf { sharedMutation && it.kind == "worker" }
+        val owningWorker = workerSession?.let { CampaignControl.runningWorkers[it.engineId] as? CommunityBackgroundWorker }
+        val child = workerSession?.let { owningWorker?.trackSharedOperation(it) }
+        val personalWorker = workerSession?.let { owningWorker?.ownsPersonalSession(it) } == true
+        val executor = if(call.method.startsWith("authLock") || call.method.startsWith("ownershipPublication"))lockIo else if(call.method in logMethods) logIo else io
+        val operation = Runnable {
+            var admission: TransferQuarantine.WorkerAdmission? = null
             try {
+                if (sharedMutation && child == null) {
+                    if (workerSession != null && !personalWorker) throw SharedWorkFenced()
+                    admission = TransferQuarantine.tryAdmitSharedWriter(app) ?: throw SharedWorkFenced()
+                }
                 val runtime by lazy { AttestationRuntime.get(app) }
                 val value: Any? = when (call.method) {
                     "readReconfirmationOriginPin" -> OfficialAccountReconfirmation.originalPin(app)
@@ -131,15 +173,30 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
                     "workLogProbe" -> NativeWorkLogStore.get(app).pendingProbe(call.argument<String>("owner_user_id") ?: "")
                     "workLogResolveProbe" -> NativeWorkLogStore.get(app).resolveProbe(call.argument<String>("owner_user_id") ?: "",call.argument<String>("stream_epoch") ?: "",call.argument<Number>("ack_seq")?.toLong(),call.argument<Boolean>("stream_exists") == true)
                     "workStatus" -> CommunityBackgroundWorker.status(app)
-                    "scheduleWork" -> CommunityBackgroundWorker.schedule(app,
-                        call.argument<String>("unique") ?: "", call.argument<String>("task") ?: "",
-                        call.argument<Number>("frequency_ms")?.toLong(), call.argument<Number>("delay_ms")?.toLong() ?: 0,
-                        call.argument<String>("policy") ?: "keep", call.argument<Boolean>("battery_not_low") ?: false,
-                        requesterWorkId)
+                    "scheduleWork" -> try {
+                        require(workArgs != null && (workArgs["frequency_ms"] == null || workArgs["frequency_ms"] is Number) &&
+                            (workArgs["delay_ms"] == null || workArgs["delay_ms"] is Number) &&
+                            (workArgs["battery_not_low"] == null || workArgs["battery_not_low"] is Boolean))
+                        CommunityBackgroundWorker.schedule(app, unique, task, frequency, delay,
+                            call.argument<String>("policy") ?: "keep", battery, requesterWorkId)
+                    } catch (failure: Exception) {
+                        if (personal) throw failure
+                        try {
+                            recordSharedScheduleFailure(task)
+                        } catch (diagnostic: Exception) {
+                            failure.addSuppressed(diagnostic)
+                            throw failure
+                        }
+                        throw RecordedScheduleFailure(failure)
+                    }
+                    "recordSharedScheduleFailure" -> {
+                        require(Regex("^[a-zA-Z0-9_.:-]{1,100}$").matches(task))
+                        recordSharedScheduleFailure(task)
+                        true
+                    }
                     "cancelWork" -> {
-                        val unique = call.argument<String>("unique") ?: ""
                         require(!unique.startsWith("ccw:")) { "campaign_control_required" }
-                        if (unique == com.fentanest.app_file_storage.PersonalLoginWork.NAME) {
+                        if (personal) {
                             CommunityBackgroundWorker.cancelPersonal(app)
                         } else {
                             androidx.work.WorkManager.getInstance(app).cancelUniqueWork(unique).result.get()
@@ -197,7 +254,16 @@ class CommunityAttestationPlugin : FlutterPlugin, MethodChannel.MethodCallHandle
             } catch (e: Exception) {
                 // Never forward exception text, token, request bytes or key material.
                 main.post { result.error(if(call.method in logMethods) "work_log_unavailable" else errorCode(e), if(call.method in logMethods) "작업 로그를 처리하지 못했습니다." else "앱 증명을 준비하지 못했습니다.", null) }
+            } finally {
+                admission?.close()
+                child?.invoke()
             }
+        }
+        try {
+            executor.execute(operation)
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            child?.invoke()
+            result.error(errorCode(error), "앱 증명을 준비하지 못했습니다.", null)
         }
     }
 }

@@ -6,6 +6,7 @@ import androidx.work.*
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import com.fentanest.app_file_storage.TransferQuarantine
 import io.flutter.plugin.common.*
 import org.junit.After
 import org.junit.Assert.*
@@ -33,6 +34,10 @@ class DiagnosticsCancellationTest {
     @Before fun setup() {
         prefs.edit().clear().commit()
         WorkManagerTestInitHelper.initializeTestWorkManager(app,Configuration.Builder().setExecutor(SynchronousExecutor()).setTaskExecutor(SynchronousExecutor()).build())
+        val foreground = Any()
+        TransferQuarantine.call(app, "transferFenceCommunity", null, foreground)
+        TransferQuarantine.call(app, "transferEvidence", mapOf("sharedFiles" to emptyList<String>()), foreground)
+        TransferQuarantine.call(app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to true), foreground)
         CampaignControl.beforeGetForTest={controlGets++}
         messenger=Messenger();plugin=CommunityAttestationPlugin()
         val channel=MethodChannel(messenger,CommunityAttestationPlugin.CHANNEL).also {it.setMethodCallHandler(plugin)}

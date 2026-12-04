@@ -94,7 +94,16 @@ void main() {
     () async {
       messenger.setMockMethodCallHandler(
         NativeWorkScheduler.channel,
-        (_) async => {'registered': false},
+        (call) async {
+          if (call.method == 'scheduleWork') return {'registered': false};
+          expect(call.method, 'recordSharedScheduleFailure');
+          expect(call.arguments, {'task': communityStatusTaskName});
+          await (await SharedPreferences.getInstance()).setString(
+            'community_schedule_failure',
+            'schedule_registration_failed',
+          );
+          return true;
+        },
       );
       await expectLater(
         NativeWorkScheduler.ensureStatusCheck(),

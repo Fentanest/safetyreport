@@ -18,6 +18,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import java.nio.ByteBuffer
+import java.io.File
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 
@@ -36,6 +38,7 @@ class OwnedCommunityWorkerTest {
     private var throwOnEntry = false
     private var previousGet:(()->Unit)?=null
     @Before fun setup() {
+        CommunityBackgroundWorker.admissionExecutorForTest = java.util.concurrent.Executor { it.run() }
         previousGet=CampaignControl.beforeGetForTest;CampaignControl.beforeGetForTest={actualGets++;previousGet?.invoke()}
         app.getSharedPreferences("community_native_work",Context.MODE_PRIVATE).edit().clear().commit()
         db=SQLiteDatabase.create(null);ledger=CampaignLedger(db,uuid(),{1000L},{1000000L})
@@ -43,6 +46,10 @@ class OwnedCommunityWorkerTest {
     }
     @After fun cleanup() {
         CommunityBackgroundWorker.engineFactoryForTest=null
+        CommunityBackgroundWorker.admissionExecutorForTest = null
+        CommunityBackgroundWorker.nativeTailForTest = null
+        CommunityBackgroundWorker.nativeTailQueuedForTest = null
+        CommunityAttestationPlugin.beforeFailureCommitForTest = null
         CampaignControl.beforeGetForTest=previousGet
         for (engine in engines) {
             engine.control.detach()
@@ -64,6 +71,168 @@ class OwnedCommunityWorkerTest {
         val session=ready["completionSession"] as Map<*,*>
         return mapOf("outcome" to "not_eligible","completion" to mapOf("sessionId" to session["sessionId"],"engineId" to session["engineId"],"runId" to session["runId"],"completionId" to id,"ownerRevision" to revision,"control" to control))
     }
+
+    private fun retryWithoutEngine(task: String) {
+        val before = engines.size
+        val worker = TestListenableWorkerBuilder.from(app, CommunityBackgroundWorker::class.java)
+            .setInputData(Data.Builder().putString("task", task).build()).build()
+        val result = worker.startWork()
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(before, engines.size)
+        assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
+    }
+
+    @Test fun coldSharedWorkersCannotRecreateXmlWhileTheSameQuarantineIsMoving() {
+        val path = PersonalLoginWork.LEGACY_PATH
+        val active = File(app.applicationInfo.dataDir, path)
+        val prefs = app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE)
+        assertTrue(prefs.edit().putString("old-shared-definition", "preserved").commit())
+        val original = active.readBytes()
+        val id = uuid()
+        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", listOf(path))
+        TransferQuarantine.move(app, id)
+        val directory = File(app.noBackupFilesDir, "transfer-quarantine/$id")
+        val manifest = File(directory, "manifest.json")
+        val archived = File(directory, "files/$path")
+        val moving = manifest.readBytes()
+        val afterMove = active.takeIf(File::isFile)?.readBytes()
+        for (task in listOf(CommunityBackgroundWorker.STATUS_TASK, CommunityBackgroundWorker.DIAGNOSTICS_TASK, "community-upload-periodic")) {
+            retryWithoutEngine(task)
+            assertFalse(prefs.contains("last:$task"))
+            assertArrayEquals(original, archived.readBytes())
+            assertArrayEquals(moving, manifest.readBytes())
+            assertArrayEquals(afterMove, active.takeIf(File::isFile)?.readBytes())
+        }
+
+        // Loss of the inventory is also a refusal, with the original in place.
+        manifest.writeText("{")
+        retryWithoutEngine(CommunityBackgroundWorker.STATUS_TASK)
+        assertEquals("{", manifest.readText())
+        assertArrayEquals(original, archived.readBytes())
+        manifest.writeBytes(moving)
+
+        TransferQuarantine.move(app, id)
+        val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+        TransferQuarantine.recordKeys(app, id, keys)
+        TransferQuarantine.complete(app, id)
+        assertEquals("complete", JSONObject(manifest.readText()).getString("state"))
+        assertArrayEquals(original, archived.readBytes())
+    }
+
+    @Test fun foregroundEvidenceWaitsForAdmittedChildFailureCommitAndNativeTail() {
+        initializeWorkManager()
+        val (_, work) = start("community-upload-periodic")
+        val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
+        val foreground = Any()
+        fun fence() = TransferQuarantine.call(app, "transferFenceCommunity", null, foreground)
+        val pending = fence() as Map<*, *>
+        val beforeCommit = CountDownLatch(1)
+        val commit = CountDownLatch(1)
+        val tailQueued = CountDownLatch(1)
+        val tail = LinkedBlockingQueue<() -> Unit>()
+        CommunityAttestationPlugin.beforeFailureCommitForTest = {
+            beforeCommit.countDown()
+            check(commit.await(10, TimeUnit.SECONDS))
+        }
+        CommunityBackgroundWorker.nativeTailForTest = { tail.add(it) }
+        CommunityBackgroundWorker.nativeTailQueuedForTest = { tailQueued.countDown() }
+        try {
+            val successor = invokePlugin("scheduleWork", mapOf(
+                "unique" to "community-cloud-recovery-v1", "task" to "community-cloud-recovery",
+                "delay_ms" to 60_000,
+            ), created.control)
+            assertNull(successor.first)
+            assertEquals(true, (successor.second as Map<*, *>)["registered"])
+            val child = dispatchPlugin("scheduleWork", mapOf(
+                "unique" to "community-cloud-recovery-v1", "task" to "community-cloud-recovery",
+                "delay_ms" to -1,
+            ), created.control)
+            assertTrue("child may enter while a foreground waiter is queued", beforeCommit.await(10, TimeUnit.SECONDS))
+            created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "finish", completion(ready))
+            assertTrue(work.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Success)
+            assertEquals(1, created.destroyed)
+            assertEquals("native tail must wait for the accepted child", 1L, tailQueued.count)
+            assertEquals(pending, fence())
+            val fallback = app.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            assertFalse(fallback.contains("flutter.community_schedule_failure"))
+
+            commit.countDown()
+            assertEquals("schedule_failure_recorded", awaitPlugin(child).first)
+            assertTrue(fallback.contains("flutter.community_schedule_failure"))
+            val releaseTail = checkNotNull(tail.poll(10, TimeUnit.SECONDS))
+            assertEquals(pending, fence())
+            releaseTail()
+            assertNull(fence())
+            val evidence = TransferQuarantine.call(app, "transferEvidence",
+                mapOf("sharedFiles" to listOf(PersonalLoginWork.LEGACY_PATH)), foreground)
+            assertNotNull(evidence)
+            TransferQuarantine.call(app, "transferReleaseCommunityFence",
+                mapOf("allowSharedWork" to true), foreground)
+        } finally {
+            commit.countDown()
+            tail.poll()?.invoke()
+            if (fence() == null) TransferQuarantine.call(app, "transferReleaseCommunityFence",
+                mapOf("allowSharedWork" to false), foreground)
+        }
+    }
+
+    @Test fun lateIndependentWritersAndChangedEvidenceCannotPublishOrOpenSharing() {
+        initializeWorkManager()
+        val task = CommunityBackgroundWorker.STATUS_TASK
+        val request = mapOf("unique" to task, "task" to task)
+        val fallback = app.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        val active = File(app.applicationInfo.dataDir, PersonalLoginWork.LEGACY_PATH).apply {
+            parentFile!!.mkdirs()
+            if (!exists()) writeText("<map/>")
+        }
+        val foreground = Any()
+        fun transfer(method: String, vararg args: Pair<String, Any?>) =
+            TransferQuarantine.call(app, method, args.toMap(), foreground)
+        fun evidence() = transfer("transferEvidence", "sharedFiles" to listOf(PersonalLoginWork.LEGACY_PATH))
+        fun assertClosed() {
+            assertEquals("shared_work_fenced", invokePlugin("scheduleWork", request, null).first)
+            assertEquals("shared_work_fenced", invokePlugin("recordSharedScheduleFailure", mapOf("task" to task), null).first)
+            assertEquals("shared_work_fenced", invokePlugin("cancelWork", mapOf("unique" to task), null).first)
+            retryWithoutEngine(task)
+            assertFalse(fallback.contains("flutter.community_schedule_failure"))
+            assertTrue(WorkManager.getInstance(app).getWorkInfosForUniqueWork(task).get().isEmpty())
+        }
+        assertNull(transfer("transferFenceCommunity"))
+        try {
+            assertNotNull(evidence())
+            assertClosed()
+            val id = uuid()
+            fun begin() = transfer("transferQuarantineBegin", "id" to id, "route" to "decisiveAbsent",
+                "content" to "sharedPrefsKeysOnly", "sharedFiles" to listOf(PersonalLoginWork.LEGACY_PATH))
+
+            // An external byte change is independent of the denied product writer.
+            val original = active.readBytes()
+            active.writeText("""<map><string name="since-evidence">changed</string></map>""")
+            val open = assertThrows(com.fentanest.app_file_storage.RecoverySourceFailure::class.java) {
+                transfer("transferReleaseCommunityFence", "allowSharedWork" to true)
+            }
+            assertEquals("changedFamily", open.kind.name)
+            val stale = assertThrows(com.fentanest.app_file_storage.RecoverySourceFailure::class.java) { begin() }
+            assertEquals("changedFamily", stale.kind.name)
+            assertFalse(File(app.noBackupFilesDir, "transfer-quarantine/$id").exists())
+
+            active.writeBytes(original)
+            assertNotNull(evidence())
+            begin()
+            transfer("transferQuarantineMove", "id" to id)
+            assertClosed()
+            val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+            transfer("transferQuarantineRecordKeys", "id" to id, "keys" to keys)
+            transfer("transferQuarantineComplete", "id" to id)
+            transfer("transferReleaseCommunityFence", "allowSharedWork" to true)
+            assertNull(invokePlugin("scheduleWork", request, null).first)
+            assertTrue(WorkManager.getInstance(app).getWorkInfosForUniqueWork(task).get().isNotEmpty())
+        } finally {
+            if (TransferQuarantine.call(app, "transferFenceCommunity", null, foreground) == null) {
+                transfer("transferReleaseCommunityFence", "allowSharedWork" to false)
+            }
+        }
+    }
     @Test fun workerRetriesWithoutOpeningEngineOrWritingTransferInputsWhileForegroundInspects() {
         TransferQuarantine.call(app, "transferFenceCommunity", null)
         try {
@@ -75,7 +244,7 @@ class OwnedCommunityWorkerTest {
             assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
             assertTrue(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).all.isEmpty())
         } finally {
-            TransferQuarantine.call(app, "transferReleaseCommunityFence", null)
+            TransferQuarantine.call(app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
         }
         val (_, result) = start()
         val ready = created.messenger.invoke(CommunityBackgroundWorker.CONTROL, "ready", null)
@@ -119,7 +288,7 @@ class OwnedCommunityWorkerTest {
                 awaiting = fence()
             }
             assertNull("original finish and native drain release the foreground", awaiting)
-            TransferQuarantine.call(app, "transferReleaseCommunityFence", null, foreground)
+            TransferQuarantine.call(app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to false), foreground)
         }
     }
 
@@ -291,7 +460,11 @@ class OwnedCommunityWorkerTest {
         method: String,
         args: Map<String, Any?>?,
         control: CampaignControlChannel? = created.control,
-    ): Pair<String?, Any?> {
+    ): Pair<String?, Any?> = awaitPlugin(dispatchPlugin(method, args, control))
+
+    private fun dispatchPlugin(
+        method: String, args: Map<String, Any?>?, control: CampaignControlChannel?,
+    ): LinkedBlockingQueue<Pair<String?, Any?>> {
         val plugin=CommunityAttestationPlugin()
         for((field,value) in listOf("app" to app,"campaignChannel" to control)) {
             val declared=CommunityAttestationPlugin::class.java.getDeclaredField(field);declared.isAccessible=true;declared.set(plugin,value)
@@ -302,9 +475,13 @@ class OwnedCommunityWorkerTest {
             override fun error(code:String,message:String?,details:Any?){response.add(code to details)}
             override fun notImplemented(){response.add("Unsupported" to null)}
         })
+        return response
+    }
+
+    private fun awaitPlugin(response: LinkedBlockingQueue<Pair<String?, Any?>>): Pair<String?, Any?> {
         val deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10)
         while(System.nanoTime()<deadline) {shadowOf(Looper.getMainLooper()).idle();response.poll(5,TimeUnit.MILLISECONDS)?.let {return it}}
-        throw AssertionError("plugin $method reply timeout")
+        throw AssertionError("plugin reply timeout")
     }
     private fun invokePluginBudget(args: Map<String, Any?>?) = invokePlugin("admitDiagnostics", args)
 
@@ -323,6 +500,10 @@ class OwnedCommunityWorkerTest {
             assertEquals(true, (reply as Map<*, *>)["registered"])
         }
 
+        val opening = Any()
+        TransferQuarantine.call(app, "transferFenceCommunity", null, opening)
+        TransferQuarantine.call(app, "transferEvidence", mapOf("sharedFiles" to emptyList<String>()), opening)
+        TransferQuarantine.call(app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to true), opening)
         for (externalWake in listOf(false, true)) {
             request(null)
             val first = outstanding().single()
