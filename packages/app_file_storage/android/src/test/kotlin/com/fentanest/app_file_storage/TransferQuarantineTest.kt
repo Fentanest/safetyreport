@@ -420,6 +420,40 @@ class TransferQuarantineTest {
         assertThrows(Exception::class.java) { TransferQuarantine.call(app, "transferOther", emptyMap<String, Any>()) }
     }
 
+    @Test fun changedFamilyAfterNativePublicationOrMoveIsNotAReadOnlyRefusal() {
+        copyOldPhone()
+        decisive(TransferRead.ABSENT)
+        val engine = Any()
+        fun call(method: String, args: Map<String, Any?>? = null) = TransferQuarantine.call(app, method, args, engine)
+        val id = UUID.randomUUID().toString()
+        val manifest = File(TransferQuarantine.namespace(app), "$id/manifest.json")
+        val changed = RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
+        call("transferFenceCommunity")
+        try {
+            call("transferEvidence", mapOf("sharedFiles" to family))
+            TransferQuarantine.beginStepForTest = { step -> if (step == "committed") throw changed }
+            val beginError = assertThrows(TransferQuarantine.TransferMutationObservationChanged::class.java) {
+                call("transferQuarantineBegin", mapOf(
+                    "id" to id, "route" to "decisiveAbsent", "content" to "sharedFiles", "sharedFiles" to family,
+                ))
+            }
+            assertSame(changed, beginError.cause)
+            assertTrue(manifest.isFile)
+
+            call("transferEvidence", mapOf("sharedFiles" to family))
+            TransferQuarantine.moveStepForTest = { throw changed }
+            val moveError = assertThrows(TransferQuarantine.TransferMutationObservationChanged::class.java) {
+                call("transferQuarantineMove", mapOf("id" to id))
+            }
+            assertSame(changed, moveError.cause)
+            assertEquals("moving", JSONObject(manifest.readText()).getString("state"))
+        } finally {
+            TransferQuarantine.beginStepForTest = null
+            TransferQuarantine.moveStepForTest = null
+            call("transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
+        }
+    }
+
     @Test fun communityOpenIsRefusedUntilTheQuarantineCompletesOrWhileTheProcessIsFenced() {
         try {
             assertTrue(TransferQuarantine.communityOpenAllowed(app))

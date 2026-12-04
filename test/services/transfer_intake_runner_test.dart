@@ -134,6 +134,7 @@ void main() {
       expect(out.failure, isA<PlatformException>()
           .having((e) => e.details, 'details', 'changedFamily'));
       expect(out.communityAllowed, isFalse);
+      expect(out.canReobserveAtStartup, phase == 'transferEvidence');
       expect(calls, isNot(contains('transferReleaseCommunityFence')));
       if (phase == 'transferEvidence') {
         expect(calls, isNot(contains('transferQuarantineBegin')));
@@ -144,6 +145,56 @@ void main() {
       expect(prefs.getString('community_schedule_failure'), 'late');
     });
   }
+
+  for (final phase in ['transferQuarantineBegin', 'transferQuarantineMove']) {
+    test('a native $phase refusal before mutation can be read again', () async {
+      SharedPreferences.setMockInitialValues({'community_schedule_failure': 'old'});
+      answer = (method) {
+        if (method == phase) {
+          throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+        }
+        if (method != 'transferEvidence') return null;
+        return phase == 'transferQuarantineBegin'
+            ? _evidence()
+            : _evidence(quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'});
+      };
+      final out = await runner().run();
+      expect(out.canReobserveAtStartup, isTrue);
+      expect(out.evidence, isNull);
+      expect(calls, contains(phase));
+      expect(calls, isNot(contains('transferQuarantineRecordKeys')));
+      expect(calls, isNot(contains('transferReleaseCommunityFence')));
+    });
+  }
+
+  test('a published journal keeps the fence on a later changedFamily', () async {
+    SharedPreferences.setMockInitialValues({'community_schedule_failure': 'old'});
+    answer = (method) {
+      if (method == 'transferQuarantineMove') {
+        throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+      }
+      return method == 'transferEvidence' ? _evidence() : null;
+    };
+    final out = await runner().run();
+    expect(out.canReobserveAtStartup, isFalse);
+    expect(out.evidence, isNotNull);
+    expect(calls, contains('transferQuarantineBegin'));
+    expect(calls, isNot(contains('transferReleaseCommunityFence')));
+  });
+
+  test('changed native inputs at a read-only release can be observed again', () async {
+    SharedPreferences.setMockInitialValues({});
+    answer = (method) {
+      if (method == 'transferReleaseCommunityFence') {
+        throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+      }
+      return method == 'transferEvidence' ? _evidence() : null;
+    };
+    final out = await runner().run();
+    expect(out.canReobserveAtStartup, isTrue);
+    expect(out.evidence, isNull);
+    expect(calls, ['transferFenceCommunity', 'transferEvidence', 'transferReleaseCommunityFence']);
+  });
 
   test(
     'structural evidence failure retains the fence and emits one closed mask',

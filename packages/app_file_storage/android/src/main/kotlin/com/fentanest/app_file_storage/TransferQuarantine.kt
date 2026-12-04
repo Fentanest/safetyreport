@@ -753,10 +753,26 @@ object TransferQuarantine {
     private fun mutateObserved(context: Context, engine: Any?, mutate: () -> Unit): Nothing? = synchronized(lock) {
         val observed = decisionObservation.takeIf { engine != null && startupEngine?.get() === engine && processFence }
         observed?.let { verifyDecisionObservation(context, it) }
-        mutate()
-        if (observed != null) decisionObservation = captureDecisionObservation(context, observed.candidates)
+        afterMutationStarts<Unit> {
+            mutate()
+            if (observed != null) decisionObservation = captureDecisionObservation(context, observed.candidates)
+        }
         null
     }
+
+    // changedFamily on the channel permits a same-start reread only when this
+    // operation can vouch that it did not publish or start a move.
+    private inline fun <T> afterMutationStarts(action: () -> T): T = try {
+        action()
+    } catch (error: RecoverySourceFailure) {
+        if (error.kind == RecoverySourceFailure.Kind.changedFamily) {
+            throw TransferMutationObservationChanged(error)
+        }
+        throw error
+    }
+
+    internal class TransferMutationObservationChanged(cause: RecoverySourceFailure) :
+        IllegalStateException("transfer_input_changed_after_mutation_started", cause)
 
     /**
      * I0-2, meaning changed by D274-R1-BLANKS-DECISION §C ("one restart, one genesis"): the GENESIS PERMISSION of
@@ -1293,13 +1309,15 @@ object TransferQuarantine {
         check(!dir.exists() && stage.renameTo(dir)) { "quarantine_commit" }
         // The rename is the commit; the directory sync only makes it durable. Interrupted here, the quarantine is
         // already complete under its own name (review F6 P3-A).
-        beginStepForTest?.invoke("committed")
-        if (sourceRef == null) syncDir(root) else {
-            AndroidStateIo.syncDirectory(root)
-            AndroidStateIo.syncDirectory(root.parentFile!!)
-            historyStepForTest?.invoke("manifest_directory_synced")
+        return afterMutationStarts {
+            beginStepForTest?.invoke("committed")
+            if (sourceRef == null) syncDir(root) else {
+                AndroidStateIo.syncDirectory(root)
+                AndroidStateIo.syncDirectory(root.parentFile!!)
+                historyStepForTest?.invoke("manifest_directory_synced")
+            }
+            parse(File(dir, "manifest.json").readText(), id)
         }
-        return parse(File(dir, "manifest.json").readText(), id)
     }
 
     /** T3 step 2 (idempotent, resumable): move each recorded entry, verify bytes, reset moved prefs in memory. */
@@ -1527,7 +1545,9 @@ object TransferQuarantine {
                             content == "sharedPrefsKeysOnly" && files.length() != 0) {
                             throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
                         }
-                    }).also { decisionObservation = captureDecisionObservation(context, candidates) }
+                    }).also {
+                        decisionObservation = afterMutationStarts { captureDecisionObservation(context, candidates) }
+                    }
                 }
             }
             // D274 I0-4 (v4.2a 6d): its own exact key set; the route and content are fixed here, never Dart's.

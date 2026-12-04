@@ -41,6 +41,8 @@ import 'package:safetyreport/services/community_auth_link_channel.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
+import 'package:safetyreport/services/transfer_family.g.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/services/work_log.dart';
@@ -325,6 +327,72 @@ void main() {
     expect(opens, 1);
     expect(starts, 1);
   });
+
+  for (final existing in [false, true]) {
+    test('shared startup opens after an early user-action write (already present: $existing)', () async {
+      const channel = MethodChannel('com.fentanest.app_file_storage/files');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      const key = 'user_action.items';
+      final prefs = await SharedPreferences.getInstance();
+      if (existing) await prefs.setString(key, '[]');
+      var reads = 0;
+      var opened = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'transferFenceCommunity':
+            return null;
+          case 'transferEvidence':
+            if (++reads == 1) await prefs.setString(key, '[{}]');
+            return {
+              'version': 3,
+              'sharedFiles': {
+                for (final file in transferSharedFiles)
+                  file: {'state': 'absent', 'bytes': null},
+              },
+              'decisive': {
+                'nativeControlFamily': 'present',
+                'ownerCreationRecord': 'absent',
+                'attestationSequence': 'absent',
+                'nativeWorkState': 'absent',
+              },
+              'ledger': 'bound',
+              'quarantine': {'state': 'none', 'id': null, 'phase': null},
+              'sharedDbIncarnation': {'state': 'absent', 'value': null, 'reason': 'noSharedDb'},
+              'creationReceipt': {'state': 'absent', 'rows': null},
+              'userRestart': {'state': 'none', 'id': null},
+              'communityRows': {
+                'state': 'absent', 'authorityTable': null, 'authority': null,
+                'deletionPending': null, 'creationReceipt': null,
+              },
+            };
+          case 'transferReleaseCommunityFence':
+            expect(call.arguments, {'allowSharedWork': true});
+            opened++;
+            return null;
+          default:
+            fail('unexpected transfer mutation: ${call.method}');
+        }
+      });
+      final gate = startupGate();
+      await CommunityAssembly.startForeground(
+        gate: gate,
+        runTransfer: (waiting) => TransferIntakeRunner(
+          channel: channel,
+          android: true,
+          restartRequests: SharingRestartRequestStore(noBackupRoot: dir.path),
+          readPersonalChange: () async => TransferRead.absent,
+          onWorkerWait: waiting,
+        ).run(),
+        open: () => CommunityStore.open(),
+        startSharingWork: () async {},
+      );
+      expect(gate.sharingStartup, SharingStartupPhase.ready);
+      expect(reads, existing ? 1 : 2);
+      expect(opened, 1);
+      expect(prefs.getString(key), '[{}]');
+    });
+  }
 
   test('repeated DB open failure leaves personal startup independently checked', () async {
     final gate = startupGate();

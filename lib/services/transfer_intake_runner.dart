@@ -131,18 +131,21 @@ class TransferIntakeOutcome {
   /// False while a transfer quarantine could not finish: the community side stays closed this session.
   bool get communityAllowed => failure == null;
 
-  /// A changed read-only snapshot never published evidence or started a move.
-  /// A foreground start may read it again. Restart and quarantine failures
-  /// retain their original boundaries.
+  /// A changed input before any publication or move invalidates the evidence.
+  /// Foreground startup can read it again under the fence.
   bool get canReobserveAtStartup =>
       restart is RestartStepNone &&
       evidence == null &&
-      switch (failure) {
-        PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily') =>
-          true,
-        _ => false,
-      };
+      _isChangedFamily(failure);
 }
+
+bool _isChangedFamily(Object? failure) =>
+    failure is PlatformException &&
+    failure.code == 'RECOVERY_SOURCE' &&
+    failure.details == 'changedFamily';
+
+PlatformException _changedFamily() =>
+    PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
 
 class TransferIntakeRunner {
   TransferIntakeRunner({
@@ -325,6 +328,13 @@ class TransferIntakeRunner {
       });
     } catch (error) {
       failures.add(TransferFailure.fenceRelease);
+      if (outcome.decision is NotTransferred && _isChangedFamily(error)) {
+        return TransferIntakeOutcome(
+          const TransferUnresolved('transfer evidence changed before opening'),
+          failure: error,
+          restart: restart,
+        );
+      }
       return TransferIntakeOutcome(
         outcome.decision,
         failure: error,
@@ -665,12 +675,12 @@ class TransferIntakeRunner {
   ) async {
     final SharedPreferences prefs;
     final TransferRead keysRead;
-    final String prefsStamp;
+    final Map<String, Object?> prefsValues;
     try {
       prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      prefsStamp = _sharedPrefsStamp(prefs);
-      keysRead = prefsStamp == '{}' ? TransferRead.absent : TransferRead.present;
+      prefsValues = _sharedPrefsValues(prefs);
+      keysRead = prefsValues.isEmpty ? TransferRead.absent : TransferRead.present;
     } catch (error) {
       failures.add(TransferFailure.sharedPrefs);
       return TransferIntakeOutcome(
@@ -723,12 +733,13 @@ class TransferIntakeRunner {
         manifestFailure = error;
       }
     }
+    var mutationStarted = false;
+    void markMutationStarted() => mutationStarted = true;
     try {
-      if (decision is! TransferUnresolved) {
-        await _requireSharedPrefsStamp(prefs, prefsStamp);
-      }
       switch (decision) {
         case TransferredIn(:final route, :final content):
+          final prefsStamp = jsonEncode(prefsValues);
+          await _requireSharedPrefsStamp(prefs, prefsStamp);
           final id = _newId();
           await _transfer(TransferChannel.quarantineBegin, {
             'id': id,
@@ -736,21 +747,41 @@ class TransferIntakeRunner {
             'content': content.name,
             'sharedFiles': transferSharedFiles,
           });
+          markMutationStarted();
           await _moveRecordReset(prefs, id, expectedPrefs: prefsStamp);
-          await _requireSharedPrefsStamp(prefs, '{}');
+          await _requireSharedPrefsEvidence(prefs, TransferRead.absent);
         case TransferResume(:final quarantineId):
           if (evidence.quarantinePhase == 'moving') {
-            await _moveRecordReset(prefs, quarantineId, expectedPrefs: prefsStamp);
+            final prefsStamp = jsonEncode(prefsValues);
+            await _requireSharedPrefsStamp(prefs, prefsStamp);
+            await _moveRecordReset(
+              prefs,
+              quarantineId,
+              expectedPrefs: prefsStamp,
+              onMoved: markMutationStarted,
+            );
           } else {
             // Raw values already recorded: only the key reset (idempotent) and completion are left.
+            await _requireSharedPrefsEvidence(prefs, keysRead);
+            markMutationStarted();
             await _resetKeys(prefs);
             await _complete(quarantineId);
           }
-          await _requireSharedPrefsStamp(prefs, '{}');
-        case NotTransferred() || TransferUnresolved():
+          await _requireSharedPrefsEvidence(prefs, TransferRead.absent);
+        case NotTransferred():
+          // The decision uses presence only and never archives these values.
+          await _requireSharedPrefsEvidence(prefs, keysRead);
+        case TransferUnresolved():
           break;
       }
     } catch (error) {
+      if (!mutationStarted && _isChangedFamily(error)) {
+        failures.add(TransferFailure.changedFamily);
+        return TransferIntakeOutcome(
+          const TransferUnresolved('transfer evidence changed before mutation'),
+          failure: error,
+        );
+      }
       failures.add(TransferFailure.quarantineAction);
       return TransferIntakeOutcome(
         decision,
@@ -768,18 +799,27 @@ class TransferIntakeRunner {
     );
   }
 
-  static String _sharedPrefsStamp(SharedPreferences prefs) => jsonEncode({
+  static Map<String, Object?> _sharedPrefsValues(SharedPreferences prefs) => {
     for (final key in prefs.getKeys().toList()..sort())
       if (_matches(key, transferSharedPrefsKeys)) key: prefs.get(key),
-  });
+  };
+
+  static Future<void> _requireSharedPrefsEvidence(
+    SharedPreferences prefs,
+    TransferRead expected,
+  ) async {
+    if (await readSharedPrefsEvidence(prefs) != expected) {
+      throw _changedFamily();
+    }
+  }
 
   static Future<void> _requireSharedPrefsStamp(
     SharedPreferences prefs,
     String expected,
   ) async {
     await prefs.reload();
-    if (_sharedPrefsStamp(prefs) != expected) {
-      throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+    if (jsonEncode(_sharedPrefsValues(prefs)) != expected) {
+      throw _changedFamily();
     }
   }
 
@@ -787,8 +827,10 @@ class TransferIntakeRunner {
     SharedPreferences prefs,
     String id, {
     String? expectedPrefs,
+    void Function()? onMoved,
   }) async {
     await _transfer(TransferChannel.quarantineMove, {'id': id});
+    onMoved?.call();
     if (expectedPrefs != null) {
       await _requireSharedPrefsStamp(prefs, expectedPrefs);
     }
