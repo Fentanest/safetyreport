@@ -954,6 +954,7 @@ void main() {
     (ShareUploadWaitReason.consentRequired, null, null),
     (ShareUploadWaitReason.networkUnavailable, null, null),
     (ShareUploadWaitReason.causeUnknown, null, null),
+    (ShareUploadWaitReason.updateRequired, '업데이트하기', null),
     (ShareUploadWaitReason.sharingNotSelected, null, null),
   ]) {
     testWidgets('progress action for ${reason.name}', (tester) async {
@@ -1070,7 +1071,10 @@ void main() {
     );
     await _settle(tester);
     expect(find.text('잠시 멈췄어요'), findsOneWidget);
-    expect(find.text('잠시 뒤 자동으로 다시 해요.'), findsOneWidget);
+    expect(
+      find.text('자동으로 다시 시도해요. 계속 멈춰 있으면 설정의 도움·문의로 알려 주세요.'),
+      findsOneWidget,
+    );
     expect(find.textContaining('저장 공간'), findsNothing);
     expect(find.textContaining('앱을 다시 열'), findsNothing);
     await tester.pumpWidget(Container());

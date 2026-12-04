@@ -91,6 +91,9 @@ void main() {
     ('connection_superseded', ShareUploadWaitReason.connectionRequired),
     ('ownership_blocked', ShareUploadWaitReason.scopeChanged),
     ('official_account_mismatch', ShareUploadWaitReason.scopeChanged),
+    ('update_required', ShareUploadWaitReason.updateRequired),
+    ('session_unreadable', ShareUploadWaitReason.causeUnknown),
+    ('config_invalid', ShareUploadWaitReason.causeUnknown),
   ];
   for (final (state, reason) in gateCases) {
     test('server denial $state is recorded as ${reason.name}', () async {
@@ -206,7 +209,9 @@ void main() {
       bool busy = false,
       SyncAdmissionReason? admission,
       bool cancelled = false,
+      SyncFailureKind? kind,
     }) => SyncRunResult(
+      failureKind: kind,
       done: 0,
       errors: 0,
       failed: true,
@@ -223,6 +228,18 @@ void main() {
       expect(of(failed(message: '로그인이 만료됐어요.', statuses: {401})), ShareUploadWaitReason.causeUnknown);
       expect(of(failed(cancelled: true)), ShareUploadWaitReason.causeUnknown);
       expect(of(const SyncRunResult(done: 1, errors: 0, started: true)), ShareUploadWaitReason.causeUnknown);
+    });
+    test('typed failure kind maps; account notice sources are a login recheck', () {
+      expect(of(failed(kind: SyncFailureKind.network)), ShareUploadWaitReason.networkUnavailable);
+      expect(of(failed(kind: SyncFailureKind.authentication)), ShareUploadWaitReason.authenticationRequired);
+      expect(
+        of(failed(admission: SyncAdmissionReason.communityBlocked)),
+        ShareUploadWaitReason.authenticationRequired,
+      );
+      expect(
+        of(failed(message: 'local_account_unverified')),
+        ShareUploadWaitReason.authenticationRequired,
+      );
     });
     test('typed sources map to their reason', () {
       expect(of(failed(busy: true)), ShareUploadWaitReason.otherSyncRunning);

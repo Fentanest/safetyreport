@@ -232,8 +232,8 @@ ShareUploadWaitReason shareWaitReasonForGateState(String? state) =>
       'server_consent_required' => ShareUploadWaitReason.consentRequired,
       'kakao_required' ||
       'kakao_reauth_required' ||
-      'official_account_required' ||
-      'session_unreadable' => ShareUploadWaitReason.authenticationRequired,
+      'official_account_required' => ShareUploadWaitReason.authenticationRequired,
+      'update_required' => ShareUploadWaitReason.updateRequired,
       'writer_conflict' ||
       'writer_superseded' ||
       'connection_superseded' ||

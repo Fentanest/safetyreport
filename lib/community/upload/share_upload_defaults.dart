@@ -121,18 +121,31 @@ ShareUploadWaitReason shareWaitReasonForSyncResult(SyncRunResult result) {
   switch (result.admissionReason) {
     case SyncAdmissionReason.ownershipBlocked:
       return ShareUploadWaitReason.scopeChanged;
-    // communityBlocked·local_account_unverified는 로그인·동의·계정 가운데
-    // 무엇인지 값이 가르지 않는다(같은 안내 하나로 묶여 있다). 원인 미확정이다.
+    // SyncRunResult.startNotice는 이 둘을 같은 안내 하나(SyncStartNotice.account:
+    // 카카오 로그인과 공유 동의를 다시 확인 → 계정 확인 화면)로 묶는다. 그 안내가
+    // 첫 걸음으로 요구하는 로그인 다시 확인으로 기록한다.
     case SyncAdmissionReason.communityBlocked:
+      return ShareUploadWaitReason.authenticationRequired;
     case null:
       break;
   }
   final message = result.errorMessage;
+  if (message == 'local_account_unverified') {
+    return ShareUploadWaitReason.authenticationRequired;
+  }
   if (message != null && message.startsWith('community_store_unavailable')) {
     return ShareUploadWaitReason.storageUnavailable;
   }
   if (message == SyncEngine.rebuildBlockedMessage) {
     return ShareUploadWaitReason.otherSyncRunning;
+  }
+  switch (result.failureKind) {
+    case SyncFailureKind.authentication:
+      return ShareUploadWaitReason.authenticationRequired;
+    case SyncFailureKind.network:
+      return ShareUploadWaitReason.networkUnavailable;
+    case null:
+      break;
   }
   final failure = result.officialFailure;
   if (failure is OfficialIosTransportException &&

@@ -1,4 +1,6 @@
 import 'official_ios_failure.dart';
+import 'official_ios_transport.dart' show OfficialIosTransportException;
+import 'network_request_exception.dart';
 import '../community/sharing/sharing_assembly.dart'
     show CaptureDatasetMoveResult, SharingScope, moveLocalCaptureDataset;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -123,6 +125,34 @@ class SyncStartNotice {
   );
 }
 
+/// 동기화가 멈춘 이유의 종류. 예외의 **타입**으로만 정한다(글자 메시지를 읽지 않는다).
+enum SyncFailureKind {
+  /// 연결 실패·시간 초과·TLS.
+  network,
+
+  /// 공식 로그인 만료·거부(재로그인 필요).
+  authentication,
+}
+
+/// 실패 예외 → 종류. 종류를 가리킬 타입이 아니면 null(원인 미확정).
+SyncFailureKind? classifySyncFailure(Object error) {
+  if (error is TokenExpiredException ||
+      error is LoginRejectedException ||
+      (error is OfficialApiException && error.requiresImmediateLogin)) {
+    return SyncFailureKind.authentication;
+  }
+  if (error is NetworkRequestException ||
+      error is OfficialNetworkException ||
+      error is SocketException ||
+      error is TimeoutException ||
+      error is TlsException ||
+      (error is OfficialIosTransportException &&
+          const {'network', 'timeout', 'tls'}.contains(error.code))) {
+    return SyncFailureKind.network;
+  }
+  return null;
+}
+
 /// 한 번의 동기화 실행 결과. T5 의 오케스트레이터가 rebuild 진행에 쓴다.
 class SyncRunResult {
   const SyncRunResult({
@@ -140,6 +170,7 @@ class SyncRunResult {
     this.admissionReason,
     this.sharingStartupBlock,
     this.httpStatuses = const {},
+    this.failureKind,
   });
 
   final int done;
@@ -204,7 +235,18 @@ class SyncRunResult {
 
   /// 표시용 실제 응답 코드. 동기화 판정에는 사용하지 않는다.
   final Set<int> httpStatuses;
+
+  /// 실패한 요청의 예외 타입이 가리킨 이유. 로그인 만료가 하나라도 있으면
+  /// authentication, 아니면 network. 타입이 가리키지 못하면 null.
+  final SyncFailureKind? failureKind;
 }
+
+SyncFailureKind? _failureKindOf(Set<SyncFailureKind> kinds) =>
+    kinds.contains(SyncFailureKind.authentication)
+    ? SyncFailureKind.authentication
+    : kinds.contains(SyncFailureKind.network)
+    ? SyncFailureKind.network
+    : null;
 
 /// 동기화 엔진
 /// 안전신문고 목록 API → 상세 API → 파싱 → 로컬 DB 저장
@@ -763,6 +805,7 @@ class SyncEngine {
       );
     }
     final errorStatuses = <int>{};
+    final failureKinds = <SyncFailureKind>{};
     try {
       return await LocalDbService.runBackgroundWork(
         () => runZoned(
@@ -778,6 +821,7 @@ class SyncEngine {
             collectionSaved: collectionSaved,
             stopCollection: stopCollection,
             errorStatuses: errorStatuses,
+            failureKinds: failureKinds,
           ),
           zoneValues: {_collectionStopKey: stopCollection},
         ),
@@ -785,6 +829,8 @@ class SyncEngine {
     } catch (e) {
       final status = errorHttpStatus(e);
       if (status != null) errorStatuses.add(status);
+      final kind = classifySyncFailure(e);
+      if (kind != null) failureKinds.add(kind);
       final message = httpStatusMessage(
         userErrorMessage(e, fallback: '동기화를 끝내지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
         null,
@@ -808,6 +854,7 @@ class SyncEngine {
         errorMessage: message,
         officialFailure: officialFailure,
         httpStatuses: Set.unmodifiable(errorStatuses),
+        failureKind: _failureKindOf(failureKinds),
         cancelled: _stopping,
       );
     } finally {
@@ -830,6 +877,7 @@ class SyncEngine {
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
     required Set<int> errorStatuses,
+    required Set<SyncFailureKind> failureKinds,
   }) async {
     LocalCaptureJudge collectionSharing = sharing;
     var collectionStopped = false;
@@ -876,6 +924,8 @@ class SyncEngine {
       if (isOfficialIosFailure(e)) rethrow;
       final status = errorHttpStatus(e);
       if (status != null) errorStatuses.add(status);
+      final kind = classifySyncFailure(e);
+      if (kind != null) failureKinds.add(kind);
       throw Exception(
         userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
       );
@@ -1022,6 +1072,8 @@ class SyncEngine {
           );
           final status = errorHttpStatus(e);
           if (status != null) errorStatuses.add(status);
+          final kind = classifySyncFailure(e);
+          if (kind != null) failureKinds.add(kind);
         }
         start += pageSize;
       }
@@ -1290,6 +1342,8 @@ class SyncEngine {
             );
             final status = errorHttpStatus(e);
             if (status != null) errorStatuses.add(status);
+            final kind = classifySyncFailure(e);
+            if (kind != null) failureKinds.add(kind);
             if (isRebuild && cStore != null) {
               final failure = await _markRebuildItemFailed(
                 rebuildRunId,
@@ -1445,6 +1499,7 @@ class SyncEngine {
             !inventory.listComplete ||
             listPageErrors > 0,
         httpStatuses: Set.unmodifiable(errorStatuses),
+        failureKind: _failureKindOf(failureKinds),
         errorMessage: _stopping
             ? 'sync_cancelled'
             : rebuildDetailRetriesPaused

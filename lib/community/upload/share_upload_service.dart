@@ -105,6 +105,9 @@ enum ShareUploadWaitReason {
   /// 멈췄다는 사실만 알고 원인을 원천 값에서 특정하지 못했다. 저장소·네트워크·
   /// 로그인 가운데 하나로 추정해 채우지 않는다.
   causeUnknown,
+
+  /// 서버가 필요한 최소 앱 버전을 올렸다. 앱을 업데이트해야 풀린다.
+  updateRequired,
   historicalEvidenceUnconfirmed,
   userPaused,
 }

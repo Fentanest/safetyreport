@@ -4,7 +4,10 @@ import 'package:flutter/foundation.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
 import 'package:safetyreport/services/safepeople_client_identity.dart';
 import 'package:safetyreport/services/server_error_message.dart';
+import 'dart:async';
 import 'dart:io';
+import 'package:safetyreport/services/network_request_exception.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
 import '../community/upload_control_test.dart' as fixture;
 import '../support/kakao_owner.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -161,4 +164,50 @@ void main() {
       );
     },
   );
+
+  // Android: 실패 예외의 타입이 SyncRunResult.failureKind에 실린다(글자 메시지는 읽지 않는다).
+  for (final stage in ['total', 'page', 'detail']) {
+    for (final (name, make, kind) in <(String, Object Function(), SyncFailureKind?)>[
+      ('SocketException', () => const SocketException('offline'), SyncFailureKind.network),
+      ('TimeoutException', () => TimeoutException('slow'), SyncFailureKind.network),
+      ('TokenExpired', () => const TokenExpiredException(), SyncFailureKind.authentication),
+      ('StateError', () => StateError('x'), null),
+    ]) {
+      test('Android $name at $stage → failureKind ${kind?.name}', () async {
+        var listCalls = 0;
+        StandaloneApiService.listForTest = (_, _) async {
+          listCalls++;
+          if (stage == 'total' || (stage == 'page' && listCalls > 1)) {
+            throw make();
+          }
+          return {
+            'totalCnt': 2,
+            'result': [
+              {'C_NO': '002'},
+              {'C_NO': '003'},
+            ],
+          };
+        };
+        StandaloneApiService.detailForTest = (_) async => throw make();
+        final result = await SyncEngine.start(
+          sharing: backgroundCaptureJudge(store: store),
+          backgroundWorker: true,
+        );
+        expect(result.failed, isTrue);
+        expect(result.failureKind, kind);
+      });
+    }
+  }
+
+  test('classifySyncFailure reads exception types only', () {
+    expect(classifySyncFailure(const LoginRejectedException('x')), SyncFailureKind.authentication);
+    expect(classifySyncFailure(const OfficialNetworkException()), SyncFailureKind.network);
+    expect(
+      classifySyncFailure(const NetworkRequestException('글자', cause: null)),
+      SyncFailureKind.network,
+    );
+    expect(classifySyncFailure(const AuthTemporarilyUnavailableException('연결하지 못했어요')), isNull);
+    expect(classifySyncFailure(const OfficialSessionRejectedException()), isNull);
+    expect(classifySyncFailure(Exception('연결하지 못했어요 로그인이 만료됐어요')), isNull);
+  });
 }
