@@ -114,6 +114,16 @@ Future<bool> _acknowledged(RestoreWidgetFixture<_TraceRunner> f) =>
       'live acknowledgment read',
     );
 
+/// 파일 교환이 진행 중인 동안의 안내 확인 읽기. 다시 불러오기 상태는 개인 DB 에 있어(이슈 152) 개인 DB 접근은 교환이 끝날
+/// 때까지 기다린다 — 그래서 이 읽기는 교환 중에 끝나지 않아야 하고, 교환이 끝난 뒤 새 세대에서 확인이 없다고 답해야 한다.
+/// 끝나기를 기다리지 않고 Future 만 돌려 준다(호출자가 교환을 놓은 뒤 결과를 단언한다).
+Future<bool> _acknowledgedHeldByExchange(
+  RestoreWidgetFixture<_TraceRunner> f,
+) {
+  expect(LocalDbService.fileOperationInProgress, isTrue);
+  return standaloneRebuild(f.store, f.provider).guideAcknowledged();
+}
+
 void _noLaunch(RestoreWidgetFixture<_TraceRunner> f) {
   f.noRequest();
   expect(f.runner.launches, isEmpty);
@@ -299,9 +309,14 @@ void main() {
       await tester.tap(restoreConfirm);
       await settleRestoreWidgets(tester);
       expect(acknowledgmentWrites, 0);
-      expect(await _acknowledged(f), isFalse);
+      final heldRead = _acknowledgedHeldByExchange(f);
       _noLaunch(f);
       exchange.release();
+      expect(
+        await f.completeIo(() => heldRead, 'held acknowledgment read'),
+        isFalse,
+        reason: '교환 중 읽기는 교환이 끝난 뒤 새 세대에서 확인 없음으로 답한다',
+      );
       await waitForRestoreWidget(
         tester,
         () => f.runner.attachments.length >= 3,
@@ -357,8 +372,9 @@ void main() {
           () => exchange.arrived.isCompleted,
           'real rotation committed, file publication paused',
         );
-        final current = await _scope(f);
-        expect(current, isNot(old));
+        // 개인 세대는 파일을 실제로 바꾸는 발행 때 새로 생기므로(이슈 152) 회전만 끝난 지금은 범위 키가 아직 같다.
+        // 옛 안내가 확인을 쓰지 못하는 보호는 파일 교환 중 확인 거절(`fileOperationInProgress`)이 맡는다.
+        expect(LocalDbService.fileOperationInProgress, isTrue);
         expect(LocalDbService.backupRestoreRevision.value, revision);
         await f.closeSettings();
         await waitForRestoreWidget(
@@ -368,17 +384,26 @@ void main() {
         );
         await tester.tap(restoreConfirm);
         await settleRestoreWidgets(tester);
-        final ackWhilePublishing = await _acknowledged(f);
+        final heldRead = _acknowledgedHeldByExchange(f);
         final startsWhilePublishing = f.runner.launches.length;
         exchange.release();
         await waitForRestoreWidget(
           tester,
-          () =>
-              LocalDbService.backupRestoreRevision.value == revision + 1 &&
-              f.runner.attachments.contains(current),
+          () => LocalDbService.backupRestoreRevision.value == revision + 1,
+          'publication committed',
+        );
+        final current = await _scope(f);
+        expect(current, isNot(old), reason: '발행 뒤에는 새 범위(복원 횟수·새 개인 세대)다');
+        await waitForRestoreWidget(
+          tester,
+          () => f.runner.attachments.contains(current),
           'new decision after publication',
         );
         await settleRestoreWidgets(tester);
+        final ackWhilePublishing = await f.completeIo(
+          () => heldRead,
+          'held acknowledgment read',
+        );
         final newAck = await _acknowledged(f);
         debugPrint(
           'RACE during publication scope-rotated=true signal-pending=true '

@@ -717,14 +717,17 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   /// 안내 확인을 기록한다. 신고·run 은 바꾸지 않는다. 기록하지 못하면 오류를 올린다(확인했다고 보지 않는다).
-  Future<void> acknowledgeGuide() => _writeAdmitted((personal) async {
-    final s = await _scope(personal);
-    await PersonalRebuildState.acknowledge(
-      personal,
-      _scopeKey(s),
-      isoUtc(DateTime.now()),
-    );
-  });
+  Future<void> acknowledgeGuide() async {
+    await _writeAdmitted((personal) async {
+      final s = await _scope(personal);
+      await PersonalRebuildState.acknowledge(
+        personal,
+        _scopeKey(s),
+        isoUtc(DateTime.now()),
+      );
+    });
+    // 안내 확인이 개인 DB 에 commit 됐다.(복원 경합 시험이 이 줄 바로 뒤에 끼어든다 — tool/verify_restore_regression.py)
+  }
 
   /// 실행 중이 아닐 때의 쓰기(확인 기록·기준선): 개인 배타권을 얻은 뒤 [_write]. 얻지 못하면 [StateError].
   Future<T> _writeAdmitted<T>(
