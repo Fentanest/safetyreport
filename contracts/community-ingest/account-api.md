@@ -25,7 +25,7 @@ status 응답:
  "policy":{"required_version":"2026-09-26.1","consent_text_sha256":"…"},
  "consent":{"state":"active|none|revoked|outdated","grant_id":"…|null","policy_version":"…|null","granted_at":"…|null"},
  "contributor":{"status":"active|suspended|deletion_pending|none"},
- "connection":null | {"status":"active|superseded|revoked|suspended","writer_epoch":5,"bound_to_current_session":true,
+ "connection":null | {"connection_id":"<UUID, 일반 조회에서만>","status":"active|superseded|revoked|suspended","writer_epoch":5,"bound_to_current_session":true,
                       "last_accepted_revision":120,"source_app":"safetyreport","source_mode":"server","dataset_key":"…"},
  "official_account":{"dataset_key":"<64hex>|null","bound_at":"<ISO>|null"},
  "projection":{"ready":false},
@@ -34,7 +34,9 @@ status 응답:
 ```
 - reasons 값: `user_not_eligible`, `kakao_missing`, `session_missing`, `consent_none`, `consent_revoked`, `consent_outdated`, `contributor_suspended`.
 - `fingerprint = sha256("sr-community-account|v1|" + user_id)` 앞 32 hex. user UUID·이메일·토큰은 반환하지 않는다. `display_name` 은 표시용(권한 근거 아님).
-- `connection` 은 요청한 connection_id 가 **이 사용자 것**일 때만 채운다(타인 것이면 null — 존재를 드러내지 않음).
+- `connection`은 요청한 연결이 **현재 사용자 것**일 때 채운다. 연결 미지정·타인·미존재에는 모두 null을 반환한다.
+- 출시된 앱의 일반 조회와 호환하기 위해 요청에 `Cache-Control` 헤더가 없을 때만 `connection.connection_id`에 요청한 본인 연결 UUID를 넣는다. 실시간 조회를 비롯해 `Cache-Control`이 있으면 값과 관계없이 연결 객체에서 이 필드를 생략한다. 기존 상태·세션·동의 필드를 사용하며, 수신 v3 정보를 합쳐도 계정 RPC의 연결을 사용한다.
+- status 응답은 `Cache-Control: no-store`다. 성공 응답에 `Vary: Cache-Control`을 붙인다.
 
 정책 불변성(N-03): `private.community_policies` 는 (version PK, consent_text_sha256) 이력이고 한 번 쓴 행은 바꿀 수 없다(트리거로 UPDATE/DELETE 거부). 현재 필수 정책은 `private.community_policy_current` 단일 행이 가리킨다. status·ingest 는 grant 의 **(policy_version, consent_text_sha256) 쌍**이 현재 정책과 둘 다 같을 때만 `active` 로 본다.
 
@@ -162,3 +164,5 @@ SQL은 세션·이용 상태·묶임·Kakao identity를 한 스냅샷에서 읽�
 `POST /functions/v1/community-account/account-change-check`, `account-change-finish`, `account-change-inquiry`의 요청·응답·합성 벡터는 인증 레포 `contracts/community-account/account-change-v1.md`와 `account-change-v1.json`을 따른다. 기존 `status`, `binding-check`, `connections-revoke`, `contributions-delete`에는 같은 요청과 응답을 사용한다.
 
 조회에서 확인한 옛 dataset과 실제 영향 범위가 실행 때도 일치해야 한다. 서버가 확인한 옛 dataset의 연결과 자료만 처리한다. 같은 dataset에서 옛 자료와 현재 자료를 구분할 수 없으면 문의로 연결한다. 다른 기기의 전송 시각은 이번 응답에서 `last_upload: {"state":"unavailable","received_at":null}`이다.
+
+같은 계정의 공유 보류를 확인하는 앱은 조회에 `protocol: 2`를 사용한다. 서버가 모든 옛 연결, 바인딩, 현재 쓰기 기기, 동의 이력과 남은 정리 의무를 확인하면 `same_account_ready`를 반환한다. 앱은 이 결과를 사용자 확인을 받은 해당 로컬 보류를 닫는 데 쓴다. 기존 실행·문의 및 조회 버전 1은 기존 요청·응답을 사용한다. 응답과 새 합성 벡터는 인증 레포 `contracts/community-account/account-change-v1.md` 및 `account-change-same-account-v1.json`을 따른다.
