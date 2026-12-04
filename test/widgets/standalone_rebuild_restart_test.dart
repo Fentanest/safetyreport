@@ -8,7 +8,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
-import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';

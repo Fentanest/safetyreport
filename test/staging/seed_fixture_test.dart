@@ -141,7 +141,7 @@ void main() {
     'complete marker cannot legitimize a foreign ID or changed raw',
     () async {
       await seedStagingFixture(openStore: openStore);
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      // (개인 DB 상태만 본다)
       await deletePersonalRebuildJobs();
       final db = await LocalDbService.db;
       await db.insert('reports', {'ID': 'foreign', 'category': 'traffic'});
@@ -157,7 +157,7 @@ void main() {
     'active collection checkpoint cannot be hidden by fixture baseline',
     () async {
       await seedStagingFixture(openStore: openStore);
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      // (개인 DB 상태만 본다)
       await updateOnlyPersonalRebuildJob({'state': 'paused'});
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
       expect((await personalRebuildJobRows()).single['state'], 'paused');
@@ -168,7 +168,7 @@ void main() {
     () async {
       await seedStagingFixture(openStore: openStore);
       final db = await LocalDbService.db;
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
+      // (개인 DB 상태만 본다)
       await deletePersonalRebuildJobs();
       final original = (await db.query('report_detail_raw', limit: 1)).single;
       final changed = prepareRawDetail({

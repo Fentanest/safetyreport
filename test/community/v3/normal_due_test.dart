@@ -176,7 +176,7 @@ void main() {
     );
   }
 
-  for (final legacyJob in [false, true])
+  for (final legacyJob in [false, true]) {
   test(
     'completed private rebuild staging merges only on original grant pump and is independently durable due (${legacyJob ? "legacy shared job" : "personal publish marker"})',
     () async {
@@ -215,6 +215,7 @@ void main() {
       expect(f.server.sent, hasLength(2));
     },
   );
+  }
   test(
     'new grant cannot merge original rebuild staging or treat it as new work',
     () async {
