@@ -142,6 +142,12 @@ class TransferQuarantineTest {
         File(app.noBackupFilesDir, "personal-login-work-v1.json").writeText(
             JSONObject().put("last", PersonalLoginWork.Last("before-reservation", "executed", 1).json().toString()).toString(),
         )
+        val keysOnly = UUID.randomUUID().toString()
+        val keysManifest = TransferQuarantine.begin(app, keysOnly, "decisiveAbsent", "sharedPrefsKeysOnly", family)
+        assertEquals(0, keysManifest.getJSONArray("files").length())
+        TransferQuarantine.move(app, keysOnly)
+        TransferQuarantine.recordKeys(app, keysOnly, keysV2(keysOnly, prefs = mapOf("fixture" to "value")))
+        TransferQuarantine.complete(app, keysOnly)
         communityDb()
         val id = UUID.randomUUID().toString()
         val manifest = TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", family)

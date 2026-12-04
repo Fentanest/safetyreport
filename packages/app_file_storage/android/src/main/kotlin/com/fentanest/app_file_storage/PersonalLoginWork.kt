@@ -128,7 +128,7 @@ object PersonalLoginWork {
         return fields
     }
 
-    fun legacyRegistered(values: Map<String, Any>) =
+    private fun legacyRegistered(values: Map<String, Any>) =
         values[DEFINITION_KEY] == DEFINITION && values[SCHEMA_KEY] == 1
 
     internal fun onlyLegacyPersonal(values: Map<String, Any>): Boolean {

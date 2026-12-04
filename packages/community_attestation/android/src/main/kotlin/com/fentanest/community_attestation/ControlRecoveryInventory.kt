@@ -132,8 +132,12 @@ internal class ControlRecoveryInventory(private val app:Context,private val io:C
                 }
             }
         }
-        val personalPrefs = PersonalLoginWork.legacyRegistered(prefs) ||
-            PersonalLoginWork.read(app).registered
+        // CONTROL has accepted either integral XML type for this legacy marker.
+        // Ordinary transfer only exempts the int type emitted by the old writer.
+        val legacySchema = prefs[PersonalLoginWork.SCHEMA_KEY]
+        val legacyRegistration = prefs[PersonalLoginWork.DEFINITION_KEY] == PersonalLoginWork.DEFINITION &&
+            (legacySchema == 1 || legacySchema == 1L)
+        val personalPrefs = legacyRegistration || PersonalLoginWork.read(app).registered
         if (readWorkSnapshots(source, listOf(Root.NO_BACKUP, Root.DATABASES),
                 personalRegistration = { if (inspectSharedHistory && personalPrefs) validPersonalRegistration = true },
                 sharedRegistration = if (!inspectSharedHistory) null else { name, task, completed ->
