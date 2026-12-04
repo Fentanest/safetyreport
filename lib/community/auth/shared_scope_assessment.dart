@@ -859,9 +859,16 @@ requirePrivateOwnerChangeScope(
     where: 'until > ?',
     whereArgs: [isoUtc(DateTime.now())],
   );
-  if (leases.any(
-    (row) => row['name'] != 'personal_sync' || row['owner'] != ownLease,
-  )) {
+  // 강제 종료한 프로세스가 남긴 임대는 막지 않는다. 소유자 생존 판정은
+  // `LeaseLiveness` 한 곳에서만 하며, dead로 확정된 소유자의 행만 뺀다.
+  // alive와 unknown(옛 형식 uuid 포함)은 지금처럼 막는다 — 살아 있는
+  // 소유자의 임대를 가로채지 않는 것이 첫째 조건이다.
+  if (leases.any((row) {
+    final owner = row['owner'];
+    // 형식이 깨진 소유자는 판정하지 않고 지금처럼 막는다(unknown과 같은 취급).
+    if (owner is String && store.isLeaseOwnerDead(owner)) return false;
+    return row['name'] != 'personal_sync' || owner != ownLease;
+  })) {
     throw const AuthFenceWait('owner_change_busy');
   }
   return (

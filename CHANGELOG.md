@@ -1,3 +1,9 @@
+## 2026-12-05 — 강제 종료가 남긴 임대가 자료 주인 변경을 막지 않게 함(이슈 137)
+
+- 원인: 자료 주인 변경 입구(`shared_scope_assessment.dart` `requirePrivateOwnerChangeScope`, 862-866)가 `leases`의 만료 전 행을 소유자 생존과 무관하게 모두 막았다. 다른 곳(`sync_operation_admission.dart:229`, `upload_background.dart:160`, `v3/product_authority.dart:243,351`)은 `CommunityStore.isLeaseOwnerDead`(`LeaseLiveness.judge`)로 죽은 소유자를 넘겨받는데 이 검사만 빠져 있었다. 2.7.7 K20 시험에서 계정 변경 도중 앱을 강제 종료하면 `personal_sync` 임대(5분)가 남아, 다시 시도한 주인 변경이 실제 작업이 없는데도 `owner_change_busy`로 막혔다.
+- 수리: 만료 전 임대 가운데 `LeaseLiveness.judge`가 **dead**로 확정한 소유자의 행만 막는 조건에서 뺀다. alive와 unknown(옛 형식 uuid 소유자 포함)은 지금처럼 막는다. 임대 행은 추정으로 지우지 않는다. 죽은 `personal_sync` 임대는 이후 계정 변경이 `acquireLease`의 기존 죽은 소유자 넘겨받기 규칙으로 가져간다.
+- `upload_runs`의 `running`/`success`/`partial` 행과 `rebuild_jobs`의 미완료 행 검사는 그대로 둔다. `upload_runs`에는 소유자·프로세스 열이 없고 현재 writer는 `finished_at`을 항상 채우므로, 남은 `running` 행이 죽은 실행의 잔재인지 가릴 원천 값이 없다. `rebuild_jobs`는 살아 있는 `rebuild`/`personal_sync` 임대 유무로 중단된 실행을 `paused`로 바꾸는 별도 경로(`community_rebuild.dart` `refresh`, 950-1000)가 이미 있다.
+
 ## 2026-12-05 — 공유 작업이 멈춘 이유를 원천 값으로 기록(이슈 153)
 
 - 원인: 공유 허용 검사가 거절하면 작업 행에 아무것도 남기지 않았고(`persistent_share_upload_service.dart` `_run`·`startOrResume`), 수집이 끝나지 못하면 이유를 가리지 않고 모두 `storageUnavailable`로 적었다(`share_upload_defaults.dart`, 수집 예외 catch). 게이트가 알려 주는 거절 상태 이름도 `SharingServerDecision`으로 줄면서 버려졌다.
