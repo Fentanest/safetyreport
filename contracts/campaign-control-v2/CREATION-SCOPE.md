@@ -625,8 +625,13 @@ prefs keep transferring as today (no contract change).
   tail before taking the fence. Independent shared registration and cancellation require
   a confirmed sharing opening. Android commits `community_schedule_failure` in that same
   admission. A refusal to admit writes no failure key. A changed decision input requires a
-  fresh read before ordinary publication or opening. A cold shared Worker can still run
-  before the first foreground read when there is no open manifest.
+  fresh read before ordinary publication or opening. The no-transfer path compares the
+  presence of shared keys. Paths that archive shared prefs also compare their values.
+  Startup can reobserve after a refusal before publication or movement. A cold shared
+  Worker can still run before the first foreground read when there is no open manifest.
+- A cold personal login worker cannot request a shared upload wake before foreground
+  sharing opens. The attempted wake is recorded in diagnostics and the pending upload
+  remains durable for the scheduled shared worker to pick up.
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable

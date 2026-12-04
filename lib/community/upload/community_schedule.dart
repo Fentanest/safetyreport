@@ -6,6 +6,7 @@ import '../client_notice.dart';
 import '../cloud_availability.dart';
 import '../../services/native_work_scheduler.dart';
 import '../notify/user_action_notifier.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 // 자정 업로드 스케줄 (contracts/community-ingest/schedule.md).
 //
 // 기준 Asia/Seoul 00:00. 한국은 DST 가 없어 KST = UTC+9 고정으로 계산한다.
@@ -17,6 +18,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
@@ -202,7 +204,16 @@ Future<void> cancelBackgroundJobs() async {
     await const NativeWorkScheduler().cancelByUniqueName(
       communityMidnightUniqueName,
     );
-  } catch (_) {}
+  } catch (error) {
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.channel,
+      RuntimeDiagStage.error,
+      code: error is PlatformException && error.code == 'shared_work_fenced'
+          ? 'cancel_background_jobs_fenced'
+          : 'cancel_background_jobs_failed',
+      error: error,
+    );
+  }
 }
 
 typedef UploadRunner = Future<UploadRunResult> Function(String trigger);

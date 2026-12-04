@@ -685,6 +685,8 @@ class RuntimeDiagnostics {
     'upload_pause_malformed',
     'community_recovery_gate_store_present',
     'community_recovery_failed',
+    'cancel_background_jobs_failed',
+    'cancel_background_jobs_fenced',
     'sharing_startup',
     'sharing_recovery_blocked',
     'sharing_status_unknown',

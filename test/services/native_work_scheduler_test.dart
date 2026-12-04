@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/services/work_log.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -88,6 +89,23 @@ void main() {
           .map((c) => c.arguments['unique']),
       isNot(contains(communityStatusTaskName)),
     );
+  });
+  test('logout cancellation records a refused shared-work admission', () async {
+    final lines = <String>[];
+    final savedSink = RuntimeDiagnostics.sink;
+    final savedEnabled = RuntimeDiagnostics.enabled;
+    RuntimeDiagnostics.sink = lines.add;
+    RuntimeDiagnostics.enabled = true;
+    addTearDown(() {
+      RuntimeDiagnostics.sink = savedSink;
+      RuntimeDiagnostics.enabled = savedEnabled;
+    });
+    messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (call) async {
+      expect(call.method, 'cancelWork');
+      throw PlatformException(code: 'shared_work_fenced');
+    });
+    await cancelBackgroundJobs();
+    expect(lines.where((line) => line.contains('"code":"cancel_background_jobs_fenced"')), hasLength(1));
   });
   test(
     'unconfirmed registration is persisted outside community DB and fails',

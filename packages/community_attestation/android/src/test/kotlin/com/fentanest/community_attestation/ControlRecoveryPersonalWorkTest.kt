@@ -47,6 +47,7 @@ class ControlRecoveryPersonalWorkTest {
     )
     // Fixed catalogs of installations that can already have a stored pin and plan.
     private val oldCatalogs = listOf(
+        "1d9a6bec2d32754d37759b2a2a8e2175a540af50eac445c69dad9026e6005859",
         "07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb",
         "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
         "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",

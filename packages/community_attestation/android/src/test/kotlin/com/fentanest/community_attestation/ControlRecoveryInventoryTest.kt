@@ -32,7 +32,9 @@ class ControlRecoveryInventoryTest {
             override fun getNoBackupFilesDir()=root
             override fun getFilesDir()=File(root,"files").also {it.mkdirs()}
             override fun getDatabasePath(name:String)=File(root,"databases/$name")
-            override fun getSharedPreferences(name:String,mode:Int)=base.getSharedPreferences("$prefix-$name",mode)
+            override fun getSharedPreferences(name: String, mode: Int) =
+                if (name == "community_native_work") nativeWorkPrefsAt(base, root)
+                else base.getSharedPreferences("$prefix-$name", mode)
         }
         val owner:CampaignOwnerLock;val io:ControlRecoveryIo;val runtime:AttestationRuntime
         val keys=KeyStore.getInstance("JKS").apply {load(null,null)}

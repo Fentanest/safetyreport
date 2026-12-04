@@ -463,8 +463,11 @@ class CommunityPackageUpdatedReceiver : BroadcastReceiver() {
         val pending=goAsync()
         io.execute {
             try {
-                TransferQuarantine.tryAdmitSharedWorker(context)?.use {
-                    RetiredCampaignWork.cancelExisting(context)
+                val admission = TransferQuarantine.tryAdmitSharedWorker(context)
+                if (admission == null) {
+                    android.util.Log.w("RetiredCampaignWork", "retired work cancellation skipped: shared_work_fenced")
+                } else {
+                    admission.use { RetiredCampaignWork.cancelExisting(context) }
                 }
                 // Existing normal jobs remain registered. New shared jobs are registered only
                 // by the sharing entry after its local choice/server checks, never by package update.
