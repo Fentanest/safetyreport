@@ -165,6 +165,18 @@ enum ReconfirmationReason {
   final String code;
 }
 
+enum ReconfirmationAccessMismatch {
+  queueScope('queue_scope'),
+  connectionInactive('connection_inactive'),
+  outboxScope('outbox_scope'),
+  stateCache('state_cache'),
+  accessProof('access_proof'),
+  progressRecord('progress_record');
+
+  const ReconfirmationAccessMismatch(this.code);
+  final String code;
+}
+
 enum RuntimeDiagStage {
   start,
   tBegin,
@@ -361,12 +373,14 @@ class RuntimeDiagnostics {
 
   static void reconfirmation(
     ReconfirmationStage phase,
-    ReconfirmationReason reason,
-  ) => emit(
+    ReconfirmationReason reason, {
+    ReconfirmationAccessMismatch? accessMismatch,
+  }) => emit(
     RuntimeDiagEvent.reconfirmation,
     RuntimeDiagStage.result,
     phase: phase.name,
     code: reason.code,
+    reconfirmationAccessMismatch: accessMismatch,
   );
   static bool enabled = true;
 
@@ -1332,6 +1346,7 @@ class RuntimeDiagnostics {
     ControlCapacitySnapshot? capacity,
     int? failureMask,
     Object? error,
+    ReconfirmationAccessMismatch? reconfirmationAccessMismatch,
     String? manifestLeaseStage,
     int? manifestPagesRead,
     UploadJoin? join,
@@ -1378,6 +1393,12 @@ class RuntimeDiagnostics {
       };
       if (capacity != null) record['control_capacity'] = capacity.toJson();
       if (failureMask != null) record['failure_mask'] = failureMask;
+      if (event == RuntimeDiagEvent.reconfirmation &&
+          phase == ReconfirmationStage.maintenanceAccess.name &&
+          code == ReconfirmationReason.maintenanceMismatch.code &&
+          reconfirmationAccessMismatch != null) {
+        record['reason'] = reconfirmationAccessMismatch.code;
+      }
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;
         record[key] = allowed.contains(text) ? text : 'other';

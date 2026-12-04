@@ -64,8 +64,15 @@ class AuthStorageWait extends AuthFenceWait {
 }
 
 class AuthTransitionRequired extends AuthFenceWait {
-  const AuthTransitionRequired(this.session) : super('AuthTransitionRequired');
+  const AuthTransitionRequired(
+    this.session, {
+    this.blockedByLocalAdmission = false,
+  }) : super('AuthTransitionRequired');
+
   final ExternalAuthSession session;
+
+  /// An admission owner in this isolate refused a new transition.
+  final bool blockedByLocalAdmission;
 }
 
 enum AuthPhase { stable, transitioning, loggedOut, reauthRequired }

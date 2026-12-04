@@ -422,9 +422,12 @@ class AuthTransitionController {
     Future<bool> Function()? beforeLegacyBegin,
   }) async {
     AuthCommitFence.requireOutsideSql();
-    if (AuthExecutionContext.current != null ||
-        SyncOperationAdmission.hasOwner) {
-      throw const AuthTransitionRequired(ExternalAuthSession(usable: false));
+    final inAuthExecution = AuthExecutionContext.current != null;
+    if (inAuthExecution || SyncOperationAdmission.hasOwner) {
+      throw AuthTransitionRequired(
+        const ExternalAuthSession(usable: false),
+        blockedByLocalAdmission: !inAuthExecution,
+      );
     }
     final result =
         await SyncOperationAdmission.runAccountChange<AuthTransitionResult?>(

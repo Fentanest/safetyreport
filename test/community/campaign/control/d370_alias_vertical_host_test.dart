@@ -4580,6 +4580,90 @@ void main() {
             expect(prefs.getString(processingIdentityKey), overwritten);
             expect(await store.meta(reapprovalProgressKey), isNull);
             requests = d422.requests.length;
+            final accessMismatchReasons = <String, Object?>{};
+            Future<void> readAccessMismatch(String expectedReason) async {
+              final logged = <Map<String, dynamic>>[];
+              final sink = RuntimeDiagnostics.sink;
+              RuntimeDiagnostics.sink = (line) {
+                final record = jsonDecode(line.substring(
+                  RuntimeDiagnostics.tag.length + 1,
+                )) as Map<String, dynamic>;
+                if (record['event'] == 'reconfirmation' &&
+                    record['phase'] == 'maintenanceAccess' &&
+                    record['code'] == 'maintenance_mismatch') {
+                  logged.add(record);
+                }
+              };
+              try {
+                expect(
+                  await reopened.readPostBindReapproval(
+                    shared: path,
+                    personal: personalPath,
+                    username: D422HostFixture.user,
+                    reader: owner,
+                    record: approval.record,
+                  ),
+                  isNull,
+                  reason: expectedReason,
+                );
+              } finally {
+                RuntimeDiagnostics.sink = sink;
+              }
+              accessMismatchReasons[expectedReason] = logged.single['reason'];
+            }
+
+            const itemsScopeKey = 'user_action.items_scope';
+            final itemsScope = prefs.getString(itemsScopeKey);
+            final previousIdentity = prefs.getString(processingIdentityKey)!;
+            await prefs.remove(processingIdentityKey);
+            await prefs.setString(itemsScopeKey, 'unrelated-fixture-scope');
+            try {
+              await readAccessMismatch('queue_scope');
+            } finally {
+              await prefs.setString(processingIdentityKey, previousIdentity);
+              if (itemsScope == null) {
+                await prefs.remove(itemsScopeKey);
+              } else {
+                await prefs.setString(itemsScopeKey, itemsScope);
+              }
+            }
+
+            const gateCacheKey = 'community_gate_cache_v1';
+            final previousCache = prefs.getString(gateCacheKey);
+            await prefs.setString(gateCacheKey, '{"state":"unrecognized"}');
+            try {
+              await readAccessMismatch('state_cache');
+            } finally {
+              if (previousCache == null) {
+                await prefs.remove(gateCacheKey);
+              } else {
+                await prefs.setString(gateCacheKey, previousCache);
+              }
+            }
+
+            await prefs.setString(
+              processingIdentityKey,
+              jsonEncode({
+                ...proof,
+                'access_revision': '${int.parse(revision) + 1}',
+              }),
+            );
+            try {
+              await readAccessMismatch('access_proof');
+            } finally {
+              await prefs.setString(processingIdentityKey, previousIdentity);
+            }
+
+            await store.setMeta(reapprovalProgressKey, '{"v":2}');
+            try {
+              await readAccessMismatch('progress_record');
+            } finally {
+              await store.db.delete(
+                'meta',
+                where: 'key=?',
+                whereArgs: [reapprovalProgressKey],
+              );
+            }
             Future<void> rejectedMeta(String key, String? value) async {
               final previous = await store.meta(key);
               Future<void> set(String? raw) async {
@@ -4668,6 +4752,7 @@ void main() {
             });
             try {
               expect(await confirmationFlow.candidate(), isNull);
+              await readAccessMismatch('outbox_scope');
             } finally {
               await store.db.delete('v3_source_queue', where: 'item_id=?',
                   whereArgs: [foreignItem]);
@@ -4697,8 +4782,20 @@ void main() {
             await store.db.update('context', {
               'state': 'inactive', 'inactive_reason': 'gate:kakao_required',
             });
-            expect(await confirmationFlow.candidate(), isNull);
-            await store.db.update('context', active);
+            try {
+              expect(await confirmationFlow.candidate(), isNull);
+              await readAccessMismatch('connection_inactive');
+            } finally {
+              await store.db.update('context', active);
+            }
+            expect(accessMismatchReasons, {
+              'queue_scope': 'queue_scope',
+              'state_cache': 'state_cache',
+              'access_proof': 'access_proof',
+              'progress_record': 'progress_record',
+              'outbox_scope': 'outbox_scope',
+              'connection_inactive': 'connection_inactive',
+            });
             expect(d422.requests, hasLength(requests));
             final remoteFailures = <(void Function(), void Function())>[
               (() => d422.otherDevice = true, () => d422.otherDevice = false),
