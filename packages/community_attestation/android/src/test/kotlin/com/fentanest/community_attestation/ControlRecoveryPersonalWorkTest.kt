@@ -327,6 +327,21 @@ class ControlRecoveryPersonalWorkTest {
         }
     }
 
+    @Test fun archivedB18PlanRetainsItsOriginalEncodedAudit() = world().use { w ->
+        val relative = "test/fixtures/control_recovery_b18_pre_d519_journal.json"
+        val fixture = generateSequence(File(requireNotNull(System.getProperty("user.dir")))) { it.parentFile }
+            .map { File(it, relative) }.first(File::isFile)
+        val bytes = fixture.readText()
+        assertEquals("22f12be313f58d8a45f92f7a6ac1ce8c87be56f335c4d03a8a2597d87ad4f5ec", digest(bytes))
+        val stored = File(w.root, journalName).apply { writeBytes(fixture.readBytes()) }
+        val plan = checkNotNull(ControlRecoveryJournal(io(w)).read())
+        val audit = NativeRecoveryAudit(checkNotNull(plan.nativeAudit))
+        assertEquals("07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb",
+            audit.json().text("catalogSha256"))
+        assertEquals("malformed", audit.intake().getJSONObject("reads").text("activationTrace"))
+        assertArrayEquals(fixture.readBytes(), stored.readBytes())
+    }
+
     @Test fun cleanupReceiptDoesNotChangePinnedFirstShareOrItsStoredBytes() = world().use { w ->
         seedPrefs(w)
         val root = File(w.root, "work_logs")
