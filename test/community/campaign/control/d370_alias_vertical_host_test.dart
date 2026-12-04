@@ -4580,6 +4580,76 @@ void main() {
             expect(prefs.getString(processingIdentityKey), overwritten);
             expect(await store.meta(reapprovalProgressKey), isNull);
             requests = d422.requests.length;
+            Future<void> expectAccessMismatch(String expectedReason) async {
+              final logged = <Map<String, dynamic>>[];
+              final sink = RuntimeDiagnostics.sink;
+              RuntimeDiagnostics.sink = (line) {
+                final record = jsonDecode(line.substring(
+                  RuntimeDiagnostics.tag.length + 1,
+                )) as Map<String, dynamic>;
+                if (record['event'] == 'reconfirmation' &&
+                    record['phase'] == 'maintenanceAccess' &&
+                    record['code'] == 'maintenance_mismatch') {
+                  logged.add(record);
+                }
+              };
+              try {
+                expect(
+                  await reopened.readPostBindReapproval(
+                    shared: path,
+                    personal: personalPath,
+                    username: D422HostFixture.user,
+                    reader: owner,
+                    record: approval.record,
+                  ),
+                  isNull,
+                  reason: expectedReason,
+                );
+              } finally {
+                RuntimeDiagnostics.sink = sink;
+              }
+              expect(logged.single['reason'], expectedReason);
+            }
+
+            const itemsScopeKey = 'user_action.items_scope';
+            final itemsScope = prefs.getString(itemsScopeKey);
+            final previousIdentity = prefs.getString(processingIdentityKey)!;
+            await prefs.remove(processingIdentityKey);
+            await prefs.setString(itemsScopeKey, 'unrelated-fixture-scope');
+            try {
+              await expectAccessMismatch('queue_scope');
+            } finally {
+              await prefs.setString(processingIdentityKey, previousIdentity);
+              if (itemsScope == null) {
+                await prefs.remove(itemsScopeKey);
+              } else {
+                await prefs.setString(itemsScopeKey, itemsScope);
+              }
+            }
+
+            const gateCacheKey = 'community_gate_cache_v1';
+            final previousCache = prefs.getString(gateCacheKey);
+            await prefs.setString(gateCacheKey, '{"state":"unrecognized"}');
+            try {
+              await expectAccessMismatch('state_cache');
+            } finally {
+              if (previousCache == null) {
+                await prefs.remove(gateCacheKey);
+              } else {
+                await prefs.setString(gateCacheKey, previousCache);
+              }
+            }
+
+            await store.setMeta(reapprovalProgressKey, '{"v":2}');
+            try {
+              await expectAccessMismatch('progress_record');
+            } finally {
+              await store.db.delete(
+                'meta',
+                where: 'key=?',
+                whereArgs: [reapprovalProgressKey],
+              );
+            }
             Future<void> rejectedMeta(String key, String? value) async {
               final previous = await store.meta(key);
               Future<void> set(String? raw) async {
@@ -4668,6 +4738,7 @@ void main() {
             });
             try {
               expect(await confirmationFlow.candidate(), isNull);
+              await expectAccessMismatch('outbox_scope');
             } finally {
               await store.db.delete('v3_source_queue', where: 'item_id=?',
                   whereArgs: [foreignItem]);

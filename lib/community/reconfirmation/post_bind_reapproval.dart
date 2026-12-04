@@ -174,6 +174,7 @@ final class PostBindReapproval {
     var diagnose = true;
     var group = ReconfirmationStage.maintenanceFiles;
     var outcome = ReconfirmationReason.maintenanceMismatch;
+    ReconfirmationAccessMismatch? accessMismatch;
     void advance(ReconfirmationStage next) {
       if (diagnose) {
         RuntimeDiagnostics.reconfirmation(
@@ -602,11 +603,20 @@ final class PostBindReapproval {
           (maintenance
               ? _unclaimedQueueScope(prefs, accessBinding)
               : fingerprint);
-      if (queueOwner == null) return null;
+      if (queueOwner == null) {
+        accessMismatch = ReconfirmationAccessMismatch.queueScope;
+        return null;
+      }
       if (maintenance) {
-        if ((!active && !recoveringCloud) ||
-            !sql.queueMatches ||
-            !_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery) ||
+        if (!active && !recoveringCloud) {
+          accessMismatch = ReconfirmationAccessMismatch.stateCache;
+          return null;
+        }
+        if (!sql.queueMatches) {
+          accessMismatch = ReconfirmationAccessMismatch.outboxScope;
+          return null;
+        }
+        if (!_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery) ||
             (proof != null &&
                 (proof['access_revision'] != accessRevision ||
                     proof['upload_verified'] is! bool ||
@@ -614,6 +624,7 @@ final class PostBindReapproval {
                         proof['reconfirmation_id'] != record.confirmationId) ||
                     (proof.containsKey('reconfirmation_denial') &&
                         proof['reconfirmation_denial'] != rev)))) {
+          accessMismatch = ReconfirmationAccessMismatch.stateCache;
           return null;
         }
         if (cloudRecovery) {
@@ -623,9 +634,15 @@ final class PostBindReapproval {
             'state': 'active',
             'inactive_reason': null,
           };
-          if (!recoveringCloud ||
-              rawProgress != null ||
-              proof?['reconfirmation_id'] != record.confirmationId ||
+          if (!recoveringCloud) {
+            accessMismatch = ReconfirmationAccessMismatch.stateCache;
+            return null;
+          }
+          if (rawProgress != null) {
+            accessMismatch = ReconfirmationAccessMismatch.progressRecord;
+            return null;
+          }
+          if (proof?['reconfirmation_id'] != record.confirmationId ||
               proof?['reconfirmation_denial'] != rev ||
               proof?['upload_verified'] != true ||
               !reconfirmationKeys(capture, {
@@ -641,6 +658,7 @@ final class PostBindReapproval {
               capture?['local_dataset_id'] != local ||
               controlV2Canonical(capture?['context']) !=
                   controlV2Canonical(originalContext)) {
+            accessMismatch = ReconfirmationAccessMismatch.stateCache;
             return null;
           }
         } else if (!officialSave) {
@@ -657,6 +675,7 @@ final class PostBindReapproval {
                     proof: proof,
                     queueOwner: queueOwner,
                   ))) {
+            accessMismatch = ReconfirmationAccessMismatch.progressRecord;
             return null;
           }
           final valid =
@@ -759,7 +778,13 @@ final class PostBindReapproval {
       outcome = ReconfirmationReason.maintenanceUnreadable;
       return null;
     } finally {
-      if (diagnose) RuntimeDiagnostics.reconfirmation(group, outcome);
+      if (diagnose) {
+        RuntimeDiagnostics.reconfirmation(
+          group,
+          outcome,
+          accessMismatch: accessMismatch,
+        );
+      }
     }
   }
 
