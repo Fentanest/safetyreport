@@ -137,6 +137,38 @@ void main() {
     expect(done, 1);
   });
 
+  testWidgets('a long deferral opens the home meanwhile; sync stays blocked by the pending judgment, nothing is assumed', (tester) async {
+    var attempts = 0;
+    var done = 0;
+    final gateOpen = Completer<void>();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: StandaloneRebuildGate(
+          lockRetryDelay: Duration.zero,
+          home: const Text('HOME-SCREEN'),
+          prepare: () async {
+            attempts++;
+            if (!gateOpen.isCompleted) throw RebuildJudgmentPending();
+            return null;
+          },
+          onDone: () => done++,
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('HOME-SCREEN'), findsOneWidget, reason: '보류 중에도 홈에 들어간다');
+    expect(find.byKey(const Key('rebuildGuideConfirm')), findsNothing, reason: '판정을 추정해 안내를 띄우지 않는다');
+    expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
+    expect(done, 0, reason: '판정은 끝나지 않았다');
+    gateOpen.complete();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pump();
+    expect(done, 1);
+    expect(find.text('HOME-SCREEN'), findsOneWidget);
+    expect(attempts, greaterThanOrEqualTo(2));
+  });
+
   testWidgets('DB in use after disposal: leaves no pending retry timer', (
     tester,
   ) async {

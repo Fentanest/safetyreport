@@ -1585,6 +1585,15 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
         return await _decideOnce(decision);
       } on RebuildJudgmentPending {
         if (!_isCurrent(decision)) return null;
+        // 다른 일꾼(동기화·다시 불러오기·알림 수집)이 배타권을 오래 쥘 수 있다(`personal_sync` lease 는 작업이 끝날 때까지
+        // 1분마다 연장된다). 그동안 홈을 막지 않는다: 홈을 열되 판정은 계속 기다린다. 일반 동기화·다시 불러오기 시작은
+        // `rebuildBlocks` 가 판정 보류를 차단으로 보아 막고, 판정을 추정하거나 건너뛰지 않는다.
+        if (widget.home != null && !_homeEntered) {
+          setState(() {
+            _homeEntered = true;
+            _startupDeferred = true;
+          });
+        }
         await Future<void>.delayed(widget.lockRetryDelay + const Duration(seconds: 2));
         if (!_isCurrent(decision)) return null;
       }

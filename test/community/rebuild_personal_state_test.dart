@@ -4,6 +4,7 @@
 // 새로 만들면 예전에는 required=true·확인 기록 없음·run 소실이었다. 이 시험은 그 두 경우를 값으로 단언한다.
 // 수리(개인 행 단위 저장)를 빼면, 곧 상태를 공유 표에 되돌리면 아래 「공유 DB 교체」 시험이 실패한다.
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -54,6 +55,33 @@ class _Engine extends RebuildEngine {
   void cancel() {}
 }
 
+class _ResumeEngine extends RebuildEngine {
+  _ResumeEngine({required this.onFetch});
+  final void Function(String id) onFetch;
+  final runs = <String>[];
+  @override
+  Future<RebuildRunOutcome> run({required String runId}) async {
+    runs.add(runId);
+    final personal = await LocalDbService.db;
+    for (final id in await PersonalRebuildState.itemIdsInStates(personal, runId, {'pending', 'failed_retryable'})) {
+      onFetch(id);
+      await saveSyntheticRebuildCommit(null, runId, id);
+    }
+    await personal.transaction(
+      (tx) => PersonalRebuildState.updateJob(tx, runId, {'list_complete': 1}),
+    );
+    return RebuildRunOutcome(
+      listComplete: true,
+      fetched: (await PersonalRebuildState.itemCounts(personal, runId))['fetched'] ?? 0,
+      permanentFailures: const [],
+      orphanCount: 0,
+    );
+  }
+
+  @override
+  void cancel() {}
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
@@ -87,7 +115,7 @@ void main() {
     await dir.delete(recursive: true);
   });
 
-  CommunityRebuild make(CommunityStore shared, _Engine engine, {String ns = namespace, List<String>? wakes}) {
+  CommunityRebuild make(CommunityStore shared, RebuildEngine engine, {String ns = namespace, List<String>? wakes}) {
     final r = CommunityRebuild(
       onSharingPending: wakes?.add,
       store: shared,
@@ -274,6 +302,134 @@ void main() {
     final rows = await (await LocalDbService.db).query('sync_meta', where: 'key=?', whereArgs: [PersonalRebuildState.publishKey(run)]);
     return rows.isEmpty ? null : (jsonDecode(rows.single['value']! as String) as Map)['state'] as String;
   }
+
+  group('cuts around the original backup and the list', () {
+    String backupsDir() => '${dir.path}/backups';
+    CommunityRebuild withRealBackup(_Engine engine, {List<String>? calls}) {
+      final r = CommunityRebuild(
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => namespace,
+        gateFresh: () async => true,
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        engine: engine,
+        manifestCheck: () async => const ManifestResult(ManifestStatus.ok),
+        personalDbPath: LocalDbService.getDbPath,
+        personalDbFacts: () async => (reports: 3, legacyReset: null),
+      );
+      addTearDown(r.dispose);
+      return r;
+    }
+
+    test('cut before the backup file exists: reopening takes the first backup and keeps the same run', () async {
+      var calls = 0;
+      final failing = CommunityRebuild(
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => namespace,
+        gateFresh: () async => true,
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        engine: _Engine(),
+        manifestCheck: () async => const ManifestResult(ManifestStatus.ok),
+        backup: (_) async {
+          calls++;
+          throw const FileSystemException('cut before the file was written');
+        },
+        personalDbFacts: () async => (reports: 3, legacyReset: null),
+      );
+      addTearDown(failing.dispose);
+      await failing.acknowledgeGuide();
+      expect(await failing.start(confirmedBy: 'user'), isFalse);
+      final run = failing.job!['run_id'] as String;
+      expect(failing.job!['backup_ref'], isNull, reason: '파일이 없으니 백업 기록도 없다');
+      expect(failing.job!['last_error'], startsWith('backup_failure:'));
+      // 다시 열기: 같은 run 으로 첫 백업부터 이어 간다.
+      final engine = _Engine();
+      final reopened = make(store, engine);
+      await reopened.load();
+      expect(reopened.job!['run_id'], run);
+      expect(await reopened.start(confirmedBy: 'resume'), isFalse); // 누락 1건 → 수락 대기
+      expect(calls, 1);
+      expect(engine.runs, [run]);
+      expect(reopened.job!['backup_ref'], 'b');
+    });
+
+    test('cut after the file was written but before its digest was recorded: the written backup is kept and its digest recorded', () async {
+      await seedPersonalRebuildJob(
+        runId: 'cut-run',
+        namespace: namespace,
+        state: RebuildStates.preparingBackup,
+        phase: 'backup',
+      );
+      await Directory(backupsDir()).create(recursive: true);
+      // _doBackup 은 이 이름으로 백업한다(개인 DB 와 같은 폴더의 backups/).
+      final personalPath = await LocalDbService.getDbPath();
+      final dest = '${File(personalPath).parent.path}/backups/pre-rebuild-cut-run.db';
+      await Directory(File(dest).parent.path).create(recursive: true);
+      final snapshot = await openDatabase(dest);
+      await snapshot.execute('CREATE TABLE marker(v)');
+      await snapshot.insert('marker', {'v': 'written-before-the-cut'});
+      await snapshot.close();
+      final bytes = await File(dest).readAsBytes();
+      final engine = _Engine();
+      final r = withRealBackup(engine);
+      await r.acknowledgeGuide();
+      await r.load();
+      expect(r.job!['run_id'], 'cut-run');
+      expect(r.job!['backup_ref'], isNull);
+      await r.start(confirmedBy: 'resume');
+      expect(await File(dest).readAsBytes(), bytes, reason: '이미 쓴 백업을 덮어쓰지 않는다');
+      expect(r.job!['backup_ref'], dest);
+      expect(
+        r.job!['backup_sha256'],
+        (await sha256.bind(File(dest).openRead()).first).toString(),
+        reason: 'digest 를 이제 기록한다',
+      );
+      expect(engine.runs, ['cut-run']);
+    });
+
+    test('cut in the middle of the list: the same run resumes, fetched items keep their proof and are not fetched again', () async {
+      await seedPersonalRebuildJob(
+        runId: 'cut-list',
+        namespace: namespace,
+        state: RebuildStates.running,
+        phase: 'collect',
+        extra: {'backup_ref': 'b', 'backup_check': 'ok', 'list_complete': 0},
+      );
+      await saveSyntheticRebuildCommit(null, 'cut-list', 'a-fetched');
+      await seedPersonalRebuildItem('cut-list', 'b-pending', 'pending');
+      final proofBefore = (await PersonalRebuildState.readItem(await LocalDbService.db, 'cut-list', 'a-fetched'))!['proof'];
+      final r = make(store, _Engine());
+      await r.refresh(); // 프로세스가 죽은 뒤: 살아 있는 일꾼이 없으니 중단으로 표시한다
+      expect(r.state, RebuildStates.paused);
+      expect(r.job!['last_error'], 'interrupted');
+      expect(r.counts()['fetched'], 1);
+      expect(r.counts()['pending'], 1);
+      final fetchedAgain = <String>[];
+      final resumeEngine = _ResumeEngine(onFetch: fetchedAgain.add);
+      final r2 = make(store, resumeEngine);
+      await r2.start(confirmedBy: 'resume');
+      expect(resumeEngine.runs, ['cut-list']);
+      expect(fetchedAgain, ['b-pending'], reason: '받은 항목은 다시 받지 않고 남은 것만 받는다');
+      expect(
+        (await PersonalRebuildState.readItem(await LocalDbService.db, 'cut-list', 'a-fetched'))!['proof'],
+        proofBefore,
+      );
+      expect(r2.state, RebuildStates.completed);
+    });
+
+    test('refresh does not write while another worker holds the personal lease', () async {
+      await seedPersonalRebuildJob(runId: 'busy-run', namespace: namespace, state: RebuildStates.running);
+      expect(await store.acquireLease('personal_sync', 'other', const Duration(minutes: 5)), isTrue);
+      final r = make(store, _Engine());
+      await r.refresh();
+      expect(r.waitingForWorker, isTrue);
+      expect(r.state, RebuildStates.running, reason: '살아 있는 일꾼이 있으면 중단으로 바꾸지 않는다');
+      await store.releaseLease('personal_sync', 'other');
+      await r.refresh();
+      expect(r.state, RebuildStates.paused);
+    });
+  });
 
   group('original grant publication handoff', () {
     test('staged rows: the personal run completes, the shared marker is written once and the pump is woken', () async {

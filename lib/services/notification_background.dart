@@ -134,7 +134,13 @@ Future<void> runNotificationBackground() async {
 
       Future<bool> runPersonalNotifications() async {
         SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
-        if (await SyncEngine.rebuildBlocks!()) {
+        final rebuildDecision = await headlessRebuildDecision(store, prefs);
+        if (rebuildDecision == HeadlessRebuildDecision.pending) {
+          // 다른 일꾼과의 일시 경합이다. 안내를 남기지 않고 다음 기회에 다시 판정한다.
+          outcome = 'retry';
+          return false;
+        }
+        if (rebuildDecision == HeadlessRebuildDecision.blocked) {
           outcome = 'needs_foreground';
           await UserActionNotifier.setAccessAction(
             UserActionNotifier.reasonCommunityBlocked,
@@ -252,7 +258,13 @@ Future<void> runNotificationBackground() async {
           await prepareNotificationJournal(store, prefs, binding);
         }
         SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
-        if (await SyncEngine.rebuildBlocks!()) {
+        final rebuildDecision = await headlessRebuildDecision(store, prefs);
+        if (rebuildDecision == HeadlessRebuildDecision.pending) {
+          // 다른 일꾼과의 일시 경합이다. 안내를 남기지 않고 다음 기회에 다시 판정한다.
+          outcome = 'retry';
+          return;
+        }
+        if (rebuildDecision == HeadlessRebuildDecision.blocked) {
           outcome = 'needs_foreground';
           await UserActionNotifier.setAccessAction(
             UserActionNotifier.reasonCommunityBlocked,

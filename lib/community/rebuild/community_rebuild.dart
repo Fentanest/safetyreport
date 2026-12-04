@@ -962,33 +962,46 @@ class CommunityRebuild extends ChangeNotifier {
       if (isExecuting || _job == null) return;
       _notice = null;
       final runId = _job!['run_id'];
-      await _store.transaction((tx) async {
-        final leases = await tx.rawQuery(
+      final leases = await _store.transaction(
+        (tx) => tx.rawQuery(
           "SELECT name FROM leases WHERE name IN ('rebuild','personal_sync') AND until>?",
           [isoUtc(DateTime.now())],
-        );
-        _waitingForWorker = leases.isNotEmpty;
-        if (_waitingForWorker) return;
+        ),
+      );
+      _waitingForWorker = leases.isNotEmpty;
+      if (!_waitingForWorker) {
         // Preserve phase, checkpoint and counts. Completed transactions remain
         // completed; a validating job with explicit gaps still needs consent.
-        // 살아 있는 일꾼이 없다는 확인(공유 lease)과 같은 공유 tx 안에서 개인 상태를 고친다.
-        final personal = await _personal;
-        await personal.transaction((ptx) async {
-          final current = await PersonalRebuildState.readJob(ptx, runId! as String);
-          if (current != null &&
-              const {
-                'running',
-                'preparing_backup',
-                'awaiting_confirmation',
-                'committing',
-              }.contains(current['state'])) {
-            await PersonalRebuildState.updateJob(ptx, runId as String, {
-              'state': 'paused',
-              'last_error': 'interrupted',
-            });
-          }
-        });
-      });
+        // 다른 개인 상태 쓰기와 같은 경로(개인 배타권 `runPersonal` → 공유 → 개인 tx)로 쓴다. 살아 있는 일꾼이 없다는
+        // 확인은 그 tx 안에서 다시 한다(자기 `personal_sync` 는 제외하고 `rebuild` lease 만 본다).
+        try {
+          await _writeAdmittedWithShared((shared, ptx) async {
+            final live = await shared.rawQuery(
+              "SELECT name FROM leases WHERE name='rebuild' AND until>?",
+              [isoUtc(DateTime.now())],
+            );
+            if (live.isNotEmpty) {
+              _waitingForWorker = true;
+              return;
+            }
+            final current = await PersonalRebuildState.readJob(ptx, runId! as String);
+            if (current != null &&
+                const {
+                  'running',
+                  'preparing_backup',
+                  'awaiting_confirmation',
+                  'committing',
+                }.contains(current['state'])) {
+              await PersonalRebuildState.updateJob(ptx, runId as String, {
+                'state': 'paused',
+                'last_error': 'interrupted',
+              });
+            }
+          });
+        } on RebuildJudgmentPending {
+          _waitingForWorker = true; // 다른 일꾼이 개인 배타권을 쥐었다 — 쓰지 않고 다음에 다시 본다
+        }
+      }
       await load();
     } catch (_) {
       _notice = '초기화 상태를 불러오지 못했어요. 상태를 다시 확인해 주세요.';

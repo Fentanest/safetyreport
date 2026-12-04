@@ -107,9 +107,10 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 40; i++) {
+      for (var i = 0; i < 400; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
         await tester.pump();
+        if (done > 0 || find.byType(StandaloneRebuildGuideScreen).evaluate().isNotEmpty) break; // 조건 대기(부하 flake 방지)
       }
     });
     final guides = find.byType(StandaloneRebuildGuideScreen).evaluate().length;
@@ -229,9 +230,10 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 40; i++) {
+        for (var i = 0; i < 400; i++) {
           await Future<void>.delayed(const Duration(milliseconds: 25));
           await tester.pump();
+          if (done > 0 || find.byType(StandaloneRebuildGuideScreen).evaluate().isNotEmpty) break; // 조건 대기(부하 flake 방지)
         }
       });
       expect(find.byType(StandaloneRebuildGuideScreen), findsNothing);

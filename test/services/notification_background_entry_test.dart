@@ -18,6 +18,9 @@ import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/gate/gate_state.dart' show datasetKeyForOfficialId;
+import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -133,6 +136,50 @@ void main() {
     await runNotificationBackground();
     return reasons.isEmpty ? 'no-checks' : reasons.last;
   }
+
+  Future<bool> communityBlockedActionShown() async => (await UserActionNotifier.load())
+      .any((i) => i.reason == UserActionNotifier.reasonCommunityBlocked);
+
+  test('a rebuild judgment deferred by another worker leaves no notice and is retried; a real block still needs the foreground', () async {
+    final store = await CommunityStore.open();
+    final ns = datasetKeyForOfficialId('user1');
+    // 구판이 남긴 완료 기록: 인계(쓰기)가 필요해 배타권이 있어야 판정을 끝낼 수 있다.
+    await store.db.insert('rebuild_jobs', {
+      'run_id': 'legacy-done',
+      'required_version': communityRebuildRequiredVersion,
+      'local_dataset_id': await store.localDatasetId(),
+      'source_account_namespace': ns,
+      'state': 'completed',
+      'phase': 'done',
+      'list_complete': 1,
+      'completed_at': '2026-11-01T00:00:00Z',
+      'updated_at': '2026-11-01T00:00:00Z',
+    });
+    CommunityRebuild.exclusiveWait = const Duration(milliseconds: 200);
+    addTearDown(() => CommunityRebuild.exclusiveWait = const Duration(seconds: 3));
+    expect(await store.acquireLease('personal_sync', 'other-worker', const Duration(minutes: 5)), isTrue);
+    expect(await entry(), 'retry', reason: '일시 경합은 다음 기회에 다시 판정한다');
+    expect(await communityBlockedActionShown(), isFalse, reason: '보류는 접근 안내를 남기지 않는다');
+    await store.releaseLease('personal_sync', 'other-worker');
+    reasons.clear();
+    expect(await entry(), 'drained', reason: '경합이 풀리면 인계를 끝내고 정상 수집한다');
+    expect(await communityBlockedActionShown(), isFalse);
+  });
+
+  test('a real rebuild block (existing reports, nothing rebuilt) still leaves needs_foreground and the notice', () async {
+    await LocalDbService.upsertReport(
+      Report(
+        id: 'B1', reportNumber: 'SPP-2611-B1', name: '(자동차·교통위반) 신호위반', date: '2026-11-01',
+        responseDate: '', agency: '', manager: '', status: '처리중', result: '처리중', fineInfo: '',
+        penaltyPoints: '', carNumber: '', law: '', location: '', occurrenceDate: '', occurrenceTime: '',
+        reportContent: '', processContent: '',
+      ),
+      'traffic',
+      '자동차·교통위반-신호위반',
+    );
+    expect(await entry(), 'needs_foreground');
+    expect(await communityBlockedActionShown(), isTrue);
+  });
 
   test('unselected phone drains personally', () async {
     expect(await entry(), 'drained');
