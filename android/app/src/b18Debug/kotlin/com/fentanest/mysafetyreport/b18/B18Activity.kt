@@ -22,6 +22,7 @@ class B18Activity : AppExitActivity() {
         Log.i("SR_B18", "${B18StorageVariant.marker()} ${B18AttestationVariant.marker()}")
 
         val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val secure = B18SecureFixture(applicationContext).also { it.register(messenger) }
         MethodChannel(messenger, "com.fentanest.mysafetyreport/b18_fixture")
             .setMethodCallHandler { call, result ->
                 try {
@@ -37,6 +38,11 @@ class B18Activity : AppExitActivity() {
                             result.success(null)
                         }
                         "stageTwoGenesisPermit" -> result.success(B18StorageVariant.genesisPermitted(applicationContext))
+                        "stageThreeCorrupt" -> {
+                            harness.corruptAndArm(secure)
+                            result.success(null)
+                        }
+                        "stageThreeCompletedTransfer" -> result.success(B18StorageVariant.completedTransferId(applicationContext))
                         else -> result.notImplemented()
                     }
                 } catch (failure: Exception) {

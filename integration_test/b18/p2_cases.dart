@@ -14,6 +14,8 @@ import 'package:safetyreport/services/transfer_intake.dart';
 import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'p3_cases.dart';
+
 const _channel = MethodChannel('com.fentanest.mysafetyreport/b18_fixture');
 const _marker = 'SR_B18_P2_DART_V1';
 
@@ -72,6 +74,13 @@ class _B18StageTwoState extends State<B18StageTwo> {
     '54-B': '구형 격리 허용',
     '54-C1': '구형 격리 거절',
     '54-C2': '확인 뒤 원본 변경',
+    '105-V11': '실제 v11 암호문 손상',
+    '105-T2': '정상 공유 격리',
+    '105-MOVE': '공유 DB 이동 직후 절단',
+    '105-IO': 'keys.json.tmp 실제 쓰기 거절',
+    '105-IO-PERSONAL': '쓰기 거절 중 개인 신고 조회',
+    '105-PIN': 'pin fsync 직후 절단',
+    '105-JOURNAL': '저널 rename 직후 절단',
   };
 
   @override
@@ -80,7 +89,7 @@ class _B18StageTwoState extends State<B18StageTwo> {
     final cold = widget.coldCase;
     if (cold != null) {
       _caseId = cold;
-      _run(() => cold == '51-B' ? _recover(resuming: true) : _coldRestart());
+      _run(() => _isRecovery ? _recover(resuming: true) : _coldRestart());
     }
   }
 
@@ -99,7 +108,10 @@ class _B18StageTwoState extends State<B18StageTwo> {
   }
 
   String get _selected => _caseId!;
-  bool get _needsConsent => _caseId == '54-A' || _caseId == '54-C2';
+  bool get _pinCase => _caseId == '105-PIN';
+  bool get _journalCase => _caseId == '105-JOURNAL';
+  bool get _isRecovery => _selected.startsWith('51-') || _journalCase;
+  bool get _needsConsent => _caseId == '54-A' || _caseId == '54-C2' || _pinCase;
 
   Future<String> _sharedPath() async =>
       p.join(await getDatabasesPath(), communityStoreFileName);
@@ -107,6 +119,7 @@ class _B18StageTwoState extends State<B18StageTwo> {
   Future<void> _seed(String caseId) async {
     _caseId = caseId;
     await _channel.invokeMethod<void>('stageTwoPrepare', {'caseId': caseId});
+    if (caseId.startsWith('105-')) await seedB18StageThree(caseId);
     if (caseId.startsWith('54-')) {
       // Prepare a genuine personal DB and close it before hashing or intake.
       LocalDbService.currentKakaoId = () async => '910001';
@@ -123,6 +136,10 @@ class _B18StageTwoState extends State<B18StageTwo> {
         'P0 intake did not complete normally',
       );
       MainProcessTransferEvidence.record(startup);
+    }
+    if (b18TransferCases.contains(caseId)) {
+      await seedB18SharedHistory(await _sharedPath());
+      await b18CheckTransferSeed();
     }
     _seeded = true;
     _message = '시드 준비 완료. 원본 해시를 채취하세요.';
@@ -190,7 +207,9 @@ class _B18StageTwoState extends State<B18StageTwo> {
       }
       _log(_selected, 'source_identity_changed');
     }
-    await _channel.invokeMethod<void>('stageTwoArm');
+    await _channel.invokeMethod<void>(
+      _selected == '105-V11' ? 'stageThreeCorrupt' : 'stageTwoArm',
+    );
     _armed = true;
     _message = '재기동 준비 완료. 새 PID 전에 원본을 기록하세요.';
   }
@@ -211,10 +230,8 @@ class _B18StageTwoState extends State<B18StageTwo> {
         key: reply[key],
     };
     _log(_selected, 'observe_reply', result);
-    if (_selected == '51-B' && !resuming) {
-      throw StateError(
-        'publish_rename returned to Dart in the armed PID: $result',
-      );
+    if ((_selected == '51-B' || _journalCase) && !resuming) {
+      throw StateError('Writer returned to Dart in the armed PID: $result');
     }
     if (_selected == '51-C') {
       _require(
@@ -229,7 +246,9 @@ class _B18StageTwoState extends State<B18StageTwo> {
         'Unexpected recovery disposition: $result',
       );
     }
-    _message = jsonEncode(result);
+    _message = _journalCase
+        ? '원본 자료 확인 대기\n${jsonEncode(result)}'
+        : jsonEncode(result);
   }
 
   Future<void> _coldRestart() async {
@@ -256,7 +275,7 @@ class _B18StageTwoState extends State<B18StageTwo> {
       _message = record.outcome!;
       return;
     }
-    if (_selected == '54-A') {
+    if (_selected == '54-A' || _pinCase) {
       _require(
         armedHere
             ? intake.restart is RestartStepApplied
@@ -273,16 +292,13 @@ class _B18StageTwoState extends State<B18StageTwo> {
     _log(_selected, 'genesis_permitted', permit);
     if (_selected == '54-C1') {
       _require(permit == false, 'Unexpected legacy genesis permit');
-    } else if (_selected == '54-A' && armedHere) {
+    } else if ((_selected == '54-A' || _pinCase) && armedHere) {
       _require(permit == true, 'The applied restart has no genesis permit');
     }
     try {
       final status = await _transport.status();
       _require(_selected != '54-C1', 'Ineligible legacy seed opened control');
-      _require(
-        !armedHere,
-        'creation_committed returned to Dart in the armed PID',
-      );
+      _require(!armedHere, 'Control writer returned to Dart in the armed PID');
       final epoch = status['ledgerEpoch'];
       _require(epoch is String, 'Control status omitted ledgerEpoch');
       _log(_selected, 'control_opened', epoch);
@@ -317,10 +333,10 @@ class _B18StageTwoState extends State<B18StageTwo> {
         ] else ...[
           Text('$_caseId ${_cases[_caseId]} · PID $pid'),
           if (widget.coldCase == null && _seeded)
-            if (_selected.startsWith('51-'))
+            if (_isRecovery)
               FilledButton(
                 onPressed: _busy || _ran ? null : () => _run(_recover),
-                child: const Text('실제 후보 게시 관측 실행'),
+                child: Text(_journalCase ? '실제 저널 쓰기 관측 실행' : '실제 후보 게시 관측 실행'),
               )
             else if (_needsConsent && !_confirmed)
               FilledButton(
@@ -330,9 +346,11 @@ class _B18StageTwoState extends State<B18StageTwo> {
             else
               FilledButton(
                 onPressed: _busy || _armed ? null : () => _run(_arm),
-                child: Text(
-                  _selected == '54-C2' ? '원본 식별 변경 및 재기동 준비' : '재기동 준비',
-                ),
+                child: Text(switch (_selected) {
+                  '54-C2' => '원본 식별 변경 및 재기동 준비',
+                  '105-V11' => 'v11 암호문 손상 및 재기동 준비',
+                  _ => '재기동 준비',
+                }),
               ),
         ],
         if (_busy) const LinearProgressIndicator(),

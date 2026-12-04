@@ -143,18 +143,35 @@ class ArtifactTest(unittest.TestCase):
             '<intent-filter><action android:name="android.intent.action.MAIN"/>'
             '<category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity>'
         )
+        initializer = (
+            '<provider android:name="androidx.startup.InitializationProvider" '
+            f'android:authorities="{gate.B18_PACKAGE}.androidx-startup" android:exported="false">'
+            '<meta-data android:name="androidx.work.WorkManagerInitializer" android:value="androidx.startup"/>'
+            '</provider>'
+        )
         entries = {
             'classes.dex': b' '.join(gate.NATIVE_MARKERS),
-            'assets/flutter_assets/kernel_blob.bin': b' '.join((gate.DART_MARKER, gate.DART_STAGE_TWO_MARKER)),
+            'assets/flutter_assets/kernel_blob.bin': b' '.join(
+                (gate.DART_MARKER, gate.DART_STAGE_TWO_MARKER, gate.DART_STAGE_THREE_MARKER)
+            ),
         }
-        for application, permissions, failure in (
-            (launcher, '', None),
-            (launcher, '<uses-permission android:name="android.permission.INTERNET"/>', 'INTERNET'),
-            (launcher + '<provider android:name=".Other" android:authorities="wrong"/>', '', 'provider'),
-            (launcher + '<activity android:name=".OAuth" android:exported="true"/>', '', 'single launcher'),
+        for extra, permissions, failure in (
+            (initializer, '', None),
+            (initializer, '<uses-permission android:name="android.permission.INTERNET"/>', 'INTERNET'),
+            ('', '', 'exactly one Startup provider'),
+            (initializer + '<provider android:name=".Other" android:authorities="wrong"/>', '', 'provider'),
+            (initializer.replace('androidx.startup.InitializationProvider', '.Other'), '', 'provider'),
+            (initializer.replace('.androidx-startup', '.wrong'), '', 'provider'),
+            (initializer.replace('exported="false"', 'exported="true"'), '', 'provider'),
+            (initializer.replace('exported="false"', 'exported="false" android:grantUriPermissions="true"'), '', 'provider'),
+            (initializer.replace('androidx.work.WorkManagerInitializer', '.OtherInitializer'), '', 'initializer'),
+            (initializer.replace('</provider>', '<meta-data android:name=".Other" android:value="x"/></provider>'),
+             '', 'unexpected children'),
+            (initializer + '<activity android:name=".OAuth" android:exported="true"/>', '', 'single launcher'),
+            (initializer + '<service android:name=".Worker" android:exported="false"/>', '', 'service'),
         ):
             with self.subTest(failure=failure):
-                manifest = self.manifest(gate.B18_PACKAGE, application, proto=False,
+                manifest = self.manifest(gate.B18_PACKAGE, launcher + extra, proto=False,
                                          permissions=permissions)
                 apk = self.artifact('fixture.apk', entries | {'AndroidManifest.xml': manifest})
                 if failure:
@@ -169,7 +186,7 @@ class ArtifactTest(unittest.TestCase):
                         incomplete = self.artifact('incomplete.apk', entries | {
                             'AndroidManifest.xml': manifest, name: data,
                         })
-                        with self.assertRaisesRegex(ValueError, 'stage-two marker is absent'):
+                        with self.assertRaisesRegex(ValueError, 'case marker is absent'):
                             gate.inspect(incomplete, fixture=True)
 
 

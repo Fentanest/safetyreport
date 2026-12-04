@@ -23,6 +23,7 @@ import 'package:safetyreport/widgets/app_exit_cleanup_overlay.dart';
 import 'package:safetyreport/widgets/sr_snack_bar.dart';
 
 import 'p2_cases.dart';
+import 'p3_cases.dart';
 import 'supplement_fixture.dart';
 
 const _marker = 'SR_B18_DART_V1';
@@ -39,8 +40,13 @@ Future<void> main() async {
     throw StateError('B18 requires the isolated Android package');
   }
   try {
-    await BundledSqlite.initialize();
+    await b18CheckWorkManager();
     final coldCase = await b18ColdCase();
+    if (b18UsesProductMain(coldCase)) {
+      await b18RunProductMain(coldCase!);
+      return;
+    }
+    await BundledSqlite.initialize();
     runApp(
       MaterialApp(
         theme: AppTheme.light(),
