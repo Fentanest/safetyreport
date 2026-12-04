@@ -276,7 +276,7 @@
     "test": "v3 decided never falls back to the legacy v2 lane"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#5095147a1358",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#43504064cd06",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -284,7 +284,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#5095147a1358",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#43504064cd06",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",

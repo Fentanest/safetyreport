@@ -111,6 +111,12 @@ void main() {
         'lib/community/report/progress_reporter.dart': (1, 'OUT'),
         'lib/community/report/setup_progress_reporter.dart': (1, 'OUT'),
         'lib/community/attestation/local_spike_harness.dart': (1, 'OUT'),
+        // SendPort.send(null): same-app isolate signal that tells the open upload
+        // panel to reload the stored attestation reason. No network request.
+        'lib/community/attestation/attestation_issue.dart': (
+          1,
+          'OUT isolate signal (SendPort), not a network send',
+        ),
       };
       expect(counts, {for (final e in expected.entries) e.key: e.value.$1});
     },
