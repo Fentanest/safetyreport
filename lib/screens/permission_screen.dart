@@ -17,7 +17,7 @@ class PermissionScreen extends StatefulWidget {
   final VoidCallback? onDone;
 
   /// 게이트 뒤 진입 순서용 단계 분리 (§6.2):
-  /// - `common`: 모드와 무관한 항목(알림 접근·배터리·알림 표시·위치 선택).
+  /// - `common`: 모드와 무관한 항목(알림 접근·배터리·알림 표시).
   /// - `mode`: 모드 의존 항목(서버 모드 WsService). 이미 허용된 항목은 건너뛴다.
   final PermissionPhase phase;
 
@@ -40,7 +40,6 @@ class _PermissionScreenState extends State<PermissionScreen>
   bool _listenerEnabled = false;
   bool _batteryIgnored = false;
   bool _notifGranted = false;
-  bool _locationGranted = false;
   bool _wsRunning = false;
   bool _loading = true;
 
@@ -77,7 +76,6 @@ class _PermissionScreenState extends State<PermissionScreen>
           ? PermissionService.isBatteryOptimizationIgnored()
           : Future.value(true),
       PermissionService.isNotificationPermissionGranted(),
-      PermissionService.isLocationPermissionGranted(),
       PermissionService.supportsWsService
           ? PermissionService.isWsServiceRunning()
           : Future.value(false),
@@ -87,8 +85,7 @@ class _PermissionScreenState extends State<PermissionScreen>
         _listenerEnabled = results[0];
         _batteryIgnored = results[1];
         _notifGranted = results[2];
-        _locationGranted = results[3];
-        _wsRunning = results[4];
+        _wsRunning = results[3];
         _loading = false;
       });
     }
@@ -96,7 +93,7 @@ class _PermissionScreenState extends State<PermissionScreen>
 
   bool get _isModePhase => widget.phase == PermissionPhase.mode;
 
-  /// 단계별 필수 판정. 위치(선택)는 제외(일괄 허용은 위치도 요청한다). iOS 에서는 Android 전용 카드를 보지 않는다.
+  /// 단계별 필수 권한 판정. iOS에서는 Android 전용 항목을 제외한다.
   bool get _allGranted {
     final isStandalone =
         context.read<ReportProvider>().appMode == AppMode.standalone;
@@ -105,7 +102,6 @@ class _PermissionScreenState extends State<PermissionScreen>
       if (isStandalone) return true;
       return PermissionService.supportsWsService ? _wsRunning : true;
     }
-    // 위치는 신고 지도 현재 위치 표시용 선택 권한이므로 필수 판정에서 제외한다.
     if (PermissionService.isIOS) return _notifGranted;
     return _listenerEnabled && _batteryIgnored && _notifGranted;
   }
@@ -123,13 +119,6 @@ class _PermissionScreenState extends State<PermissionScreen>
     }
     if (!_notifGranted) {
       await PermissionService.requestNotificationPermission();
-      await _checkAll();
-    }
-    // 위치(선택)도 일괄 허용에 넣는다(2026-11-04 실기기: 버튼을 눌러도 위치만 남음).
-    // 앱은 전경 위치(ACCESS_FINE/COARSE)만 쓰므로 백그라운드 위치는 요청하지 않는다.
-    // 거부해도 필수 판정(_allGranted)에는 영향이 없다.
-    if (!_locationGranted) {
-      await PermissionService.requestLocationPermission();
       await _checkAll();
     }
     if (!_batteryIgnored) {
@@ -239,20 +228,6 @@ class _PermissionScreenState extends State<PermissionScreen>
                 await _checkAll();
               },
               buttonLabel: '알림 권한 요청',
-            ),
-            const SizedBox(height: 12),
-            _PermCard(
-              icon: Icons.my_location,
-              title: '위치 권한 (선택)',
-              desc: '신고 지도에 내 위치를 표시하는 선택 권한입니다.\n허용하지 않아도 다른 기능은 그대로 쓸 수 있고, 지도의 현재 위치 버튼을 누를 때 다시 물어봅니다.',
-              granted: _locationGranted,
-              grantedLabel: '허용됨',
-              deniedLabel: '미허용',
-              onGrant: () async {
-                await PermissionService.requestLocationPermission();
-                await _checkAll();
-              },
-              buttonLabel: '위치 권한 요청',
             ),
             const SizedBox(height: 12),
           ],
