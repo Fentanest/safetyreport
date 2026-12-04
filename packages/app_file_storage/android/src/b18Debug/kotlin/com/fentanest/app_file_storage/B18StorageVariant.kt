@@ -1,6 +1,9 @@
 package com.fentanest.app_file_storage
 
 import android.content.Context
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -14,9 +17,46 @@ object B18StorageVariant {
 
     fun observe(step: (String) -> Unit) {
         TransferQuarantine.historyStepForTest = step
+        TransferQuarantine.beginStepForTest = { step("transfer_begin_$it") }
+        TransferQuarantine.moveStepForTest = { step("transfer_move_$it") }
+    }
+
+    /** Lay down the obstruction after the writer publishes the ordinary T2 manifest. */
+    fun blockTransferKeyWrite(app: Context): String {
+        val root = TransferQuarantine.namespace(app)
+        val dir = checkNotNull(root.listFiles()).single()
+        val id = dir.name
+        check(UUID.fromString(id).toString() == id && dir.parentFile == root && dir.canonicalFile == dir)
+        val manifest = TransferQuarantine.parse(File(dir, "manifest.json").readText(), id)
+        check(manifest.getString("route") == "decisiveAbsent")
+        check(manifest.getString("content") == "sharedFiles" && manifest.getString("state") == "moving")
+        val blocker = File(dir, "keys.json.tmp")
+        check(blocker.mkdir())
+        check(OsConstants.S_ISDIR(Os.lstat(blocker.path).st_mode))
+        try {
+            val fd = Os.open(blocker.path, OsConstants.O_RDWR or OsConstants.O_NOFOLLOW, 0)
+            Os.close(fd)
+            error("B18 obstruction accepted a write open")
+        } catch (failure: ErrnoException) {
+            check(failure.errno == OsConstants.EISDIR) { "Expected EISDIR, got ${failure.errno}" }
+        }
+        return id
     }
 
     fun genesisPermitted(app: Context): Boolean = TransferQuarantine.completeUserRestart(app)
+
+    fun completedTransferId(app: Context): String? {
+        val root = TransferQuarantine.namespace(app)
+        if (!root.exists()) return null
+        val dirs = checkNotNull(root.listFiles()).filter { !it.name.startsWith(".") }
+        if (dirs.isEmpty()) return null
+        val dir = dirs.single()
+        val id = dir.name
+        check(UUID.fromString(id).toString() == id && dir.parentFile == root && dir.canonicalFile == dir)
+        val manifest = TransferQuarantine.parse(File(dir, "manifest.json").readText(), id)
+        check(manifest.getString("route") == "decisiveAbsent")
+        return id.takeIf { manifest.getString("state") == "complete" }
+    }
 
     /** Legacy format-1 comparison seeds only. The format-2 cases use the normal request and intake paths. */
     fun seedLegacyManifest(app: Context, moveControl: Boolean) {

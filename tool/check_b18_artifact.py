@@ -18,15 +18,18 @@ PRODUCT_PACKAGE = 'com.fentanest.mysafetyreport'
 B18_ACTIVITY = 'com.fentanest.mysafetyreport.b18.B18Activity'
 DART_MARKER = b'SR_B18_DART_V1'
 DART_STAGE_TWO_MARKER = b'SR_B18_P2_DART_V1'
+DART_STAGE_THREE_MARKER = b'SR_B18_P3_DART_V1'
 NATIVE_MARKERS = (
     b'SR_B18_STORAGE_VARIANT_V1', b'SR_B18_ATTESTATION_VARIANT_V1',
     b'SR_B18_ARM', b'SR_B18_CUT', b'SR_B18_STEP', b'SR_B18_FOREIGN ',
     b'SR_B18_FOREIGN_TARGET_V1', b'SR_B18_LEGACY_ORIGINAL_V1',
+    b'SR_B18_CIPHERTEXT', b'SR_B18_IO_BLOCKER',
 )
 MARKERS = (
     b'SR_B18_', b'b18gate', b'b18_fixture', b'b18_harness', b'B18Activity',
     b'B18StorageVariant', b'B18AttestationVariant', b'B18Harness', b'B18StageTwo',
     b'stageTwoStatus', b'stageTwoPrepare', b'stageTwoArm', b'stageTwoGenesisPermit',
+    b'B18SecureFixture', b'stageThreeCorrupt', b'stageThreeCompletedTransfer',
 )
 
 
@@ -129,13 +132,14 @@ def inspect(path, *, fixture=False, expected=None):
             kernels = [name for name in names if name.endswith('/kernel_blob.bin')]
             if fixture:
                 if not any(
-                    DART_MARKER in data and DART_STAGE_TWO_MARKER in data
+                    all(marker in data for marker in
+                        (DART_MARKER, DART_STAGE_TWO_MARKER, DART_STAGE_THREE_MARKER))
                     for data in (archive.read(name) for name in kernels + aot)
                 ):
-                    raise ValueError('B18 Dart entry or stage-two marker is absent')
+                    raise ValueError('B18 Dart entry or case marker is absent')
                 bytecode = b''.join(archive.read(name) for name in dex)
                 if not all(marker in bytecode for marker in NATIVE_MARKERS):
-                    raise ValueError('B18 library variant or stage-two marker is absent')
+                    raise ValueError('B18 library variant or case marker is absent')
             else:
                 for kind, members in (
                     ('Dart AOT', aot), ('DEX', dex),
@@ -166,11 +170,54 @@ def inspect(path, *, fixture=False, expected=None):
     return digest
 
 
+def verify_fixture_initializer(tree):
+    lines = tree.splitlines()
+    providers = [i for i, line in enumerate(lines) if re.match(r'^\s*E: provider\b', line)]
+    if len(providers) != 1:
+        raise ValueError('B18 fixture must register exactly one Startup provider')
+    start = providers[0]
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    children = []
+    for line in lines[start + 1:]:
+        if len(line) - len(line.lstrip()) <= indent:
+            break
+        children.append(line[indent:])
+
+    # AAPT2 emits attributes before children. Require the provider and metadata
+    # to have only these attributes, with the metadata as its only child.
+    elements = [i for i, line in enumerate(children) if line.lstrip().startswith('E:')]
+    if len(elements) != 1 or not re.match(r'^    E: meta-data\b', children[elements[0]]):
+        raise ValueError('B18 fixture Startup provider has unexpected children')
+    metadata = elements[0]
+
+    def attrs(entries, depth):
+        result = {}
+        prefix = ' ' * depth + 'A: http://schemas.android.com/apk/res/android:'
+        for line in entries:
+            match = re.match(r'^([\w]+)(?:\(0x[\da-f]+\))?=(".*?"|false|true)(?:\s|$)',
+                             line.removeprefix(prefix))
+            if not line.startswith(prefix) or not match or match[1] in result:
+                raise ValueError('B18 fixture Startup provider has unexpected attributes')
+            result[match[1]] = match[2]
+        return result
+
+    if attrs(children[:metadata], 2) != {
+        'name': '"androidx.startup.InitializationProvider"',
+        'authorities': f'"{B18_PACKAGE}.androidx-startup"',
+        'exported': 'false',
+    } or attrs(children[metadata + 1:], 6) != {
+        'name': '"androidx.work.WorkManagerInitializer"',
+        'value': '"androidx.startup"',
+    }:
+        raise ValueError('B18 fixture Startup provider or WorkManager initializer differs')
+
+
 def verify_fixture_manifest(tree):
     if manifest_values(tree, 'package') != [B18_PACKAGE]:
         raise ValueError('B18 fixture package mismatch')
-    if re.search(r'^\s*E: (?:service|receiver|provider|activity-alias)\b', tree, re.MULTILINE):
-        raise ValueError('B18 fixture registers service, receiver, provider or alias')
+    if re.search(r'^\s*E: (?:service|receiver|activity-alias)\b', tree, re.MULTILINE):
+        raise ValueError('B18 fixture registers service, receiver or alias')
+    verify_fixture_initializer(tree)
     if 'android.permission.INTERNET' in tree:
         raise ValueError('B18 fixture has INTERNET permission')
     if len(re.findall(r'^\s*E: activity\b', tree, re.MULTILINE)) != 1 or any(
