@@ -24,6 +24,12 @@ def canonical(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
+class HostProtocolFailure(AssertionError):
+    def __init__(self, reply, diagnostic):
+        super().__init__(diagnostic)
+        self.reply = reply
+
+
 class Host:
     def __init__(self, directory):
         env = dict(os.environ)
@@ -38,7 +44,6 @@ class Host:
             resources.callback(self.p.stdout.close)
             self.resources = resources.pop_all()
         self.closed = False
-        self.stderr_offset = 0
         self.last_call = "startup"
         self.elapsed_ms = 0
 
@@ -62,7 +67,7 @@ class Host:
 
     def send(self, value):
         assert "expect" not in value
-        self.last_call = value["method"]
+        self.last_call = value.get("method") or value["op"]
         action = value.get("args", {}).get("action")
         if action is not None:
             self.last_call += f"/{action}"
@@ -80,13 +85,9 @@ class Host:
             reply = json.loads(line)
         except json.JSONDecodeError as e:
             raise AssertionError(self.diagnostic(line)) from e
-        fd = self.errors.fileno()
-        size = os.fstat(fd).st_size
-        # pread leaves the file position used by the JVM's writes alone.
-        recent = os.pread(fd, size - self.stderr_offset, self.stderr_offset)
-        self.stderr_offset += len(recent)
-        assert b"HOST_REPLY_TIMEOUT" not in recent, self.diagnostic(reply)
-        assert isinstance(reply, dict) and "harnessError" not in reply, self.diagnostic(reply)
+        assert isinstance(reply, dict), self.diagnostic(reply)
+        if "harnessError" in reply:
+            raise HostProtocolFailure(reply, self.diagnostic(reply))
         return reply
 
     def observe(self):
@@ -161,6 +162,38 @@ def seed_d244(path):
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE control(id TEXT PRIMARY KEY NOT NULL,body TEXT NOT NULL)")
         db.execute("INSERT INTO control(id,body) VALUES(?,?)", ("1", json.dumps(row)))
+
+
+def check_host_reply_timeout():
+    with tempfile.TemporaryDirectory(prefix="legacy-adopt-timeout-") as directory, Host(directory) as host:
+        gate = host.send(dict(op="serial_hold"))["gateId"]
+        try:
+            try:
+                reply = host.send(dict(method="status", args=dict(protocol=2)))
+            except HostProtocolFailure as error:
+                assert error.reply == dict(
+                    harnessError="HOST_REPLY_TIMEOUT", stage="awaitChannelReply",
+                    channel="com.fentanest.mysafetyreport/campaign_control_v2", method="status", waitMs=20_000,
+                ), error
+            else:
+                raise AssertionError(f"Unanswered status returned a product reply: {reply!r}")
+        finally:
+            released = host.send(dict(op="serial_release", gateId=gate))
+            assert released["released"] is True, released
+    print("PASS unanswered Android channel call fails with host wait diagnostics", flush=True)
+
+
+def check_product_storage_wait():
+    with tempfile.TemporaryDirectory(prefix="legacy-adopt-storage-wait-") as directory, Host(directory) as host:
+        # A file at the staging path blocks the real channel's origin-pin write.
+        (Path(directory) / "control-recovery-tmp").touch()
+        reply = host.send(dict(method="status", args=dict(protocol=2)))
+        assert reply == dict(code="StorageWait", accepted=False, retryable=True), reply
+    print("PASS Android StorageWait envelope remains a product reply", flush=True)
+
+
+check_host_reply_timeout()
+check_product_storage_wait()
 
 
 with tempfile.TemporaryDirectory(prefix="legacy-adopt-host-") as fresh, \
