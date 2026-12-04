@@ -609,22 +609,25 @@ final class PostBindReapproval {
       }
       if (maintenance) {
         if (!active && !recoveringCloud) {
-          accessMismatch = ReconfirmationAccessMismatch.stateCache;
+          accessMismatch = ReconfirmationAccessMismatch.connectionInactive;
           return null;
         }
         if (!sql.queueMatches) {
           accessMismatch = ReconfirmationAccessMismatch.outboxScope;
           return null;
         }
-        if (!_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery) ||
-            (proof != null &&
-                (proof['access_revision'] != accessRevision ||
-                    proof['upload_verified'] is! bool ||
-                    (proof.containsKey('reconfirmation_id') &&
-                        proof['reconfirmation_id'] != record.confirmationId) ||
-                    (proof.containsKey('reconfirmation_denial') &&
-                        proof['reconfirmation_denial'] != rev)))) {
+        if (!_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery)) {
           accessMismatch = ReconfirmationAccessMismatch.stateCache;
+          return null;
+        }
+        if (proof != null &&
+            (proof['access_revision'] != accessRevision ||
+                proof['upload_verified'] is! bool ||
+                (proof.containsKey('reconfirmation_id') &&
+                    proof['reconfirmation_id'] != record.confirmationId) ||
+                (proof.containsKey('reconfirmation_denial') &&
+                    proof['reconfirmation_denial'] != rev))) {
+          accessMismatch = ReconfirmationAccessMismatch.accessProof;
           return null;
         }
         if (cloudRecovery) {
@@ -635,7 +638,7 @@ final class PostBindReapproval {
             'inactive_reason': null,
           };
           if (!recoveringCloud) {
-            accessMismatch = ReconfirmationAccessMismatch.stateCache;
+            accessMismatch = ReconfirmationAccessMismatch.connectionInactive;
             return null;
           }
           if (rawProgress != null) {
@@ -658,7 +661,7 @@ final class PostBindReapproval {
               capture?['local_dataset_id'] != local ||
               controlV2Canonical(capture?['context']) !=
                   controlV2Canonical(originalContext)) {
-            accessMismatch = ReconfirmationAccessMismatch.stateCache;
+            accessMismatch = ReconfirmationAccessMismatch.accessProof;
             return null;
           }
         } else if (!officialSave) {

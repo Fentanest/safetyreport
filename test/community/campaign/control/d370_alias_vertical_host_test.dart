@@ -4580,7 +4580,8 @@ void main() {
             expect(prefs.getString(processingIdentityKey), overwritten);
             expect(await store.meta(reapprovalProgressKey), isNull);
             requests = d422.requests.length;
-            Future<void> expectAccessMismatch(String expectedReason) async {
+            final accessMismatchReasons = <String, Object?>{};
+            Future<void> readAccessMismatch(String expectedReason) async {
               final logged = <Map<String, dynamic>>[];
               final sink = RuntimeDiagnostics.sink;
               RuntimeDiagnostics.sink = (line) {
@@ -4608,7 +4609,7 @@ void main() {
               } finally {
                 RuntimeDiagnostics.sink = sink;
               }
-              expect(logged.single['reason'], expectedReason);
+              accessMismatchReasons[expectedReason] = logged.single['reason'];
             }
 
             const itemsScopeKey = 'user_action.items_scope';
@@ -4617,7 +4618,7 @@ void main() {
             await prefs.remove(processingIdentityKey);
             await prefs.setString(itemsScopeKey, 'unrelated-fixture-scope');
             try {
-              await expectAccessMismatch('queue_scope');
+              await readAccessMismatch('queue_scope');
             } finally {
               await prefs.setString(processingIdentityKey, previousIdentity);
               if (itemsScope == null) {
@@ -4631,7 +4632,7 @@ void main() {
             final previousCache = prefs.getString(gateCacheKey);
             await prefs.setString(gateCacheKey, '{"state":"unrecognized"}');
             try {
-              await expectAccessMismatch('state_cache');
+              await readAccessMismatch('state_cache');
             } finally {
               if (previousCache == null) {
                 await prefs.remove(gateCacheKey);
@@ -4640,9 +4641,22 @@ void main() {
               }
             }
 
+            await prefs.setString(
+              processingIdentityKey,
+              jsonEncode({
+                ...proof,
+                'access_revision': '${int.parse(revision) + 1}',
+              }),
+            );
+            try {
+              await readAccessMismatch('access_proof');
+            } finally {
+              await prefs.setString(processingIdentityKey, previousIdentity);
+            }
+
             await store.setMeta(reapprovalProgressKey, '{"v":2}');
             try {
-              await expectAccessMismatch('progress_record');
+              await readAccessMismatch('progress_record');
             } finally {
               await store.db.delete(
                 'meta',
@@ -4738,7 +4752,7 @@ void main() {
             });
             try {
               expect(await confirmationFlow.candidate(), isNull);
-              await expectAccessMismatch('outbox_scope');
+              await readAccessMismatch('outbox_scope');
             } finally {
               await store.db.delete('v3_source_queue', where: 'item_id=?',
                   whereArgs: [foreignItem]);
@@ -4768,8 +4782,20 @@ void main() {
             await store.db.update('context', {
               'state': 'inactive', 'inactive_reason': 'gate:kakao_required',
             });
-            expect(await confirmationFlow.candidate(), isNull);
-            await store.db.update('context', active);
+            try {
+              expect(await confirmationFlow.candidate(), isNull);
+              await readAccessMismatch('connection_inactive');
+            } finally {
+              await store.db.update('context', active);
+            }
+            expect(accessMismatchReasons, {
+              'queue_scope': 'queue_scope',
+              'state_cache': 'state_cache',
+              'access_proof': 'access_proof',
+              'progress_record': 'progress_record',
+              'outbox_scope': 'outbox_scope',
+              'connection_inactive': 'connection_inactive',
+            });
             expect(d422.requests, hasLength(requests));
             final remoteFailures = <(void Function(), void Function())>[
               (() => d422.otherDevice = true, () => d422.otherDevice = false),

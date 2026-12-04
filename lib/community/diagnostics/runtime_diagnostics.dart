@@ -167,8 +167,10 @@ enum ReconfirmationReason {
 
 enum ReconfirmationAccessMismatch {
   queueScope('queue_scope'),
+  connectionInactive('connection_inactive'),
   outboxScope('outbox_scope'),
   stateCache('state_cache'),
+  accessProof('access_proof'),
   progressRecord('progress_record');
 
   const ReconfirmationAccessMismatch(this.code);

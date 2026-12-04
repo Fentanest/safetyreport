@@ -292,7 +292,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#0#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#0#40b9ca43a3d2",
     "disposition": "no_official_transport",
     "reason": "저장된 prefs·보안 저장소·공용 DB JSON의 FormatException을 재승인 증명 판독 불가로 기록한다. 공식 포털 요청을 수행하지 않는다.",
     "owner": "PostBindReapproval.read",
@@ -300,7 +300,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#1#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#1#40b9ca43a3d2",
     "disposition": "no_official_transport",
     "reason": "저장된 재승인 필드나 네이티브 상태의 자료형 불일치를 판독 불가로 기록하고 후보를 닫는다. 공식 포털 요청을 수행하지 않는다.",
     "owner": "PostBindReapproval.read",
@@ -308,7 +308,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#2#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#2#40b9ca43a3d2",
     "disposition": "no_official_transport",
     "reason": "로컬 소유권·파일 상태의 StateError를 판독 불가로 처리한다. 공식 포털 요청을 수행하지 않는다.",
     "owner": "PostBindReapproval.read",
@@ -316,7 +316,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#3#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#3#40b9ca43a3d2",
     "disposition": "no_official_transport",
     "reason": "AuthFenceWait는 유지 보수 후보에서만 보류하고 다른 진입에는 그대로 전파한다. 이 판정은 로컬 auth·SQL fence를 읽는다.",
     "owner": "PostBindReapproval.read",
@@ -324,7 +324,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#4#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-catch#4#40b9ca43a3d2",
     "disposition": "no_official_transport",
     "reason": "유지 보수의 SQL·보안 저장·파일·네이티브 증명 읽기 실패는 후보를 닫는다. 공식 재로그인 세션은 저장된 값만 읽으며 일반 경로의 예외는 다시 던진다.",
     "owner": "PostBindReapproval.read",
@@ -332,9 +332,9 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-finally#0#17536fc5ea76",
+    "id": "lib/community/reconfirmation/post_bind_reapproval.dart#PostBindReapproval.read#reach-finally#0#40b9ca43a3d2",
     "disposition": "no_official_transport",
-    "reason": "유지 보수 판정의 마지막 단계와 상태 코드를 기록한다. 접근 검사가 불일치하면 정해진 네 가지 사유 중 하나를 함께 기록한다. 반환값과 원래 예외에 개입하지 않는다.",
+    "reason": "유지 보수 판정의 마지막 단계와 상태 코드를 기록한다. 접근 검사가 불일치하면 정해진 여섯 가지 사유 중 하나를 함께 기록한다. 반환값과 원래 예외에 개입하지 않는다.",
     "owner": "PostBindReapproval.read",
     "testFile": "test/community/campaign/control/d370_alias_vertical_host_test.dart",
     "test": "D422 S20 live context keeps the pin and D across a new process"
