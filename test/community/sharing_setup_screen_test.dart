@@ -953,6 +953,8 @@ void main() {
     (ShareUploadWaitReason.connectionRequired, '다시 연결하기', null),
     (ShareUploadWaitReason.consentRequired, null, null),
     (ShareUploadWaitReason.networkUnavailable, null, null),
+    (ShareUploadWaitReason.causeUnknown, null, null),
+    (ShareUploadWaitReason.sharingNotSelected, null, null),
   ]) {
     testWidgets('progress action for ${reason.name}', (tester) async {
       auth.setPhase(CommunityAccountPhase.connected);
@@ -1042,6 +1044,34 @@ void main() {
       find.text('잠시 뒤 자동으로 다시 해요. 계속 멈춰 있으면 휴대폰 저장 공간이 남아 있는지 확인해 주세요.'),
       findsOneWidget,
     );
+    expect(find.textContaining('앱을 다시 열'), findsNothing);
+    await tester.pumpWidget(Container());
+  });
+
+  testWidgets('unknown-cause pause states only the fact and never blames storage', (
+    tester,
+  ) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.waiting,
+          checkedReports: 5,
+          completedReports: 1,
+          pendingReports: 4,
+          collectionComplete: false,
+          updatedAt: DateTime.utc(2026, 11, 14),
+          waitReason: ShareUploadWaitReason.causeUnknown,
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.text('잠시 멈췄어요'), findsOneWidget);
+    expect(find.text('잠시 뒤 자동으로 다시 해요.'), findsOneWidget);
+    expect(find.textContaining('저장 공간'), findsNothing);
     expect(find.textContaining('앱을 다시 열'), findsNothing);
     await tester.pumpWidget(Container());
   });

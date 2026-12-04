@@ -272,6 +272,78 @@ class ShareFullSyncJobs {
       whereArgs: [attempt.key, attempt.token],
     );
   });
+  /// 허용 검사가 남기는 사유. 저장된 작업 행의 키 집합은 복구 읽기(OWNER
+  /// intake)가 닫힌 목록으로 검사하므로 출처 표시 키를 더하지 않고, 사유 값으로
+  /// 가린다. [ShareUploadWaitReason.causeUnknown]은 수집도 남기므로 아래
+  /// [clearGateBlock]이 다음 시도가 이미 올 때만 지운다.
+  static const gateReasons = {
+    ShareUploadWaitReason.sharingNotSelected,
+    ShareUploadWaitReason.connectionRequired,
+    ShareUploadWaitReason.authenticationRequired,
+    ShareUploadWaitReason.consentRequired,
+    ShareUploadWaitReason.scopeChanged,
+    ShareUploadWaitReason.causeUnknown,
+  };
+
+  /// 공유 허용 검사(동의·연결·선택·범위)가 거절한 이유를 이 작업 행에 남긴다.
+  /// 행이 없으면(작업이 아직 만들어지지 않음) 아무것도 만들지 않고 쓰지도 않는다.
+  /// 직접 멈춘 작업과 수집이 끝난 작업, 수집 중인 시도는 건드리지 않는다(수집
+  /// 중인 시도는 끝에서 [finish]가 남긴다). 다음 시도 시각은 그대로 둔다.
+  Future<void> recordGateBlock(
+    ShareUploadScope scope,
+    ShareUploadWaitReason reason,
+  ) async {
+    bool needsWrite(Map<String, Object?>? job) =>
+        job != null &&
+        job['paused'] != true &&
+        job['collection_complete'] != true &&
+        !(job['wait_reason'] == reason.name && job['phase'] == 'waiting');
+    if (!needsWrite(await read(scope))) return;
+    await write((tx) async {
+      final job = await read(scope, tx);
+      if (!needsWrite(job)) return;
+      final lease = await tx.query(
+        'leases',
+        where: 'name=? AND until>?',
+        whereArgs: [shareFullSyncKey(scope), isoUtc(now())],
+      );
+      if (lease.isNotEmpty) return;
+      await _put(tx, scope, {
+        ...job!,
+        'phase': 'waiting',
+        'wait_reason': reason.name,
+        'updated_at': isoUtc(now()),
+      });
+    });
+  }
+
+  /// 다시 허용되면 허용 검사가 남긴 사유를 지운다. 대기 중인 작업만 대상이고,
+  /// 원인 미확정은 다음 시도 시각이 이미 지났을 때만 지운다(그 시도가 곧 다시
+  /// 사유를 정한다).
+  Future<void> clearGateBlock(ShareUploadScope scope) async {
+    bool needsWrite(Map<String, Object?>? job) {
+      if (job == null || job['phase'] != 'waiting') return false;
+      final reason = job['wait_reason'];
+      if (reason is! String) return false;
+      if (!gateReasons.any((r) => r.name == reason)) return false;
+      if (reason != ShareUploadWaitReason.causeUnknown.name) return true;
+      final due = job['next_retry_ms'];
+      return due is int && due <= now().millisecondsSinceEpoch;
+    }
+
+    if (!needsWrite(await read(scope))) return;
+    await write((tx) async {
+      final job = await read(scope, tx);
+      if (!needsWrite(job)) return;
+      await _put(tx, scope, {
+        ...job!,
+        'phase': 'queued',
+        'wait_reason': null,
+        'updated_at': isoUtc(now()),
+      });
+    });
+  }
+
   Future<void> pause(ShareUploadScope scope) => write((tx) async {
     final job = await read(scope, tx);
     if (job == null || job['collection_complete'] == true) return;

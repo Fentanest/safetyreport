@@ -1,3 +1,5 @@
+import '../../services/official_ios_transport.dart'
+    show OfficialIosTransportException;
 import '../../services/sync_engine.dart';
 import '../../services/sync_operation_admission.dart';
 import '../capture/local_capture_draft.dart';
@@ -98,13 +100,7 @@ PersistentShareUploadService buildDefaultShareUploadService({
           !missingRaw;
       return ShareCollectionOutcome(
         complete: complete,
-        waitReason: result.busy
-            ? ShareUploadWaitReason.otherSyncRunning
-            : result.httpStatuses.contains(429)
-            ? ShareUploadWaitReason.officialRateLimited
-            : complete
-            ? null
-            : ShareUploadWaitReason.storageUnavailable,
+        waitReason: complete ? null : shareWaitReasonForSyncResult(result),
         retryAfter: result.busy
             ? ShareFullSyncJobs.retryDelay
             : const Duration(minutes: 1),
@@ -112,4 +108,36 @@ PersistentShareUploadService buildDefaultShareUploadService({
     },
   );
   return service;
+}
+
+/// 수집이 끝나지 못한 이유를 [SyncRunResult]의 값에서 정한다. 값이 가리키지
+/// 않는 실패(목록·상세 오류의 글자뿐인 메시지, 중지, 원본 미준비)는 저장소나
+/// 네트워크 탓으로 추정하지 않고 원인 미확정으로 둔다.
+ShareUploadWaitReason shareWaitReasonForSyncResult(SyncRunResult result) {
+  if (result.busy) return ShareUploadWaitReason.otherSyncRunning;
+  if (result.httpStatuses.contains(429)) {
+    return ShareUploadWaitReason.officialRateLimited;
+  }
+  switch (result.admissionReason) {
+    case SyncAdmissionReason.ownershipBlocked:
+      return ShareUploadWaitReason.scopeChanged;
+    // communityBlocked·local_account_unverified는 로그인·동의·계정 가운데
+    // 무엇인지 값이 가르지 않는다(같은 안내 하나로 묶여 있다). 원인 미확정이다.
+    case SyncAdmissionReason.communityBlocked:
+    case null:
+      break;
+  }
+  final message = result.errorMessage;
+  if (message != null && message.startsWith('community_store_unavailable')) {
+    return ShareUploadWaitReason.storageUnavailable;
+  }
+  if (message == SyncEngine.rebuildBlockedMessage) {
+    return ShareUploadWaitReason.otherSyncRunning;
+  }
+  final failure = result.officialFailure;
+  if (failure is OfficialIosTransportException &&
+      {'network', 'timeout', 'tls'}.contains(failure.code)) {
+    return ShareUploadWaitReason.networkUnavailable;
+  }
+  return ShareUploadWaitReason.causeUnknown;
 }

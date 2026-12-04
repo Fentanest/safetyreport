@@ -2082,6 +2082,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           '저장 공간을 읽지 못했어요',
           '잠시 뒤 자동으로 다시 해요. 계속 멈춰 있으면 휴대폰 저장 공간이 남아 있는지 확인해 주세요.',
         ),
+        ShareUploadWaitReason.causeUnknown => (
+          '잠시 멈췄어요',
+          '잠시 뒤 자동으로 다시 해요.',
+        ),
         // 예전 전송 기록을 확인하지 못해 완료로 치지 않는 상태(저장소 오류와 구분).
         ShareUploadWaitReason.historicalEvidenceUnconfirmed => (
           '예전 전송 기록을 확인하는 중이에요',
