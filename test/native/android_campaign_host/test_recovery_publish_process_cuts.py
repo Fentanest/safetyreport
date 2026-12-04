@@ -72,13 +72,7 @@ class Host:
         if not line:
             return None  # None: the process ended (halted at the cut)
         reply = json.loads(line)
-        # The host marks a reply it made up after its own wait budget (not the product's answer).
-        # pread: the host shares this file's offset; never move it under the host's writes.
-        fd = self.errors.fileno()
-        timeouts = os.pread(fd, os.fstat(fd).st_size, 0).count(b'HOST_REPLY_TIMEOUT')
-        if timeouts > getattr(self, '_timeouts', 0):
-            self._timeouts = timeouts
-            reply = dict(reply, _hostReplyTimeout=True)
+        assert 'harnessError' not in reply, reply
         return reply
 
     def native(self, method, **payload):

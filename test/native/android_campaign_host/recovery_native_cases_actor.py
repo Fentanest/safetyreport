@@ -89,7 +89,7 @@ class Session:
     def send(self, value):
         reply = self.h.send(value)
         label = value.get('op') or (value.get('args') or {}).get('action') or value.get('method')
-        self.trail.append((label, None if reply is None else {k: reply.get(k) for k in ('code', 'state', 'phase', 'reason', '_hostReplyTimeout') if k in reply}))
+        self.trail.append((label, None if reply is None else {k: reply.get(k) for k in ('code', 'state', 'phase', 'reason') if k in reply}))
         return reply
 
     def status(self):
