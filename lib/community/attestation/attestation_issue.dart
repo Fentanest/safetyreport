@@ -1,6 +1,11 @@
 import 'dart:convert';
+import 'dart:isolate';
+import 'dart:ui' show IsolateNameServer;
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../community_store.dart' show contextFields, projectNamespace;
 
 const publicAttestationReasons = {
   'device_integrity_failed',
@@ -32,9 +37,75 @@ class AttestationIssue {
   };
 }
 
+/// Scope of the upload that requested device verification. Only the digest
+/// is saved with the issue. The map computes its comparison locally.
+String? uploadAttestationIssueScope({
+  required String origin,
+  required String? authSession,
+  required Map<String, Object?> context,
+  required String localDataset,
+  required String? dbIncarnation,
+}) {
+  if (authSession == null ||
+      authSession.isEmpty ||
+      localDataset.isEmpty ||
+      dbIncarnation == null ||
+      dbIncarnation.isEmpty) {
+    return null;
+  }
+  return sha256
+      .convert(
+        utf8.encode(
+          jsonEncode([
+            projectNamespace(origin),
+            authSession,
+            localDataset,
+            dbIncarnation,
+            for (final key in contextFields) context[key],
+          ]),
+        ),
+      )
+      .toString();
+}
+
 class AttestationIssueStore {
   static final changed = ValueNotifier<int>(0);
-  static Future<void> save(String owner, AttestationIssue? issue) async {
+  static const _uploadViewSignal =
+      'safetyreport.uploadAttestationIssue.changed';
+  static RawReceivePort? _uploadViewPort;
+  static int _uploadViewCount = 0;
+
+  /// Share the invalidation across the foreground and background engines.
+  /// The signal carries no issue data. Each reader reloads its own scope.
+  static void addUploadViewListener(VoidCallback listener) {
+    changed.addListener(listener);
+    if (++_uploadViewCount != 1) return;
+    final port = RawReceivePort((_) => changed.value++);
+    if (IsolateNameServer.registerPortWithName(
+      port.sendPort,
+      _uploadViewSignal,
+    )) {
+      _uploadViewPort = port;
+    } else {
+      port.close();
+    }
+  }
+
+  static void removeUploadViewListener(VoidCallback listener) {
+    changed.removeListener(listener);
+    if (--_uploadViewCount != 0) return;
+    final port = _uploadViewPort;
+    if (port == null) return;
+    IsolateNameServer.removePortNameMapping(_uploadViewSignal);
+    port.close();
+    _uploadViewPort = null;
+  }
+
+  static Future<void> save(
+    String owner,
+    AttestationIssue? issue, {
+    String? uploadScope,
+  }) async {
     final prefs = await SharedPreferences.getInstance();
     if (issue == null) {
       await prefs.remove('attestation_issue_v3:$owner');
@@ -46,13 +117,36 @@ class AttestationIssueStore {
           'reason': publicAttestationReason(issue.reason),
           'retryable': issue.retryable,
           'at': DateTime.now().toUtc().toIso8601String(),
+          'upload_scope': ?uploadScope,
         }),
       );
     }
     changed.value++;
+    final view = IsolateNameServer.lookupPortByName(_uploadViewSignal);
+    if (view != _uploadViewPort?.sendPort) view?.send(null);
   }
 
-  static Future<AttestationIssue?> load(String? owner) async {
+  static Future<AttestationIssue?> loadForUpload(
+    String owner,
+    String scope,
+  ) async {
+    final issue = await load(owner, uploadScope: scope);
+    if (issue == null || issue.reason == null) return null;
+    if (issue.retryable ||
+        (issue.code == 'attestation_failed' &&
+            const {
+              'device_integrity_failed',
+              'app_unrecognized',
+            }.contains(issue.reason))) {
+      return issue;
+    }
+    return null;
+  }
+
+  static Future<AttestationIssue?> load(
+    String? owner, {
+    String? uploadScope,
+  }) async {
     if (owner == null || owner.isEmpty) return null;
     final prefs = await SharedPreferences.getInstance();
     await prefs.reload();
@@ -60,6 +154,9 @@ class AttestationIssueStore {
     if (text == null) return null;
     try {
       final value = jsonDecode(text) as Map;
+      if (uploadScope != null && value['upload_scope'] != uploadScope) {
+        return null;
+      }
       final code = value['code'];
       if (code is! String || !RegExp(r'^[a-z0-9_-]{1,80}$').hasMatch(code)) {
         return null;
