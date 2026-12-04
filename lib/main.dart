@@ -78,6 +78,7 @@ import 'screens/settings_screen.dart';
 import 'widgets/upload_pause_banner.dart';
 import 'widgets/user_action_banner.dart';
 import 'community/rebuild/community_rebuild.dart';
+import 'community/rebuild/personal_rebuild_state.dart';
 import 'community/rebuild/standalone_rebuild_runner.dart';
 import 'services/pending_changes_store.dart';
 import 'services/secure_storage_migration.dart';
@@ -1356,16 +1357,17 @@ void _wakeUploadForRebuild(String originalRunId) {
 }
 
 /// [StandaloneRebuildGate._prepare] 가 [StandaloneRebuildRunner.attach] 에 넘기는 범위 키.
-/// 계정·데이터셋이 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·로그아웃만 본다.
+/// 개인 세대·계정·계정 설정 세대가 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·로그아웃만 본다.
 /// 표시 필터(`datasetEpoch`)를 넣지 않는다: 안 그러면 필터만 바꿔도 범위가 바뀐 것으로 보여 진행 중인 작업을
-/// 중단·폐기하고 새 객체를 만든다(Astra 재검수2 #4). DB 복원·가져오기는 `localDatasetId()` 자체가 바뀌어 이미 반영된다.
+/// 중단·폐기하고 새 객체를 만든다(Astra 재검수2 #4). 다시 불러오기 상태는 개인 DB 에 있으므로(이슈 152) 공유 DB 경로·공유
+/// dataset ID 는 넣지 않는다 — 공유 DB 가 다시 만들어져도 진행 중인 run 을 끊지 않는다. DB 복원·되돌리기는 새 개인 세대를
+/// 발급하므로 이 키가 바뀐다.
 @visibleForTesting
-Future<String> standaloneRebuildScope(
-  CommunityStore store,
-  ReportProvider provider,
-) async =>
-    '${store.db.path}:${await store.localDatasetId()}:'
-    '${provider.standaloneUsername}:${provider.accountConfigEpoch}';
+Future<String> standaloneRebuildScope(ReportProvider provider) async {
+  final generation =
+      await PersonalRebuildState.generation(await LocalDbService.db) ?? '';
+  return '$generation:${provider.standaloneUsername}:${provider.accountConfigEpoch}';
+}
 
 /// Standalone 초기화(신고 내역 다시 불러오기) 필요 여부 확인. 필요 없으면 메인으로 건너뛴다.
 ///
@@ -1641,7 +1643,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
         ? await CommunityStore.open()
         : gate.readySharedStore ?? (throw StateError('community_store_unavailable'));
     final afterRestore = _homeEntered && !_startupDeferred;
-    final scope = await standaloneRebuildScope(store, provider);
+    final scope = await standaloneRebuildScope(provider);
     if (LocalDbService.fileOperationInProgress) {
       await LocalDbService.waitForFileOperation();
     }
