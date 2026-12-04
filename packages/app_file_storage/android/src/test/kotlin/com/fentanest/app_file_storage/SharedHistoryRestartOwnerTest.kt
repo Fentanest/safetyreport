@@ -51,7 +51,7 @@ class SharedHistoryRestartOwnerTest {
             override fun eligibility(context: Context) = RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "control_family_lost", null, null)
             override fun controlLineage(context: Context) = emptyList<String>()
             override fun claimColdOwner(context: Context) { claim = true }
-            override fun sharedFamilyForRestart() = listOf("databases/community.db")
+            override fun sharedFamilyForRestart() = listOf("databases/community.db", PersonalLoginWork.LEGACY_PATH)
             override fun <T> withSharedHistoryRead(
                 context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
             ): T {
@@ -262,6 +262,32 @@ class SharedHistoryRestartOwnerTest {
         assertNull(TransferQuarantine.restartGenesisTarget(app))
         assertFalse(TransferQuarantine.restartRequestPending(app))
         originals.forEach { (file, bytes) -> assertArrayEquals(bytes, file.readBytes()) }
+    }
+
+    @Test fun sameLengthPersonalXmlChangeInvalidatesHistoryRevisionAndUnchangedBytesStillMove() {
+        val prefs = app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE)
+        val xml = File(root, PersonalLoginWork.LEGACY_PATH)
+        fun legacyRun(run: String) {
+            assertTrue(prefs.edit().putString(PersonalLoginWork.LAST_KEY,
+                PersonalLoginWork.Last(run, "executed", 1).json().toString()).commit())
+        }
+        legacyRun("aa")
+        val original = xml.readBytes()
+        val captured = capture()
+        assertEquals(true, confirm(captured))
+        withFences {
+            legacyRun("bb")
+            assertEquals(original.size.toLong(), xml.length())
+            assertEquals("source_changed", begin(captured))
+            assertFalse(quarantine.exists())
+
+            legacyRun("aa")
+            assertArrayEquals(original, xml.readBytes())
+            assertEquals("started", begin(captured))
+            call("transferQuarantineMove", "id" to id)
+            val archived = File(quarantine, "files/${PersonalLoginWork.LEGACY_PATH}")
+            assertArrayEquals(original, archived.readBytes())
+        }
     }
 
     @Test fun dbChangesInvalidateCaptureAndACommittedMoveResumesByItsManifest() {

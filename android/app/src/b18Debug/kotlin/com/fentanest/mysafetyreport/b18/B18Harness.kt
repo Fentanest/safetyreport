@@ -5,6 +5,7 @@ import android.system.Os
 import android.system.OsConstants
 import android.util.Log
 import com.fentanest.app_file_storage.B18StorageVariant
+import com.fentanest.app_file_storage.PersonalLoginWork
 import com.fentanest.community_attestation.B18AttestationVariant
 import java.io.File
 import java.io.FileOutputStream
@@ -54,7 +55,11 @@ internal class B18Harness(private val app: Context) {
         val arm = Arm(caseId, UUID.randomUUID().toString(), pid, pid, "prepared")
         persist(arm)
         active = arm
-        if (caseId.startsWith("51-") || caseId == "105-JOURNAL") {
+        if (caseId == "105-IO-PERSONAL") {
+            check(app.getSharedPreferences("community_native_work", Context.MODE_PRIVATE).edit()
+                .putString(PersonalLoginWork.DEFINITION_KEY, PersonalLoginWork.DEFINITION)
+                .putInt(PersonalLoginWork.SCHEMA_KEY, 1).commit())
+        } else if (caseId.startsWith("51-") || caseId == "105-JOURNAL") {
             B18AttestationVariant.seedControl(app, damaged = true)
         } else if (caseId.startsWith("54-") || caseId == "105-PIN") {
             B18AttestationVariant.seedSequence(app)
