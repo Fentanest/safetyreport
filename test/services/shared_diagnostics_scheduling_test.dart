@@ -13,6 +13,7 @@ void main() {
   var decision = SharingServerDecision.allowed;
   var server = 0;
   Object? failure;
+  final recordedFailureTasks = <String>[];
   Completer<void>? periodicRelease;
   Completer<void>? periodicEntered;
   late SharingStatusService sharing;
@@ -25,6 +26,7 @@ void main() {
     decision = SharingServerDecision.allowed;
     server = 0;
     failure = null;
+    recordedFailureTasks.clear();
     periodicEntered = periodicRelease = null;
     sharing = SharingStatusService(
       serverCheck: () async {
@@ -35,6 +37,10 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(WorkLog.channel, (call) async {
           calls.add(call);
+          if (call.method == 'recordSharedScheduleFailure') {
+            recordedFailureTasks.add((call.arguments as Map)['task'] as String);
+            return true;
+          }
           if (failure != null) throw failure!;
           if (call.method == 'scheduleWork') {
             if ((call.arguments as Map)['frequency_ms'] != null &&
@@ -237,7 +243,17 @@ void main() {
       await sharing.markSharingSelected();
       failure = PlatformException(code: 'Fault');
       await bind();
-      expect(calls, hasLength(1));
+      // (b) No wake or one-off replacement: exactly the failed periodic
+      // registration plus the native failure record, nothing else.
+      expect(calls.map((c) => c.method).toList(), [
+        'scheduleWork',
+        'recordSharedScheduleFailure',
+      ]);
+      expect(registrations(), hasLength(1));
+      expect(registrations().single['frequency_ms'], isNotNull);
+      // (a) The cause is recorded natively for the failed task and is
+      // observable through the scheduling state.
+      expect(recordedFailureTasks, [communityStatusTaskName]);
       expect(
         WorkLog.diagnosticsScheduling.value.state,
         DiagnosticsSchedulingState.failed,
