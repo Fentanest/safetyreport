@@ -8,6 +8,7 @@ import 'dart:io';
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
@@ -16,6 +17,8 @@ import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/capture_judge.dart';
+import '../support/rebuild_personal_commit.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 
 class _Engine extends RebuildEngine {
   _Engine({this.gaps = const []});
@@ -30,18 +33,11 @@ class _Engine extends RebuildEngine {
     runs.add(runId);
     if (!entered.isCompleted) entered.complete();
     await hold?.future;
-    await store.db.update(
-      'rebuild_jobs',
-      {'list_complete': 1},
-      where: 'run_id=?',
-      whereArgs: [runId],
+    await (await LocalDbService.db).transaction(
+      (tx) => PersonalRebuildState.updateJob(tx, runId, {'list_complete': 1}),
     );
     for (final id in gaps) {
-      await store.db.insert('rebuild_items', {
-        'run_id': runId,
-        'source_report_id': id,
-        'state': 'failed_permanent',
-      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await seedPersonalRebuildItem(runId, id, 'failed_permanent');
     }
     return RebuildRunOutcome(
       listComplete: true,
@@ -137,6 +133,7 @@ void _startWithVirtualRetry(StandaloneRebuildRunner runner, FakeAsync time) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
 
   late Directory tmp;
@@ -145,6 +142,9 @@ void main() {
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('rebuild_runner_test');
+    SharedPreferences.setMockInitialValues({});
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(tmp.path);
     dbPath = '${tmp.path}/community.db';
     store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
@@ -155,6 +155,7 @@ void main() {
   tearDown(() async {
     CommunityRebuildGuard.active = false;
     SyncEngine.openCommunityStoreForTest = null;
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
@@ -188,18 +189,10 @@ void main() {
   }
 
   Future<void> interrupted({String state = 'running', String? error}) async {
-    await store.db.insert('rebuild_jobs', {
-      'run_id': 'old-run',
-      'required_version': communityRebuildRequiredVersion,
-      'local_dataset_id': await store.localDatasetId(),
-      'source_account_namespace': 'ns-1',
-      'state': state,
-      'phase': 'collect',
-      'last_error': error,
-      'backup_ref': 'b',
-      'backup_check': 'ok',
-      'updated_at': '2026-01-01T00:00:00Z',
-    });
+    await seedPersonalRebuildJob(
+      state: state,
+      extra: {'last_error': error, 'backup_ref': 'b', 'backup_check': 'ok'},
+    );
   }
 
   test('the guide is acknowledged once per scope key', () async {
@@ -457,7 +450,10 @@ void main() {
         expect(await store.leaseRow('personal_sync'), isNull);
         expect(await store.leaseRow('rebuild'), isNull);
         expect(
-          await store.db.query('rebuild_jobs', columns: ['run_id', 'state']),
+          [
+            for (final j in await personalRebuildJobRows())
+              {'run_id': j['run_id'], 'state': j['state']},
+          ],
           [
             {'run_id': 'old-run', 'state': RebuildStates.completed},
           ],

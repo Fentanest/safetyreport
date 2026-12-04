@@ -1324,13 +1324,25 @@ class _Snapshot {
         final run = key.substring('rebuild_shared_pending_v1:'.length);
         final marker = _object(value);
         final job = _rebuilds[run];
-        if (!_keys(marker, {'run_id', 'local_dataset_id', 'state', 'updated_at'}) ||
-            job == null || marker['run_id'] != run ||
+        // 개인 DB 에서 완료한 run(이슈 152)의 게시 근거는 공유 `rebuild_jobs` 에 짝이 없다. 이 표식만 공유에 남고,
+        // origin 으로 구별한다. 구판이 적은 표식은 그대로 공유 완료 행과 맞춰 본다.
+        final personalOrigin = marker['origin'] == 'personal_v2';
+        if (!_keys(marker, {
+              'run_id',
+              'local_dataset_id',
+              'state',
+              'updated_at',
+              if (personalOrigin) 'origin',
+            }) ||
+            (personalOrigin ? job != null : job == null) ||
+            marker['run_id'] != run ||
             !_matches(_connectionId, marker['local_dataset_id']) ||
             !_datasets.contains(marker['local_dataset_id']) ||
-            marker['local_dataset_id'] != job.dataset ||
-            !job.finished ||
-            !const {'completed','completed_with_gaps'}.contains(job.state) ||
+            (!personalOrigin &&
+                (marker['local_dataset_id'] != job!.dataset ||
+                    !job.finished ||
+                    !const {'completed', 'completed_with_gaps'}
+                        .contains(job.state))) ||
             marker['state'] != 'pending' ||
             !validCaptureOriginUtc(marker['updated_at'])) {
           throw const FormatException('shared_history_rebuild_pending');

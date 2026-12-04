@@ -6,13 +6,16 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/rebuild_personal_commit.dart';
 
 Report _report(String id, String number) => Report(
   id: id,
@@ -117,13 +120,17 @@ void main() {
     await restoreFreshDb(path, testKakaoId, scopeRoot);
 
     final store = await CommunityStore.open(scopeRoot: scopeRoot);
-    final dataset = await store.localDatasetId();
+    final personal = await LocalDbService.db;
+    final generation = (await PersonalRebuildState.generation(personal))!;
     expect(
-      await store.meta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}$dataset',
-      ),
+      (await PersonalRebuildState.exemption(personal, generation))?['version'],
       LocalDbService.pcImportStandardVersion,
-      reason: '최신 백업 복원은 다시 불러오기 면제 표시를 남긴다',
+      reason: '최신 백업 복원은 개인 파일에 다시 불러오기 면제 근거를 남긴다(공유 DB 에 적지 않는다)',
+    );
+    expect(
+      await store.meta('${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}'),
+      isNull,
+      reason: '공유 DB 에는 면제 표시를 남기지 않는다',
     );
     final rebuild = await openUnlinkedRebuild(scopeRoot);
     expect(await rebuild.required(), isFalse);
@@ -149,16 +156,78 @@ void main() {
     await restoreFreshDb(path, testKakaoId, scopeRoot);
 
     final store = await CommunityStore.open(scopeRoot: scopeRoot);
-    final dataset = await store.localDatasetId();
+    final personal = await LocalDbService.db;
+    final generation = (await PersonalRebuildState.generation(personal))!;
     expect(
-      await store.meta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}$dataset',
-      ),
+      await PersonalRebuildState.exemption(personal, generation),
       isNull,
-      reason: '원본 기준 미달 백업은 면제 표시를 남기지 않는다',
+      reason: '원본 기준 미달 백업은 면제 근거를 남기지 않는다',
     );
     final rebuild = await openUnlinkedRebuild(scopeRoot);
     expect(await rebuild.required(), isTrue);
     await CommunityStore.closeForTest(store.path);
+  });
+
+  test('a restore never runs the old run inside the file and keeps its rows', () async {
+    final oldGeneration = await seedPersonalRebuildJob(
+      runId: 'file-run',
+      namespace: 'ns-x',
+      state: RebuildStates.running,
+      extra: {'backup_ref': 'old-b', 'backup_check': 'ok'},
+    );
+    await seedPersonalRebuildItem('file-run', 'r-1', 'failed_permanent', attempts: 3);
+    final path = await makeCurrentBackup('cur-2');
+    await restoreFreshDb(path, testKakaoId, '$path.scope');
+
+    final personal = await LocalDbService.db;
+    final newGeneration = (await PersonalRebuildState.generation(personal))!;
+    expect(newGeneration, isNot(oldGeneration), reason: '복원은 새 개인 세대를 발급한다');
+    // 옛 세대의 행은 값·형식 그대로 남는다(지우지 않는다).
+    final kept = await PersonalRebuildState.readJob(personal, 'file-run');
+    expect(kept!['state'], RebuildStates.running);
+    expect(kept['generation'], oldGeneration);
+    expect(kept['backup_ref'], 'old-b');
+    final item = await PersonalRebuildState.readItem(personal, 'file-run', 'r-1');
+    expect(item!['attempts'], 3);
+    expect(item['state'], 'failed_permanent');
+    // 새 세대 범위에서는 그 run 이 보이지 않는다 — 그래서 실행도, 안내 생략도 되지 않는다.
+    final newScope = PersonalRebuildState.scopeKey(
+      communityRebuildRequiredVersion,
+      newGeneration,
+      'ns-x',
+    );
+    expect(await PersonalRebuildState.readLatestJob(personal, newScope), isNull);
+    expect(await PersonalRebuildState.acknowledgedAt(personal, newScope), isNull);
+    final oldScope = PersonalRebuildState.scopeKey(
+      communityRebuildRequiredVersion,
+      oldGeneration,
+      'ns-x',
+    );
+    expect(
+      (await PersonalRebuildState.readLatestJob(personal, oldScope))!['run_id'],
+      'file-run',
+      reason: '옛 포인터는 보존만 한다',
+    );
+  });
+
+  test('restore and undo each issue a new personal generation', () async {
+    final a = await makeCurrentBackup('gen-a');
+    final aFile = await PersonalRebuildState.generation(await LocalDbService.db);
+    await restoreFreshDb(a, testKakaoId, '$a.scope');
+    final afterA = await PersonalRebuildState.generation(await LocalDbService.db);
+    expect(afterA, allOf(isNotNull, isNot(aFile)));
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final b = await makeCurrentBackup('gen-b');
+    await restoreFreshDb(b, testKakaoId, '$b.scope');
+    final afterB = await PersonalRebuildState.generation(await LocalDbService.db);
+    expect(afterB, isNot(afterA));
+    final before = await LocalDbService.latestImportBackup();
+    final ticket = await freshTicketForTest(
+      before!,
+      purpose: ImportPurpose.revertPrevious,
+    );
+    expect(await LocalDbService.revertToPreviousImport(ticket: ticket), isTrue);
+    final afterUndo = await PersonalRebuildState.generation(await LocalDbService.db);
+    expect(afterUndo, allOf(isNotNull, isNot(afterA), isNot(afterB)));
   });
 }

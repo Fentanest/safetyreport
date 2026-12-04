@@ -19,9 +19,10 @@ lease와 runBackgroundWork를 유지하고, 백업 목적지 게시에만 exchan
 실패한 백업으로 수집을 시작하지 않는다. 같은 run의 원 백업은 다시 쓰지 않고
 재사용 시 실제 파일 존재와 integrity를 검사한다.
 
-상세의 실제 개인 commit 뒤 기존 meta에 `rebuild_personal_commit_v1:<run>:<source>`
-근거와 fetched checkpoint를 함께 기록한다. 원 run/local·실제 개인 DB path·report
-hash·검증된 raw hash/수집시각/출처를 묶는다. 보통 개인 저장은 이 키를 쓰지 않는다.
+상세의 실제 개인 commit 뒤 **개인 DB** `sync_meta` 의 항목 행 `rebuild_v2:item:<run>:<source>` 에
+fetched checkpoint와 근거(`proof`)를 개인 tx 한 번에 기록한다(2026-12-05 이슈 152, 구판은 공유
+`community.db` meta `rebuild_personal_commit_v1:*`). 원 run·개인 세대·report hash·검증된 raw
+hash/수집시각/출처를 묶고 물리 경로는 쓰지 않는다. 보통 개인 저장은 이 키를 쓰지 않는다.
 개인 save 뒤 checkpoint 전 crash는 해당 항목을 다시 받는다. commit은 200개 단위로
 실제 개인 자료와 근거를 재검사하며 shared staging/detail_status를 대신 쓰지 않는다.
 근거 없음·위조 fetched 수·DB/scope/lease 변경·불완전 목록은 개인 완료가 아니다.
@@ -42,3 +43,17 @@ saved 원 관측만 20개씩 병합한다. 삭제/blocked/새 관측을 덮지 �
 
 새 동의의 전체 작업은 별도 grant job으로, 기존 전체 SyncEngine을 다시 실행한다.
 동의 전 개인 rebuild 완료를 나중의 grant 전체 수집 완료로 채택하지 않는다.
+
+## 다시 불러오기 상태의 개인 귀속 (이슈 152, D520)
+
+안내 확인·run 머리·항목·누락 제안·면제 근거는 개인 DB `sync_meta` 의 `rebuild_v2:*` 행이다(스키마 19·새 표 없음,
+키 목록은 `contracts/storage-contract.json` sync_meta, 규칙은 `contracts/community-ingest/rebuild.md`).
+범위는 (필요 버전, 개인 세대, 공식 계정)이라 공유 DB 가 다시 만들어지거나 dataset 이 돌아도 상태가 그대로다.
+- **개인 세대**: 같은 파일을 옮기면 유지된다. 복원·되돌리기는 준비 사본에서 새 세대를 발급하고(옛 행 보존, 실행 안 함)
+  기준을 만족한 백업이면 새 세대의 면제 근거를 같은 사본에 적어 교환 journal 로 발행한다.
+- **배타권**: 기존 공유 lease 하나. 쓰기 순서는 공유 lease tx → 개인 tx. 읽기는 개인만 본다.
+- **구판 인계**: 같은 설치·같은 범위의 공유 `rebuild_jobs/items`·확인·증거를 개인 tx 한 번에 옮기고 `rebuild_v2:adopted:*`
+  로 표시한다(공유 구판 행은 지우지 않음). 활성 run 은 원 사전 백업을 확인(존재·무결성)하고 SHA-256 을 기록한다. 확인하지 못하면
+  멈추고 사유를 보인다. 근거 없는 구판은 추정하지 않고 안내를 한 번 다시 보인다.
+- **공유 게시**: 개인 완료는 공유 쓰기를 기다리지 않는다. 공유에는 `rebuild_shared_pending_v1:<run>`(origin=personal_v2)만 남고,
+  남기지 못하면 개인 `rebuild_v2:publish:<run>`(pending)이 다음 기동에 다시 인계한다. due 와 merge 는 같은 조건(`rebuildPublicationGate`).

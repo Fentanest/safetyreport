@@ -66,6 +66,7 @@ CREATE TABLE schedule_runs (
 
 CREATE TABLE leases (name TEXT PRIMARY KEY, owner TEXT NOT NULL, until TEXT NOT NULL);  -- upload / rebuild / scheduler
 
+-- 2026-12-05 D520(이슈 152): 아래 rebuild_jobs·rebuild_items 는 구판 읽기 호환용이다. 새 다시 불러오기 상태는 개인 DB sync_meta 의 rebuild_v2:* 행에 쓴다(rebuild.md).
 CREATE TABLE rebuild_jobs (
   run_id TEXT PRIMARY KEY, required_version TEXT NOT NULL, local_dataset_id TEXT NOT NULL,
   source_account_namespace TEXT NOT NULL, state TEXT NOT NULL, phase TEXT, confirmed_at TEXT,

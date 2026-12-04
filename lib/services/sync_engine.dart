@@ -27,6 +27,7 @@ import '../community/capture/list_refetch.dart';
 import '../community/capture/rebuild_helpers.dart';
 import '../community/capture/report_adapter.dart';
 import '../community/community_store.dart';
+import '../community/rebuild/personal_rebuild_state.dart';
 import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
 import '../community/rebuild/community_rebuild.dart';
 import '../models/report.dart';
@@ -945,7 +946,7 @@ class SyncEngine {
       if (isRebuild) {
         // 정상 인증의 빈 목록(총 0건)도 목록 탐색 완료 → completed (rebuild.md). 예전엔 여기서 돌아가 list_complete 가
         // 안 적혀 0건 계정이 초기화를 끝낼 수 없었다. PC start.py 와 같은 규칙.
-        await markRebuildListComplete(community.store!, rebuildRunId);
+        await markRebuildListComplete(rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
       if ((await LocalCaptureDraft.beforeFetch(
@@ -1002,7 +1003,7 @@ class SyncEngine {
           try {
             await stage.addPage(list);
             if (isRebuild) {
-              await _touchRebuildProgress(community.store!, rebuildRunId);
+              await _touchRebuildProgress(rebuildRunId);
             }
           } catch (_) {
             inventory.invalidReasons.add('목록 staging ID 또는 저장 검증 실패');
@@ -1069,26 +1070,27 @@ class SyncEngine {
         final items = page.map((r) => r.item).toList();
         final ids = items.map((i) => i['C_NO'].toString()).toSet();
         if (isRebuild) {
-          await registerRebuildItems(community.store!, rebuildRunId, ids);
+          await registerRebuildItems(rebuildRunId, ids);
         }
-        final rebuildRows = isRebuild
-            ? await community.store!.db.rawQuery(
-                'SELECT source_report_id,state,last_list_label FROM rebuild_items WHERE run_id=? AND source_report_id IN (${List.filled(ids.length, '?').join(',')})',
-                [rebuildRunId, ...ids],
+        final rebuildItems = isRebuild
+            ? await PersonalRebuildState.readItems(
+                await LocalDbService.db,
+                rebuildRunId,
+                ids,
               )
-            : <Map<String, Object?>>[];
+            : <String, Map<String, Object?>>{};
         final states = {
-          for (final r in rebuildRows)
-            r['source_report_id'] as String: {
-              'state': r['state']?.toString() ?? 'pending',
-              'last_list_label': r['last_list_label']?.toString() ?? '',
+          for (final e in rebuildItems.entries)
+            e.key: {
+              'state': e.value['state']?.toString() ?? 'pending',
+              'last_list_label': e.value['last_list_label']?.toString() ?? '',
             },
         };
         final detailLabels = !fullSync && !isRebuild
             ? await _detailStatusLabels(community.store!, ids: ids)
             : <String, String>{};
         final permanentFails = !fullSync && !isRebuild
-            ? await _permanentFailLabels(community.store!, ids: ids)
+            ? await _permanentFailLabels(ids: ids)
             : <String, String>{};
         final catchupDone = catchupKey == null
             ? <String>{}
@@ -1129,7 +1131,7 @@ class SyncEngine {
         );
       }
       if (isRebuild && !_stopping) {
-        await markRebuildListComplete(community.store!, rebuildRunId);
+        await markRebuildListComplete(rebuildRunId);
       }
       final todoCount = await stage.todoCount;
       _log('상세 내용을 받을 신고: $todoCount건');
@@ -1216,7 +1218,6 @@ class SyncEngine {
             );
             if (isRebuild && cStore != null) {
               await _markRebuildItem(
-                cStore,
                 rebuildRunId,
                 cNo,
                 'fetched',
@@ -1291,7 +1292,6 @@ class SyncEngine {
             if (status != null) errorStatuses.add(status);
             if (isRebuild && cStore != null) {
               final failure = await _markRebuildItemFailed(
-                cStore,
                 rebuildRunId,
                 cNo,
                 _listLabel(item),
@@ -1554,32 +1554,26 @@ class SyncEngine {
   /// 알림 큐의 개별 동기화도 일반 동기화와 같은 완료 업로드를 사용한다.
   static Future<void> uploadCapturedAfterSync() => _uploadCaptured();
 
-  /// rebuild item 등록 (목록 전 페이지 성공일 때만 호출한다).
-  static Future<void> registerRebuildItems(
-    CommunityStore store,
-    String runId,
-    Set<String> ids,
-  ) async {
-    for (final id in ids) {
-      await store.db.insert('rebuild_items', {
-        'run_id': runId,
-        'source_report_id': id,
-        'state': 'pending',
-      }, conflictAlgorithm: ConflictAlgorithm.ignore);
-    }
-  }
+  /// rebuild item 등록 (목록 전 페이지 성공일 때만 호출한다). 개인 DB 에 쓴다 — 배타권 아래에서만.
+  static Future<void> registerRebuildItems(String runId, Set<String> ids) =>
+      SyncOperationAdmission.protectWrite(() async {
+        final personal = await LocalDbService.db;
+        await personal.transaction(
+          (tx) => PersonalRebuildState.registerItems(tx, runId, ids),
+        );
+      });
 
   /// 목록 전 페이지 성공(빈 목록 0건 포함) 표시 — 이것이 있어야 초기화가 validating 으로 넘어간다.
-  static Future<void> markRebuildListComplete(
-    CommunityStore store,
-    String runId,
-  ) async {
-    await SyncOperationAdmission.checkOwnership();
-    await store.db.rawUpdate(
-      'UPDATE rebuild_jobs SET list_complete=1, updated_at=? WHERE run_id=?',
-      [isoUtc(DateTime.now()), runId],
-    );
-  }
+  static Future<void> markRebuildListComplete(String runId) =>
+      SyncOperationAdmission.protectWrite(() async {
+        final personal = await LocalDbService.db;
+        await personal.transaction(
+          (tx) => PersonalRebuildState.updateJob(tx, runId, {
+            'list_complete': 1,
+            'updated_at': isoUtc(DateTime.now()),
+          }),
+        );
+      });
 
   /// rebuild 수집 대상: fetched 는 건너뛴다(재개).
   static List<Map<String, dynamic>> filterRebuildTodo(
@@ -1716,30 +1710,35 @@ class SyncEngine {
     }
   }
 
-  /// 마지막 rebuild run 의 영구 실패 item → 실패 당시 목록 라벨.
-  static Future<Map<String, String>> _permanentFailLabels(
-    CommunityStore store, {
+  /// 마지막 rebuild run 의 영구 실패 item → 실패 당시 목록 라벨. 개인 DB 의 run 상태에서 읽는다.
+  /// 읽지 못하면 오류를 그대로 올린다(빈 값으로 덮지 않는다).
+  static Future<Map<String, String>> _permanentFailLabels({
     Set<String>? ids,
   }) async {
-    try {
-      final ds = await store.localDatasetId();
-      final jobs = await store.db.rawQuery(
-        'SELECT run_id FROM rebuild_jobs WHERE local_dataset_id=? ORDER BY updated_at DESC LIMIT 1',
-        [ds],
-      );
-      if (jobs.isEmpty) return {};
-      final items = await store.db.rawQuery(
-        "SELECT source_report_id, last_list_label FROM rebuild_items WHERE run_id=? AND state='failed_permanent' ${ids == null ? '' : "AND source_report_id IN (${List.filled(ids.length, '?').join(',')})"}",
-        [jobs.first['run_id'], ...?ids],
-      );
-      return {
-        for (final r in items)
-          (r['source_report_id'] as String):
-              (r['last_list_label'] as String? ?? ''),
-      };
-    } catch (_) {
-      return {};
-    }
+    final personal = await LocalDbService.db;
+    final generation = await PersonalRebuildState.generation(personal);
+    if (generation == null) return {};
+    final job = await PersonalRebuildState.readLatestJobInGeneration(
+      personal,
+      generation,
+    );
+    if (job == null) return {};
+    final run = job['run_id']! as String;
+    final failed = ids == null
+        ? await PersonalRebuildState.failedPermanentIds(personal, run)
+        : [
+            for (final e in (await PersonalRebuildState.readItems(
+              personal,
+              run,
+              ids,
+            )).entries)
+              if (e.value['state'] == 'failed_permanent') e.key,
+          ];
+    final items = await PersonalRebuildState.readItems(personal, run, failed);
+    return {
+      for (final e in items.entries)
+        e.key: e.value['last_list_label'] as String? ?? '',
+    };
   }
 
   /// 목록 item 의 C_NOW 라벨 (detail_status 비교용).
@@ -2057,115 +2056,88 @@ class SyncEngine {
     );
   }
 
-  static Future<void> _touchRebuildProgress(
-    CommunityStore store,
-    String runId,
-  ) async {
-    await SyncOperationAdmission.checkOwnership();
-    await store.db.update(
-      'rebuild_jobs',
-      {'updated_at': isoUtc(DateTime.now())},
-      where: 'run_id=?',
-      whereArgs: [runId],
-    );
-  }
+  static Future<void> _touchRebuildProgress(String runId) =>
+      SyncOperationAdmission.protectWrite(() async {
+        final personal = await LocalDbService.db;
+        await personal.transaction(
+          (tx) => PersonalRebuildState.updateJob(tx, runId, {
+            'updated_at': isoUtc(DateTime.now()),
+          }),
+        );
+      });
 
+  /// 항목 결과와 개인 commit 증거를 개인 tx 한 번에 남긴다. 증거는 같은 tx 에서 읽은 개인 행·상세 원본의
+  /// 해시다(원 개인 세대에 묶여 물리 경로는 쓰지 않는다). 상세 저장과는 별도 tx 라 저장 뒤·기록 전에 끊기면
+  /// 미체크 항목으로 남아 다시 받는다.
   static Future<void> _markRebuildItem(
-    CommunityStore store,
     String runId,
     String cNo,
     String state,
     String? error,
-  ) async {
-    await SyncOperationAdmission.checkOwnership();
+  ) => SyncOperationAdmission.protectWrite(() async {
     final personal = await LocalDbService.db;
-    final proof = state == 'fetched'
-        ? await readRebuildPersonalCommit(personal, cNo)
-        : null;
-    await store.transaction((tx) async {
-      await SyncOperationAdmission.checkOwnership(executor: tx);
-      if (proof != null) {
-        await store.setMeta(
-          rebuildPersonalCommitKey(runId, cNo),
-          jsonEncode({
-            'run_id': runId,
-            'local_dataset_id': await store.localDatasetId(tx),
-            ...proof,
-          }),
-          tx,
-        );
-      }
-      final changed = await tx.rawUpdate(
-        'UPDATE rebuild_items SET state=?, attempts=attempts+1, last_error=? WHERE run_id=? AND source_report_id=?',
-        [state, error, runId, cNo],
-      );
-      if (changed != 1) throw StateError('rebuild_item_checkpoint_missing');
-      await tx.update(
-        'rebuild_jobs',
-        {'updated_at': isoUtc(DateTime.now())},
-        where: 'run_id=?',
-        whereArgs: [runId],
-      );
-      await SyncOperationAdmission.checkOwnership(executor: tx);
+    await personal.transaction((tx) async {
+      final generation = await PersonalRebuildState.generation(tx);
+      if (generation == null) throw StateError('rebuild_generation_missing');
+      final proof = state == 'fetched'
+          ? {
+              'run_id': runId,
+              'generation': generation,
+              ...await readRebuildPersonalCommit(tx, cNo),
+            }
+          : null;
+      await PersonalRebuildState.updateItem(tx, runId, cNo, (item) {
+        final attempts = (item['attempts'] as num).toInt() + 1;
+        return {
+          ...item,
+          'state': state,
+          'attempts': attempts,
+          'last_error': error,
+          'proof': ?proof,
+        };
+      });
+      await PersonalRebuildState.updateJob(tx, runId, {
+        'updated_at': isoUtc(DateTime.now()),
+      });
     });
-  }
+  });
 
   static Future<RebuildDetailFailure> _markRebuildItemFailed(
-    CommunityStore store,
     String runId,
     String cNo,
     String listLabel,
     Object error, {
     required int previousConsecutiveFailures,
     required bool loginRequired,
-  }) async {
-    await SyncOperationAdmission.checkOwnership();
-    return store.transaction((tx) async {
-      await SyncOperationAdmission.checkOwnership(executor: tx);
-      final rows = await tx.rawQuery(
-        'SELECT attempts FROM rebuild_items WHERE run_id=? AND source_report_id=?',
-        [runId, cNo],
-      );
-      if (rows.length != 1) throw StateError('rebuild_item_checkpoint_missing');
-      final attempts = (rows.single['attempts'] as int) + 1;
+  }) => SyncOperationAdmission.protectWrite(() async {
+    final personal = await LocalDbService.db;
+    return personal.transaction((tx) async {
+      final item = await PersonalRebuildState.readItem(tx, runId, cNo);
+      if (item == null) throw StateError('rebuild_item_checkpoint_missing');
+      final attempts = (item['attempts'] as num).toInt() + 1;
       final failure = rebuildDetailFailureAfterAttempt(
         error,
         attempts: attempts,
         previousConsecutiveFailures: previousConsecutiveFailures,
         loginRequired: loginRequired,
       );
-      final changed = await tx.rawUpdate(
-        'UPDATE rebuild_items SET state=?, attempts=?, last_error=?, '
-        "last_list_label=CASE WHEN ?='failed_permanent' THEN ? ELSE last_list_label END "
-        'WHERE run_id=? AND source_report_id=?',
-        [
-          failure.state,
-          attempts,
-          '$error',
-          failure.state,
-          listLabel,
-          runId,
-          cNo,
-        ],
-      );
-      if (changed != 1) throw StateError('rebuild_item_checkpoint_missing');
-      final jobs = await tx.update(
-        'rebuild_jobs',
-        {
-          'updated_at': isoUtc(DateTime.now()),
-          if (failure.pause) ...{
-            'state': RebuildStates.paused,
-            'last_error': rebuildDetailRetryLimitReason,
-          },
+      await PersonalRebuildState.updateItem(tx, runId, cNo, (current) => {
+        ...current,
+        'state': failure.state,
+        'attempts': attempts,
+        'last_error': '$error',
+        if (failure.state == 'failed_permanent') 'last_list_label': listLabel,
+      });
+      await PersonalRebuildState.updateJob(tx, runId, {
+        'updated_at': isoUtc(DateTime.now()),
+        if (failure.pause) ...{
+          'state': RebuildStates.paused,
+          'last_error': rebuildDetailRetryLimitReason,
         },
-        where: 'run_id=?',
-        whereArgs: [runId],
-      );
-      if (jobs != 1) throw StateError('rebuild_job_missing');
-      await SyncOperationAdmission.checkOwnership(executor: tx);
+      });
       return failure;
     });
-  }
+  });
 
   /// 신규/처리변경 신고 emit:
   ///   1. flutter.pending_crawl_changes SharedPref 에 누적 (main.dart 카드 시트 트리거)

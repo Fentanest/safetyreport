@@ -876,9 +876,33 @@ Future<bool> headlessRebuildRequired(
   RebuildPersonalCheck? personalCheck,
   SharingStatusService? sharing,
   RebuildSharingWake? onSharingPending,
-}) {
+}) async =>
+    // 판정을 끝내지 못했으면(다른 일꾼이 배타권을 쥠) 차단을 유지한다 — 일시 경합이라 안내는 호출한 쪽이 가린다.
+    await headlessRebuildDecision(
+      store,
+      prefs,
+      personalDbFacts: personalDbFacts,
+      personalCheck: personalCheck,
+      sharing: sharing,
+      onSharingPending: onSharingPending,
+    ) !=
+    HeadlessRebuildDecision.clear;
+
+/// 백그라운드 다시 불러오기 판정 결과. [pending] 은 다른 일꾼이 개인 배타권을 쥐고 있어 판정을 끝내지 못한 일시 경합이다
+/// (필요 여부를 정한 것이 아니다). 알림 수집은 [pending] 에서 안내를 띄우지 않고 다음 기회에 다시 판정한다.
+enum HeadlessRebuildDecision { clear, blocked, pending }
+
+Future<HeadlessRebuildDecision> headlessRebuildDecision(
+  CommunityStore store,
+  SharedPreferences prefs, {
+  Future<PersonalDbFacts> Function()? personalDbFacts,
+  RebuildPersonalCheck? personalCheck,
+  SharingStatusService? sharing,
+  RebuildSharingWake? onSharingPending,
+}) async {
   final id = prefs.getString(AppPrefsKeys.standaloneUsername) ?? '';
-  return CommunityRebuild(
+  try {
+    return await CommunityRebuild(
     store: store,
     localDatasetId: store.localDatasetId,
     scopeGeneration: () => 0,
@@ -913,7 +937,12 @@ Future<bool> headlessRebuildRequired(
         },
     personalDbPath: LocalDbService.getDbPath,
     personalDbFacts: personalDbFacts ?? LocalDbService.personalDbFacts,
-  ).required();
+  ).required()
+        ? HeadlessRebuildDecision.blocked
+        : HeadlessRebuildDecision.clear;
+  } on RebuildJudgmentPending {
+    return HeadlessRebuildDecision.pending;
+  }
 }
 
 /// D217 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.

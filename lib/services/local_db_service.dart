@@ -52,6 +52,7 @@ import 'package:safetyreport/services/fine_estimate.dart' as fine_estimate;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../community/rebuild/personal_rebuild_state.dart';
 import '../community/capture/community_capture.dart' show CaptureResult, PersonalCaptureCommitWitness, personalCaptureCommitKey;
 import '../community/community_store.dart';
 import '../models/report.dart';
@@ -5911,6 +5912,17 @@ class LocalDbService {
           version >= 18 &&
           standardTotal > 0 &&
           standardRows.single['current'] == standardTotal;
+      // 복원·되돌리기는 파일 안의 옛 활성 다시 불러오기 run 을 실행시키지 않는다: 준비 사본에 새 개인 세대를 발급하고
+      // (옛 세대의 행은 보존만 한다), 기준을 만족한 백업이면 새 세대에 면제 근거를 함께 적어 최종 해시·교환 journal 로 발행한다.
+      // 이전에는 교환 뒤 공유 DB 에 best-effort 로 적어 실패·공유 DB 교체 때 다시 불러오기가 되살아났다(이슈 152).
+      final newGeneration = await PersonalRebuildState.rotateGeneration(staged);
+      if (restoreCurrentStandard) {
+        await PersonalRebuildState.writeExemption(staged, newGeneration, {
+          'kind': 'restore_current',
+          'version': pcImportStandardVersion,
+          'source_schema': version,
+        });
+      }
       await staged.close();
       staged = null;
       // 개인 DB 교체 직전 커뮤니티 dataset 선회전 — 실패하면 교체하지 않는다(H-02).
@@ -5923,16 +5935,6 @@ class LocalDbService {
         scopeRoot: scopeRoot,
       );
       _invalidateProjectRowsCache();
-      if (restoreCurrentStandard) {
-        // 표시를 못 남겨도 복원은 끝났다 — 그 경우 예전처럼 다시 불러오기를 한 번 한다.
-        try {
-          final store = await CommunityStore.open(scopeRoot: scopeRoot);
-          await store.setMeta(
-            '$pcImportCurrentMetaPrefix${await store.localDatasetId()}',
-            pcImportStandardVersion,
-          );
-        } catch (_) {}
-      }
     } finally {
       if (staged != null) {
         try {

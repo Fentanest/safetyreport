@@ -13,6 +13,7 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/services/file_storage.dart'
     show DatabaseStorageBusy;
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -1201,8 +1202,9 @@ void main() {
         return (result: response, envelope: {'result': response});
       };
       if (mode == 'checkpoint-crash') {
-        await store.db.execute(
-          "CREATE TRIGGER fail_rebuild_cp BEFORE INSERT ON meta WHEN NEW.key GLOB 'rebuild_personal_commit_v1:*:personal-2' BEGIN SELECT RAISE(ABORT,'fixture checkpoint crash'); END",
+        // 개인 DB 의 fetched 항목·증거를 남기는 쓰기가 한 건에서 중간에 끊긴다.
+        await (await LocalDbService.db).execute(
+          "CREATE TRIGGER fail_rebuild_cp BEFORE INSERT ON sync_meta WHEN NEW.key GLOB 'rebuild_v2:item:*:personal-2' AND json_extract(NEW.value,'\$.state')='fetched' BEGIN SELECT RAISE(ABORT,'fixture checkpoint crash'); END",
         );
       }
       final rebuild = CommunityRebuild(
@@ -1238,14 +1240,13 @@ void main() {
       if (mode == 'checkpoint-crash') {
         expect(success, isFalse);
         expect(rebuild.result.personalComplete, isFalse);
-        expect(
-          (await store.db.query(
-            'rebuild_items',
-            where: "state='failed_retryable'",
-          )).single['source_report_id'],
-          ids[1],
+        final failedRetryable = await PersonalRebuildState.itemIdsInStates(
+          await LocalDbService.db,
+          rebuild.job!['run_id'] as String,
+          {'failed_retryable'},
         );
-        await store.db.execute('DROP TRIGGER fail_rebuild_cp');
+        expect(failedRetryable, [ids[1]]);
+        await (await LocalDbService.db).execute('DROP TRIGGER fail_rebuild_cp');
         await rebuild.resume();
         expect(rebuild.result.personalComplete, isTrue);
         expect(details, 4);
@@ -1259,17 +1260,18 @@ void main() {
       }
       if (mode == 'missing-proof') {
         final run = rebuild.job!['run_id'] as String;
-        await store.db.delete(
-          'meta',
-          where: 'key=?',
-          whereArgs: ['rebuild_personal_commit_v1:$run:${ids.first}'],
-        );
-        await store.db.update(
-          'rebuild_jobs',
-          {'state': RebuildStates.validating, 'phase': 'validate'},
-          where: 'run_id=?',
-          whereArgs: [run],
-        );
+        await (await LocalDbService.db).transaction((tx) async {
+          await PersonalRebuildState.updateItem(
+            tx,
+            run,
+            ids.first,
+            (item) => {...item, 'proof': null},
+          );
+          await PersonalRebuildState.updateJob(tx, run, {
+            'state': RebuildStates.validating,
+            'phase': 'validate',
+          });
+        });
         await rebuild.resume();
         expect(rebuild.result.personalComplete, isFalse);
         expect(details, 3);

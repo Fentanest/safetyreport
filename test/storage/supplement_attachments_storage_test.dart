@@ -141,7 +141,23 @@ void main() {
         await LocalDbService.exportBackup(backupPath);
         await restoreFreshDb(backupPath);
         final after = await snapshot(await LocalDbService.db);
-        expect(after, before);
+        // 복원이 설계상 더하는 것은 새 개인 세대 한 행뿐이다(이슈 152). 나머지는 값·형식 그대로다.
+        final metaAfter = after['sync_meta']!;
+        final generationRows = metaAfter
+            .where((r) => r['key'] == 'rebuild_v2:gen')
+            .toList();
+        expect(generationRows, hasLength(1));
+        expect(generationRows.single['value'], isA<String>());
+        final restored = {
+          ...after,
+          'sync_meta': [
+            for (final r in metaAfter)
+              if (r['key'] != 'rebuild_v2:gen' &&
+                  !'${r['key']}'.startsWith('rebuild_v2:exempt:'))
+                r,
+          ],
+        };
+        expect(restored, before);
       },
     );
   }

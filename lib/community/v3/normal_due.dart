@@ -1,3 +1,4 @@
+import '../capture/rebuild_helpers.dart' show rebuildPublicationGate;
 import 'package:sqflite/sqflite.dart';
 
 import '../upload/share_upload_service.dart';
@@ -112,8 +113,8 @@ Future<DateTime?> normalJournalNextDue({
     }
   }
   final pendingMerge = await db.rawQuery(
-    '''SELECT 1 FROM report_latest_staging s JOIN rebuild_jobs job ON job.run_id=s.run_id
-    JOIN source_journal j ON j.event_id=s.event_id WHERE job.state IN ('completed','completed_with_gaps') AND $normalJournalScope
+    '''SELECT 1 FROM report_latest_staging s
+    JOIN source_journal j ON j.event_id=s.event_id WHERE ${rebuildPublicationGate('s')} AND $normalJournalScope
     AND j.personal_save_state='saved' AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
     AND NOT EXISTS(SELECT 1 FROM report_latest l JOIN source_journal current ON current.event_id=l.event_id
       WHERE l.local_dataset_id=j.local_dataset_id AND l.source_report_id=j.source_report_id AND current.source_revision>=j.source_revision)

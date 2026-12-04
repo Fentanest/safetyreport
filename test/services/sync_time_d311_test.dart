@@ -11,6 +11,8 @@ import 'package:safetyreport/community/capture/rebuild_helpers.dart'
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
+import '../support/rebuild_personal_commit.dart';
 import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
 import 'package:safetyreport/services/safepeople_adapter.dart'
     show safepeopleSourceApi;
@@ -221,16 +223,46 @@ void main() {
   const pauseNotice =
       '신고 내용을 여러 번 가져오지 못해 잠시 멈췄어요. 잠시 뒤 [이어서 진행]을 눌러 주세요.';
 
+  Future<List<Map<String, Object?>>> rebuildStateCounts(String run) async {
+    final counts = await PersonalRebuildState.itemCounts(
+      await LocalDbService.db,
+      run,
+    );
+    return [
+      for (final e in counts.entries) {'state': e.key, 'n': e.value},
+    ];
+  }
+
+  Future<List<Map<String, Object?>>> rebuildItemRows(String run) async {
+    final personal = await LocalDbService.db;
+    final ids = <String>[];
+    var after = '';
+    while (true) {
+      final page = await PersonalRebuildState.itemIdsInStates(personal, run, {
+        'pending',
+        'fetched',
+        'failed_retryable',
+        'failed_permanent',
+      }, after: after);
+      if (page.isEmpty) break;
+      ids.addAll(page);
+      after = page.last;
+    }
+    final items = await PersonalRebuildState.readItems(personal, run, ids);
+    return [
+      for (final id in ids..sort())
+        {'state': items[id]!['state'], 'attempts': items[id]!['attempts']},
+    ];
+  }
+
   Future<String> startRebuildJob() async {
     const runId = 'd316-rebuild-run';
-    await store.db.insert('rebuild_jobs', {
-      'run_id': runId,
-      'required_version': communityRebuildRequiredVersion,
-      'local_dataset_id': await store.localDatasetId(),
-      'source_account_namespace': 'fixture',
-      'state': 'running',
-      'updated_at': isoUtc(DateTime.now()),
-    });
+    await seedPersonalRebuildJob(
+      runId: runId,
+      namespace: 'fixture',
+      state: 'running',
+      updatedAt: isoUtc(DateTime.now()),
+    );
     return runId;
   }
 
@@ -280,10 +312,7 @@ void main() {
       expect(pauseDiagnostic, contains('"code":"rebuild_detail_retry_limit"'));
       expect(pauseDiagnostic, isNot(contains('REPORT-')));
       expect(photoBackfills, 0);
-      final counts = await store.db.rawQuery(
-        'SELECT state, COUNT(*) AS n FROM rebuild_items WHERE run_id=? GROUP BY state',
-        [runId],
-      );
+      final counts = await rebuildStateCounts(runId);
       expect(
         counts,
         unorderedEquals([
@@ -307,7 +336,6 @@ void main() {
           backup: (_) async =>
               const RebuildBackupResult(ok: true, ref: 'backup', check: 'ok'),
           engine: RebuildEngine(
-            store: store,
             judge: () async => backgroundCaptureJudge(store: store),
           ),
         );
@@ -362,10 +390,7 @@ void main() {
         'rebuild_detail_retry_limit',
       );
       expect(detailCalls, ['A']);
-      final items = await store.db.rawQuery(
-        'SELECT state, attempts FROM rebuild_items WHERE run_id=? ORDER BY source_report_id',
-        [runId],
-      );
+      final items = await rebuildItemRows(runId);
       expect(items, [
         {'state': 'failed_retryable', 'attempts': 5},
         {'state': 'pending', 'attempts': 0},
@@ -388,10 +413,7 @@ void main() {
       final result = await sync(rebuildRunId: runId);
       expect(detailCalls, ids);
       expect(result.errorMessage, 'sync_incomplete');
-      final counts = await store.db.rawQuery(
-        'SELECT state, COUNT(*) n FROM rebuild_items WHERE run_id=? GROUP BY state',
-        [runId],
-      );
+      final counts = await rebuildStateCounts(runId);
       expect(
         counts,
         unorderedEquals([

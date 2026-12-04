@@ -1,12 +1,20 @@
-import 'dart:convert';
+// 전체 재동기화는 공유 dataset 만 돌린다. 다시 불러오기 완료·진행 상태는 개인 DB(개인 세대)에 있으므로
+// (이슈 152) dataset 회전이 그 상태를 지우거나 되살리지 않는다. `72c1a0a20` 의 요구 — 직전과 같은 계정·버전의
+// 완료는 이어지고, 끝나지 않은 run 은 완료로 보이지 않으며, 다른 계정·버전은 이어지지 않는다 — 를 값으로 단언한다.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/rebuild_personal_commit.dart';
+
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   sqfliteFfiInit();
   late Directory dir;
   late CommunityStore store;
@@ -14,12 +22,17 @@ void main() {
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('full_resync_');
-    store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+    SharedPreferences.setMockInitialValues({});
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(dir.path);
+    store = await CommunityStore.open(
+      scopeRoot: '${dir.path}/community.db.scope',
       path: '${dir.path}/community.db',
       factory: databaseFactoryFfi,
     );
   });
   tearDown(() async {
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
@@ -42,81 +55,48 @@ void main() {
     String account = namespace,
     String version = communityRebuildRequiredVersion,
     String? baseline,
-  }) async {
-    await store.db.insert('rebuild_jobs', {
-      'run_id': newUuidV4(),
-      'required_version': version,
-      'local_dataset_id': await store.localDatasetId(),
-      'source_account_namespace': account,
-      'state': state,
+  }) => seedPersonalRebuildJob(
+    runId: newUuidV4(),
+    namespace: account,
+    requiredVersion: version,
+    state: state,
+    phase: 'done',
+    extra: {
       'confirmed_at': baseline,
-      'updated_at': isoUtc(DateTime.now()),
-    });
-  }
-
-  Future<List<Map<String, Object?>>> currentRows() async => store.db.query(
-    'rebuild_jobs',
-    where: 'local_dataset_id=?',
-    whereArgs: [await store.localDatasetId()],
+      'list_complete': state == RebuildStates.completed ? 1 : 0,
+    },
   );
 
-  for (final legacy in [false, true]) {
-    for (final completion in [
-      RebuildStates.completed,
-      RebuildStates.completedWithGaps,
-      communityRebuildFreshInstallBaseline,
-      communityRebuildPcImportBaseline,
-      communityRebuildFullResyncBaseline,
-    ]) {
-      test(
-        '${legacy ? "2.6.0 recovery" : "rotation"} carries $completion once',
-        () async {
-          final baseline = RebuildStates.terminalOk.contains(completion)
-              ? null
-              : completion;
-          await seed(
-            state: baseline == null ? completion : RebuildStates.completed,
-            baseline: baseline,
-          );
-          final old = await store.localDatasetId();
-          if (legacy) {
-            await store.rotateDataset('full_resync');
-            expect(await currentRows(), isEmpty);
-            // 앱 재시작: 저장된 이력만으로 복구한다.
-            await CommunityStore.closeForTest(store.path);
-            store = await CommunityStore.open(scopeRoot: '${store.path}.scope', 
-              path: store.path,
-              factory: databaseFactoryFfi,
-            );
-          } else {
-            await CommunityRebuild.rotateForFullResync(
-              store,
-              sourceNamespace: namespace,
-            );
-            expect(await currentRows(), hasLength(1));
-          }
-          final r = rebuild();
-          expect(await r.required(), isFalse);
-          expect(await r.required(), isFalse);
-          expect(await r.guideAcknowledged(), isTrue);
-          final row = (await currentRows()).single;
-          expect(row['confirmed_at'], communityRebuildFullResyncBaseline);
-          expect(row['state'], RebuildStates.completed);
-          expect(row['list_complete'], 1);
-          expect(jsonDecode(row['counts_json'] as String), {
-            'baseline': communityRebuildFullResyncBaseline,
-          });
-          expect(
-            await store.db.query(
-              'rebuild_jobs',
-              where: 'local_dataset_id=?',
-              whereArgs: [old],
-            ),
-            hasLength(1),
-          );
-        },
+  Future<List<Map<String, Object?>>> jobs() => personalRebuildJobRows();
+
+  for (final completion in [
+    RebuildStates.completed,
+    RebuildStates.completedWithGaps,
+    communityRebuildFreshInstallBaseline,
+    communityRebuildPcImportBaseline,
+    communityRebuildFullResyncBaseline,
+  ]) {
+    test('full resync keeps $completion without a new row', () async {
+      final baseline = RebuildStates.terminalOk.contains(completion)
+          ? null
+          : completion;
+      await seed(
+        state: baseline == null ? completion : RebuildStates.completed,
+        baseline: baseline,
       );
-    }
+      final before = await jobs();
+      final oldDataset = await store.localDatasetId();
+      await CommunityRebuild.rotateForFullResync(
+        store,
+        sourceNamespace: namespace,
+      );
+      expect(await store.localDatasetId(), isNot(oldDataset));
+      final r = rebuild();
+      expect(await r.required(), isFalse);
+      expect(await r.required(), isFalse);
+      expect(await r.guideAcknowledged(), isTrue);
+      expect(await jobs(), before, reason: '개인 완료 행은 그대로이고 새 행이 생기지 않는다');
+    });
   }
 
   for (final state in [
@@ -127,40 +107,33 @@ void main() {
     RebuildStates.validating,
     'abandoned',
   ]) {
-    test('unfinished previous scope ($state) never carries', () async {
+    test('unfinished previous scope ($state) never becomes complete', () async {
       if (state != null) await seed(state: state);
       await CommunityRebuild.rotateForFullResync(
         store,
         sourceNamespace: namespace,
       );
-      expect(await currentRows(), isEmpty);
       expect(await rebuild().required(), isTrue);
-      expect(await currentRows(), isEmpty);
+      expect((await jobs()).map((j) => j['state']), [?state]);
     });
   }
 
-  for (final legacy in [false, true]) {
-    for (final mismatch in ['account', 'version', 'empty-account']) {
-      test('${legacy ? "recovery" : "rotation"} rejects $mismatch', () async {
-        await seed(
-          account: mismatch == 'account' ? 'another-account' : namespace,
-          version: mismatch == 'version'
-              ? 'older-required-version'
-              : communityRebuildRequiredVersion,
-        );
-        final account = mismatch == 'empty-account' ? '' : namespace;
-        if (legacy) {
-          await store.rotateDataset('full_resync');
-        } else {
-          await CommunityRebuild.rotateForFullResync(
-            store,
-            sourceNamespace: account,
-          );
-        }
-        expect(await rebuild(account: account).required(), isTrue);
-        expect(await currentRows(), isEmpty);
-      });
-    }
+  for (final mismatch in ['account', 'version', 'empty-account']) {
+    test('rotation does not extend completion to $mismatch', () async {
+      await seed(
+        account: mismatch == 'account' ? 'another-account' : namespace,
+        version: mismatch == 'version'
+            ? 'older-required-version'
+            : communityRebuildRequiredVersion,
+      );
+      final account = mismatch == 'empty-account' ? '' : namespace;
+      await CommunityRebuild.rotateForFullResync(
+        store,
+        sourceNamespace: account,
+      );
+      expect(await rebuild(account: account).required(), isTrue);
+      expect(await jobs(), hasLength(1));
+    });
   }
 
   for (final reason in [
@@ -169,77 +142,57 @@ void main() {
     'pc_import',
     'mode_switch',
   ]) {
-    test('does not carry across $reason', () async {
+    test('shared dataset rotation ($reason) neither erases nor adds state', () async {
       await seed();
+      final before = await jobs();
       await store.rotateDataset(reason);
-      expect(await rebuild().required(), isTrue);
-      expect(await currentRows(), isEmpty);
+      expect(await rebuild().required(), isFalse);
+      expect(await jobs(), before);
     });
   }
 
-  test('only the immediate predecessor can supply a baseline', () async {
+  test('a new personal generation (restore/undo) never reuses an old completion', () async {
     await seed();
-    await store.rotateDataset('restore');
-    await store.rotateDataset('full_resync');
+    final personal = await LocalDbService.db;
+    final old = await PersonalRebuildState.generation(personal);
+    await personal.transaction(PersonalRebuildState.rotateGeneration);
+    expect(await PersonalRebuildState.generation(personal), isNot(old));
     expect(await rebuild().required(), isTrue);
-    expect(await currentRows(), isEmpty);
+    expect(await rebuild().guideAcknowledged(), isFalse);
+    expect(await jobs(), hasLength(1), reason: '옛 세대의 행은 지우지 않고 보존한다');
   });
 
-  test(
-    'repeated new rotations carry completion and keep history format',
-    () async {
-      await seed();
-      for (var i = 0; i < 3; i++) {
-        await CommunityRebuild.rotateForFullResync(
-          store,
-          sourceNamespace: namespace,
-        );
-        expect(await rebuild().required(), isFalse);
-      }
-      final history =
-          jsonDecode((await store.meta('dataset_history'))!) as List;
-      expect(history, hasLength(3));
-      for (final row in history) {
-        expect((row as Map).keys.toSet(), {
-          'dataset_id',
-          'reason',
-          'rotated_at',
-        });
-      }
-      expect(await store.db.query('rebuild_jobs'), hasLength(4));
-    },
-  );
-
-  test('recovery does not overwrite an existing unfinished job', () async {
+  test('repeated rotations keep completion and the dataset history format', () async {
     await seed();
-    await store.rotateDataset('full_resync');
-    await seed(state: RebuildStates.paused);
-    expect(await rebuild().required(), isTrue);
-    expect((await currentRows()).single['state'], RebuildStates.paused);
+    for (var i = 0; i < 3; i++) {
+      await CommunityRebuild.rotateForFullResync(
+        store,
+        sourceNamespace: namespace,
+      );
+      expect(await rebuild().required(), isFalse);
+    }
+    final history = (await store.meta('dataset_history'))!;
+    expect(RegExp('"reason":"full_resync"').allMatches(history), hasLength(3));
+    expect(await jobs(), hasLength(1));
   });
 
-  test('concurrent recovery records a single baseline', () async {
-    await seed();
-    await store.rotateDataset('full_resync');
-    expect(await Future.wait([rebuild().required(), rebuild().required()]), [
-      false,
-      false,
-    ]);
-    expect(await currentRows(), hasLength(1));
-  });
+  test('concurrent fresh-install required() calls record exactly one baseline', () async {
+    CommunityRebuild fresh() {
+      final r = CommunityRebuild(
+        personalCheck: () async => RebuildPersonalAccess.ready,
+        store: store,
+        localDatasetId: store.localDatasetId,
+        sourceNamespace: () async => namespace,
+        gateFresh: () async => false,
+        personalDbFacts: () async => (reports: 0, legacyReset: null),
+      );
+      addTearDown(r.dispose);
+      return r;
+    }
 
-  test('failed baseline insert rolls back dataset and history', () async {
-    await seed();
-    final old = await store.localDatasetId();
-    await store.db.execute(
-      "CREATE TRIGGER reject_carry BEFORE INSERT ON rebuild_jobs WHEN NEW.confirmed_at='full_resync_carry' BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END",
-    );
-    await expectLater(
-      CommunityRebuild.rotateForFullResync(store, sourceNamespace: namespace),
-      throwsA(isA<DatabaseException>()),
-    );
-    expect(await store.localDatasetId(), old);
-    expect(await store.meta('dataset_history'), '[]');
-    expect(await store.db.query('rebuild_jobs'), hasLength(1));
+    expect(await Future.wait([fresh().required(), fresh().required()]), [false, false]);
+    final rows = await jobs();
+    expect(rows, hasLength(1));
+    expect(rows.single['confirmed_at'], communityRebuildFreshInstallBaseline);
   });
 }

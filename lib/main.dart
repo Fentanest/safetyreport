@@ -202,7 +202,11 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
     if (!rebuildAppliesOnDevice(reportProvider)) return false;
     final store = gate.readySharedStore;
     if (store == null) return true;
-    return standaloneRebuild(store, reportProvider).required();
+    try {
+      return await standaloneRebuild(store, reportProvider).required();
+    } on RebuildJudgmentPending {
+      return true; // 판정을 끝내지 못했다 — 차단을 유지하고 다음에 다시 판정한다
+    }
   };
   // 백그라운드 다시 불러오기가 끝나면(완료·중단·실패) 목록·요약을 다시 읽는다. 진행 중에는 기존 자료를 그대로 보인다
   // (다시 불러오기는 행을 지우지 않고 제자리 갱신한다 — rebuild.md).
@@ -1356,15 +1360,22 @@ void _wakeUploadForRebuild(String originalRunId) {
 }
 
 /// [StandaloneRebuildGate._prepare] 가 [StandaloneRebuildRunner.attach] 에 넘기는 범위 키.
-/// 계정·데이터셋이 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·로그아웃만 본다.
-/// 표시 필터(`datasetEpoch`)를 넣지 않는다: 안 그러면 필터만 바꿔도 범위가 바뀐 것으로 보여 진행 중인 작업을
-/// 중단·폐기하고 새 객체를 만든다(Astra 재검수2 #4). DB 복원·가져오기는 `localDatasetId()` 자체가 바뀌어 이미 반영된다.
+/// 계정·계정 설정 세대·DB 복원 횟수가 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·
+/// 로그아웃만 본다. 표시 필터(`datasetEpoch`)를 넣지 않는다: 안 그러면 필터만 바꿔도 범위가 바뀐 것으로 보여 진행 중인
+/// 작업을 중단·폐기하고 새 객체를 만든다(Astra 재검수2 #4).
+///
+/// 다시 불러오기 상태는 개인 DB 에 있으므로(이슈 152) 공유 dataset ID 는 넣지 않는다. 그러나 [CommunityRebuild] 는 만들 때
+/// 받은 공유 store 객체를 계속 쥐므로(lease·게시·구판 읽기) **그 store 객체의 동일성은 넣는다**: 같은 세션에서 공유 store 가
+/// 닫히고 다시 열리면 새 객체를 만든다(닫힌 store 를 재사용하면 판정이 database_closed 로 실패한다 — 검수 P1-2).
+/// 복원·되돌리기는 개인 세대를 바꾸고 [LocalDbService.backupRestoreRevision] 을 올리므로 이 키도 바뀐다. 개인 세대 자체는
+/// 넣지 않는다 — 세대는 첫 쓰기 때 만들어져 같은 세션 안에서 키가 바뀌면 진행 중인 run 을 끊기 때문이다.
 @visibleForTesting
 Future<String> standaloneRebuildScope(
   CommunityStore store,
   ReportProvider provider,
 ) async =>
-    '${store.db.path}:${await store.localDatasetId()}:'
+    '${store.db.path}:${identityHashCode(store)}:'
+    '${LocalDbService.backupRestoreRevision.value}:'
     '${provider.standaloneUsername}:${provider.accountConfigEpoch}';
 
 /// Standalone 초기화(신고 내역 다시 불러오기) 필요 여부 확인. 필요 없으면 메인으로 건너뛴다.
@@ -1520,7 +1531,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   /// (2026-10-17 제보: 판정 실패 화면에서 막혔고 캐시 삭제 뒤 정상). 실패는 로그로 남긴다 — 예전에는 버려서 원인을 알 수 없었다.
   Future<CommunityRebuild?> _decide(_RebuildDecision decision) async {
     try {
-      return await _decideOnce(decision);
+      return await _decideOnceWaiting(decision);
     } on ForeignDatabaseException {
       rethrow;
     } catch (e, st) {
@@ -1546,7 +1557,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       }
       if (!_isCurrent(decision)) rethrow;
       try {
-        return await _decideOnce(decision);
+        return await _decideOnceWaiting(decision);
       } on ForeignDatabaseException {
         rethrow;
       } catch (e2, st2) {
@@ -1562,6 +1573,29 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
           ),
         );
         rethrow;
+      }
+    }
+  }
+
+  /// [_decideOnce] 를 부르되, 다른 일꾼이 개인 배타권을 쥐고 있어 판정을 끝내지 못했으면([RebuildJudgmentPending]) 실패 화면도
+  /// 안내 재표시도 하지 않고 조용히 기다렸다가 다시 판정한다(검수 P2-2·P2-5). 판독 오류는 그대로 올린다.
+  Future<CommunityRebuild?> _decideOnceWaiting(_RebuildDecision decision) async {
+    while (true) {
+      try {
+        return await _decideOnce(decision);
+      } on RebuildJudgmentPending {
+        if (!_isCurrent(decision)) return null;
+        // 다른 일꾼(동기화·다시 불러오기·알림 수집)이 배타권을 오래 쥘 수 있다(`personal_sync` lease 는 작업이 끝날 때까지
+        // 1분마다 연장된다). 그동안 홈을 막지 않는다: 홈을 열되 판정은 계속 기다린다. 일반 동기화·다시 불러오기 시작은
+        // `rebuildBlocks` 가 판정 보류를 차단으로 보아 막고, 판정을 추정하거나 건너뛰지 않는다.
+        if (widget.home != null && !_homeEntered) {
+          setState(() {
+            _homeEntered = true;
+            _startupDeferred = true;
+          });
+        }
+        await Future<void>.delayed(widget.lockRetryDelay + const Duration(seconds: 2));
+        if (!_isCurrent(decision)) return null;
       }
     }
   }
@@ -1610,12 +1644,9 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
         : await _prepare(decision);
     if (rebuild == null || !_isCurrent(decision)) return null;
     if (injected != null) _runner.adopt(rebuild);
-    bool acknowledged;
-    try {
-      acknowledged = await rebuild.guideAcknowledged();
-    } catch (_) {
-      acknowledged = false; // 확인 기록을 읽지 못하면 안내를 다시 보인다(안전한 쪽).
-    }
+    // 확인 기록을 읽지 못한 것(오류)은 "확인 안 함"이 아니다. 오류는 판정 실패 화면과 다시 시도로 가고,
+    // 안내는 확인 기록이 정상적으로 없을 때만 보인다(제품 선택 2, 검수 P2-5).
+    final acknowledged = await rebuild.guideAcknowledged();
     if (!_isCurrent(decision)) return null;
     if (!acknowledged) return rebuild;
     // 앱 진입 때만 이미 확인한 작업을 이어 간다. 복원은 자동 실행하지 않는다.
@@ -1691,7 +1722,12 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       try {
         await rebuild.acknowledgeGuide();
       } catch (_) {
-        // 기록하지 못하면 다음 실행 때 안내를 한 번 더 보일 뿐이다. 진행은 그대로 시작한다.
+        // 확인을 저장하지 못하면 시작하지 않는다. 다시 누르면 같은 안내에서 다시 시도한다.
+        if (mounted) {
+          setState(() => _confirming = false);
+          showSrSnack(context, '확인을 저장하지 못했어요. 잠시 뒤 다시 눌러 주세요.');
+        }
+        return;
       }
       if (!_isCurrent(decision) || !identical(_runner.current, rebuild)) return;
       _runner.runInBackground();

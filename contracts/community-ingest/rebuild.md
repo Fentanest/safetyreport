@@ -1,9 +1,17 @@
 # 1회 초기화 크롤링 (`source-rebuild-2026-10-11.1`, 처음 `source-rebuild-2026-09-26.1`)
 
 ## 필요 판정
-`rebuild_jobs` 에 `(required_version, local_dataset_id, source_account_namespace)` 의 `completed` 또는 `completed_with_gaps` 행이 없으면 필요.
+**개인 상태(2026-12-05 D520, 이슈 152).** 다시 불러오기의 안내 확인·run 머리·항목·개인 commit 증거·누락 제안·면제 근거는 **개인 DB** `sync_meta` 의 버전 붙은 행 `rebuild_v2:*` 에 둔다(스키마 19 그대로, 새 표 없음).
+범위 = `(required_version, 개인 세대 UUID, source_account_namespace)` 이고 공유 dataset ID 는 범위에 들어가지 않는다. 그래서 공유 `community.db` 가 다시 만들어지거나 전체 재동기화로 dataset 이 돌아도 완료·진행 상태는 그대로다.
+개인 세대(`rebuild_v2:gen`)는 개인 DB 파일의 정체성이다. 파일을 그대로 옮기면 유지되고, **복원·되돌리기는 준비 사본에서 새 세대를 발급**해 파일 안의 옛 활성 run 을 실행시키지 않는다(옛 세대의 행은 보존만 한다).
+기준을 만족한 백업(원래 버전 18 이상·신고 1건 이상·모든 행이 기준 시각 이후 raw 보유)이면 새 세대의 면제 근거(`rebuild_v2:exempt:<세대>`)를 같은 준비 사본에 적은 뒤 교환 journal 로 발행한다. 17→18→19 업그레이드만으로는 면제하지 않는다.
+읽기(필요 판정·확인 여부·진행 표시)는 개인 상태만 본다. 쓰기(확인 기록·run 시작·기준선·항목 결과·완료)는 기존 공유 lease(`personal_sync`·`rebuild`) 하나를 배타권으로 쓰고, 순서는 항상 「공유 lease tx → 개인 tx」다(반대 순서·재진입 없음). 공유 store 가 준비되지 않았으면 쓰지 않고 기다린다.
+공유 쪽에는 원 grant 의 **게시 근거**(`meta rebuild_shared_pending_v1:<run>`, `origin=personal_v2`)만 남는다. 개인 완료는 공유 tx 를 기다리지 않고, 근거를 남기지 못하면 개인 `rebuild_v2:publish:<run>`(pending)이 남아 다음 기동·주기에 다시 인계한다. 게시 조건은 due 와 merge 가 같다(`rebuildPublicationGate`).
+구판(공유 `rebuild_jobs`·`rebuild_items`·`rebuild_guide_ack`·`rebuild_personal_commit_v1`)은 읽는 쪽 호환을 위해 스키마를 유지하되 새 상태를 거기에 쓰지 않는다.
+
+필요 판정: 개인 상태의 `(required_version, 개인 세대, source_account_namespace)` 범위에 `completed` 또는 `completed_with_gaps` run 이 없으면 필요.
 - **새 설치는 필요 없음**(2026-09-27 결정 — 처음 실행은 안내 없이 평소대로): 개인 DB 에 신고가 0건이고 이전 버전 DB 를 비운 기록(아래 `legacy_reset`)이 없으면 새 설치다.
-  공식 계정이 있으면 그 범위 키에 완료 기준선 행(`state=completed`, `confirmed_at='fresh_install'`, `counts_json={"baseline":"fresh_install"}`)을 한 번 적어
+  공식 계정이 있으면 그 범위에 완료 기준선 run 머리(`state=completed`, `confirmed_at='fresh_install'`, `counts_json={"baseline":"fresh_install"}`)을 한 번 적어
   첫 일반 수집으로 신고가 생긴 뒤에도 다시 필요해지지 않게 한다(빈 목록 완료와 같은 뜻). 공식 계정이 없으면 적지 않고 필요 없음으로 본다.
   개인 DB 를 읽지 못하면 새 설치로 보지 않는다(필요). 첫 수집은 일반 크롤·동기화가 하고 capture 는 평소대로 `report_latest` 에 쓴다.
 중앙 전역 플래그로 로컬 완료를 대신하지 않는다. 초기화 완료는 K·C 의 증거가 아니다.

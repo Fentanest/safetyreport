@@ -80,7 +80,7 @@
   `StandaloneRebuildRunner`(`lib/community/rebuild/standalone_rebuild_runner.dart`):
   - 필요 판정(`source-rebuild-2026-10-11.1`·새 설치 제외)은 그대로. 필요하면 안내(`StandaloneRebuildGuideScreen`, 기존
     `communityRebuildGuideText`+`communityRebuildStandaloneApologyText`+보존 항목/이전 DB 안내)를 **한 번** 보이고, `확인 — 초기화 크롤링 시작`
-    을 누르면 확인 기록(`community.db` meta `rebuild_guide_ack:<버전>|<dataset>|<namespace>`)을 남긴 뒤 실행기에 시작을 맡기고 바로 메인으로 간다.
+    을 누르면 확인 기록(개인 DB `sync_meta` `rebuild_v2:ack:<버전>|<개인 세대>|<namespace>`, 2026-12-05 이슈 152 — 예전에는 `community.db` meta `rebuild_guide_ack:*`)을 남긴 뒤 실행기에 시작을 맡기고 바로 메인으로 간다.
     완료를 기다리지 않는다. 같은 범위의 job 이 이미 있으면(예전 화면에서 시작) 확인한 것으로 본다.
   - 확인한 사용자는 안내 없이 메인으로 가고, 끝나지 않은 같은 run 을 백그라운드로 이어서 진행한다(`refresh()` 가 죽은 프로세스의
     running 을 paused(interrupted) 로 바꾼 뒤 `start(resume)`). 사용자 일시정지(`user_paused`)·누락 수락 대기(validating+영구 실패)는

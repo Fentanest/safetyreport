@@ -36,6 +36,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/kakao_owner.dart';
 import '../support/auth_protocol_adapter.dart';
 import '../support/legacy_unshared_owner_change.dart';
+import '../support/rebuild_personal_commit.dart';
 
 const _a = testKakaoId;
 const _b = '910022';
@@ -361,6 +362,15 @@ void main() {
     expect(refreshes, 1);
     expect(bindingReads, 2);
     expect(await LocalDbService.dbOwner(), _b);
+  });
+
+  test('an unfinished personal rebuild blocks the owner change; a finished one does not', () async {
+    await seedPersonalRebuildJob(state: 'paused');
+    await expectLater(review(), rejects(OwnerChangeFailure.busy));
+    expect(await LocalDbService.dbOwner(), _a);
+    await updateOnlyPersonalRebuildJob({'state': 'completed'});
+    await review(); // 끝난 run 은 계정 교체를 막지 않는다.
+    expect(await LocalDbService.dbOwner(), _a);
   });
 
   test(

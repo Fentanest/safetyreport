@@ -8,6 +8,7 @@ import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import '../support/rebuild_personal_commit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/services/app_storage_scope.dart';
@@ -108,7 +109,7 @@ void main() {
     () async {
       await seedStagingFixture(openStore: openStore);
       final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
-      await store.db.delete('rebuild_jobs'); // 191 had seed but no baseline.
+      await deletePersonalRebuildJobs(); // 191 had seed but no baseline.
       final db = await LocalDbService.db;
       await db.update('reports', {'신고내용': 'old parser output'});
       await seedStagingFixture(openStore: openStore);
@@ -122,7 +123,7 @@ void main() {
       );
       addTearDown(rebuild.dispose);
       expect(await rebuild.required(), false);
-      final rows = await store.db.query('rebuild_jobs');
+      final rows = await personalRebuildJobRows();
       expect(rows, hasLength(1));
       expect(rows.single['confirmed_at'], 'staging_fixture_current');
       expect(rows.single['counts_json'], contains('synthetic_rows'));
@@ -133,33 +134,33 @@ void main() {
         true,
       );
       await seedStagingFixture(openStore: openStore);
-      expect(await store.db.query('rebuild_jobs'), hasLength(1));
+      expect(await personalRebuildJobRows(), hasLength(1));
     },
   );
   test(
     'complete marker cannot legitimize a foreign ID or changed raw',
     () async {
       await seedStagingFixture(openStore: openStore);
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
-      await store.db.delete('rebuild_jobs');
+      // (개인 DB 상태만 본다)
+      await deletePersonalRebuildJobs();
       final db = await LocalDbService.db;
       await db.insert('reports', {'ID': 'foreign', 'category': 'traffic'});
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
-      expect(await store.db.query('rebuild_jobs'), isEmpty);
+      expect(await personalRebuildJobRows(), isEmpty);
       await db.delete('reports', where: 'ID=?', whereArgs: ['foreign']);
       await db.update('report_detail_raw', {'raw_sha256': '0' * 64});
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
-      expect(await store.db.query('rebuild_jobs'), isEmpty);
+      expect(await personalRebuildJobRows(), isEmpty);
     },
   );
   test(
     'active collection checkpoint cannot be hidden by fixture baseline',
     () async {
       await seedStagingFixture(openStore: openStore);
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
-      await store.db.update('rebuild_jobs', {'state': 'paused'});
+      // (개인 DB 상태만 본다)
+      await updateOnlyPersonalRebuildJob({'state': 'paused'});
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
-      expect((await store.db.query('rebuild_jobs')).single['state'], 'paused');
+      expect((await personalRebuildJobRows()).single['state'], 'paused');
     },
   );
   test(
@@ -167,8 +168,8 @@ void main() {
     () async {
       await seedStagingFixture(openStore: openStore);
       final db = await LocalDbService.db;
-      final store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
-      await store.db.delete('rebuild_jobs');
+      // (개인 DB 상태만 본다)
+      await deletePersonalRebuildJobs();
       final original = (await db.query('report_detail_raw', limit: 1)).single;
       final changed = prepareRawDetail({
         'resultCode': '0000',
@@ -185,14 +186,14 @@ void main() {
         whereArgs: [original['ID']],
       );
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
-      expect(await store.db.query('rebuild_jobs'), isEmpty);
+      expect(await personalRebuildJobRows(), isEmpty);
       await db.delete(
         'report_detail_raw',
         where: 'ID=?',
         whereArgs: [original['ID']],
       );
       await expectLater(seedStagingFixture(openStore: openStore), throwsStateError);
-      expect(await store.db.query('rebuild_jobs'), isEmpty);
+      expect(await personalRebuildJobRows(), isEmpty);
     },
   );
   test('unmarked nonempty database is never adopted as test input', () async {
