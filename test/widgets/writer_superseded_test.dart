@@ -685,4 +685,40 @@ void main() {
       expect(notifications, hasLength(1));
     },
   );
+
+  // 수동 실행 결과 문구: 같은 fixture에서 outcome만 바꿔 다섯 경우를 비교한다.
+  // 빈 정상 종료가 '서버에 저장됨'으로 보이면 안 된다(출시 절차서 저장 확인 기준).
+  for (final c in <(String, Map<String, int>, String, String)>[
+    ('내구 ACK 뒤 more_pending', {'sent': 1, 'acked': 1, 'blocked': 0, 'waiting': 0, 'published': 0, 'not_public': 0, 'yielded_for_fresh_status': 1}, 'more_pending', '남은 자료를 이어서 보내요 · 공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+    ('수동 빈 실행', {'sent': 0, 'acked': 0, 'blocked': 0, 'waiting': 0, 'published': 0, 'not_public': 0}, 'no_pending', '보낼 자료가 없어요'),
+    ('거절', {'sent': 1, 'acked': 0, 'blocked': 1, 'waiting': 0, 'published': 0, 'not_public': 0}, 'partial', '일부 신고를 보내지 못했어요. 공유 상태를 확인해 주세요.'),
+    ('duplicate(이미 저장된 것을 다시 받음)', {'sent': 1, 'acked': 1, 'blocked': 0, 'waiting': 0, 'published': 0, 'not_public': 0}, 'sent', '서버에 저장됨'),
+    ('실제 신규 저장 1건', {'sent': 1, 'acked': 1, 'blocked': 0, 'waiting': 0, 'published': 1, 'not_public': 0}, 'sent', '서버에 저장됨'),
+  ]) {
+    test('수동 실행 문구 — ${c.$1}', () async {
+      superseded = false;
+      await gate.refreshNow();
+      CommunityUploader.stagingBranchForTest = true;
+      CommunityUploader.v3RuntimeUploadForTest = (_, _, _, _, _) async => c.$2;
+      addTearDown(() {
+        CommunityUploader.stagingBranchForTest = null;
+        CommunityUploader.v3RuntimeUploadForTest = null;
+      });
+      final client = MockClient((_) async => http.Response('{}', 500));
+      addTearDown(client.close);
+      final uploader = CommunityUploader(sharing: AllowedSharing(),
+        gate: LiveGateCheck(gate),
+        tokens: u.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'sb_publishable_test',
+        clientVersion: '2.7.0',
+        httpClient: client,
+        openStore: () async => store,
+      );
+      final result = await uploader.requestCommunityUpload('manual');
+      expect(result.result, c.$3);
+      expect(uploadRunMessage(result), c.$4);
+    });
+  }
 }
