@@ -477,7 +477,8 @@ void main() {
       expect(server.registerTakeovers, [false]);
       expect(starts, isEmpty);
       await _tap(tester, find.text('옮기기'));
-      await _until(tester, find.text('공유하고 있어요.'));
+      await _until(tester, find.byKey(const Key('sharingProgress')));
+      await _until(tester, find.text('신고를 확인하고 있어요'));
       expect(server.count('/consent'), 1);
       expect(server.registerTakeovers, [false, true]);
       final request = server.requests.lastWhere(
@@ -501,7 +502,8 @@ void main() {
     await chooseB(tester);
     await _tap(tester, find.text('연결 계정 변경'));
     await _tap(tester, find.byKey(const Key('sharingRecoveryConfirm')));
-    await _until(tester, find.text('공유하고 있어요.'));
+    await _until(tester, find.byKey(const Key('sharingProgress')));
+      await _until(tester, find.text('신고를 확인하고 있어요'));
     expect(server.count('/consent'), 0);
     expect(starts.length, 1);
     expect(await tester.runAsync(LocalDbService.dbOwner), _b);
