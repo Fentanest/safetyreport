@@ -611,6 +611,7 @@ class CommunityRebuild extends ChangeNotifier {
       }
     }
     if (RebuildStates.terminalOk.contains(state)) {
+      if (!isExecuting) await _reconcilePublication(_job!['run_id'] as String);
       await _refreshSharingProgress();
     }
     if (isExecuting &&
@@ -1137,9 +1138,7 @@ class CommunityRebuild extends ChangeNotifier {
         });
       });
       await load();
-      if (sharedPending) {
-        await _publishSharedPending(runId, scope);
-      }
+      if (sharedPending) await _reconcilePublication(runId);
       await _refreshSharingProgress();
       _notice = null;
     } catch (e) {
@@ -1150,24 +1149,51 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   /// 개인 완료 뒤 공유 쪽에 원 run 의 게시 근거만 남기고 기존 업로드 wake 를 부른다. 실패는 개인 완료를 되돌리지 않고
-  /// 개인 `publish` 근거가 남아 있어 다음 기동·주기 작업이 다시 시도한다(이슈 152, 검토서 5).
-  Future<void> _publishSharedPending(
-    String runId,
-    Map<String, Object?> scope,
-  ) async {
+  /// 개인 `publish` 근거(`pending`)가 남아 있어 다음 기동·주기 작업이 다시 시도한다(이슈 152, 검토서 5).
+  /// 공유 staging 이 없으면(공유 DB 교체·새 DB) 게시할 것이 없으므로 근거를 남기지 않고 `none` 으로 닫는다.
+  Future<void> _reconcilePublication(String runId) async {
     try {
-      await _store.setMeta(
-        'rebuild_shared_pending_v1:$runId',
-        jsonEncode({
-          'run_id': runId,
-          'local_dataset_id': await _localDatasetId(),
-          'state': 'pending',
-          'updated_at': isoUtc(DateTime.now()),
-        }),
+      final personal = await _personal;
+      final raw = (await personal.query(
+        'sync_meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: [PersonalRebuildState.publishKey(runId)],
+      )).firstOrNull?['value'];
+      if (raw is! String) return;
+      final evidence = Map<String, Object?>.from(jsonDecode(raw) as Map);
+      if (evidence['state'] != 'pending') return;
+      final staged =
+          (await _store.db.rawQuery(
+                'SELECT COUNT(*) n FROM report_latest_staging WHERE run_id=?',
+                [runId],
+              )).single['n']
+              as int;
+      if (staged > 0) {
+        await _store.setMeta(
+          'rebuild_shared_pending_v1:$runId',
+          jsonEncode({
+            'run_id': runId,
+            'local_dataset_id': await _localDatasetId(),
+            'state': 'pending',
+            'updated_at': isoUtc(DateTime.now()),
+            'origin': 'personal_v2',
+          }),
+        );
+      }
+      await _writeAdmitted(
+        (tx) => tx.insert('sync_meta', {
+          'key': PersonalRebuildState.publishKey(runId),
+          'value': jsonEncode({
+            ...evidence,
+            'state': staged > 0 ? 'handed' : 'none',
+            'updated_at': isoUtc(DateTime.now()),
+          }),
+        }, conflictAlgorithm: ConflictAlgorithm.replace),
       );
-      onSharingPending?.call(runId);
+      if (staged > 0) onSharingPending?.call(runId);
     } catch (_) {
-      // 개인 완료는 유지한다. 공유 근거는 개인 publish 행에서 다시 만든다.
+      // 개인 완료는 유지한다. 개인 publish 근거가 pending 으로 남아 다음에 다시 시도한다.
     }
   }
 

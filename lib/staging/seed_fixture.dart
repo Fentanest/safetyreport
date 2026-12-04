@@ -7,6 +7,7 @@ import '../community/community_store.dart';
 import '../services/community_auth_config.dart';
 import '../community/gate/gate_state.dart';
 import '../community/rebuild/community_rebuild.dart';
+import '../community/rebuild/personal_rebuild_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import '../services/app_storage_scope.dart';
@@ -84,14 +85,15 @@ Future<void> seedStagingFixture({
   final store = await openStore();
   final dataset = await store.localDatasetId();
   final namespace = datasetKeyForOfficialId('staging-fixture');
-  final scopeArgs = [communityRebuildRequiredVersion, dataset, namespace];
-  final jobs = await store.db.query(
-    'rebuild_jobs',
-    where:
-        'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
-    whereArgs: scopeArgs,
+  // 다시 불러오기 상태는 개인 DB 에 있다(이슈 152). 개인 세대 안의 이 범위만 본다.
+  final generation = await db.transaction(PersonalRebuildState.ensureGeneration);
+  final scopeKey = PersonalRebuildState.scopeKey(
+    communityRebuildRequiredVersion,
+    generation,
+    namespace,
   );
-  if (jobs.any((r) => !RebuildStates.inactiveTerminal.contains(r['state']))) {
+  final job = await PersonalRebuildState.readLatestJob(db, scopeKey);
+  if (job != null && !RebuildStates.inactiveTerminal.contains(job['state'])) {
     throw StateError('staging_fixture_rebuild_active');
   }
   await db.insert('sync_meta', {
@@ -124,22 +126,20 @@ Future<void> seedStagingFixture({
   // Current parser output, not an invented official collection completion.
   // This also repairs the 191 fixture seeded before a fresh-install baseline.
   await _seedB9(db, store, dataset, namespace);
-  await store.transaction((tx) async {
-    final jobs = await tx.query(
-      'rebuild_jobs',
-      where:
-          'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
-      whereArgs: scopeArgs,
-    );
-    if (jobs.any((r) => !RebuildStates.inactiveTerminal.contains(r['state']))) {
+  await db.transaction((tx) async {
+    final latest = await PersonalRebuildState.readLatestJob(tx, scopeKey);
+    if (latest != null &&
+        !RebuildStates.inactiveTerminal.contains(latest['state'])) {
       throw StateError('staging_fixture_rebuild_active');
     }
-    if (jobs.any((r) => RebuildStates.terminalOk.contains(r['state']))) return;
+    if (latest != null && RebuildStates.terminalOk.contains(latest['state'])) {
+      return;
+    }
     final at = isoUtc(DateTime.now());
-    await tx.insert('rebuild_jobs', {
+    await PersonalRebuildState.insertJob(tx, scopeKey, {
       'run_id': 'baseline-${newUuidV4()}',
       'required_version': communityRebuildRequiredVersion,
-      'local_dataset_id': dataset,
+      'generation': generation,
       'source_account_namespace': namespace,
       'state': RebuildStates.completed,
       'phase': 'done',

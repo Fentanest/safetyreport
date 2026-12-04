@@ -27,6 +27,8 @@ import 'package:safetyreport/services/maintenance_service.dart'
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
+import '../support/rebuild_personal_commit.dart';
 import '../support/capture_judge.dart';
 
 void main() {
@@ -173,14 +175,7 @@ void main() {
         () async {
           const runId = 'n7-auth-run';
           if (rebuild) {
-            await store.db.insert('rebuild_jobs', {
-              'run_id': runId,
-              'required_version': communityRebuildRequiredVersion,
-              'local_dataset_id': await store.localDatasetId(),
-              'source_account_namespace': 'fixture',
-              'state': 'running',
-              'updated_at': isoUtc(DateTime.now()),
-            });
+            await seedPersonalRebuildJob(runId: runId, namespace: 'fixture', state: 'running', updatedAt: isoUtc(DateTime.now()));
           }
           final ids = [
             for (var i = 0; i < responses.length; i++)
@@ -286,15 +281,14 @@ void main() {
             expect(events.any((e) => e.type == SyncEventType.error), isFalse);
           }
           if (rebuild) {
-            final rows = await store.db.query(
-              'rebuild_items',
-              orderBy: 'source_report_id',
+            final rowsById = await PersonalRebuildState.readItems(
+              await LocalDbService.db,
+              runId,
+              ids,
             );
-            expect(rows, hasLength(ids.length));
+            expect(rowsById, hasLength(ids.length));
             for (var i = 0; i < ids.length; i++) {
-              final row = rows.singleWhere(
-                (r) => r['source_report_id'] == ids[i],
-              );
+              final row = rowsById[ids[i]]!;
               final fetched = i < attempted && responses[i] == 0;
               final itemFailed =
                   i < attempted &&
@@ -362,14 +356,7 @@ void main() {
         serverCheck: () async => SharingServerDecision.allowed,
       );
       if (scenario != 'unfinished') {
-        await store.db.insert('rebuild_jobs', {
-          'run_id': 'previous-completion',
-          'required_version': communityRebuildRequiredVersion,
-          'local_dataset_id': old,
-          'source_account_namespace': namespace,
-          'state': RebuildStates.completed,
-          'updated_at': isoUtc(DateTime.now()),
-        });
+        await seedPersonalRebuildJob(runId: 'previous-completion', namespace: namespace, state: RebuildStates.completed, updatedAt: isoUtc(DateTime.now()));
       }
       StandaloneApiService.listForTest = (_, _) async => {
         'totalCnt': scenario == 'empty' ? 0 : 1,
@@ -382,12 +369,8 @@ void main() {
       var calls = 0;
       StandaloneApiService.detailForTest = (_) async {
         calls++;
-        // 상세 완료/중지 전에 회전과 기준선이 이미 함께 저장돼 있어야 한다.
-        final current = await store.db.query(
-          'rebuild_jobs',
-          where: 'local_dataset_id=?',
-          whereArgs: [await store.localDatasetId()],
-        );
+        // 완료 이력은 개인 DB 에 있어 회전과 무관하게 그대로 있어야 한다(옮겨 적지 않는다).
+        final current = await personalRebuildJobRows();
         expect(current, scenario == 'unfinished' ? isEmpty : hasLength(1));
         if (scenario == 'stop') {
           SyncEngine.stop();
@@ -428,17 +411,11 @@ void main() {
       );
       addTearDown(rebuild.dispose);
       expect(await rebuild.required(), scenario == 'unfinished');
-      final rows = await store.db.query(
-        'rebuild_jobs',
-        where: 'local_dataset_id=?',
-        whereArgs: [current],
-      );
+      final rows = await personalRebuildJobRows();
       if (scenario == 'unfinished') {
         expect(rows, isEmpty);
-      } else if (scenario == 'preserve') {
-        expect(rows.single['run_id'], 'previous-completion');
       } else {
-        expect(rows.single['confirmed_at'], communityRebuildFullResyncBaseline);
+        expect(rows.single['run_id'], 'previous-completion');
       }
     });
   }
@@ -733,14 +710,7 @@ void main() {
   test(
     'rebuild saves a real detail under admission and finishes without cloud delivery',
     () async {
-      await store.db.insert('rebuild_jobs', {
-        'run_id': 'fixture-run',
-        'required_version': communityRebuildRequiredVersion,
-        'local_dataset_id': await store.localDatasetId(),
-        'source_account_namespace': 'fixture',
-        'state': 'running',
-        'updated_at': isoUtc(DateTime.now()),
-      });
+      await seedPersonalRebuildJob(runId: 'fixture-run', namespace: 'fixture', state: 'running', updatedAt: isoUtc(DateTime.now()));
       StandaloneApiService.listForTest = (_, _) async => {
         'totalCnt': 1,
         'result': [
@@ -767,11 +737,12 @@ void main() {
       );
       expect(result.failed, isFalse, reason: result.errorMessage);
       expect(result.done, 1);
+      final personalDb = await LocalDbService.db;
       expect(
-        (await store.db.query('rebuild_items')).single['state'],
+        (await PersonalRebuildState.readItem(personalDb, 'fixture-run', '002'))!['state'],
         'fetched',
       );
-      expect((await store.db.query('rebuild_jobs')).single['list_complete'], 1);
+      expect((await personalRebuildJobRows()).single['list_complete'], 1);
       expect(await LocalDbService.getReport('002'), isNotNull);
       expect(
         (await (await LocalDbService.db).query(
@@ -785,14 +756,7 @@ void main() {
   test(
     'late detail response after cancellation cannot publish a report',
     () async {
-      await store.db.insert('rebuild_jobs', {
-        'run_id': 'cancel-run',
-        'required_version': communityRebuildRequiredVersion,
-        'local_dataset_id': await store.localDatasetId(),
-        'source_account_namespace': 'fixture',
-        'state': 'running',
-        'updated_at': isoUtc(DateTime.now()),
-      });
+      await seedPersonalRebuildJob(runId: 'cancel-run', namespace: 'fixture', state: 'running', updatedAt: isoUtc(DateTime.now()));
       StandaloneApiService.listForTest = (_, _) async => {
         'totalCnt': 1,
         'result': [
@@ -834,7 +798,11 @@ void main() {
       expect(await LocalDbService.getReport('002'), isNull);
       expect(await store.db.query('source_journal'), isEmpty);
       expect(
-        (await store.db.query('rebuild_items')).single['state'],
+        (await PersonalRebuildState.readItem(
+          await LocalDbService.db,
+          'cancel-run',
+          '002',
+        ))!['state'],
         'pending',
       );
     },

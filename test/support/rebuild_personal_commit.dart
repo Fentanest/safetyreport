@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:flutter_test/flutter_test.dart' show expect, hasLength;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart' show communityRebuildRequiredVersion;
 import 'package:safetyreport/community/capture/rebuild_helpers.dart';
@@ -114,4 +115,33 @@ Future<List<Map<String, Object?>>> personalRebuildJobRows() async {
     for (final r in rows)
       Map<String, Object?>.from(jsonDecode(r['value']! as String) as Map),
   ];
+}
+
+/// Removes every run header and scope pointer (a device that never recorded a rebuild).
+Future<void> deletePersonalRebuildJobs() async {
+  final personal = await LocalDbService.db;
+  await personal.delete(
+    'sync_meta',
+    where: '(key>=? AND key<?) OR (key>=? AND key<?)',
+    whereArgs: [
+      PersonalRebuildState.jobPrefix,
+      'rebuild_v2:job;',
+      PersonalRebuildState.activePrefix,
+      'rebuild_v2:active;',
+    ],
+  );
+}
+
+/// Sets fields on the only run header (the old `UPDATE rebuild_jobs SET ...`).
+Future<void> updateOnlyPersonalRebuildJob(Map<String, Object?> fields) async {
+  final jobs = await personalRebuildJobRows();
+  expect(jobs, hasLength(1));
+  final personal = await LocalDbService.db;
+  await personal.transaction(
+    (tx) => PersonalRebuildState.updateJob(
+      tx,
+      jobs.single['run_id']! as String,
+      fields,
+    ),
+  );
 }

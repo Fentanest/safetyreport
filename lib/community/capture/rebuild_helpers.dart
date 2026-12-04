@@ -137,6 +137,16 @@ Future<Map<String, Object?>> readRebuildPersonalCommit(
   };
 }
 
+/// 개인 완료한 run 의 staging 만 게시 대상이라는 조건(due 와 merge 가 같은 글자를 쓴다, 이슈 152).
+/// 완료·면제 사실은 개인 DB 에 있어 공유 DB 는 알 수 없다. 공유 쪽에는 원 grant 의 게시 근거
+/// (`rebuild_shared_pending_v1:<run>` meta — 개인 완료 commit 뒤 개인 `publish` 근거에서 만든다)만 남는다.
+/// 구판이 공유 `rebuild_jobs` 에 남긴 완료 행도 같은 의미로 인정한다(구판 인계 중에도 게시를 잃지 않는다).
+/// [stagingAlias] 는 `report_latest_staging` 의 별칭이다.
+String rebuildPublicationGate(String stagingAlias) =>
+    "(EXISTS(SELECT 1 FROM rebuild_jobs gate_job WHERE gate_job.run_id=$stagingAlias.run_id "
+    "AND gate_job.state IN ('completed','completed_with_gaps')) "
+    "OR EXISTS(SELECT 1 FROM meta gate_pub WHERE gate_pub.key='rebuild_shared_pending_v1:'||$stagingAlias.run_id))";
+
 /// Detached normal pump only, inside its ORIGINAL authenticated writer tx.
 /// A private completed job is never reopened or failed by this merge. Every
 /// row keeps its original grant/owner/local provenance; a new grant imports 0.
@@ -146,9 +156,8 @@ Future<int> mergeNormalRebuildStaging(
 ) async {
   final rows = await tx.rawQuery(
     '''SELECT s.*,j.source_revision FROM report_latest_staging s
-    JOIN rebuild_jobs job ON job.run_id=s.run_id
     JOIN source_journal j ON j.event_id=s.event_id
-    WHERE job.state IN ('completed','completed_with_gaps') AND $normalJournalScope
+    WHERE ${rebuildPublicationGate('s')} AND $normalJournalScope
       AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
       AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM report_latest l JOIN source_journal current ON current.event_id=l.event_id
