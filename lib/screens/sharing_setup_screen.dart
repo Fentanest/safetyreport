@@ -1213,7 +1213,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       if (_registrationConflict(gate)) {
         await _readBindingAfterRegistrationConflict(flow);
       } else {
-        setState(() => _error = gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.');
+        // 서버가 요청을 받은 뒤(ambiguousAfterSend)에는 gate.notice가 비어 있어도
+        // 「못했어요」로 말하지 않는다. 결과 종류로 문구를 정한다.
+        setState(
+          () => _error = outcome == TakeoverOutcome.ambiguousAfterSend
+              ? takeoverCheckingMessage
+              : gate.notice ?? '다시 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
+        );
       }
     }
     return taken;

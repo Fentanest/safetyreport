@@ -158,7 +158,9 @@ enum TakeoverOutcome {
 }
 
 const _takeoverPendingPrefix = 'community_takeover_pending_v1';
-const _takeoverRetryMessage = '공유를 옮겼는지 아직 확인하지 못했어요. 같은 휴대폰에서 다시 눌러 확인해 주세요.';
+/// 서버가 요청을 받은 뒤라 결과를 아직 모르는 때의 안내. 「실패」라고 하지 않는다.
+const takeoverCheckingMessage =
+    '공유를 옮겼는지 확인하고 있어요. 서버에는 이미 반영됐을 수 있어요. 같은 휴대폰에서 다시 눌러 확인해 주세요.';
 const _takeoverChangedMessage = '공유 상태가 바뀌었어요. 최신 상태를 확인한 뒤 다시 시도해 주세요.';
 
 /// 필수 진입 게이트 (`contracts/community-ingest/gate.md`).
@@ -5169,7 +5171,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (submitted || resumed) {
         if (_takeoverScopeCurrent(generation, mode)) {
           _writerConflict ??= expected;
-          _notice = _takeoverRetryMessage;
+          _notice = takeoverCheckingMessage;
         }
         return TakeoverOutcome.ambiguousAfterSend;
       }

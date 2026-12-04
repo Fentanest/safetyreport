@@ -64,6 +64,7 @@ void main() {
   late bool committed;
   late bool loseReceipt;
   late bool loseStatus;
+  late int loseStatusHttp;
   late bool superseded;
   late String target;
   late String grant;
@@ -158,6 +159,7 @@ void main() {
     corruptProofField = null;
     proofReason = null;
     committed = loseReceipt = loseStatus = superseded = false;
+    loseStatusHttp = 503;
     target = takeoverFixtureTarget;
     grant = 'grant-1';
     official = 'official-fixture';
@@ -183,8 +185,8 @@ void main() {
             expect(request.headers['cache-control'], 'no-cache, no-store');
             if (loseStatus) {
               return response({
-                'error': {'code': 'busy'},
-              }, 503);
+                'error': {'code': loseStatusHttp == 409 ? 'conflict' : 'busy'},
+              }, loseStatusHttp);
             }
           }
           return response(
@@ -439,6 +441,22 @@ void main() {
       expect(await store.activeContext(), isNull);
     },
   );
+
+  test('status 409 after the server committed stays ambiguous, not rejected', () async {
+    loseStatus = true;
+    loseStatusHttp = 409;
+    expect(
+      await gate.requestTakeoverOutcome(
+        expected: await prepare(),
+        onBeforeSend: remember,
+      ),
+      TakeoverOutcome.ambiguousAfterSend,
+    );
+    expect(gate.notice, takeoverCheckingMessage);
+    expect(registrations, hasLength(1));
+    expect(await _storage.read(key: _pendingKey), isNotNull);
+    expect(await store.activeContext(), isNull);
+  });
 
   for (final failure in ['receipt', 'status', 'superseded']) {
     test('cold restart recovers the same request after $failure', () async {

@@ -56,6 +56,7 @@ class _FakeGate extends CommunityGate {
   int registrations = 0;
   int proofCalls = 0;
   bool _conflict = false;
+  TakeoverOutcome? forcedOutcome;
 
   @override
   WriterConflict? get writerConflict => _conflict
@@ -80,6 +81,7 @@ class _FakeGate extends CommunityGate {
     expect(otherPhoneSharing, isTrue);
     proofCalls++;
     await onBeforeSend?.call(null);
+    if (forcedOutcome != null) return forcedOutcome!;
     registrations++;
     thisPhoneSharing = true;
     otherPhoneSharing = false;
@@ -685,6 +687,37 @@ void main() {
       expect(gate.thisPhoneSharing, !cancelled);
       expect(gate.registrations, cancelled || scenario == 'this phone' ? 0 : 1);
       expect(starts, hasLength(cancelled ? 0 : 1));
+      await tester.pumpWidget(Container());
+    });
+  }
+
+  for (final (outcome, expectChecking) in [
+    (TakeoverOutcome.ambiguousAfterSend, true),
+    (TakeoverOutcome.rejectedBeforeCommit, false),
+  ]) {
+    testWidgets('takeover $outcome with an empty notice is worded by outcome', (
+      tester,
+    ) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      server.statusFn = statusJson;
+      gate.otherPhoneSharing = true;
+      gate.forcedOutcome = outcome;
+      await tester.pumpWidget(app());
+      await _settle(tester);
+      await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
+      await _settle(tester);
+      await tester.tap(find.text('옮기기'));
+      await _settle(tester);
+      expect(gate.notice, isNull);
+      expect(
+        find.text(takeoverCheckingMessage),
+        expectChecking ? findsOneWidget : findsNothing,
+      );
+      expect(
+        find.textContaining('다시 연결하지 못했어요'),
+        expectChecking ? findsNothing : findsOneWidget,
+      );
+      expect(starts, isEmpty);
       await tester.pumpWidget(Container());
     });
   }
