@@ -90,7 +90,7 @@ String _proofF64Hex(double value) {
 }
 
 Future<Map<String, Object?>> readRebuildPersonalCommit(
-  Database personal,
+  DatabaseExecutor personal,
   String source,
 ) async {
   final rows = await personal.query(
@@ -117,7 +117,6 @@ Future<Map<String, Object?>> readRebuildPersonalCommit(
   }
   return {
     'source': source,
-    'personal_db': personal.path,
     'report_sha256': sha256
         .convert(
           utf8.encode(

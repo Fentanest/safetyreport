@@ -8,6 +8,8 @@ import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+import '../support/rebuild_personal_commit.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -21,6 +23,8 @@ void main() {
 
   setUp(() async {
     tmp = await Directory.systemTemp.createTemp('bg_rebuild_block');
+    databaseFactory = databaseFactoryFfi;
+    await databaseFactory.setDatabasesPath(tmp.path);
     dbPath = '${tmp.path}/community.db';
     store = await CommunityStore.open(scopeRoot: '$dbPath.scope', 
       path: dbPath,
@@ -32,19 +36,17 @@ void main() {
   });
 
   tearDown(() async {
+    await LocalDbService.closeDb();
     await CommunityStore.closeForTest(dbPath);
     await tmp.delete(recursive: true);
   });
 
-  Future<void> job(String state) async => store.db.insert('rebuild_jobs', {
-    'run_id': 'run-$state',
-    'required_version': communityRebuildRequiredVersion,
-    'local_dataset_id': await store.localDatasetId(),
-    'source_account_namespace': datasetKeyForOfficialId(id),
-    'state': state,
-    'phase': 'collect',
-    'updated_at': '2026-10-12T00:00:00Z',
-  });
+  Future<void> job(String state) => seedPersonalRebuildJob(
+    runId: 'run-$state',
+    namespace: datasetKeyForOfficialId(id),
+    state: state,
+    updatedAt: '2026-10-12T00:00:00Z',
+  );
 
   test('기존 신고가 있는데 다시 불러오기를 안 했으면 막는다', () async {
     final prefs = await SharedPreferences.getInstance();

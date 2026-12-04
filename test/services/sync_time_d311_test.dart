@@ -307,7 +307,6 @@ void main() {
           backup: (_) async =>
               const RebuildBackupResult(ok: true, ref: 'backup', check: 'ok'),
           engine: RebuildEngine(
-            store: store,
             judge: () async => backgroundCaptureJudge(store: store),
           ),
         );

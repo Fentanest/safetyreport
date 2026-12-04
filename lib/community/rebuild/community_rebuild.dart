@@ -27,6 +27,7 @@ import '../../services/sync_operation_admission.dart';
 import '../community_store.dart';
 import '../sharing/sharing_assembly.dart' show collectionCaptureJudge;
 import '../capture/rebuild_helpers.dart';
+import 'personal_rebuild_state.dart';
 
 /// 1회 초기화 크롤링 범위 키 (`contracts/community-ingest/rebuild.md`).
 // 2026-10-11: 신고 분류 5분류·SSNPC 코드·차량번호(VHRNO)를 기존 신고에도 채우려고 한 번 더 다시 불러온다(앱 DB 17, 서버 스키마 6).
@@ -106,16 +107,12 @@ const String communityRebuildGuideAckPrefix = 'rebuild_guide_ack:';
 /// 실제 수집 엔진 자리. 기본값은 `SyncEngine.start(fullSync: true)` — T6 가
 /// `start(fullSync:rebuildRunId:)` 시그니처를 제공하면 그 호출로 교체한다(REQUESTS.md).
 class RebuildEngine {
-  const RebuildEngine({
-    this.judge = collectionCaptureJudge,
-    CommunityStore? store,
-  }) : _store = store;
+  const RebuildEngine({this.judge = collectionCaptureJudge});
 
   /// 수집 판정을 얻는 곳(실행 때 읽는다). 기본은 이 isolate의 판정 —
   /// 설치된 공유 판정 서비스, 없으면 로컬 기록만 읽는 좁은 판정(D235).
   /// 비어 있을 수 없다: 판정 없이 도는 다시 불러오기는 없다.
   final Future<LocalCaptureJudge> Function() judge;
-  final CommunityStore? _store;
 
   void cancel() => SyncEngine.stop();
 
@@ -130,12 +127,8 @@ class RebuildEngine {
     if (result.cancelled) {
       throw StateError('paused: ${result.errorMessage ?? 'sync_cancelled'}');
     }
-    final store = _store ?? await CommunityStore.open();
-    final listed = await store.db.rawQuery(
-      'SELECT list_complete, state, last_error FROM rebuild_jobs WHERE run_id=?',
-      [runId],
-    );
-    final job = listed.singleOrNull;
+    final personal = await LocalDbService.db;
+    final job = await PersonalRebuildState.readJob(personal, runId);
     final detailRetriesPaused =
         job?['state'] == RebuildStates.paused &&
         job?['last_error'] == rebuildDetailRetryLimitReason;
@@ -144,20 +137,16 @@ class RebuildEngine {
         !detailRetriesPaused) {
       throw StateError(result.errorMessage ?? 'rebuild_sync_failed');
     }
-    final permanent = await store.db.rawQuery(
-      "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='failed_permanent'",
-      [runId],
+    final permanent = await PersonalRebuildState.failedPermanentIds(
+      personal,
+      runId,
     );
-    final fetched = await store.db.rawQuery(
-      "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state='fetched'",
-      [runId],
-    );
+    final fetched =
+        (await PersonalRebuildState.itemCounts(personal, runId))['fetched'] ?? 0;
     return RebuildRunOutcome(
       listComplete: job?['list_complete'] == 1,
-      fetched: fetched.single['n'] as int,
-      permanentFailures: [
-        for (final r in permanent) r['source_report_id'] as String,
-      ],
+      fetched: fetched,
+      permanentFailures: permanent,
       orphanCount: result.orphans,
       note: 'sync_engine_rebuild',
       detailRetriesPaused: detailRetriesPaused,
@@ -283,7 +272,7 @@ class CommunityRebuild extends ChangeNotifier {
        _sourceNamespace = sourceNamespace,
        _engine =
            engine ??
-           RebuildEngine(judge: _defaultJudge(sharing, store), store: store),
+           RebuildEngine(judge: _defaultJudge(sharing, store)),
        _backupOverride = backup,
        _personalDbPath = personalDbPath;
 
@@ -415,37 +404,76 @@ class CommunityRebuild extends ChangeNotifier {
         _ => '초기화를 마치지 못했어요. 가져온 자료는 그대로 두고 다시 시도할 수 있어요.',
       };
 
-  String _guideKey(Map<String, Object?> s) =>
-      '$communityRebuildGuideAckPrefix${s['required_version']}|'
-      '${s['local_dataset_id']}|${s['source_account_namespace']}';
+  /// 개인 DB 상태 읽기(배타권 없이 가능). 쓰기는 [_write] 만 쓴다.
+  Future<Database> get _personal => LocalDbService.db;
+
+  String _scopeKey(Map<String, Object?> s) => PersonalRebuildState.scopeKey(
+    s['required_version']! as String,
+    s['generation']! as String,
+    s['source_account_namespace']! as String,
+  );
+
+  /// 개인 상태 쓰기. 순서는 항상 「공유 lease tx → 개인 tx」다(반대 순서·재진입 없음).
+  /// 공유 tx 안에서 배타권(작업 세대·personal_sync lease·rebuild lease)을 확인한 뒤 개인 tx 에서 쓴다.
+  /// 공유 store 를 열지 못하면 쓰지 않고 오류를 그대로 올린다 — 공유 DB 로 대신하지 않는다.
+  Future<T> _write<T>(Future<T> Function(Transaction personal) body) =>
+      _store.transaction((shared) async {
+        await _assertLease(shared);
+        await SyncOperationAdmission.checkOwnership(executor: shared);
+        final personal = await _personal;
+        return personal.transaction(body);
+      });
 
   /// 이 범위 키의 안내를 사용자가 이미 확인했는가(2026-10-11 — 안내는 한 번, 다시 불러오기는 백그라운드).
-  /// 확인 기록이 없더라도 이미 job 이 있으면(예전 화면에서 시작) 확인한 것으로 본다.
+  /// 확인 기록이 없더라도 이미 job 이 있으면(예전 화면에서 시작) 확인한 것으로 본다. 개인 상태만 읽는다.
   Future<bool> guideAcknowledged() async {
     final s = await _scope();
-    if (await _store.meta(_guideKey(s)) != null) return true;
-    final rows = await _store.db.rawQuery(
-      'SELECT 1 FROM rebuild_jobs WHERE required_version=? AND local_dataset_id=? AND source_account_namespace=? LIMIT 1',
-      [
-        s['required_version'],
-        s['local_dataset_id'],
-        s['source_account_namespace'],
-      ],
+    final key = _scopeKey(s);
+    final personal = await _personal;
+    if (await PersonalRebuildState.acknowledgedAt(personal, key) != null) {
+      return true;
+    }
+    return await PersonalRebuildState.readLatestJob(personal, key) != null;
+  }
+
+  /// 안내 확인을 기록한다. 신고·run 은 바꾸지 않는다. 기록하지 못하면 오류를 올린다(확인했다고 보지 않는다).
+  Future<void> acknowledgeGuide() => _writeAdmitted((personal) async {
+    final s = await _scope(personal);
+    await PersonalRebuildState.acknowledge(
+      personal,
+      _scopeKey(s),
+      isoUtc(DateTime.now()),
     );
-    return rows.isNotEmpty;
+  });
+
+  /// 실행 중이 아닐 때의 쓰기(확인 기록·기준선): 개인 배타권을 얻은 뒤 [_write]. 얻지 못하면 [StateError].
+  Future<T> _writeAdmitted<T>(
+    Future<T> Function(Transaction personal) body,
+  ) async {
+    if (_leaseHeld) {
+      return _write(body);
+    }
+    final result = await SyncOperationAdmission.runPersonal<(bool, T?)>(
+      () async => (true, await _write(body)),
+      (false, null),
+      openStore: () async => _store,
+    );
+    if (!result.$1) throw StateError('rebuild_exclusive_unavailable');
+    return result.$2 as T;
   }
 
-  /// 안내 확인을 기록한다. 개인 DB·job 은 바꾸지 않는다.
-  Future<void> acknowledgeGuide() async {
-    final s = await _scope();
-    await _store.setMeta(_guideKey(s), isoUtc(DateTime.now()));
+  /// 범위. [writer] 가 있으면 개인 세대가 없을 때 그 tx 에서 만든다(쓰기 경로 전용).
+  Future<Map<String, Object?>> _scope([DatabaseExecutor? writer]) async {
+    final personal = writer ?? await _personal;
+    final generation = writer != null
+        ? await PersonalRebuildState.ensureGeneration(writer)
+        : await PersonalRebuildState.generation(personal) ?? '';
+    return {
+      'required_version': communityRebuildRequiredVersion,
+      'generation': generation,
+      'source_account_namespace': await _sourceNamespace() ?? '',
+    };
   }
-
-  Future<Map<String, Object?>> _scope() async => {
-    'required_version': communityRebuildRequiredVersion,
-    'local_dataset_id': await _localDatasetId(),
-    'source_account_namespace': await _sourceNamespace() ?? '',
-  };
 
   /// 새 설치: 개인 DB 에 신고가 없고 이전 DB 를 비운 기록도 없다(2026-09-26 결정 — 처음 실행은 안내 없이 평소대로).
   /// 사실을 주지 않으면(테스트·주입 없음) 새 설치로 보지 않는다.
@@ -456,17 +484,22 @@ class CommunityRebuild extends ChangeNotifier {
     return facts.reports == 0 && facts.legacyReset == null;
   }
 
-  /// 실제 수집 run과 구분되는 완료 기준선. 기존 표의 표시 필드만 사용한다.
+  /// 실제 수집 run과 구분되는 완료 기준선. 개인 run 머리 한 행으로만 남긴다.
   static Future<void> _recordBaseline(
-    DatabaseExecutor executor,
+    Transaction personal,
     Map<String, Object?> s, {
     String baseline = communityRebuildFreshInstallBaseline,
   }) async {
     final now = isoUtc(DateTime.now());
-    await executor.insert('rebuild_jobs', {
+    final scope = PersonalRebuildState.scopeKey(
+      s['required_version']! as String,
+      s['generation']! as String,
+      s['source_account_namespace']! as String,
+    );
+    await PersonalRebuildState.insertJob(personal, scope, {
       'run_id': 'baseline-${newUuidV4()}',
       'required_version': s['required_version'],
-      'local_dataset_id': s['local_dataset_id'],
+      'generation': s['generation'],
       'source_account_namespace': s['source_account_namespace'],
       'state': RebuildStates.completed,
       'phase': 'done',
@@ -476,10 +509,11 @@ class CommunityRebuild extends ChangeNotifier {
       'completed_at': now,
       'list_complete': 1,
       'counts_json': jsonEncode({'baseline': baseline}),
-    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    });
   }
 
-  /// 전체 수집의 성공 여부와 별개인, 이미 끝낸 분류 갱신의 완료 사실만 보존한다.
+  /// 전체 재동기화는 공유 dataset 만 돌린다. 다시 불러오기 상태는 개인 세대에 묶여 있어 그대로 이어진다
+  /// (이전에는 공유 dataset ID 가 범위에 있어 완료를 새 ID 로 옮겨 적어야 했다 — 이슈 152 원인).
   static Future<String> rotateForFullResync(
     CommunityStore store, {
     required String sourceNamespace,
@@ -488,129 +522,56 @@ class CommunityRebuild extends ChangeNotifier {
     'full_resync',
     onRotate: (tx, oldId, newId) async {
       await onRotate?.call(tx, oldId, newId);
-      if (sourceNamespace.isEmpty || oldId == null || oldId == newId) return;
-      final scope = {
-        'required_version': communityRebuildRequiredVersion,
-        'local_dataset_id': newId,
-        'source_account_namespace': sourceNamespace,
-      };
-      await _carryBaseline(tx, scope, oldId);
     },
   );
 
-  static Future<bool> _carryBaseline(
-    DatabaseExecutor executor,
-    Map<String, Object?> scope,
-    String previousDataset,
-  ) async {
-    final rows = await executor.query(
-      'rebuild_jobs',
-      columns: ['state'],
-      where:
-          'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
-      whereArgs: [
-        scope['required_version'],
-        previousDataset,
-        scope['source_account_namespace'],
-      ],
-    );
-    if (!rows.any((r) => RebuildStates.terminalOk.contains(r['state']))) {
-      return false;
-    }
-    await _recordBaseline(
-      executor,
-      scope,
-      baseline: communityRebuildFullResyncBaseline,
-    );
-    return true;
-  }
-
-  /// 2.6.0 회전 이력은 목적지 ID 없이 이전 ID를 순서대로 저장한다.
-  /// 현재 ID와 마지막 회전을 한 트랜잭션에서 읽어 바로 전 데이터셋만 검사한다.
-  Future<bool> _recoverFullResyncBaseline(
-    Map<String, Object?> scope,
-  ) => _store.transaction((tx) async {
-    if (await _store.meta('local_dataset_id', tx) !=
-        scope['local_dataset_id']) {
-      return false;
-    }
-    final rows = await tx.query(
-      'rebuild_jobs',
-      columns: ['state'],
-      where:
-          'required_version=? AND local_dataset_id=? AND source_account_namespace=?',
-      whereArgs: [
-        scope['required_version'],
-        scope['local_dataset_id'],
-        scope['source_account_namespace'],
-      ],
-    );
-    if (rows.any((r) => RebuildStates.terminalOk.contains(r['state']))) {
-      return true;
-    }
-    // 기존 실행·중단 checkpoint를 기준선으로 가리지 않는다.
-    if (rows.any((r) => !RebuildStates.inactiveTerminal.contains(r['state']))) {
-      return false;
-    }
-    final history = jsonDecode(
-      await _store.meta('dataset_history', tx) ?? '[]',
-    );
-    if (history is! List || history.isEmpty) return false;
-    final last = history.last;
-    if (last is! Map || last['reason'] != 'full_resync') return false;
-    final previous = last['dataset_id'];
-    if (previous is! String ||
-        previous.isEmpty ||
-        previous == scope['local_dataset_id']) {
-      return false;
-    }
-    return _carryBaseline(tx, scope, previous);
-  });
-
   /// 초기화 필요 여부. 완료 행이 없으면 필요. 새 설치([_isFreshInstall])는 필요 없음 — 공식 계정이 있으면 그 자리에서
   /// 완료 기준선을 적어, 첫 동기화로 신고가 생긴 뒤에도 다시 필요해지지 않는다(PC community_rebuild.required 와 같은 규칙).
+  /// 읽기는 개인 상태만 쓴다. 기준선을 적는 일(쓰기)만 배타권 아래에서 하고, 배타권을 얻지 못하면 오류를 올린다.
   Future<bool> required() async {
     final s = await _scope();
     final fresh = await _isFreshInstall();
-    // PC 서버 DB 가져오기가 '이미 새 기준 자료'로 판단한 데이터셋(2026-10-25 사용자 결정).
+    final personal = await _personal;
+    final ns = s['source_account_namespace']! as String;
+    final generation = s['generation']! as String;
+    // 복원 파일이 이미 새 기준 자료라는 면제 근거(2026-10-25 사용자 결정, 개인 파일에 함께 있다).
     // 표시 값은 그때 만족한 기준 버전이다 — 기준이 바뀌면(새 다시 불러오기) 통하지 않는다.
-    final pcCurrent =
-        await _store.meta(
-          '${LocalDbService.pcImportCurrentMetaPrefix}${s['local_dataset_id']}',
-        ) ==
-        s['required_version'];
-    if ((s['source_account_namespace'] as String).isEmpty &&
-        (fresh || pcCurrent)) {
+    final exemption = generation.isEmpty
+        ? null
+        : await PersonalRebuildState.exemption(personal, generation);
+    final pcCurrent = exemption?['version'] == s['required_version'];
+    if (ns.isEmpty && (fresh || pcCurrent)) return false;
+    final job = generation.isEmpty
+        ? null
+        : await PersonalRebuildState.readLatestJob(personal, _scopeKey(s));
+    if (job != null && RebuildStates.terminalOk.contains(job['state'])) {
       return false;
     }
-    final rows = await _store.db.rawQuery(
-      'SELECT state FROM rebuild_jobs WHERE required_version=? AND local_dataset_id=? AND source_account_namespace=?',
-      [
-        s['required_version'],
-        s['local_dataset_id'],
-        s['source_account_namespace'],
-      ],
-    );
-    if (rows.any((r) => RebuildStates.terminalOk.contains(r['state']))) {
-      return false;
-    }
-    final active = rows.any(
-      (r) => !RebuildStates.inactiveTerminal.contains(r['state']),
-    );
-    if (!active && (s['source_account_namespace'] as String).isNotEmpty) {
-      if (await _recoverFullResyncBaseline(s)) return false;
-      if (fresh) {
-        await _recordBaseline(_store.db, s);
-        return false;
-      }
-      if (pcCurrent) {
-        await _recordBaseline(
-          _store.db,
-          s,
-          baseline: communityRebuildPcImportBaseline,
+    final active =
+        job != null && !RebuildStates.inactiveTerminal.contains(job['state']);
+    if (!active && ns.isNotEmpty && (fresh || pcCurrent)) {
+      await _writeAdmitted((tx) async {
+        final scope = await _scope(tx);
+        final latest = await PersonalRebuildState.readLatestJob(
+          tx,
+          _scopeKey(scope),
         );
-        return false;
-      }
+        if (latest != null &&
+            !RebuildStates.inactiveTerminal.contains(latest['state'])) {
+          return;
+        }
+        if (latest != null && RebuildStates.terminalOk.contains(latest['state'])) {
+          return;
+        }
+        await _recordBaseline(
+          tx,
+          scope,
+          baseline: fresh
+              ? communityRebuildFreshInstallBaseline
+              : communityRebuildPcImportBaseline,
+        );
+      });
+      return false;
     }
     return true;
   }
@@ -622,18 +583,14 @@ class CommunityRebuild extends ChangeNotifier {
     final s = isExecuting && _executionScope != null
         ? _executionScope!
         : await _scope();
-    final rows = await _store.db.rawQuery(
-      'SELECT * FROM rebuild_jobs WHERE required_version=? AND local_dataset_id=? AND source_account_namespace=? ORDER BY updated_at DESC LIMIT 1',
-      [
-        s['required_version'],
-        s['local_dataset_id'],
-        s['source_account_namespace'],
-      ],
-    );
+    final personal = await _personal;
+    final loaded = (s['generation']! as String).isEmpty
+        ? null
+        : await PersonalRebuildState.readLatestJob(personal, _scopeKey(s));
     if (revision != _viewRevision) return;
     final previousAt = _job?['updated_at'];
     final previousCounts = _job?['counts_json'];
-    _job = rows.isEmpty ? null : Map<String, Object?>.from(rows.first);
+    _job = loaded == null ? null : Map<String, Object?>.from(loaded);
     CommunityRebuildGuard.active =
         _job != null && !RebuildStates.terminalOk.contains(_job!['state']);
     await _readCounts();
@@ -671,9 +628,9 @@ class CommunityRebuild extends ChangeNotifier {
     final runId = _job?['run_id'];
     final revision = _viewRevision;
     if (runId == null) return;
-    final rows = await _store.db.rawQuery(
-      'SELECT state, COUNT(*) n FROM rebuild_items WHERE run_id=? GROUP BY state',
-      [runId],
+    final byState = await PersonalRebuildState.itemCounts(
+      await _personal,
+      runId as String,
     );
     if (revision != _viewRevision || _job?['run_id'] != runId) return;
     final values = counts();
@@ -685,10 +642,8 @@ class CommunityRebuild extends ChangeNotifier {
     ]) {
       values[key] = 0;
     }
-    for (final row in rows) {
-      values['${row['state']}'] = row['n'] as int;
-    }
-    values['listed'] = rows.fold<int>(0, (sum, r) => sum + (r['n'] as int));
+    values.addAll(byState);
+    values['listed'] = byState.values.fold<int>(0, (sum, n) => sum + n);
     _job = {..._job!, 'counts_json': jsonEncode(values)};
   }
 
@@ -713,11 +668,23 @@ class CommunityRebuild extends ChangeNotifier {
         if (_waitingForWorker) return;
         // Preserve phase, checkpoint and counts. Completed transactions remain
         // completed; a validating job with explicit gaps still needs consent.
-        await tx.rawUpdate(
-          "UPDATE rebuild_jobs SET state='paused', last_error='interrupted' "
-          "WHERE run_id=? AND state IN ('running','preparing_backup','awaiting_confirmation','committing')",
-          [runId],
-        );
+        // 살아 있는 일꾼이 없다는 확인(공유 lease)과 같은 공유 tx 안에서 개인 상태를 고친다.
+        final personal = await _personal;
+        await personal.transaction((ptx) async {
+          final current = await PersonalRebuildState.readJob(ptx, runId! as String);
+          if (current != null &&
+              const {
+                'running',
+                'preparing_backup',
+                'awaiting_confirmation',
+                'committing',
+              }.contains(current['state'])) {
+            await PersonalRebuildState.updateJob(ptx, runId as String, {
+              'state': 'paused',
+              'last_error': 'interrupted',
+            });
+          }
+        });
       });
       await load();
     } catch (_) {
@@ -759,14 +726,12 @@ class CommunityRebuild extends ChangeNotifier {
     if (job == null) return;
     _viewRevision++;
     final update = {...fields, 'updated_at': isoUtc(DateTime.now())};
-    await _store.transaction((tx) async {
-      await _assertLease(tx);
+    await _write((personal) async {
       // Update only owned fields: replacing a stale row erases engine checkpoints.
-      await tx.update(
-        'rebuild_jobs',
+      await PersonalRebuildState.updateJob(
+        personal,
+        job['run_id']! as String,
         update,
-        where: 'run_id=?',
-        whereArgs: [job['run_id']],
       );
     });
     _viewRevision++;
@@ -837,6 +802,11 @@ class CommunityRebuild extends ChangeNotifier {
           }
           _leaseHeld = true;
           _startLeaseHeartbeat();
+          // 개인 세대가 아직 없으면(처음 쓰는 개인 DB) 배타권 아래에서 만든 뒤 그 범위로 실행한다.
+          await _write((personal) async {
+            await PersonalRebuildState.ensureGeneration(personal);
+          });
+          _executionScope = await _scope();
           await load();
           if (RebuildStates.terminalOk.contains(state)) return true;
           await SyncOperationAdmission.checkOwnership();
@@ -962,20 +932,16 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   Future<RebuildRunOutcome> _storedOutcome() async {
-    final runId = _job!['run_id'];
+    final runId = _job!['run_id'] as String;
     await _readCounts();
-    final gaps = await _store.db.query(
-      'rebuild_items',
-      columns: ['source_report_id'],
-      where: 'run_id=? AND state=?',
-      whereArgs: [runId, 'failed_permanent'],
+    final gaps = await PersonalRebuildState.failedPermanentIds(
+      await _personal,
+      runId,
     );
     return RebuildRunOutcome(
       listComplete: _job?['list_complete'] == 1,
       fetched: counts()['fetched'] ?? 0,
-      permanentFailures: [
-        for (final row in gaps) row['source_report_id'] as String,
-      ],
+      permanentFailures: gaps,
       orphanCount: counts()['orphan_preserved'] ?? 0,
     );
   }
@@ -1045,10 +1011,9 @@ class CommunityRebuild extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    final fetchedCount = (await _store.db.rawQuery(
-      "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state='fetched'",
-      [runId],
-    )).single['n'];
+    final personal = await _personal;
+    final itemCounts = await PersonalRebuildState.itemCounts(personal, runId);
+    final fetchedCount = itemCounts['fetched'] ?? 0;
     if (fetchedCount != outcome.fetched) {
       await _save({
         'state': RebuildStates.paused,
@@ -1056,11 +1021,10 @@ class CommunityRebuild extends ChangeNotifier {
       });
       return;
     }
-    final unfinished = await _store.db.rawQuery(
-      "SELECT COUNT(*) AS n FROM rebuild_items WHERE run_id=? AND state NOT IN ('fetched','failed_permanent')",
-      [runId],
-    );
-    if (unfinished.single['n'] != 0) {
+    final unfinished = itemCounts.entries
+        .where((e) => e.key != 'fetched' && e.key != 'failed_permanent')
+        .fold<int>(0, (sum, e) => sum + e.value);
+    if (unfinished != 0) {
       await _save({
         'state': RebuildStates.paused,
         'last_error': 'rebuild_items_pending',
@@ -1069,9 +1033,13 @@ class CommunityRebuild extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    await _store.setMeta(
-      'rebuild_offered_gaps:$runId',
-      jsonEncode(outcome.permanentFailures.toList()..sort()),
+    // 고정 시점에 제안한 누락 집합을 행으로 남긴다. 수락할 때 실제 누락 집합과 한 건씩 대조한다.
+    await _write(
+      (ptx) => PersonalRebuildState.replaceOfferedGaps(
+        ptx,
+        runId,
+        outcome.permanentFailures,
+      ),
     );
     await _save({
       'state': RebuildStates.validating,
@@ -1098,78 +1066,66 @@ class CommunityRebuild extends ChangeNotifier {
     final runId = _job!['run_id'] as String;
     final scope = await _scope();
     await SyncOperationAdmission.checkOwnership();
+    var sharedPending = false;
     try {
-      await _store.transaction((tx) async {
-        await SyncOperationAdmission.checkOwnership(executor: tx);
-        if (generation != _scopeGeneration?.call()) {
-          throw StateError('rebuild_generation_changed');
-        }
-        final rows = await tx.query(
-          'rebuild_jobs',
-          where: 'run_id=?',
-          whereArgs: [runId],
-        );
-        if (rows.length != 1) throw StateError('rebuild_job_missing');
-        final job = rows.single;
-        if (job['list_complete'] != 1 ||
-            job['state'] != RebuildStates.validating ||
-            job['local_dataset_id'] != scope['local_dataset_id'] ||
-            job['source_account_namespace'] !=
-                scope['source_account_namespace'] ||
-            await _store.meta('local_dataset_id', tx) !=
-                scope['local_dataset_id']) {
-          throw StateError('rebuild_scope_or_state_changed');
-        }
-        final lease = await tx.query(
-          'leases',
-          where: 'name=? AND owner=? AND until>?',
-          whereArgs: ['rebuild', _leaseOwner, isoUtc(DateTime.now())],
-        );
-        if (lease.isEmpty) throw StateError('rebuild_lease_lost');
-        final pending = await tx.rawQuery(
-          "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state NOT IN ('fetched','failed_permanent')",
-          [runId],
-        );
-        if (pending.single['n'] != 0) throw StateError('rebuild_items_pending');
-        final gaps = await tx.rawQuery(
-          "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='failed_permanent' ORDER BY source_report_id",
-          [runId],
-        );
-        final ids = gaps.map((r) => r['source_report_id']).toList();
-        final offered = jsonDecode(
-          await _store.meta('rebuild_offered_gaps:$runId', tx) ?? '[]',
-        );
-        if ((!finishedWithGaps && ids.isNotEmpty) ||
-            (finishedWithGaps &&
-                (ids.isEmpty || jsonEncode(ids) != jsonEncode(offered)))) {
-          throw StateError('rebuild_gaps_changed');
-        }
-        await _requirePersonalCommits(tx, runId, scope);
+      // 공유 tx(배타권·lease 확인과 원 공유 staging 읽기) → 개인 tx(검증과 완료 한 번에 commit).
+      // 완료는 공유 쓰기를 기다리지 않는다. 공유 쪽 게시 근거는 개인 commit 뒤에 따로 남기고,
+      // 못 남겨도 개인 완료는 그대로이며 개인 `publish` 근거로 다음 기동·주기 작업이 다시 남긴다.
+      await _store.transaction((shared) async {
+        await _assertLease(shared);
+        await SyncOperationAdmission.checkOwnership(executor: shared);
         if (generation != _scopeGeneration?.call()) {
           throw StateError('rebuild_generation_changed');
         }
         final staging =
-            (await tx.rawQuery(
+            (await shared.rawQuery(
                   'SELECT COUNT(*) n FROM report_latest_staging WHERE run_id=?',
                   [runId],
                 )).single['n']
                 as int;
-        if (staging > 0) {
-          await _store.setMeta(
-            'rebuild_shared_pending_v1:$runId',
-            jsonEncode({
-              'run_id': runId,
-              'local_dataset_id': scope['local_dataset_id'],
-              'state': 'pending',
-              'updated_at': isoUtc(DateTime.now()),
-            }),
-            tx,
-          );
-        }
-        final now = isoUtc(DateTime.now());
-        await tx.update(
-          'rebuild_jobs',
-          {
+        final personal = await _personal;
+        await personal.transaction((tx) async {
+          final job = await PersonalRebuildState.readJob(tx, runId);
+          if (job == null) throw StateError('rebuild_job_missing');
+          if (job['list_complete'] != 1 ||
+              job['state'] != RebuildStates.validating ||
+              job['generation'] != scope['generation'] ||
+              job['source_account_namespace'] !=
+                  scope['source_account_namespace'] ||
+              await PersonalRebuildState.generation(tx) != scope['generation']) {
+            throw StateError('rebuild_scope_or_state_changed');
+          }
+          final itemCounts = await PersonalRebuildState.itemCounts(tx, runId);
+          final pending = itemCounts.entries
+              .where((e) => e.key != 'fetched' && e.key != 'failed_permanent')
+              .fold<int>(0, (sum, e) => sum + e.value);
+          if (pending != 0) throw StateError('rebuild_items_pending');
+          final ids = await PersonalRebuildState.failedPermanentIds(tx, runId);
+          final offered = await PersonalRebuildState.offeredGapIds(tx, runId);
+          if ((!finishedWithGaps && ids.isNotEmpty) ||
+              (finishedWithGaps &&
+                  (ids.isEmpty ||
+                      jsonEncode(ids) != jsonEncode(offered)))) {
+            throw StateError('rebuild_gaps_changed');
+          }
+          await _requirePersonalCommits(tx, runId, scope);
+          if (generation != _scopeGeneration?.call()) {
+            throw StateError('rebuild_generation_changed');
+          }
+          final now = isoUtc(DateTime.now());
+          if (staging > 0) {
+            sharedPending = true;
+            await tx.insert('sync_meta', {
+              'key': PersonalRebuildState.publishKey(runId),
+              'value': jsonEncode({
+                'run_id': runId,
+                'generation': scope['generation'],
+                'state': 'pending',
+                'updated_at': now,
+              }),
+            }, conflictAlgorithm: ConflictAlgorithm.replace);
+          }
+          await PersonalRebuildState.updateJob(tx, runId, {
             'state': finishedWithGaps
                 ? RebuildStates.completedWithGaps
                 : RebuildStates.completed,
@@ -1177,16 +1133,14 @@ class CommunityRebuild extends ChangeNotifier {
             'completed_at': now,
             'updated_at': now,
             if (finishedWithGaps) 'gaps_accepted_at': now,
-          },
-          where: 'run_id=?',
-          whereArgs: [runId],
-        );
+          });
+        });
       });
       await load();
-      await _refreshSharingProgress();
-      if (await _store.meta('rebuild_shared_pending_v1:$runId') != null) {
-        onSharingPending?.call(runId);
+      if (sharedPending) {
+        await _publishSharedPending(runId, scope);
       }
+      await _refreshSharingProgress();
       _notice = null;
     } catch (e) {
       await pause('$e');
@@ -1195,36 +1149,56 @@ class CommunityRebuild extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 개인 완료 뒤 공유 쪽에 원 run 의 게시 근거만 남기고 기존 업로드 wake 를 부른다. 실패는 개인 완료를 되돌리지 않고
+  /// 개인 `publish` 근거가 남아 있어 다음 기동·주기 작업이 다시 시도한다(이슈 152, 검토서 5).
+  Future<void> _publishSharedPending(
+    String runId,
+    Map<String, Object?> scope,
+  ) async {
+    try {
+      await _store.setMeta(
+        'rebuild_shared_pending_v1:$runId',
+        jsonEncode({
+          'run_id': runId,
+          'local_dataset_id': await _localDatasetId(),
+          'state': 'pending',
+          'updated_at': isoUtc(DateTime.now()),
+        }),
+      );
+      onSharingPending?.call(runId);
+    } catch (_) {
+      // 개인 완료는 유지한다. 공유 근거는 개인 publish 행에서 다시 만든다.
+    }
+  }
+
   Future<void> _requirePersonalCommits(
-    DatabaseExecutor tx,
+    DatabaseExecutor personal,
     String run,
     Map<String, Object?> scope,
   ) async {
-    Database? personal;
     var after = '';
     while (true) {
-      final items = await tx.rawQuery(
-        "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='fetched' AND source_report_id>? ORDER BY source_report_id LIMIT 200",
-        [run, after],
+      final ids = await PersonalRebuildState.itemIdsInStates(
+        personal,
+        run,
+        {'fetched'},
+        after: after,
       );
-      if (items.isEmpty) break;
-      for (final item in items) {
-        final id = item['source_report_id'] as String;
-        final proof = await _store.meta(rebuildPersonalCommitKey(run, id), tx);
+      if (ids.isEmpty) break;
+      final items = await PersonalRebuildState.readItems(personal, run, ids);
+      for (final id in ids) {
+        final proof = items[id]?['proof'];
         if (proof == null) throw StateError('rebuild_personal_commit_missing');
         final expected = {
           'run_id': run,
-          'local_dataset_id': scope['local_dataset_id'],
-          ...await readRebuildPersonalCommit(
-            personal ??= await LocalDbService.db,
-            id,
-          ),
+          'generation': scope['generation'],
+          ...await readRebuildPersonalCommit(personal, id),
         };
-        if (canonicalJson(jsonDecode(proof)) != canonicalJson(expected)) {
+        if (canonicalJson(proof) != canonicalJson(expected)) {
           throw StateError('rebuild_personal_commit_changed');
         }
       }
-      after = items.last['source_report_id'] as String;
+      after = ids.last;
     }
   }
 
@@ -1434,23 +1408,20 @@ class CommunityRebuild extends ChangeNotifier {
   }
 
   Future<void> _insertRow() async {
-    final s = await _scope();
-    final runId = _newRunId();
-    final row = {
-      'run_id': runId,
-      'required_version': s['required_version'],
-      'local_dataset_id': s['local_dataset_id'],
-      'source_account_namespace': s['source_account_namespace'],
-      'state': RebuildStates.required,
-      'updated_at': isoUtc(DateTime.now()),
-      'list_complete': 0,
-      'counts_json': '{}',
-    };
-    await _store.db.insert(
-      'rebuild_jobs',
-      row,
-      conflictAlgorithm: ConflictAlgorithm.ignore,
-    );
+    await _write((personal) async {
+      final s = await _scope(personal);
+      final row = {
+        'run_id': _newRunId(),
+        'required_version': s['required_version'],
+        'generation': s['generation'],
+        'source_account_namespace': s['source_account_namespace'],
+        'state': RebuildStates.required,
+        'updated_at': isoUtc(DateTime.now()),
+        'list_complete': 0,
+        'counts_json': '{}',
+      };
+      await PersonalRebuildState.insertJob(personal, _scopeKey(s), row);
+    });
     await load();
   }
 

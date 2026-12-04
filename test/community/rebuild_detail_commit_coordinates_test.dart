@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/capture/rebuild_helpers.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
@@ -26,21 +27,18 @@ class _CoordinateDetailEngine extends RebuildEngine {
 
   @override
   Future<RebuildRunOutcome> run({required String runId}) async {
-    await store.db.insert('rebuild_items', {
-      'run_id': runId,
-      'source_report_id': id,
-      'state': 'fetched',
-      'attempts': 1,
+    final personal = await LocalDbService.db;
+    await personal.transaction((tx) async {
+      final generation = await PersonalRebuildState.ensureGeneration(tx);
+      await PersonalRebuildState.registerItems(tx, runId, [id]);
+      final proof = await readRebuildPersonalCommit(tx, id);
+      await PersonalRebuildState.updateItem(tx, runId, id, (item) => {
+        ...item,
+        'state': 'fetched',
+        'attempts': 1,
+        'proof': {'run_id': runId, 'generation': generation, ...proof},
+      });
     });
-    final proof = await readRebuildPersonalCommit(await LocalDbService.db, id);
-    await store.setMeta(
-      rebuildPersonalCommitKey(runId, id),
-      jsonEncode({
-        'run_id': runId,
-        'local_dataset_id': await store.localDatasetId(),
-        ...proof,
-      }),
-    );
     return const RebuildRunOutcome(
       listComplete: true,
       fetched: 1,
@@ -101,17 +99,17 @@ void main() {
         expect(await rebuild.start(confirmedBy: 'test'), isTrue);
         expect(rebuild.state, RebuildStates.completed);
         final runId = rebuild.job!['run_id'] as String;
-        final items = await store.db.query(
-          'rebuild_items',
-          where: 'run_id=?',
-          whereArgs: [runId],
+        final item = await PersonalRebuildState.readItem(
+          await LocalDbService.db,
+          runId,
+          id,
         );
-        expect(items.single['state'], 'fetched');
-        expect(items.single['last_error'], isNull);
-        final proof = await store.meta(rebuildPersonalCommitKey(runId, id));
+        expect(item!['state'], 'fetched');
+        expect(item['last_error'], isNull);
+        final proof = item['proof'] as Map?;
         expect(proof, isNotNull);
         expect(
-          jsonDecode(proof!)['report_sha256'],
+          proof!['report_sha256'],
           matches(RegExp(r'^[0-9a-f]{64}$')),
         );
       } finally {

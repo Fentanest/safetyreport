@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
@@ -117,13 +118,17 @@ void main() {
     await restoreFreshDb(path, testKakaoId, scopeRoot);
 
     final store = await CommunityStore.open(scopeRoot: scopeRoot);
-    final dataset = await store.localDatasetId();
+    final personal = await LocalDbService.db;
+    final generation = (await PersonalRebuildState.generation(personal))!;
     expect(
-      await store.meta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}$dataset',
-      ),
+      (await PersonalRebuildState.exemption(personal, generation))?['version'],
       LocalDbService.pcImportStandardVersion,
-      reason: '최신 백업 복원은 다시 불러오기 면제 표시를 남긴다',
+      reason: '최신 백업 복원은 개인 파일에 다시 불러오기 면제 근거를 남긴다(공유 DB 에 적지 않는다)',
+    );
+    expect(
+      await store.meta('${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}'),
+      isNull,
+      reason: '공유 DB 에는 면제 표시를 남기지 않는다',
     );
     final rebuild = await openUnlinkedRebuild(scopeRoot);
     expect(await rebuild.required(), isFalse);
@@ -149,16 +154,16 @@ void main() {
     await restoreFreshDb(path, testKakaoId, scopeRoot);
 
     final store = await CommunityStore.open(scopeRoot: scopeRoot);
-    final dataset = await store.localDatasetId();
+    final personal = await LocalDbService.db;
+    final generation = (await PersonalRebuildState.generation(personal))!;
     expect(
-      await store.meta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}$dataset',
-      ),
+      await PersonalRebuildState.exemption(personal, generation),
       isNull,
-      reason: '원본 기준 미달 백업은 면제 표시를 남기지 않는다',
+      reason: '원본 기준 미달 백업은 면제 근거를 남기지 않는다',
     );
     final rebuild = await openUnlinkedRebuild(scopeRoot);
     expect(await rebuild.required(), isTrue);
     await CommunityStore.closeForTest(store.path);
   });
 }
+

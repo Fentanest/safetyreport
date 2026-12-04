@@ -21,6 +21,7 @@ import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/official_session.dart';
+import '../support/rebuild_personal_commit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 /// 수집이 끝나지 않은 채로 잡아 둔다(테스트가 중간에 세대를 바꿀 시간을 번다).
@@ -191,18 +192,16 @@ void main() {
       () async {
         // 고치기 전 코드가 남겼을 법한 job: 생성 불일치로 실패/중단됐지만 정체성(local_dataset_id·
         // source_account_namespace)은 그대로다.
-        await store.db.insert('rebuild_jobs', {
-          'run_id': 'stuck-run',
-          'required_version': communityRebuildRequiredVersion,
-          'local_dataset_id': await store.localDatasetId(),
-          'source_account_namespace': datasetKeyForOfficialId(officialId),
-          'state': stuckState,
-          'phase': 'collect',
-          'last_error': 'Bad state: rebuild_generation_changed',
-          'backup_ref': 'b',
-          'backup_check': 'ok',
-          'updated_at': '2026-01-01T00:00:00Z',
-        });
+        await seedPersonalRebuildJob(
+          runId: 'stuck-run',
+          namespace: datasetKeyForOfficialId(officialId),
+          state: stuckState,
+          extra: {
+            'last_error': 'Bad state: rebuild_generation_changed',
+            'backup_ref': 'b',
+            'backup_check': 'ok',
+          },
+        );
         final engine = _HoldEngine();
         final rebuild = make(engine);
         final runner = StandaloneRebuildRunner(
@@ -234,16 +233,12 @@ void main() {
   test(
     '다른 계정(범위)의 멈춘 run 은 재사용하지 않는다',
     () async {
-      await store.db.insert('rebuild_jobs', {
-        'run_id': 'other-account-run',
-        'required_version': communityRebuildRequiredVersion,
-        'local_dataset_id': await store.localDatasetId(),
-        'source_account_namespace': 'ns-other-account',
-        'state': RebuildStates.failed,
-        'phase': 'collect',
-        'last_error': 'Bad state: rebuild_generation_changed',
-        'updated_at': '2026-01-01T00:00:00Z',
-      });
+      await seedPersonalRebuildJob(
+        runId: 'other-account-run',
+        namespace: 'ns-other-account',
+        state: RebuildStates.failed,
+        extra: {'last_error': 'Bad state: rebuild_generation_changed'},
+      );
       // 이 scope 의 source_account_namespace 는 user1 의 키다.
       final engine = _HoldEngine();
       final rebuild = make(engine);

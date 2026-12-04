@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/capture/rebuild_helpers.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import '../support/kakao_owner.dart';
@@ -71,23 +72,32 @@ void main() {
 
     test('registerRebuildItems: pending 등록·fetched 유지(재개)', () async {
       sqfliteFfiInit();
+      TestWidgetsFlutterBinding.ensureInitialized();
+      SharedPreferences.setMockInitialValues({});
+      databaseFactory = databaseFactoryFfi;
       final dir = await Directory.systemTemp.createTemp('sr_t6_rb_');
-      final store = await openStore(dir);
+      await databaseFactory.setDatabasesPath(dir.path);
       try {
-        await SyncEngine.registerRebuildItems(store, 'run1', {'a', 'b'});
-        await store.db.rawUpdate(
-            "UPDATE rebuild_items SET state='fetched' WHERE run_id='run1' AND source_report_id='a'");
-        await SyncEngine.registerRebuildItems(
-            store, 'run1', {'a', 'b', 'c'});
-        final rows = await store.db.rawQuery(
-            'SELECT source_report_id AS id, state FROM rebuild_items WHERE run_id=? ORDER BY id',
-            ['run1']);
-        expect(rows.map((r) => '${r['id']}:${r['state']}').toList(),
-            equals(['a:fetched', 'b:pending', 'c:pending']));
+        await SyncEngine.registerRebuildItems('run1', {'a', 'b'});
+        final personal = await LocalDbService.db;
+        await PersonalRebuildState.updateItem(
+          personal,
+          'run1',
+          'a',
+          (item) => {...item, 'state': 'fetched'},
+        );
+        await SyncEngine.registerRebuildItems('run1', {'a', 'b', 'c'});
+        final items = await PersonalRebuildState.readItems(personal, 'run1', [
+          'a',
+          'b',
+          'c',
+        ]);
+        expect(
+          [for (final e in items.entries) '${e.key}:${e.value['state']}'],
+          unorderedEquals(['a:fetched', 'b:pending', 'c:pending']),
+        );
       } finally {
-        final path = store.path;
-        await store.db.close();
-        await CommunityStore.closeForTest(path);
+        await LocalDbService.closeDb();
         await dir.delete(recursive: true);
       }
     });

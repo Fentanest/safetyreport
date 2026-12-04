@@ -1,4 +1,5 @@
 import '../support/rebuild_personal_commit.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/community/manifest_result.dart';
@@ -66,28 +67,19 @@ class _FakeEngine extends RebuildEngine {
           rebuildRunId: runId,
           store: store,
         );
-        await saveSyntheticRebuildCommit(store!, runId, id);
-        await store!.db.insert('rebuild_items', {
-          'run_id': runId,
-          'source_report_id': id,
-          'state': 'fetched',
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await saveSyntheticRebuildCommit(store, runId, id);
       }
       for (final id in result.permanentFailures) {
-        await store!.db.insert('rebuild_items', {
-          'run_id': runId,
-          'source_report_id': id,
-          'state': 'failed_permanent',
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        await seedPersonalRebuildItem(runId, id, 'failed_permanent');
       }
     }
     await afterItems?.call(runId);
     final cumulative =
-        (await store!.db.rawQuery(
-              "SELECT COUNT(*) n FROM rebuild_items WHERE run_id=? AND state='fetched'",
-              [runId],
-            )).single['n']
-            as int;
+        (await PersonalRebuildState.itemCounts(
+          await LocalDbService.db,
+          runId,
+        ))['fetched'] ??
+        0;
     return RebuildRunOutcome(
       listComplete: result.listComplete,
       fetched: cumulative,
@@ -190,15 +182,7 @@ void main() {
     String state = 'running',
     String phase = 'collect',
   }) async {
-    await store.db.insert('rebuild_jobs', {
-      'run_id': 'old-run',
-      'required_version': communityRebuildRequiredVersion,
-      'local_dataset_id': await store.localDatasetId(),
-      'source_account_namespace': 'ns-1',
-      'state': state,
-      'phase': phase,
-      'updated_at': '2026-01-01T00:00:00Z',
-    });
+    await seedPersonalRebuildJob(state: state, phase: phase);
   }
 
   test('completed rebuild count excludes a terminal legacy event', () async {
@@ -264,11 +248,7 @@ void main() {
   ]) {
     test('recovers stale $phase without deleting the checkpoint', () async {
       await abandoned(state: phase);
-      await store.db.insert('rebuild_items', {
-        'run_id': 'old-run',
-        'source_report_id': 'remaining',
-        'state': 'pending',
-      });
+      await seedPersonalRebuildItem('old-run', 'remaining', 'pending');
       await store.db.insert('leases', {
         'name': 'rebuild',
         'owner': 'dead-process',
@@ -281,7 +261,13 @@ void main() {
       expect(rebuild.lastProgressAt, DateTime.utc(2026));
       expect(rebuild.counts()['pending'], 1);
       expect(rebuild.notice, contains('중단'));
-      expect(await store.db.query('rebuild_items'), hasLength(1));
+      expect(
+        (await PersonalRebuildState.itemCounts(
+          await LocalDbService.db,
+          'old-run',
+        )).values.fold<int>(0, (a, b) => a + b),
+        1,
+      );
     });
   }
 
@@ -400,12 +386,18 @@ void main() {
       final rebuild = makeRebuild(engine: engine);
       final run = rebuild.start(confirmedBy: 'user');
       await engine.entered.future;
-      await store.db.insert('rebuild_items', {
-        'run_id': rebuild.job!['run_id'],
-        'source_report_id': 'saved',
-        'state': 'fetched',
-      });
-      await store.db.update('rebuild_jobs', {'list_complete': 1});
+      await saveSyntheticRebuildCommit(
+        store,
+        rebuild.job!['run_id'] as String,
+        'saved',
+      );
+      await (await LocalDbService.db).transaction(
+        (tx) => PersonalRebuildState.updateJob(
+          tx,
+          rebuild.job!['run_id'] as String,
+          {'list_complete': 1},
+        ),
+      );
       await rebuild.refresh();
       expect(rebuild.counts()['fetched'], 1);
       expect(rebuild.job?['list_complete'], 1);
@@ -420,7 +412,10 @@ void main() {
       );
       await run;
       expect(
-        (await store.db.query('rebuild_jobs')).single['list_complete'],
+        (await PersonalRebuildState.readJob(
+          await LocalDbService.db,
+          rebuild.job!['run_id'] as String,
+        ))!['list_complete'],
         1,
         reason: 'state writes must not replace the engine checkpoint',
       );
@@ -660,11 +655,7 @@ void main() {
     () async {
       final engine = _FakeEngine()
         ..afterItems = (runId) async {
-          await store.db.insert('rebuild_items', {
-            'run_id': runId,
-            'source_report_id': 'late',
-            'state': 'failed_retryable',
-          });
+          await seedPersonalRebuildItem(runId, 'late', 'failed_retryable');
         };
       final rebuild = makeRebuild(engine: engine);
       expect(await rebuild.start(confirmedBy: 'user'), isFalse);
@@ -717,11 +708,11 @@ void main() {
         ),
       );
       await rebuild.start(confirmedBy: 'user');
-      await store.db.insert('rebuild_items', {
-        'run_id': rebuild.job!['run_id'],
-        'source_report_id': 'late',
-        'state': 'pending',
-      });
+      await seedPersonalRebuildItem(
+        rebuild.job!['run_id'] as String,
+        'late',
+        'pending',
+      );
       await rebuild.acceptGaps();
       expect(rebuild.state, RebuildStates.paused);
       expect(await store.meta('source_generation'), isNull);

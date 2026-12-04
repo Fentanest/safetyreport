@@ -1,9 +1,12 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 
 class _NeverCollect extends RebuildEngine {
   int calls = 0;
@@ -67,6 +70,9 @@ void main() {
         final dir = await Directory.systemTemp.createTemp(
           'rebuild-backup-message-',
         );
+        SharedPreferences.setMockInitialValues({});
+        databaseFactory = databaseFactoryFfi;
+        await databaseFactory.setDatabasesPath(dir.path);
         final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope',
           path: '${dir.path}/community.db',
           factory: databaseFactoryFfi,
@@ -90,10 +96,17 @@ void main() {
           expect(rebuild.job!['last_error'], 'backup_failure:${c.kind.name}');
           await rebuild.refresh();
           expect(rebuild.notice, c.text);
-          expect(await store.db.query('rebuild_items'), isEmpty);
+          expect(
+            await PersonalRebuildState.itemCounts(
+              await LocalDbService.db,
+              rebuild.job!['run_id'] as String,
+            ),
+            isEmpty,
+          );
         } finally {
           rebuild.dispose();
           CommunityRebuildGuard.active = false;
+          await LocalDbService.closeDb();
           await CommunityStore.closeForTest(store.path);
           await dir.delete(recursive: true);
         }

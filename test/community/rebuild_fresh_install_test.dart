@@ -7,7 +7,9 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/personal_rebuild_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import '../support/rebuild_personal_commit.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/capture_judge.dart';
@@ -88,9 +90,7 @@ void main() {
     return rebuild;
   }
 
-  Future<List<Map<String, Object?>>> rows() => store.db.rawQuery(
-    'SELECT state, confirmed_at, counts_json FROM rebuild_jobs',
-  );
+  Future<List<Map<String, Object?>>> rows() => personalRebuildJobRows();
 
   test('a fresh install needs no rebuild and records one baseline', () async {
     final rebuild = makeRebuild();
@@ -117,25 +117,42 @@ void main() {
     },
   );
 
+  Future<String> writeExemption(String version) async {
+    final personal = await LocalDbService.db;
+    return personal.transaction((tx) async {
+      final generation = await PersonalRebuildState.ensureGeneration(tx);
+      await PersonalRebuildState.writeExemption(tx, generation, {
+        'kind': 'restore_current',
+        'version': version,
+      });
+      return generation;
+    });
+  }
+
   test(
-    'a PC DB judged current at import needs no rebuild and records its own baseline',
+    'a restored file judged current needs no rebuild and records its own baseline',
     () async {
       expect(
         LocalDbService.pcImportStandardVersion,
         communityRebuildRequiredVersion,
-        reason: '가져오기 표시 기준과 다시 불러오기 기준 버전이 같아야 한다(기준을 올리면 함께 검토)',
+        reason: '복원 면제 기준과 다시 불러오기 기준 버전이 같아야 한다(기준을 올리면 함께 검토)',
       );
-      await store.setMeta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
-        LocalDbService.pcImportStandardVersion,
-      );
+      await writeExemption(LocalDbService.pcImportStandardVersion);
       final rebuild = makeRebuild(facts: (reports: 3162, legacyReset: null));
       expect(await rebuild.required(), isFalse);
       expect((await rows()).map((r) => (r['state'], r['confirmed_at'])), [
         (RebuildStates.completed, communityRebuildPcImportBaseline),
       ]);
-      // 다른 데이터셋(다시 복원·가져오기)이 되면 표시는 따라가지 않는다.
+      // 공유 dataset 이 바뀌어도(전체 재동기화·공유 DB 교체) 면제와 완료는 개인 파일에 있어 그대로다.
       await store.rotateDataset('restore');
+      expect(
+        await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
+        isFalse,
+      );
+      expect(await rows(), hasLength(1));
+      // 새 개인 세대(복원·되돌리기)에는 옛 면제도 완료도 통하지 않는다.
+      final personal = await LocalDbService.db;
+      await personal.transaction(PersonalRebuildState.rotateGeneration);
       expect(
         await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
         isTrue,
@@ -144,12 +161,9 @@ void main() {
   );
 
   test(
-    'a PC import mark for an older rebuild standard does not skip a newer one',
+    'a restore mark for an older rebuild standard does not skip a newer one',
     () async {
-      await store.setMeta(
-        '${LocalDbService.pcImportCurrentMetaPrefix}${await store.localDatasetId()}',
-        'source-rebuild-2000-01-01.1',
-      );
+      await writeExemption('source-rebuild-2000-01-01.1');
       expect(
         await makeRebuild(facts: (reports: 3, legacyReset: null)).required(),
         isTrue,
@@ -272,18 +286,29 @@ void main() {
   );
 
   test('an empty site list marks the rebuild list as complete', () async {
-    await store.db.insert('rebuild_jobs', {
-      'run_id': 'run-empty',
-      'required_version': communityRebuildRequiredVersion,
-      'local_dataset_id': await store.localDatasetId(),
-      'source_account_namespace': 'ns-1',
-      'state': RebuildStates.running,
-      'updated_at': 't',
+    final personal = await LocalDbService.db;
+    await personal.transaction((tx) async {
+      final generation = await PersonalRebuildState.ensureGeneration(tx);
+      await PersonalRebuildState.insertJob(
+        tx,
+        PersonalRebuildState.scopeKey(
+          communityRebuildRequiredVersion,
+          generation,
+          'ns-1',
+        ),
+        {
+          'run_id': 'run-empty',
+          'required_version': communityRebuildRequiredVersion,
+          'generation': generation,
+          'source_account_namespace': 'ns-1',
+          'state': RebuildStates.running,
+          'updated_at': 't',
+          'list_complete': 0,
+        },
+      );
     });
-    await SyncEngine.markRebuildListComplete(store, 'run-empty');
-    final row = await store.db.rawQuery(
-      "SELECT list_complete FROM rebuild_jobs WHERE run_id='run-empty'",
-    );
-    expect(row.single['list_complete'], 1);
+    await SyncEngine.markRebuildListComplete('run-empty');
+    final job = await PersonalRebuildState.readJob(personal, 'run-empty');
+    expect(job!['list_complete'], 1);
   });
 }
