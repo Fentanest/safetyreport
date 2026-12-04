@@ -2,6 +2,8 @@ package com.fentanest.community_attestation
 
 import android.database.sqlite.SQLiteDatabase
 import com.fentanest.app_file_storage.NativeFileLocks
+import com.fentanest.app_file_storage.NativeStorage
+import com.fentanest.app_file_storage.StorageSystemCalls
 import org.junit.*
 import org.junit.Assert.*
 import org.junit.runner.RunWith
@@ -107,6 +109,62 @@ class ControlRecoveryCandidateTest {
         assertTrue(Files.isSameFile(rollback.toPath(), other.toPath()))
         assertEquals(artifact.sha256, HostPublishSyscalls.sha256(stage.path))
         assertEquals(plan, journal.read())
+        assertFalse(File(root, ControlPublishNames.TARGET).exists())
+    }
+
+    @Test fun populatedColdRollbackJournalBesideCompleteStageIsPreservedAndRefused() {
+        val stage = File(root, plan.stageBasename)
+        val artifact = ControlRecoveryCandidate(io, journal, uuid()).stage(plan)
+        val identity = HostPublishSyscalls.stat(stage.path)
+        val original = File(root, "campaign_control_v1.db.corrupt.${plan.archiveOperation}")
+        val originalBytes = original.readBytes()
+        val cold = ByteArray(512)
+        val rollback = File(stage.path + "-journal").apply { writeBytes(cold) }
+
+        assertThrows(Exception::class.java) { ControlRecoveryCandidate(io, journal, uuid()).stage(plan) }
+
+        assertArrayEquals(cold, rollback.readBytes())
+        assertEquals(artifact.sha256, HostPublishSyscalls.sha256(stage.path))
+        assertEquals(identity, HostPublishSyscalls.stat(stage.path))
+        assertArrayEquals(originalBytes, original.readBytes())
+        assertEquals(plan, journal.read())
+        assertFalse(File(root, ControlPublishNames.TARGET).exists())
+    }
+
+    @Test fun secondInterruptionDuringPartialStageRemovalLeavesMainForReentry() {
+        // File state left by the first interruption during SQLite creation.
+        val stage = File(root, plan.stageBasename).apply { writeBytes(ByteArray(0)) }
+        val rollback = File(stage.path + "-journal").apply { writeBytes(ByteArray(512)) }
+        val original = File(root, "campaign_control_v1.db.corrupt.${plan.archiveOperation}")
+        val originalBytes = original.readBytes()
+        val realIo = checkNotNull(NativeStorage.systemCallsForTest)
+        var interrupted = false
+        NativeStorage.systemCallsForTest = object : StorageSystemCalls by realIo {
+            override fun remove(file: File) {
+                if (file == rollback) {
+                    interrupted = true
+                    throw IOException("interrupted before rollback journal removal")
+                }
+                realIo.remove(file)
+            }
+        }
+        try {
+            assertThrows(Exception::class.java) { ControlRecoveryCandidate(io, journal, uuid()).stage(plan) }
+        } finally {
+            NativeStorage.systemCallsForTest = realIo
+        }
+        assertTrue(interrupted)
+        assertTrue(stage.isFile)
+        assertTrue(rollback.isFile)
+        assertEquals(plan, journal.read())
+
+        val artifact = ControlRecoveryCandidate(io, journal, uuid()).stage(plan)
+        assertEquals(plan.recoveryId, artifact.recoveryId)
+        assertEquals(plan.candidateEpoch, artifact.candidateEpoch)
+        assertEquals(artifact.sha256, HostPublishSyscalls.sha256(stage.path))
+        assertArrayEquals(originalBytes, original.readBytes())
+        assertEquals(plan, journal.read())
+        assertFalse(rollback.exists())
         assertFalse(File(root, ControlPublishNames.TARGET).exists())
     }
 

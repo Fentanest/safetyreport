@@ -150,6 +150,38 @@ class SharedHistoryRestartOwnerTest {
         assertArrayEquals(before, db.readBytes())
     }
 
+    @Test fun exportedCopyPreservesLocaleTableFromLegacyPlatformWriter() {
+        // sqflite_android 2.4.2+3 opened community.db with these flags.
+        SQLiteDatabase.openDatabase(db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY).use { sql ->
+            sql.disableWriteAheadLogging()
+            sql.rawQuery("PRAGMA journal_mode=DELETE", null).use { assertTrue(it.moveToFirst()) }
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(id))
+        }
+        fun readLocale(file: File): String {
+            return SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { sql ->
+                sql.rawQuery("SELECT sql FROM sqlite_master WHERE name='android_metadata'", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("CREATE TABLE android_metadata (locale TEXT)", it.getString(0))
+                }
+                sql.rawQuery("SELECT locale FROM android_metadata", null).use {
+                    assertTrue(it.moveToFirst())
+                    val locale = it.getString(0)
+                    assertFalse(it.moveToNext())
+                    locale
+                }
+            }
+        }
+
+        val before = db.readBytes()
+        val locale = readLocale(db)
+        val first = capture()
+        assertEquals("absent_family", first["status"])
+        assertEquals(locale, readLocale(File(first["snapshotPath"] as String)))
+        assertEquals(true, confirm(first))
+        assertArrayEquals(before, db.readBytes())
+    }
+
     @Test fun requestFixtureIsStrictAndMalformedIsPending() {
         val fixture = listOf("../test/fixtures/sharing_restart_request_v2.json", "packages/app_file_storage/test/fixtures/sharing_restart_request_v2.json")
             .map(::File).first(File::isFile)

@@ -40,6 +40,48 @@ void main() {
     expect(await read(), SharedUploadObligations.idle);
   });
 
+  test(
+    'legacy Android locale table is neutral in the source and its copy',
+    () async {
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS android_metadata (locale TEXT)',
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.db.insert('android_metadata', {'locale': 'ko_KR'});
+      expect(await read(), SharedUploadObligations.idle);
+
+      final copyPath = '$path-copy';
+      await store.db.execute('VACUUM INTO ?', [copyPath]);
+      expect(
+        await readSharedUploadObligations(copyPath, _secure),
+        SharedUploadObligations.idle,
+      );
+    },
+  );
+
+  for (final columns in [
+    'locale TEXT, payload TEXT',
+    'locale INTEGER',
+    'language TEXT',
+    'locale TEXT NOT NULL',
+    'locale TEXT, derived TEXT GENERATED ALWAYS AS (locale) VIRTUAL',
+  ]) {
+    test(
+      'rejects an empty Android locale table declared with $columns',
+      () async {
+        await store.db.execute('CREATE TABLE android_metadata ($columns)');
+        expect(await read(), SharedUploadObligations.unknown);
+      },
+    );
+  }
+
+  test('rejects an Android locale table with more than one row', () async {
+    await store.db.execute('CREATE TABLE android_metadata (locale TEXT)');
+    await store.db.insert('android_metadata', {'locale': 'ko_KR'});
+    await store.db.insert('android_metadata', {'locale': 'en_US'});
+    expect(await read(), SharedUploadObligations.unknown);
+  });
+
   test('a queued full-sync job alone is still an obligation', () async {
     final ref = 'd' * 64;
     await store.setMeta(

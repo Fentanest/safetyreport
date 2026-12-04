@@ -206,6 +206,9 @@ class FilePublishPhaseWriter(
     private val io: PublishSyscalls = AndroidPublishSyscalls,
     private val files: PublishFileOps = RealPublishFileOps,
 ) : PublishPhaseWriter {
+    internal fun withJournalPath(file: File): FilePublishPhaseWriter =
+        if (file == journal) this else FilePublishPhaseWriter(file, io, files)
+
     override fun read(): PublishRecord? {
         if (!files.exists(journal.path)) return null
         val raw = try {
@@ -378,18 +381,26 @@ internal fun publishNoReplaceInternal(
     if (stage == target) return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     // Fixed-namespace scope classification (P2-2/P2-4). Only these two roots
     // exist; anything else is unknown scope and refused.
-    fun canonical(f: File) = f.absoluteFile.normalize()
-    val scope = when (canonical(target).parentFile) {
-        canonical(personalRoot) -> "personal"
-        canonical(controlRoot) -> "control"
-        else -> return PublishOutcome.Refused(PublishRefusal.CONFLICT)
-    }
-    // Exact fixed names (P2-4): journal/stage paths are derived, never caller-chosen.
-    val journalFile = (writer as? FilePublishPhaseWriter)?.journal
-    if (journalFile != null && journalFile.absoluteFile.normalize() != File(target.path + ".publish-journal").absoluteFile.normalize()) {
+    val scope = try {
+        when (target.parentFile) {
+            personalRoot.canonicalFile -> "personal"
+            controlRoot.canonicalFile -> "control"
+            else -> return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+    } catch (_: Exception) {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
-    if (stage.absoluteFile.normalize().path != File(target.path + ".publish-stage").absoluteFile.normalize().path) {
+    // Exact fixed names (P2-4): journal/stage paths are derived, never caller-chosen.
+    val checkedWriter = if (writer is FilePublishPhaseWriter) {
+        val checkedJournal = try { StoragePaths.withinAny(roots, writer.journal) } catch (_: Exception) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+        if (checkedJournal != File(target.path + ".publish-journal")) {
+            return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+        }
+        writer.withJournalPath(checkedJournal)
+    } else writer
+    if (stage != File(target.path + ".publish-stage")) {
         return PublishOutcome.Refused(PublishRefusal.CONFLICT)
     }
     if (entry.strategy == CONTROL_PUBLISH_STRATEGY && scope != "control") {
@@ -407,9 +418,10 @@ internal fun publishNoReplaceInternal(
         // grandfathered, see runPublish). The test-only recording seam
         // bypasses the claim (it exists to count checks, never product).
         if (proof is PersonalOwnerProof) {
-            if (proof.creationOp != entry.creationOp ||
-                canonical(proof.boundTarget) != canonical(target)
-            ) {
+            val checkedClaim = try { StoragePaths.withinAny(roots, proof.boundTarget) } catch (_: Exception) {
+                return PublishOutcome.Refused(PublishRefusal.CONFLICT)
+            }
+            if (proof.creationOp != entry.creationOp || checkedClaim != target) {
                 return PublishOutcome.Refused(PublishRefusal.CONFLICT)
             }
         } else if (proof !is RecordingOwnerProofForTest) {
@@ -439,7 +451,7 @@ internal fun publishNoReplaceInternal(
     synchronized(publishLock(target.canonicalPath)) {
         RandomAccessFile(lockFile, "rw").use { handle ->
             handle.channel.lock().use {
-                return runPublish(entry, writer, stage, target, io, proof, recordRoot, fault)
+                return runPublish(entry, checkedWriter, stage, target, io, proof, recordRoot, fault)
             }
         }
     }

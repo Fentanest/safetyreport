@@ -267,6 +267,11 @@ class _Snapshot {
   final RecoveryFrozenSecureReadSet secure;
   final _budget = Stopwatch()..start();
   static const _rowLimit = 32000;
+  // SQLite stores Android's CREATE TABLE IF NOT EXISTS without the modifier.
+  static final _androidMetadataSchema = RegExp(
+    r'^CREATE\s+TABLE\s+android_metadata\s*\(\s*locale\s+TEXT\s*\)$',
+    caseSensitive: false,
+  );
   static const _baseTables = {
     'meta',
     'context',
@@ -343,7 +348,21 @@ class _Snapshot {
       ..._lazyTables,
       'upload_control',
     })) {
-      if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(table) ||
+      if (table == 'android_metadata') {
+        final definition = await db.rawQuery(
+          "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+          [table],
+        );
+        if (!_androidMetadataSchema.hasMatch(
+              definition.single['sql'] as String,
+            ) ||
+            (await db.rawQuery(
+                  'SELECT 1 FROM android_metadata LIMIT 2',
+                )).length >
+                1) {
+          return SharedUploadObligations.unknown;
+        }
+      } else if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(table) ||
           (await db.rawQuery('SELECT 1 FROM "$table" LIMIT 1')).isNotEmpty) {
         return SharedUploadObligations.unknown;
       }

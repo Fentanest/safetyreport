@@ -134,10 +134,13 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
                 }catch(failure:UnpublishedIncomplete) {
                     io.step("candidate_before_unpublished_rebuild")
                     require(journal.read()==plan);archive(plan)
-                    for(suffix in RecoveryFamilyPart.SUFFIXES) {
-                        val owned=io.file(plan.stageBasename+suffix)
-                        if(owned.exists())io.recovery.removeOwned(owned)
+                    // WAL and SHM were refused above. Keep the partial main
+                    // in place until the rollback journal removal is durable.
+                    if (rollbackIdentity != null) {
+                        io.recovery.removeOwned(rollback)
+                        io.syncDirectory()
                     }
+                    io.recovery.removeOwned(file)
                     io.syncDirectory()
                 }
                 if (file.exists() && rollbackIdentity != null) {

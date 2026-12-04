@@ -1,6 +1,8 @@
 package com.fentanest.app_file_storage
 
 import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
 import android.system.OsConstants
 import org.junit.After
 import org.junit.Assert.*
@@ -177,6 +179,104 @@ class PublishNoReplaceTest {
 
     private fun writerFor(target: File): FilePublishPhaseWriter =
         FilePublishPhaseWriter(File(target.path + ".publish-journal"), io)
+
+    @Test fun personalBridgePublishesAndReentersThroughOsDatabaseRootAlias() {
+        val databases = File(dir, "data/databases").apply { mkdirs() }
+        val aliasParent = Files.createSymbolicLink(File(dir, "user-0").toPath(), databases.parentFile!!.toPath()).toFile()
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getDatabasePath(name: String) = File(aliasParent, "databases/$name")
+        }
+        val target = context.getDatabasePath("community.db")
+        val canonical = File(databases, target.name)
+        assertNotEquals(canonical, target)
+        assertEquals(canonical, target.canonicalFile)
+        val stage = stageFor(canonical, "personal candidate")
+        val entry = entryFor(target, creationOp = ensureRecord(canonical))
+        val args = mapOf(
+            "op" to entry.op, "stage" to entry.stage, "target" to entry.target,
+            "journal" to entry.target + ".publish-journal", "expectedHash" to entry.expectedHash,
+            "epoch" to entry.epoch, "creationOp" to entry.creationOp,
+        )
+
+        withSeam(databases) {
+            assertEquals("published", DatabaseBridge.call(context, "dbPublishNoReplace", args, owner))
+            assertEquals("published", DatabaseBridge.call(context, "dbPublishNoReplace", args, owner))
+            val synced = (NativeStorage.publishSyscallsForTest as FakeSyscalls).syncedDirs
+            assertTrue(synced.isNotEmpty())
+            assertTrue(synced.all { it == databases.path })
+        }
+        assertEquals("personal candidate", canonical.readText())
+        assertFalse(stage.exists())
+        assertEquals(PublishPhase.PUBLISHED, writerFor(canonical).read()!!.phase)
+    }
+
+    @Test fun osRootAliasPublishesControlCandidateAndReentersSameOperation() {
+        val realRoot = app.noBackupFilesDir.canonicalFile
+        val alias = Files.createSymbolicLink(File(dir, "no-backup-alias").toPath(), realRoot.toPath()).toFile()
+        val context = object : ContextWrapper(app) {
+            override fun getApplicationContext(): Context = this
+            override fun getNoBackupFilesDir() = alias
+        }
+        val (handle, lock, held) = campaignLock()
+        val syscalls = object : PublishSyscalls by FakeSyscalls(realRoot) {
+            override fun rename(stage: String, target: String) {
+                Files.move(File(stage).toPath(), File(target).toPath())
+            }
+        }
+        NativeStorage.publishSyscallsForTest = syscalls
+        try {
+            val target = File(realRoot, "campaign_control_v1.db")
+            val stage = stageFor(target, "control candidate")
+            val ref = ref()
+            val entry = entryWithRef(target, ref).copy(strategy = CONTROL_PUBLISH_STRATEGY)
+            val proof = PublishOwnerProofs.forControl(context, held, stubAuth(ref, entry.op, entry.epoch, entry.expectedHash))
+            val journal = File(target.path + ".publish-journal")
+            assertEquals(PublishOutcome.Published, NativeStorage.publishNoReplace(context, entry, FilePublishPhaseWriter(journal, syscalls), proof))
+            val record = FilePublishPhaseWriter(journal, syscalls).read()!!
+            assertEquals(PublishPhase.PUBLISHED, record.phase)
+            assertEquals(entry.op, record.op)
+            assertEquals(ref, record.programRef)
+            assertEquals(PublishOutcome.Published, NativeStorage.publishNoReplace(context, entry, FilePublishPhaseWriter(journal, syscalls), proof))
+            assertEquals(record, FilePublishPhaseWriter(journal, syscalls).read())
+            assertEquals("control candidate", target.readText())
+            assertFalse(stage.exists())
+        } finally {
+            NativeStorage.publishSyscallsForTest = null
+            lock.release()
+            handle.close()
+            Files.delete(alias.toPath())
+        }
+    }
+
+    @Test fun controlRootAliasDoesNotAuthorizeAnotherRootOrReplaceAnExistingTarget() {
+        val alias = Files.createSymbolicLink(File(dir, "control-alias").toPath(), controlDir.toPath()).toFile()
+        val (handle, lock, held) = campaignLock()
+        try {
+            val target = File(controlDir, "control.db").apply { writeText("existing target") }
+            val foreign = File(dir, "other/control.db").apply { parentFile!!.mkdirs() }
+            val existingIdentity = io.stat(target.path)
+            for ((file, expected) in listOf(target to PublishRefusal.TARGET_EXISTS, foreign to PublishRefusal.CONFLICT)) {
+                val stage = stageFor(file, "candidate")
+                val entry = entryWithRef(file, ref())
+                val proof = PublishOwnerProofs.forControl(app, held, stubAuth(ref(), entry.op, entry.epoch, entry.expectedHash))
+                val writer = writerFor(file)
+                assertEquals(
+                    PublishOutcome.Refused(expected),
+                    publishNoReplaceInternal(entry, writer, proof, listOf(dir, alias), io, dir, alias, CreationScopeRecord.root(app)),
+                )
+                assertNull(writer.read())
+                assertEquals("candidate", stage.readText())
+            }
+            assertEquals(existingIdentity, io.stat(target.path))
+            assertEquals("existing target", target.readText())
+            assertFalse(foreign.exists())
+        } finally {
+            lock.release()
+            handle.close()
+            Files.delete(alias.toPath())
+        }
+    }
 
     @Test fun freshPublishesExactPairThenCollapsesToSingleTarget() {
         val target = File(dir, "target.db")
