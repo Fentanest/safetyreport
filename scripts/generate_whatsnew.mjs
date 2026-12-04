@@ -7,7 +7,7 @@
 // - 마크다운 기호(#, *, `)는 제거하고 글자만 남긴다.
 // - 목록(- ...)은 "• "로 바꾼다.
 // - Google Play "whats new" 글자 수 제한(500자)을 넘으면 문장 단위로 잘라서
-//   500자 이내로 맞추고, "…" 같은 말줄임표를 붙이지 않는다(마지막 문장은 항상 완결된 문장).
+//   500자 이내로 맞추고, "…" 같은 말줄임표를 붙이지 않는다.
 //
 // 환경변수(둘 다 기본 off, 기존 호출자는 영향 없음):
 // - WHATSNEW_ALLOW_MISSING=1: 해당 버전 노트 파일이 없어도 실패하지 않고 짧은 기본 문구로 대체한다
@@ -76,11 +76,10 @@ function parseReleaseNotes(markdown) {
   return entries;
 }
 
-/** 마침표/물음표/느낌표 뒤에서 문장을 쪼갠다. 끝맺음 기호가 없으면 전체를 한 문장으로 본다. */
+/** 끝맺음 기호와 그 뒤의 닫는 따옴표·괄호를 포함해 문장을 나눈다. */
 function splitSentences(text) {
-  const matches = text.match(/[^.!?]+[.!?]+(?:\s+|$)/g);
-  if (!matches) return [text.trim()];
-  return matches.map(s => s.trim()).filter(Boolean);
+  // 말줄임표의 마지막 점은 문장 끝에서 제외하고, 경계의 공백만 나눈다.
+  return text.trim().split(/(?<=(?:[!?]|(?<!\.)\.)[\p{Pe}\p{Pf}"']*)\s+/u);
 }
 
 /**
