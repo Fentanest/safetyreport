@@ -17,6 +17,12 @@ object B18AttestationVariant {
         val target = File(app.noBackupFilesDir, "campaign_control_v1.db")
         check(target.createNewFile())
         SQLiteDatabase.openDatabase(target.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            if (!damaged) {
+                db.disableWriteAheadLogging()
+                db.rawQuery("PRAGMA journal_mode=DELETE", null).use {
+                    check(it.moveToFirst() && it.getString(0) == "delete")
+                }
+            }
             val ledger = CampaignLedger(db, uuid(), { 1000L }, { 1000000L })
             // Synthetic bound row; neither this seed nor its damaged auxiliary
             // row supplies an outcome to the real observe path.

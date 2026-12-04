@@ -114,6 +114,42 @@ class SharedHistoryRestartOwnerTest {
         }
     }
 
+    @Test fun exportedCopyDoesNotInventAnAndroidMetadataTable() {
+        SQLiteDatabase.openDatabase(
+            db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(id))
+        }
+        fun checkCatalog(file: File) {
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { sql ->
+                sql.rawQuery("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("meta", it.getString(0))
+                    assertFalse("export must not add a locale table", it.moveToNext())
+                }
+                sql.rawQuery("SELECT value FROM meta WHERE key='db_incarnation'", null).use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(id, it.getString(0))
+                    assertFalse(it.moveToNext())
+                }
+            }
+        }
+
+        val before = db.readBytes()
+        checkCatalog(db)
+        val first = capture()
+        assertEquals("absent_family", first["status"])
+        checkCatalog(File(first["snapshotPath"] as String))
+        assertEquals(true, confirm(first))
+        call("transferRestartReleaseHistory", "captureId" to first["captureId"])
+        val next = capture()
+        assertEquals("absent_family", next["status"])
+        assertEquals(first["sourceRef"], next["sourceRef"])
+        checkCatalog(File(next["snapshotPath"] as String))
+        assertArrayEquals(before, db.readBytes())
+    }
+
     @Test fun requestFixtureIsStrictAndMalformedIsPending() {
         val fixture = listOf("../test/fixtures/sharing_restart_request_v2.json", "packages/app_file_storage/test/fixtures/sharing_restart_request_v2.json")
             .map(::File).first(File::isFile)

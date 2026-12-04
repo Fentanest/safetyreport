@@ -2,6 +2,7 @@ package com.fentanest.community_attestation
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.os.Build
 import com.fentanest.app_file_storage.ControlPublishAuthorization
 import com.fentanest.app_file_storage.FilePublishPhaseWriter
 import com.fentanest.app_file_storage.NativeStorage
@@ -9,6 +10,7 @@ import com.fentanest.app_file_storage.PublishEntry
 import com.fentanest.app_file_storage.PublishOutcome
 import com.fentanest.app_file_storage.PublishOwnerProofs
 import com.fentanest.app_file_storage.PublishProgramRef
+import com.fentanest.app_file_storage.PublishSyscalls
 import com.fentanest.app_file_storage.publishNoReplace
 import java.io.File
 import java.security.MessageDigest
@@ -31,6 +33,62 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
             if(part.present)require(saved.isFile && saved.length()==part.size && hash(saved)==part.sha256) else require(!saved.exists())
         }
     }
+    private fun journalMode(db: SQLiteDatabase, mode: String) {
+        db.rawQuery("PRAGMA journal_mode=$mode", null).use {
+            require(it.moveToFirst() && it.getString(0).equals(mode, ignoreCase = true))
+        }
+    }
+    private fun openStage(file: File, flags: Int, mode: String): SQLiteDatabase {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) throw ControlError("UnsupportedProcess")
+        // An implicit compatibility WAL open can rewrite the main header and
+        // leave WAL/SHM at a cut before the caller can set a rollback mode.
+        val params = SQLiteDatabase.OpenParams.Builder()
+            .setOpenFlags(SQLiteDatabase.OPEN_READWRITE or flags)
+            .setJournalMode(mode)
+            .setErrorHandler { }
+            .build()
+        return SQLiteDatabase.openDatabase(file, params)
+    }
+    private fun close(db: SQLiteDatabase?) {
+        if (db == null) return
+        try {
+            closeForTest?.invoke(db) ?: db.close()
+        } catch (error: Exception) {
+            throw CandidateCloseFailure(error)
+        }
+    }
+    private fun requireNoWal(file: File) {
+        for (suffix in listOf("-wal", "-shm")) {
+            require(io.recovery.singleLinkIdentity(io.file(file.name + suffix)) == null)
+        }
+    }
+
+    /** A prior Android TRUNCATE commit can leave an empty journal on a verified,
+     * unpublished stage. SQLite retires the journal under its own DB lock. */
+    private fun retireEmptyRollbackJournal(
+        file: File,
+        plan: RecoveryPlan,
+        mainIdentity: PublishSyscalls.Identity,
+        rollback: File,
+        rollbackIdentity: PublishSyscalls.Identity,
+    ) {
+        require(journal.read() == plan && publicationJournal() == null)
+        archive(plan)
+        requireNoWal(file)
+        require(io.recovery.singleLinkIdentity(file) == mainIdentity)
+        require(io.recovery.singleLinkIdentity(rollback, expectedSize = 0L) == rollbackIdentity)
+        val before = hash(file)
+        var db: SQLiteDatabase? = null
+        try {
+            db = openStage(file, SQLiteDatabase.NO_LOCALIZED_COLLATORS, "TRUNCATE")
+            journalMode(db, "TRUNCATE")
+            journalMode(db, "DELETE")
+        } finally {
+            close(db)
+        }
+        io.check()
+        require(io.recovery.singleLinkIdentity(file) == mainIdentity && hash(file) == before)
+    }
     private fun verify(file:File,plan:RecoveryPlan) {
         var db:SQLiteDatabase?=null
         try {
@@ -44,7 +102,7 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
             val facts=plan.continuity ?: throw ControlError("Unsupported")
             require(body.optString("boundDbUuid").takeIf {it.isNotEmpty()}==facts.bound && body.text("resetState")==facts.resetState && body.optString("resetTargetUuid").takeIf {it.isNotEmpty()}==facts.resetTarget)
             for(table in CampaignLedger.tables.filter {it!="control"})db.rawQuery("SELECT count(*) FROM $table",null).use {require(it.moveToFirst() && it.getLong(0)==0L)}
-        }finally {db?.let {try{closeForTest?.invoke(it) ?: it.close()}catch(e:Exception){throw CandidateCloseFailure(e)}}}
+        }finally {close(db)}
         io.check()
     }
     fun stage(plan:RecoveryPlan):RecoveryCandidateArtifact {
@@ -57,11 +115,21 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
             // A publication of THIS operation has begun: the stage now belongs to the publish
             // journal (re-entry goes through publish), never to a rebuild here.
             publicationJournal()?.let {if(it.op==plan.archiveOperation)throw ControlError("Fault")}
+            val mainIdentity = io.recovery.singleLinkIdentity(file)
+            val rollback = io.file(plan.stageBasename + "-journal")
+            val rollbackIdentity = io.recovery.singleLinkIdentity(rollback)
+            requireNoWal(file)
+            require(mainIdentity != null || rollbackIdentity == null)
             // A complete original stage is reused byte-for-byte; only an owned unpublished partial may be rebuilt.
-            if(file.exists()) {
+            if(mainIdentity != null) {
                 try {
-                    val prefix=file.inputStream().use {input ->ByteArray(16).let {bytes ->val n=input.read(bytes);bytes.copyOf(maxOf(0,n))}}
-                    if(file.length()<100 || !prefix.contentEquals("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)))throw UnpublishedIncomplete()
+                    val prefix=file.inputStream().use {input ->ByteArray(20).let {bytes ->val n=input.read(bytes);bytes.copyOf(maxOf(0,n))}}
+                    if(file.length()<100 || !prefix.copyOf(16).contentEquals("SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)))throw UnpublishedIncomplete()
+                    if (rollbackIdentity != null) {
+                        // Both SQLite file-format versions must be rollback-mode
+                        // before we open a stage with an old rollback journal.
+                        require(prefix.size == 20 && prefix[18] == 1.toByte() && prefix[19] == 1.toByte())
+                    }
                     verify(file,plan)
                 }catch(failure:UnpublishedIncomplete) {
                     io.step("candidate_before_unpublished_rebuild")
@@ -72,22 +140,28 @@ internal class ControlRecoveryCandidate(private val io:ControlRecoveryIo,private
                     }
                     io.syncDirectory()
                 }
+                if (file.exists() && rollbackIdentity != null) {
+                    retireEmptyRollbackJournal(file, plan, mainIdentity, rollback, rollbackIdentity)
+                }
             }
             if(!file.exists()) {
                 io.step("candidate_before_create")
                 var db:SQLiteDatabase?=null
                 try {
-                    db=SQLiteDatabase.openOrCreateDatabase(file.path,null,android.database.DatabaseErrorHandler { })
-                    io.step("candidate_opened");db.disableWriteAheadLogging()
+                    db = openStage(file, SQLiteDatabase.CREATE_IF_NECESSARY, "DELETE")
+                    io.step("candidate_opened")
+                    journalMode(db, "DELETE")
                     CampaignLedger.forRecoveryStage(db,processEpoch,{android.os.SystemClock.elapsedRealtime()},{System.currentTimeMillis()},{io.check();true},plan)
                     io.step("candidate_after_sql_commit")
                     db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)",null).use {if(it.moveToFirst())require(it.getLong(0)==0L)}
                     io.step("candidate_before_close")
-                }finally {db?.let {try{closeForTest?.invoke(it) ?: it.close()}catch(e:Exception){throw CandidateCloseFailure(e)}}}
+                }finally {close(db)}
                 io.step("candidate_after_close")
             }
+            require(RecoveryFamilyPart.SUFFIXES.drop(1).all {
+                io.recovery.singleLinkIdentity(io.file(plan.stageBasename + it)) == null
+            })
             verify(file,plan)
-            require(RecoveryFamilyPart.SUFFIXES.drop(1).none {io.file(plan.stageBasename+it).exists()})
             io.syncFile(file);io.syncDirectory();archive(plan)
             io.step("candidate_stage_durable")
             return RecoveryCandidateArtifact(plan.recoveryId,plan.candidateEpoch,plan.stageBasename,file.length(),hash(file))

@@ -895,7 +895,10 @@ object TransferQuarantine {
         stability.put("captureRetry", captureRetryFingerprint(source, exported))
         return source.sqlite(RecoveryReadStorage.Root.DATABASES, SHARED_DB) { copy ->
             val dbIdentity = if (copy == null) "absent" else {
-                SQLiteDatabase.openDatabase(copy.file.path, null, SQLiteDatabase.OPEN_READWRITE, android.database.DatabaseErrorHandler { }).use { sql ->
+                // Android's localized collation setup writes an android_metadata
+                // row even when this connection only inspects a shared snapshot.
+                val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+                SQLiteDatabase.openDatabase(copy.file.path, null, flags, android.database.DatabaseErrorHandler { }).use { sql ->
                     sql.rawQuery("PRAGMA quick_check", null).use {
                         require(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext())
                     }

@@ -67,6 +67,17 @@ class RecoveryFileIo private constructor(val root: File) {
         return target
     }
 
+    /** Identity of a fixed regular file with no other links, or null for an absent name. */
+    fun singleLinkIdentity(file: File, expectedSize: Long? = null): PublishSyscalls.Identity? {
+        val target = owned(file)
+        return NativeStorage.effectivePublishSyscalls().stat(target.path)?.also {
+            require(it.regular && it.nlink == 1L)
+            if (expectedSize != null) {
+                require(RandomAccessFile(target, "r").use { it.length() } == expectedSize)
+            }
+        }
+    }
+
     /** Split write with a file sync: torn content on a mid-write crash stays
      * detectable by the caller, exactly like the previous direct write. */
     fun writeSplitSynced(
