@@ -270,6 +270,7 @@ void main() {
     CommunityAuthService? authOverride,
     DirectKakaoOwner? localOwner,
     Future<String> Function(CommunityPolicy)? proofBuilder,
+    Future<void> Function(BuildContext, {required bool relogin})? openSettings,
   }) {
     return MultiProvider(
       providers: [
@@ -303,6 +304,7 @@ void main() {
                   return progressFor?.call(scope) ?? _progress(scope);
                 }
               : null,
+          openSettings: openSettings,
           dbOwner: dbOwner ?? () async => '12345',
           officialUsername: officialUsername ?? 'user1',
           localDatasetId: () async => 'local-test',
@@ -944,6 +946,75 @@ void main() {
       await tester.pumpWidget(Container());
     });
   }
+
+  for (final (reason, label, relogin) in <(ShareUploadWaitReason, String?, bool?)>[
+    (ShareUploadWaitReason.authenticationRequired, '로그인하기', true),
+    (ShareUploadWaitReason.scopeChanged, '설정 열기', false),
+    (ShareUploadWaitReason.connectionRequired, '다시 연결하기', null),
+    (ShareUploadWaitReason.consentRequired, null, null),
+    (ShareUploadWaitReason.networkUnavailable, null, null),
+  ]) {
+    testWidgets('progress action for ${reason.name}', (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      final opened = <bool>[];
+      await tester.pumpWidget(
+        app(
+          openSettings: (context, {required relogin}) async =>
+              opened.add(relogin),
+          progressFor: (scope) => ShareUploadProgress(
+            scope: scope,
+            phase: ShareUploadPhase.paused,
+            checkedReports: 5,
+            completedReports: 1,
+            pendingReports: 4,
+            collectionComplete: false,
+            updatedAt: DateTime.utc(2026, 11, 14),
+            waitReason: reason,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final action = find.byKey(const Key('sharingProgressAction'));
+      if (label == null) {
+        expect(action, findsNothing);
+      } else {
+        expect(find.descendant(of: action, matching: find.text(label)), findsOneWidget);
+        if (relogin != null) {
+          await tester.tap(action);
+          await _settle(tester);
+          expect(opened, [relogin]);
+        }
+      }
+      expect(find.byKey(const Key('sharingSetupOpenMap')), findsOneWidget);
+      await tester.pumpWidget(Container());
+    });
+  }
+
+  testWidgets('server processing less than K still reads as sending', (tester) async {
+    auth.setPhase(CommunityAccountPhase.connected);
+    gate.enter = true;
+    gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+    await tester.pumpWidget(
+      app(
+        progressFor: (scope) => ShareUploadProgress(
+          scope: scope,
+          phase: ShareUploadPhase.confirming,
+          checkedReports: 10,
+          completedReports: 7,
+          pendingReports: 3,
+          serverProcessingReports: 1,
+          collectionComplete: true,
+          updatedAt: DateTime.utc(2026, 11, 14),
+        ),
+      ),
+    );
+    await _settle(tester);
+    expect(find.text('신고 확인은 끝났어요'), findsOneWidget);
+    expect(find.text('저장됐는지 확인하고 있어요'), findsNothing);
+    await tester.pumpWidget(Container());
+  });
 
   testWidgets('already sharing opens progress directly', (tester) async {
     auth.setPhase(CommunityAccountPhase.connected);

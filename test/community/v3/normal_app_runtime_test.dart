@@ -10,6 +10,8 @@ import 'package:safetyreport/community/capture/raw_ingest.dart'
     show compactRawEvent;
 import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'dart:async';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'package:safetyreport/community/upload/share_job_progress.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
@@ -812,6 +814,24 @@ void main() {
         final status = await backlog();
         expect((status.pending, status.serverProcessing, status.completed), (0, 1, 0));
       }
+      // 같은 근거를 공유 진행 화면의 값이 그대로 읽는다(채우는 줄을 빼면 0이 된다).
+      final jobs = ShareFullSyncJobs(
+        db: f.store.db,
+        write: f.store.transaction,
+        now: () => f.now,
+      );
+      await jobs.request(f.scope, ShareUploadStartReason.consentGranted);
+      final claimed = (await jobs.claim(f.scope))!;
+      await f.store.transaction((tx) => jobs.checkedIn(tx, claimed, f.id(1)));
+      final shared = await readShareJobProgress(
+        db: f.store.db,
+        scope: f.scope,
+        job: (await jobs.read(f.scope))!,
+      );
+      expect(
+        [shared.pendingReports, shared.completedReports, shared.serverProcessingReports],
+        [1, 0, 1],
+      );
       await f.state.write('receipt:$id', {...receipt, '_validated': false});
       final unverified = await backlog();
       expect((unverified.pending, unverified.serverProcessing, unverified.completed), (1, 0, 0));

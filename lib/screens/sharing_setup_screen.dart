@@ -53,6 +53,7 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../widgets/sharing_restart_notice.dart';
+import '../widgets/writer_reconnect_notice.dart' show confirmWriterTakeover;
 import 'sharing_reconfirmation_view.dart';
 import 'sharing_account_change_view.dart';
 import 'settings_screen.dart';
@@ -77,6 +78,7 @@ class SharingSetupScreen extends StatefulWidget {
     this.openOfficialLogin,
     this.openNormalSharing = false,
     this.restart,
+    this.openSettings,
   });
 
   static Future<void> open(BuildContext context, {WidgetBuilder? builder}) =>
@@ -89,6 +91,10 @@ class SharingSetupScreen extends StatefulWidget {
   final VoidCallback? openOfficialLogin;
   final bool openNormalSharing;
   final SharingRestartService? restart;
+
+  /// 진행 화면의 [로그인하기]·[설정 열기]가 기존 설정 화면을 여는 길. 시험 주입용.
+  final Future<void> Function(BuildContext context, {required bool relogin})?
+  openSettings;
   final CommunityGate? gate;
   final CommunityAuthService? auth;
   final DirectKakaoOwner? localOwner;
@@ -2102,6 +2108,43 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     return ('신고를 확인하고 있어요', '지금까지 $n건을 확인했어요. 전체가 몇 건인지는 아직 알 수 없어요.');
   }
 
+  /// 멈춤 사유에 맞는 기존 화면으로 가는 버튼. 새 화면은 만들지 않는다.
+  /// 동의 확인(consentRequired)은 따로 열 화면이 없어 버튼을 두지 않는다.
+  (String, Future<void> Function())? _progressAction(ShareUploadProgress p) {
+    if (p.phase != ShareUploadPhase.paused &&
+        p.phase != ShareUploadPhase.blocked &&
+        p.phase != ShareUploadPhase.waiting) {
+      return null;
+    }
+    Future<void> settings(bool relogin) async {
+      final open = widget.openSettings;
+      if (open != null) return open(context, relogin: relogin);
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => SettingsScreen(openReloginOnStart: relogin),
+        ),
+      );
+    }
+
+    return switch (p.waitReason) {
+      ShareUploadWaitReason.authenticationRequired => (
+        '로그인하기',
+        () => settings(true),
+      ),
+      ShareUploadWaitReason.scopeChanged => (
+        '설정 열기',
+        () => settings(false),
+      ),
+      ShareUploadWaitReason.connectionRequired => (
+        '다시 연결하기',
+        () async {
+          await confirmWriterTakeover(context, _gate);
+        },
+      ),
+      _ => null,
+    };
+  }
+
   Widget _buildProgress() {
     final progress = _progress;
     final words = progress == null ? null : _progressWords(progress);
@@ -2132,6 +2175,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           style: TextStyle(fontSize: 12, height: 1.5),
         ),
         const SizedBox(height: 16),
+        if (progress != null && _progressAction(progress) != null) ...[
+          OutlinedButton(
+            key: const Key('sharingProgressAction'),
+            onPressed: _progressAction(progress)!.$2,
+            child: Text(_progressAction(progress)!.$1),
+          ),
+          const SizedBox(height: 8),
+        ],
         FilledButton.icon(
           key: const Key('sharingSetupOpenMap'),
           onPressed: _openCommunityMap,

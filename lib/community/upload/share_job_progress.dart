@@ -1,3 +1,4 @@
+import '../auth/fence_facts.dart';
 import 'historical_upload_evidence.dart';
 import 'package:sqflite/sqflite.dart';
 import '../v3/normal_backlog.dart';
@@ -30,15 +31,30 @@ Future<ShareUploadProgress> readShareJobProgress({
   final historicalUnknown = await unconfirmedHistoricalSources(db, scope);
   final historicalAndCheckpointUnknown = unknownCheckpoints + historicalUnknown;
   // Unknown checkpoint evidence stays visible and cannot create a success.
+  // The share card reads server-processing evidence with the full active
+  // connection context (connection_id, writer_epoch, policy_version). Use the
+  // same context here, but only when it is this job's own scope; otherwise the
+  // evidence stays absent and K is shown as waiting to send.
+  final contextRows = await FenceFacts.contextRows(db);
+  final active = contextRows.isEmpty ? null : contextRows.first;
+  final contributor = normalContributor(scope.ownerId);
+  final sameScope =
+      active != null &&
+      active['state'] == 'active' &&
+      active['dataset_key'] == scope.datasetKey &&
+      active['contributor_fingerprint'] == contributor &&
+      active['consent_grant_id'] == scope.consentGrantId;
   final backlog = await readNormalUploadBacklog(
     db: db,
     namespace: scope.projectNamespace,
     local: scope.localDatasetId,
-    context: {
-      'dataset_key': scope.datasetKey,
-      'contributor_fingerprint': normalContributor(scope.ownerId),
-      'consent_grant_id': scope.consentGrantId,
-    },
+    context: sameScope
+        ? Map<String, Object?>.from(active)
+        : {
+            'dataset_key': scope.datasetKey,
+            'contributor_fingerprint': contributor,
+            'consent_grant_id': scope.consentGrantId,
+          },
     owner: scope.ownerId,
     collectedJobKey: key,
   );
