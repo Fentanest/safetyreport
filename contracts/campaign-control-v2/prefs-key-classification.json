@@ -172,9 +172,9 @@
       "key": "community_schedule_failure",
       "match": "exact",
       "class": "shared",
-      "reason": "공유 작업 예약 실패 표식(연동 없이 앱 시작이 예약함 — S20 실측 workdb 공유 작업 3건). 옮겨 오면 D248 격리",
+      "reason": "공유 작업 예약 실패와 이전 설치에서 남은 실패 표식. D248은 원래 값의 보관과 초기화를 유지한다. D519 이후 정확한 개인 로그인 점검 실패는 별도 기기 전용 파일에 기록한다.",
       "sites": [
-        "lib/services/native_work_scheduler.dart:71@30ad44d6"
+        "lib/services/native_work_scheduler.dart:111@a1ac003b0"
       ],
       "intakeTrace": "neutral"
     },
@@ -1607,10 +1607,12 @@
     {
       "file": "community_native_work",
       "class": "shared",
-      "reason": "D247 옮겨지는 native 공유 작업 상태",
+      "reason": "D247 옮겨지는 공유 작업 상태 및 구형 개인·공유 혼합 XML. D519 신규 T2/T3의 정확한 구형 개인 값 예외에도 백업 제외와 파일 후보 경로는 유지한다.",
       "sites": [
-        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37@30ad44d6",
-        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:49@30ad44d6"
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:81@a1ac003b0",
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:93@a1ac003b0",
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:120@a1ac003b0",
+        "packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:198@a1ac003b0"
       ]
     }
   ]

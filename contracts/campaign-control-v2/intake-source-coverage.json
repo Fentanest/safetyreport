@@ -936,14 +936,16 @@
     {
       "id": "native.shared_work",
       "readKey": "activationTrace",
-      "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb",
+      "locator": "[transferable,D247] community_native_work prefs definition:*/schema:*/result/task rows/diagnostics_last_engine;[noBackup,D2D-decisive] known community-task WorkManager registrations in androidx.work.workdb; [D519,noBackup,non-decisive] personal-login-work-v1.json",
       "readerOwner": "Kotlin native inventory",
       "positive": "(D251) any value outside creationScope49.intakeValueRules.nativeWork: an executed shared run, any other task/unique name (upload/campaign/attestation/retry chains), an unknown definition/outcome; retired task rows still history",
       "neutral": "empty prefs; (D251) ONLY the exact values in creationScope49.intakeValueRules.nativeWork (v2.7.5 shared startup registrations and no-op outcomes, plus exact personal startup registrations, payloads and prefs); WorkManager DB existence not shared-use proof; (S2) community-diagnostics-next-v2:<ms> one-offs",
       "references": [
-        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:37",
-        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:63",
-        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:111",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:93",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:115",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/CommunityBackgroundWorker.kt:124",
+        "K:packages/community_attestation/android/src/main/kotlin/com/fentanest/community_attestation/ControlRecoveryInventory.kt:96",
+        "K:packages/app_file_storage/android/src/main/kotlin/com/fentanest/app_file_storage/PersonalLoginWork.kt:13",
         "V275:lib/main.dart:137",
         "V275:lib/main.dart:262",
         "V275:lib/services/work_log.dart:173",
@@ -958,6 +960,13 @@
           "storage": "transferable",
           "paths": [
             "shared_prefs/community_native_work.xml"
+          ]
+        },
+        {
+          "part": "personalLogin",
+          "storage": "noBackup",
+          "paths": [
+            "no_backup/personal-login-work-v1.json"
           ]
         },
         {
@@ -1395,7 +1404,7 @@
     "revision": "optlink-4.9",
     "decision": "D241",
     "document": "CREATION-SCOPE.md",
-    "documentSha256": "bab8d92d880f222a9942bdc77b1c8eed112b3d1de28222a1ce1ef91bb20464f7",
+    "documentSha256": "a508b223ea7a5ac2d7bbddb1f178d6b7eccd5dc6d9c0bd02f65d3a02e413e774",
     "ownerAudit": {
       "commit": "14f1ff50e4eac4b60182518d7433e685493e916d",
       "pathPolicy": "fixed original logical managed target;PublishPaths.journalFor/stageFor;no custom sibling journal"
@@ -1464,6 +1473,11 @@
     "transferBoundary": {
       "revision": "optlink-4.9.1",
       "decision": "D247+D248",
+      "personalLoginFile": {
+        "path": "no_backup/personal-login-work-v1.json",
+        "stagingPath": "no_backup/personal-login-work-v1.json.pending",
+        "policy": "D519: excluded by the OS noBackup root; outside T2/T3 and restart candidates"
+      },
       "document": "CREATION-SCOPE.md §6 T2 (D247)",
       "rule": "the T2(a) DECISIVE set holds ONLY stores a device transfer never moves (noBackup, AndroidKeyStore); transferable native shared state belongs to the transferred shared family (T1 excluded, T3 raw values quarantined then reset) and never defeats T2(a)",
       "decisive": [
@@ -1520,6 +1534,7 @@
       ],
       "transferredSharedNative": [
         {
+          "ordinaryContent": "D519: only a stable single committed legacy XML with exactly a D251 personal definition (D), schema (S), and/or last result (L) in D, L, DS, DL, DSL is excluded; an empty map stays absent. Mixed and unknown values retain all original bytes. Ambiguous file families refuse the read. Prior manifest and userRestart rules stay in effect.",
           "sources": [
             "native.shared_work#prefs"
           ],
@@ -1688,7 +1703,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "34622409ce8825498635739ef5a182c4440eb9a42fc459f2db670710ec96cf8c",
+        "sha256": "b7cb9a22b985444fece3fd52ddf5352e544000e15fc04302f4f409624267d97d",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],
@@ -1905,6 +1920,11 @@
                 "outcome": "schedule_registration_failed"
               }
             }
+          },
+          "localStore": {
+            "file": "no_backup/personal-login-work-v1.json",
+            "registration": "definition and schema are published together after confirmation of the current active exact periodic WorkSpec; CONTROL requires a complete legacy or current pair, each independent of the other, with exact WorkSpec evidence",
+            "last": "the native registration, worker and personal schedule-failure diagnostic writers share one atomic record. The work status also reads valid legacy last values in place."
           },
           "workLogs": "The private login check runs outside shared schedule tracking. Existing completed and request_failed rows and unbound retention gaps remain rejecting."
         },

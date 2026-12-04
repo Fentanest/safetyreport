@@ -326,6 +326,12 @@ D251 stage 1 additionally recognizes the exact personal startup producers (catal
   A registration failure requires `run_id: registration`.
 - The personal login check stays outside the shared schedule work log. Shared schedule
   `completed`, `request_failed`, and unbound retention gaps still block fresh genesis.
+- D519 stores current registration and last result in
+  `<noBackupFilesDir>/personal-login-work-v1.json` with a single atomic publication.
+  A complete registration from either the legacy XML or the current file must match its
+  own WorkSpec before it can serve as verified producer evidence. Parts from two files
+  cannot form a registration. The legacy XML is read in place. Its shared and unknown
+  entries still participate in history checks, even when the current personal state is valid.
 
 An `executed` outcome for the shared status or diagnostics task, any other unique name/task
 (upload, campaign, attestation, retry chains), an unknown definition/outcome or a read failure is a TRACE. Without these neutral values a bootstrap-failure user
@@ -603,6 +609,16 @@ prefs keep transferring as today (no contract change).
   family is opened or used as input. An unreadable/partial read is never Absent and follows the
   existing Fault/recovery rows. T2 is evaluated before D228/F3/D244/D246. (E9) A complete
   `userRestart` manifest (F7) makes (a) false: the restart is this installation's own history.
+- D519 keeps `shared_prefs/community_native_work.xml` in the candidate family and in both
+  Android backup exclusions. Ordinary T2 and its new T3 manifest exclude it if a stable,
+  single committed XML contains only an exact D251 personal definition (D), integer schema
+  marker (S), and/or last result (L) in these combinations: D, L, DS, DL, DSL. A last-result
+  registration failure requires the exact pair `registration` and `schedule_registration_failed`.
+  Normal empty maps are absent. All bytes of any shared or unclassified XML are retained
+  together. Damaged or ambiguous XML families, including a lone or coexisting `.bak`,
+  stop the ordinary read without recovery writes. The new noBackup personal file stays
+  outside the transfer family. Existing manifests and user-confirmed restart continue to
+  refer to their original sources and bytes.
 - T3 Outcome: move the shared family byte-for-byte into a no-backup quarantine namespace with a
   manifest (paths, sizes, sha256, reason); never delete, never read back as input, never upload;
   (T-c) write the raw values of the shared prefs/meta/secure catalog keys (and, D247, the transferable

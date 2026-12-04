@@ -2,6 +2,7 @@
 // (CREATION-SCOPE §6 T1–T3, D247/D248/D251). Do not edit by hand.
 
 /// Shared family files a device transfer may copy in (T2 content, T3 quarantine), data-root relative.
+/// Native evidence and manifest creation classify the legacy native work XML by content.
 const List<String> transferSharedFiles = [
   'app_flutter/community_capture_retry.json',
   'app_flutter/community_capture_retry.json.events-v1',
