@@ -1,6 +1,7 @@
 // D228/D244/D246 OWNER intake reader (D) fail-first.
 // 실제 저장소에서 OwnerLegacyIntake 10키를 엄격 판독: present/absent/
 // unreadable/malformed. 읽기 실패를 absent로 낮추지 않는다.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -47,41 +48,52 @@ void main() {
   late String personalPath;
   late Directory docsDir;
   late Directory recoveryRoot;
+  late Set<String> fixtureDatabases;
 
-  setUpAll(() async {
-    sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfi;
-    dir = await Directory.systemTemp.createTemp('sr_legacy_intake_');
-    await databaseFactory.setDatabasesPath(dir.path);
-    docsDir = await Directory('${dir.path}/docs').create();
-    recoveryRoot = await Directory('${dir.path}/recovery').create();
-  });
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
 
-  tearDownAll(() async => dir.delete(recursive: true));
+  Future<Database> openFixtureDatabase(String path) {
+    fixtureDatabases.add(path);
+    return databaseFactory.openDatabase(path);
+  }
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
-    await LocalDbService.closeDb().catchError((_) {});
+    dir = await Directory.systemTemp.createTemp('sr_legacy_intake_');
+    fixtureDatabases = {};
+    await databaseFactory.setDatabasesPath(dir.path);
+    docsDir = await Directory('${dir.path}/docs').create();
+    recoveryRoot = await Directory('${dir.path}/recovery').create();
     personalPath = await LocalDbService.getDbPath();
-    final f = File(personalPath);
-    if (await f.exists()) await f.delete();
-    final db = await databaseFactory.openDatabase(personalPath);
-    await db.execute(
-      'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
-    );
-    await db.close();
+    final db = await openFixtureDatabase(personalPath);
+    try {
+      await db.execute(
+        'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+      );
+    } finally {
+      await db.close();
+    }
   });
 
   tearDown(() async {
-    await LocalDbService.closeDb().catchError((_) {});
+    try {
+      await LocalDbService.closeDb();
+    } finally {
+      // The factory also closes direct FFI single-instance handles.
+      for (final path in fixtureDatabases) {
+        await databaseFactory.deleteDatabase(path);
+      }
+      await dir.delete(recursive: true);
+    }
   });
 
   /// v2.7.5 모양 community.db: base표 전부 + 중립 meta + D250 중립 행.
   Future<String> seedClean({String? incarnation}) async {
     final path =
         '${dir.path}/community-${DateTime.now().microsecondsSinceEpoch}.db';
-    final db = await databaseFactory.openDatabase(path);
+    final db = await openFixtureDatabase(path);
     await db.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
     await db.execute(
       'CREATE TABLE context (id INTEGER PRIMARY KEY CHECK (id = 1), state TEXT NOT NULL, contributor_fingerprint TEXT, connection_id TEXT, writer_epoch INTEGER, dataset_key TEXT, consent_grant_id TEXT, policy_version TEXT, consent_text_sha256 TEXT, source_app TEXT, source_mode TEXT, verified_at TEXT, inactive_reason TEXT)',
@@ -141,7 +153,7 @@ void main() {
       shared: path, personalPath: personalPath, username: 'fixture', auth: auth,
     );
     Future<void> write(String key, String value) async {
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         await db.insert('meta', {'key': key, 'value': value},
           conflictAlgorithm: ConflictAlgorithm.replace);
@@ -191,12 +203,12 @@ void main() {
 
     Future<String> original() async {
       final path = await seedClean();
-      final community = await databaseFactory.openDatabase(path);
+      final community = await openFixtureDatabase(path);
       await community.update('meta', {
         'value': local,
       }, where: "key='local_dataset_id'");
       await community.close();
-      final personal = await databaseFactory.openDatabase(personalPath);
+      final personal = await openFixtureDatabase(personalPath);
       await personal.insert('sync_meta', {
         'key': LocalDbService.kakaoMemberMetaKey,
         'value': member,
@@ -212,7 +224,7 @@ void main() {
       String datasetId = local,
       String? fingerprint,
     }) async {
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.insert('source_journal', {
         'event_id': '$datasetId-${fingerprint ?? 'ok'}',
         'local_dataset_id': datasetId,
@@ -237,7 +249,7 @@ void main() {
       String? connection,
       String? grant,
     }) async {
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         await db.insert('source_journal', {
           'event_id': newUuidV4(),
@@ -255,7 +267,7 @@ void main() {
     }
 
     Future<LegacyOwnerScope> scope(String path) async {
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         return await readLegacyOwnerScope(
           db,
@@ -274,7 +286,7 @@ void main() {
 
     Future<String> with197ProducerRows() async {
       final path = await original();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         await db.insert('meta', {
           'key': 'raw_backfill_unstick',
@@ -413,7 +425,7 @@ void main() {
     );
 
     Future<void> writeMeta(String path, Map<String, dynamic> rows) async {
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         for (final entry in rows.entries) {
           await db.insert('meta', {
@@ -468,7 +480,7 @@ void main() {
       final path = await original();
       await markSameOwner();
       await writeMeta(path, writerMeta);
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.insert('leases', (writerVectors['lease'] as Map).cast());
       await db.close();
       FlutterSecureStorage.setMockInitialValues({
@@ -513,7 +525,7 @@ void main() {
         final path = await original();
         await markSameOwner();
         await writeMeta(path, {...writerMeta, 'db_incarnation': newUuidV4()});
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         await db.insert('leases', (writerVectors['lease'] as Map).cast());
         await db.update('context', {
           'state': 'active',
@@ -536,7 +548,7 @@ void main() {
         expect((await inspectWriters(path)).inventoryUnclassified.state,
             BootstrapItemState.absent);
 
-        final opened = await databaseFactory.openDatabase(path);
+        final opened = await openFixtureDatabase(path);
         final store = CommunityStore.attached(opened);
         final before = await store.context();
         var requests = 0;
@@ -610,103 +622,108 @@ void main() {
       },
     );
 
-    test('damaged writer rows remain malformed in all three readers', () async {
-      final validActivation = (writerMeta[activationKey] as Map)
-          .cast<String, dynamic>();
-      final receipt = (writerMeta[receiptKey] as Map).cast<String, dynamic>();
-      final effects = receipt['effects'] as List;
-      final pointer = writerMeta.keys.singleWhere(
-        (k) => k.startsWith('ccpassk:'),
-      );
-      final oldPass = writerMeta.keys.singleWhere(
-        (k) => k.startsWith('ccpass:'),
-      );
-      final rate = writerMeta.keys.singleWhere((k) => k.startsWith('ccrate:'));
-      final variants = <(String, dynamic, String)>[
-        ('last_status_work_at', '2026-02-30T04:00:00Z', 'recoveryHistory'),
-        ('last_status_work_at', '', 'recoveryHistory'),
-        (
-          activationKey.replaceFirst(owner, 'no-uuid'),
-          validActivation,
-          'sharedJournal',
-        ),
-        (
-          activationKey,
-          {...validActivation, 'contributor_fingerprint': 'c' * 32},
-          'sharedJournal',
-        ),
-        (
-          activationKey,
-          {...validActivation, 'since': '2026-10-22T04:00:00Z'},
-          'sharedJournal',
-        ),
-        (receiptKey, {...receipt, 'v': 1.0}, 'sharedReceipt'),
-        (
-          receiptKey,
-          {...receipt, 'effects': effects.reversed.toList()},
-          'sharedReceipt',
-        ),
-        (
-          receiptKey,
-          {
-            ...receipt,
-            'effects': [
-              {...effects.first as Map, 'effect': 'unsupported'},
-            ],
-          },
-          'sharedReceipt',
-        ),
-        (receiptKey, {...receipt, 'operation_id': local}, 'sharedReceipt'),
-        (
-          receiptKey,
-          {
-            ...receipt,
-            'effects': [
-              effects.first,
-              {...effects.last as Map, 'before_dataset': older},
-            ],
-          },
-          'sharedReceipt',
-        ),
-        (
-          'kakao_unlink_asked',
-          {'scope': 'b' * 16, 'at': 2.0},
-          'sharedAccessEvidence',
-        ),
-        ('kakao_unlink_retry_at', '2.0', 'sharedAccessEvidence'),
-        (pointer, '2', 'sharedJournal'),
-        (oldPass, {...writerMeta[oldPass] as Map, 'ver': 3.0}, 'sharedJournal'),
-        (
-          rate,
-          {
-            'rolls': [1.5],
-          },
-          'sharedJournal',
-        ),
-      ];
-      for (final (key, value, readKey) in variants) {
-        final path = await original();
-        await markSameOwner();
-        await writeMeta(path, {...writerMeta, key: value});
-        final result = await android(path);
-        expect(
-          result.reads[readKey],
-          RecoveryIntakeReadStatus.malformed,
-          reason: key,
-        );
-        expect(judge(result), malformed(readKey), reason: key);
-        final boot = await inspectWriters(path);
-        expect(
-          boot.metaAccess.state,
-          BootstrapItemState.malformed,
-          reason: key,
-        );
-        // Reuse the fixture's personal file for the next case.
-        final personal = await databaseFactory.openDatabase(personalPath);
-        await personal.delete('sync_meta');
-        await personal.close();
-      }
-    });
+    final validActivation = (writerMeta[activationKey] as Map)
+        .cast<String, dynamic>();
+    final receipt = (writerMeta[receiptKey] as Map).cast<String, dynamic>();
+    final effects = receipt['effects'] as List;
+    final pointer = writerMeta.keys.singleWhere(
+      (k) => k.startsWith('ccpassk:'),
+    );
+    final oldPass = writerMeta.keys.singleWhere(
+      (k) => k.startsWith('ccpass:'),
+    );
+    final rate = writerMeta.keys.singleWhere((k) => k.startsWith('ccrate:'));
+    final variants = <(String, dynamic, String)>[
+      ('last_status_work_at', '2026-02-30T04:00:00Z', 'recoveryHistory'),
+      ('last_status_work_at', '', 'recoveryHistory'),
+      (
+        activationKey.replaceFirst(owner, 'no-uuid'),
+        validActivation,
+        'sharedJournal',
+      ),
+      (
+        activationKey,
+        {...validActivation, 'contributor_fingerprint': 'c' * 32},
+        'sharedJournal',
+      ),
+      (
+        activationKey,
+        {...validActivation, 'since': '2026-10-22T04:00:00Z'},
+        'sharedJournal',
+      ),
+      (receiptKey, {...receipt, 'v': 1.0}, 'sharedReceipt'),
+      (
+        receiptKey,
+        {...receipt, 'effects': effects.reversed.toList()},
+        'sharedReceipt',
+      ),
+      (
+        receiptKey,
+        {
+          ...receipt,
+          'effects': [
+            {...effects.first as Map, 'effect': 'unsupported'},
+          ],
+        },
+        'sharedReceipt',
+      ),
+      (receiptKey, {...receipt, 'operation_id': local}, 'sharedReceipt'),
+      (
+        receiptKey,
+        {
+          ...receipt,
+          'effects': [
+            effects.first,
+            {...effects.last as Map, 'before_dataset': older},
+          ],
+        },
+        'sharedReceipt',
+      ),
+      (
+        'kakao_unlink_asked',
+        {'scope': 'b' * 16, 'at': 2.0},
+        'sharedAccessEvidence',
+      ),
+      ('kakao_unlink_retry_at', '2.0', 'sharedAccessEvidence'),
+      (pointer, '2', 'sharedJournal'),
+      (oldPass, {...writerMeta[oldPass] as Map, 'ver': 3.0}, 'sharedJournal'),
+      (
+        rate,
+        {
+          'rolls': [1.5],
+        },
+        'sharedJournal',
+      ),
+    ];
+    for (final (index, (key, value, readKey)) in variants.indexed) {
+      test('damaged writer rows remain malformed in all three readers '
+          '${index + 1} ($readKey)', () async {
+        // The runner can report a timeout before the body finishes. Drain this
+        // case before the next setUp replaces the database and mock storage.
+        final finished = Completer<void>();
+        addTearDown(() => finished.future);
+        try {
+          final path = await original();
+          await markSameOwner();
+          await writeMeta(path, {...writerMeta, key: value});
+          final result = await android(path);
+          expect(
+            result.reads[readKey],
+            RecoveryIntakeReadStatus.malformed,
+            reason: key,
+          );
+          expect(judge(result), malformed(readKey), reason: key);
+          final boot = await inspectWriters(path);
+          expect(
+            boot.metaAccess.state,
+            BootstrapItemState.malformed,
+            reason: key,
+          );
+        } finally {
+          finished.complete();
+        }
+      });
+    }
 
     test(
       'same-owner admission rechecks writer rows inside the SQL transaction',
@@ -716,7 +733,7 @@ void main() {
         await writeMeta(path, {receiptKey: writerMeta[receiptKey]});
         final observed = await android(path);
         expect(judge(observed), isA<LegacyAdoptionAccepted>());
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         try {
           await db.transaction((tx) async {
             await tx.update(
@@ -788,7 +805,7 @@ void main() {
             (await inspectWriters(path)).metaAccess.state,
             BootstrapItemState.present,
           );
-          final db = await databaseFactory.openDatabase(path);
+          final db = await openFixtureDatabase(path);
           await db.delete('meta', where: 'key=?', whereArgs: [entry.key]);
           await db.close();
         }
@@ -808,7 +825,7 @@ void main() {
     test('legacy queue distinguishes empty, terminal, pending, and missing scoped ACK', () async {
       final path = await original();
       await markSameOwner();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.execute(writerVectors['challengeDdl'] as String);
       await db.execute(
         'CREATE TABLE v3_client_state(scope TEXT NOT NULL, '
@@ -827,7 +844,7 @@ void main() {
         RecoveryIntakeReadStatus.absent,
       );
 
-      final writerDb = await databaseFactory.openDatabase(path);
+      final writerDb = await openFixtureDatabase(path);
       final challenge = writerVectors['challenge'] as Map;
       final ack = writerVectors['ack'] as Map;
       final request = ack['request_id'];
@@ -861,7 +878,7 @@ void main() {
         BootstrapItemState.present,
       );
 
-      final reopen = await databaseFactory.openDatabase(path);
+      final reopen = await openFixtureDatabase(path);
       await reopen.update(queue, {'state': 'receivedPending'});
       await reopen.close();
       final pending = await android(path);
@@ -871,7 +888,7 @@ void main() {
       );
       expect(judge(pending), isA<LegacyAdoptionRejected>());
 
-      final corrupt = await databaseFactory.openDatabase(path);
+      final corrupt = await openFixtureDatabase(path);
       await corrupt.update('v3_client_state', {'scope': 'f' * 64});
       await corrupt.close();
       expect(judge(await android(path)), malformed('recoveryHistory'));
@@ -884,7 +901,7 @@ void main() {
     test('empty legacy queue requires the writer schema and base tables stay mandatory', () async {
       final path = await original();
       await markSameOwner();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.execute(
         'CREATE TABLE v3_challenge_queue (scope TEXT PRIMARY KEY)',
       );
@@ -895,13 +912,13 @@ void main() {
         BootstrapItemState.malformed,
       );
 
-      final broken = await databaseFactory.openDatabase(path);
+      final broken = await openFixtureDatabase(path);
       await broken.execute('DROP TABLE v3_challenge_queue');
       await broken.execute('DROP TABLE outbox');
       await broken.close();
       expect(judge(await android(path)), malformed('sharedJournal'));
 
-      final noMeta = await databaseFactory.openDatabase(path);
+      final noMeta = await openFixtureDatabase(path);
       await noMeta.execute('DROP TABLE meta');
       await noMeta.close();
       expect(
@@ -948,7 +965,7 @@ void main() {
       await markSameOwner();
       final verified = await android(path);
       expect(judge(verified), isA<LegacyAdoptionAccepted>());
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       try {
         await alter(db);
       } finally {
@@ -1064,7 +1081,7 @@ void main() {
           grant: row['grant'],
         );
         await expectLater(scope(path), refusesScope('legacy_scope_unclassified'));
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         await db.delete('source_journal', where: "blocked_reason='no_active_context'");
         await db.close();
       }
@@ -1173,7 +1190,7 @@ void main() {
       'rotated rows never prove current scope or conflict with its matching pair',
       () async {
         final path = await original();
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         await db.update('meta', {
           'value': jsonEncode([
             {
@@ -1206,14 +1223,14 @@ void main() {
       () async {
         final path = await original();
         FlutterSecureStorage.setMockInitialValues({'community_session_v1': session()});
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         await db.update('context', {
           'contributor_fingerprint': normalContributor(owner), 'dataset_key': dataset,
           'connection_id': 'fixture-connection', 'writer_epoch': 1, 'consent_grant_id': 'grant',
         });
         await db.close();
         expect((await android(path)).sameAndroidOwner, isFalse);
-        final active = await databaseFactory.openDatabase(path);
+        final active = await openFixtureDatabase(path);
         await active.update('context', {'state': 'active'});
         await active.close();
         expect((await android(path)).sameAndroidOwner, isTrue);
@@ -1253,7 +1270,7 @@ void main() {
 
   test('a 197 producer row retains the ordinary OWNER refusal', () async {
     final path = await seedClean();
-    final db = await databaseFactory.openDatabase(path);
+    final db = await openFixtureDatabase(path);
     try {
       await db.insert('meta', {
         'key': 'raw_backfill_unstick',
@@ -1283,7 +1300,7 @@ void main() {
 
   test('Q1: context 행 없음은 trace', () async {
     final path = await seedClean();
-    final db = await databaseFactory.openDatabase(path);
+    final db = await openFixtureDatabase(path);
     await db.delete('context');
     await db.close();
     final intake = await read(path);
@@ -1296,7 +1313,7 @@ void main() {
   test('context 중립 이유 밖의 값은 trace (P2-1a 경계)', () async {
     Future<RecoveryIntakeReadStatus> withReason(String? reason) async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.update(
         'context',
         {'state': 'inactive', 'inactive_reason': reason},
@@ -1321,7 +1338,7 @@ void main() {
 
   test('활성 context·신원 컬럼은 trace', () async {
     final path = await seedClean();
-    final db = await databaseFactory.openDatabase(path);
+    final db = await openFixtureDatabase(path);
     await db.update('context', {
       'state': 'active',
       'connection_id': 'c1',
@@ -1356,7 +1373,7 @@ void main() {
   test('denial 중립 pair여도 revoke·세대·귀속 흔적은 trace (P1)', () async {
     Future<RecoveryIntakeReadStatus> withExtras(Map<String, String> extra) async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.insert('meta', {
         'key': 'access_explicit_denial_v1',
         'value': 'kakao_required',
@@ -1394,7 +1411,7 @@ void main() {
       Object? prefsRev,
     ) async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       if (denial != null) {
         await db.insert('meta', {
           'key': 'access_explicit_denial_v1',
@@ -1479,7 +1496,7 @@ void main() {
       String key,
     ) async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.rawInsert(sql, args);
       await db.close();
       return _read((await read(path)).reads, key);
@@ -1509,7 +1526,7 @@ void main() {
       String? pending,
       String? sharedChange,
     }) async {
-      final pdb = await databaseFactory.openDatabase(personalPath);
+      final pdb = await openFixtureDatabase(personalPath);
       if (phase != null) {
         await pdb.insert('sync_meta', {
           'key': 'official_account_change_phase_v1',
@@ -1525,7 +1542,7 @@ void main() {
       await pdb.close();
       final path = await seedClean();
       if (sharedChange != null) {
-        final db = await databaseFactory.openDatabase(path);
+        final db = await openFixtureDatabase(path);
         await db.insert('meta', {
           'key': 'official_account_change_shared_scope_v1',
           'value': sharedChange,
@@ -1583,7 +1600,7 @@ void main() {
 
   test('base표 소실은 malformed, 파손 파일은 community 전체 unreadable', () async {
     var path = await seedClean();
-    var db = await databaseFactory.openDatabase(path);
+    var db = await openFixtureDatabase(path);
     await db.execute('DROP TABLE outbox');
     await db.close();
     expect(
@@ -1622,7 +1639,7 @@ void main() {
     }
 
     final path = await seedClean();
-    final db = await databaseFactory.openDatabase(path);
+    final db = await openFixtureDatabase(path);
     await db.execute('CREATE TABLE mystery_v275 (a TEXT)');
     await db.close();
     final intake2 = await read(path);
@@ -1662,7 +1679,7 @@ void main() {
     // 비문자열 행은 외래·파손 DB에서만 나오므로 affinity를 풀어 흉내낸다.
     Future<String> looseMetaDb() async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.execute('ALTER TABLE meta RENAME TO meta_old');
       await db.execute('CREATE TABLE meta (key ANY, value ANY)');
       await db.execute('INSERT INTO meta SELECT key, value FROM meta_old');
@@ -1677,7 +1694,7 @@ void main() {
       String readKey,
     ) async {
       final path = await looseMetaDb();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.insert('meta', {'key': key, 'value': value});
       await db.close();
       return _read((await read(path)).reads, readKey);
@@ -1690,7 +1707,7 @@ void main() {
     );
     // 문자열이 아닌 키는 분류 불가 잔여 → malformed.
     var path = await looseMetaDb();
-    var db = await databaseFactory.openDatabase(path);
+    var db = await openFixtureDatabase(path);
     await db.insert('meta', {'key': 123, 'value': 'x'});
     await db.close();
     expect(
@@ -1757,7 +1774,7 @@ void main() {
       List<String> statements,
     ) async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       for (final sql in statements) {
         await db.execute(sql);
       }
@@ -1769,7 +1786,7 @@ void main() {
       String key, {
       String value = 'x',
     }) async {
-      final db = await databaseFactory.openDatabase(personalPath);
+      final db = await openFixtureDatabase(personalPath);
       try {
         await db.execute('ALTER TABLE sync_meta RENAME TO sync_meta_rows');
         await db.insert('sync_meta_rows', {'key': key, 'value': value});
@@ -1785,7 +1802,7 @@ void main() {
 
     test('재현 수단 자체가 no such table이 아닌 실제 오류다', () async {
       final path = await seedClean();
-      final db = await databaseFactory.openDatabase(path);
+      final db = await openFixtureDatabase(path);
       await db.execute('DROP TABLE outbox');
       await db.execute(
         'CREATE VIEW outbox AS SELECT 1 AS event_id WHERE $overflow',
@@ -1928,7 +1945,7 @@ void main() {
     });
 
     test('개인 sync_meta 컬럼 어긋남은 개인 키 모두 unreadable', () async {
-      final db = await databaseFactory.openDatabase(personalPath);
+      final db = await openFixtureDatabase(personalPath);
       try {
         await db.execute('DROP TABLE sync_meta');
         await db.execute('CREATE TABLE sync_meta (zzz TEXT)');

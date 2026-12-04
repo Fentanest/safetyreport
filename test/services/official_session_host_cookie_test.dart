@@ -69,10 +69,15 @@ Map<String, String> get _rsaKey => {
   'RSAExponent': '10001',
 };
 
+const _hostSession = '__Host-JSESSIONID';
+const _legacySession = 'JSESSIONID';
+const _hostRefresh = '__Host-safepeople.refreshToken';
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    StandaloneApiService.resetPacingForTest();
     FlutterSecureStorage.setMockInitialValues({
       AppPrefsKeys.standalonePassword: 'pw-secret',
     });
@@ -90,12 +95,147 @@ void main() {
     StandaloneApiService.httpClientFactoryForTest = null;
   });
 
+  for (final prefix in ['', '__Host-', '__Secure-']) {
+    test('포털 로그인·갱신·조회에 ${prefix.isEmpty ? '기본' : prefix} 이름을 쓴다', () async {
+      const notes = 'safepeople.loginState';
+      const access = 'safepeople.accessToken';
+      const refresh = 'safepeople.refreshToken';
+      final bootstrap = {
+        '${prefix}JSESSIONID': 'rsa-session',
+        '${prefix}WMONID': 'monitor',
+      };
+      Map<String, String> issued(String phase) => {
+        ...bootstrap,
+        '${prefix}JSESSIONID': '$phase-session',
+        '$prefix$access': '$phase-access',
+        '$prefix$refresh': '$phase-refresh',
+        '$prefix$notes': 'Y',
+      };
+      List<Cookie> toCookies(Map<String, String> values) => [
+        for (final e in values.entries) Cookie(e.key, e.value)..maxAge = 600,
+      ];
+      var passwordGrants = 0;
+      var refreshGrants = 0;
+      StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
+        expect(req.uri.host, 'www.safetyreport.go.kr');
+        if (req.uri.path.endsWith('getPublicKey')) {
+          return _Response(200, jsonEncode(_rsaKey), toCookies(bootstrap));
+        }
+        expect(req.uri.path, '/oauth/token');
+        final sent = {for (final c in req.cookies) c.name: c.value};
+        final form = Uri.splitQueryString(req.body.toString());
+        if (form['grant_type'] == 'password') {
+          passwordGrants++;
+          expect(sent, bootstrap);
+          return _Response(200, '{}', toCookies(issued('login')));
+        }
+        expect(form['grant_type'], 'refresh_token');
+        refreshGrants++;
+        expect(sent, issued('login'));
+        return _Response(200, '{}', toCookies(issued('refreshed')));
+      });
+
+      expect(
+        await StandaloneAuthService.login('tester', 'pw-secret'),
+        'login-access',
+      );
+      expect((await StandaloneAuthService.relogin()).token, 'refreshed-access');
+      expect(passwordGrants, 1);
+      expect(refreshGrants, 1);
+      final stored = (await StandaloneAuthService.storedSession())!;
+      expect(stored.cookies, issued('refreshed'));
+      expect(stored.cookieExpiry.keys, unorderedEquals(stored.cookies.keys));
+      expect(stored.sessionCookieLive, isTrue);
+      expect(
+        await StandaloneAuthService.readReauthenticationSession('tester'),
+        isNotNull,
+      );
+
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((req) async {
+            expect(req.url.host, 'www.safetyreport.go.kr');
+            expect(req.url.path, '/api/v1/portal/mypage/mysafereport');
+            expect(req.headers['Authorization'], 'BEARER refreshed-access');
+            expect(
+              req.headers['Cookie']?.split('; '),
+              unorderedEquals(
+                issued('refreshed').entries.map((e) => '${e.key}=${e.value}'),
+              ),
+            );
+            return http.Response('{"result":[],"totalCnt":0}', 200);
+          });
+      expect(
+        await StandaloneApiService.fetchTotalCount(years: {DateTime.now().year}),
+        0,
+      );
+    });
+  }
+
+  test('포털 쿠키 이름은 한 개의 접두사와 정확한 대소문자가 필요하다', () {
+    final cookies = {
+      '__Host-__Secure-JSESSIONID': 'nested',
+      '__host-JSESSIONID': 'lowercase-prefix',
+      '__Host-jsessionid': 'lowercase-name',
+      '__Host-WMONID-extra': 'suffix',
+      '__Secure-unrelated': 'other',
+    };
+    expect(OfficialSession.hasSessionCookie(cookies), isFalse);
+    expect(
+      OfficialSession.mergeCookies({}, [
+        for (final e in cookies.entries) Cookie(e.key, e.value),
+      ]),
+      isEmpty,
+    );
+    final session = OfficialSession(
+      token: 'token',
+      username: 'tester',
+      epoch: '',
+      cookies: cookies,
+      cookieExpiry: {for (final name in cookies.keys) name: 9999999999999},
+    );
+    expect(session.cookieHeader, isEmpty);
+    final restored = OfficialSession.decode(session.encode())!;
+    expect(restored.cookies, isEmpty);
+    expect(restored.cookieExpiry, isEmpty);
+  });
+
+  test('이름 변형이 함께 오면 각각 저장하고 토큰에 우선순위를 적용한다', () {
+    final cookies = {
+      'safepeople.accessToken': 'legacy',
+      '__Secure-safepeople.accessToken': 'secure',
+      '__Host-safepeople.accessToken': 'host',
+    };
+    final received = OfficialSession.mergeCookies({}, [
+      for (final e in cookies.entries) Cookie(e.key, e.value),
+    ]);
+    final session = OfficialSession(
+      token: 'token',
+      username: 'tester',
+      epoch: '',
+      cookies: received,
+    );
+    expect(received, cookies);
+    expect(
+      session.cookieHeader.split('; '),
+      unorderedEquals(cookies.entries.map((e) => '${e.key}=${e.value}')),
+    );
+    expect(OfficialSession.accessTokenFromCookies(received), 'host');
+    final withoutHost = OfficialSession.mergeCookies(received, [
+      Cookie('__Host-safepeople.accessToken', 'deleted')..maxAge = 0,
+    ]);
+    expect(withoutHost, {
+      'safepeople.accessToken': 'legacy',
+      '__Secure-safepeople.accessToken': 'secure',
+    });
+    expect(OfficialSession.accessTokenFromCookies(withoutHost), 'secure');
+  });
+
   test('새 세션 쿠키만 받은 키 응답으로 로그인하고 그 쿠키를 그대로 보낸다', () async {
     final tokenRequests = <_Request>[];
     StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
       if (req.uri.path.endsWith('getPublicKey')) {
         return _Response(200, jsonEncode(_rsaKey), [
-          Cookie(OfficialSession.sessionCookie, 'host-rsa-secret'),
+          Cookie(_hostSession, 'host-rsa-secret'),
           Cookie('WMONID', 'monitor-secret'),
         ]);
       }
@@ -104,7 +244,7 @@ void main() {
       return _Response(
         200,
         jsonEncode({'access_token': 'host-token', 'expires_in': 599}),
-        [Cookie(OfficialSession.sessionCookie, 'host-session-1')],
+        [Cookie(_hostSession, 'host-session-1')],
       );
     });
 
@@ -115,37 +255,29 @@ void main() {
     expect(tokenRequests, hasLength(1));
     expect(
       tokenRequests.single.cookies.map((c) => '${c.name}=${c.value}'),
-      containsAll([
-        '${OfficialSession.sessionCookie}=host-rsa-secret',
-        'WMONID=monitor-secret',
-      ]),
+      containsAll(['$_hostSession=host-rsa-secret', 'WMONID=monitor-secret']),
     );
     expect(
       tokenRequests.single.cookies.map((c) => c.name),
-      isNot(contains(OfficialSession.legacySessionCookie)),
+      isNot(contains(_legacySession)),
     );
 
     final session = (await StandaloneAuthService.storedSession())!;
     expect(session.ready, isTrue);
-    expect(session.cookies[OfficialSession.sessionCookie], 'host-session-1');
-    expect(
-      session.cookieHeader,
-      contains('${OfficialSession.sessionCookie}=host-session-1'),
-    );
+    expect(session.cookies[_hostSession], 'host-session-1');
+    expect(session.cookieHeader, contains('$_hostSession=host-session-1'));
     expect(
       await StandaloneAuthService.readReauthenticationSession('tester'),
       isNotNull,
     );
 
     // 저장된 이름 그대로 상세 조회에도 보낸다.
-    StandaloneApiService.httpClientFactoryForTest = () =>
-        MockClient((req) async {
-          expect(
-            req.headers['Cookie'],
-            contains('${OfficialSession.sessionCookie}=host-session-1'),
-          );
-          return http.Response('{}', 200);
-        });
+    StandaloneApiService.httpClientFactoryForTest = () => MockClient((
+      req,
+    ) async {
+      expect(req.headers['Cookie'], contains('$_hostSession=host-session-1'));
+      return http.Response('{}', 200);
+    });
     expect(
       (await StandaloneApiService.fetchOfficialAttachment(
         Uri.parse('https://www.safetyreport.go.kr/fileDown/synthetic'),
@@ -159,7 +291,7 @@ void main() {
     StandaloneAuthService.httpClientFactoryForTest = () => _Client((req) {
       if (req.uri.path.endsWith('getPublicKey')) {
         return _Response(200, jsonEncode(_rsaKey), [
-          Cookie(OfficialSession.legacySessionCookie, 'legacy-rsa-secret'),
+          Cookie(_legacySession, 'legacy-rsa-secret'),
         ]);
       }
       expect(req.uri.path, '/oauth/token');
@@ -167,7 +299,7 @@ void main() {
       return _Response(
         200,
         jsonEncode({'access_token': 'legacy-token', 'expires_in': 599}),
-        [Cookie(OfficialSession.legacySessionCookie, 'legacy-session-1')],
+        [Cookie(_legacySession, 'legacy-session-1')],
       );
     });
 
@@ -177,14 +309,11 @@ void main() {
     );
     expect(
       tokenRequests.single.cookies.map((c) => '${c.name}=${c.value}'),
-      contains('${OfficialSession.legacySessionCookie}=legacy-rsa-secret'),
+      contains('$_legacySession=legacy-rsa-secret'),
     );
     final session = (await StandaloneAuthService.storedSession())!;
     expect(session.ready, isTrue);
-    expect(
-      session.cookieHeader,
-      contains('${OfficialSession.legacySessionCookie}=legacy-session-1'),
-    );
+    expect(session.cookieHeader, contains('$_legacySession=legacy-session-1'));
     expect(
       await StandaloneAuthService.readReauthenticationSession('tester'),
       isNotNull,
@@ -198,12 +327,9 @@ void main() {
       expiresAt: DateTime.now()
           .add(const Duration(minutes: 1))
           .millisecondsSinceEpoch,
-      cookies: {
-        OfficialSession.sessionCookie: 'host-session-0',
-        OfficialSession.refreshCookie: 'refresh-0',
-      },
+      cookies: {_hostSession: 'host-session-0', _hostRefresh: 'refresh-0'},
       cookieExpiry: {
-        OfficialSession.refreshCookie: DateTime.now()
+        _hostRefresh: DateTime.now()
             .add(const Duration(minutes: 30))
             .millisecondsSinceEpoch,
       },
@@ -222,8 +348,8 @@ void main() {
         200,
         jsonEncode({'access_token': 'refreshed-token', 'expires_in': 599}),
         [
-          Cookie(OfficialSession.sessionCookie, 'host-session-1'),
-          Cookie(OfficialSession.refreshCookie, 'refresh-1')..maxAge = 1800,
+          Cookie(_hostSession, 'host-session-1'),
+          Cookie(_hostRefresh, 'refresh-1')..maxAge = 1800,
         ],
       );
     });
@@ -234,12 +360,12 @@ void main() {
     expect(refreshRequests, hasLength(1));
     expect(
       refreshRequests.single.cookies.map((c) => '${c.name}=${c.value}'),
-      contains('${OfficialSession.sessionCookie}=host-session-0'),
+      contains('$_hostSession=host-session-0'),
     );
     final session = (await StandaloneAuthService.storedSession())!;
     expect(session.ready, isTrue);
     expect(session.sessionCookieLive, isTrue);
-    expect(session.cookies[OfficialSession.sessionCookie], 'host-session-1');
+    expect(session.cookies[_hostSession], 'host-session-1');
     expect(
       await StandaloneAuthService.readReauthenticationSession('tester'),
       isNotNull,
@@ -254,8 +380,8 @@ void main() {
       token: 't',
       username: 'tester',
       epoch: '',
-      cookies: {OfficialSession.sessionCookie: 'expired'},
-      cookieExpiry: {OfficialSession.sessionCookie: past},
+      cookies: {_hostSession: 'expired'},
+      cookieExpiry: {_hostSession: past},
     );
     expect(expired.ready, isTrue);
     expect(expired.sessionCookieLive, isFalse);
@@ -264,7 +390,7 @@ void main() {
         token: 't',
         username: 'tester',
         epoch: '',
-        cookies: {OfficialSession.legacySessionCookie: 'still-here'},
+        cookies: {_legacySession: 'still-here'},
       ).sessionCookieLive,
       isTrue,
     );

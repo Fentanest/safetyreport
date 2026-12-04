@@ -130,17 +130,22 @@ class RebuildEngine {
     if (result.cancelled) {
       throw StateError('paused: ${result.errorMessage ?? 'sync_cancelled'}');
     }
-    if (result.failed &&
-        (!result.listComplete || result.cancelled || result.busy)) {
-      throw StateError(result.errorMessage ?? 'rebuild_sync_failed');
-    }
     final store = _store ?? await CommunityStore.open();
-    final permanent = await store.db.rawQuery(
-      "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='failed_permanent'",
+    final listed = await store.db.rawQuery(
+      'SELECT list_complete, state, last_error FROM rebuild_jobs WHERE run_id=?',
       [runId],
     );
-    final listed = await store.db.rawQuery(
-      'SELECT list_complete FROM rebuild_jobs WHERE run_id=?',
+    final job = listed.singleOrNull;
+    final detailRetriesPaused =
+        job?['state'] == RebuildStates.paused &&
+        job?['last_error'] == rebuildDetailRetryLimitReason;
+    if (result.failed &&
+        (!result.listComplete || result.busy) &&
+        !detailRetriesPaused) {
+      throw StateError(result.errorMessage ?? 'rebuild_sync_failed');
+    }
+    final permanent = await store.db.rawQuery(
+      "SELECT source_report_id FROM rebuild_items WHERE run_id=? AND state='failed_permanent'",
       [runId],
     );
     final fetched = await store.db.rawQuery(
@@ -148,13 +153,14 @@ class RebuildEngine {
       [runId],
     );
     return RebuildRunOutcome(
-      listComplete: listed.isNotEmpty && listed.first['list_complete'] == 1,
+      listComplete: job?['list_complete'] == 1,
       fetched: fetched.single['n'] as int,
       permanentFailures: [
         for (final r in permanent) r['source_report_id'] as String,
       ],
       orphanCount: result.orphans,
       note: 'sync_engine_rebuild',
+      detailRetriesPaused: detailRetriesPaused,
     );
   }
 }
@@ -165,12 +171,14 @@ class RebuildRunOutcome {
   final List<String> permanentFailures;
   final int orphanCount;
   final String? note;
+  final bool detailRetriesPaused;
   const RebuildRunOutcome({
     required this.listComplete,
     required this.fetched,
     required this.permanentFailures,
     required this.orphanCount,
     this.note,
+    this.detailRetriesPaused = false,
   });
 }
 
@@ -384,6 +392,9 @@ class CommunityRebuild extends ChangeNotifier {
   ManifestResult? get manifestFailure =>
       ManifestResult.fromJobError(job?['last_error']);
   bool get waitingForManifest => manifestFailure?.retryable == true;
+  bool get detailRetriesPaused =>
+      state == RebuildStates.paused &&
+      job?['last_error'] == rebuildDetailRetryLimitReason;
 
   String? _notice;
   String? get notice =>
@@ -394,6 +405,7 @@ class CommunityRebuild extends ChangeNotifier {
         null => null,
         'interrupted' => '이전 초기화가 중단됐어요. 저장된 자료부터 이어서 진행할 수 있어요.',
         'user_paused' => '초기화를 일시정지했어요. 가져온 자료는 그대로 남아요.',
+        rebuildDetailRetryLimitReason => rebuildDetailRetryLimitNotice,
         'progress_timeout' => '한동안 진행이 없어 멈췄어요. 연결 상태를 확인한 뒤 이어서 진행해 주세요.',
         'gate_required' ||
         'gate_not_fresh' => '계정이나 공유 연결을 확인하지 못했어요. 연결을 복구한 뒤 이어서 진행해 주세요.',
@@ -1012,6 +1024,10 @@ class CommunityRebuild extends ChangeNotifier {
         await _save({'state': RebuildStates.failed, 'last_error': msg});
       }
       notifyListeners();
+      return;
+    }
+    if (outcome.detailRetriesPaused) {
+      await load();
       return;
     }
     await _finishCollected(outcome);

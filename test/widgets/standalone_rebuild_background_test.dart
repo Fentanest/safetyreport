@@ -310,6 +310,34 @@ void main() {
       return key;
     }
 
+    testWidgets(
+      'detail retry pause shows the continue action without auto-resume',
+      (tester) async {
+        const notice = '신고 내용을 여러 번 가져오지 못해 잠시 멈췄어요. 잠시 뒤 [이어서 진행]을 눌러 주세요.';
+        final rebuild = _MemRebuild(store)
+          ..hasJob = true
+          ..memState = RebuildStates.paused
+          ..memError = 'rebuild_detail_retry_limit'
+          ..memNotice = notice;
+        final runner = newRunner()..adopt(rebuild);
+        addTearDown(runner.dispose);
+        addTearDown(rebuild.dispose);
+        expect(runner.resumeIfDue(), isFalse);
+        await pumpCard(tester, runner);
+        expect(find.text(notice), findsOneWidget);
+        final resume = find.byKey(const Key('rebuildCardResume'));
+        expect(
+          find.descendant(of: resume, matching: find.text('이어서 진행')),
+          findsOneWidget,
+        );
+        await tester.tap(resume);
+        await tester.pump();
+        expect(rebuild.starts, ['resume']);
+        rebuild.finish(RebuildStates.completed);
+        await tester.pump();
+      },
+    );
+
     Future<void> snapshot(WidgetTester tester, GlobalKey key, String name) =>
         tester.runAsync(() async {
           final boundary =

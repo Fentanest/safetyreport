@@ -318,7 +318,7 @@ class StandaloneRebuildRunner extends ChangeNotifier {
 
   /// 앱 시작·게이트 통과 때 이어서 진행할지: 안내를 확인한 뒤 끝나지 않았고, 사용자가 멈추지 않았고, 누락 동의를 기다리지 않을 때.
   static bool shouldAutoResume(CommunityRebuild r) {
-    if (r.isExecuting) return false;
+    if (r.isExecuting || r.detailRetriesPaused) return false;
     final p = RebuildProgress.of(r);
     if (p.done || p.userPaused || p.needsGapConsent) return false;
     return true;

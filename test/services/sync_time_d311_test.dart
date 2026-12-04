@@ -6,9 +6,12 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/capture/rebuild_helpers.dart'
+    show PermanentDetailFailure;
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/rebuild/community_rebuild.dart'
-    show communityRebuildRequiredVersion;
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/rebuild/community_rebuild.dart';
+import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
 import 'package:safetyreport/services/safepeople_adapter.dart'
     show safepeopleSourceApi;
 import 'package:safetyreport/community/sharing/sharing_assembly.dart'
@@ -215,6 +218,9 @@ void main() {
       "앱이 이 신고의 내용을 읽지 못했어요. 설정의 '버그 제보하기'로 알려 주세요.";
   const transient = '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요. (503)';
 
+  const pauseNotice =
+      '신고 내용을 여러 번 가져오지 못해 잠시 멈췄어요. 잠시 뒤 [이어서 진행]을 눌러 주세요.';
+
   Future<String> startRebuildJob() async {
     const runId = 'd316-rebuild-run';
     await store.db.insert('rebuild_jobs', {
@@ -244,6 +250,158 @@ void main() {
     expect(logs, isNot(contains(contains('다음 동기화 때 다시 받아요'))));
     expect(await LocalDbService.getMeta('last_sync'), 'before-rebuild');
   });
+
+  test(
+    'rebuild stops requesting after five consecutive retryable detail failures',
+    () async {
+      final runId = await startRebuildJob();
+      listed = {for (var i = 0; i < 12; i++) 'REPORT-$i': 10};
+      failing = listed.keys.toSet();
+      final diagnostics = <String>[];
+      RuntimeDiagnostics.sink = diagnostics.add;
+      addTearDown(() => RuntimeDiagnostics.sink = null);
+      var photoBackfills = 0;
+      SyncEngine.backfillForTest = () async {
+        photoBackfills++;
+        return const PhotoBackfillResult();
+      };
+
+      final result = await sync(rebuildRunId: runId);
+
+      expect(detailCalls, hasLength(5));
+      expect(result.errors, 5);
+      expect(result.listComplete, isTrue);
+      expect(result.cancelled, isFalse);
+      expect(result.errorMessage, 'rebuild_detail_retry_limit');
+      expect(logs, contains(pauseNotice));
+      final pauseDiagnostic = diagnostics
+          .where((line) => line.contains('"event":"rebuildDetail"'))
+          .single;
+      expect(pauseDiagnostic, contains('"code":"rebuild_detail_retry_limit"'));
+      expect(pauseDiagnostic, isNot(contains('REPORT-')));
+      expect(photoBackfills, 0);
+      final counts = await store.db.rawQuery(
+        'SELECT state, COUNT(*) AS n FROM rebuild_items WHERE run_id=? GROUP BY state',
+        [runId],
+      );
+      expect(
+        counts,
+        unorderedEquals([
+          {'state': 'failed_retryable', 'n': 5},
+          {'state': 'pending', 'n': 7},
+        ]),
+      );
+    },
+  );
+
+  test(
+    'retry limit survives reopening; manual resume keeps successful checkpoints',
+    () async {
+      CommunityRebuild openRebuild() {
+        final rebuild = CommunityRebuild(
+          store: store,
+          localDatasetId: store.localDatasetId,
+          sourceNamespace: () async => 'fixture',
+          gateFresh: () async => true,
+          personalCheck: () async => RebuildPersonalAccess.ready,
+          backup: (_) async =>
+              const RebuildBackupResult(ok: true, ref: 'backup', check: 'ok'),
+          engine: RebuildEngine(
+            store: store,
+            judge: () async => backgroundCaptureJudge(store: store),
+          ),
+        );
+        addTearDown(rebuild.dispose);
+        return rebuild;
+      }
+
+      listed = {for (var i = 0; i < 8; i++) 'REPORT-$i': 10};
+      failing = listed.keys.skip(1).toSet();
+      final rebuild = openRebuild();
+      expect(await rebuild.start(confirmedBy: 'user'), isFalse);
+      final originalRunId = rebuild.job!['run_id'];
+      expect(detailCalls, listed.keys.take(6));
+      expect(rebuild.state, RebuildStates.paused);
+      expect(rebuild.notice, pauseNotice);
+      expect(rebuild.counts()['fetched'], 1);
+
+      final restored = openRebuild();
+      await restored.refresh();
+      final runner = StandaloneRebuildRunner();
+      addTearDown(runner.dispose);
+      runner.adopt(restored);
+      expect(restored.notice, pauseNotice);
+      expect(restored.job!['last_error'], 'rebuild_detail_retry_limit');
+      expect(runner.resumeIfDue(), isFalse);
+      expect(detailCalls, hasLength(6));
+
+      detailCalls.clear();
+      failing.clear();
+      expect(await restored.start(confirmedBy: 'user'), isTrue);
+      expect(restored.job!['run_id'], originalRunId);
+      expect(detailCalls, listed.keys.skip(1));
+      expect(restored.state, RebuildStates.completed);
+    },
+  );
+
+  test(
+    'a single repeatedly failing report still pauses on its fifth attempt',
+    () async {
+      final runId = await startRebuildJob();
+      listed = {'A': 10};
+      failing = {'A'};
+      for (var attempt = 1; attempt < 5; attempt++) {
+        expect(
+          (await sync(rebuildRunId: runId)).errorMessage,
+          'sync_incomplete',
+        );
+      }
+      listed['B'] = 10;
+      expect(
+        (await sync(rebuildRunId: runId)).errorMessage,
+        'rebuild_detail_retry_limit',
+      );
+      expect(detailCalls, ['A']);
+      final items = await store.db.rawQuery(
+        'SELECT state, attempts FROM rebuild_items WHERE run_id=? ORDER BY source_report_id',
+        [runId],
+      );
+      expect(items, [
+        {'state': 'failed_retryable', 'attempts': 5},
+        {'state': 'pending', 'attempts': 0},
+      ]);
+    },
+  );
+
+  test(
+    'successful detail and decoded permanent rejection each break the failure streak',
+    () async {
+      final runId = await startRebuildJob();
+      listed = {for (var i = 0; i < 14; i++) 'REPORT-$i': 10};
+      final ids = listed.keys.toList();
+      failing = listed.keys.toSet()
+        ..remove(ids[4])
+        ..remove(ids[9]);
+      customDetail[ids[9]] = () async =>
+          throw const PermanentDetailFailure('fixture_report_unavailable');
+
+      final result = await sync(rebuildRunId: runId);
+      expect(detailCalls, ids);
+      expect(result.errorMessage, 'sync_incomplete');
+      final counts = await store.db.rawQuery(
+        'SELECT state, COUNT(*) n FROM rebuild_items WHERE run_id=? GROUP BY state',
+        [runId],
+      );
+      expect(
+        counts,
+        unorderedEquals([
+          {'state': 'failed_retryable', 'n': 12},
+          {'state': 'failed_permanent', 'n': 1},
+          {'state': 'fetched', 'n': 1},
+        ]),
+      );
+    },
+  );
 
   test('rebuild with a list page failure: list failure output and time unchanged', () async {
     final runId = await startRebuildJob();

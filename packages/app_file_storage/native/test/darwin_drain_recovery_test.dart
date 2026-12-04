@@ -10,8 +10,21 @@ import 'package:flutter/foundation.dart';
 // Runs with the app's Flutter test harness, not this plugin's standalone deps.
 // ignore: depend_on_referenced_packages
 import 'package:flutter_test/flutter_test.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 
 import 'dart_coordinator_contract.dart' show CoordinatorProbe;
+
+class _BackupPaths extends PathProviderPlatform {
+  _BackupPaths(this.root);
+  final String root;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => root;
+
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -54,6 +67,144 @@ void main() {
           DarwinStoragePlatform.environmentChannel,
           null,
         );
+  });
+
+  Future<({DarwinStoragePlatform platform, String backups})>
+  backupPlatform() async {
+    final temporary = await Directory.systemTemp.createTemp(
+      'rebuild-exchange-',
+    );
+    addTearDown(() => temporary.delete(recursive: true));
+    final root = await temporary.resolveSymbolicLinks();
+    final previousPaths = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = _BackupPaths(root);
+    addTearDown(() => PathProviderPlatform.instance = previousPaths);
+    final ownerName = name.split('.').last;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          DarwinStoragePlatform.environmentChannel,
+          (_) async => {
+            'abi': 1,
+            'owner': ownerName,
+            'protectedDataAvailable': true,
+            'legacyDatabaseRoot': root,
+          },
+        );
+    return (
+      // This host suite lives under native/test and uses the real C coordinator.
+      // ignore: invalid_use_of_visible_for_testing_member
+      platform: DarwinStoragePlatform.forMacHostTest(
+        Platform.environment['IOS_S1_HOST_CORE']!,
+      ),
+      backups: '$root/backups',
+    );
+  }
+
+  test(
+    'backups directory resolves to the second live destination exchange',
+    () async {
+      final (:platform, :backups) = await backupPlatform();
+      await Directory(backups).create();
+      final connection = await platform.invoke('dbConnect', {
+        'path': '$backups/pre-rebuild-connected.db',
+        'role': 'activity',
+      });
+      addTearDown(() => platform.invoke('dbRelease', {'token': connection}));
+      Future<String> resolveBackups() async =>
+          (await platform.invoke('dbResolve', {'path': backups}))['family']
+              as String;
+      expect(await resolveBackups(), backups);
+      for (final run in [1, 2]) {
+        final destination = '$backups/pre-rebuild-run-$run.db';
+        final drain = await platform.invoke('dbDrain', {'path': destination});
+        try {
+          expect(await resolveBackups(), backups);
+          final exchange = await platform.invoke('dbExchange', {
+            'token': drain,
+          });
+          try {
+            expect(await resolveBackups(), destination);
+          } finally {
+            await platform.invoke('dbRelease', {'token': exchange});
+          }
+        } finally {
+          await platform.invoke('dbRelease', {'token': drain});
+        }
+        expect(await resolveBackups(), backups);
+      }
+    },
+  );
+
+  test(
+    'first backup acquires a destination drain before the folder exists',
+    () async {
+      final (:platform, :backups) = await backupPlatform();
+      final drain = await platform.invoke('dbDrain', {
+        'path': '$backups/pre-rebuild-run-1.db',
+      });
+      try {
+        expect(await Directory(backups).exists(), isTrue);
+        expect(await File('$backups/pre-rebuild-run-1.db').exists(), isFalse);
+      } finally {
+        await platform.invoke('dbRelease', {'token': drain});
+      }
+    },
+  );
+
+  test('live backup exchange validates its existing directory', () async {
+    final (:platform, :backups) = await backupPlatform();
+    await Directory(backups).create();
+    final drain = await platform.invoke('dbDrain', {
+      'path': '$backups/pre-rebuild-run-1.db',
+    });
+    try {
+      final exchange = await platform.invoke('dbExchange', {'token': drain});
+      try {
+        expect(
+          await platform.invoke('dbValidateFile', {
+            'path': backups,
+            'token': exchange,
+          }),
+          backups,
+        );
+        final other = '$backups/pre-rebuild-other.db';
+        await expectLater(
+          platform.invoke('dbValidateFile', {'path': other, 'token': exchange}),
+          throwsStateError,
+        );
+        final otherDrain = await platform.invoke('dbDrain', {'path': other});
+        try {
+          final otherExchange = await platform.invoke('dbExchange', {
+            'token': otherDrain,
+          });
+          try {
+            expect(
+              (await platform.invoke('dbResolve', {'path': backups}))['family'],
+              backups,
+            );
+          } finally {
+            await platform.invoke('dbRelease', {'token': otherExchange});
+          }
+        } finally {
+          await platform.invoke('dbRelease', {'token': otherDrain});
+        }
+      } finally {
+        await platform.invoke('dbRelease', {'token': exchange});
+      }
+    } finally {
+      await platform.invoke('dbRelease', {'token': drain});
+    }
+  });
+
+  test('backup admission refuses a symlink in place of the folder', () async {
+    final (:platform, :backups) = await backupPlatform();
+    final other = await Directory('$backups-outside').create();
+    await Link(backups).create(other.path);
+    await expectLater(
+      platform.invoke('dbDrain', {'path': '$backups/pre-rebuild-run-1.db'}),
+      throwsA(isA<Exception>()),
+    );
+    expect(await other.list().toList(), isEmpty);
   });
 
   test(

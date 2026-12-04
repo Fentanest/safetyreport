@@ -1556,7 +1556,7 @@
     "test2": "missing metadata plugin preserves login errors and cleanup"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#e99b3a9dad4d",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#0#cc503e2f6994",
     "disposition": "reviewed_owner",
     "reason": "활성 클라이언트를 해제하고 awaitOfficialIosCleanup으로 종료를 기다린다. iOS 정리 실패가 이미 저장한 원래 실패를 대체하지 않는다.",
     "owner": "StandaloneAuthService._login",
@@ -1566,7 +1566,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#1#468bd8d5135f",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#1#263818511ab4",
     "disposition": "reviewed_owner",
     "reason": "RSA 키 조회 요청의 기한 타이머만 취소한다. 원래 반환이나 예외에는 손대지 않는다.",
     "owner": "StandaloneAuthService._login",
@@ -1576,7 +1576,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#0#468bd8d5135f",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#0#263818511ab4",
     "disposition": "reviewed_owner",
     "reason": "RSA 키 조회 오류의 현재 자격 세대를 확인한다. 공식 iOS 전송 오류와 지원 대기를 다시 던진 뒤에만 다른 오류를 재시도한다.",
     "owner": "StandaloneAuthService._login",
@@ -1586,7 +1586,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#2#571a94e641bc",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#finally#2#fb795bf9823b",
     "disposition": "reviewed_owner",
     "reason": "토큰 POST 요청의 기한 타이머만 취소한다. 원래 반환이나 예외에는 손대지 않는다.",
     "owner": "StandaloneAuthService._login",
@@ -1596,7 +1596,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#1#571a94e641bc",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#1#fb795bf9823b",
     "disposition": "reviewed_owner",
     "reason": "토큰 POST 오류의 현재 자격 세대를 확인한다. 공식 iOS 전송 오류와 지원 대기를 다시 던진 뒤에만 클라이언트를 교체하고 재시도한다.",
     "owner": "StandaloneAuthService._login",
@@ -1606,7 +1606,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#2#e99b3a9dad4d",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#2#cc503e2f6994",
     "disposition": "reviewed_owner",
     "reason": "로그인 거절만 정리 경계의 primary로 기록하고 같은 예외를 다시 던진다. 공식 iOS 실패는 별도의 catch로 전달된다.",
     "owner": "StandaloneAuthService._login",
@@ -1616,7 +1616,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#3#e99b3a9dad4d",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#3#cc503e2f6994",
     "disposition": "reviewed_owner",
     "reason": "일시 로그인 불가만 정리 경계의 primary로 기록하고 같은 예외를 다시 던진다. 공식 iOS 실패는 별도의 catch로 전달된다.",
     "owner": "StandaloneAuthService._login",
@@ -1626,7 +1626,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#4#e99b3a9dad4d",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._login#catch#4#cc503e2f6994",
     "disposition": "reviewed_owner",
     "reason": "공식 iOS 전송 오류와 지원 대기를 primary로 보존하고 그대로 다시 던진다. 나머지 오류만 일반 로그인 불가로 알린다.",
     "owner": "StandaloneAuthService._login",
@@ -1636,7 +1636,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#finally#0#234b1ba522d9",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#finally#0#12f637721dfe",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1646,7 +1646,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#catch#0#234b1ba522d9",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#catch#0#12f637721dfe",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1696,7 +1696,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#reach-catch#0#9cd602f25288",
+    "id": "lib/services/standalone_auth_service.dart#StandaloneAuthService._refreshWithCookie#reach-catch#0#55e41103ef6a",
     "disposition": "reviewed_owner",
     "reason": "RSA/POST/refresh/relogin의 T/P는 같은 종류로 전파, outer cleanup은 primary를 보존. credential tail은 원본 result를 반환하며 drain observer는 원본 _iosDrain을 보존해 다음 로그인/범위 확인이 받는다. keepalive는 account status notice owner. storedSession/portalCookieHeader try는 로컬 보안 저장 읽기뿐.",
     "owner": "StandaloneAuthService._refreshWithCookie",
@@ -1940,7 +1940,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1950,7 +1950,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1960,7 +1960,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#73ced62e2816",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#db337df13836",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1970,7 +1970,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#b04f42493c67",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#29c63fe5d23b",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1980,7 +1980,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -1990,7 +1990,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2000,7 +2000,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#198bf026e98c",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#dea91603c199",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2010,7 +2010,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2020,7 +2020,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2030,7 +2030,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#25d12d0b0d00",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
@@ -2040,9 +2040,9 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#b39243646a61",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#25d12d0b0d00",
     "disposition": "reviewed_owner",
-    "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
+    "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 다시 불러오기에서 반복 실패하면 남은 작업을 보존하고 다음 상세 요청 전에 멈춘다. 로컬 원본 준비/파일 실패와 공식 전송을 구별.",
     "owner": "SyncEngine._run",
     "testFile": "test/services/sync_failure_surface_test.dart",
     "test": "iOS item detail failures retain kinds and continue to the next report",

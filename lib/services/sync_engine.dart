@@ -1140,6 +1140,8 @@ class SyncEngine {
       int done = 0;
       int errors = 0;
       var consecutivePortalForbidden = 0;
+      var consecutiveRebuildDetailFailures = 0;
+      var rebuildDetailRetriesPaused = false;
       final cStore = community.store;
       // 이번 실행에서 캡처한 공유 이벤트 — 10건 단위 '전송' 진행 표시용.
       Future<void> reportProgress() async {
@@ -1236,6 +1238,7 @@ class SyncEngine {
             final eventId = saved.capture?.eventId;
             if (eventId != null) await stage.recordEvent(eventId);
             consecutivePortalForbidden = 0;
+            consecutiveRebuildDetailFailures = 0;
 
             if (done % 10 == 0) {
               _log('$done/$todoCount건 받았어요.');
@@ -1287,13 +1290,17 @@ class SyncEngine {
             final status = errorHttpStatus(e);
             if (status != null) errorStatuses.add(status);
             if (isRebuild && cStore != null) {
-              await _markRebuildItemFailed(
+              final failure = await _markRebuildItemFailed(
                 cStore,
                 rebuildRunId,
                 cNo,
                 _listLabel(item),
                 e,
+                previousConsecutiveFailures: consecutiveRebuildDetailFailures,
+                loginRequired: consecutivePortalForbidden >= 3,
               );
+              consecutiveRebuildDetailFailures = failure.consecutiveFailures;
+              rebuildDetailRetriesPaused = failure.pause;
             }
             // 세 번째 403도 rebuild 항목 실패를 기록한 뒤 로그인 중단으로 넘긴다.
             if (consecutivePortalForbidden >= 3 && !_stopping) {
@@ -1302,11 +1309,19 @@ class SyncEngine {
                 403,
               );
             }
+            if (rebuildDetailRetriesPaused) {
+              RuntimeDiagnostics.emit(
+                RuntimeDiagEvent.rebuildDetail,
+                RuntimeDiagStage.result,
+                code: rebuildDetailRetryLimitReason,
+              );
+              break;
+            }
           }
 
           // 요청 간격은 StandaloneApiService 의 공식 요청 관문이 지킨다(429 실측 기반 자동 조절).
         }
-        if (_stopping) break;
+        if (_stopping || rebuildDetailRetriesPaused) break;
       }
 
       if (portalReasons.isNotEmpty) {
@@ -1316,7 +1331,7 @@ class SyncEngine {
         );
       }
 
-      if (!_stopping) {
+      if (!_stopping && !rebuildDetailRetriesPaused) {
         // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음).
         // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다(이번 실행이 개인만 돌아도
         // 사진 갱신의 공유 여부는 서비스 판정이 정한다).
@@ -1358,6 +1373,8 @@ class SyncEngine {
       // "목록 0페이지를 불러오지 못해…"가 나왔다.
       if (_stopping) {
         _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
+      } else if (rebuildDetailRetriesPaused) {
+        _log(rebuildDetailRetryLimitNotice);
       } else if (listYears != null) {
         // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
       } else if (listPageErrors > 0 || !inventory.listComplete) {
@@ -1366,9 +1383,8 @@ class SyncEngine {
         await _saveSyncTime();
       } else if (isRebuild) {
         // D316: 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
-        // rebuild_items 에 failed_retryable 로 남고, 다시 불러오기를 이어서 진행하면
-        // (앱을 다시 열 때 자동 재개 또는 '이어서 진행') pending·failed_retryable 만 다시 받는다
-        // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks 로 시작하지 않는다.
+        // 다시 불러오기를 이어서 진행하면 pending·failed_retryable만 다시 받는다
+        // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks로 시작하지 않는다.
         _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.');
       } else {
         // D311: 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
@@ -1393,7 +1409,7 @@ class SyncEngine {
       }
 
       final msg = httpStatusMessage(
-        '${_stopping ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
+        '${_stopping || rebuildDetailRetriesPaused ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
         null,
         statuses: errorStatuses,
       );
@@ -1431,6 +1447,8 @@ class SyncEngine {
         httpStatuses: Set.unmodifiable(errorStatuses),
         errorMessage: _stopping
             ? 'sync_cancelled'
+            : rebuildDetailRetriesPaused
+            ? rebuildDetailRetryLimitReason
             : (errors > 0 || !inventory.listComplete || listPageErrors > 0
                   ? 'sync_incomplete'
                   : null),
@@ -2092,33 +2110,61 @@ class SyncEngine {
     });
   }
 
-  static Future<void> _markRebuildItemFailed(
+  static Future<RebuildDetailFailure> _markRebuildItemFailed(
     CommunityStore store,
     String runId,
     String cNo,
     String listLabel,
-    Object error,
-  ) async {
+    Object error, {
+    required int previousConsecutiveFailures,
+    required bool loginRequired,
+  }) async {
     await SyncOperationAdmission.checkOwnership();
-    try {
-      var state = classifyDetailError(error);
-      final rows = await store.db.rawQuery(
+    return store.transaction((tx) async {
+      await SyncOperationAdmission.checkOwnership(executor: tx);
+      final rows = await tx.rawQuery(
         'SELECT attempts FROM rebuild_items WHERE run_id=? AND source_report_id=?',
         [runId, cNo],
       );
-      final attempts =
-          (rows.isEmpty ? 0 : (rows.first['attempts'] as int? ?? 0)) + 1;
-      if (state == 'failed_retryable') {
-        state = nextItemStateAfterFailure(attempts);
-      }
-      await store.db.rawUpdate(
+      if (rows.length != 1) throw StateError('rebuild_item_checkpoint_missing');
+      final attempts = (rows.single['attempts'] as int) + 1;
+      final failure = rebuildDetailFailureAfterAttempt(
+        error,
+        attempts: attempts,
+        previousConsecutiveFailures: previousConsecutiveFailures,
+        loginRequired: loginRequired,
+      );
+      final changed = await tx.rawUpdate(
         'UPDATE rebuild_items SET state=?, attempts=?, last_error=?, '
         "last_list_label=CASE WHEN ?='failed_permanent' THEN ? ELSE last_list_label END "
         'WHERE run_id=? AND source_report_id=?',
-        [state, attempts, '$error', state, listLabel, runId, cNo],
+        [
+          failure.state,
+          attempts,
+          '$error',
+          failure.state,
+          listLabel,
+          runId,
+          cNo,
+        ],
       );
-      await _touchRebuildProgress(store, runId);
-    } catch (_) {}
+      if (changed != 1) throw StateError('rebuild_item_checkpoint_missing');
+      final jobs = await tx.update(
+        'rebuild_jobs',
+        {
+          'updated_at': isoUtc(DateTime.now()),
+          if (failure.pause) ...{
+            'state': RebuildStates.paused,
+            'last_error': rebuildDetailRetryLimitReason,
+          },
+        },
+        where: 'run_id=?',
+        whereArgs: [runId],
+      );
+      if (jobs != 1) throw StateError('rebuild_job_missing');
+      await SyncOperationAdmission.checkOwnership(executor: tx);
+      return failure;
+    });
   }
 
   /// 신규/처리변경 신고 emit:

@@ -24,6 +24,13 @@ part 'darwin_private_files.dart';
 /// Product Darwin dispatch. A missing owner implementation is a capability
 /// failure, never a fallback to Linux locks or to a successful no-op lease.
 final class DarwinStoragePlatform implements StoragePlatform {
+  DarwinStoragePlatform() : _hostLibraryPath = null;
+
+  @visibleForTesting
+  DarwinStoragePlatform.forMacHostTest(this._hostLibraryPath);
+
+  final String? _hostLibraryPath;
+
   static const environmentChannel = MethodChannel(
     'com.fentanest.app_file_storage/darwin',
   );
@@ -181,12 +188,15 @@ final class DarwinStoragePlatform implements StoragePlatform {
 
   Future<Map> _snapshot(_Root root, int owner) async =>
       (await _coordinate(root, owner, 'snapshot', {}))! as Map;
+
+  static const _connectionLockSuffix = '.file-storage-connection.lock';
+
+  String _connectionLock(_Root root, String family) =>
+      p.relative('$family$_connectionLockSuffix', from: root.canonical);
+
   Future<List<Map>> _rows(_Root root, String family, int owner) async {
     final identity = await (await _worker(root)).rootIdentity();
-    final lock = p.relative(
-      '$family.file-storage-connection.lock',
-      from: root.canonical,
-    );
+    final lock = _connectionLock(root, family);
     return ((await _snapshot(root, owner))['rows'] as List)
         .cast<Map>()
         .where(
@@ -202,6 +212,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     _Root root,
     String path, {
     bool missing = false,
+    bool directory = false,
   }) async {
     final io = await _worker(root);
     final relative = p.relative(path, from: root.canonical);
@@ -221,14 +232,35 @@ final class DarwinStoragePlatform implements StoragePlatform {
       }
     }
     try {
-      final h = await io.open(relative, DarwinFileIo.readOnly);
+      final h = await io.open(
+        relative,
+        directory ? DarwinFileIo.directory : DarwinFileIo.readOnly,
+      );
       try {
-        await io.matches(relative, h);
+        if (!directory) await io.matches(relative, h);
       } finally {
         await io.close(h);
       }
     } on DarwinStorageException catch (e) {
       if (!missing || e.errno != 2) rethrow;
+    }
+  }
+
+  Future<void> _prepareBackupDirectory(_Root root, String directory) async {
+    try {
+      await _checkedPath(root, directory, directory: true);
+      return;
+    } on DarwinStorageException catch (error) {
+      if (error.errno != 2) rethrow;
+    }
+    // The per-run lock itself needs this parent. Only this fixed directory is
+    // created before acquiring the exchange; all snapshot files need the lease.
+    final io = await _worker(root);
+    try {
+      await io.mkdir(p.relative(directory, from: root.canonical));
+    } on DarwinStorageException catch (error) {
+      if (error.errno != 17) rethrow; // A concurrent drain created the parent.
+      await _checkedPath(root, directory, directory: true);
     }
   }
 
@@ -497,16 +529,34 @@ final class DarwinStoragePlatform implements StoragePlatform {
     if (method == 'dbOwner') return _ownerName(owner);
     if (method == 'dbIdentity') return identity(arguments['path']! as String);
     if (method == 'dbResolve') {
-      final (_, path) = await _resolve(arguments['path']! as String);
+      final (root, path) = await _resolve(arguments['path']! as String);
       var family = _family(path);
       // `backups/` has no static family. While a rebuild destination is
       // exchanged, its live lease is the only writer of that directory.
       if (family == path && p.basename(path) == 'backups') {
-        final active = _tokens.values
-            .map((e) => e.$2)
+        final identity = await (await _worker(root)).rootIdentity();
+        final active = ((await _snapshot(root, owner))['rows'] as List)
+            .cast<Map>()
+            .where(
+              (row) =>
+                  row['kind'] == 3 &&
+                  row['state'] == 0 &&
+                  row['owner'] == _ownerName(owner) &&
+                  row['rootDevice'] == identity[0] &&
+                  row['rootInode'] == identity[1],
+            )
+            .map((row) => row['path'] as String)
+            .where((lock) => lock.endsWith(_connectionLockSuffix))
+            .map(
+              (lock) => p.join(
+                root.canonical,
+                lock.substring(0, lock.length - _connectionLockSuffix.length),
+              ),
+            )
+            .where((family) => p.dirname(family) == path)
             .where(_isRebuildBackupFamily)
             .toSet();
-        if (active.length == 1 && p.dirname(active.single) == path) {
+        if (active.length == 1) {
           family = active.single;
         }
       }
@@ -590,11 +640,13 @@ final class DarwinStoragePlatform implements StoragePlatform {
           ].any((s) => relative == base + s || relative.startsWith('$base$s.'));
       // A destination backup family owns its folder and its own file/temporaries;
       // another run's backup and the personal DB body are outside that scope.
-      final backup = _isRebuildBackupFamily(scopeFamily);
-      if (!own && !(backup && p.equals(path, p.dirname(scopeFamily)))) {
+      final backupDirectory =
+          _isRebuildBackupFamily(scopeFamily) &&
+          p.equals(path, p.dirname(scopeFamily));
+      if (!own && !backupDirectory) {
         return ownedPermit();
       }
-      await _checkedPath(root, path, missing: true);
+      await _checkedPath(root, path, missing: true, directory: backupDirectory);
       return path;
     }
     if (family.isEmpty && !{'dbReclaimDone'}.contains(method)) {
@@ -602,11 +654,7 @@ final class DarwinStoragePlatform implements StoragePlatform {
     }
     final args = <String, Object?>{
       ...arguments,
-      if (family.isNotEmpty)
-        'lock': p.relative(
-          '$family.file-storage-connection.lock',
-          from: root.canonical,
-        ),
+      if (family.isNotEmpty) 'lock': _connectionLock(root, family),
     };
     if (method == 'dbDetachedOwners') {
       final rows = await _rows(root, family, owner);
@@ -642,6 +690,11 @@ final class DarwinStoragePlatform implements StoragePlatform {
         arguments['role'] != 'activity' &&
         arguments['hostId'] == null) {
       throw UnsupportedError('ios_owner_helper_required');
+    }
+    if (method == 'dbDrain' &&
+        _isRebuildBackupFamily(family) &&
+        p.dirname(p.dirname(family)) == root.canonical) {
+      await _prepareBackupDirectory(root, p.dirname(family));
     }
     final result = await _coordinate(root, owner, method, args);
     if ({
@@ -766,7 +819,11 @@ final class DarwinStoragePlatform implements StoragePlatform {
   Future<DarwinFileIo> _worker(_Root root) async {
     final loading = _workers.putIfAbsent(
       root.canonical,
-      () async => DarwinFileIo.openRoot(root.canonical, owner: await _owner()),
+      () async => DarwinFileIo.openRoot(
+        root.canonical,
+        owner: await _owner(),
+        hostLibraryPath: _hostLibraryPath,
+      ),
     );
     try {
       final io = await loading;

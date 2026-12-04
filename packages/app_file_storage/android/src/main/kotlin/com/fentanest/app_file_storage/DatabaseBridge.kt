@@ -246,14 +246,14 @@ internal object DatabaseBridge {
     private fun rebuildBackupBase(name:String):String? =
         Regex("^(pre-rebuild-.+?\\.db)(?:\\..*|-(?:wal|shm|journal)(?:\\..*)?)?$").matchEntire(name)?.groupValues?.get(1)
     private fun dbRoot(context:Context)=context.getDatabasePath(names.first()).parentFile!!.canonicalFile
-    private fun backupsDir(context:Context)=File(dbRoot(context),"backups").canonicalFile
+    private fun backupsDir(context:Context)=File(dbRoot(context),"backups")
     private fun isBackupFamily(context:Context,file:File)=
         file.parentFile?.canonicalFile==backupsDir(context) && rebuildBackupBase(file.name)!=null
     /** The backup's own coordinator (its lock file lives beside the backup, never at the personal DB root). */
     private fun backupCoordinator(context:Context,file:File):DatabaseCoordinator {
         val backups=backupsDir(context)
         require(file.parentFile?.canonicalFile==backups && rebuildBackupBase(file.name)!=null){"database_backup_scope"}
-        return DatabaseCoordinator(StoragePaths.within(backups,File(file.path+".file-storage-connection.lock")))
+        return DatabaseCoordinator(StoragePaths.within(dbRoot(context),File(file.path+".file-storage-connection.lock")))
     }
     /** `backups/` is a shared directory: it has no static family. While a rebuild destination is exchanged,
      * its live lease is the only writer allowed to create that directory; resolving the directory to the
@@ -273,13 +273,23 @@ internal object DatabaseBridge {
         if(requested.parentFile?.canonicalFile==root && looksManaged) StoragePaths.within(root,requested)
         val file=requested.canonicalFile
         if(file.parentFile==root) return known.firstOrNull { file.name==it || file.name.startsWith("$it.") || file.name in listOf("$it-wal","$it-shm","$it-journal") }?.let { File(root,it) }
-        if(!control && file.parentFile==backupsDir(context)) {
-            val base=rebuildBackupBase(file.name) ?: return null
-            StoragePaths.within(backupsDir(context),requested)
-            return File(backupsDir(context),base)
-        }
-        return null
+        return if (control) null else rebuildBackupFamily(context, requested)
     }
+
+    private fun rebuildBackupFamily(context: Context, requested: File): File? {
+        val root = dbRoot(context)
+        val backups = backupsDir(context)
+        val parent = requested.parentFile ?: return null
+        if (parent.name != "backups" || parent.parentFile?.canonicalFile != root) return null
+        val base = rebuildBackupBase(requested.name) ?: return null
+        StoragePaths.within(root, requested)
+        return File(backups, base)
+    }
+
+    private fun reclaimFamily(context: Context, requested: File): File =
+        family(context, requested.path, control = true)
+            ?: rebuildBackupFamily(context, requested)
+            ?: error("database_scope")
     /** ENGINE-ORPHAN 3.2: a lock-free record lease fencing the original bootstrap I/O body (role activity with the
      * helper's scope reservation). Admission happens BEFORE the record exists; a failure after admission rolls it
      * back exactly. It never opens a file or takes a coordinator range. */
@@ -387,10 +397,10 @@ internal object DatabaseBridge {
                     "txn","activity","cursor" -> {check(t.value is DatabaseCoordinator.Write){"database_tag"};role}
                     else -> error("database_tag")
                 };null}
-            "dbReclaimClaim" -> {val p=family(context,path().path,control=true)?:error("database_scope");claim(p,owner)}
+            "dbReclaimClaim" -> claim(reclaimFamily(context, path()), owner)
             "dbReclaimDone" -> {claimDone(args["claimId"] as String,(args["released"] as Number?)?.toInt() ?: 0);null}
-            "dbReclaimResult" -> {val p=family(context,path().path,control=true)?:error("database_scope");claimResult(p)}
-            "dbReclaimFinish" -> {val p=family(context,path().path,control=true)?:error("database_scope")
+            "dbReclaimResult" -> claimResult(reclaimFamily(context, path()))
+            "dbReclaimFinish" -> {val p=reclaimFamily(context, path())
                 fun ints(k:String)=((args[k] as List<*>?) ?: emptyList<Any>()).map { (it as Number).toInt() }
                 finish(args["claimId"] as String,args["owner"] as String,p,args["hostId"] as String,ints("closedIds"),ints("closedWorkers"),ints("closedReservations"),ints("closedScopes"))}
             "dbExchangeAdopt" -> {val p=family(context,path().path)?:error("database_scope");adopt(args["claimId"] as String,args["owner"] as String,p,owner)}
@@ -455,7 +465,7 @@ internal object DatabaseBridge {
                 }
             }
             "dbOwner" -> owner
-            "dbDetachedOwners" -> {val p=family(context,path().path,control=true)?:error("database_scope");detachedOwners(p)}
+            "dbDetachedOwners" -> detachedOwners(reclaimFamily(context, path()))
             "dbReferencedHosts" -> referencedHosts()
             "dbCheckExclusiveOpen" -> {val t=token();(t.value as DatabaseCoordinator.Exchange).checkFor(t.path)
                 if(!isBackupFamily(context,t.path)) {
