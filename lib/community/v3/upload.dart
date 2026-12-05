@@ -1181,6 +1181,15 @@ class V3Upload {
         if (purpose == 'upload' &&
             headNamespace.isEmpty &&
             binding != null &&
+            // Necessary conditions only. The transaction keeps its original
+            // checks; this gate just avoids opening a write transaction that
+            // can only return false (old binding or a newer head).
+            await _canAttemptReclassifyQuarantinedSupersededReadOnly(
+              id,
+              datasetKey,
+              binding,
+              accountId,
+            ) &&
             await _reclassifyQuarantinedSuperseded(
               id,
               datasetKey,
@@ -1193,34 +1202,58 @@ class V3Upload {
           continue;
         }
       }
-      await fence();
-      await _fenced(
-        () => v3Atomic(state, (tx) async {
-          final marker = await tx.read(entry.key);
-          if (marker == null) return;
-          if (await tx.read('batch:$id') == null) {
-            // I3/I8: orphan legacy markers still supply unresolved membership.
-            // The repair tombstone is authoritative even without an active batch.
-            await quarantineEntry(
-              tx,
-              keyId: id,
-              reason: 'legacy_marker',
-              keepExistingMarker: marker['reason'] == 'ack_batch_mismatch',
-              sourceReportId: marker['source_report_id'] is String
-                  ? marker['source_report_id'] as String
+      // Read before write: this cleanup transaction only deletes
+      // `receipt_due` or rewrites a legacy marker/guard with the same value.
+      // When nothing would change, do not open it.
+      final hasReceiptDue = await v3KeyPresent(state, 'receipt_due:$id');
+      final hasBatch = await v3KeyPresent(state, 'batch:$id');
+      var needsWrite = hasReceiptDue;
+      if (!needsWrite && !hasBatch) {
+        needsWrite =
+            await _quarantineMarkerNeedsRepairReadOnly(id, entry.value) ||
+            await _needsGuardWriteReadOnly(
+              state,
+              id,
+              sourceReportId: entry.value['source_report_id'] is String
+                  ? entry.value['source_report_id'] as String
                   : null,
-              rawSha256: marker['raw_sha256'],
-              supplementSha256: marker['supplement_sha256'],
-              connectionId: marker['connection_id'],
-              consentGrantId: marker['consent_grant_id'],
-              writerEpoch: marker['writer_epoch'],
-              observation: (marker['observation'] as Map?)
-                  ?.cast<String, Object?>(),
+              rawSha256: entry.value['raw_sha256'],
+              supplementSha256: entry.value['supplement_sha256'],
+              connectionId: entry.value['connection_id'],
+              consentGrantId: entry.value['consent_grant_id'],
+              writerEpoch: entry.value['writer_epoch'],
             );
-          }
-          await tx.remove('receipt_due:$id');
-        }),
-      );
+      }
+      if (needsWrite) {
+        await fence();
+        await _fenced(
+          () => v3Atomic(state, (tx) async {
+            final marker = await tx.read(entry.key);
+            if (marker == null) return;
+            if (await tx.read('batch:$id') == null) {
+              // I3/I8: orphan legacy markers still supply unresolved membership.
+              // The repair tombstone is authoritative even without an active batch.
+              await quarantineEntry(
+                tx,
+                keyId: id,
+                reason: 'legacy_marker',
+                keepExistingMarker: marker['reason'] == 'ack_batch_mismatch',
+                sourceReportId: marker['source_report_id'] is String
+                    ? marker['source_report_id'] as String
+                    : null,
+                rawSha256: marker['raw_sha256'],
+                supplementSha256: marker['supplement_sha256'],
+                connectionId: marker['connection_id'],
+                consentGrantId: marker['consent_grant_id'],
+                writerEpoch: marker['writer_epoch'],
+                observation: (marker['observation'] as Map?)
+                    ?.cast<String, Object?>(),
+              );
+            }
+            await tx.remove('receipt_due:$id');
+          }),
+        );
+      }
       countedInactive.add(id);
       result['quarantined'] = result['quarantined']! + 1;
     }
@@ -1287,7 +1320,9 @@ class V3Upload {
       );
       final ev = _singleEvent(body);
       if (decision.kind == 'skip_superseded') {
-        await state.remove('receipt_due:$id');
+        if (await v3KeyPresent(state, 'receipt_due:$id')) {
+          await state.remove('receipt_due:$id');
+        }
         continue;
       }
       if (decision.kind == 'skip') {
@@ -1296,6 +1331,11 @@ class V3Upload {
         }
         // Skip was decided before decoding. Bounded legacy evidence repair is
         // local only, and cannot authorize sending or re-signing.
+        //
+        // Read before write: `_quarantine` only rewrites existing evidence and
+        // settlements here. When every value is already what it would write,
+        // skip both the full `batch:` body read and the write transaction.
+        if (await _inactiveBatchQuarantineIsNoOp(id, observations)) continue;
         final original = await state.read('batch:$id') ?? body;
         final originalAck = await state.read('ack:$id');
         await _quarantine(
@@ -2770,6 +2810,291 @@ class V3Upload {
       await _rememberLateAck(id, ack, body: body, verified: true);
     }
     return changed;
+  }
+
+  /// Read-only necessary conditions for [_reclassifyQuarantinedSuperseded].
+  ///
+  /// The transaction body keeps its original checks unchanged; this gate only
+  /// avoids opening a write transaction that is guaranteed to return false
+  /// (a body bound to an older binding, or a head that already moved on).
+  /// Every condition here is also checked inside the transaction.
+  Future<bool> _canAttemptReclassifyQuarantinedSupersededReadOnly(
+    String id,
+    String dataset,
+    Map<String, Object?> binding,
+    String? owner,
+  ) async {
+    final marker = await state.read('quarantined:$id');
+    final body = await state.read('qbatch:$id');
+    final ack = await state.read('qack:$id');
+    if (marker?['reason'] != 'ack_batch_mismatch' ||
+        body == null ||
+        ack == null ||
+        !v3SupersededAckCandidate(ack) ||
+        body['purpose'] != 'upload' ||
+        inspectV3FrozenBodyReadOnly(
+              id: id,
+              body: body,
+              ack: ack,
+              expectedDataset: dataset,
+              binding: binding,
+              expectedOwner: owner,
+            ).kind !=
+            'finalize') {
+      return false;
+    }
+    final e = _singleEvent(body)!;
+    final source = e['source_report_id'] as String;
+    final head = await state.read('head:$source');
+    if (head != null && (head['event'] as Map?)?['event_id'] != id) {
+      return false;
+    }
+    final observation = await state.read('observation:$id');
+    final raw = (e['raw'] as Map)['sha256'];
+    final supplement = e['supplement_sha256'];
+    if (observation == null ||
+        marker!['request_id'] != body['request_id'] ||
+        marker['ack_request_id'] != ack['request_id'] ||
+        marker['source_report_id'] != source ||
+        marker['raw_sha256'] != raw ||
+        marker['supplement_sha256'] != supplement ||
+        observation['source_report_id'] != source ||
+        observation['raw_sha256'] != raw ||
+        observation['supplement_sha256'] != supplement ||
+        observation['source_revision'] != e['source_revision'] ||
+        v3Hash(marker['observation']) !=
+            v3Hash(compactV3Observation(observation)) ||
+        ['connection_id', 'consent_grant_id', 'writer_epoch'].any(
+          (key) =>
+              marker[key] != body[key] ||
+              (observation['binding'] as Map?)?[key] != body[key],
+        )) {
+      return false;
+    }
+    final active = await state.read('batch:$id');
+    final priorAck = await state.read('ack:$id');
+    if (active != null && v3Hash(active) != v3Hash(body) ||
+        priorAck != null && v3Hash(priorAck) != v3Hash(ack)) {
+      return false;
+    }
+    for (final key in [
+      'superseded',
+      'repair',
+      'renewal',
+      'receipt',
+      'tracking',
+      'binding_recovery',
+    ]) {
+      if (await state.read('$key:$id') != null) return false;
+    }
+    return v3SupersededGuardReleasable(state, id, marker);
+  }
+
+  /// True when [quarantineEntry] would rewrite an orphan marker.
+  ///
+  /// Mirrors persistence.dart's marker repair: only a non-`ack_batch_mismatch`
+  /// marker without `qbatch` is rewritten, and only when the stored value is
+  /// not already the normalized `{...compact, evidence: 'missing'}`.
+  Future<bool> _quarantineMarkerNeedsRepairReadOnly(
+    String id,
+    Map<String, Object?> marker,
+  ) async {
+    if (marker['reason'] == 'ack_batch_mismatch') return false;
+    if (await v3KeyPresent(state, 'qbatch:$id')) return false;
+    return jsonEncode(marker) !=
+        jsonEncode({
+          ...compactV3QuarantineMarker(marker),
+          'evidence': 'missing',
+        });
+  }
+
+  /// True when `quarantineEntry`'s guard block would store a different value.
+  ///
+  /// Inputs are the same six fields the caller passes to `quarantineEntry`
+  /// (marker fields in the quarantine loop, `observation ?? body` in the batch
+  /// loop). The check mirrors persistence.dart's guard block, including the
+  /// v1 (`guard_version != 2`) summary fallback and the repair tombstone.
+  Future<bool> _needsGuardWriteReadOnly(
+    V3State view,
+    String id, {
+    required String? sourceReportId,
+    required Object? rawSha256,
+    required Object? supplementSha256,
+    required Object? connectionId,
+    required Object? consentGrantId,
+    required Object? writerEpoch,
+  }) async {
+    final src = sourceReportId ?? '';
+    if (src.isEmpty ||
+        rawSha256 is! String ||
+        supplementSha256 is! String ||
+        (connectionId != null && connectionId is! String) ||
+        (consentGrantId != null && consentGrantId is! String) ||
+        (writerEpoch != null && writerEpoch is! int)) {
+      return false;
+    }
+    final guardKey = quarantineGuardKey(
+      sourceReportId: src,
+      rawSha256: rawSha256,
+      supplementSha256: supplementSha256,
+      connectionId: connectionId,
+      consentGrantId: consentGrantId,
+      writerEpoch: writerEpoch,
+    );
+    final guard = await view.read(guardKey);
+    final member = await view.read('${v3IntentPrefix(guardKey)}$id');
+    if (await v3KeyPresent(view, 'repair:$id')) {
+      if (guard == null &&
+          (await v3UnresolvedIntents(view, guardKey)).isEmpty) {
+        return false;
+      }
+      // A v2 summary without this id's member is already what the guarded
+      // write stores (the id stays out of the intent set).
+      return !(guard != null && guard['guard_version'] == 2 && member == null);
+    }
+    // A v2 summary with this id's member is rewritten with the same values.
+    return !(guard != null && guard['guard_version'] == 2 && member != null);
+  }
+
+  /// True when the `skip` branch's `_quarantine(..., 'legacy_marker')` would
+  /// write nothing.
+  ///
+  /// Reads only. The full `batch:` body (up to the storage bound) is loaded
+  /// only when a write source still needs it: a missing `qbatch`, a decode
+  /// error that may need marker normalization, guard fields the observation
+  /// does not carry, or a settle target that is only in the event. Unknown or
+  /// different values always fall back to the write path.
+  Future<bool> _inactiveBatchQuarantineIsNoOp(
+    String id,
+    List<V3QueueObservation> observations,
+  ) async {
+    final marker = await state.read('quarantined:$id');
+    if (marker == null) return false;
+    Map<String, Object?>? original;
+    Future<Map<String, Object?>?> loadOriginal() async =>
+        original ??= await state.read('batch:$id');
+    Map<String, Object?>? event;
+    var eventLoaded = false;
+    Future<Map<String, Object?>?> loadEvent() async {
+      if (eventLoaded) return event;
+      eventLoaded = true;
+      final raw = await loadOriginal();
+      if (raw != null) event = _singleEvent(raw);
+      return event;
+    }
+
+    final qbatch = await state.read('qbatch:$id');
+    if (qbatch == null) {
+      final raw = await loadOriginal();
+      if (raw == null || raw['_v3_decode_error'] == null) return false;
+      if (jsonEncode(marker) !=
+          jsonEncode({
+            ...compactV3QuarantineMarker(marker),
+            'evidence': 'in_place',
+            'payload_ref': 'batch:$id',
+          })) {
+        return false;
+      }
+    }
+    final originalAck = await state.read('ack:$id');
+    if (originalAck != null && !await v3KeyPresent(state, 'qack:$id')) {
+      return false;
+    }
+    if (await v3KeyPresent(state, 'receipt_due:$id')) return false;
+
+    final observation = await state.read('observation:$id');
+    // Guard identity: the same `observation ?? body` inputs `_quarantine` uses.
+    String? sourceReportId;
+    Object? rawSha256;
+    Object? supplementSha256;
+    final observationSource = observation?['source_report_id'];
+    if (observationSource is String) {
+      sourceReportId = observationSource;
+    } else {
+      final e = await loadEvent();
+      sourceReportId = e != null && e['event_id'] == id
+          ? e['source_report_id'] as String?
+          : null;
+    }
+    rawSha256 = observation?['raw_sha256'];
+    if (rawSha256 == null) {
+      final e = await loadEvent();
+      rawSha256 = e?['raw'] is Map ? (e!['raw'] as Map)['sha256'] : null;
+    }
+    supplementSha256 = observation?['supplement_sha256'];
+    if (supplementSha256 == null) {
+      final e = await loadEvent();
+      supplementSha256 = e?['supplement_sha256'];
+    }
+    final binding = (observation?['binding'] as Map?)?.cast<String, Object?>();
+    if (['connection_id', 'consent_grant_id', 'writer_epoch'].any(
+      (key) => binding?[key] == null,
+    )) {
+      // `_quarantine` falls back to the stored body for these three fields.
+      await loadOriginal();
+    }
+    Object? guardField(String key) => binding?[key] ?? original?[key];
+
+    if (await _needsGuardWriteReadOnly(
+      state,
+      id,
+      sourceReportId: sourceReportId,
+      rawSha256: rawSha256,
+      supplementSha256: supplementSha256,
+      connectionId: guardField('connection_id'),
+      consentGrantId: guardField('consent_grant_id'),
+      writerEpoch: guardField('writer_epoch'),
+    )) {
+      return false;
+    }
+
+    if (observations.isEmpty) return true;
+    // Settle target: `_quarantine` prefers the observation, else the event.
+    Map<String, Object?>? target;
+    if (observationSource is String) {
+      target = {
+        'source_report_id': observationSource,
+        'raw': {'sha256': observation?['raw_sha256']},
+        'supplement_sha256': observation?['supplement_sha256'],
+      };
+    } else {
+      final e = await loadEvent();
+      if (e != null && e['event_id'] == id) target = e;
+    }
+    if (target == null) return true;
+    final settleTarget = target;
+    for (final item in observations.where((item) => item.matches(settleTarget))) {
+      final link = await state.read(
+        'intent_item:${v3Hash(item.scope)}:${item.itemId}',
+      );
+      if (link?['event_id'] != id ||
+          link?['identity'] != item.identity ||
+          link?['source_id'] != item.sourceId) {
+        continue;
+      }
+      final handoffKey = 'handoff:$id:${v3Hash(item.scope)}:${item.itemId}';
+      final settlementKey = 'settlement:${v3Hash(item.scope)}:${item.itemId}';
+      // settleEvent writes both; compare the exact values it would store.
+      final expectedHandoff = <String, Object?>{
+        ...item.toJson(),
+        'event_id': id,
+        'kind': 'quarantinedDurable',
+        'reference': 'quarantined:$id',
+      };
+      final expectedSettlement = V3Settlement(
+        observation: item,
+        eventId: id,
+        kind: 'quarantinedDurable',
+        reference: 'quarantined:$id',
+      ).toJson();
+      if (jsonEncode(await state.read(handoffKey)) !=
+              jsonEncode(expectedHandoff) ||
+          jsonEncode(await state.read(settlementKey)) !=
+              jsonEncode(expectedSettlement)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   Future<bool> _reclassifyQuarantinedSuperseded(
