@@ -44,7 +44,7 @@ import 'upload_pause.dart';
 import 'update_requirement.dart';
 import 'backfill_progress.dart';
 import 'raw_backfill_runtime.dart';
-import 'package:flutter/foundation.dart' show VoidCallback;
+import 'package:flutter/foundation.dart' show ValueNotifier, VoidCallback;
 
 /// 포그라운드 uploader 용 게이트 어댑터: 새 작업은 60초 이내 재검증(plan §6.1).
 class LiveGateCheck
@@ -182,7 +182,22 @@ class CommunityWiring {
     }
   }
 
-  static CommunityGate? gate;
+  static CommunityGate? _gate;
+
+  /// 시작 때 홈을 먼저 열면 게이트 연결([wire])보다 화면이 먼저 그려질 수 있다.
+  /// 게이트를 처음 읽은 위젯이 null 을 붙잡고 영영 안내를 못 그리는 일이 없도록,
+  /// 설치·교체를 알리는 알림을 함께 둔다(위젯은 [installedGate] 를 듣는다).
+  static final ValueNotifier<CommunityGate?> installedGate = ValueNotifier(
+    null,
+  );
+
+  static CommunityGate? get gate => _gate;
+
+  static set gate(CommunityGate? value) {
+    if (identical(_gate, value)) return;
+    _gate = value;
+    installedGate.value = value;
+  }
 
   /// The exact FLOW-assembled service. No independent selection holder.
   static SharingStatusService? get sharingStatus => SharingScope.service;
