@@ -9,14 +9,17 @@
 //   - the existing reclassify successes and settle/handoff repair paths remain,
 //   - `skip_superseded` and the quarantine loops do no writes, and
 //   - the result counts are unchanged.
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart'
-    show AuthFreshSharingRequired;
+    show AuthFenceWait, AuthFreshSharingRequired;
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/v3/client.dart' show V3Failure;
 import 'package:safetyreport/community/v3/metadata.dart'
     show compactV3QuarantineMarker;
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -75,20 +78,28 @@ class _Tally {
 class _CountingState extends SqlV3State {
   _CountingState(super.db, super.scope);
 
-  int atomics = 0, reads = 0, batchReads = 0, writes = 0, removes = 0;
+  int atomics = 0, reads = 0, batchReads = 0, qbatchReads = 0, writes = 0, removes = 0;
   Duration readCost = Duration.zero, atomicCost = Duration.zero;
   void Function(Duration)? advance;
 
   void resetCounters() {
-    atomics = reads = batchReads = writes = removes = 0;
+    atomics = reads = batchReads = qbatchReads = writes = removes = 0;
   }
 
   @override
   Future<Map<String, Object?>?> read(String key) {
     reads++;
     if (key.startsWith('batch:')) batchReads++;
+    if (key.startsWith('qbatch:')) qbatchReads++;
     advance?.call(readCost);
     return super.read(key);
+  }
+
+  @override
+  Future<bool> keyPresent(String key) {
+    reads++;
+    advance?.call(readCost);
+    return super.keyPresent(key);
   }
 
   @override
@@ -111,6 +122,16 @@ class _CountingState extends SqlV3State {
     removes++;
     advance?.call(atomicCost);
     return super.remove(key);
+  }
+}
+
+class _RetryWriteFailingState extends _CountingState {
+  _RetryWriteFailingState(super.db, super.scope);
+
+  @override
+  Future<void> write(String key, Map<String, Object?> value) async {
+    if (key == 'retry') throw const AuthFenceWait('db_unverified');
+    await super.write(key, value);
   }
 }
 
@@ -329,11 +350,18 @@ void main() {
         batchReads[n] = state.batchReads;
 
         // The whole run wrote nothing: no quarantine rewrite, no guard write,
-        // no receipt_due cleanup, no batch body decode.
+        // no receipt_due cleanup, no batch body decode. The reclassify gate
+        // still reads qbatch for the frozen-body classification (at most one
+        // per quarantine); the batch loop adds none.
         expect(state.atomics, 0, reason: 'N=$n second run opens no v3Atomic');
         expect(_tally.writeTx, 0, reason: 'N=$n second run has no write tx');
         expect(state.writes, 0, reason: 'N=$n second run has no autocommit write');
         expect(state.batchReads, 0, reason: 'N=$n never decodes a batch body');
+        expect(
+          state.qbatchReads,
+          lessThanOrEqualTo(n),
+          reason: 'N=$n batch loop adds no qbatch decode',
+        );
       }
       expect(atomics[128], atomics[16]);
       expect(atomics[128], atomics[0]);
@@ -383,6 +411,83 @@ void main() {
       expect(result['acked'], 1);
       expect(result['yielded_for_fresh_status'], isNull);
       expect(now.difference(windowStart), lessThan(const Duration(seconds: 45)));
+    });
+  });
+
+  group('Q8 catch (writeError) end to end', () {
+    test('a failed retry write keeps both failures and the back-off', () async {
+      final failing = _RetryWriteFailingState(db, 'read-first-catch');
+      await failing.initialize();
+      await failing.write('receipt_due_backfilled', {'v': 1});
+      state = failing;
+
+      final sink = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      final previousEnabled = RuntimeDiagnostics.enabled;
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = sink.add;
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      try {
+        final upload = V3Upload(
+          api: api,
+          state: failing,
+          session: () async => throw const V3Failure(
+            'normal_admission_busy',
+            retryable: true,
+            retryAfter: Duration(seconds: 47),
+          ),
+          sequence: (_) async => 1,
+          sign: (_) async => evidence.der(),
+          current: () async => true,
+          runId: () async => 'catch-run',
+          now: () => now,
+        );
+        await expectLater(
+          upload.run(
+            inputs: [f.input('catch-1')],
+            version: '2.7.6',
+            trigger: 'realtime',
+            datasetKey: 'a' * 64,
+            binding: evidence.binding,
+          ),
+          throwsA(
+            isA<V3StorageWait>()
+                .having((e) => e.code, 'code', 'storage_wait')
+                .having(
+                  (e) => e.original,
+                  'original',
+                  'normal_admission_busy',
+                )
+                .having((e) => e.cause, 'cause', 'db_unverified')
+                .having(
+                  (e) => e.retryAfter,
+                  'retryAfter',
+                  const Duration(seconds: 47),
+                ),
+          ),
+        );
+        final rows = sink
+            .map(
+              (line) => (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+                  .cast<String, Object?>(),
+            )
+            .where((row) => row['event'] == 'uploadStall')
+            .toList();
+        expect(rows, hasLength(1));
+        final row = rows.single;
+        expect(row['phase'], 'v3Execution');
+        expect(row['code'], 'storage_wait');
+        expect(row['error'], 'storage_wait');
+        expect(row['original'], 'normal_admission_busy');
+        expect(row['cause'], 'db_unverified');
+        expect(row['error'], isNot('attestation_exchange'));
+        expect(row.containsKey('original_ref'), isFalse);
+        expect(row.containsKey('cause_ref'), isFalse);
+      } finally {
+        RuntimeDiagnostics.sink = previousSink;
+        RuntimeDiagnostics.enabled = previousEnabled;
+        RuntimeDiagnostics.resetUploadStallsForTest();
+      }
     });
   });
 
@@ -533,76 +638,97 @@ void main() {
       expect(await state.read('qbatch:$id'), isNotNull);
     });
 
-    test('(p) a missing settlement is repaired as quarantinedDurable',
-        () async {
-      state = await freshState('q5p');
-      final body = await seedBody('q5p', fold: true);
-      final e = (body['events'] as List).single as Map;
-      final id = e['event_id'] as String;
-      final ack = supersededAck(body);
-      final observation = (await state.read('observation:$id'))!;
-      await quarantineEntry(
-        state,
-        keyId: id,
-        body: body,
-        cachedAck: ack,
-        reason: 'ack_batch_mismatch',
-        sourceReportId: 'q5p',
-        rawSha256: (e['raw'] as Map)['sha256'],
-        supplementSha256: e['supplement_sha256'],
-        connectionId: body['connection_id'],
-        consentGrantId: body['consent_grant_id'],
-        writerEpoch: body['writer_epoch'],
-        observation: observation,
-      );
-      await state.write('batch:$id', body);
-      final source = e['source_report_id'] as String;
-      final identity = v3Hash({
-        'source_report_id': source,
-        'state': 'ready',
-        'raw_sha256': (e['raw'] as Map)['sha256'],
-        'supplement_sha256': e['supplement_sha256'],
-      });
-      final item = V3QueueObservation(
-        scope: 'q5p-scope',
-        itemId: 'q5p-item',
-        identity: identity,
-        sourceId: source,
-        state: 'ready',
-      );
-      await state.write('intent_item:${v3Hash(item.scope)}:${item.itemId}', {
-        'event_id': id,
-        'identity': identity,
-        'source_id': source,
-        'scope': item.scope,
-        'item_id': item.itemId,
-        'state': 'ready',
-        'source_revision': e['source_revision'],
-      });
+    for (final variant in ['missing', 'different']) {
+      test('(p) a $variant settlement is repaired as quarantinedDurable',
+          () async {
+        state = await freshState('q5p-$variant');
+        final body = await seedBody('q5p-$variant', fold: true);
+        final e = (body['events'] as List).single as Map;
+        final id = e['event_id'] as String;
+        final ack = supersededAck(body);
+        final observation = (await state.read('observation:$id'))!;
+        await quarantineEntry(
+          state,
+          keyId: id,
+          body: body,
+          cachedAck: ack,
+          reason: 'ack_batch_mismatch',
+          sourceReportId: 'q5p-$variant',
+          rawSha256: (e['raw'] as Map)['sha256'],
+          supplementSha256: e['supplement_sha256'],
+          connectionId: body['connection_id'],
+          consentGrantId: body['consent_grant_id'],
+          writerEpoch: body['writer_epoch'],
+          observation: observation,
+        );
+        await state.write('batch:$id', body);
+        final source = e['source_report_id'] as String;
+        final identity = v3Hash({
+          'source_report_id': source,
+          'state': 'ready',
+          'raw_sha256': (e['raw'] as Map)['sha256'],
+          'supplement_sha256': e['supplement_sha256'],
+        });
+        final item = V3QueueObservation(
+          scope: 'q5p-scope',
+          itemId: 'q5p-item',
+          identity: identity,
+          sourceId: source,
+          state: 'ready',
+        );
+        await state.write('intent_item:${v3Hash(item.scope)}:${item.itemId}', {
+          'event_id': id,
+          'identity': identity,
+          'source_id': source,
+          'scope': item.scope,
+          'item_id': item.itemId,
+          'state': 'ready',
+          'source_revision': e['source_revision'],
+        });
+        final handoffKey = 'handoff:$id:${v3Hash(item.scope)}:${item.itemId}';
+        final settlementKey =
+            'settlement:${v3Hash(item.scope)}:${item.itemId}';
+        if (variant == 'different') {
+          // A stale settlement with another kind/reference must not be
+          // treated as "already written".
+          await state.write(handoffKey, {
+            ...item.toJson(),
+            'event_id': id,
+            'kind': 'delivered',
+            'reference': 'batch:$id',
+          });
+          await state.write(
+            settlementKey,
+            V3Settlement(
+              observation: item,
+              eventId: id,
+              kind: 'delivered',
+              reference: 'batch:$id',
+            ).toJson(),
+          );
+        }
 
-      final result = await run(observations: [item]);
-      expect(result['quarantined'], 1);
-      final handoffKey = 'handoff:$id:${v3Hash(item.scope)}:${item.itemId}';
-      final settlementKey =
-          'settlement:${v3Hash(item.scope)}:${item.itemId}';
-      expect(await state.read(handoffKey), {
-        ...item.toJson(),
-        'event_id': id,
-        'kind': 'quarantinedDurable',
-        'reference': 'quarantined:$id',
+        final result = await run(observations: [item]);
+        expect(result['quarantined'], 1);
+        expect(await state.read(handoffKey), {
+          ...item.toJson(),
+          'event_id': id,
+          'kind': 'quarantinedDurable',
+          'reference': 'quarantined:$id',
+        });
+        expect(
+          await state.read(settlementKey),
+          V3Settlement(
+            observation: item,
+            eventId: id,
+            kind: 'quarantinedDurable',
+            reference: 'quarantined:$id',
+          ).toJson(),
+        );
+        // D536: the active copy stays.
+        expect(await state.read('batch:$id'), body);
       });
-      expect(
-        await state.read(settlementKey),
-        V3Settlement(
-          observation: item,
-          eventId: id,
-          kind: 'quarantinedDurable',
-          reference: 'quarantined:$id',
-        ).toJson(),
-      );
-      // D536: the active copy stays.
-      expect(await state.read('batch:$id'), body);
-    });
+    }
 
     test('(q) a repaired legacy orphan needs no write', () async {
       state = await freshState('q5q');

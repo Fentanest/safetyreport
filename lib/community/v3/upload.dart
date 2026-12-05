@@ -2885,7 +2885,7 @@ class V3Upload {
       'tracking',
       'binding_recovery',
     ]) {
-      if (await state.read('$key:$id') != null) return false;
+      if (await v3KeyPresent(state, '$key:$id')) return false;
     }
     return v3SupersededGuardReleasable(state, id, marker);
   }
@@ -2983,8 +2983,7 @@ class V3Upload {
       return event;
     }
 
-    final qbatch = await state.read('qbatch:$id');
-    if (qbatch == null) {
+    if (!await v3KeyPresent(state, 'qbatch:$id')) {
       final raw = await loadOriginal();
       if (raw == null || raw['_v3_decode_error'] == null) return false;
       if (jsonEncode(marker) !=
@@ -2996,8 +2995,8 @@ class V3Upload {
         return false;
       }
     }
-    final originalAck = await state.read('ack:$id');
-    if (originalAck != null && !await v3KeyPresent(state, 'qack:$id')) {
+    if (await v3KeyPresent(state, 'ack:$id') &&
+        !await v3KeyPresent(state, 'qack:$id')) {
       return false;
     }
     if (await v3KeyPresent(state, 'receipt_due:$id')) return false;
