@@ -184,6 +184,35 @@ class NormalObservation {
   @visibleForTesting
   static void Function()? debugOnAlternateWireHash;
 
+  /// Memoizes [_computeAlternateWireHash] for one process. The key is the
+  /// digest of the exact supplement text plus the row's stored supplement
+  /// digest, so any byte or digest change recomputes. This is a pure function
+  /// cache, not stored evidence: a hit is the same calculation for the same
+  /// input, never permission to skip the comparison with the server.
+  static final _wireHashCache = <(String, String), String?>{};
+  static const _wireHashCacheLimit = 16384;
+
+  @visibleForTesting
+  static int? debugWireHashCacheLimitOverride;
+
+  @visibleForTesting
+  static bool debugDisableWireHashCache = false;
+
+  @visibleForTesting
+  static int debugWireHashCacheHits = 0, debugWireHashCacheMisses = 0;
+
+  @visibleForTesting
+  static int get debugWireHashCacheSize => _wireHashCache.length;
+
+  @visibleForTesting
+  static void debugResetAlternateWireHashCache() {
+    _wireHashCache.clear();
+    debugWireHashCacheLimitOverride = null;
+    debugDisableWireHashCache = false;
+    debugWireHashCacheHits = 0;
+    debugWireHashCacheMisses = 0;
+  }
+
   static NormalObservation? tryRead(Map<String, Object?> row) =>
       _tryRead(row, _alternateWireHash);
 
@@ -272,7 +301,30 @@ class NormalObservation {
   );
 
   static String? _alternateWireHash(String encoded, String journalSha) {
+    if (debugDisableWireHashCache) {
+      debugWireHashCacheMisses++;
+      debugOnAlternateWireHash?.call();
+      return _computeAlternateWireHash(encoded, journalSha);
+    }
+    final key = (sha256.convert(utf8.encode(encoded)).toString(), journalSha);
+    if (_wireHashCache.containsKey(key)) {
+      debugWireHashCacheHits++;
+      final value = _wireHashCache.remove(key);
+      _wireHashCache[key] = value;
+      return value;
+    }
+    debugWireHashCacheMisses++;
     debugOnAlternateWireHash?.call();
+    final value = _computeAlternateWireHash(encoded, journalSha);
+    _wireHashCache[key] = value;
+    final limit = debugWireHashCacheLimitOverride ?? _wireHashCacheLimit;
+    while (_wireHashCache.length > limit) {
+      _wireHashCache.remove(_wireHashCache.keys.first);
+    }
+    return value;
+  }
+
+  static String? _computeAlternateWireHash(String encoded, String journalSha) {
     try {
       final supplement = jsonDecode(encoded);
       if (supplement is! Map<String, dynamic>) return null;
@@ -454,8 +506,9 @@ final normalObservationColumns = '''${_observationScalars(_journalRaw)},
 
 /// Read the saved, unblocked and scoped observations of a status page.
 /// Materialize their JSONB once so path projections can reuse the parse.
-/// Check for possible escapes in the full JSON so the supplement is extracted
-/// at most once. A match elsewhere can only trigger redundant hash validation.
+/// A coarse escape check on the full row avoids parsing rows with no escapes;
+/// only the supplement subtree may need the alternate wire form. An escape in
+/// the raw body alone must not fetch or hash the supplement.
 Future<List<Map<String, Object?>>> readNormalObservationsById(
   DatabaseExecutor db,
   ShareUploadScope scope,
@@ -467,7 +520,9 @@ Future<List<Map<String, Object?>>> readNormalObservationsById(
     '''WITH validated AS MATERIALIZED (
       SELECT $_observationMetadata,
         CASE WHEN json_valid(j.raw_event_json) THEN jsonb(j.raw_event_json) END AS valid_raw,
-        CAST(j.raw_event_json AS TEXT) GLOB '*'||char(92)||'[btnfru]*' AS may_need_wire_hash
+        CASE WHEN CAST(j.raw_event_json AS TEXT) GLOB '*'||char(92)||'[btnfru]*'
+          THEN $normalJournalMayNeedWireHash
+          ELSE 0 END AS may_need_wire_hash
       FROM source_journal j WHERE j.event_id IN ($slots)
         AND $normalJournalScope AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
     )

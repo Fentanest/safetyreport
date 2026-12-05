@@ -214,6 +214,7 @@ void main() {
   Completer<void>? holdRaw;
   late Completer<void> rawStarted;
   setUp(() async {
+    NormalObservation.debugResetAlternateWireHashCache();
     f = NormalSourceFixture()
       ..communityFactory = DatabaseStorage.decorateFactory(
         databaseFactoryFfi,
@@ -349,6 +350,7 @@ void main() {
         .setMockMethodCallHandler(AndroidAttestationProvider.channel, null);
     client.close();
     await f.close();
+    NormalObservation.debugResetAlternateWireHashCache();
   });
   V3AppRuntime runtime({
     bool inject = true,
@@ -645,6 +647,9 @@ void main() {
 
       final readings = <int>[];
       late _PanelReadCost cost;
+      // The wire-hash cache is now a requirement, not an optimization detail:
+      // identical (text, digest) inputs must not be re-hashed on repeated panel
+      // reads. setUp resets the cache, so i == 0 is cold and i > 0 is warm.
       for (var i = 0; i < 3; i++) {
         cost = _PanelReadCost();
         final previousHashProbe = NormalObservation.debugOnAlternateWireHash;
@@ -692,9 +697,12 @@ void main() {
         );
         expect(
           cost.hashes,
-          unique ? completed : bodyPages,
+          unique ? (i == 0 ? completed : 0) : (i == 0 ? 1 : 0),
           reason:
-              'alternate hash runs once per distinct supplement on each page',
+              'the alternate hash runs once per distinct supplement on the '
+              'first read; identical (text, digest) inputs are reused by the '
+              'process cache afterwards. Repeated reads must not re-hash; '
+              'see normal_observation_wire_cache_test.dart.',
         );
         expect(
           cost.queries,

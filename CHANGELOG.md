@@ -1,3 +1,9 @@
+## 2026-12-05 — 공유 상태 읽기의 보충 해시 재계산 줄임
+
+- 원인: 상태 읽기의 본문 조회(`normal_observation.dart`의 `readNormalObservationsById`)가 `raw_event_json` 전체에서 이스케이프를 찾아, 보충에 제어문자가 없어도 원문 body의 개행만으로 모든 행의 보충 해시를 계산했다. 또 페이지 안에서만 같은 보충 해시를 재사용해, 같은 프로필을 반복 조회하면 매번 다시 계산했다.
+- 수리: 보충 하위(`json_extract(...,'$.supplement')`)에 제어문자 이스케이프가 있을 때만 본문을 꺼낸다. 원문 어디에도 이스케이프가 없으면 파싱도 하지 않는 coarse prefilter는 유지한다. `NormalObservation`에 `(보충 텍스트 SHA-256, 행의 저장 보충 해시)`를 키로 하는 프로세스 LRU 캐시(16,384항목)를 두어 같은 입력의 순수 함수 결과만 재사용한다. 본문이나 저장 해시가 바뀌면 키가 달라져 지금과 같은 `canonicalJson`·서버형 해시·서버 기록 비교를 다시 한다. 저장값을 믿고 검증을 건너뛰지 않는다. 스키마·저장 형식·복원·계약 변화는 없다.
+- 시험: `normal_observation_wire_trigger_test.dart`(보충 제어문자 5종은 항상 해시, 원문 body 개행만으로는 해시 0, literal 역슬래시는 기존처럼 null), `normal_observation_wire_cache_test.dart`(반복 읽기 0회, 본문/해시/둘 다 변조 시 재계산·보수 판정, LRU 상한, 캐시 끔 대조), `upload_cost_budget_test.dart` R5 기대값 갱신(첫 읽기만 해시, 이후 0 — 캐시가 요구라는 주석). 기존 `normal_supplement_wire_test.dart` 10개는 그대로 통과한다. 사용자에게 보이는 문구 변화는 없다.
+
 ## 2026-12-05 — 강제 종료가 남긴 임대가 자료 주인 변경을 막지 않게 함(이슈 137)
 
 - 원인: 자료 주인 변경 입구(`shared_scope_assessment.dart` `requirePrivateOwnerChangeScope`, 862-866)가 `leases`의 만료 전 행을 소유자 생존과 무관하게 모두 막았다. 다른 곳(`sync_operation_admission.dart:229`, `upload_background.dart:160`, `v3/product_authority.dart:243,351`)은 `CommunityStore.isLeaseOwnerDead`(`LeaseLiveness.judge`)로 죽은 소유자를 넘겨받는데 이 검사만 빠져 있었다. 2.7.7 K20 시험에서 계정 변경 도중 앱을 강제 종료하면 `personal_sync` 임대(5분)가 남아, 다시 시도한 주인 변경이 실제 작업이 없는데도 `owner_change_busy`로 막혔다.
