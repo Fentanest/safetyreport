@@ -306,13 +306,13 @@ class CloudAvailability extends ChangeNotifier {
     await _write((tx) => store.releaseLease('$key:probe', pass.owner, tx));
   }
 
-  /// Responses that must not stop every community request. A 503 wrapping an
-  /// expired device-check nonce is recoverable per session, and a still-running
-  /// verification (`same_request`, one-minute lease) must be re-read inside
-  /// that minute rather than behind the five-minute shared cooldown.
+  /// A still-running verification (`same_request`, one-minute lease) must be
+  /// re-read inside that minute rather than behind the five-minute shared
+  /// cooldown. Any other 503 keeps the shared cooldown: the server sends an
+  /// expired nonce as 409, so a 503 carrying that code is an unexpected shape
+  /// and must stay visible instead of silently skipping the shared wait.
   bool _skipsSharedCooldown(int statusCode, Map? error) {
     if (statusCode != 503 || error == null) return false;
-    if (error['code'] == 'attestation_nonce_expired') return true;
     return error['code'] == 'attestation_unavailable' &&
         error['retry_mode'] == 'same_request';
   }

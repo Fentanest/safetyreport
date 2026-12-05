@@ -271,7 +271,7 @@ void main() {
   }
 
   test(
-    'M2: 방어적 503 nonce 만료는 공용 쿨다운을 걸지 않는다(반환 null)',
+    'M2: 503에 attestation_nonce_expired가 실려 와도 다른 503처럼 공용 쿨다운을 건다',
     () async {
       final clock = DateTime.utc(2026, 12, 6, 12);
       final avail = CloudAvailability(
@@ -280,6 +280,8 @@ void main() {
         now: () => clock,
         random: const FixedRandom(),
       );
+      // 서버는 만료 nonce를 409로만 보낸다. 503에 이 코드가 오면 서버 모양이
+      // 예상과 다르다는 뜻이므로, 공유 전체 대기를 조용히 건너뛰지 않는다.
       final wait = await observe(
         avail,
         503,
@@ -293,10 +295,13 @@ void main() {
           },
         }),
       );
-      expect(wait, isNull);
-      expect(await avail.coolingDown(), isFalse);
-      expect(await avail.consecutiveFailures(), 0);
-      expect(await avail.deadline(), isNull);
+      expect(wait, isNotNull);
+      expect(await avail.coolingDown(), isTrue);
+      expect(await avail.consecutiveFailures(), 1);
+      expect(
+        await avail.deadline(),
+        clock.add(const Duration(seconds: 300)),
+      );
     },
   );
 
