@@ -82,11 +82,37 @@ class NormalProductAuthority {
   bool _ended = false;
   bool _atomicPending = false;
 
-  static V3Failure _admissionBusy() {
+  static V3Failure _admissionBusy({
+    AdmissionRefusalSource source = AdmissionRefusalSource.unknown,
+    AdmissionWorkEntry entry = AdmissionWorkEntry.unknown,
+    bool? shortSql,
+    bool? dead,
+  }) {
     const error = V3Failure('normal_admission_busy', retryable: true);
-    RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.v3Admission,
+      error: error,
+      refusal: source,
+      holderEntry: entry,
+      holderShortSql: shortSql,
+      holderDead: dead,
+    );
     return error;
   }
+
+  static V3Failure _busyFromFacts(SyncAdmissionBusyFacts? facts) =>
+      _admissionBusy(
+        source: facts?.refusal ?? AdmissionRefusalSource.unknown,
+        entry: facts?.entry ?? AdmissionWorkEntry.unknown,
+        shortSql: facts?.shortSql,
+        dead: facts?.dead,
+      );
+
+  static V3Failure _busyFromActiveOwner({
+    AdmissionRefusalSource source = AdmissionRefusalSource.activeOwner,
+  }) => _busyFromFacts(
+    SyncOperationAdmission.diagnosticActiveOwner(source: source),
+  );
 
   static Future<T> _participatingSql<T>(
     SyncSqlParticipation participation,
@@ -115,7 +141,7 @@ class NormalProductAuthority {
     // A caller cannot inherit an ambient collector zone as authority. Only the
     // original opaque SQL participant can join it, without retaining HTTP.
     if (participation == null && SyncOperationAdmission.ownsCurrentSync) {
-      throw _admissionBusy();
+      throw _busyFromActiveOwner(source: AdmissionRefusalSource.sameZoneOwner);
     }
     final bool active;
     try {
@@ -140,12 +166,14 @@ class NormalProductAuthority {
     });
     // Stale participant errors propagate. Never fall back to a new admission.
     final _NormalOperation? acquiredOperation;
+    SyncAdmissionBusyFacts? busyFacts;
     if (participation == null) {
       try {
         acquiredOperation = await SyncOperationAdmission.run<_NormalOperation?>(
           capture,
           null,
           openStore: () async => store,
+          onBusy: (facts) => busyFacts = facts,
         );
       } catch (error) {
         RuntimeDiagnostics.uploadStall(UploadStallPhase.v3Admission, error: error);
@@ -156,7 +184,7 @@ class NormalProductAuthority {
     }
     final operation = acquiredOperation;
     if (operation == null) {
-      throw _admissionBusy();
+      throw _busyFromFacts(busyFacts);
     }
     void requireParticipant() {
       if (participation != null && !participation.isLive) {
@@ -222,9 +250,16 @@ class NormalProductAuthority {
   Future<T> atomic<T>(Future<T> Function(Transaction) action) async {
     AuthCommitFence.requireOutsideSql();
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
-    if (_atomicPending ||
-        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
-      throw _admissionBusy();
+    if (_atomicPending) {
+      throw _admissionBusy(
+        source: AdmissionRefusalSource.concurrentSql,
+        entry: _participation == null
+            ? AdmissionWorkEntry.sharedWork
+            : AdmissionWorkEntry.collection,
+      );
+    }
+    if (_participation == null && SyncOperationAdmission.ownsCurrentSync) {
+      throw _busyFromActiveOwner(source: AdmissionRefusalSource.sameZoneOwner);
     }
     _atomicPending = true;
     debugAtomics++;
@@ -235,13 +270,18 @@ class NormalProductAuthority {
       // renews and releases no lease of its own.
       if (_participation == null) {
         if (SyncOperationAdmission.hasOwner) {
-          throw _admissionBusy();
+          throw _busyFromActiveOwner();
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
             (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
             !store.isLeaseOwnerDead(lease['owner'] as String)) {
-          throw _admissionBusy();
+          throw _busyFromFacts(
+            SyncOperationAdmission.leaseBusyFacts(
+              store,
+              lease['owner'] as String,
+            ),
+          );
         }
       }
       await RuntimeDiagnostics.uploadStep(
@@ -308,15 +348,17 @@ class NormalProductAuthority {
         return result;
       }
 
+      SyncAdmissionBusyFacts? busyFacts;
       final result = _participation == null
           ? await SyncOperationAdmission.run<_Result<T>?>(
               write,
               null,
               openStore: () async => store,
+              onBusy: (facts) => busyFacts = facts,
             )
           : await _participatingSql(_participation, write);
       if (result == null) {
-        throw _admissionBusy();
+        throw _busyFromFacts(busyFacts);
       }
       return result.value;
     } finally {
@@ -334,22 +376,34 @@ class NormalProductAuthority {
   Future<T> verifyRead<T>(Future<T> Function(Transaction tx) read) async {
     AuthCommitFence.requireOutsideSql();
     if (_ended) throw const V3Failure('normal_writer_closed', retryable: true);
-    if (_atomicPending ||
-        (_participation == null && SyncOperationAdmission.ownsCurrentSync)) {
-      throw _admissionBusy();
+    if (_atomicPending) {
+      throw _admissionBusy(
+        source: AdmissionRefusalSource.concurrentSql,
+        entry: _participation == null
+            ? AdmissionWorkEntry.sharedWork
+            : AdmissionWorkEntry.collection,
+      );
+    }
+    if (_participation == null && SyncOperationAdmission.ownsCurrentSync) {
+      throw _busyFromActiveOwner(source: AdmissionRefusalSource.sameZoneOwner);
     }
     _atomicPending = true;
     debugVerifies++;
     try {
       if (_participation == null) {
         if (SyncOperationAdmission.hasOwner) {
-          throw _admissionBusy();
+          throw _busyFromActiveOwner();
         }
         final lease = await store.leaseRow('personal_sync');
         if (lease != null &&
             (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
             !store.isLeaseOwnerDead(lease['owner'] as String)) {
-          throw _admissionBusy();
+          throw _busyFromFacts(
+            SyncOperationAdmission.leaseBusyFacts(
+              store,
+              lease['owner'] as String,
+            ),
+          );
         }
       }
       await RuntimeDiagnostics.uploadStep(

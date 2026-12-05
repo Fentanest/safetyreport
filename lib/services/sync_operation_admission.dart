@@ -8,6 +8,7 @@ import '../community/auth/auth_commit_fence.dart';
 import 'dart:convert';
 import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/lease_liveness.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -24,6 +25,26 @@ class SyncAdmissionDenied implements Exception {
   String toString() => reason == SyncAdmissionReason.ownershipBlocked
       ? ownershipMessage
       : '계정이나 공유 동의를 확인해야 해요. 앱에서 다시 확인해 주세요.';
+}
+
+/// Diagnostic-only description of whoever refused an independent admission.
+/// It carries closed names and a liveness judgement, never the lease owner's
+/// pid, uuid or text.
+class SyncAdmissionBusyFacts {
+  const SyncAdmissionBusyFacts({
+    required this.refusal,
+    this.entry = AdmissionWorkEntry.unknown,
+    this.shortSql,
+    this.dead,
+  });
+
+  final AdmissionRefusalSource refusal;
+  final AdmissionWorkEntry entry;
+  final bool? shortSql;
+
+  /// Existing `CommunityStore.isLeaseOwnerDead` answer. `false` means "not
+  /// judged dead" (alive or unknown) — the existing API does not separate them.
+  final bool? dead;
 }
 
 class _SyncOwner {
@@ -77,6 +98,7 @@ final class SyncSqlParticipation {
     this._generation,
     this._accessRevision,
     this._context,
+    this.diagnosticSequence,
   );
 
   final _SyncOwner _owner;
@@ -84,6 +106,10 @@ final class SyncSqlParticipation {
   final String _generation;
   final String? _accessRevision;
   final Map<String, Object?>? _context;
+
+  /// Short process-local sequence used only to join this permit's diagnostic
+  /// events. It is not an owner, lease or account identifier.
+  final int diagnosticSequence;
 
   /// 원 owner가 살아 있고 봉쇄되지 않았는가(현재 값 기준, 검사는 실행 때 다시 한다).
   bool get isLive =>
@@ -493,8 +519,25 @@ class SyncOperationAdmission {
   }) async {
     final handoff = Stopwatch();
     while (_owner != null) {
-      if (identical(Zone.current[_ownerKey], _owner) ||
-          !await _awaitLocalSql(_owner!, handoff)) {
+      final holder = _owner!;
+      final sameZone = identical(Zone.current[_ownerKey], holder);
+      if (sameZone || !await _awaitLocalSql(holder, handoff)) {
+        try {
+          final facts = _ownerBusyFacts(
+            holder,
+            sameZone
+                ? AdmissionRefusalSource.sameZoneOwner
+                : AdmissionRefusalSource.activeOwner,
+          );
+          RuntimeDiagnostics.admission(
+            facts.refusal,
+            holderEntry: facts.entry,
+            holderShortSql: facts.shortSql,
+            holderDead: facts.dead,
+          );
+        } catch (_) {
+          // Diagnosis cannot change the refusal or its result.
+        }
         return busy;
       }
     }
@@ -580,6 +623,7 @@ class SyncOperationAdmission {
     Future<void> Function()? validateScope,
     void Function()? onProgress,
     bool shortSql = true,
+    void Function(SyncAdmissionBusyFacts)? onBusy,
   }) => _run(
     body,
     busy,
@@ -589,6 +633,7 @@ class SyncOperationAdmission {
     stopRequested: stopRequested,
     validateScope: validateScope,
     onProgress: onProgress,
+    onBusy: onBusy,
   );
 
   /// 개인 수집·저장용 입장. 공유 서버의 명시적 거부(`access_explicit_denial_v1`)는
@@ -602,6 +647,7 @@ class SyncOperationAdmission {
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
+    void Function(SyncAdmissionBusyFacts)? onBusy,
   }) => _run(
     body,
     busy,
@@ -610,6 +656,7 @@ class SyncOperationAdmission {
     stopRequested: stopRequested,
     validateScope: validateScope,
     onProgress: onProgress,
+    onBusy: onBusy,
   );
 
   static Future<T> _run<T>(
@@ -621,14 +668,29 @@ class SyncOperationAdmission {
     bool Function()? stopRequested,
     Future<void> Function()? validateScope,
     void Function()? onProgress,
+    void Function(SyncAdmissionBusyFacts)? onBusy,
   }) async {
+    void reportBusy(SyncAdmissionBusyFacts facts) {
+      try {
+        onBusy?.call(facts);
+      } catch (_) {
+        // Diagnosis cannot change the refusal or its result.
+      }
+    }
+
     final handoff = personalOnly ? Stopwatch() : null;
     while (_owner != null) {
-      if (identical(Zone.current[_ownerKey], _owner)) {
+      final holder = _owner!;
+      if (identical(Zone.current[_ownerKey], holder)) {
         await checkOwnership();
         return body();
       }
-      if (handoff == null || !await _awaitLocalSql(_owner!, handoff)) return busy;
+      if (handoff == null || !await _awaitLocalSql(holder, handoff)) {
+        reportBusy(
+          _ownerBusyFacts(holder, AdmissionRefusalSource.activeOwner),
+        );
+        return busy;
+      }
     }
     final owner = _SyncOwner(shortSql: shortSql)
       ..validateScope = validateScope
@@ -676,7 +738,10 @@ class SyncOperationAdmission {
           owner.context = await ownedStore.activeContext(tx);
         },
       );
-      if (!acquired) return busy;
+      if (!acquired) {
+        reportBusy(await _leaseBusyFacts(ownedStore));
+        return busy;
+      }
       heartbeat = Timer.periodic(const Duration(minutes: 1), (_) async {
         try {
           if (!await ownedStore.renewLease(
@@ -741,7 +806,79 @@ class SyncOperationAdmission {
       owner.generation,
       owner.accessRevision,
       owner.context == null ? null : Map.of(owner.context!),
+      ++_participationSequence,
     );
+  }
+
+  static int _participationSequence = 0;
+
+  /// 진단 전용. 발급이 거절된 이유를 기존 판정 조건 그대로 돌려준다.
+  static ParticipationIssueRefusal? participationIssueRefusal() {
+    final owner = Zone.current[_ownerKey] as _SyncOwner?;
+    if (owner == null) return ParticipationIssueRefusal.noOwner;
+    if (!identical(_owner, owner)) {
+      return ParticipationIssueRefusal.replacedOwner;
+    }
+    if (owner.lost) return ParticipationIssueRefusal.endedOwner;
+    if (owner.sealed) return ParticipationIssueRefusal.sealedOwner;
+    if (!owner.collectionZone) return ParticipationIssueRefusal.notCollector;
+    if (owner.store == null) {
+      return ParticipationIssueRefusal.storeUnavailable;
+    }
+    return null;
+  }
+
+  /// 진단 전용. 현재 소유자의 종류·모드·생존만 돌려준다(식별값 없음).
+  static SyncAdmissionBusyFacts? diagnosticActiveOwner({
+    AdmissionRefusalSource source = AdmissionRefusalSource.activeOwner,
+  }) {
+    final owner = _owner;
+    return owner == null ? null : _ownerBusyFacts(owner, source);
+  }
+
+  static SyncAdmissionBusyFacts _ownerBusyFacts(
+    _SyncOwner owner,
+    AdmissionRefusalSource source,
+  ) => SyncAdmissionBusyFacts(
+    refusal: source,
+    entry: !owner.collectionZone
+        ? AdmissionWorkEntry.accountChange
+        : owner.personalOnly
+        ? AdmissionWorkEntry.collection
+        : AdmissionWorkEntry.sharedWork,
+    shortSql: owner.shortSql,
+  );
+
+  /// 진단 전용. 공용 SQLite 임대 행의 기존 값으로 상대를 설명한다.
+  static SyncAdmissionBusyFacts leaseBusyFacts(
+    CommunityStore store,
+    String leaseOwner,
+  ) => SyncAdmissionBusyFacts(
+    refusal: AdmissionRefusalSource.personalSyncLease,
+    entry: AdmissionWorkEntry.unknown,
+    shortSql: leaseOwner.endsWith('-sql'),
+    dead: store.isLeaseOwnerDead(leaseOwner),
+  );
+
+  /// 진단 전용. 임대 획득 실패 뒤의 상대를 읽는다(실패 경로에서만 읽는다).
+  static Future<SyncAdmissionBusyFacts> _leaseBusyFacts(
+    CommunityStore store,
+  ) async {
+    try {
+      final holder = (await store.leaseRow('personal_sync'))?['owner'];
+      if (holder is! String) {
+        return const SyncAdmissionBusyFacts(
+          refusal: AdmissionRefusalSource.unknown,
+          entry: AdmissionWorkEntry.unknown,
+        );
+      }
+      return leaseBusyFacts(store, holder);
+    } catch (_) {
+      return const SyncAdmissionBusyFacts(
+        refusal: AdmissionRefusalSource.unknown,
+        entry: AdmissionWorkEntry.unknown,
+      );
+    }
   }
 
   /// 참가권의 원 scope가 현재와 같은지 확인한다(공유 쓰기이므로 엄격 — 공유 전용

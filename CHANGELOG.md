@@ -1,3 +1,9 @@
+## 2026-12-05 — 전송 입장 경합과 수집 참가권을 진단에 남김(이슈 89)
+
+- 동작 변경 없음(계측만). `normal_admission_busy`가 나온 `SR_U2` `uploadStall` 줄에 거절 원천(`refusal`: 같은 zone 소유자·이 프로세스의 다른 소유자·공용 SQLite `personal_sync` 임대·같은 writer의 동시 SQL)과 상대의 기존 값(`holder_entry`: 개인 수집·공유 작업·주인 변경, `holder_short_sql`, `holder_dead`)을 덧붙인다. 주인 변경 입장(`runAccountChange`)의 같은 거절은 새 `admission` 사건으로 남긴다.
+- 수집 SQL 참가권의 일생을 새 `participation` 사건으로 남긴다. 발급(`sync_engine.dart` `withCollectionUploadPump`)·전달·소비·종료·버림(`upload_controller.dart`)을 짧은 순번(`permit`)으로 잇는다. 임대 소유자의 pid·uuid·계정·토큰 같은 식별값은 남기지 않는다.
+- 기존 값으로 가릴 수 없는 부분은 추정하지 않고 `unknown`으로 둔다. 공용 SQLite 임대 행에는 작업 종류가 없어 `holder_entry`가 `unknown`이고, `holder_dead`는 기존 `CommunityStore.isLeaseOwnerDead` 답 그대로라 `false`는 alive와 unknown을 구분하지 않는다. 다시 불러오기·알림 수집·일반 전송의 세부 구분 값도 기존에 없어 `sharedWork`로만 남는다.
+
 ## 2026-12-05 — 강제 종료가 남긴 임대가 자료 주인 변경을 막지 않게 함(이슈 137)
 
 - 원인: 자료 주인 변경 입구(`shared_scope_assessment.dart` `requirePrivateOwnerChangeScope`, 862-866)가 `leases`의 만료 전 행을 소유자 생존과 무관하게 모두 막았다. 다른 곳(`sync_operation_admission.dart:229`, `upload_background.dart:160`, `v3/product_authority.dart:243,351`)은 `CommunityStore.isLeaseOwnerDead`(`LeaseLiveness.judge`)로 죽은 소유자를 넘겨받는데 이 검사만 빠져 있었다. 2.7.7 K20 시험에서 계정 변경 도중 앱을 강제 종료하면 `personal_sync` 임대(5분)가 남아, 다시 시도한 주인 변경이 실제 작업이 없는데도 `owner_change_busy`로 막혔다.

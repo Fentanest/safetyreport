@@ -686,6 +686,14 @@ class SyncEngine {
     required LocalCaptureJudge sharing,
   }) async {
     final participation = SyncOperationAdmission.issueSqlParticipation();
+    RuntimeDiagnostics.participation(
+      ParticipationStage.issued,
+      permit: participation?.diagnosticSequence,
+      granted: participation != null,
+      refusal: participation == null
+          ? SyncOperationAdmission.participationIssueRefusal()
+          : null,
+    );
     if (await _hasSharingDraft(sharing)) {
       await CommunityUploadHooks.prepareCollectionUploadPump?.call();
     }
