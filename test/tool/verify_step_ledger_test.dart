@@ -303,11 +303,15 @@ run_step last true
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
+    expect(_row(r.stdout as String, 'middle'), isNot(contains(':incomplete')),
+        reason: 'a dump that finished all of its collection is not marked incomplete');
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
     expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
     final d = dumps();
     expect(d, isNotEmpty);
     final first = d.first.path;
+    expect(File('$first/complete.txt').existsSync(), isTrue);
+    expect(File('$first/incomplete.txt').existsSync(), isFalse);
     expect(File('$first/open-tests.txt').readAsStringSync(), contains('test/fake/stuck_test.dart: stuck case'));
     for (final f in ['load.txt', 'at.txt', 'last.txt', 'watched-file.txt']) {
       expect(File('$first/$f').existsSync(), isTrue, reason: f);
@@ -341,8 +345,7 @@ mkdir -p "$VERIFY_STALL_DIR"
 fifo="${_tmpPath}/pipe"
 mkfifo "$fifo"
 # The writer opens the fifo and never writes, so the dump's `tail -n 40` blocks reading it: the dump is still
-# running when the step ends and cannot finish on its own. Killing the writer closes the pipe, the orphaned tail
-# exits, and no writer/reader is left behind.
+# running when the step ends and cannot finish on its own.
 sleep 300 > "$fifo" &
 writer_pid=$!
 wait_for_dump() {
@@ -353,8 +356,14 @@ wait_for_dump() {
   done
   return 1
 }
+# The dump's `tail` while it is alive. pgrep -f on the unique fifo path is read-only; [t] keeps this command
+# from matching itself. The writer's redirection is not in its command line, so only the tail can match.
+stray_tails() {
+  if pgrep -f -- "[t]ail -n 40 $fifo" > /dev/null; then echo 1; else echo 0; fi
+}
 run_step first true
 run_step_watched middle "$fifo" wait_for_dump
+echo "stray_fifo_users=$(stray_tails)"
 kill "$writer_pid" 2>/dev/null || true
 wait "$writer_pid" 2>/dev/null || true
 run_step last true
@@ -365,12 +374,18 @@ run_step last true
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), contains('PASS'), reason: 'the dump never changes PASS/FAIL');
+    // verify_stall_stop stopped the watcher and the collectors it had started: the blocked tail is gone before
+    // the test closes the writer. Without that cleanup it is orphaned here.
+    expect(r.stdout, contains('stray_fifo_users=0'), reason: '${r.stdout}');
     final d = dumps();
     expect(d, hasLength(1), reason: 'the watcher had started exactly one dump');
+    final dir = d.single.path;
     // The folder was created before the stop; it must be in the step row even though the dump was cut off
-    // before its collection finished (CI 47516946602 left this folder unlisted).
-    expect(_row(r.stdout as String, 'middle'), contains('STALL_DUMPED(${d.single.path})'),
-        reason: 'a created dump folder must stay in the step row when the watcher is stopped mid-dump');
+    // before its collection finished (CI 47516946602 left this folder unlisted), and it must say it is partial.
+    expect(_row(r.stdout as String, 'middle'), contains('STALL_DUMPED($dir:incomplete)'),
+        reason: 'a cut-off dump must stay in the step row and be marked incomplete');
+    expect(File('$dir/incomplete.txt').existsSync(), isTrue, reason: 'the folder says why it is partial');
+    expect(File('$dir/complete.txt').existsSync(), isFalse);
     expect(_row(r.stdout as String, 'last'), contains('PASS'));
   });
 
