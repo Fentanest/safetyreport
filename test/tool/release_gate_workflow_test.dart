@@ -254,7 +254,11 @@ void main() {
       contains("inputs.alpha_to_internal && ' prod-server' || ''"),
     );
     expect(upload, contains('whatsNewDirectory: whatsnew'));
-    expect(_jobLines(workflow, 'build-aab').join('\n'), isNot(contains('alpha_to_internal')));
+    // build-aab does not pick a track; its only alpha_to_internal reference is the allow-list gate.
+    final build = _jobLines(workflow, 'build-aab').join('\n');
+    expect(build, isNot(contains('track:')));
+    expect(RegExp('alpha_to_internal').allMatches(build), hasLength(1));
+    expect(build, contains("if: inputs.profile == 'alpha' && inputs.alpha_to_internal"));
   });
 
   test('alpha-to-internal rejects preview and staging before build or artifact recovery', () {
@@ -444,10 +448,18 @@ for (const badInput of [
 
     expect(job('next-version-code'), contains('    needs: [verify, validate-verify-reuse]'));
     expect(_jobCondition(job('next-version-code')), '!cancelled() && $main && $approved');
-    expect(job('build-aab'), contains('    needs: [verify, validate-verify-reuse, next-version-code]'));
+    expect(job('check-integrity-allowlist'), contains('    needs: next-version-code'));
+    expect(
+      _jobCondition(job('check-integrity-allowlist')),
+      "!cancelled() && $main && needs.next-version-code.result == 'success'",
+    );
+    expect(
+      job('build-aab'),
+      contains('    needs: [verify, validate-verify-reuse, next-version-code, check-integrity-allowlist]'),
+    );
     expect(
       _jobCondition(job('build-aab')),
-      "!cancelled() && $main && needs.next-version-code.result == 'success' && $approved",
+      "!cancelled() && $main && needs.next-version-code.result == 'success' && needs.check-integrity-allowlist.result == 'success' && $approved",
     );
     expect(job('play-production'), contains('    needs: build-aab'));
     expect(_jobCondition(job('play-production')), '!cancelled() && $main && $build');

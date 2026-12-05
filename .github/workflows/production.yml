@@ -10,6 +10,8 @@ name: Production Release (build + Play production + release notes)
 #   verify             재사용할 verify 실행을 검증하거나 verify.yml 검사를 실행한다.
 #   next-version-code  Play 에 이미 올라간 최대 versionCode + 1(build-apk.yml 의 같은 job 과 동일한 방식 — 의도적 중복,
 #                      재사용 워크플로로 묶지 않았다. 두 파일이 완전히 독립적으로 검증 가능하게 둔다).
+#   check-integrity-allowlist  올릴 versionCode 가 206 Edge 함수에 실제로 로드된 PLAY_INTEGRITY_VERSION_CODES 에
+#                      있는지 검사한다. 없거나 입력이 비면 빌드·업로드 전에 실패한다(이슈 155, 2026-12-05).
 #   build-aab          self-hosted 러너에서 AAB 만 빌드(SKIP_APK_BUILD=1). versionName=입력 version,
 #                      versionCode=next-version-code 값을 ANDROID_VERSION_NAME/ANDROID_VERSION_CODE 로 전달한다.
 #                      VERSION 파일은 아직 건드리지 않는다(finalize 가 마지막에 갱신한다).
@@ -40,6 +42,13 @@ on:
         description: 'Play 업로드 후 바로 심사 제출. 끄면 Play Console 게시 개요에서 직접 제출한다.'
         type: boolean
         default: true
+      integrity_loaded_version_codes:
+        description: >-
+          206에 실제로 로드된 허용 목록. 먼저 206에서
+          `docker exec supabase-edge-functions printenv PLAY_INTEGRITY_VERSION_CODES`
+          를 실행해 출력을 그대로 붙여넣는다. 올릴 versionCode가 없으면 빌드·업로드 전에 실패한다.
+        type: string
+        required: true
 
 # build-apk.yml(alpha) 과 같은 group — 두 워크플로가 동시에 같은 '최대 versionCode' 를 읽고 같은 번호로
 # 올리지 않도록 직렬화한다(취소 없이 대기). group 은 브랜치와 무관한 고정값이다(2026-10-16): 예전
@@ -206,14 +215,42 @@ jobs:
         PY
 
   # ────────────────────────────────────────────────────────────────
+  # 출시 전 기기 확인 허용 버전 검사(이슈 155). 206 Edge 함수에 실제로 로드된 목록에 이번 versionCode가 없으면
+  # AAB 빌드 전에 멈춘다. 입력이 비었거나 형식이 틀려도 통과시키지 않는다. 206 변경은 출시 때 사용자 승인 뒤에 한다.
+  # ────────────────────────────────────────────────────────────────
+  check-integrity-allowlist:
+    needs: next-version-code
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          needs.next-version-code.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v6
+      with:
+        ref: ${{ github.sha }}
+        persist-credentials: false
+    - name: Check the loaded Play Integrity allow list
+      env:
+        VERSION_CODE: ${{ needs.next-version-code.outputs.version_code }}
+        LOADED_VERSION_CODES: ${{ inputs.integrity_loaded_version_codes }}
+      run: |
+        python3 tool/check_integrity_allowlist.py \
+          --version-code "$VERSION_CODE" \
+          --allowlist "$LOADED_VERSION_CODES"
+
+  # ────────────────────────────────────────────────────────────────
   # AAB 만 빌드한다(APK 없음, build-apk.yml 의 build-aab 와 같은 방식). versionName 은 VERSION 파일이 아니라
   # 입력 version 을 쓴다(ANDROID_VERSION_NAME) — VERSION 파일은 finalize 가 마지막에 갱신한다.
   # ────────────────────────────────────────────────────────────────
   build-aab:
-    needs: [verify, validate-verify-reuse, next-version-code]
+    needs: [verify, validate-verify-reuse, next-version-code, check-integrity-allowlist]
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
           needs.next-version-code.result == 'success' &&
+          needs.check-integrity-allowlist.result == 'success' &&
           (needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success') }}
     runs-on: [self-hosted, Linux, X64, "234"]
     permissions:
