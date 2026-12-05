@@ -24,6 +24,12 @@
 #                                    it stays stalled, at most 3 times. It never kills anything (a SIGQUIT to the tester
 #                                    loses the evidence and ends it with -3) and never changes the step's exit code or
 #                                    PASS/FAIL; the table only adds STALL_DUMPED(<folder>) next to that step.
+#                                    The folder is recorded in that row as soon as it is created, so a watcher stopped
+#                                    while it is still collecting still leaves STALL_DUMPED and the table matches disk.
+#                                    A dump that was cut off before its last collection step has no complete.txt; the
+#                                    row then says STALL_DUMPED(<folder>:incomplete) and the folder gets incomplete.txt.
+#                                    Stopping the watcher also stops the collectors it started (by its own PID
+#                                    lineage), so no python3/tail/ps/jstack child outlives the step.
 
 verify_step_names=()
 declare -A verify_step_result=()
@@ -196,6 +202,10 @@ verify_stall_dump() {
   local name=$1 file=$2 owner=$3 n=$4 d
   d="${VERIFY_STALL_DIR:-$verify_steps_root/.agent-runs/verify-stalls}/$name-$(date +%Y%m%d-%H%M%S)-$n"
   mkdir -p "$d" || return 0
+  # Record the folder before collecting (collection takes seconds). verify_stall_stop kills this watcher the
+  # moment the step ends; a kill during collection used to leave the folder on disk with no STALL_DUMPED row
+  # (CI 47516946602: stalls/middle-...-1 existed, the middle row had no mark), so the table and disk disagreed.
+  echo "$d" >> "$verify_stall_marks"
   cat /proc/loadavg > "$d/load.txt" 2>/dev/null
   date > "$d/at.txt"
   echo "$file" > "$d/watched-file.txt"
@@ -221,7 +231,9 @@ verify_stall_dump() {
       if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-gradle-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-gradle-$j.txt"; fi
     done
   fi
-  echo "$d" >> "$verify_stall_marks"
+  # Last line of a finished dump. verify_stall_stop marks the folder and the row incomplete when this is absent,
+  # i.e. when the step ended while the dump was still collecting.
+  : > "$d/complete.txt"
 }
 
 verify_stall_watch() {
@@ -245,17 +257,53 @@ verify_stall_watch() {
   done
 }
 
-verify_stall_stop() {
-  # Stops the watcher of the step that just ended and records STALL_DUMPED(folders) if it wrote any.
-  local name=$1
-  [[ -n "$verify_watch_pid" ]] || return 0
-  kill "$verify_watch_pid" 2>/dev/null || true
+verify_stall_kill_watcher() {
+  # Stops the watcher and every process it started, by PID lineage only (never pkill -f/killall: other agents and
+  # CI lanes share this PC). The watcher is frozen first so it cannot start a new collector while the list is
+  # taken; then watcher and descendants get TERM together. The step's own processes run under verify ($owner),
+  # not under the watcher, so this only stops evidence collectors. Returns only after they are gone.
+  local pid=$1 kids p alive i
+  kill -STOP "$pid" 2>/dev/null || true
+  kids=$(verify_stall_descendants "$pid")
+  kill -TERM "$pid" $kids 2>/dev/null || true
+  kill -CONT "$pid" $kids 2>/dev/null || true
   # Its own status (143 after the kill) is not the step's. Without `|| true`, `set -e` ended verify here with 143
   # and the EXIT trap printed a FAIL row for a step that had passed.
-  wait "$verify_watch_pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+  for ((i = 0; i < 20; i++)); do
+    alive=0
+    for p in $kids; do
+      if kill -0 "$p" 2>/dev/null; then alive=1; break; fi
+    done
+    (( alive )) || return 0
+    sleep 0.05
+  done
+  # A collector that ignored TERM must still not outlive the step.
+  kill -KILL $kids 2>/dev/null || true
+  return 0
+}
+
+verify_stall_stop() {
+  # Stops the watcher of the step that just ended and records STALL_DUMPED(folders) if it wrote any. A folder
+  # without complete.txt was cut off mid-collection: it gets incomplete.txt and `:incomplete` in the row, so a
+  # half dump never looks like a finished one.
+  local name=$1
+  [[ -n "$verify_watch_pid" ]] || return 0
+  verify_stall_kill_watcher "$verify_watch_pid"
   verify_watch_pid=""
   if [[ -s "$verify_stall_marks" ]]; then
-    verify_step_stall[$name]="STALL_DUMPED($(paste -sd, "$verify_stall_marks"))"
+    local line folders=() joined
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      if [[ -e "$line/complete.txt" ]]; then
+        folders+=("$line")
+      else
+        echo "the step ended while this dump was still collecting" > "$line/incomplete.txt" 2>/dev/null || true
+        folders+=("$line:incomplete")
+      fi
+    done < "$verify_stall_marks"
+    joined=$(IFS=,; echo "${folders[*]}")
+    verify_step_stall[$name]="STALL_DUMPED($joined)"
   fi
   rm -f -- "$verify_stall_marks"
 }
