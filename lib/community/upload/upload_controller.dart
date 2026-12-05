@@ -226,29 +226,41 @@ class CommunityUploadController {
       // Capture the sharing service before the lease read: a rewire during the
       // await must still be visible to the identity checks below.
       final sharing = _sharing;
-      // A live upload lease means another isolate (WorkManager) or another
-      // pending run owns the sender. Do not spend this wake on readiness,
-      // manifest or HTTP: defer briefly and let the owner continue. The lease
-      // reader returns null for an expired or proven-dead owner.
+      // Only a selected, server-queryable sharing scope may touch the store or
+      // the gate. In particular, an unselected wire/wake must stay I/O-free:
+      // read the local selection first, and skip the lease/store probe when it
+      // is false. The normal readiness path then returns denied before any
+      // schedule/gate decision, as it did before this lease check existed.
+      // When no lease reader is wired (unit tests/older callers), keep the
+      // original synchronous path with no extra await.
       final leaseReader = _activeLeaseUntil;
-      final leaseUntil = leaseReader == null ? null : await leaseReader();
-      if (leaseUntil != null && leaseUntil.isAfter(_now())) {
-        RuntimeDiagnostics.uploadStall(
-          UploadStallPhase.preflight,
-          code: 'busy_other_run',
-        );
-        RuntimeDiagnostics.uploadRunResult(
-          'busy_other_run',
-          errorCode: 'busy_other_run',
-          phase: UploadStallPhase.preflight,
-        );
-        if (stopGeneration == _stopGeneration &&
-            _pending == null &&
-            _build != null) {
-          final due = _now().add(busyRetryDelay);
-          _armWake(due, busyRetryDelay, 'recovery');
+      if (leaseReader != null) {
+        final mayQuery = sharing != null && await sharing.mayQueryServer();
+        if (mayQuery) {
+          // A live upload lease means another isolate (WorkManager) or another
+          // pending run owns the sender. Do not spend this wake on readiness,
+          // manifest or HTTP: defer briefly and let the owner continue. The
+          // lease reader returns null for an expired or proven-dead owner.
+          final leaseUntil = await leaseReader();
+          if (leaseUntil != null && leaseUntil.isAfter(_now())) {
+            RuntimeDiagnostics.uploadStall(
+              UploadStallPhase.preflight,
+              code: 'busy_other_run',
+            );
+            RuntimeDiagnostics.uploadRunResult(
+              'busy_other_run',
+              errorCode: 'busy_other_run',
+              phase: UploadStallPhase.preflight,
+            );
+            if (stopGeneration == _stopGeneration &&
+                _pending == null &&
+                _build != null) {
+              final due = _now().add(busyRetryDelay);
+              _armWake(due, busyRetryDelay, 'recovery');
+            }
+            return;
+          }
         }
-        return;
       }
       final decision = await _checkReadiness();
       if (stopGeneration != _stopGeneration) return;
