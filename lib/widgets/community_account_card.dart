@@ -21,6 +21,31 @@ import 'sr_snack_bar.dart';
 final communityAuthNavigatorKey = GlobalKey<NavigatorState>();
 final communityAuthMessengerKey = GlobalKey<ScaffoldMessengerState>();
 
+/// 커뮤니티 공유 카드의 상태 안내 문구. null 이면 그릴 문구가 없다.
+///
+/// 같은 상태를 지도·대시보드의 [WriterReconnectNotice] 도 보여 준다. 그 안내가 같은
+/// 카드 안(아래 공유 섹션)에 이미 있으면 같은 문장을 두 번 적지 않는다.
+String? deviceSharingGuidance(
+  GateState sharing, {
+  required bool checking,
+  bool writerNoticeInCard = false,
+}) {
+  if (checking) {
+    return '확인이 끝나면 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요.';
+  }
+  return switch (sharing.state) {
+    'sharing_startup_unavailable' => '이 휴대폰의 공유 준비를 마치지 못했어요.',
+    sharingRepairRequiredState => sharingRepairGuidance,
+    'writer_superseded' => writerNoticeInCard
+        ? null
+        : WriterReconnectNotice.message,
+    'writer_conflict' => writerNoticeInCard
+        ? null
+        : WriterReconnectNotice.conflictMessage,
+    _ => '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요. 공유하지 않아도 앱을 계속 쓸 수 있어요.',
+  };
+}
+
 /// 설정 > Standalone "커뮤니티 계정" 카드.
 class CommunityAccountCard extends StatefulWidget {
   final CommunityAuthService? service;
@@ -77,6 +102,14 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
               gate: widget.gate,
               builder: (context, sharing) {
                 final checking = deviceSharingChecking(sharing);
+                // 아래 공유 섹션이 같은 안내(버튼 포함)를 그리면 문장을 두 번 적지 않는다.
+                final guidance = deviceSharingGuidance(
+                  sharing,
+                  checking: checking,
+                  writerNoticeInCard:
+                      widget.accountClient != null &&
+                      widget.gate?.canEnter == true,
+                );
                 final guidanceStyle = TextStyle(
                   color: muted,
                   fontSize: 12.5,
@@ -113,19 +146,8 @@ class _CommunityAccountCardState extends State<CommunityAccountCard> {
                           '이 휴대폰의 공유 상태를 확인하고 있어요.',
                           style: guidanceStyle,
                         ),
-                      Text(
-                        checking
-                            ? '확인이 끝나면 지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요.'
-                            : sharing.state == 'sharing_startup_unavailable'
-                            ? '이 휴대폰의 공유 준비를 마치지 못했어요.'
-                            : sharing.state == sharingRepairRequiredState
-                            ? sharingRepairGuidance
-                            : sharing.state == 'writer_superseded' ||
-                                  sharing.state == 'writer_conflict'
-                            ? '다른 휴대폰에서 공유하고 있어요. 이 휴대폰에서 보내려면 지도 탭에서 공유를 연결해 주세요.'
-                            : '지도 탭의 "지도에 자료 공유하기"에서 공유를 시작할 수 있어요. 공유하지 않아도 앱을 계속 쓸 수 있어요.',
-                        style: guidanceStyle,
-                      ),
+                      if (guidance != null)
+                        Text(guidance, style: guidanceStyle),
                       if (sharing.state == sharingRepairRequiredState)
                         TextButton(
                           onPressed: () => SharingSetupScreen.open(context),

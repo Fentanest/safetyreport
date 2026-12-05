@@ -155,8 +155,17 @@ class _WriterReconnectNoticeState extends State<WriterReconnectNotice> {
 
   @override
   Widget build(BuildContext context) {
-    final gate = widget.gate ?? CommunityWiring.gate;
-    if (gate == null) return const SizedBox.shrink();
+    final injected = widget.gate;
+    if (injected != null) return _buildFor(injected);
+    // 시작 때 홈이 게이트 연결보다 먼저 그려져도, 게이트가 붙는 순간 다시 그린다.
+    return ValueListenableBuilder<CommunityGate?>(
+      valueListenable: CommunityWiring.installedGate,
+      builder: (context, gate, _) =>
+          gate == null ? const SizedBox.shrink() : _buildFor(gate),
+    );
+  }
+
+  Widget _buildFor(CommunityGate gate) {
     return ListenableBuilder(
       listenable: gate,
       builder: (context, _) {
