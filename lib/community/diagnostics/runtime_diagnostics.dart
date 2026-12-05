@@ -16,8 +16,10 @@ import 'package:flutter/services.dart'
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../../services/file_storage.dart' show DatabaseStorageBusy;
-import '../creation_scope_record.dart' show CreationScopeException;
+import '../creation_scope_record.dart'
+    show CreationScopeException, CreationScopeFailure;
 import '../attestation/handshake.dart' show AttestationExchangeFailure;
+import '../v3/client.dart' show V3Failure;
 import '../auth/auth_commit_fence.dart'
     show AuthFenceWait, AuthFreshSharingRequired, AuthStorageWait;
 import '../campaign/control/control_channel.dart' show ControlError;
@@ -1047,6 +1049,35 @@ class RuntimeDiagnostics {
     'manifest_server_error',
     'manifest_network',
     'manifest_invalid_response',
+    // A failed retry-write is a storage wait, not an attestation exchange.
+    // Keeping it in the stall vocabulary stops it from being logged as
+    // `unexpected`/`attestation_exchange`.
+    'storage_wait',
+    'normal_writer_closed',
+    'cloud_cooldown',
+  };
+  /// Closed outputs of [_uploadError]/[_error], plus every allowlisted code.
+  ///
+  /// Used only for the `original`/`cause` detail fields on an upload stall
+  /// record. It is never used to widen `_codes`, so the setup-notice vocabulary
+  /// (`knownShareStartCode`) stays unchanged.
+  static final _uploadDetailCodes = <String>{
+    ..._stallCodes,
+    'timeout',
+    'socket',
+    'http',
+    'sqlite_busy',
+    'auth_fence_wait',
+    'v3_failure',
+    'attestation_exchange',
+    'sqlite',
+    'platform',
+    'missing_plugin',
+    'state',
+    'argument',
+    'format',
+    'other',
+    for (final code in CreationScopeFailure.values) 'creation_scope_${code.name}',
   };
   static final _stallPhases = UploadStallPhase.values
       .map((p) => p.name)
@@ -1322,6 +1353,8 @@ class RuntimeDiagnostics {
     UploadStallPhase phase, {
     String? code,
     Object? error,
+    String? originalCode,
+    String? causeCode,
     String? manifestLeaseStage,
     int? manifestPagesRead,
     AdmissionRefusalSource? refusal,
@@ -1349,6 +1382,8 @@ class RuntimeDiagnostics {
       phase: phase.name,
       code: reason,
       error: error,
+      originalCode: originalCode,
+      causeCode: causeCode,
       manifestLeaseStage: stage,
       manifestPagesRead: manifestPagesRead,
       refusal: refusal,
@@ -1445,9 +1480,24 @@ class RuntimeDiagnostics {
     HttpException() => 'http',
     DatabaseStorageBusy() => 'sqlite_busy',
     AuthFenceWait() => 'auth_fence_wait',
+    // V3Failure extends AttestationExchangeFailure for retry semantics, but it
+    // is not a Play Integrity exchange failure. Classify it before the base so
+    // a storage/queue failure is never reported as `attestation_exchange`.
+    V3Failure(:final code) when _stallCodes.contains(code) => code,
+    V3Failure() => 'v3_failure',
+    AttestationExchangeFailure(:final code) when _stallCodes.contains(code) =>
+      code,
     AttestationExchangeFailure() => 'attestation_exchange',
     _ => _error(error),
   };
+
+  /// Closed, sanitized reason for an upload failure.
+  ///
+  /// A code already in the stall vocabulary is preserved; otherwise the same
+  /// closed classifier used for run summaries applies. Dynamic strings never
+  /// enter the record.
+  static String uploadErrorCode(Object error) =>
+      _closedErrorCode(error) ?? _uploadError(error);
 
   /// All dynamic strings are either exact allowlist members or SHA-256 refs.
   /// No map/payload or error.toString() can enter the emitted record.
@@ -1478,6 +1528,8 @@ class RuntimeDiagnostics {
     ControlCapacitySnapshot? capacity,
     int? failureMask,
     Object? error,
+    String? originalCode,
+    String? causeCode,
     ReconfirmationAccessMismatch? reconfirmationAccessMismatch,
     String? manifestLeaseStage,
     int? manifestPagesRead,
@@ -1534,6 +1586,20 @@ class RuntimeDiagnostics {
         'event': event.name,
         'stage': stage == RuntimeDiagStage.tBegin ? 'T_begin' : stage.name,
       };
+      if (event == RuntimeDiagEvent.uploadStall) {
+        // Detail fields keep the closed vocabulary and never create `_ref`
+        // keys: an unknown value becomes 'other'.
+        if (originalCode != null) {
+          record['original'] = _uploadDetailCodes.contains(originalCode)
+              ? originalCode
+              : 'other';
+        }
+        if (causeCode != null) {
+          record['cause'] = _uploadDetailCodes.contains(causeCode)
+              ? causeCode
+              : 'other';
+        }
+      }
       if (capacity != null) record['control_capacity'] = capacity.toJson();
       if (failureMask != null) record['failure_mask'] = failureMask;
       if (event == RuntimeDiagEvent.reconfirmation &&

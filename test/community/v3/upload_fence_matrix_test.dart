@@ -349,7 +349,7 @@ void main() {
       'upload-lease-lost': 'V3Failure:context_mismatch',
       // busy (V3Failure normal_admission_busy, retryable) becomes storage_wait
       // because V3Upload.run then records 'retry' and that write is refused by
-      // the same collector lease; its catch maps it (upload.dart:570-580).
+      // the same collector lease; its catch maps it (upload.dart:711-728).
       'collector-running': 'V3Failure:storage_wait',
     },
     'participating': {
@@ -373,7 +373,7 @@ void main() {
       'ownership-hold': 'SyncAdmissionDenied:ownershipBlocked',
       'sharing-off': 'V3Failure:sharing_not_allowed',
       'upload-lease-lost': 'V3Failure:context_mismatch',
-      // same mapping as collector-running (upload.dart:570-580)
+      // same mapping as collector-running (upload.dart:711-728)
       'collector-starts': 'V3Failure:storage_wait',
     },
     'participating': {

@@ -4,7 +4,11 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart' show AuthFenceWait;
+import 'package:safetyreport/community/attestation/handshake.dart'
+    show AttestationExchangeFailure;
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/v3/client.dart' show V3Failure;
+import 'package:safetyreport/community/v3/persistence.dart' show V3StorageWait;
 
 class _Poison implements Exception {
   @override
@@ -474,4 +478,136 @@ void main() {
       expect(lines.single, isNot(contains('raw-sensitive')));
     },
   );
+
+  group('Q8 storage wait diagnostics', () {
+    test('a storage wait keeps the original failure, cause and back-off', () {
+      const wait = V3StorageWait(
+        original: 'normal_admission_busy',
+        cause: 'db_unverified',
+        retryAfter: Duration(seconds: 47),
+      );
+      expect(wait.code, 'storage_wait');
+      expect(wait.retryable, isTrue);
+      expect(wait.original, 'normal_admission_busy');
+      expect(wait.cause, 'db_unverified');
+      expect(wait.retryAfter, const Duration(seconds: 47));
+      expect(RuntimeDiagnostics.uploadErrorCode(wait), 'storage_wait');
+      const defaultWait = V3StorageWait();
+      expect(defaultWait.retryAfter, const Duration(seconds: 30));
+    });
+
+    test('a V3 failure is never classified as an attestation exchange', () {
+      expect(
+        RuntimeDiagnostics.uploadErrorCode(
+          const V3Failure('normal_admission_busy', retryable: true),
+        ),
+        'normal_admission_busy',
+      );
+      expect(
+        RuntimeDiagnostics.uploadErrorCode(
+          const V3Failure('ingest_stopped', retryable: false),
+        ),
+        'v3_failure',
+      );
+      expect(
+        RuntimeDiagnostics.uploadErrorCode(
+          const AuthFenceWait('db_unverified'),
+        ),
+        'db_unverified',
+      );
+      expect(
+        RuntimeDiagnostics.uploadErrorCode(
+          const AttestationExchangeFailure(
+            'attestation_failed',
+            retryable: false,
+          ),
+        ),
+        'attestation_exchange',
+      );
+    });
+
+    test('the v3 storage codes are stall reasons without widening share-start',
+        () {
+      for (final code in [
+        'storage_wait',
+        'normal_writer_closed',
+        'cloud_cooldown',
+      ]) {
+        expect(RuntimeDiagnostics.knownShareStartCode(code), isNull);
+      }
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.v3Execution,
+        code: 'storage_wait',
+      );
+      expect(record(lines.single)['code'], 'storage_wait');
+    });
+
+    test('a failed retry write logs one closed storage-wait detail record', () {
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      const wait = V3StorageWait(
+        original: 'normal_admission_busy',
+        cause: 'db_unverified',
+      );
+      void stall() => RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.v3Execution,
+        code: wait.code,
+        error: wait,
+        originalCode: wait.original,
+        causeCode: wait.cause,
+      );
+      stall();
+      final row = record(lines.single);
+      expect(row['event'], 'uploadStall');
+      expect(row['phase'], 'v3Execution');
+      expect(row['code'], 'storage_wait');
+      expect(row['error'], 'storage_wait');
+      expect(row['original'], 'normal_admission_busy');
+      expect(row['cause'], 'db_unverified');
+      expect(row['error'], isNot('attestation_exchange'));
+      expect(row.containsKey('original_ref'), isFalse);
+      expect(row.containsKey('cause_ref'), isFalse);
+      // The existing 30s per-phase suppression still applies.
+      stall();
+      expect(lines, hasLength(1));
+    });
+
+    test('unknown detail codes close to other without refs', () {
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.v3Execution,
+        code: 'storage_wait',
+        originalCode: 'raw-user-text',
+        causeCode: 'another-user-text',
+      );
+      final row = record(lines.single);
+      expect(row['original'], 'other');
+      expect(row['cause'], 'other');
+      expect(row.containsKey('original_ref'), isFalse);
+      expect(row.containsKey('cause_ref'), isFalse);
+      expect(lines.single, isNot(contains('raw-user-text')));
+    });
+
+    test('the upload run summary keeps storage_wait as its reason', () async {
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final progress = UploadProgress(now: () => DateTime.utc(2026, 1, 2));
+      await expectLater(
+        RuntimeDiagnostics.traceUploadRun(progress, 'manual', () async {
+          throw const V3StorageWait(
+            original: 'normal_admission_busy',
+            cause: 'db_unverified',
+          );
+        }),
+        throwsA(isA<V3StorageWait>()),
+      );
+      final end = record(
+        lines.lastWhere((line) => line.contains('"stage":"ended"')),
+      );
+      expect(end['event'], 'uploadRun');
+      expect(end['outcome'], 'exception');
+      expect(end['reason'], 'storage_wait');
+      expect(end['reason'], isNot('other'));
+      expect(end['reason'], isNot('attestation_exchange'));
+    });
+  });
 }

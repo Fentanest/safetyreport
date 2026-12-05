@@ -88,7 +88,17 @@ Future<T> v3Atomic<T>(
 }
 
 class V3StorageWait extends V3Failure {
-  const V3StorageWait() : super('storage_wait', retryable: true);
+  const V3StorageWait({this.original, this.cause, super.retryAfter})
+    : super('storage_wait', retryable: true);
+
+  /// 원래 회차 오류의 닫힌 코드(진단 어휘로 정규화된 값).
+  ///
+  /// retry 기록 쓰기가 실패해 [V3StorageWait]로 바꾸더라도 원래 원인을
+  /// 버리지 않는다. 기록은 진단 계층이 닫힌 어휘로만 남긴다.
+  final String? original;
+
+  /// retry 기록 쓰기 실패의 닫힌 분류 코드.
+  final String? cause;
 }
 
 /// A decode failure remains addressable, without loading unbounded payloads.
@@ -306,6 +316,15 @@ class SqlV3State implements AtomicV3State, SqlBacked {
             rows.single['bytes'] as int,
             rows.single['row_id'] as int,
           );
+  }
+
+  /// Presence-only lookup for read-first decisions. Never decodes the value.
+  Future<bool> keyPresent(String key) async {
+    final rows = await db.rawQuery(
+      'SELECT EXISTS(SELECT 1 FROM v3_client_state WHERE scope=? AND key=?) present',
+      [scope, key],
+    );
+    return rows.single['present'] == 1;
   }
 
   /// Batch installation only. Evidence is the presence of a physical row;
@@ -702,6 +721,7 @@ Future<bool> releaseV3ServerSupersededGuard(
   String id,
   Map<String, Object?> marker,
 ) async {
+  if (!await v3SupersededGuardReleasable(tx, id, marker)) return false;
   final key = quarantineGuardKey(
     sourceReportId: marker['source_report_id'] as String,
     rawSha256: marker['raw_sha256'],
@@ -711,10 +731,37 @@ Future<bool> releaseV3ServerSupersededGuard(
     writerEpoch: marker['writer_epoch'],
   );
   final memberKey = '${v3IntentPrefix(key)}$id';
-  final guard = await tx.read(key);
+  final unresolved = await v3UnresolvedIntents(tx, key);
+  if (unresolved.remove(id) == null) return false;
+  await tx.remove(memberKey);
+  await _storeIntentSet(tx, key, unresolved);
+  return true;
+}
+
+/// Read-only form of [releaseV3ServerSupersededGuard].
+///
+/// The same guard/member/v1-summary checks, with no removal. The write path
+/// uses it so a read-first decision cannot drift from what the release checks.
+Future<bool> v3SupersededGuardReleasable(
+  V3State view,
+  String id,
+  Map<String, Object?> marker,
+) async {
+  final key = quarantineGuardKey(
+    sourceReportId: marker['source_report_id'] as String,
+    rawSha256: marker['raw_sha256'],
+    supplementSha256: marker['supplement_sha256'],
+    connectionId: marker['connection_id'],
+    consentGrantId: marker['consent_grant_id'],
+    writerEpoch: marker['writer_epoch'],
+  );
+  final memberKey = '${v3IntentPrefix(key)}$id';
+  final guard = await view.read(key);
   if (guard == null) return false;
+  // v1 summary fallback: the summary itself is the only member record.
   final member =
-      await tx.read(memberKey) ?? (guard['guard_version'] != 2 ? guard : null);
+      await view.read(memberKey) ??
+      (guard['guard_version'] != 2 ? guard : null);
   final expected = readV3QuarantineBarrier(id, marker);
   if (member == null ||
       [
@@ -732,11 +779,7 @@ Future<bool> releaseV3ServerSupersededGuard(
       ].any((field) => member[field] != expected[field])) {
     return false;
   }
-  final unresolved = await v3UnresolvedIntents(tx, key);
-  if (unresolved.remove(id) == null) return false;
-  await tx.remove(memberKey);
-  await _storeIntentSet(tx, key, unresolved);
-  return true;
+  return (await v3UnresolvedIntents(view, key)).containsKey(id);
 }
 
 Future<void> _storeIntentSet(
@@ -841,6 +884,13 @@ Future<bool> v3IsInactive(V3State state, String eventId) async {
   if (await state.read('quarantined:$eventId') != null) return true;
   if (await state.read('superseded:$eventId') != null) return true;
   return false;
+}
+
+/// Presence-only key lookup. Same result as `read(key) != null` without the
+/// full value decode, for read-first decisions on large `batch:` rows.
+Future<bool> v3KeyPresent(V3State state, String key) async {
+  if (state is SqlV3State) return state.keyPresent(key);
+  return await state.read(key) != null;
 }
 
 /// 격리 증거 복사 + marker + guard의 최소 저장 규칙 (D32 M1c).
