@@ -65,6 +65,64 @@ enum RuntimeDiagEvent {
   uploadRun,
   reconfirmation,
   rebuildDetail,
+  admission,
+  participation,
+}
+
+/// Who refused an independent admission and what the holder was doing.
+/// Closed names only: the lease owner's pid/uuid/text never enters a record.
+enum AdmissionRefusalSource {
+  /// The caller's own zone already owns the admission (collector re-entry).
+  sameZoneOwner,
+
+  /// Another owner of this same process (collector, rebuild, job control...).
+  activeOwner,
+
+  /// The shared SQLite `personal_sync` lease is live in this or another process.
+  personalSyncLease,
+
+  /// Another SQL request of the same writer is already in flight.
+  concurrentSql,
+
+  /// The refusal reason could not be determined from an existing value.
+  unknown,
+}
+
+/// What the refusing owner was doing, from the owner's existing flags.
+enum AdmissionWorkEntry {
+  /// `runPersonal` collector (personal-only collection).
+  collection,
+
+  /// Shared collection/transfer/reload family (`run`, not personal-only).
+  sharedWork,
+
+  /// `runAccountChange` owner/reconnect guard.
+  accountChange,
+
+  /// The holder does not record a work entry (for example a DB lease row).
+  unknown,
+}
+
+/// Lifecycle of one collector SQL participation permit.
+enum ParticipationStage { issued, handed, consumed, ended, discarded }
+
+/// Why `SyncOperationAdmission.issueSqlParticipation` returned no permit.
+enum ParticipationIssueRefusal {
+  noOwner,
+  replacedOwner,
+  endedOwner,
+  sealedOwner,
+  notCollector,
+  storeUnavailable,
+}
+
+/// Why a permit that was issued or handed never reached a SQL attempt.
+enum ParticipationEndReason {
+  ownerEnded,
+  stopped,
+  replaced,
+  gateDenied,
+  notStarted,
 }
 
 enum SharingStatusCheck {
@@ -1266,6 +1324,10 @@ class RuntimeDiagnostics {
     Object? error,
     String? manifestLeaseStage,
     int? manifestPagesRead,
+    AdmissionRefusalSource? refusal,
+    AdmissionWorkEntry? holderEntry,
+    bool? holderShortSql,
+    bool? holderDead,
   }) {
     currentUploadProgress?._stallPhase = phase;
     if (!enabled) return;
@@ -1289,7 +1351,75 @@ class RuntimeDiagnostics {
       error: error,
       manifestLeaseStage: stage,
       manifestPagesRead: manifestPagesRead,
+      refusal: refusal,
+      holderEntry: holderEntry,
+      holderShortSql: holderShortSql,
+      holderDead: holderDead,
     );
+  }
+
+  /// A same-family admission refusal outside an upload attempt (owner change).
+  /// [code] stays in the existing closed vocabulary.
+  static void admission(
+    AdmissionRefusalSource refusal, {
+    AdmissionWorkEntry holderEntry = AdmissionWorkEntry.unknown,
+    bool? holderShortSql,
+    bool? holderDead,
+    String code = 'normal_admission_busy',
+  }) => emit(
+    RuntimeDiagEvent.admission,
+    RuntimeDiagStage.error,
+    code: code,
+    refusal: refusal,
+    holderEntry: holderEntry,
+    holderShortSql: holderShortSql,
+    holderDead: holderDead,
+  );
+
+  /// One collector participation permit event. [permit] is a short
+  /// process-local sequence, never an owner/lease identifier. Each stage is
+  /// recorded once per permit.
+  static final Map<ParticipationStage, Set<int>> _participationSeen = {
+    for (final stage in ParticipationStage.values) stage: <int>{},
+  };
+
+  static void participation(
+    ParticipationStage stage, {
+    int? permit,
+    bool? granted,
+    ParticipationIssueRefusal? refusal,
+    ParticipationEndReason? reason,
+  }) {
+    if (!enabled) return;
+    if (permit != null) {
+      final seen = _participationSeen[stage]!;
+      if (!seen.add(permit)) return;
+      if (seen.length > 1024) seen.remove(seen.first);
+    }
+    try {
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.participation.name,
+        'stage': stage.name,
+        if (permit != null && permit >= 0) 'permit': permit,
+        'granted': ?granted,
+        if (refusal != null) 'refusal': refusal.name,
+        if (reason != null) 'reason': reason.name,
+      };
+      _write(record);
+    } catch (_) {
+      // A diagnostic sink cannot change a permit's lifetime.
+    }
+  }
+
+  @visibleForTesting
+  static void resetParticipationForTest() {
+    for (final seen in _participationSeen.values) {
+      seen.clear();
+    }
   }
 
   static final _typeName = RegExp(r'^[A-Za-z_][A-Za-z_0-9]{0,95}$');
@@ -1355,6 +1485,10 @@ class RuntimeDiagnostics {
     int? joinedUploadRun,
     UploadStep? pendingUploadStep,
     UploadStep? lastCompletedUploadStep,
+    AdmissionRefusalSource? refusal,
+    AdmissionWorkEntry? holderEntry,
+    bool? holderShortSql,
+    bool? holderDead,
   }) {
     if (failureMask != null &&
         (event != RuntimeDiagEvent.bootstrap ||
@@ -1386,6 +1520,13 @@ class RuntimeDiagnostics {
             'pending_phase': pendingUploadStep.name,
           if (lastCompletedUploadStep != null)
             'last_completed': lastCompletedUploadStep.name,
+        },
+        if (event == RuntimeDiagEvent.uploadStall ||
+            event == RuntimeDiagEvent.admission) ...{
+          if (refusal != null) 'refusal': refusal.name,
+          if (holderEntry != null) 'holder_entry': holderEntry.name,
+          'holder_short_sql': ?holderShortSql,
+          'holder_dead': ?holderDead,
         },
         'pid': pid,
         'source': _source,
@@ -1427,7 +1568,8 @@ class RuntimeDiagnostics {
       }
       value('code', code, switch (event) {
         RuntimeDiagEvent.reconfirmation => _reconfirmationCodes,
-        RuntimeDiagEvent.uploadStall => _stallCodes,
+        RuntimeDiagEvent.uploadStall || RuntimeDiagEvent.admission =>
+          _stallCodes,
         RuntimeDiagEvent.authInstall || RuntimeDiagEvent.authRecovery =>
           isIosApp ? {..._authStartupCodes, 'native_Unsupported'} : _authStartupCodes,
         _ => isIosApp ? {..._codes, 'native_Unsupported'} : _codes,

@@ -104,6 +104,14 @@ class CommunityUploadController {
     _recoverSharingJobs = null;
     _nextSharingJobDue = null;
     _buildParticipating = null;
+    final pendingParticipation = _pendingParticipation;
+    if (pendingParticipation != null) {
+      RuntimeDiagnostics.participation(
+        ParticipationStage.discarded,
+        permit: pendingParticipation.diagnosticSequence,
+        reason: ParticipationEndReason.stopped,
+      );
+    }
     _pendingParticipation = null;
     _clearTimer();
     _pending = null;
@@ -119,9 +127,39 @@ class CommunityUploadController {
     String trigger, {
     SyncSqlParticipation? participation,
   }) {
-    if (_build == null) return;
-    if (participation != null && participation.isLive) {
-      _pendingParticipation = participation;
+    if (_build == null) {
+      if (participation != null) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.discarded,
+          permit: participation.diagnosticSequence,
+          reason: ParticipationEndReason.notStarted,
+        );
+      }
+      return;
+    }
+    if (participation != null) {
+      if (participation.isLive) {
+        final previous = _pendingParticipation;
+        if (previous != null &&
+            previous.diagnosticSequence != participation.diagnosticSequence) {
+          RuntimeDiagnostics.participation(
+            ParticipationStage.discarded,
+            permit: previous.diagnosticSequence,
+            reason: ParticipationEndReason.replaced,
+          );
+        }
+        RuntimeDiagnostics.participation(
+          ParticipationStage.handed,
+          permit: participation.diagnosticSequence,
+        );
+        _pendingParticipation = participation;
+      } else {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.ended,
+          permit: participation.diagnosticSequence,
+          reason: ParticipationEndReason.ownerEnded,
+        );
+      }
     }
     final current = _pending;
     if (current == null || (_rank[trigger] ?? 0) > (_rank[current] ?? 0)) {
@@ -205,6 +243,14 @@ class CommunityUploadController {
             _pendingParticipation = null;
           }
         } else {
+          final dropped = _pendingParticipation;
+          if (dropped != null) {
+            RuntimeDiagnostics.participation(
+              ParticipationStage.discarded,
+              permit: dropped.diagnosticSequence,
+              reason: ParticipationEndReason.gateDenied,
+            );
+          }
           _pendingParticipation = null;
           _pending = null;
           _pastDueStreak = 0;
@@ -220,7 +266,17 @@ class CommunityUploadController {
       // A queued wake can outlive the collector that issued its permit.
       // Re-enter through normal admission when that permit has ended.
       if (queuedParticipation?.isLive == true) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.consumed,
+          permit: queuedParticipation!.diagnosticSequence,
+        );
         participation = queuedParticipation;
+      } else if (queuedParticipation != null) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.ended,
+          permit: queuedParticipation.diagnosticSequence,
+          reason: ParticipationEndReason.ownerEnded,
+        );
       }
       // Explicitly bound attempts do not silently adopt another owner.
       // CONTROL rejects a permit that seals after this point.
