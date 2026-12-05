@@ -24,6 +24,8 @@
 #                                    it stays stalled, at most 3 times. It never kills anything (a SIGQUIT to the tester
 #                                    loses the evidence and ends it with -3) and never changes the step's exit code or
 #                                    PASS/FAIL; the table only adds STALL_DUMPED(<folder>) next to that step.
+#                                    The folder is recorded in that row as soon as it is created, so a watcher stopped
+#                                    while it is still collecting still leaves STALL_DUMPED and the table matches disk.
 
 verify_step_names=()
 declare -A verify_step_result=()
@@ -196,6 +198,10 @@ verify_stall_dump() {
   local name=$1 file=$2 owner=$3 n=$4 d
   d="${VERIFY_STALL_DIR:-$verify_steps_root/.agent-runs/verify-stalls}/$name-$(date +%Y%m%d-%H%M%S)-$n"
   mkdir -p "$d" || return 0
+  # Record the folder before collecting (collection takes seconds). verify_stall_stop kills this watcher the
+  # moment the step ends; a kill during collection used to leave the folder on disk with no STALL_DUMPED row
+  # (CI 47516946602: stalls/middle-...-1 existed, the middle row had no mark), so the table and disk disagreed.
+  echo "$d" >> "$verify_stall_marks"
   cat /proc/loadavg > "$d/load.txt" 2>/dev/null
   date > "$d/at.txt"
   echo "$file" > "$d/watched-file.txt"
@@ -221,7 +227,6 @@ verify_stall_dump() {
       if [[ -x "${JAVA_HOME:-}/bin/jstack" ]]; then "$JAVA_HOME/bin/jstack" "$j" > "$d/jstack-gradle-$j.txt" 2>&1; else echo "jstack unavailable" > "$d/jstack-gradle-$j.txt"; fi
     done
   fi
-  echo "$d" >> "$verify_stall_marks"
 }
 
 verify_stall_watch() {
