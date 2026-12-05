@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
@@ -109,13 +110,13 @@ void main() {
     queue = V3SourceQueue(db, 'normal-queue', current: (_) async => true);
   }
 
-  Future<bool> current() async =>
+  Future<bool> current({String owner = 'normal-owner'}) async =>
       valid &&
       await v3QueueFence(
         store: store,
         local: 'normal-local',
         context: context,
-        leaseOwner: 'normal-owner',
+        leaseOwner: owner,
       )(store.db);
   Future<void> seedQueue(List<Map<String, Object?>> inputs) async {
     await db.transaction((tx) async {
@@ -132,6 +133,7 @@ void main() {
     int maxTotal = 4,
     List<V3QueueObservation> observations = const [],
     Map<String, Object?>? binding,
+    String owner = 'normal-owner',
     Future<void> Function(Map<String, Object?> body, Map<String, Object?> ack)?
     beforeAck,
   }) async {
@@ -186,7 +188,7 @@ void main() {
       origin: 'https://normal.invalid',
       publicKey: 'synthetic',
       client: client,
-      current: current,
+      current: () => current(owner: owner),
       sendBudget: budget,
       token: ({rejected}) async {
         if (rejected != null) forcedBearerRefreshes++;
@@ -201,7 +203,7 @@ void main() {
         session: () async => f.issued(),
         sequence: (_) async => ++sequences,
         sign: (_) async => evidence.der(),
-        current: current,
+        current: () => current(owner: owner),
         runId: () async => 'normal-run',
         now: () => now,
       ).run(
@@ -783,6 +785,55 @@ void main() {
         await queue.acknowledgeSettlements(result.settlements, state: state),
         {observations.single.itemId: 'acknowledged'},
       );
+    },
+  );
+
+  test(
+    'expired upload lease takeover replays the same signed request',
+    () async {
+      final input = f.input('takeover');
+      await seedQueue([input]);
+      final observations = queueObservations(await queue.pending(limit: 20));
+      server.lose = true;
+      await expectLater(
+        run([input], observations: observations),
+        throwsA(isA<TimeoutException>()),
+      );
+      final first = server.sent.single;
+      final event = (first['events'] as List).single as Map;
+      final id = event['event_id'] as String;
+
+      // The frozen owner's lease expired before this takeover.
+      await db.update(
+        'leases',
+        {'until': isoUtc(DateTime.utc(2000))},
+        where: 'name=?',
+        whereArgs: ['upload'],
+      );
+      const newOwner = 'p1:new-owner:1:11111111-1111-4111-8111-111111111111';
+      expect(
+        await store.acquireLease(
+          'upload',
+          newOwner,
+          const Duration(minutes: 2),
+        ),
+        isTrue,
+      );
+
+      final result = await run(
+        [input],
+        observations: observations,
+        owner: newOwner,
+      );
+      expect(server.sent, hasLength(2));
+      final second = server.sent.last;
+      expect(second['request_id'], first['request_id']);
+      expect(v3HashForRequest(second), v3HashForRequest(first));
+      expect(second['events'], first['events']);
+      // The fake server keys originals by event_id: two sends, one stored event.
+      expect(server.originals, hasLength(1));
+      expect(await state.read('ack:$id'), isNotNull);
+      expect(result.settlements.single.eventId, id);
     },
   );
 

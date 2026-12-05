@@ -25,6 +25,7 @@ import '../v3/persistence.dart';
 import 'staging_status_view.dart';
 import '../../services/app_storage_scope.dart';
 import '../v3/app_runtime.dart';
+import 'upload_lease.dart';
 import '../v3/capability.dart';
 import '../v3/client.dart';
 import '../v3/run_identity.dart';
@@ -73,6 +74,9 @@ import 'upload_policy.dart' as policy;
 import 'upload_work_log.dart';
 import '../../services/secure_storage_migration.dart';
 
+export 'upload_lease.dart'
+    show uploadLeaseDuration, uploadLeaseRenewBefore, uploadRequestResponseLimit;
+
 export '../../services/community_auth_service.dart'
     show CommunityTokenResult, CommunityTokenStatus;
 
@@ -115,7 +119,6 @@ typedef CommunityAppModeSource = Future<AppMode> Function();
 
 const int maxEventsPerRequest = 20;
 const int maxBodyBytes = 256 * 1024;
-const Duration uploadLeaseDuration = Duration(seconds: 120);
 const int runMaxRequests = 25;
 const Duration runMaxDuration = Duration(seconds: 90);
 const Duration minRequestInterval = communityUploadRequestInterval;
@@ -1043,7 +1046,7 @@ class CommunityUploader {
         () => earlyStore.acquireLease(
           'upload',
           leaseOwner,
-          isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
+          uploadLeaseDuration,
         ),
       );
       if (!acquired) {
@@ -1754,7 +1757,7 @@ ORDER BY rl.source_report_id
     if (!await store.acquireLease(
       'upload',
       owner,
-      isStagingBuild ? const Duration(minutes: 5) : uploadLeaseDuration,
+      uploadLeaseDuration,
     )) {
       return finish('busy_other_run');
     }
@@ -1835,9 +1838,7 @@ ORDER BY rl.source_report_id
               return await store.renewLease(
                 'upload',
                 owner,
-                isStagingBuild
-                    ? const Duration(minutes: 5)
-                    : uploadLeaseDuration,
+                uploadLeaseDuration,
               );
             } catch (_) {
               return false;
@@ -1883,7 +1884,7 @@ ORDER BY rl.source_report_id
             clientVersion,
             trigger,
             ownsLease: () =>
-                store.renewLease('upload', owner, const Duration(minutes: 5)),
+                store.renewLease('upload', owner, uploadLeaseDuration),
             leaseOwner: owner,
             fixedRunId: runId,
             fixedRunScope: runSnapshot,

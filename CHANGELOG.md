@@ -1,3 +1,9 @@
+## 2026-12-05 — 동결 뒤 업로드 임대 회수 경계를 한 요청 수명으로 맞춤(이슈 84)
+
+- 원인: 업로드 임대 수명이 업로더 획득 120초와 v3 egress·manifest 연장 5분으로 갈렸고, 살아 있는 임대를 만난 WorkManager 작업은 남은 시간이 짧아도 5분 뒤로 예약했다. 앱 업로드 제어기는 manifest의 `busy_upload_lease`를 60초 쿨다운으로 바꿔, 다른 실행이 이미 보내는 중인데도 그 창을 gate·manifest 재확인에 썼다. 화면 꺼짐 동결 자체는 OS가 프로세스를 얼리는 구간이라 FGS 없이 전송을 계속할 수 없다.
+- 수리: `upload_lease.dart`의 단일 값(임대 120초, 연장 기준 60초)을 업로더·v3 egress·manifest가 함께 쓴다. v3·ingest HTTP 응답 상한도 같은 30초 상수를 쓰고, 임대가 두 응답 창보다 긴지 시험으로 고정한다. 앱 제어기는 readiness·manifest 전에 살아 있는 임대를 확인해 HTTP·manifest 없이 5초 뒤로 미룬다. manifest busy는 60초 쿨다운이 아니라 `busy_other_run`(5초)이다. WorkManager 경합은 `liveUntil + 1.1초`(임대 없음·죽은 소유자 30초)로 예약한다. 만료 뒤 인수한 실행은 저장된 같은 `request_id`·digest 본문을 재전송하고 새 ID를 만들지 않는다. `acquireLease`의 살아 있는 소유자 거절과 동결 소유자를 죽음으로 보지 않는 판정은 그대로다.
+- 시험: `upload_lease_boundary_test.dart`(공유 수명·응답 상한, 살아 있는 임대 비탈취, 만료 인수·원 실행 연장 실패), `normal_http_resume_contract_test.dart`(응답 유실 뒤 만료 인수, 같은 request_id/digest 재전송, 이벤트 하나), `collection_upload_pump_test.dart`(살아 있는 임대면 readiness/manifest 0, manifest busy 5초), `upload_background_test.dart`(liveUntil+1.1초, 임대 없음 30초). 사용자에게 보이는 문구 변화는 없다.
+
 ## 2026-12-05 — 전송 입장 경합과 수집 참가권을 진단에 남김(이슈 89)
 
 - 동작 변경 없음(계측만). `normal_admission_busy`가 나온 `SR_U2` `uploadStall` 줄에 거절 원천(`refusal`: 같은 zone 소유자·이 프로세스의 다른 소유자·공용 SQLite `personal_sync` 임대·같은 writer의 동시 SQL)과 상대의 기존 값(`holder_entry`: 개인 수집·공유 작업·주인 변경, `holder_short_sql`, `holder_dead`)을 덧붙인다. 주인 변경 입장(`runAccountChange`)의 같은 거절은 새 `admission` 사건으로 남긴다.

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../attestation/handshake.dart';
 import '../attestation/upload_session_cache.dart';
+import '../upload/upload_lease.dart';
 import 'persistence.dart' show SecureAttestationPending;
 import 'wire.dart' show v3HashForRequest;
 import 'report_state.dart' show v3ReportStateRoute;
@@ -175,7 +176,7 @@ class V3Http
     this.normalSendBudget,
     this.ownershipGate,
     this.statusReads,
-    this.responseTimeout = const Duration(seconds: 30),
+    this.responseTimeout = uploadRequestResponseLimit,
   }) : _client = client;
 
   /// Reservation/consumption budget (D95 §4). Every real HTTP attempt of this

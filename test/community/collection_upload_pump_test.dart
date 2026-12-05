@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
@@ -59,6 +60,69 @@ void main() {
       controller.stop();
     },
   );
+  test('a live upload lease defers before readiness or manifest', () async {
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    final now = DateTime.utc(2026, 12, 5, 12);
+    final controller = CommunityUploadController(now: () => now);
+    addTearDown(controller.stop);
+    var builds = 0, readiness = 0, manifests = 0;
+    final sharing = SharingStatusService(
+      serverCheck: () async {
+        readiness++;
+        return SharingServerDecision.allowed;
+      },
+    );
+    controller.start(
+      () async {
+        builds++;
+        return _Probe(() async {});
+      },
+      sharing: sharing,
+      prepareSharing: () async {
+        manifests++;
+        return const ManifestResult(ManifestStatus.ok);
+      },
+      activeLeaseUntil: () async => now.add(const Duration(minutes: 1)),
+    );
+    await controller.idle();
+    expect(builds, 0);
+    expect(readiness, 0);
+    expect(manifests, 0);
+    expect(
+      controller.scheduledAt,
+      now.add(CommunityUploadController.busyRetryDelay),
+    );
+  });
+  test('manifest busy lease retries in five seconds, not the cooldown', () async {
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    final now = DateTime.utc(2026, 12, 5, 12);
+    final controller = CommunityUploadController(now: () => now);
+    addTearDown(controller.stop);
+    var uploads = 0, builds = 0;
+    final sharing = SharingStatusService(
+      serverCheck: () async => SharingServerDecision.allowed,
+    );
+    controller.start(
+      () async {
+        builds++;
+        return _Probe(() async {
+          uploads++;
+        });
+      },
+      sharing: sharing,
+      prepareSharing: () async =>
+          const ManifestResult(ManifestStatus.busyUploadLease),
+      activeLeaseUntil: () async => null,
+      nextSharingJobDue: () async => null,
+    );
+    await controller.idle();
+    expect(builds, 1);
+    expect(uploads, 0);
+    expect(
+      controller.scheduledAt,
+      now.add(CommunityUploadController.busyRetryDelay),
+    );
+  });
   test(
     'headless collector gets same-isolate pump and real permit; HTTP is detached and seal rejects late SQL',
     () async {

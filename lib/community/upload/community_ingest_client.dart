@@ -14,6 +14,8 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+import 'upload_lease.dart';
+
 /// manifest 페이지 조회 (GET {url}/functions/v1/community-ingest/manifest).
 class CommunityIngestClient {
   CommunityIngestClient({
@@ -40,7 +42,7 @@ class CommunityIngestClient {
   Future<IngestTransport> postEnvelopeBytes(
     String accessToken,
     List<int> body, {
-    Duration timeout = const Duration(seconds: 30),
+    Duration timeout = uploadRequestResponseLimit,
     bool compressed = false,
     OwnershipUploadGate? ownership,
     Future<bool> Function()? current,

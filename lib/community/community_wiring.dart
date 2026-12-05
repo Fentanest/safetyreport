@@ -36,6 +36,7 @@ import 'gate/community_gate.dart';
 import 'upload/community_ingest_client.dart';
 import 'upload/community_schedule.dart' as schedule;
 import 'upload/community_uploader.dart';
+import 'upload/upload_background.dart' show activeUploadLeaseUntil;
 import 'upload/upload_controller.dart';
 import 'upload/upload_defaults.dart';
 import 'upload_hooks.dart';
@@ -304,6 +305,7 @@ class CommunityWiring {
           participation: cap,
         ),
         prepareSharing: () => refreshManifest(store),
+        activeLeaseUntil: () => activeUploadLeaseUntil(store, DateTime.now()),
         recoverSharingJobs: recoverJobs,
         nextSharingJobDue: () async {
           final uploads = jobs();
@@ -557,11 +559,7 @@ class CommunityWiring {
           publishableKey: config.publishableKey,
         );
     final owner = LeaseLiveness.system.mint();
-    if (!await store.acquireLease(
-      'upload',
-      owner,
-      const Duration(minutes: 5),
-    )) {
+    if (!await store.acquireLease('upload', owner, uploadLeaseDuration)) {
       if (client == null) c.close();
       return const ManifestResult(
         ManifestStatus.busyUploadLease, leaseStage: ManifestLeaseStage.acquire,
@@ -606,11 +604,7 @@ class CommunityWiring {
           return true;
         },
         fetchPage: (after, limit) async {
-          if (!await store.renewLease(
-            'upload',
-            owner,
-            const Duration(minutes: 5),
-          )) {
+          if (!await store.renewLease('upload', owner, uploadLeaseDuration)) {
             last = last.withStatus(
               ManifestStatus.busyUploadLease, leaseStage: ManifestLeaseStage.renew,
               pagesRead: pagesRead,
