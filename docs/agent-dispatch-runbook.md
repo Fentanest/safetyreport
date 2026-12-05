@@ -1,10 +1,10 @@
-# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Muse·Sol·Opus, 계획 Astra, 조사 Hydrogen·Flash·Terra)
+# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Muse·Sol·Opus, 계획 Astra, 조사 Hydrogen)
 
 작성 2026-09-24, Paseo 전환 2026-11-10. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
 
 ## 0. 기본 실행 표면 — Paseo (2026-11-10 사용자 지시로 herdr에서 전환, D138)
 
-사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Muse(구현 주)·Sol(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Astra(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사)·Flash·Terra(조사 대체)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개를 띄운 기록으로 확인). 헤드리스 `agy -p`·`codex exec`·`opencode run`·`nohup`, Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Muse(구현 주)·Sol(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Astra(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사, 2026-12-05부터 하나만)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개를 띄운 기록으로 확인). 헤드리스 `agy -p`·`opencode run`·`nohup`(`codex exec`는 2026-12-05 Codex 해지로 쓸 수 없다), Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
 **권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 모드로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다. 모델은 항상 적는다.
 
@@ -14,11 +14,10 @@
 |---|---|---|---|---|
 | Neon | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 부총괄: 묶음의 원인 찾기·지시·검수·총괄 보고(D437). 어려운 작업은 직접 수정(D440). 기기 전용 세션 `neon-device`(D442) |
 | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
-| Sol(DeepSeek, 12-05~) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | (기본) | 구현 병렬(계약·데이터·보안·CI·통합) |
+| Sol(DeepSeek, 12-05~) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | `high` | 구현 병렬(계약·데이터·보안·CI·통합) |
+| Hy4 Flash(사용자 지정 때) | `opencode/opencode-go/hy4-flash` | `build` | `high` | 구현 |
 | Astra(Neon 계획 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토, 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
-| Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사(D438). 한도 초과가 확인되면 Flash로 다시 부른다 |
-| Flash | `antigravity/gemini-3.8-flash-high` | `full-access` | (없음) | Hydrogen 한도 초과 때 조사 |
-| Terra(Hydrogen, 12-05~) | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | Hydrogen·Flash가 모두 한도 초과일 때만 조사 대체 |
+| Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사. 2026-12-05부터 Hydrogen 하나만 쓴다. 한도 초과면 다른 모델로 바꾸지 않고 총괄이 사용자에게 알린다 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442) |
 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
 
@@ -37,7 +36,7 @@
 총괄 Claude가 Paseo 에이전트로 실행 중이어야 한다(`PASEO_AGENT_ID`가 있고 `mcp__paseo__*` 도구가 보인다). 아니면 바깥에서 사용자의 Paseo 세션을 조작하지 말고 Paseo 안에서 Claude를 다시 열어 달라고 요청한다. 도구 문법의 정본은 Paseo 도구 설명과 `paseo --help`다.
 
 1. **작업 공간.** 총괄이 worktree를 만든 뒤(`git worktree add`) `create_workspace(isolation="local", path=<worktree 절대경로>, projectId=<총괄 작업 공간의 projectId>, title=<작업>)`로 등록하고 `workspaceId`를 받는다. `projectId`는 `list_workspaces`에서 총괄 cwd(`~/projects/safetyreport`) 행의 값을 쓴다. **빼면 Paseo가 worktree마다 새 프로젝트를 만들어 사이드바에 safetyreport 밖의 항목으로 뜬다.** 이미 등록된 경로는 `list_workspaces`로 찾아 다시 쓴다. Paseo가 브랜치·worktree를 만드는 방식(`isolation="worktree"`)은 쓰지 않는다.
-2. **기동.** `create_agent(title="sol-<작업>", provider="opencode/opencode-go/deepseek-v4.1-flash", settings={modeId:"build"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
+2. **기동.** `create_agent(title="sol-<작업>", provider="opencode/opencode-go/deepseek-v4.1-flash", settings={modeId:"build", thinkingOptionId:"high"}, workspaceId=<id>, initialPrompt="작업서 <경로> 를 읽고 수행하라. 결과는 <결과 경로> 에 쓰고, 끝나면 그 경로와 한 줄 요약만 답하라.", notifyOnFinish=true)`. 돌려받은 `agentId`를 `.team/ledger.md`에 적는다.
 3. **대기.** `notifyOnFinish` 알림(완료·오류·권한 요청)을 받고, 아래 「완료 감시·알람」의 백그라운드 감시도 함께 건다. 필요할 때 `get_agent_status`·`get_agent_activity`로 상태와 마지막 응답을 본다. 셸에서는 `paseo ls -a -g`·`paseo inspect <id>`·`paseo logs <id>`를 쓸 수 있다.
 4. **후속.** 같은 작업의 후속 지시는 같은 `agentId`에 `send_agent_prompt`로 보내 세션을 잇는다. 다른 작업·다른 worktree는 새 에이전트로 띄운다.
 5. **정리.** 결과를 회수해 보고한 뒤 **자기가 만든 에이전트만** 바로 `archive_agent`로 정리한다. 이어서 그 일에 쓴 작업 공간을 `archive_workspace`로 정리해 사이드바에서 뺀다(D451). 응답의 `archivedAgentIds`가 비어 있거나 정리한 에이전트뿐인지, `removedDirectory`가 `false`인지 본다. 작업 공간 정리는 폴더를 지우지 않으므로 worktree는 합쳐졌고 남길 파일이 없음을 확인한 뒤 `git worktree remove`로 따로 지운다. 아직 쓰는 에이전트가 있는 작업 공간(총괄·결정 담당처럼 홈 폴더를 함께 쓰는 것 포함)과 남이 만든 작업 공간은 정리하지 않는다. 다른 에이전트·Paseo daemon은 건드리지 않는다.
@@ -46,7 +45,7 @@
 - 완료 판정: `idle`과 완료 알림은 입력 대기일 뿐이다. 결과 파일·diff·사후 파일 검사로 완료를 판정한다(§5). Gemini(agy)는 내부 백그라운드 작업이 남아 있어도 idle로 보일 수 있다. 응답이 늦다고 같은 프롬프트를 바로 다시 보내지 말고 상태부터 본다.
 - 질문·권한 요청: 알림이 오거나 상태가 입력 대기에서 멈추면 `list_pending_permissions`로 내용을 읽는다. 작업서 범위 안이면 `respond_to_permission`이나 `send_agent_prompt`로 바로 답하고, 밖이면 사용자에게 묻는다. Codex 질문(kind=question)에 답할 때는 `{"behavior":"allow","updatedInput":{"answers":{"Question 1":"<답 문자열>"}}}`처럼 질문의 header를 키로 쓴다(mytradingdesk 2026-11-09 확인. 질문 id 키나 객체 값은 거부됐다).
 - 끊긴 작업자: 상태가 완료 알림 없이 `closed`로 바뀔 수 있다(mytradingdesk 2026-11-09, Sol 2건). worktree의 미커밋 변경은 남는다. `git status`와 작업 기록을 먼저 보고, 같은 `workspaceId`에 새 에이전트(`<이름>-r2`)를 띄워 "이전 세션이 끊겼다, 미커밋 파일 목록은 이렇다, stash·reset·clean 금지"와 끊긴 세션에 이미 내린 결정을 다시 적어 이어가게 한다. ledger에는 실행기 이상으로 적고 실패 회차로 세지 않는다.
-- 조사 호출 순서(2026-11-28 D438, argon은 곧 없어지는 모델이라 바꿨다): `antigravity/gemini-4-hydrogen-high` → 한도 초과가 로그·화면으로 확인되면 `antigravity/gemini-3.8-flash-high` → 그것도 한도 초과면 Terra. 한도 초과가 아닌 오류는 원인을 고쳐 같은 모델로 한 번 다시 부른다.
+- 조사(2026-12-05 사용자 결정, D438의 대체 순서를 없앰): `antigravity/gemini-4-hydrogen-high` 하나만 쓴다. 한도 초과면 다른 모델로 바꾸지 않고 총괄이 사용자에게 알린다. 한도 초과가 아닌 오류는 원인을 고쳐 같은 모델로 다시 부른다.
 
 ### 부총괄 Neon 묶음 절차 (2026-11-28 D437~D444)
 
