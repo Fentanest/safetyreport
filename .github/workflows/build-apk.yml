@@ -5,6 +5,8 @@ name: Play test build and upload (manual)
 # workflow_dispatch 로만 실행한다: verify → next-version-code(Play 최대 versionCode+1) →
 #   build-aab(AAB만, SKIP_APK_BUILD=1, artifact 1일) → play-upload(Play 테스트 트랙).
 #   기본은 기존 alpha. alpha_to_internal을 켜면 같은 운영 서버용 빌드를 internal 트랙에 올린다.
+#   alpha_to_internal은 206에 실제로 로드된 PLAY_INTEGRITY_VERSION_CODES 입력(integrity_loaded_version_codes)이
+#   versionCode를 포함해야 빌드가 진행된다(이슈 155).
 #   D14 추가 승인: profile=staging-internal은 격리 staging 빌드와 internal 트랙을 선택한다.
 #   D291 추가: profile=preview-internal은 출시와 같은 코드(운영 flavor·lib/main.dart·실제 안전신문고 로그인·운영 저장소 경로)에
 #   커뮤니티 서버만 staging 인 빌드를 internal 트랙에 올린다(허용 브랜치·versionName: tool/preview_internal_policy.json).
@@ -57,6 +59,14 @@ on:
         description: '재사용 복구 시에만: 별도 승인된 internal 자동 모드(검토 query 생략)'
         type: boolean
         default: false
+      integrity_loaded_version_codes:
+        description: >-
+          alpha_to_internal(운영 서버 빌드를 내부 트랙에 올림) 때 필수: 206에서
+          `docker exec supabase-edge-functions printenv PLAY_INTEGRITY_VERSION_CODES`
+          를 실행한 출력을 그대로 붙여넣는다. 목록에 versionCode가 없거나 비어 있으면 빌드 전에 실패한다.
+        type: string
+        required: false
+        default: ''
       whatsnew:
         description: 'alpha 출시 노트(선택, 500자 이내). 비우면 docs/releases/unreleased.md → 없으면 "테스트 빌드 <이름> (<versionCode>) · <커밋>"'
         type: string
@@ -238,6 +248,18 @@ jobs:
         echo "build_name=$BUILD_NAME" >> "$GITHUB_OUTPUT"
         echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
         echo "📦 Version: $BUILD_NAME+$VERSION_CODE (versionCode=Play 최대+1, VERSION 파일의 +N 은 참고용)"
+
+    # 이슈 155: 운영 서버용 빌드를 internal 트랙에 올리기 전에 206에 실제로 로드된 허용 목록에 versionCode가 있는지
+    # 확인한다. 없거나 입력이 비면 빌드·업로드 전에 실패한다. staging 서버 프로필은 staging 목록을 쓰므로 해당 없음.
+    - name: Release gate - loaded Play Integrity allow list
+      if: inputs.profile == 'alpha' && inputs.alpha_to_internal
+      env:
+        VERSION_CODE: ${{ steps.version.outputs.version_code }}
+        LOADED_VERSION_CODES: ${{ inputs.integrity_loaded_version_codes }}
+      run: |
+        python3 tool/check_integrity_allowlist.py \
+          --version-code "$VERSION_CODE" \
+          --allowlist "$LOADED_VERSION_CODES"
 
     # Flutter 는 tool/flutter-version(3.47.5) 고정 — 스크립트가 FLUTTER_BIN 또는 ~/development/flutter-<버전> 을 확인하고,
     # 다르면 실패한다. 서명키가 없으면 실패한다(debug 서명으로 대체하지 않음). SKIP_APK_BUILD=1 로 AAB 만 만든다.

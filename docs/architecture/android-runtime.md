@@ -507,6 +507,10 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
   <커밋>" 으로 대체하는 순서로 정해진다. 버전별 노트(`v<이름>.md`)는 alpha 에 쓰지 않는다.
 - 이전(2026-10-13 이전 개정)의 `action=release`(`create-release` job — 태그+릴리스 노트+소스 zip)는
   `production.yml` 로 옮겼다. 그보다 더 이전의 입력 `verify_only`도 이미 정리된 상태였다.
+- **운영 서버용 internal 트랙 승격(`alpha_to_internal=true`)은 206 기기 확인 허용 목록 게이트를 통과해야 한다.**
+  입력 `integrity_loaded_version_codes`에 206에서 읽은 로드 목록을 넣고, 이번 versionCode가 없거나 입력이 비면
+  `build-aab`가 빌드 전에 실패한다(`tool/check_integrity_allowlist.py`). `staging-internal`·`preview-internal`은
+  staging 서버 목록을 쓰므로 이 게이트를 건너뛴다.
 
 ### CI `production.yml` — 정식 릴리즈 (2026-10-13 신설)
 
@@ -525,6 +529,9 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
    main에서 빌드할 SHA와 같은지, 검사 13단계가 모두 성공했는지, `staging_contracts=false`로 실행했는지 확인한다.
    Preview 빌드에 사용한 검증도 SHA가 같고 결과 파일이 유효하면 정식 출시에서 재사용할 수 있다.
 3. **next-version-code**(environment: play). 검증 성공 뒤 Play 최대 versionCode에 1을 더한다.
+   - **기기 확인 허용 목록 검사(이슈 155)**: `check-integrity-allowlist` job 이 3단계의 versionCode 가 입력
+     `integrity_loaded_version_codes`(206에서 실제로 로드된 목록)에 있는지 확인한다. 없거나 입력이 비면
+     `build-aab` 전에 실패한다. 입력을 비워 두어도 통과하지 않는다.
 4. **build-aab**(자체 러너 234): AAB만 빌드(`SKIP_APK_BUILD=1`). versionName 은 VERSION 파일이 아니라 입력
    `version`을 `ANDROID_VERSION_NAME` 으로, versionCode 는 3단계 값을 `ANDROID_VERSION_CODE` 로 전달한다 —
    VERSION 파일은 아직 건드리지 않는다(6단계가 마지막에 갱신). artifact(AAB·mapping) 보관 1일.
@@ -545,6 +552,31 @@ ANDROID_VERSION_NAME=2.3.0 ./build_android_release.sh     # versionName 을 VERS
    **빌드한 커밋(`github.sha`, finalize 커밋이 아니다)**에 만들고, `softprops/action-gh-release`로 GitHub Release
    를 만든다(`body_path`=최종 노트, `generate_release_notes: false`, `prerelease: false`, `files:` 미지정 —
    소스 zip/tar.gz 만 붙는다. APK/AAB 는 Play 로만 배포한다).
+
+### 출시 전 206 기기 확인 허용 목록 절차 (이슈 155)
+
+Play 업로드 전에, 올릴 versionCode가 206 Edge 함수에 **실제로 로드된** `PLAY_INTEGRITY_VERSION_CODES`에 있어야 한다.
+파일만 고치고 컨테이너를 다시 만들지 않으면 로드된 값은 그대로다(2026-12-03~05 지도 업로드가 막힌 원인).
+
+1. 206에서 로드된 목록을 읽는다(읽기 전용).
+   ```sh
+   ssh -i ~/.ssh/206_ed25519 -l better0101 10.20.10.206 \
+     'docker exec supabase-edge-functions printenv PLAY_INTEGRITY_VERSION_CODES'
+   ```
+2. 이번 출시 versionCode(Play 최대+1)와 내부 트랙 후보(RC) 코드가 목록에 있는지 확인한다. 없으면 **사용자 승인**을
+   받은 뒤 206에서 `.env.functions`를 백업하고 `PLAY_INTEGRITY_VERSION_CODES`만 갱신한 뒤
+   `docker compose up -d --force-recreate functions`로 다시 올린다. 다시 읽어 로드된 값을 확인한다.
+   **한 번에 다음 여유 구간(예: 316~330)까지 미리 넣어** 매 빌드마다 갱신하지 않도록 한다. 구간이 소진되면
+   게이트가 막으므로 그때 다음 구간을 승인받는다.
+3. `production.yml`(또는 `build-apk.yml`의 `alpha_to_internal=true`)을 실행할 때 1번 출력을 입력
+   `integrity_loaded_version_codes`에 그대로 붙여넣는다. 목록에 없거나 비어 있으면 CI가 빌드·업로드 전에 실패한다.
+4. 출시 기록(`.team/release/<version>/README.md`)에 로드된 목록과 확인 시각을 남긴다. 비밀값은 남기지 않는다.
+
+### 출시 뒤 기기 확인 결과 확인
+
+출시 당일·다음 날·7일 뒤에 `reports/206-install/observe.sql`(지도 레포)을 읽기 전용으로 실행한다.
+`private.community_v3_attestation_attempts`의 `code`(앱이 본 코드)·`reason_code`(서버 사유) 집계가 들어 있다.
+`build_not_allowed`가 새로 보이면 경보를 기다리지 말고 즉시 206 로드 목록을 확인한다.
 
 빌드 전 검증은 `build-dev-apk.yml`(dev, 수동) 또는 `build-apk.yml`/`production.yml` 의 `verify` job 으로 한다.
 
