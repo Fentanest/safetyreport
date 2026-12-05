@@ -348,7 +348,7 @@
     "test": "hold, dormant route, unavailable service and revision ceiling do not spend budget"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#17b72e1f7d1f",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#0#f8357cf56ece",
     "disposition": "no_official_transport",
     "reason": "origin 확인 뒤 커뮤니티 V3 송신 경계로 들어간다. 요청 크기와 응답 형식·크기 FormatException만 요청에 기록하고 나머지는 다시 던진다. 공식 iOS 오류는 이 타입에 속하지 않는다.",
     "owner": "V3Upload._run",
@@ -356,7 +356,7 @@
     "test": "an invalid ingest response keeps the exact request pending"
   },
   {
-    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#17b72e1f7d1f",
+    "id": "lib/community/v3/upload.dart#V3Upload._run#reach-catch#1#f8357cf56ece",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 V3의 소유권·세션 및 확정 거절만 요청 근거에 따라 처리하고 나머지 V3Failure를 다시 던진다. 공식 iOS 전송 또는 지원 대기 오류를 잡지 않는다.",
     "owner": "V3Upload._run",
