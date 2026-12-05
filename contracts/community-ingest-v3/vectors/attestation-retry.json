@@ -1,6 +1,7 @@
 [
- {"internal_reason":"attestation_expired","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
- {"internal_reason":"request_binding_invalid","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
- {"internal_reason":"build_not_allowed","http_status":503,"reason_code":"attestation_configuration_error","retry_mode":"reattest","new_nonce":true,"new_token":true},
- {"internal_reason":"verification_pending","http_status":503,"reason_code":"attestation_temporary","retry_mode":"same_request","new_nonce":false,"new_token":false}
+ {"internal_reason":"attestation_expired","code":"attestation_unavailable","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"request_binding_invalid","code":"attestation_unavailable","http_status":503,"reason_code":"attestation_temporary","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"build_not_allowed","code":"attestation_configuration_error","http_status":503,"reason_code":"attestation_configuration_error","retry_mode":"reattest","new_nonce":true,"new_token":true},
+ {"internal_reason":"verification_pending","code":"attestation_unavailable","http_status":503,"reason_code":"attestation_temporary","retry_mode":"same_request","new_nonce":false,"new_token":false},
+ {"internal_reason":"nonce_expired","code":"attestation_nonce_expired","http_status":409,"reason_code":"attestation_temporary","retry_mode":"reattest","retry_after_seconds":1,"new_nonce":true,"new_token":true}
 ]

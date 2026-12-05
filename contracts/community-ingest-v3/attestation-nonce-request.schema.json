@@ -1,110 +1,263 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://safemap.worklazy.net/contracts/community-ingest-v3/attestation-nonce-request.schema.json",
-  "type": "object",
-  "additionalProperties": false,
-  "properties": {
-    "protocol": {
-      "const": 3
-    },
-    "request_id": {
-      "type": "string",
-      "format": "uuid",
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-    },
-    "purpose": {
-      "enum": [
-        "upload",
-        "consent"
-      ]
-    },
-    "account_id": {
-      "type": "string",
-      "format": "uuid",
-      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
-    },
-    "key_public_jwk": {
+  "oneOf": [
+    {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kty": {
-          "const": "EC"
+        "protocol": {
+          "const": 3
         },
-        "crv": {
-          "const": "P-256"
-        },
-        "x": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{43}$"
-        },
-        "y": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_-]{43}$"
-        }
-      },
-      "required": [
-        "kty",
-        "crv",
-        "x",
-        "y"
-      ]
-    },
-    "policy_version": {
-      "anyOf": [
-        {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 40
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "policy_sha256": {
-      "anyOf": [
-        {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        {
-          "type": "null"
-        }
-      ]
-    },
-    "connection_id": {
-      "anyOf": [
-        {
+        "request_id": {
           "type": "string",
           "format": "uuid",
           "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
         },
-        {
-          "type": "null"
+        "account_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "key_public_jwk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kty": {
+              "const": "EC"
+            },
+            "crv": {
+              "const": "P-256"
+            },
+            "x": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "y": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            }
+          },
+          "required": [
+            "kty",
+            "crv",
+            "x",
+            "y"
+          ]
+        },
+        "purpose": {
+          "enum": [
+            "upload",
+            "consent"
+          ]
+        },
+        "policy_version": {
+          "anyOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "policy_sha256": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "connection_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dataset_key": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "account_id",
+        "key_public_jwk",
+        "purpose",
+        "policy_version",
+        "policy_sha256",
+        "connection_id",
+        "dataset_key"
       ]
     },
-    "dataset_key": {
-      "anyOf": [
-        {
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "protocol": {
+          "const": 3
+        },
+        "request_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "account_id": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        },
+        "key_public_jwk": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "kty": {
+              "const": "EC"
+            },
+            "crv": {
+              "const": "P-256"
+            },
+            "x": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            },
+            "y": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{43}$"
+            }
+          },
+          "required": [
+            "kty",
+            "crv",
+            "x",
+            "y"
+          ]
+        },
+        "purpose": {
+          "const": "takeover"
+        },
+        "policy_version": {
+          "type": "null"
+        },
+        "policy_sha256": {
+          "type": "null"
+        },
+        "connection_id": {
+          "type": "null"
+        },
+        "dataset_key": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
-        {
-          "type": "null"
+        "takeover_binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "attempt_id": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+            },
+            "expected_writer_token": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "connection_secret_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "source_app": {
+              "enum": [
+                "safetyreport",
+                "safetyreport-mobile"
+              ]
+            },
+            "source_mode": {
+              "enum": [
+                "server",
+                "standalone"
+              ]
+            },
+            "platform": {
+              "enum": [
+                "windows",
+                "linux",
+                "macos",
+                "docker",
+                "android",
+                "ios",
+                "other"
+              ]
+            },
+            "device_label": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "attempt_id",
+            "expected_writer_token",
+            "connection_secret_sha256",
+            "source_app",
+            "source_mode",
+            "platform",
+            "device_label"
+          ],
+          "oneOf": [
+            {
+              "properties": {
+                "source_app": {
+                  "const": "safetyreport"
+                },
+                "source_mode": {
+                  "const": "server"
+                }
+              }
+            },
+            {
+              "properties": {
+                "source_app": {
+                  "const": "safetyreport-mobile"
+                },
+                "source_mode": {
+                  "const": "standalone"
+                }
+              }
+            }
+          ]
         }
+      },
+      "required": [
+        "protocol",
+        "request_id",
+        "account_id",
+        "key_public_jwk",
+        "purpose",
+        "policy_version",
+        "policy_sha256",
+        "connection_id",
+        "dataset_key",
+        "takeover_binding"
       ]
     }
-  },
-  "required": [
-    "protocol",
-    "request_id",
-    "purpose",
-    "account_id",
-    "key_public_jwk",
-    "policy_version",
-    "policy_sha256",
-    "connection_id",
-    "dataset_key"
   ]
 }

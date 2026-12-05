@@ -1,6 +1,12 @@
 import 'handshake.dart';
 import 'session_contract.dart';
 
+/// Preserves the concrete retry failure type while widening only its wait, so
+/// callers keep the original code/reason/HTTP status (no `cloud_cooldown` veil).
+abstract interface class RetryAfterCopyable {
+  AttestationExchangeFailure withRetryAfter(Duration retryAfter);
+}
+
 /// Uses the existing encrypted pending-store representation. The caller holds
 /// the shared attestation lease across this entire operation, including reads.
 class UploadSessionCache {
@@ -10,15 +16,24 @@ class UploadSessionCache {
     required this.rejections,
     DateTime Function()? now,
     this.waitFailure,
+    this.nonceExpiryWaitFailure,
   }) : now = now ?? DateTime.now;
 
   final AttestationPendingStore sessions, cooldown, rejections;
   final DateTime Function() now;
   final AttestationExchangeFailure Function(Duration)? waitFailure;
 
+  /// Used when the persisted nonce-expiry wait is read by a fresh instance
+  /// (another isolate): rebuilds the public failure without another handshake.
+  final AttestationExchangeFailure Function(Duration)? nonceExpiryWaitFailure;
+
   // Fallback only when a write fails. The account key includes the server
   // environment; new cache instances in this execution must observe the wait.
   static final _waitInMemory = <String, Map<String, Object?>>{};
+
+  // Last concrete failure behind a nonce-expiry wait, so a later entry in this
+  // execution rethrows the same type with only a widened retryAfter.
+  static final _waitTemplateInMemory = <String, RetryAfterCopyable>{};
 
   Future<void> _clear(AttestationPendingStore store, String scope) async {
     try {
@@ -61,13 +76,17 @@ class UploadSessionCache {
   bool _validWait(Map<String, Object?> value) {
     final until = value['until_ms'];
     final stage = value['stage'] ?? 1; // Already persisted pre-hotfix waits.
+    final code = value['code'];
     return until is int &&
         until >= 0 &&
         until <= now().add(const Duration(days: 1)).millisecondsSinceEpoch &&
         stage is int &&
         stage >= 0 &&
         stage <= 2 &&
-        (stage == 0 ? until == 0 : until > 0);
+        (stage == 0 ? until == 0 : until > 0) &&
+        (code == null ||
+            code == 'rate_limited' ||
+            code == 'attestation_nonce_expired');
   }
 
   Future<Map<String, Object?>?> _readWait(String account) async {
@@ -144,6 +163,19 @@ class UploadSessionCache {
       final remaining = Duration(
         milliseconds: until - now().millisecondsSinceEpoch,
       );
+      if (wait?['code'] == 'attestation_nonce_expired') {
+        final template = _waitTemplateInMemory[account];
+        final rebuilt =
+            nonceExpiryWaitFailure?.call(remaining) ??
+            template?.withRetryAfter(remaining);
+        throw rebuilt ??
+            AttestationExchangeFailure(
+              'attestation_nonce_expired',
+              retryable: true,
+              mode: AttestationRetryMode.reattest,
+              retryAfter: remaining,
+            );
+      }
       throw waitFailure?.call(remaining) ??
           AttestationExchangeFailure(
             'rate_limited',
@@ -169,6 +201,7 @@ class UploadSessionCache {
         '_cache_read_at_ms': now().millisecondsSinceEpoch,
       });
       await _writeWait(account, {'until_ms': 0, 'stage': 0});
+      _waitTemplateInMemory.remove(account);
       return response;
     } on AttestationExchangeFailure catch (error) {
       if (error is SessionRateLimited) {
@@ -189,6 +222,7 @@ class UploadSessionCache {
           'until_ms': deadline,
           'stage': stage is int && stage > 0 ? 2 : 1,
         });
+        _waitTemplateInMemory.remove(account);
         final remaining = Duration(
           milliseconds: deadline - now().millisecondsSinceEpoch,
         );
@@ -196,6 +230,48 @@ class UploadSessionCache {
             AttestationExchangeFailure(
               'rate_limited',
               retryable: true,
+              retryAfter: remaining,
+            );
+      }
+      if (error.code == 'attestation_nonce_expired') {
+        // The handshake already spent both attempts on a fresh nonce. Keep the
+        // shared CloudAvailability clean and wait per session, preserving the
+        // original failure type instead of relabelling it `rate_limited`.
+        final previous = await _readWait(account);
+        final carried =
+            previous?['code'] == 'attestation_nonce_expired' &&
+            previous?['stage'] is int
+            ? previous!['stage'] as int
+            : 0;
+        final minimum = carried > 0
+            ? const Duration(hours: 1)
+            : const Duration(seconds: 90);
+        final delay = error.retryAfter > minimum ? error.retryAfter : minimum;
+        final next = now().add(delay).millisecondsSinceEpoch;
+        final priorUntil = previous?['until_ms'];
+        final deadline = priorUntil is int && priorUntil > next
+            ? priorUntil
+            : next;
+        await _writeWait(account, {
+          'until_ms': deadline,
+          'stage': carried > 0 ? 2 : 1,
+          'code': 'attestation_nonce_expired',
+        });
+        final remaining = Duration(
+          milliseconds: deadline - now().millisecondsSinceEpoch,
+        );
+        final copyable = error is RetryAfterCopyable
+            ? error as RetryAfterCopyable
+            : null;
+        if (copyable != null) {
+          _waitTemplateInMemory[account] = copyable;
+          throw copyable.withRetryAfter(remaining);
+        }
+        throw nonceExpiryWaitFailure?.call(remaining) ??
+            AttestationExchangeFailure(
+              error.code,
+              retryable: error.retryable,
+              mode: error.mode,
               retryAfter: remaining,
             );
       }

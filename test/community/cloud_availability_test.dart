@@ -244,4 +244,102 @@ void main() {
     ); // n=2: 점증 600 < Retry-After 5000 → 5000
     expect(await avail.deadline(), clock.add(const Duration(seconds: 5000)));
   });
+
+  Future<Duration?> observe(
+    CloudAvailability cloud,
+    int status,
+    String body, {
+    Map<String, String> headers = const {},
+  }) async {
+    final request = http.Request(
+      'POST',
+      Uri.parse('$_url/functions/v1/community-ingest-v3/attestation/session'),
+    );
+    final pass = await cloud.admit(request);
+    final bytes = utf8.encode(body);
+    return cloud.observeCompleted(
+      pass,
+      request,
+      http.StreamedResponse(
+        Stream.value(bytes),
+        status,
+        headers: headers,
+        request: request,
+      ),
+      bytes,
+    );
+  }
+
+  test(
+    'M2: 방어적 503 nonce 만료는 공용 쿨다운을 걸지 않는다(반환 null)',
+    () async {
+      final clock = DateTime.utc(2026, 12, 6, 12);
+      final avail = CloudAvailability(
+        store,
+        _url,
+        now: () => clock,
+        random: const FixedRandom(),
+      );
+      final wait = await observe(
+        avail,
+        503,
+        jsonEncode({
+          'error': {
+            'code': 'attestation_nonce_expired',
+            'reason_code': 'attestation_temporary',
+            'retry_mode': 'reattest',
+            'retryable': true,
+            'retry_after_seconds': 1,
+          },
+        }),
+      );
+      expect(wait, isNull);
+      expect(await avail.coolingDown(), isFalse);
+      expect(await avail.consecutiveFailures(), 0);
+      expect(await avail.deadline(), isNull);
+    },
+  );
+
+  test('M7: 진짜 503(JSON·비JSON)과 429는 공용 쿨다운을 그대로 유지한다', () async {
+    var clock = DateTime.utc(2026, 12, 6, 12);
+    final avail = CloudAvailability(
+      store,
+      _url,
+      now: () => clock,
+      random: const FixedRandom(),
+    );
+    final cases = <(int, String)>[
+      (
+        503,
+        jsonEncode({
+          'error': {'code': 'service_unavailable', 'retryable': true},
+        }),
+      ),
+      (503, '<html>upstream unavailable</html>'),
+      (
+        429,
+        jsonEncode({
+          'error': {
+            'code': 'rate_limited',
+            'retryable': true,
+            'retry_after_seconds': 600,
+          },
+        }),
+      ),
+    ];
+    var expected = 0;
+    for (final (status, body) in cases) {
+      expected++;
+      final wait = await observe(
+        avail,
+        status,
+        body,
+        headers: {'retry-after': '60'},
+      );
+      expect(wait, isNotNull, reason: '$status $body');
+      expect(await avail.coolingDown(), isTrue, reason: '$status $body');
+      expect(await avail.consecutiveFailures(), expected, reason: '$status');
+      clock = clock.add(const Duration(seconds: 5000));
+    }
+  });
 }

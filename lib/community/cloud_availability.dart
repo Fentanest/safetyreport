@@ -306,24 +306,37 @@ class CloudAvailability extends ChangeNotifier {
     await _write((tx) => store.releaseLease('$key:probe', pass.owner, tx));
   }
 
+  /// Responses that must not stop every community request. A 503 wrapping an
+  /// expired device-check nonce is recoverable per session, and a still-running
+  /// verification (`same_request`, one-minute lease) must be re-read inside
+  /// that minute rather than behind the five-minute shared cooldown.
+  bool _skipsSharedCooldown(int statusCode, Map? error) {
+    if (statusCode != 503 || error == null) return false;
+    if (error['code'] == 'attestation_nonce_expired') return true;
+    return error['code'] == 'attestation_unavailable' &&
+        error['retry_mode'] == 'same_request';
+  }
+
   /// Observe an ALREADY completed original response. No request start,
   /// timeout or body stream wrapper: V3 keeps its actual Future in runActual.
-  Future<void> observeCompleted(
+  /// Returns the remaining shared cooldown that this response actually
+  /// recorded/extended, or null when no shared cooldown was written.
+  Future<Duration?> observeCompleted(
     CloudPass pass,
     http.BaseRequest request,
     http.StreamedResponse response,
     List<int> body,
   ) async {
     requireWriteScope(pass.requirement);
-    if (pass.external) return;
+    if (pass.external) return null;
     try {
-      await _observeCompleted(pass, response, body);
+      return await _observeCompleted(pass, response, body);
     } finally {
       await abandon(pass);
     }
   }
 
-  Future<void> _observeCompleted(
+  Future<Duration?> _observeCompleted(
     CloudPass pass,
     http.StreamedResponse response,
     List<int> body,
@@ -335,10 +348,13 @@ class CloudAvailability extends ChangeNotifier {
         serverNow = HttpDate.parse(response.headers['date'] ?? '');
       } catch (_) {}
       double? hint = retryAfter(response.headers['retry-after'], serverNow);
+      Map? error;
       try {
         final decoded = jsonDecode(utf8.decode(body));
-        final error = decoded is Map ? decoded['error'] : null;
-        if (error is Map) {
+        error = decoded is Map && decoded['error'] is Map
+            ? decoded['error'] as Map
+            : null;
+        if (error != null) {
           for (final field in ['retryAfterSeconds', 'retry_after_seconds']) {
             final seconds = error[field];
             if (seconds is num && seconds.isFinite && seconds >= 0) {
@@ -347,7 +363,21 @@ class CloudAvailability extends ChangeNotifier {
           }
         }
       } catch (_) {}
+      if (_skipsSharedCooldown(response.statusCode, error)) {
+        RuntimeDiagnostics.backgroundCheck(
+          'http_error',
+          actualHttp: true,
+          httpStatus: response.statusCode,
+        );
+        return null;
+      }
       await failed(retryAfterSeconds: hint, statusCode: response.statusCode);
+      final until = nextAttemptAt;
+      return until == null
+          ? null
+          : (until.isAfter(now())
+                ? until.difference(now())
+                : Duration.zero);
     } else if (probe && at != null && response.statusCode < 400) {
       // Do not clear a longer deadline recorded by another request.
       await _write((tx) async {
@@ -372,6 +402,7 @@ class CloudAvailability extends ChangeNotifier {
         httpStatus: response.statusCode,
       );
     }
+    return null;
   }
 
   /// The POST-send part: observes the response of an already submitted

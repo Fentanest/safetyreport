@@ -277,7 +277,7 @@
     },
     "authenticated_body_routes": {
       "POST /community-ingest-v3/challenge/<id>/received": "NOT device-signed (unchanged JWT/TLS authenticated route); the field is part of the authenticated body and the idempotent request digest and is compared in internal_community_v3_challenge_received",
-      "POST /community-ingest (v2 raw upload)": "NOT device-signed; optional in the v2 schema so exact committed replays stay readable, REQUIRED by the server for any new write (internal_community_ingest_v2 compares it in the final transaction)"
+      "POST /community-ingest (v2 raw upload)": "NOT device-signed; optional in the v2 schema so exact committed replays stay readable, REQUIRED by the server for any new write (internal_community_ingest_v2 compares it in the final transaction), EXCEPT the D112 legacy case: no field AND client_version below 2.7.0 is accepted without the revision check until the D+15 cutover (retire_v2 / required-version enforce_from, after which Edge answers 426 first); ownership_blocked still applies to it"
     },
     "exempt_routes": "/receipts, /ownership-status, /ownership-support-summary, /ownership-case/confirm, attestation nonce/session, consent withdrawal/deletion/binding management",
     "replay": "an exact stored success ACK / final challenge result is returned unchanged (no revision appended) even when the control changed; a legacy body without the field is only readable as such a replay, never executed as a new write",

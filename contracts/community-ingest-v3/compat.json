@@ -10,6 +10,7 @@
   "purpose": [
     "upload",
     "consent",
+    "takeover",
     "campaign",
     "recovery"
   ],

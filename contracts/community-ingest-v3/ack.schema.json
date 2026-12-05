@@ -35,7 +35,8 @@
               "stale_ignored",
               "superseded",
               "quarantined",
-              "rejected"
+              "rejected",
+              "conflict"
             ]
           },
           "durable": {
@@ -102,7 +103,10 @@
             "additionalProperties": false,
             "properties": {
               "code": {
-                "const": "ownership_excluded"
+                "enum": [
+                  "ownership_excluded",
+                  "event_id_conflict"
+                ]
               },
               "retryable": {
                 "const": false

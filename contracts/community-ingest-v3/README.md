@@ -10,8 +10,9 @@
 |---|---|---|
 | /community-ingest-v3 | envelope | ack; upload session + P-256 서명 |
 | /community-ingest-v3/attestation/nonce | attestation-nonce-request | attestation-nonce; consent는 JWT만으로 가능 |
-| /community-ingest-v3/attestation/session | session-request | upload는 session, consent는 consent-proof |
+| /community-ingest-v3/attestation/session | session-request | upload는 session, consent는 consent-proof, takeover는 takeover-proof |
 | /community-ingest-v3/receipts | receipt-query | receipt-query-response; JWT 소유자 확인, 업로드 gate 독립 |
+| /community-ingest-v3/report-state | report-state-request | report-state-response; 활성 업로드 범위 안의 복구 판정 |
 | /community-ingest-v3/campaign/manifest | manifest | manifest-ack; 페이지 수신만, 완료 아님 |
 | /community-ingest-v3/campaign/manifest/commit | manifest-commit | reconcile; 모든 페이지 검증 후 commit |
 | /community-ingest-v3/campaign/reconcile | reconcile-request | reconcile; cursor를 포함한 요청 전체 서명 |
@@ -45,9 +46,15 @@ HTTP 응답 유실은 event_id/source_revision/body/request를 바꾸지 않고 
 
 같은 원문 v3는 attestation_promoted. raw+supplement+목표 parser/rule의 **실제 성공 parsed**가 있을 때만 파싱 재사용. pending/failed/dead/행 없음/옛 parser는 큐가 필요하다. grant 변경은 공개 귀속을 다시 평가한다. stale_ignored는 더 새 revision의 동일 내용 coverage만 충족이며 다른 내용이면 superseded·재대조. 같은 신고는 이벤트 수와 무관하게 공개 고유 신고 한 건이다.
 
+### 저개정 송신 복구
+
+`report-state`는 활성 로그인 세션, 공식 계정, 동의 grant, 연결과 writer epoch에 결속된 신고를 조회한다. 각 신고는 현재 내용과 관측 해시에 대응하는 `adopt_receipt`, 물리적으로 없거나 존재하는 양쪽 head의 조상이 입증된 `reissue_allowed`, 또는 `hold`를 받는다. `reissue_allowed`의 최소 개정과 CAS 토큰은 조회 시점의 raw·fact에 결속된다.
+
+복구 송신은 일반 upload 봉투의 이벤트에 `expected_state_token`을 넣고 서명한다. 토큰이 들어간 배치는 CAS 전용 RPC에서 처리된다. 커밋 시점의 head가 다르면 영수증 없는 `superseded`로 종결한다. 같은 요청은 저장 ACK를 재생하며 같은 이벤트의 내용이나 토큰을 바꾸면 `event_id_conflict`를 반환한다. 전용 RPC가 없는 DB에서는 503을 반환한다.
+
 ## 목적·상태
 
-공통 purpose enum upload/consent/campaign/recovery. recovery는 예약값이며 이번 출시 수신/복구 확인서 구현 없음(426).
+attestation 목적은 upload, consent, takeover다. 수신 목적은 upload, campaign, recovery다. recovery는 예약값이며 이번 출시 수신/복구 확인서 구현 없음(426).
 
 | 요청 목적 | 이벤트 collection_purpose | 새 챌린지 |
 |---|---|---|
@@ -70,6 +77,16 @@ nonce purpose=consent는 현재 policy_version/policy_sha256, connection_id/data
 재동의 성공 트랜잭션이 upgrade_reconsent_required/user_withdrawal 숨김 사유를 닫고 세션/consent epoch·자격/공개/dirty revision을 갱신한다. challenge_sanction은 유지. 이는 업로드 차단만 풀며 과거 미증명 v1/v2를 자동 재공개하지 않는다. 사용자 철회 tombstone도 자동 해제하지 않는다.
 
 upload_allowed 네 작업은 runtime/uploadAllowed.ts·공용 벡터에 따른다. registration/rebind는 스스로 만들·복구할 연결을 선행 요건으로 삼지 않는다. 정책 게시 후 [게시,게시+14일)에는 2026-10-21.1 이상 미철회 grant 허용. status gate는 purpose=upload 기준, campaign.completed는 캠페인 세대 종료이며 사용자 완료가 아니다.
+
+## 다른 기기로 공유 옮기기
+
+현재 공유 기기의 `active_writer.target_token`은 계정 status 또는 `writer_conflict`의 409 응답에서 받는다. 이전 확인 시점의 값을 고정한다. nonce는 `purpose: "takeover"`, 해당 `dataset_key`, null 값의 `connection_id`·`policy_version`·`policy_sha256`, 그리고 `takeover_binding`을 받는다. 이 객체는 시도 UUID, 대상 비교값, 연결 시크릿의 SHA-256, 앱·실행 모드·플랫폼·정규화한 기기 라벨을 담는다.
+
+서버는 계정·로그인 세션·유효한 동의 grant 및 epoch·공식 데이터셋·대상 writer와 이 등록 정보를 nonce의 canonical request hash에 묶는다. Play Integrity 검증 성공 시 10분짜리 `takeover-proof`를 돌려준다. 증명의 `attempt_id`는 nonce의 `takeover_binding.attempt_id`다. 세션 요청의 진단용 `attempt_id`는 기존대로 별개다.
+
+auth `POST /community-account/connections`에 `protocol: 3`, `takeover: true`, `proof_id`, `attempt_id`, `expected_writer_token`, 기존 등록 필드와 연결 시크릿 원문을 보낸다. DB는 결속 정보를 다시 확인한 뒤 같은 거래에서 기존 연결을 교체하고 해당 연결의 유효한 업로드 세션만 해제한다. 대상이 달라지면 409와 최신 대상 정보가 오며, 만료된 미사용 증명은 503과 `retry_mode: "reattest"`를 받는다.
+
+성공한 등록의 동일 요청은 24시간 안에 같은 영수증을 반환한다. 영수증을 받은 뒤 상태를 다시 조회해 그 연결이 아직 활성인지 확인한다. 구버전 이전은 서버의 `takeover_proof_required`가 true일 때 426을 받으며 플래그의 기본값은 false다.
 
 ## 챌린지
 
@@ -121,7 +138,9 @@ python3 scripts/integration/sync_contract_copy.py --contract community-ingest-v3
 
 D11 운영 분류: build_not_allowed는 attestation_configuration_error(503), attestation_expired/request_binding_invalid는 attestation_unavailable+공개 attestation_temporary(503)다. Play 출시 전에 서버 허용 versionCode 목록을 먼저 배포하고, 허용되지 않은 versionCode 급증을 서버 설정 경보로 관찰한다.
 
-증명 재시도: `/attestation/session`이 error.retry_mode=reattest를 반환하면 **기존 nonce/token/request/attempt를 폐기하고 nonce 발급부터 새 attempt·새 request ID·새 Google 토큰으로 다시 시작**한다. attestation_expired/request_binding_invalid 및 명시적 일시/설정 검증 실패는 이 경로다. 설정 오류는 설정 복구·backoff 후 재준비한다. 같은 실패 토큰의 재전송은 저장된 실패를 반환하며 decode와 시간당 quota를 다시 쓰지 않는다.
+만료 nonce 분리: nonce가 없거나, 이미 소비됐거나, 서명으로 묶이지 않았거나(`request_hash=''`), 유효 시간이 지난 경우는 HTTP 409 `attestation_nonce_expired`(`retryable: true`, `reason_code: attestation_temporary`, `retry_mode: reattest`, `retry_after_seconds: 1`, HTTP Retry-After 헤더 없음)다. 1분이 지나도 끝나지 않은 검증 요청, Google 장애, 설정 오류는 각각 기존 503 `attestation_unavailable` / `attestation_configuration_error`를 유지한다. nonce 발급은 사용자당 시간당 24회로 제한하며(429 `rate_limited`), 이미 발급된 같은 request_id 재시도는 이 상한에 걸리지 않는다.
+
+증명 재시도: `/attestation/session`이 error.retry_mode=reattest를 반환하면 **기존 nonce/token/request/attempt를 폐기하고 nonce 발급부터 새 attempt·새 request ID·새 Google 토큰으로 다시 시작**한다. attestation_expired/request_binding_invalid/attestation_nonce_expired 및 명시적 일시/설정 검증 실패는 이 경로다. 설정 오류는 설정 복구·backoff 후 재준비한다. 같은 실패 토큰의 재전송은 저장된 실패를 반환하며 decode와 시간당 quota를 다시 쓰지 않는다.
 
 error.retry_mode=same_request는 검증이 진행 중인 동일 요청에만 쓰며 Retry-After 뒤 같은 request를 확인한다. HTTP 응답 자체를 잃은 경우도 먼저 같은 request를 재전송해 저장된 성공/실패를 찾는다. 저장된 결과가 없고 검증 lease가 끝났으면 reattest로 전환한다. raw event_id/content identity는 세션 재준비 때문에 바꾸지 않는다. 공통 장애 집계는 **code만으로 판단하지 않고** 내부 reason_code가 Google/네트워크 장애인 경우만 센다. 만료/요청 결합 오류는 공통 장애·infra_exempt 자동 판단에서 제외한다.
 

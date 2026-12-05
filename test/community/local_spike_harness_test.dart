@@ -81,11 +81,11 @@ void main() {
             return http.Response(
               jsonEncode({
                 'error': {
-                  'code': 'attestation_unavailable',
+                  'code': vector['code'],
                   'reason_code': vector['reason_code'],
                   'retry_mode': vector['retry_mode'],
                   'retryable': true,
-                  'retry_after_seconds': 1,
+                  'retry_after_seconds': vector['retry_after_seconds'] ?? 1,
                 },
               }),
               vector['http_status'] as int,

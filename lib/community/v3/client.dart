@@ -22,7 +22,8 @@ import '../community_store.dart' show newUuidV4;
 /// true를 돌려줄 때만 한 건을 소비한 것으로 치고 전송한다.
 typedef V3SendGate = Future<bool> Function();
 
-class V3Failure extends AttestationExchangeFailure {
+class V3Failure extends AttestationExchangeFailure
+    implements RetryAfterCopyable {
   const V3Failure(
     super.code, {
     required super.retryable,
@@ -39,6 +40,19 @@ class V3Failure extends AttestationExchangeFailure {
   final int? httpStatus;
   final bool queueHold;
   final bool definitiveOwnershipRejection;
+
+  /// Widens only the wait: code, reason, HTTP status and mode stay the same.
+  @override
+  V3Failure withRetryAfter(Duration retryAfter) => V3Failure(
+    code,
+    retryable: retryable,
+    mode: mode,
+    retryAfter: retryAfter,
+    reason: reason,
+    httpStatus: httpStatus,
+    queueHold: queueHold,
+    definitiveOwnershipRejection: definitiveOwnershipRejection,
+  );
 }
 
 /// This refusal is produced synchronously before the egress sink. The caller
@@ -51,6 +65,16 @@ final class V3PreSubmitFailure extends V3Failure {
     super.queueHold,
     super.retryAfter,
   });
+
+  @override
+  V3PreSubmitFailure withRetryAfter(Duration retryAfter) =>
+      V3PreSubmitFailure(
+        code,
+        retryable: retryable,
+        reason: reason,
+        queueHold: queueHold,
+        retryAfter: retryAfter,
+      );
 }
 
 final class V3PreSubmitRebuild extends V3PreSubmitFailure {
@@ -88,6 +112,27 @@ final class V3ServerFailure extends V3Failure {
   /// validation, before calling the storage RPC for this submission.
   final bool definitiveSchemaRejection;
   final BigInt? refreshRevision;
+
+  /// Keeps every field of this actual server failure; only the wait changes.
+  @override
+  V3ServerFailure withRetryAfter(Duration retryAfter) => V3ServerFailure._(
+    code,
+    retryable: retryable,
+    httpStatus: httpStatus,
+    queueHold: queueHold,
+    definitiveOwnershipRejection: definitiveOwnershipRejection,
+    mode: mode,
+    reason: reason,
+    retryAfter: retryAfter,
+    route: route,
+    requestId: requestId,
+    requestDigest: requestDigest,
+    serverTrace: serverTrace,
+    writeRefusal: writeRefusal,
+    firstSubmission: firstSubmission,
+    definitiveSchemaRejection: definitiveSchemaRejection,
+    refreshRevision: refreshRevision,
+  );
 }
 
 abstract class V3Api {
@@ -564,7 +609,11 @@ class V3Http
 
         // Enroll BEFORE submit can enter its one raw sink. Header completion is
         // not request completion: the same source Future owns the bounded body.
-        Future<({http.StreamedResponse response, List<int> bytes})>
+        Future<({
+          http.StreamedResponse response,
+          List<int> bytes,
+          Duration? cloudWait,
+        })>
         rawStart() async {
           rawOwnsPass = true;
           var cloudHandled = false;
@@ -581,11 +630,17 @@ class V3Http
               }
               bytes.addAll(chunk);
             }
+            Duration? cloudWait;
             if (cloud != null && pass != null) {
               cloudHandled = true;
-              await cloud.observeCompleted(pass, probe, response, bytes);
+              cloudWait = await cloud.observeCompleted(
+                pass,
+                probe,
+                response,
+                bytes,
+              );
             }
-            return (response: response, bytes: bytes);
+            return (response: response, bytes: bytes, cloudWait: cloudWait);
           } catch (error, stack) {
             if (!cloudHandled && cloud != null && pass != null) {
               await cloud.abandon(pass);
@@ -606,7 +661,11 @@ class V3Http
         );
         final execution = AuthExecutionContext.current;
         final actual =
-            Future<({http.StreamedResponse response, List<int> bytes})>.sync(
+            Future<({
+              http.StreamedResponse response,
+              List<int> bytes,
+              Duration? cloudWait,
+            })>.sync(
               () => execution == null
                   ? rawStart()
                   : execution.runActual(rawStart),
@@ -621,7 +680,11 @@ class V3Http
             }
           },
         );
-        late final ({http.StreamedResponse response, List<int> bytes})
+        late final ({
+          http.StreamedResponse response,
+          List<int> bytes,
+          Duration? cloudWait,
+        })
         completed;
         try {
           await headerWait;
@@ -832,6 +895,19 @@ class V3Http
             // A late denial for S0 cannot clear the newly issued S1.
             await SecureAttestationPending.rejectUploadSession(rejectedSession);
           }
+          final serverWait = Duration(
+            seconds: response.statusCode == 403
+                ? seconds.clamp(60, 86400)
+                : seconds.clamp(1, 86400),
+          );
+          // A real shared cooldown (240~360s) must not be hidden by the 30s
+          // server hint: retryAfter drives both the handshake retry and the
+          // caller's wait, so all V3 paths reflect the actual cooldown end.
+          final cloudWait = completed.cloudWait;
+          final effectiveRetryAfter =
+              cloudWait != null && cloudWait > serverWait
+              ? cloudWait
+              : serverWait;
           throw V3ServerFailure._(
             publicCode,
             route: route,
@@ -871,11 +947,7 @@ class V3Http
                 response.statusCode >= 500,
             mode: attestationRetryMode(e['retry_mode']),
             reason: publicAttestationReason(e['reason_code']),
-            retryAfter: Duration(
-              seconds: response.statusCode == 403
-                  ? seconds.clamp(60, 86400)
-                  : seconds.clamp(1, 86400),
-            ),
+            retryAfter: effectiveRetryAfter,
           );
         }
         return value.cast<String, Object?>();

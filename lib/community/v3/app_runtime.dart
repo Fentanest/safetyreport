@@ -28,7 +28,8 @@ import '../attestation/upload_session_cache.dart';
 import '../auth/authorized_sql.dart' as authsql;
 import '../auth/product_auth_fence.dart' show authorizedV3State;
 import '../auth/sql_authority_errors.dart' show rethrowSqlAuthorityFailure;
-import '../attestation/session_contract.dart' show IssuedUploadSession;
+import '../attestation/session_contract.dart'
+    show AttestationRetryMode, IssuedUploadSession;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
@@ -736,6 +737,14 @@ class V3AppRuntime {
                 'rate_limited',
                 retryable: true,
                 httpStatus: 429,
+                retryAfter: duration,
+              ),
+              nonceExpiryWaitFailure: (duration) => V3Failure(
+                'attestation_nonce_expired',
+                retryable: true,
+                httpStatus: 409,
+                reason: 'attestation_temporary',
+                mode: AttestationRetryMode.reattest,
                 retryAfter: duration,
               ),
             ).get(
