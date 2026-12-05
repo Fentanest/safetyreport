@@ -315,6 +315,19 @@ Future<String> _dispatchFixedBackgroundTask(
 @visibleForTesting
 Future<bool> Function(String task)? communityUploadTaskForTest;
 
+/// How long a competing worker waits before trying to enter again.
+///
+/// A live lease is the only reliable signal, so wait until just after its
+/// `until`: a live owner keeps renewing it, and a frozen/terminated owner
+/// lets it expire. There is no five-minute floor — that floor turned a lease
+/// with ten seconds left into a five-minute stall.
+@visibleForTesting
+Duration uploadContentionDelay(DateTime checkedAt, DateTime? liveUntil) {
+  if (liveUntil == null) return const Duration(seconds: 30);
+  final delay = liveUntil.add(minRequestInterval).difference(checkedAt);
+  return delay > Duration.zero ? delay : minRequestInterval;
+}
+
 Future<bool> _scheduleUploadContention(
   CommunityStore store, {
   DateTime? now,
@@ -322,16 +335,12 @@ Future<bool> _scheduleUploadContention(
 }) async {
   final checkedAt = now ?? DateTime.now();
   final liveUntil = until ?? await activeUploadLeaseUntil(store, checkedAt);
-  final minimum = checkedAt.add(
-    liveUntil == null ? const Duration(seconds: 30) : const Duration(minutes: 5),
-  );
-  final leaseSafe = liveUntil?.add(minRequestInterval);
   RuntimeDiagnostics.uploadStall(
     UploadStallPhase.preflight,
     code: 'busy_other_run',
   );
   return scheduleCloudRecovery(
-    leaseSafe != null && leaseSafe.isAfter(minimum) ? leaseSafe : minimum,
+    checkedAt.add(uploadContentionDelay(checkedAt, liveUntil)),
     now: () => checkedAt,
   );
 }

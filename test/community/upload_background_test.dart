@@ -1014,7 +1014,7 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, null));
     var statusReads = 0;
     for (final (minutes, delayMs) in [
-      (1, 300000),
+      (1, (const Duration(minutes: 1) + minRequestInterval).inMilliseconds),
       (6, (const Duration(minutes: 6) + minRequestInterval).inMilliseconds),
     ]) {
       final duration = Duration(minutes: minutes);
@@ -1040,13 +1040,32 @@ void main() {
     }
   });
 
+  test('lease contention is due just after the live lease, not five minutes', () {
+    final checkedAt = DateTime.utc(2026, 12, 5, 12);
+    expect(uploadContentionDelay(checkedAt, null), const Duration(seconds: 30));
+    expect(
+      uploadContentionDelay(
+        checkedAt,
+        checkedAt.add(const Duration(seconds: 10)),
+      ),
+      const Duration(seconds: 10) + minRequestInterval,
+    );
+    expect(
+      uploadContentionDelay(
+        checkedAt,
+        checkedAt.subtract(const Duration(seconds: 10)),
+      ),
+      minRequestInterval,
+    );
+  });
+
   test(
     'leaseless contention retries after 30 seconds, not five minutes',
     () async {
       // R6-A3: 활성 upload 임대가 없을 때(예: driver_Coalesced 무리스 경합)의
       // 후속 재시도 지연은 5분이 아니라 30초다. 항상 5분으로 미루는 회귀에서는
-      // delay_ms가 300000이 되어 이 시험이 실패한다. 위 임대 있음 시험(5분 /
-      // liveUntil + 간격)은 그대로 보존한다.
+      // delay_ms가 300000이 되어 이 시험이 실패한다. 위 임대 있음 시험은
+      // liveUntil + 요청 간격으로 보존한다(남은 임대가 짧으면 그만큼만 기다린다).
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: AppMode.standalone.name,
         AppPrefsKeys.secureStorageV10Migrated: true,

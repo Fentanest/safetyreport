@@ -17,6 +17,7 @@ import '../auth/auth_commit_fence.dart'
 import '../sharing/sharing_status.dart';
 import '../diagnostics/runtime_diagnostics.dart';
 import '../upload/share_upload_service.dart';
+import '../upload/upload_lease.dart';
 import 'normal_writer.dart';
 import 'normal_capture_bridge.dart';
 import '../gate/status_read_cache.dart';
@@ -65,12 +66,6 @@ const v3CloudProject = int.fromEnvironment(
 /// lease heartbeat stays outside (the `ownsLease` closure in `upload()` runs
 /// with no transaction active); inside we re-check scope and lease ownership
 /// with read-only queries (P3-C).
-/// The upload lease length every renewal sets (unchanged from before S2′).
-const _uploadLeaseLength = Duration(minutes: 5);
-
-/// A read-only current() renews the lease only when less than this is left;
-/// every server send and every fenced write renews it anyway (S2′).
-const _uploadLeaseRenewBefore = Duration(minutes: 4, seconds: 45);
 final _normalSendBudget = SpacedSendBudget(communityUploadRequestInterval);
 
 Future<bool> Function(DatabaseExecutor) v3QueueFence({
@@ -384,7 +379,7 @@ Future<IssuedUploadSession> issueCampaignSliceSession({
 
 class V3AppRuntime {
   /// Test only: lease renewals current() made because less than
-  /// [_uploadLeaseRenewBefore] was left (at most one per 15 s by design).
+  /// [uploadLeaseRenewBefore] was left (at most once per renewal window).
   @visibleForTesting
   static int debugVerifyLeaseRenewals = 0;
 
@@ -905,7 +900,7 @@ class V3AppRuntime {
     }
     // Upload lease renewal inside a native-permitted write transaction.
     Future<bool> renewInTx(DatabaseExecutor tx) =>
-        store.renewLease('upload', leaseOwner, _uploadLeaseLength, tx);
+        store.renewLease('upload', leaseOwner, uploadLeaseDuration, tx);
     // The checks of "is this attempt still current" after the lease (unchanged).
     Future<bool> stillCurrent({bool sending = false}) async {
       if (await auth.workLogIdentity() != identity) return false;
@@ -949,7 +944,7 @@ class V3AppRuntime {
     // S2′: the same judgement as the old current() in a read transaction
     // (no native permit, no exclusive write). The upload lease must be this
     // attempt's and alive; it is renewed only when less than
-    // [_uploadLeaseRenewBefore] is left (every send renews it anyway).
+    // [uploadLeaseRenewBefore] is left (every send renews it anyway).
     // null: this attempt no longer owns the upload lease (another run took it
     // or it expired) — a different fact from "not current" (false).
     Future<bool?> currentOrLeaseLost({bool sending = false}) async {
@@ -966,7 +961,7 @@ class V3AppRuntime {
       final left = until is String
           ? DateTime.tryParse(until)?.difference(now)
           : null;
-      if (left == null || left < _uploadLeaseRenewBefore) {
+      if (left == null || left < uploadLeaseRenewBefore) {
         V3AppRuntime.debugVerifyLeaseRenewals++;
         if (!await writer.atomic(renewInTx)) return null;
       }

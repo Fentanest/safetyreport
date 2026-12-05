@@ -40,6 +40,7 @@ class CommunityUploadController {
   Future<ManifestResult> Function()? _prepareSharing;
   Future<void> Function()? _recoverSharingJobs;
   Future<DateTime?> Function()? _nextSharingJobDue;
+  Future<DateTime?> Function()? _activeLeaseUntil;
   SyncSqlParticipation? _pendingParticipation;
   Timer? _timer;
   UploadProgress? _activeProgress;
@@ -65,6 +66,9 @@ class CommunityUploadController {
   /// 쿨다운 결과가 이미 지난 시각을 줄 때의 지연.
   static const minCooldownDelay = Duration(seconds: 60);
 
+  /// 다른 실행이 업로드 임대를 잡고 있을 때 다시 보는 간격.
+  static const busyRetryDelay = Duration(seconds: 5);
+
   /// 테스트·상태 표시용: 예약된 다음 실행 시각.
   DateTime? scheduledAt;
 
@@ -76,6 +80,7 @@ class CommunityUploadController {
     Future<ManifestResult> Function()? prepareSharing,
     Future<void> Function()? recoverSharingJobs,
     Future<DateTime?> Function()? nextSharingJobDue,
+    Future<DateTime?> Function()? activeLeaseUntil,
     Future<CommunityUploader> Function(SyncSqlParticipation?)?
     buildParticipating,
   }) {
@@ -89,6 +94,7 @@ class CommunityUploadController {
     _prepareSharing = prepareSharing;
     _recoverSharingJobs = recoverSharingJobs;
     _nextSharingJobDue = nextSharingJobDue;
+    _activeLeaseUntil = activeLeaseUntil;
     _buildParticipating = buildParticipating;
     wake('recovery');
   }
@@ -103,6 +109,7 @@ class CommunityUploadController {
     _prepareSharing = null;
     _recoverSharingJobs = null;
     _nextSharingJobDue = null;
+    _activeLeaseUntil = null;
     _buildParticipating = null;
     final pendingParticipation = _pendingParticipation;
     if (pendingParticipation != null) {
@@ -216,7 +223,33 @@ class CommunityUploadController {
     UploadStallPhase? phase = UploadStallPhase.sharingActive;
     final stopGeneration = _stopGeneration;
     try {
+      // Capture the sharing service before the lease read: a rewire during the
+      // await must still be visible to the identity checks below.
       final sharing = _sharing;
+      // A live upload lease means another isolate (WorkManager) or another
+      // pending run owns the sender. Do not spend this wake on readiness,
+      // manifest or HTTP: defer briefly and let the owner continue. The lease
+      // reader returns null for an expired or proven-dead owner.
+      final leaseReader = _activeLeaseUntil;
+      final leaseUntil = leaseReader == null ? null : await leaseReader();
+      if (leaseUntil != null && leaseUntil.isAfter(_now())) {
+        RuntimeDiagnostics.uploadStall(
+          UploadStallPhase.preflight,
+          code: 'busy_other_run',
+        );
+        RuntimeDiagnostics.uploadRunResult(
+          'busy_other_run',
+          errorCode: 'busy_other_run',
+          phase: UploadStallPhase.preflight,
+        );
+        if (stopGeneration == _stopGeneration &&
+            _pending == null &&
+            _build != null) {
+          final due = _now().add(busyRetryDelay);
+          _armWake(due, busyRetryDelay, 'recovery');
+        }
+        return;
+      }
       final decision = await _checkReadiness();
       if (stopGeneration != _stopGeneration) return;
       if (!identical(sharing, _sharing)) {
@@ -311,12 +344,19 @@ class CommunityUploadController {
             manifestLeaseStage: leaseStage?.name,
             manifestPagesRead: leaseStage == null ? null : prepared.pagesRead,
           );
+          // A busy upload lease means another sender already owns the work.
+          // That is contention, not a cooldown: retry in busyRetryDelay, not
+          // after the 60 s cooldown. All other retryable manifest failures keep
+          // their existing cooldown.
+          final busyLease = prepared.status == ManifestStatus.busyUploadLease;
           result = UploadRunResult(
             runId: '',
-            result: prepared.retryable ? 'cooldown' : 'blocked_gate',
+            result: busyLease
+                ? 'busy_other_run'
+                : (prepared.retryable ? 'cooldown' : 'blocked_gate'),
             errorCode: prepared.jobError,
             runIdKeyed: false,
-            nextAttemptAt: prepared.retryable
+            nextAttemptAt: prepared.retryable && !busyLease
                 ? _now().add(minCooldownDelay).toIso8601String()
                 : null,
           );
@@ -454,6 +494,15 @@ class CommunityUploadController {
       _scheduleGateRetry(participation);
       return;
     }
+    // Another sender owns the upload lease. Do not run a readiness HTTP check
+    // just to re-confirm that: retry briefly and let the owner finish.
+    if (outcome == 'busy_other_run') {
+      if (_pending == null && _build != null) {
+        final now = _now();
+        _armWake(now.add(busyRetryDelay), busyRetryDelay, 'recovery');
+      }
+      return;
+    }
     var dueReadFailed = false;
     try {
       final decision = await _checkReadiness();
@@ -487,8 +536,6 @@ class CommunityUploadController {
       // 쿨다운이 이미 지난 시각을 주면 곧바로 다시 돌지 않는다(지연 0 반복 금지, D4).
       final now = _now();
       if (due != null && !due.isAfter(now)) due = now.add(minCooldownDelay);
-    } else if (outcome == 'busy_other_run') {
-      due = _now().add(const Duration(seconds: 5));
     } else if (outcome == 'more_pending') {
       due = _now().add(minRequestInterval);
     } else {
