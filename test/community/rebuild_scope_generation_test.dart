@@ -21,6 +21,7 @@ import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/official_session.dart';
+import 'package:safetyreport/models/report.dart';
 import '../support/rebuild_personal_commit.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -100,6 +101,13 @@ void main() {
     await tmp.delete(recursive: true);
   });
 
+  /// 신고가 있는 기존 설치(판정이 「필요」) — 판정을 다시 확인하는 `_execute` 가 새 run 을 시작하게 한다.
+  Future<void> seedExistingReport() => LocalDbService.upsertReport(
+    Report.fromJson({'ID': 'r-1', '신고명': 'synthetic fixture', '상태': '처리완료'}),
+    'other',
+    '',
+  );
+
   CommunityRebuild make(_HoldEngine engine) {
     final rebuild = standaloneRebuild(
       store,
@@ -152,6 +160,7 @@ void main() {
   });
 
   test('진행 중 표시 필터를 바꿔도 다시 불러오기가 중단되지 않는다', () async {
+    await seedExistingReport();
     final engine = _HoldEngine();
     final rebuild = make(engine);
     final run = rebuild.start(confirmedBy: 'user');
@@ -171,6 +180,7 @@ void main() {
   });
 
   test('진행 중 실제 계정·모드 전환이면 여전히 중단된다', () async {
+    await seedExistingReport();
     final engine = _HoldEngine();
     final rebuild = make(engine);
     final run = rebuild.start(confirmedBy: 'user');

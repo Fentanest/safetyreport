@@ -1682,8 +1682,11 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       provider,
       gateFresh: () async => (await gate.requireFresh()).canEnter,
     );
-    // 최신 백업을 검사하는 동안 대시보드에 대기 카드가 잠깐 생기지 않게 한다.
-    final rebuild = afterRestore ? create() : _runner.attach(scope, create);
+    // 판정은 runner 에 붙이지 않은 객체로 먼저 한다. 판정 전·보류·필요 없음에는 대시보드 카드와 [시작]이 보이지 않아야
+    // 한다(빈 rebuild 객체의 state 기본값이 required 라서, 붙이면 「시작 대기」로 그려졌다 — RC 316 폴드).
+    // 이미 같은 범위에서 실행 중인 run 이 있으면(앱 재진입 등) 그 객체를 그대로 써서 실행 중인 Future 를 잃지 않는다.
+    final existing = afterRestore ? null : _runner.currentForScope(scope);
+    final rebuild = existing ?? create();
     try {
       await rebuild.refresh();
       final required = await rebuild.required();
@@ -1695,9 +1698,13 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
         _runner.clear();
         return null;
       }
-      return afterRestore ? _runner.attach(scope, () => rebuild) : rebuild;
+      // 판정이 「필요」로 끝난 뒤에만 붙인다. [시작]이 있어야 하는 상태는 이때부터다.
+      return identical(_runner.current, rebuild)
+          ? rebuild
+          : _runner.attach(scope, () => rebuild);
     } finally {
-      if (afterRestore && !identical(_runner.current, rebuild)) {
+      // 붙지 않은 임시 판정 객체는 해제한다. 이미 있던 객체(실행 중·진행 카드)는 조정자가 관리하므로 건드리지 않는다.
+      if (existing == null && !identical(_runner.current, rebuild)) {
         rebuild.dispose();
       }
     }
