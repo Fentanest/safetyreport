@@ -722,8 +722,23 @@ class V3Upload {
           });
         } on AuthFreshSharingRequired {
           rethrow;
-        } catch (_) {
-          throw const V3StorageWait();
+        } catch (writeError) {
+          // A failed retry write is the immediate blocker, but it must not
+          // discard the original failure or its back-off. Both closed codes
+          // and the original retryAfter travel with the typed wait.
+          final wait = V3StorageWait(
+            original: RuntimeDiagnostics.uploadErrorCode(error),
+            cause: RuntimeDiagnostics.uploadErrorCode(writeError),
+            retryAfter: error.retryAfter,
+          );
+          RuntimeDiagnostics.uploadStall(
+            UploadStallPhase.v3Execution,
+            code: wait.code,
+            error: wait,
+            originalCode: wait.original,
+            causeCode: wait.cause,
+          );
+          throw wait;
         }
       }
       rethrow;

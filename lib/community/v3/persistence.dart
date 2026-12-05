@@ -88,7 +88,17 @@ Future<T> v3Atomic<T>(
 }
 
 class V3StorageWait extends V3Failure {
-  const V3StorageWait() : super('storage_wait', retryable: true);
+  const V3StorageWait({this.original, this.cause, super.retryAfter})
+    : super('storage_wait', retryable: true);
+
+  /// 원래 회차 오류의 닫힌 코드(진단 어휘로 정규화된 값).
+  ///
+  /// retry 기록 쓰기가 실패해 [V3StorageWait]로 바꾸더라도 원래 원인을
+  /// 버리지 않는다. 기록은 진단 계층이 닫힌 어휘로만 남긴다.
+  final String? original;
+
+  /// retry 기록 쓰기 실패의 닫힌 분류 코드.
+  final String? cause;
 }
 
 /// A decode failure remains addressable, without loading unbounded payloads.
