@@ -1,10 +1,10 @@
-# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Muse·Sol·Opus, 계획 Astra, 조사 Hydrogen)
+# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Muse·Sol·Opus, 계획 검토 Neon·Opus, 조사 Hydrogen)
 
 작성 2026-09-24, Paseo 전환 2026-11-10. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
 
 ## 0. 기본 실행 표면 — Paseo (2026-11-10 사용자 지시로 herdr에서 전환, D138)
 
-사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Muse(구현 주)·Sol(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Astra(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사, 2026-12-05부터 하나만)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개를 띄운 기록으로 확인). 헤드리스 `agy -p`·`opencode run`·`nohup`(`codex exec`는 2026-12-05 Codex 해지로 쓸 수 없다), Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Muse(구현 주)·Sol(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Neon 계획 검토 세션·Opus(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사, 2026-12-05부터 하나만)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개를 띄운 기록으로 확인). 헤드리스 `agy -p`·`opencode run`·`nohup`(`codex exec`는 2026-12-05 Codex 해지로 쓸 수 없다), Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
 **권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 모드로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다. 모델은 항상 적는다.
 
@@ -16,9 +16,9 @@
 | Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
 | Sol(DeepSeek, 12-05~) | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | `high` | 구현 병렬(계약·데이터·보안·CI·통합) |
 | Hy4 Flash(사용자 지정 때) | `opencode/opencode-go/hy4-flash` | `build` | `high` | 구현 |
-| Astra(Neon 계획 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토, 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
+| Neon(계획 검토 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토(같은 계획을 Opus도 따로 검토한다), 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
 | Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사. 2026-12-05부터 Hydrogen 하나만 쓴다. 한도 초과면 다른 모델로 바꾸지 않고 총괄이 사용자에게 알린다 |
-| Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442) |
+| Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442), 계획 검토(Neon 계획 검토 세션과 따로) |
 | Fable | `claude/claude-fable-5-2` | `auto` | (기본) | 필요할 때만 자문. 검수·구현을 대신하지 않는다 |
 
 - 모드 대응: Codex `full-access`는 예전 `--dangerously-bypass-approvals-and-sandbox`, Claude `bypassPermissions`와 antigravity `full-access`는 `--dangerously-skip-permissions`, OpenCode `build`는 `--auto`와 같은 취지다.
@@ -54,7 +54,7 @@
 **총괄**
 1. 일을 묶는다. 같은 코드·기능을 건드리는 일은 한 묶음, 서로 닿지 않는 일은 따로. 한두 줄 문서·문구처럼 제품 동작이 바뀌지 않는 아주 작은 일은 묶지 않고 구현자에게 바로 맡긴다.
 2. 묶음마다 브랜치와 worktree를 만든다(`git worktree add -b neon/<작업> <경로> <base>`). `create_workspace(isolation="local", path=<경로>, projectId=<총괄 작업 공간의 projectId>, title=<작업>)`로 등록한다.
-3. 발주서를 쓴다: 할 일, base SHA, 맡는 파일·기능, 그 묶음이 쓸 공용 자원(공용 파일·시험 기기·206 접근), 보고서 경로(`status/neon-<작업>.md`), 원인 수리 원칙, 임시 파일 삭제, artifact 1일 보관. 큰 기능이나 `!계획!` 요청이면 "지시안을 먼저 보고하고 Astra 검토를 기다린다"를 적는다.
+3. 발주서를 쓴다: 할 일, base SHA, 맡는 파일·기능, 그 묶음이 쓸 공용 자원(공용 파일·시험 기기·206 접근), 보고서 경로(`status/neon-<작업>.md`), 원인 수리 원칙, 임시 파일 삭제, artifact 1일 보관. 큰 기능이나 `!계획!` 요청이면 "지시안을 먼저 보고하고 계획 검토(Neon 계획 검토 세션·Opus)를 기다린다"를 적는다.
 4. `create_agent(title="neon-<작업>", provider="antigravity/gemini-4-neon-high", settings={modeId:"full-access"}, workspaceId=<id>, initialPrompt="발주서 <경로> 를 읽고 수행하라…", notifyOnFinish=true)`. `agentId`를 `.team/ledger.md`에 적고 감시를 건다.
 5. 감시 대상에는 Neon과, Neon이 보고서에 적은 하위 작업자 agentId를 모두 넣는다. 바로잡을 일(Neon이 못 하는 일, 다른 SHA의 CI, 표와 다른 모델, 덮는 수리)이 보이면 Neon에게 지시한다. Neon이 끊기거나 멈췄을 때만 구현자에게 직접 지시하고 Neon에게도 알린다.
 6. Neon 보고를 받으면 통합하기 바로 전에 직접 감사한다(D446): 검수 결과가 있는지, 레포마다 같은 SHA의 CI가 통과했는지(D447) 확인하고, 실제 diff를 읽어 원인 설명이 코드와 맞는지, 바뀐 파일이 맡긴 범위 안인지, 덮거나 우회한 수리가 없는지 본다. 문제가 있으면 통합하지 않고 Neon에게 되돌려 보낸다. 통과하면 묶음 브랜치를 통합하고 Neon을 archive한 뒤 묶음 작업 공간을 `archive_workspace`로 정리하고(D451) 묶음 worktree를 지운 다음 ledger에 적는다.
@@ -64,7 +64,7 @@
 2. 구현자마다 묶음 브랜치에서 worktree를 만들고(`git worktree add -b neon/<작업>-<구현자> <경로> neon/<작업>`) 같은 `projectId`로 등록한다. Muse를 먼저, 독립된 일은 Sol을 병렬로 띄운다. 띄울 때마다 `notifyOnFinish=true`로 하고 agentId를 바로 보고서에 적는다.
 3. 구현자 보고를 받으면 고정 커밋에서 검수한다(지시대로인지, 원인 설명이 실측과 맞는지, 수리를 빼면 실패하는 시험이 있는지, 변경 범위, 우회·덮기). 통과한 것을 묶음 브랜치에 합친다.
 4. 어려운 작업은 Neon이 직접 고칠 수 있다. 이유를 보고서에 적고, `opus-review-<작업>`(`claude/claude-opus-5-5`, `bypassPermissions`)을 고정 커밋·별도 worktree에서 띄워 검수받는다.
-5. 같은 오류를 구현자가 5회 고쳐도 안 되면 Neon이 한 번 직접 고치고 Opus가 검수한다. 그래도 안 되면 멈추고 총괄에게 보고한다. 총괄이 Astra에게 넘긴다.
+5. 같은 오류를 구현자가 5회 고쳐도 안 되면 Neon이 한 번 직접 고치고 Opus가 검수한다. 그래도 안 되면 멈추고 총괄에게 보고한다. 총괄이 계획 검토(Neon 계획 검토 세션과 Opus)에 넘긴다.
 6. 기기 시험이 필요하면 `neon-device`에게 빌드와 SHA, 설치 방법, 점검할 부분, 통과 기준을 보낸다.
 7. 묶음 브랜치를 CI용으로 원격에 올리고(D439), CI를 직접 실행한다(D447). CI는 push만으로는 돌지 않는다. 모바일 `gh workflow run verify.yml --ref <묶음 브랜치>`, map `gh workflow run product-check.yml --ref <묶음 브랜치>`, auth `gh workflow run check.yml --ref <묶음 브랜치>`. 모바일 verify는 234의 한 Actions job에서 두 검사 묶음을 병렬로 실행한다. 기존 `-f distributed_verify=true` 호출도 같은 경로를 쓴다. 검사 워크플로가 없는 레포(ops-console 등)는 고정 커밋에서 `npm ci && npm test` 같은 그 레포의 시험 명령을 돌린다. 여러 레포를 건드렸으면 레포마다 돌린다. 결과는 그 실행의 커밋 SHA가 올린 SHA와 같은지 먼저 보고, 레포별 실행 번호와 SHA를 보고서에 적는다. 통과한 CI가 없는 SHA는 통합을 요청하지 않는다.
 8. 하위 작업자를 archive하고 그 작업 공간을 `archive_workspace`로 정리한 뒤(D451), worktree와 임시 파일을 지우고 보고서를 마무리해 총괄에게 알린다.
