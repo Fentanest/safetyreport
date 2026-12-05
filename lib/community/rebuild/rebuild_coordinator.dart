@@ -6,6 +6,7 @@ import 'community_rebuild.dart';
 /// Screen disposal only removes listeners; it never loses the running future.
 class RebuildCoordinator {
   String? _scope;
+  String? get scope => _scope;
   CommunityRebuild? _current;
 
   CommunityRebuild attach(String scope, CommunityRebuild Function() create) {

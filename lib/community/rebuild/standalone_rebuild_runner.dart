@@ -222,6 +222,13 @@ class StandaloneRebuildRunner extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 같은 범위에서 이미 붙어 있는 작업. 없으면 null.
+  ///
+  /// 판정이 「필요」로 끝나기 전에는 runner 에 붙이지 않으므로, 앱 재진입 등으로 판정을 다시 할 때 실행 중인 Future 를
+  /// 잃지 않도록 같은 범위의 현재 작업을 먼저 확인한다([_coordinator] 의 범위와 비교).
+  CommunityRebuild? currentForScope(String scope) =>
+      _coordinator.scope == scope ? _current : null;
+
   /// 같은 범위면 같은 객체(실행 중인 Future 를 잃지 않는다). 범위가 바뀌면 이전 작업은 중단 요청 뒤 해제된다.
   CommunityRebuild attach(String scope, CommunityRebuild Function() create) {
     final r = _coordinator.attach(scope, create);

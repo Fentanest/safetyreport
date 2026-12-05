@@ -319,7 +319,7 @@ void main() {
       );
       await waitForRestoreWidget(
         tester,
-        () => f.runner.attachments.length >= 3,
+        () => f.runner.attachments.length >= 2,
         'new rebuild attached',
       );
       final current = await _scope(f);
@@ -478,7 +478,7 @@ void main() {
               f.runner.attachments.any(
                 (scope) => scope != old && scope == f.runner.attachments.last,
               ) &&
-              f.runner.attachments.length > 2,
+              f.runner.attachments.length > 1,
           'replacement result attached',
         );
         await settleRestoreWidgets(tester);
@@ -637,7 +637,7 @@ void main() {
         expect(restoreGuide, needsGuide ? findsOneWidget : findsNothing);
         expect(
           f.runner.attachments.where((scope) => scope == current),
-          hasLength(1),
+          hasLength(needsGuide ? 1 : 0),
         );
         expect(f.runner.current != null, needsGuide);
         _noLaunch(f);

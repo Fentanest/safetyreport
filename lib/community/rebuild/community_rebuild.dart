@@ -1156,7 +1156,15 @@ class CommunityRebuild extends ChangeNotifier {
             if (validateOnly) {
               await _finishCollected(await _storedOutcome());
             } else {
-              if (_job == null || state == 'abandoned') await _insertRow();
+              if (_job == null || state == 'abandoned') {
+                // 판정을 거치지 않고 붙은 객체가 [시작]을 받는 옛 경로를 닫는다. 지금 다시 판정해서 필요 없으면
+                // 새 수집 run 을 만들지 않는다(추정하지 않는다). 판정·기준선 쓰기는 이미 잡은 배타권 안에서 한다.
+                if (!await required()) {
+                  await load();
+                  return true;
+                }
+                await _insertRow();
+              }
               await _save({
                 'state': RebuildStates.awaitingConfirmation,
                 'confirmed_at': _job?['confirmed_at'] ?? isoUtc(DateTime.now()),
