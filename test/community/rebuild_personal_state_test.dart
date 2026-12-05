@@ -535,28 +535,87 @@ void main() {
       );
     });
 
-    test('5000 items: register, one-row update and counts stay row-local and fast', () async {
+    // 요구: 한 항목 갱신은 5000행 전체 재작성이 아니라 행 단위다. 벽시계 시간은 병렬 시험·Gradle 과
+    // 같은 디스크를 쓰면 흔들리므로, 일반 레인에서는 바뀐 행 수·WAL 증가량·쿼리 플랜을 값으로 단언한다.
+    test('5000 items: register, one-row update and counts stay row-local', () async {
       final p = await personal();
       final ids = [for (var i = 0; i < 5000; i++) 'S-${i.toString().padLeft(6, '0')}'];
-      final sw = Stopwatch()..start();
       await p.transaction((tx) => PersonalRebuildState.registerItems(tx, 'big', ids));
-      final register = sw.elapsedMilliseconds;
-      sw.reset();
-      await p.transaction((tx) => PersonalRebuildState.updateItem(tx, 'big', ids[2500], (i) => {...i, 'state': 'fetched'}));
-      final update = sw.elapsedMilliseconds;
-      sw.reset();
+
+      final dbPath = await LocalDbService.getDbPath();
+      final wal = File('$dbPath-wal');
+      final dbFile = File(dbPath);
+      Future<int> totalChanges() async =>
+          (await p.rawQuery('SELECT total_changes() AS n')).single['n']! as int;
+      Future<int> readRevision() async =>
+          (await p.rawQuery('SELECT value AS n FROM temp.sr_read_revision')).single['n']! as int;
+
+      final changesBefore = await totalChanges();
+      final revisionBefore = await readRevision();
+      final walBefore = wal.existsSync() ? wal.lengthSync() : 0;
+      final dbBefore = dbFile.lengthSync();
+
+      await p.transaction(
+        (tx) => PersonalRebuildState.updateItem(tx, 'big', ids[2500], (i) => {...i, 'state': 'fetched'}),
+      );
+
+      final changesAfter = await totalChanges();
+      final revisionAfter = await readRevision();
+      final walGrowth = (wal.existsSync() ? wal.lengthSync() : 0) - walBefore;
+      final dbGrowth = dbFile.lengthSync() - dbBefore;
       final counts = await PersonalRebuildState.itemCounts(p, 'big');
-      final count = sw.elapsedMilliseconds;
-      sw.reset();
       final page = await PersonalRebuildState.itemIdsInStates(p, 'big', {'fetched'});
-      final paged = sw.elapsedMilliseconds;
-      // ignore: avoid_print
-      print('rebuild_v2 5000 items: register ${register}ms, 1-row update ${update}ms, counts ${count}ms, page ${paged}ms');
+
+      // sync_meta 1행 갱신 + TEMP revision 트리거 1행. 전체 5000행을 다시 쓰면 ~10000 이 된다.
+      expect(changesAfter - changesBefore, inInclusiveRange(1, 2),
+          reason: '한 항목 갱신은 sync_meta 한 행만 쓴다');
+      expect(revisionAfter - revisionBefore, 1, reason: 'sync_meta 쓰기 한 번이면 revision 도 한 번 오른다');
+      // 전체 재작성이면 WAL 에 약 845KB(200여 페이지)가 쌓인다. 한 행 갱신은 소수 페이지만 쓴다.
+      expect(walGrowth, inInclusiveRange(1, 64 * 1024),
+          reason: '한 항목 갱신은 소수 WAL 페이지만 쓴다');
+      expect(dbGrowth, 0, reason: 'WAL 쓰기는 본 DB 파일을 늘리지 않는다(체크포인트 없음)');
+
+      final plan = await p.rawQuery(
+        'EXPLAIN QUERY PLAN SELECT value FROM sync_meta WHERE key=?',
+        [PersonalRebuildState.itemKey('big', ids[2500])],
+      );
+      final detail = [for (final row in plan) '${row['detail']}'];
+      expect(detail.any((d) => d.contains('SEARCH')), isTrue,
+          reason: '단일 키 조회는 인덱스 검색이어야 한다: $detail');
+      expect(detail.any((d) => d.contains('SCAN')), isFalse,
+          reason: '단일 키 조회가 전체 스캔이면 안 된다: $detail');
+
       expect(counts, {'pending': 4999, 'fetched': 1});
       expect(page, [ids[2500]]);
-      expect(update, lessThan(500), reason: '한 항목 갱신이 전체 재작성이 아니다');
-      expect(count, lessThan(2000));
     });
+
+    // 벽시계 시간 예산은 flutter-test-perf(--concurrency=1)에서만 잰다. 원래 예산을 그대로 유지한다.
+    test(
+      '5000 items: one-row update and counts stay within wall-clock budget',
+      () async {
+        final p = await personal();
+        final ids = [for (var i = 0; i < 5000; i++) 'S-${i.toString().padLeft(6, '0')}'];
+        final sw = Stopwatch()..start();
+        await p.transaction((tx) => PersonalRebuildState.registerItems(tx, 'big', ids));
+        final register = sw.elapsedMilliseconds;
+        sw.reset();
+        await p.transaction((tx) => PersonalRebuildState.updateItem(tx, 'big', ids[2500], (i) => {...i, 'state': 'fetched'}));
+        final update = sw.elapsedMilliseconds;
+        sw.reset();
+        final counts = await PersonalRebuildState.itemCounts(p, 'big');
+        final count = sw.elapsedMilliseconds;
+        sw.reset();
+        final page = await PersonalRebuildState.itemIdsInStates(p, 'big', {'fetched'});
+        final paged = sw.elapsedMilliseconds;
+        // ignore: avoid_print
+        print('rebuild_v2 5000 items: register ${register}ms, 1-row update ${update}ms, counts ${count}ms, page ${paged}ms');
+        expect(counts, {'pending': 4999, 'fetched': 1});
+        expect(page, [ids[2500]]);
+        expect(update, lessThan(500), reason: '한 항목 갱신이 전체 재작성이 아니다');
+        expect(count, lessThan(2000));
+      },
+      tags: ['perf'],
+    );
   });
 }
 
