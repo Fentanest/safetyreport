@@ -587,9 +587,11 @@ Future<bool> runCommunityUploadTask(
         runProtected: authority?.run,
       );
     } on AuthFenceWait catch (error) {
-      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
       authorityDeferred = true;
       final busy = error is HeadlessUploadBusy || error.code == 'driver_Coalesced';
+      if (!busy) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      }
       if (retryAuthority(error)) {
         await reserveFollowup(busy: busy, until: error is HeadlessUploadBusy ? error.until : null);
       }
@@ -638,9 +640,11 @@ Future<bool> runCommunityUploadTask(
               ).run(segment),
             );
     } on AuthFenceWait catch (error) {
-      RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
       authorityDeferred = true;
       final busy = error is HeadlessUploadBusy || error.code == 'driver_Coalesced';
+      if (!busy) {
+        RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
+      }
       result = UploadRunResult(
         runId: '',
         result: busy ? 'busy_other_run' : 'blocked_gate',
