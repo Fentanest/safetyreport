@@ -25,7 +25,6 @@ import 'package:safetyreport/community/v3/normal_backlog.dart';
 import 'package:safetyreport/community/v3/normal_due.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
-import 'package:safetyreport/services/photo_capture_time.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 
@@ -69,6 +68,7 @@ void main() {
     SyncEngine.retryFileForTest = null;
     SyncEngine.rebuildBlocks = null;
     MaintenanceService.projectNamespaceForTest = null;
+    RawBackfillRuntimeBackend.fetchCaptureTimeForTest = null;
     RuntimeDiagnostics.sink = null;
     await f.close();
     if (retryDir.existsSync()) retryDir.deleteSync(recursive: true);
@@ -685,23 +685,18 @@ void main() {
     'raw backfill photo fill issues one revision and then adopts it',
     () async {
       await f.seed(1);
-      await compact(1);
       await f.personal.update(
         'reports',
-        {'첨부사진': 'http://example.test/one.jpg'},
+        {
+          '첨부사진': 'http://example.test/one.jpg',
+          '신고일': DateTime.now().toIso8601String().substring(0, 10),
+        },
         where: 'ID=?',
         whereArgs: [f.id(1)],
       );
-      final stored = await LocalDbService.setPhotoCapture(
-        f.id(1),
-        const PhotoCapture(
-          first: '2026-12-01 10:00:00',
-          last: '2026-12-01 10:00:00',
-          count: 1,
-        ),
-        attachedPhotos: 'http://example.test/one.jpg',
-      );
-      expect(stored, isTrue);
+      await compact(1);
+      RawBackfillRuntimeBackend.fetchCaptureTimeForTest = (_) async =>
+          '2026-12-01 10:00:00';
       final backend = RawBackfillRuntimeBackend(
         f.store,
         () => true,
@@ -710,6 +705,13 @@ void main() {
         projectNamespaceOverride: f.scope.projectNamespace,
       );
       expect(await backend.scope(), isNotNull);
+      // Exercise the setPhotoCapture path inside prepare itself.
+      final prepared = await backend.prepare(f.id(1));
+      expect(prepared['filled'], 1);
+      final filled = await LocalDbService.readReparseBase(f.id(1));
+      expect(filled!['사진_촬영수'], 1);
+      expect(filled['사진_첫촬영'], '2026-12-01 10:00:00');
+
       final first = await backend.enqueue(f.id(1), 'test-run');
       expect(first, isNotNull);
       final rows = await journal(f.id(1));
@@ -727,42 +729,67 @@ void main() {
   test(
     'maintenance photo fill issues the supplement and does not loop',
     () async {
-      await f.seed(1);
+      await f.seed(2);
+      final today = DateTime.now().toIso8601String().substring(0, 10);
       await f.personal.update(
         'reports',
         {
           'category': 'parking',
           'entry_value': '불법주정차신고',
           '첨부사진': 'http://example.test/a.jpg',
-          '신고일': DateTime.now().toIso8601String().substring(0, 10),
+          '신고일': today,
           '사진_촬영수': null,
         },
         where: 'ID=?',
         whereArgs: [f.id(1)],
       );
+      // The fold's 312-row shape: a readable photo set with no capture time.
+      await f.personal.update(
+        'reports',
+        {
+          'category': 'parking',
+          'entry_value': '불법주정차신고',
+          '첨부사진': 'http://example.test/b.jpg',
+          '신고일': today,
+          '사진_촬영수': null,
+        },
+        where: 'ID=?',
+        whereArgs: [f.id(2)],
+      );
       await compact(1);
+      await compact(2);
       final before = (await journal(f.id(1))).length;
+      final beforeTwo = (await journal(f.id(2))).length;
       final result = await MaintenanceService.backfillMissing(
-        limit: 1,
-        fetch: (_) async => '2026-12-01 10:00:00',
+        limit: 2,
+        fetch: (url) async =>
+            url.contains('a.jpg') ? '2026-12-01 10:00:00' : null,
         share: PhotoShareGate.of(sharing),
       );
       expect(result.personalFailed, 0);
-      expect(result.filled, 1);
-      final rows = await journal(f.id(1));
-      expect(rows.length, before + 1);
-      final raw = jsonDecode(rows.first['raw_event_json'] as String) as Map;
-      final supplement = raw['supplement'] as Map;
-      expect(supplement['photo_count'], 1);
-      expect(supplement['photo_first_at'], '2026-12-01 10:00:00');
+      expect(result.filled, 2);
+
+      final one = await journal(f.id(1));
+      expect(one.length, before + 1);
+      final oneRaw = jsonDecode(one.first['raw_event_json'] as String) as Map;
+      final oneSupplement = oneRaw['supplement'] as Map;
+      expect(oneSupplement['photo_count'], 1);
+      expect(oneSupplement['photo_first_at'], '2026-12-01 10:00:00');
+
+      final two = await journal(f.id(2));
+      expect(two.length, beforeTwo + 1);
+      final twoRaw = jsonDecode(two.first['raw_event_json'] as String) as Map;
+      expect((twoRaw['supplement'] as Map)['photo_count'], 0);
 
       final again = await MaintenanceService.backfillMissing(
-        limit: 1,
-        fetch: (_) async => '2026-12-01 10:00:00',
+        limit: 2,
+        fetch: (url) async =>
+            url.contains('a.jpg') ? '2026-12-01 10:00:00' : null,
         share: PhotoShareGate.of(sharing),
       );
       expect(again.filled, 0);
       expect((await journal(f.id(1))).length, before + 1);
+      expect((await journal(f.id(2))).length, beforeTwo + 1);
     },
   );
 

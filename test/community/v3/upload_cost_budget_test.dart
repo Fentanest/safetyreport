@@ -229,18 +229,31 @@ class _PanelReadCost {
   SqfliteLoggerSqlEvent? metadata;
 
   static final _jsonb = RegExp(r'\bjsonb\s*\(', caseSensitive: false);
+  static final _bodyText = RegExp(
+    r'\bjson[a-z_]*\s*\(\s*j\.raw_event_json\b',
+    caseSensitive: false,
+  );
 
   void observe(SqfliteLoggerSqlEvent event) {
     queries++;
     final sql = event.sql;
+    final readsBodyText = _bodyText.hasMatch(sql);
     if (sql.contains('w.origin')) {
       lineages++;
-    } else if (sql.contains('WITH validated AS MATERIALIZED') &&
-        sql.contains('jsonb(j.raw_event_json)') &&
-        sql.contains('FROM validated j')) {
+    } else if (readsBodyText ||
+        (sql.contains('WITH validated AS MATERIALIZED') &&
+            sql.contains('FROM validated j'))) {
+      // Any panel statement that parses the stored body is a body page. A
+      // metadata query that grows a json_valid/json_extract/jsonb call on
+      // j.raw_event_json therefore fails the expected bodyPages count.
       bodyPages++;
       bodyRows += (event.result as List).length;
-      if (_jsonb.allMatches(sql).length == 1) jsonbPages++;
+      if (sql.contains('WITH validated AS MATERIALIZED') &&
+          sql.contains('jsonb(j.raw_event_json)') &&
+          sql.contains('FROM validated j') &&
+          _jsonb.allMatches(sql).length == 1) {
+        jsonbPages++;
+      }
     } else if (sql.contains('ORDER BY j.source_report_id COLLATE BINARY')) {
       metadata ??= event;
     }

@@ -523,108 +523,114 @@ Future<int> resyncRawObservationMismatches({
         );
       }
 
-      final loaded = await loadStoredRawSnapshot(sourceId);
-      final baseRow = await LocalDbService.readReparseBase(sourceId);
-      if (loaded.state == RawSnapshotState.missing ||
-          loaded.state == RawSnapshotState.corrupt ||
-          loaded.state == RawSnapshotState.unsupported) {
-        await record('personal_raw_${loaded.state.name}');
-        continue;
-      }
-      final snapshot = loaded.snapshot;
-      if (loaded.state == RawSnapshotState.unavailable ||
-          snapshot == null ||
-          baseRow == null) {
-        await transient('personal_raw_unavailable');
-        continue;
-      }
-      if (original == null) {
-        await record('journal_raw_format_unrecognized');
-        continue;
-      }
-      final originalRaw = (original['raw'] as Map?)?['sha256'];
-      final snapshotRaw = (snapshot['raw'] as Map)['sha256'];
-      if (originalRaw != snapshotRaw) {
-        if (isCompact) {
-          // A changed byte body under a compact digest cannot be recaptured.
+      try {
+        final loaded = await loadStoredRawSnapshot(sourceId);
+        final baseRow = await LocalDbService.readReparseBase(sourceId);
+        if (loaded.state == RawSnapshotState.missing ||
+            loaded.state == RawSnapshotState.corrupt ||
+            loaded.state == RawSnapshotState.unsupported) {
+          await record('personal_raw_${loaded.state.name}');
+          continue;
+        }
+        final snapshot = loaded.snapshot;
+        if (loaded.state == RawSnapshotState.unavailable ||
+            snapshot == null ||
+            baseRow == null) {
+          await transient('personal_raw_unavailable');
+          continue;
+        }
+        if (original == null) {
+          await record('journal_raw_format_unrecognized');
+          continue;
+        }
+        final originalRaw = (original['raw'] as Map?)?['sha256'];
+        final snapshotRaw = (snapshot['raw'] as Map)['sha256'];
+        if (originalRaw != snapshotRaw) {
+          if (isCompact) {
+            // A changed byte body under a compact digest cannot be recaptured.
+            await record(
+              'compact_raw_mismatch',
+              nextRetryAt: at.add(const Duration(days: 1)),
+            );
+            continue;
+          }
+          await SyncEngine.queueCaptureRetry(
+            sourceId,
+            'raw_hash_changed_refetch',
+          );
+          final nextAttempts = priorAttempts + 1;
           await record(
-            'compact_raw_mismatch',
+            'raw_hash_changed_refetch',
+            attempts: nextAttempts,
+            lastError: 'raw_hash_changed_refetch',
+            nextRetryAt: at.add(recaptureBackoff(nextAttempts)),
+          );
+          continue;
+        }
+        if (isCompact &&
+            !await compactPersonalLineageProven(store.db, scope, sourceId)) {
+          await record(
+            'compact_personal_lineage_unproven',
             nextRetryAt: at.add(const Duration(days: 1)),
           );
           continue;
         }
-        await SyncEngine.queueCaptureRetry(
-          sourceId,
-          'raw_hash_changed_refetch',
+        final report = reportFromStoredSnapshot(sourceId, baseRow, snapshot);
+        final input = buildReportAdapterInput(
+          report,
+          (baseRow['entry_value'] ?? '').toString(),
+          photoFirstCapture: baseRow['사진_첫촬영'] as String?,
+          photoLastCapture: baseRow['사진_끝촬영'] as String?,
         );
-        final nextAttempts = priorAttempts + 1;
-        await record(
-          'raw_hash_changed_refetch',
-          attempts: nextAttempts,
-          lastError: 'raw_hash_changed_refetch',
-          nextRetryAt: at.add(recaptureBackoff(nextAttempts)),
-        );
-        continue;
+        late final CaptureResult result;
+        try {
+          result = await capture(
+            input,
+            scope: uploadScope,
+            sourceReportId: sourceId,
+            trigger: supplementRecaptureTrigger,
+            rawDetailSnapshot: snapshot,
+            store: store,
+            now: at,
+            beforeWrite: (tx) => verifySupplementSnapshotBeforeWrite(
+              journal: tx,
+              scope: scope,
+              sourceId: sourceId,
+              snapshot: snapshot,
+              isCompact: isCompact,
+            ),
+          );
+        } on PersonalSnapshotMovedException {
+          await transient('personal_snapshot_moved');
+          continue;
+        } on UploadScopeChanged {
+          await transient('upload_scope_changed');
+          continue;
+        } on LocalDraftRevoked {
+          await transient('upload_scope_revoked');
+          continue;
+        } on FormatException catch (error) {
+          await transient(error.message);
+          continue;
+        }
+        if (result.eventId != null) {
+          recaptured++;
+          continue;
+        }
+        if (!result.eligible) {
+          await record(
+            'ineligible_current_status',
+            nextRetryAt: at.add(const Duration(days: 1)),
+            onlyIfStillLatest: true,
+          );
+          continue;
+        }
+        await transient('recapture_event_missing');
+      } catch (_) {
+        // One unexpected row must not stop the rest of the batch without a
+        // backoff: otherwise the same twenty rows would be due again forever.
+        await transient('recapture_error');
       }
-      if (isCompact &&
-          !await compactPersonalLineageProven(store.db, scope, sourceId)) {
-        await record(
-          'compact_personal_lineage_unproven',
-          nextRetryAt: at.add(const Duration(days: 1)),
-        );
-        continue;
-      }
-      final report = reportFromStoredSnapshot(sourceId, baseRow, snapshot);
-      final input = buildReportAdapterInput(
-        report,
-        (baseRow['entry_value'] ?? '').toString(),
-        photoFirstCapture: baseRow['사진_첫촬영'] as String?,
-        photoLastCapture: baseRow['사진_끝촬영'] as String?,
-      );
-      late final CaptureResult result;
-      try {
-        result = await capture(
-          input,
-          scope: uploadScope,
-          sourceReportId: sourceId,
-          trigger: supplementRecaptureTrigger,
-          rawDetailSnapshot: snapshot,
-          store: store,
-          now: at,
-          beforeWrite: (tx) => verifySupplementSnapshotBeforeWrite(
-            journal: tx,
-            scope: scope,
-            sourceId: sourceId,
-            snapshot: snapshot,
-            isCompact: isCompact,
-          ),
-        );
-      } on PersonalSnapshotMovedException {
-        await transient('personal_snapshot_moved');
-        continue;
-      } on UploadScopeChanged {
-        await transient('upload_scope_changed');
-        continue;
-      } on LocalDraftRevoked {
-        await transient('upload_scope_revoked');
-        continue;
-      } on FormatException catch (error) {
-        await transient(error.message);
-        continue;
-      }
-      if (result.eventId != null) {
-        recaptured++;
-        continue;
-      }
-      if (!result.eligible) {
-        await record(
-          'ineligible_current_status',
-          nextRetryAt: at.add(const Duration(days: 1)),
-          onlyIfStillLatest: true,
-        );
-        continue;
-      }
-      await transient('recapture_event_missing');
     }
     return recaptured;
   } catch (_) {

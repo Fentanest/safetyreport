@@ -118,9 +118,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     final rows = await db.rawQuery(
       '''SELECT j.event_id,j.source_report_id,j.source_revision,j.captured_at,
       j.personal_save_state,j.blocked_reason,j.capture_trigger,
-      j.raw_event_json IS NOT NULL AS has_raw,
-      CASE WHEN json_valid(j.raw_event_json)
-        AND json_extract(j.raw_event_json,'\$.compact') = 1 THEN 1 ELSE 0 END AS is_compact
+      j.raw_event_json IS NOT NULL AS has_raw
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
       AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
       AND (? IS NULL OR EXISTS(SELECT 1 FROM meta cp JOIN source_journal witness

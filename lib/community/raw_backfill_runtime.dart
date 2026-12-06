@@ -1,16 +1,13 @@
 import 'auth/shared_scope_assessment.dart' show SharingWorkAdmission;
 import '../services/official_ios_failure.dart';
 import '../services/native_work_scheduler.dart';
-
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
-
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:workmanager/workmanager.dart';
-
 import '../models/app_mode.dart';
 import '../services/community_auth_service.dart';
 import '../services/app_prefs_keys.dart';
@@ -164,13 +161,9 @@ class RawBackfillRuntime {
   }
 
   /// 2-3: 새 버전 첫 실행에 한 번 멈춘 run 을 푼다(완료 표시가 있으면 아무것도 하지 않는다).
-  static Future<void> _unstick(
-    CommunityStore store,
-    SharingWorkAdmission admission,
-  ) async {
+  static Future<void> _unstick(CommunityStore store, SharingWorkAdmission admission) async {
     try {
-      if (await unstickRawBackfill(store, current: admission.current) != null)
-        changed.value++;
+      if (await unstickRawBackfill(store, current: admission.current) != null) changed.value++;
     } catch (_) {}
   }
 
@@ -313,8 +306,7 @@ class RawBackfillRuntime {
     final admission = await SharingWorkAdmission.read(s);
     if (admission == null) return;
     await s.transaction((tx) async {
-      if (await admission.current(tx))
-        await s.setMeta('raw_backfill_retry', 'true', tx);
+      if (await admission.current(tx)) await s.setMeta('raw_backfill_retry', 'true', tx);
     });
     await run(
       store: s,
@@ -345,8 +337,7 @@ class RawBackfillRuntime {
     required SharingStatusService sharing,
     Future<Map<String, dynamic>?> Function(
       Future<Map<String, dynamic>?> Function(),
-    )?
-    runProtected,
+    )? runProtected,
   }) async {
     final gate = sharing;
     if (_running) return null;
@@ -375,11 +366,7 @@ class RawBackfillRuntime {
       }
       if (!await store.transaction((tx) async {
         if (!await admission.current(tx)) return false;
-        await tx.delete(
-          'meta',
-          where: 'key IN (?,?)',
-          whereArgs: [_manualLoginKey, _loginPausesKey],
-        );
+        await tx.delete('meta', where: 'key IN (?,?)', whereArgs: [_manualLoginKey, _loginPausesKey]);
         before['next_attempt_at'] = 0;
         await store.setMeta('raw_backfill', jsonEncode(before), tx);
         return true;
@@ -403,8 +390,9 @@ class RawBackfillRuntime {
     // 판정을 읽지 못한 예외는 비활성으로 바꾸지 않고 호출자에게 그대로 낸다.
     if (!await gate.isSharingActive()) return null;
     if (_running || !await verify() || _running) return null;
-    Future<Map<String, dynamic>?> admitted() =>
-        _runAdmitted(store, admission, gate, background: background);
+    Future<Map<String, dynamic>?> admitted() => _runAdmitted(
+      store, admission, gate, background: background,
+    );
     return runProtected == null ? admitted() : runProtected(admitted);
   }
 
@@ -425,16 +413,9 @@ class RawBackfillRuntime {
     // 되므로, 기록하고 run 의 실패로 호출자에게 알린다(run 자체 실패가 먼저다).
     ({Object error, StackTrace stack})? wakeFailure;
     try {
-      if (!await store.transaction(
-        (tx) async =>
-            await admission.current(tx) &&
-            await store.acquireLease(
-              'raw_backfill',
-              owner,
-              const Duration(minutes: 2),
-              executor: tx,
-            ),
-      )) {
+      if (!await store.transaction((tx) async =>
+          await admission.current(tx) &&
+          await store.acquireLease('raw_backfill', owner, const Duration(minutes: 2), executor: tx))) {
         return null;
       }
       var leaseLost = false;
@@ -463,12 +444,7 @@ class RawBackfillRuntime {
       final retry = await store.transaction((tx) async {
         if (!await admission.current(tx)) throw BackfillCancelled();
         final requested = await store.meta('raw_backfill_retry', tx) == 'true';
-        if (requested)
-          await tx.delete(
-            'meta',
-            where: 'key=?',
-            whereArgs: ['raw_backfill_retry'],
-          );
+        if (requested) await tx.delete('meta', where: 'key=?', whereArgs: ['raw_backfill_retry']);
         return requested;
       });
       outcome = await RawBackfill(
@@ -493,11 +469,7 @@ class RawBackfillRuntime {
       if (outcome != null && outcome['reason'] != 'official_login_required') {
         await store.transaction((tx) async {
           if (!await admission.current(tx)) throw BackfillCancelled();
-          await tx.delete(
-            'meta',
-            where: 'key IN (?,?)',
-            whereArgs: [_manualLoginKey, _loginPausesKey],
-          );
+          await tx.delete('meta', where: 'key IN (?,?)', whereArgs: [_manualLoginKey, _loginPausesKey]);
         });
       }
     } on BackfillCancelled {
@@ -568,6 +540,9 @@ class RawBackfillRuntimeBackend
   static Future<({Map<String, dynamic> result, Map<String, dynamic> envelope})>
   Function(String id)?
   fetchDetailForTest;
+
+  /// Replaced in tests: the photo capture time reader for one URL.
+  static Future<String?> Function(String url)? fetchCaptureTimeForTest;
 
   RawBackfillRuntimeBackend(
     this.store,
@@ -696,8 +671,7 @@ class RawBackfillRuntimeBackend
 
   @override
   Future<bool> current(Map<String, dynamic> scope) async {
-    if (!allowed() ||
-        LocalDbService.closeRequested ||
+    if (!allowed() || LocalDbService.closeRequested ||
         (admission != null && !await admission!.current(store.db))) {
       return false;
     }
@@ -758,14 +732,12 @@ class RawBackfillRuntimeBackend
       login = await StandaloneAuthService.lastReloginStatus();
     } catch (_) {}
     return store.transaction((tx) async {
-      if (admission != null && !await admission!.current(tx))
-        throw BackfillCancelled();
+      if (admission != null && !await admission!.current(tx)) throw BackfillCancelled();
       if (login?.needsManualLogin == true) {
         await store.setMeta(_manualLoginKey, '1', tx);
         return BackfillPaused('official_login_required', retrySeconds: 3600);
       }
-      final count =
-          (int.tryParse(await store.meta(_loginPausesKey, tx) ?? '0') ?? 0) + 1;
+      final count = (int.tryParse(await store.meta(_loginPausesKey, tx) ?? '0') ?? 0) + 1;
       await store.setMeta(_loginPausesKey, '$count', tx);
       final seconds = math.min(3600, 300 * (1 << math.min(count - 1, 6)));
       return BackfillPaused('official_login_required', retrySeconds: seconds);
@@ -1097,7 +1069,8 @@ class RawBackfillRuntimeBackend
             photos,
             fetch: (url) async {
               await check();
-              final value = await fetchCaptureTime(url);
+              final value = await (fetchCaptureTimeForTest ??
+                  fetchCaptureTime)(url);
               await pause();
               return value;
             },
@@ -1421,17 +1394,13 @@ class RawBackfillRuntimeBackend
       dataset: share.datasetKey,
       local: share.localDatasetId,
     );
-    if (await SqlV3State.readOnly(store.db, stateScope).read('head:$id') ==
-        null) {
+    if (await SqlV3State.readOnly(store.db, stateScope).read('head:$id') == null) {
       return false;
     }
     final loaded = await loadStoredRawSnapshot(id);
     final snapshot = loaded.snapshot;
-    if (loaded.state != RawSnapshotState.ready || snapshot == null)
-      return false;
-    final rules = await (await OwnershipUploadGate.forStore(
-      store,
-    ))?.localRules();
+    if (loaded.state != RawSnapshotState.ready || snapshot == null) return false;
+    final rules = await (await OwnershipUploadGate.forStore(store))?.localRules();
     final personal = await LocalDbService.db;
     return store.transaction((tx) async {
       final observation = await readNormalObservation(tx, share, id);
