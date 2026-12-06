@@ -1,6 +1,10 @@
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/community_capture.dart'
     show CaptureStoreUnavailable;
+import 'package:safetyreport/screens/sharing_setup_screen.dart'
+    show sharingProgressCountLines;
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/persistent_share_upload_service.dart';
 import 'package:safetyreport/community/upload/share_full_sync_job.dart';
@@ -260,6 +264,100 @@ void main() {
         of(failed(message: SyncEngine.rebuildBlockedMessage)),
         ShareUploadWaitReason.otherSyncRunning,
       );
+    });
+  });
+
+  group('D540 share progress', () {
+    const event = 'cannot-send-event', source = 'cannot-send-source';
+
+    Future<void> seedPermanentCannotSend() async {
+      final rawSha = 'a' * 64;
+      await f.store.db.insert('source_journal', {
+        'event_id': event,
+        'project_namespace': f.scope.projectNamespace,
+        'local_dataset_id': f.scope.localDatasetId,
+        ...f.context,
+        'source_report_id': source,
+        'source_revision': 500,
+        'event_type': 'upsert',
+        'captured_at': '2026-11-21T12:00:00.000Z',
+        'capture_trigger': 'realtime',
+        'schema_version': 3,
+        'parser_version': 'test',
+        'payload_json': '{}',
+        'payload_sha256': rawSha,
+        'raw_event_json': jsonEncode({
+          'compact': false,
+          'raw': {
+            'sha256': rawSha,
+            'fetched_at': '2026-11-21T12:00:00.000Z',
+            'source': 'crawl',
+          },
+          'supplement_sha256': 'b' * 64,
+        }),
+        'eligible': 1,
+        'personal_save_state': 'saved',
+        'blocked_reason': null,
+      }..remove('policy_version'));
+      await f.state.write('${f.bridge.retryPrefix}$event', {
+        'source_id': source,
+        'journal_event_id': event,
+        'retries': 1,
+        'reason': 'personal_raw_missing',
+        'next_retry_ms': f.now
+            .add(const Duration(days: 1))
+            .millisecondsSinceEpoch,
+      });
+    }
+
+    test('cannotSend with zero pending blocks and is shown separately', () async {
+      await seedPermanentCannotSend();
+      await jobs.request(f.scope, ShareUploadStartReason.consentGranted);
+      final attempt = (await jobs.claim(f.scope))!;
+      await f.store.transaction((tx) => jobs.checkedIn(tx, attempt, source));
+      await jobs.finish(attempt, collectionComplete: true);
+      final p = await readShareJobProgress(
+        db: f.store.db,
+        scope: f.scope,
+        job: (await jobs.read(f.scope))!,
+      );
+      expect(p.checkedReports, 1);
+      expect(p.completedReports, 0);
+      expect(p.pendingReports, 0);
+      expect(p.cannotSendReports, 1);
+      expect(p.phase, ShareUploadPhase.blocked);
+      expect(sharingProgressCountLines(p), [
+        '신고 확인 1건 / 전송 완료 0건 / 전송 대기 0건',
+        '확인 필요 1건',
+      ]);
+    });
+
+    test('transient retry keeps the report in pending', () async {
+      await seedPermanentCannotSend();
+      await f.state.write('${f.bridge.retryPrefix}$event', {
+        'source_id': source,
+        'journal_event_id': event,
+        'retries': 1,
+        'reason': 'unavailable',
+        'next_retry_ms': f.now
+            .add(const Duration(minutes: 15))
+            .millisecondsSinceEpoch,
+      });
+      await jobs.request(f.scope, ShareUploadStartReason.consentGranted);
+      final attempt = (await jobs.claim(f.scope))!;
+      await f.store.transaction((tx) => jobs.checkedIn(tx, attempt, source));
+      await jobs.finish(attempt, collectionComplete: true);
+      final p = await readShareJobProgress(
+        db: f.store.db,
+        scope: f.scope,
+        job: (await jobs.read(f.scope))!,
+      );
+      expect(p.pendingReports, 1);
+      expect(p.cannotSendReports, 0);
+      expect(p.phase, ShareUploadPhase.confirming);
+      expect(sharingProgressCountLines(p), [
+        '신고 확인 1건 / 전송 완료 0건 / 전송 대기 1건',
+      ]);
     });
   });
 }

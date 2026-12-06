@@ -1190,7 +1190,10 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     if (uploading) lines.add('신고를 보내고 있어요');
     final waiting = '보내기 대기 ${data.pending}건';
-    if (subtitle != waiting) lines.add(waiting);
+    // 확인할 신고만 있고 보낼 신고가 없으면 "보내기 대기 0건"을 숨긴다.
+    if (subtitle != waiting && !(data.pending == 0 && _needsCheck > 0)) {
+      lines.add(waiting);
+    }
     if (data.serverProcessing > 0) {
       lines.add('서버에서 처리하는 중 ${data.serverProcessing}건');
     }

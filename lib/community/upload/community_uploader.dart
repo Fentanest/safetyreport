@@ -1377,7 +1377,8 @@ class CommunityUploader {
         ),
       );
       states['pending'] = backlog.pending;
-      states['blocked'] = backlog.blocked + backlog.unconfirmed;
+      states['blocked'] =
+          backlog.blocked + backlog.unconfirmed + backlog.cannotSend;
       storageUnconfirmed = backlog.unconfirmed;
       serverProcessing = backlog.serverProcessing;
       stored = backlog.completed;

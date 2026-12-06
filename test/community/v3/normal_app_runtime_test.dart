@@ -1194,7 +1194,8 @@ void main() {
         context: f.context,
       );
       expect(backlog.completed, 2);
-      expect(backlog.pending, 4);
+      expect(backlog.pending, 1);
+      expect(backlog.cannotSend, 3);
     },
   );
 

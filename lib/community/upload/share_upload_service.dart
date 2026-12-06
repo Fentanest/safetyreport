@@ -126,20 +126,23 @@ class ShareUploadProgress {
     this.waitReason,
     this.unconfirmedReports = 0,
     this.serverProcessingReports = 0,
+    this.cannotSendReports = 0,
     DateTime? nextRetryAt,
   }) : updatedAt = updatedAt.toUtc(),
        nextRetryAt = nextRetryAt?.toUtc() {
     if (unconfirmedReports < 0 ||
         serverProcessingReports < 0 ||
+        cannotSendReports < 0 ||
         serverProcessingReports > pendingReports ||
         checkedReports < 0 ||
         completedReports < 0 ||
         pendingReports < 0 ||
-        completedReports + pendingReports > checkedReports ||
+        completedReports + pendingReports + cannotSendReports > checkedReports ||
         (phase == ShareUploadPhase.complete &&
             (!collectionComplete ||
                 pendingReports != 0 ||
-                unconfirmedReports != 0))) {
+                unconfirmedReports != 0 ||
+                cannotSendReports != 0))) {
       throw ArgumentError('share_upload_progress_invalid');
     }
   }
@@ -169,6 +172,10 @@ class ShareUploadProgress {
   /// Part of K whose upload the server already accepted and is still
   /// processing (same scope receipt evidence as the share card). 0 when unknown.
   final int serverProcessingReports;
+
+  /// Reports that can no longer be sent (D540). They are not part of K, are
+  /// never reported as waiting to send, and are shown as needing a check.
+  final int cannotSendReports;
 
   /// Collection can finish while K remains. It must not imply job completion.
   final bool collectionComplete;

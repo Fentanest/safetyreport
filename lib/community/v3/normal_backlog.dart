@@ -1,5 +1,7 @@
 import '../../services/local_db_service.dart';
+import 'capture_retry_policy.dart';
 import 'normal_personal_commit.dart';
+import 'source_queue.dart' show v3NormalQueueScope;
 import 'wire.dart' show v3SourceKey;
 
 import 'package:sqflite/sqflite.dart';
@@ -12,6 +14,25 @@ import 'persistence.dart';
 // Both the metadata query and its body projection are bounded to one page.
 const _pageSize = 256;
 
+/// Queue states whose stored raw can no longer be sent. These mirror the
+/// final states in `source_queue.dart` (`v3FinalSourceStates`) plus the drained
+/// close state, so a linked row with no sendable bytes is a `cannotSend`
+/// obligation instead of a permanent "waiting to send" count.
+const _terminalQueueStates = {
+  'missing',
+  'corrupt',
+  'unsupported',
+  'raw_too_large',
+  'unavailable_exhausted',
+};
+
+bool _permanentRetry(Object? retry) =>
+    retry is Map &&
+    captureRetryClass(retry['reason']) == CaptureRetryClass.permanent;
+
+bool _terminalQueueState(Object? state) =>
+    state is String && _terminalQueueStates.contains(state);
+
 class NormalUploadBacklog {
   const NormalUploadBacklog({
     required this.owed,
@@ -22,12 +43,18 @@ class NormalUploadBacklog {
     this.oldest,
     this.unconfirmed = 0,
     this.serverProcessing = 0,
+    this.cannotSend = 0,
   });
   final int owed, completed, published, blocked, awaitingPersonalSave;
-  final int unconfirmed, serverProcessing;
+  final int unconfirmed, serverProcessing, cannotSend;
   final String? oldest;
   int get pending =>
-      owed - completed - blocked - unconfirmed - serverProcessing;
+      owed -
+      completed -
+      blocked -
+      unconfirmed -
+      serverProcessing -
+      cannotSend;
 }
 
 class NormalUploadBacklogCancelled implements Exception {
@@ -83,13 +110,17 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       blocked = 0,
       awaiting = 0,
       unconfirmed = 0,
-      serverProcessing = 0;
+      serverProcessing = 0,
+      cannotSend = 0;
   String? oldest;
   while (true) {
     checkCancelled();
     final rows = await db.rawQuery(
       '''SELECT j.event_id,j.source_report_id,j.source_revision,j.captured_at,
-      j.personal_save_state,j.blocked_reason
+      j.personal_save_state,j.blocked_reason,j.capture_trigger,
+      j.raw_event_json IS NOT NULL AS has_raw,
+      CASE WHEN json_valid(j.raw_event_json)
+        AND json_extract(j.raw_event_json,'\$.compact') = 1 THEN 1 ELSE 0 END AS is_compact
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
       AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
       AND (? IS NULL OR EXISTS(SELECT 1 FROM meta cp JOIN source_journal witness
@@ -125,12 +156,29 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     checkCancelled();
     for (final row in rows) {
       owed++;
-      if (row['personal_save_state'] != 'saved') {
-        awaiting++;
+      final saveState = row['personal_save_state'];
+      if (saveState == 'failed') {
+        cannotSend++;
+        continue;
+      }
+      if (saveState != 'saved') {
+        // Only a recoverable pending trigger still owes a link/replay pass.
+        // Any other pending trigger has no path left and is a non-send.
+        if (saveState == 'pending' &&
+            recoverablePendingTriggers.contains(row['capture_trigger'])) {
+          awaiting++;
+        } else {
+          cannotSend++;
+        }
         continue;
       }
       if (row['blocked_reason'] != null) {
         blocked++;
+        continue;
+      }
+      if (row['has_raw'] != 1) {
+        // Without the raw event body the row cannot produce an upload.
+        cannotSend++;
         continue;
       }
       final captured = row['captured_at'] as String;
@@ -140,8 +188,12 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
         if (status == _Status.published) published++;
       } else if (status == _Status.serverProcessing) {
         serverProcessing++;
+      } else if (status == _Status.cannotSend) {
+        cannotSend++;
       } else {
         if (status == _Status.unconfirmed) unconfirmed++;
+        // A non-send row must not set the "oldest waiting" time, or the panel
+        // reports a permanently stopped obligation as a long stall.
         if (oldest == null || captured.compareTo(oldest) < 0) oldest = captured;
       }
     }
@@ -157,11 +209,19 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     awaitingPersonalSave: awaiting,
     unconfirmed: unconfirmed,
     serverProcessing: serverProcessing,
+    cannotSend: cannotSend,
     oldest: oldest,
   );
 }
 
-enum _Status { completed, published, unconfirmed, pending, serverProcessing }
+enum _Status {
+  completed,
+  published,
+  unconfirmed,
+  pending,
+  serverProcessing,
+  cannotSend,
+}
 
 /// Only the keys of this page may participate in the status projection. A
 /// missing key is absent; it cannot start a read of the live writer store.
@@ -189,12 +249,29 @@ Future<Map<String, _Status>> _readStatusPage(
   void Function() checkCancelled,
 ) async {
   final obligation = normalObligationScope(scope);
+  final retryPrefix = 'capture_retry:$obligation:';
+  // The capture link is keyed by the queue scope of the current binding. Rows
+  // from an older binding keep their retry witness and are still classified
+  // from it, so the link is only an extra signal when the scope is valid.
+  String? queueScope;
+  try {
+    queueScope = v3NormalQueueScope(
+      namespace: scope.projectNamespace,
+      owner: scope.ownerId,
+      local: scope.localDatasetId,
+      context: context,
+    );
+  } on ArgumentError {
+    queueScope = null;
+  }
   final candidates = {
     for (final row in rows)
       if (row['personal_save_state'] == 'saved' &&
-          row['blocked_reason'] == null)
+          row['blocked_reason'] == null &&
+          row['has_raw'] == 1)
         row['source_report_id'] as String: (
-          event: row['event_id'],
+          row: row,
+          event: row['event_id'] as String,
           pointer: _completionPointer(
             obligation,
             row['source_report_id'] as String,
@@ -208,19 +285,36 @@ Future<Map<String, _Status>> _readStatusPage(
         candidate.pointer,
         'head:$source',
         'rev:$source',
+        // Prefetch the retry witness for every candidate, including rows that
+        // still have neither a head nor a completion pointer. A permanent
+        // retry is a non-send even when no observation was ever published.
+        '$retryPrefix${candidate.event}',
+        if (queueScope != null) 'capture_link:$queueScope:${candidate.event}',
       ],
     },
   );
   checkCancelled();
-  // A row without either a head or a completion pointer is pending. Keep
-  // its journal body off this read path.
-  final evidenced = [
+  final linkStates = await _readLinkQueueStates(
+    sql,
+    queueScope,
+    candidates,
+    cache,
+  );
+  checkCancelled();
+  // A row without either a head or a completion pointer is pending unless its
+  // retry witness (or link) proves it can never be sent. Keep its journal body
+  // off this read path.
+  final evidencedEvents = [
     for (final MapEntry(key: source, value: candidate) in candidates.entries)
       if (cache.containsKey(candidate.pointer) ||
           cache.containsKey('head:$source'))
         candidate.event,
   ];
-  final details = await readNormalObservationsById(sql.db, scope, evidenced);
+  final details = await readNormalObservationsById(
+    sql.db,
+    scope,
+    evidencedEvents,
+  );
   checkCancelled();
   final observations = NormalObservation.readStatusPage(details);
   final entries = [
@@ -363,6 +457,13 @@ Future<Map<String, _Status>> _readStatusPage(
   final state = _StatusState(sql, cache);
   final fallback = <_StatusEntry>[];
   final result = <String, _Status>{};
+  bool isCannotSend(_StatusEntry entry) {
+    final eventId = entry.row['event_id'] as String;
+    if (_permanentRetry(cache['$retryPrefix$eventId'])) return true;
+    if (_terminalQueueState(linkStates[eventId])) return true;
+    return _currentHeadQuarantined(cache, entry);
+  }
+
   for (final entry in entries) {
     final id = entry.eventId;
     if (id != null &&
@@ -376,6 +477,7 @@ Future<Map<String, _Status>> _readStatusPage(
         scope,
         lineages,
         context,
+        cannotSend: isCannotSend(entry),
       );
     }
   }
@@ -398,13 +500,90 @@ Future<Map<String, _Status>> _readStatusPage(
         scope,
         lineages,
         context,
+        cannotSend: isCannotSend(entry),
       );
     }
     for (final key in keys) {
       cache.remove(key);
     }
   }
+  // Candidates that never reached an observation still owe a retry or link
+  // witness. Classify them without reading any journal body.
+  final evidencedSources = {for (final entry in entries) entry.source};
+  for (final MapEntry(key: source, value: candidate) in candidates.entries) {
+    if (evidencedSources.contains(source)) continue;
+    final permanent = _permanentRetry(
+      cache['$retryPrefix${candidate.event}'],
+    );
+    final terminal = _terminalQueueState(linkStates[candidate.event]);
+    result[source] = permanent || terminal
+        ? _Status.cannotSend
+        : _Status.pending;
+  }
   return result;
+}
+
+/// Resolve the queue row behind each active capture link. Only a terminal
+/// source state means the stored bytes can never be sent; a pending retry
+/// row is still waiting for its next pass.
+Future<Map<String, String>> _readLinkQueueStates(
+  SqlV3State sql,
+  String? queueScope,
+  Map<
+    String,
+    ({Map<String, Object?> row, String event, String pointer})
+  >
+  candidates,
+  Map<String, Map<String, Object?>> cache,
+) async {
+  if (queueScope == null) return const {};
+  final eventByItem = <String, String>{};
+  for (final candidate in candidates.values) {
+    final link = cache['capture_link:$queueScope:${candidate.event}'];
+    if (link?['queue_item_id'] case final String item) {
+      eventByItem[item] = candidate.event;
+    }
+  }
+  if (eventByItem.isEmpty) return const {};
+  final placeholders = List.filled(eventByItem.length, '?').join(',');
+  final rows = await sql.db.rawQuery(
+    'SELECT item_id,source_state FROM v3_source_queue '
+    'WHERE scope=? AND item_id IN ($placeholders)',
+    [queueScope, ...eventByItem.keys],
+  );
+  return {
+    for (final row in rows)
+      if (eventByItem[row['item_id']] case final event?)
+        if (row['source_state'] case final String state) event: state,
+  };
+}
+
+/// A `quarantined:`/`blocked:` marker only stops the current observation. If
+/// an old head was replaced by a newer revision with different content, the
+/// row must stay pending.
+bool _currentHeadQuarantined(
+  Map<String, Map<String, Object?>> cache,
+  _StatusEntry entry,
+) {
+  final headId = _eventId(cache['head:${entry.source}']);
+  if (headId == null) return false;
+  if (!cache.containsKey('quarantined:$headId') &&
+      !cache.containsKey('blocked:$headId')) {
+    return false;
+  }
+  final witness = cache['observation:$headId'];
+  if (witness == null) return false;
+  final journal = witness['journal_event_id'];
+  final revision = witness['journal_revision'];
+  if (journal != null || revision != null) {
+    return journal == entry.row['event_id'] &&
+        revision == entry.row['source_revision'];
+  }
+  // An unlinked head has no journal witness; compare its content identity.
+  final observation = entry.observation;
+  if (observation == null) return false;
+  return witness['raw_sha256'] == observation.rawSha &&
+      witness['supplement_sha256'] == observation.supplementSha;
 }
 
 String _completionPointer(String obligation, String source) =>
@@ -427,8 +606,9 @@ class _StatusEntry {
     _StatusState state,
     ShareUploadScope scope,
     NormalStatusLineages lineages,
-    Map<String, Object?> context,
-  ) async {
+    Map<String, Object?> context, {
+    bool cannotSend = false,
+  }) async {
     final observation = this.observation;
     var serverProcessing = false;
     final hasAdoption = state.rows.containsKey(adoptionKey);
@@ -485,6 +665,7 @@ class _StatusEntry {
       // Only evidence for the exact current observation makes it unconfirmed.
       return _Status.unconfirmed;
     }
+    if (cannotSend) return _Status.cannotSend;
     return serverProcessing ? _Status.serverProcessing : _Status.pending;
   }
 }

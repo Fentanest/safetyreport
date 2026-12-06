@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/community/v3/normal_due.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/community/v3/ownership_pending.dart';
 import 'package:safetyreport/services/file_storage.dart';
@@ -53,6 +54,71 @@ void main() {
         context: fixture.context,
         owner: fixture.scope.ownerId,
       );
+
+  String retryKey(String eventId) => '${fixture.bridge.retryPrefix}$eventId';
+
+  var revisionSeq = 100;
+
+  Future<Map<String, Object?>> insertJournal({
+    required String eventId,
+    required String sourceId,
+    String saveState = 'saved',
+    String trigger = 'realtime',
+    bool compact = false,
+    bool includeRaw = true,
+    String? blockedReason,
+    int? revision,
+  }) async {
+    final rev = revision ?? ++revisionSeq;
+    final rawSha = 'a' * 64;
+    final row = <String, Object?>{
+      'event_id': eventId,
+      'project_namespace': fixture.scope.projectNamespace,
+      'local_dataset_id': fixture.scope.localDatasetId,
+      ...fixture.context,
+      'source_report_id': sourceId,
+      'source_revision': rev,
+      'event_type': 'upsert',
+      'captured_at': '2026-11-21T12:00:00.000Z',
+      'capture_trigger': trigger,
+      'schema_version': 3,
+      'parser_version': 'test',
+      'payload_json': '{}',
+      'payload_sha256': rawSha,
+      'raw_event_json': includeRaw
+          ? jsonEncode({
+              'compact': compact,
+              'raw': {
+                'sha256': rawSha,
+                if (!compact)
+                  ...{
+                    'fetched_at': '2026-11-21T12:00:00.000Z',
+                    'source': 'crawl',
+                  },
+              },
+              'supplement_sha256': 'b' * 64,
+            })
+          : null,
+      'eligible': 1,
+      'personal_save_state': saveState,
+      'blocked_reason': blockedReason,
+    }..remove('policy_version');
+    await fixture.store.db.insert('source_journal', row);
+    return row;
+  }
+
+  Future<void> writeRetry(
+    String eventId,
+    String sourceId,
+    String reason, {
+    required int nextRetryMs,
+  }) => fixture.state.write(retryKey(eventId), {
+    'source_id': sourceId,
+    'journal_event_id': eventId,
+    'retries': 1,
+    'reason': reason,
+    'next_retry_ms': nextRetryMs,
+  });
 
   test(
     '3,000 mixed journal rows keep the status counts and a page-size SQL budget',
@@ -142,7 +208,12 @@ void main() {
     },
   );
 
-  for (final marker in ['quarantined', 'superseded', 'repair', 'blocked']) {
+  for (final (marker, cannotSend) in [
+    ('quarantined', 1),
+    ('superseded', 0),
+    ('repair', 0),
+    ('blocked', 1),
+  ]) {
     test(
       'the batched panel keeps the $marker marker ahead of a receipt',
       () async {
@@ -155,12 +226,375 @@ void main() {
             status.published,
             status.unconfirmed,
             status.pending,
+            status.cannotSend,
           ),
-          (1, 0, 0, 1),
+          (1, 0, 0, 1 - cannotSend, cannotSend),
         );
       },
     );
   }
+
+  group('D540 cannotSend split', () {
+    test('transient and recapturable retries stay in pending', () async {
+      const cases = <(String, bool)>[
+        ('unavailable', false),
+        ('personal_raw_unavailable', false),
+        ('original_ack_unconfirmed', false),
+        ('raw_hash_changed_refetch', false),
+        ('raw_observation_mismatch', false),
+        ('personal_snapshot_changed', false),
+        // Compaction no longer turns a recapture target into a non-send.
+        ('raw_observation_mismatch', true),
+        ('personal_snapshot_changed', true),
+      ];
+      final nextRetry = fixture.now
+          .add(const Duration(minutes: 15))
+          .millisecondsSinceEpoch;
+      for (var i = 0; i < cases.length; i++) {
+        final (reason, compact) = cases[i];
+        final event = 'transient-event-$i',
+            source = 'transient-source-$i';
+        await insertJournal(
+          eventId: event,
+          sourceId: source,
+          compact: compact,
+        );
+        await writeRetry(
+          event,
+          source,
+          reason,
+          nextRetryMs: nextRetry,
+        );
+        final b = await read(fixture.store.db);
+        expect(b.pending, i + 1, reason: '$reason compact=$compact');
+        expect(b.cannotSend, 0, reason: '$reason compact=$compact');
+        expect(b.oldest, isNotNull);
+      }
+    });
+
+    test('permanent capture retries are cannotSend, not pending', () async {
+      const cases = <(String, bool)>[
+        ('personal_raw_missing', false),
+        ('personal_raw_corrupt', false),
+        ('personal_raw_unsupported', false),
+        ('recapture_failed_cap', false),
+        ('ineligible_current_status', false),
+        ('compact_raw_mismatch', false),
+        ('compact_raw_mismatch', true),
+      ];
+      final nextRetry = fixture.now
+          .add(const Duration(minutes: 15))
+          .millisecondsSinceEpoch;
+      for (var i = 0; i < cases.length; i++) {
+        final (reason, compact) = cases[i];
+        final event = 'permanent-event-$i', source = 'permanent-source-$i';
+        await insertJournal(
+          eventId: event,
+          sourceId: source,
+          compact: compact,
+        );
+        await writeRetry(
+          event,
+          source,
+          reason,
+          nextRetryMs: nextRetry,
+        );
+        final b = await read(fixture.store.db);
+        expect(b.pending, 0, reason: '$reason compact=$compact');
+        expect(b.cannotSend, i + 1, reason: '$reason compact=$compact');
+        expect(b.oldest, isNull, reason: '$reason compact=$compact');
+      }
+    });
+
+    test(
+      'failed save, unrecoverable pending trigger and missing raw are cannotSend',
+      () async {
+        await insertJournal(
+          eventId: 'failed-event',
+          sourceId: 'failed-source',
+          saveState: 'failed',
+        );
+        await insertJournal(
+          eventId: 'manual-event',
+          sourceId: 'manual-source',
+          saveState: 'pending',
+          trigger: 'manual',
+        );
+        await insertJournal(
+          eventId: 'noraw-event',
+          sourceId: 'noraw-source',
+          includeRaw: false,
+        );
+        final b = await read(fixture.store.db);
+        expect(b.owed, 3);
+        expect(b.pending, 0);
+        expect(b.cannotSend, 3);
+        expect(b.awaitingPersonalSave, 0);
+      },
+    );
+
+    test('a recoverable pending trigger still counts as waiting', () async {
+      await insertJournal(
+        eventId: 'sync-event',
+        sourceId: 'sync-source',
+        saveState: 'pending',
+        trigger: 'sync',
+      );
+      final b = await read(fixture.store.db);
+      expect(b.owed, 1);
+      expect(b.pending, 1);
+      expect(b.awaitingPersonalSave, 1);
+      expect(b.cannotSend, 0);
+    });
+
+    for (final state in ['missing', 'corrupt', 'unsupported', 'raw_too_large']) {
+      test('a linked queue row in $state is cannotSend', () async {
+        final row = await insertJournal(
+          eventId: 'link-event-$state',
+          sourceId: 'link-source-$state',
+        );
+        final itemId = 'link-item-$state', queueScope = fixture.queue.scope;
+        await fixture.state.write(
+          'capture_link:$queueScope:${row['event_id']}',
+          {
+            'queue_item_id': itemId,
+            'scope': normalObligationScope(fixture.scope),
+          },
+        );
+        await fixture.store.db.insert('v3_source_queue', {
+          'scope': queueScope,
+          'item_id': itemId,
+          'source_id': row['source_report_id'],
+          'identity': 'fixture',
+          'source_state': state,
+          'delivery': 'pending',
+        });
+        final b = await read(fixture.store.db);
+        expect(b.pending, 0, reason: state);
+        expect(b.cannotSend, 1, reason: state);
+      });
+    }
+
+    test('a linked ready queue row stays pending', () async {
+      final row = await insertJournal(
+        eventId: 'ready-link-event',
+        sourceId: 'ready-link-source',
+      );
+      final itemId = 'ready-link-item', queueScope = fixture.queue.scope;
+      await fixture.state.write(
+        'capture_link:$queueScope:${row['event_id']}',
+        {
+          'queue_item_id': itemId,
+          'scope': normalObligationScope(fixture.scope),
+        },
+      );
+      await fixture.store.db.insert('v3_source_queue', {
+        'scope': queueScope,
+        'item_id': itemId,
+        'source_id': row['source_report_id'],
+        'identity': 'fixture',
+        'source_state': 'ready',
+        'delivery': 'pending',
+      });
+      final b = await read(fixture.store.db);
+      expect(b.pending, 1);
+      expect(b.cannotSend, 0);
+    });
+
+    test('a quarantined current head is cannotSend', () async {
+      final row = await insertJournal(
+        eventId: 'quarantine-event',
+        sourceId: 'quarantine-source',
+      );
+      final eventId = row['event_id'] as String,
+          revision = row['source_revision'] as int;
+      await fixture.state.write('head:quarantine-source', {
+        'revision': 1,
+        'event': {
+          'event_id': eventId,
+          'source_report_id': 'quarantine-source',
+          'source_revision': 1,
+          'raw': {'sha256': 'a' * 64},
+          'supplement_sha256': 'b' * 64,
+        },
+      });
+      await fixture.state.write('observation:$eventId', {
+        'journal_event_id': eventId,
+        'journal_revision': revision,
+        'raw_sha256': 'a' * 64,
+        'supplement_sha256': 'b' * 64,
+        'source_revision': 1,
+      });
+      await fixture.state.write('quarantined:$eventId', {'fixture': true});
+      final b = await read(fixture.store.db);
+      expect(b.pending, 0);
+      expect(b.cannotSend, 1);
+    });
+
+    test('an older quarantined head with a new revision stays pending', () async {
+      await insertJournal(
+        eventId: 'old-head-event',
+        sourceId: 'replaced-source',
+        revision: 1,
+      );
+      final latest = await insertJournal(
+        eventId: 'new-head-event',
+        sourceId: 'replaced-source',
+        revision: 2,
+      );
+      await fixture.state.write('head:replaced-source', {
+        'revision': 1,
+        'event': {
+          'event_id': 'old-head-event',
+          'source_report_id': 'replaced-source',
+          'source_revision': 1,
+          'raw': {'sha256': 'c' * 64},
+          'supplement_sha256': 'b' * 64,
+        },
+      });
+      await fixture.state.write('observation:old-head-event', {
+        'journal_event_id': 'old-head-event',
+        'journal_revision': 1,
+        'raw_sha256': 'c' * 64,
+        'supplement_sha256': 'b' * 64,
+        'source_revision': 1,
+      });
+      await fixture.state.write('quarantined:old-head-event', {
+        'fixture': true,
+      });
+      final b = await read(fixture.store.db);
+      expect(latest['source_revision'], 2);
+      expect(b.owed, 1);
+      expect(b.pending, 1);
+      expect(b.cannotSend, 0);
+    });
+
+    test('normalJournalNextDue excludes only permanent retries', () async {
+      final now = fixture.now;
+      final transientAt = now
+          .add(const Duration(hours: 1))
+          .millisecondsSinceEpoch;
+      final recaptureAt = now
+          .add(const Duration(hours: 2))
+          .millisecondsSinceEpoch;
+      final compactRecaptureAt = now
+          .add(const Duration(hours: 3))
+          .millisecondsSinceEpoch;
+      final permanentAt = now
+          .add(const Duration(minutes: 1))
+          .millisecondsSinceEpoch;
+      final compactMismatchAt = now
+          .add(const Duration(minutes: 2))
+          .millisecondsSinceEpoch;
+      await insertJournal(
+        eventId: 'due-transient',
+        sourceId: 'due-transient-source',
+      );
+      await writeRetry(
+        'due-transient',
+        'due-transient-source',
+        'unavailable',
+        nextRetryMs: transientAt,
+      );
+      await insertJournal(
+        eventId: 'due-recapture',
+        sourceId: 'due-recapture-source',
+      );
+      await writeRetry(
+        'due-recapture',
+        'due-recapture-source',
+        'raw_observation_mismatch',
+        nextRetryMs: recaptureAt,
+      );
+      // A compact recapture target is still included in the due wake.
+      await insertJournal(
+        eventId: 'due-compact-recapture',
+        sourceId: 'due-compact-recapture-source',
+        compact: true,
+      );
+      await writeRetry(
+        'due-compact-recapture',
+        'due-compact-recapture-source',
+        'raw_observation_mismatch',
+        nextRetryMs: compactRecaptureAt,
+      );
+      await insertJournal(
+        eventId: 'due-permanent',
+        sourceId: 'due-permanent-source',
+      );
+      await writeRetry(
+        'due-permanent',
+        'due-permanent-source',
+        'personal_raw_missing',
+        nextRetryMs: permanentAt,
+      );
+      await insertJournal(
+        eventId: 'due-compact-mismatch',
+        sourceId: 'due-compact-mismatch-source',
+        compact: true,
+      );
+      await writeRetry(
+        'due-compact-mismatch',
+        'due-compact-mismatch-source',
+        'compact_raw_mismatch',
+        nextRetryMs: compactMismatchAt,
+      );
+
+      final due = await normalJournalNextDue(
+        db: fixture.store.db,
+        scope: fixture.scope,
+        context: fixture.context,
+        now: now,
+      );
+      expect(
+        due,
+        DateTime.fromMillisecondsSinceEpoch(transientAt, isUtc: true),
+      );
+    });
+
+    test('a permanent-only retry set has no next due', () async {
+      await insertJournal(
+        eventId: 'only-permanent',
+        sourceId: 'only-permanent-source',
+      );
+      await writeRetry(
+        'only-permanent',
+        'only-permanent-source',
+        'personal_raw_missing',
+        nextRetryMs: fixture.now
+            .add(const Duration(days: 3))
+            .millisecondsSinceEpoch,
+      );
+      expect(
+        await normalJournalNextDue(
+          db: fixture.store.db,
+          scope: fixture.scope,
+          context: fixture.context,
+          now: fixture.now,
+        ),
+        isNull,
+      );
+    });
+
+    test('an unreadable retry witness does not break the due read', () async {
+      await insertJournal(
+        eventId: 'bad-json',
+        sourceId: 'bad-json-source',
+      );
+      await fixture.store.db.insert('v3_client_state', {
+        'scope': fixture.state.scope,
+        'key': retryKey('bad-json'),
+        'value': '{not-json',
+      });
+      final due = await normalJournalNextDue(
+        db: fixture.store.db,
+        scope: fixture.scope,
+        context: fixture.context,
+        now: fixture.now,
+      );
+      expect(due, isNotNull);
+    });
+  });
 
   const originalEvent = 'panel-event-0';
   const originalSource = 'panel-00000';

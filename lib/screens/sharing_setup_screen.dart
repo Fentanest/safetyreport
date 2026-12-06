@@ -2184,11 +2184,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
             style: const TextStyle(fontSize: 13, height: 1.5),
           ),
           const SizedBox(height: 8),
-          Text(
-            '신고 확인 ${progress.checkedReports}건 / '
-            '전송 완료 ${progress.completedReports}건 / '
-            '전송 대기 ${progress.pendingReports}건',
-            style: const TextStyle(fontSize: 13, height: 1.6),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final line in sharingProgressCountLines(progress))
+                Text(
+                  line,
+                  style: const TextStyle(fontSize: 13, height: 1.6),
+                ),
+            ],
           ),
         ],
         const SizedBox(height: 8),
@@ -2215,3 +2219,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     );
   }
 }
+
+/// D540: reports that can never be sent stay out of the "전송 대기" count and
+/// get their own plain-language line instead.
+List<String> sharingProgressCountLines(ShareUploadProgress progress) => [
+  '신고 확인 ${progress.checkedReports}건 / '
+      '전송 완료 ${progress.completedReports}건 / '
+      '전송 대기 ${progress.pendingReports}건',
+  if (progress.cannotSendReports > 0)
+    '확인 필요 ${progress.cannotSendReports}건',
+];

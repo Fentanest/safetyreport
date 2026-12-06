@@ -61,19 +61,29 @@ Future<ShareUploadProgress> readShareJobProgress({
   if (backlog.owed > n + historicalAndCheckpointUnknown) {
     throw const FormatException('share_progress_scope_conflict');
   }
-  final k = backlog.owed - backlog.completed;
+  final k = backlog.owed - backlog.completed - backlog.cannotSend;
   if (backlog.owed > n) {
     throw const FormatException('share_progress_checkpoint_conflict');
   }
+  final cannotSend = backlog.cannotSend;
   final unknown = historicalAndCheckpointUnknown + backlog.unconfirmed;
   final collected = job['collection_complete'] as bool;
-  final phase = unknown > 0
-      ? ShareUploadPhase.blocked
-      : job['paused'] == true
-      ? ShareUploadPhase.paused
-      : collected
-      ? (k == 0 ? ShareUploadPhase.complete : ShareUploadPhase.confirming)
-      : ShareUploadPhase.values.byName(job['phase'] as String);
+  final ShareUploadPhase phase;
+  if (unknown > 0) {
+    phase = ShareUploadPhase.blocked;
+  } else if (job['paused'] == true) {
+    phase = ShareUploadPhase.paused;
+  } else if (collected) {
+    // A non-send obligation blocks completion instead of staying forever in
+    // `confirming` with zero pending reports.
+    phase = k == 0
+        ? (cannotSend == 0 ? ShareUploadPhase.complete : ShareUploadPhase.blocked)
+        : ShareUploadPhase.confirming;
+  } else if (cannotSend > 0 && k == 0) {
+    phase = ShareUploadPhase.blocked;
+  } else {
+    phase = ShareUploadPhase.values.byName(job['phase'] as String);
+  }
   final wait = job['wait_reason'];
   return ShareUploadProgress(
     scope: scope,
@@ -83,6 +93,7 @@ Future<ShareUploadProgress> readShareJobProgress({
     pendingReports: k,
     unconfirmedReports: unknown,
     serverProcessingReports: backlog.serverProcessing,
+    cannotSendReports: cannotSend,
     collectionComplete: collected,
     updatedAt: DateTime.parse(job['updated_at'] as String),
     nextRetryAt: job['next_retry_ms'] is int

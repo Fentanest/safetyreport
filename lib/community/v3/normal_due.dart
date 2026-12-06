@@ -73,8 +73,12 @@ Future<DateTime?> normalJournalNextDue({
     context: context,
   );
   final hasState = tables.contains('v3_client_state');
+  // Permanent capture_retry reasons never wake the upload scheduler again.
+  // Recapturable reasons (including compact rows) stay in `pending`; the
+  // Part 2A `due = 0` activation is not enabled here.
+  final permanentReasons = sqlStringList(permanentCaptureRetryReasons);
   final journal = await db.rawQuery(
-    '''SELECT MIN(${hasState ? "COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)" : '0'}) due
+    '''SELECT MIN(${hasState ? "COALESCE(CASE WHEN json_valid(r.value) THEN json_extract(r.value,'\$.next_retry_ms') END,0)" : '0'}) due
     FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
     WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ($recoverablePendingTriggersSql)))
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
@@ -82,7 +86,11 @@ Future<DateTime?> normalJournalNextDue({
         AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key
         AND newer.contributor_fingerprint=j.contributor_fingerprint AND newer.consent_grant_id=j.consent_grant_id
         AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision)
-      ${hasState ? 'AND NOT EXISTS(SELECT 1 FROM v3_client_state l WHERE l.scope=? AND l.key=?||j.event_id)' : ''}''',
+      ${hasState ? 'AND NOT EXISTS(SELECT 1 FROM v3_client_state l WHERE l.scope=? AND l.key=?||j.event_id)' : ''}
+      ${hasState ? '''AND (
+        COALESCE(json_valid(r.value),0) = 0
+        OR COALESCE(json_extract(r.value,'\$.reason'),'') NOT IN ($permanentReasons)
+      )''' : ''}''',
     [
       if (hasState) ...[
         stateScope,

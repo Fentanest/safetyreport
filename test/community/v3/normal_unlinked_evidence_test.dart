@@ -184,12 +184,14 @@ void main() {
           reason: reason,
         );
         expect(captureRetryBlocksDue(reason), isFalse, reason: reason);
+        // The fold measurement showed compact rows can still be recaptured
+        // when only supplemental fields changed.
         expect(
           captureRetryClass(reason, isCompact: true),
-          CaptureRetryClass.permanent,
+          CaptureRetryClass.recapturable,
           reason: '$reason compact',
         );
-        expect(captureRetryBlocksDue(reason, isCompact: true), isTrue);
+        expect(captureRetryBlocksDue(reason, isCompact: true), isFalse);
       }
       for (final reason in permanentCaptureRetryReasons) {
         expect(
@@ -199,6 +201,14 @@ void main() {
         );
         expect(captureRetryBlocksDue(reason), isTrue, reason: reason);
       }
+      expect(
+        captureRetryClass('compact_raw_mismatch'),
+        CaptureRetryClass.permanent,
+      );
+      expect(
+        captureRetryBlocksDue('compact_raw_mismatch', isCompact: true),
+        isTrue,
+      );
     });
 
     test('unknown reasons default to a safe temporary wait', () {

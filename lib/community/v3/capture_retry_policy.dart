@@ -47,7 +47,10 @@ const transientCaptureRetryReasons = <String>{
 };
 
 /// Retry reasons that can be solved by recapturing the current personal data.
-/// They are only recapturable while the journal row is not compact.
+/// They stay `recapturable` regardless of the compact journal marker: the
+/// fold measurement showed compact rows that only changed supplemental fields
+/// are still valid recapture targets. A changed `raw.sha256` uses the separate
+/// permanent `compact_raw_mismatch` reason instead.
 const recapturableCaptureRetryReasons = <String>{
   'raw_observation_mismatch',
   'personal_snapshot_changed',
@@ -63,6 +66,7 @@ const permanentCaptureRetryReasons = <String>{
   'corrupt',
   'unsupported',
   'compact_personal_lineage_unproven',
+  'compact_raw_mismatch',
   'journal_raw_format_unrecognized',
   'legacy_ack_quarantined',
   'ownership_excluded',
@@ -72,7 +76,8 @@ const permanentCaptureRetryReasons = <String>{
 
 /// Classify one stored reason. An unknown reason is treated as a temporary
 /// wait so an unrecognised new value cannot silently drop an obligation. The
-/// permanent list and a compact recapturable reason always win.
+/// permanent list always wins. [isCompact] is kept for call-site compatibility;
+/// compaction no longer changes a recapturable reason.
 CaptureRetryClass captureRetryClass(Object? reason, {bool isCompact = false}) {
   if (reason is! String || reason.isEmpty) {
     return CaptureRetryClass.transient;
@@ -81,9 +86,7 @@ CaptureRetryClass captureRetryClass(Object? reason, {bool isCompact = false}) {
     return CaptureRetryClass.permanent;
   }
   if (recapturableCaptureRetryReasons.contains(reason)) {
-    return isCompact
-        ? CaptureRetryClass.permanent
-        : CaptureRetryClass.recapturable;
+    return CaptureRetryClass.recapturable;
   }
   if (transientCaptureRetryReasons.contains(reason)) {
     return CaptureRetryClass.transient;

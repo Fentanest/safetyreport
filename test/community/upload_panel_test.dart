@@ -176,6 +176,25 @@ void main() {
       expect(find.text('확인이 필요한 신고 3건'), findsOneWidget);
     });
 
+    testWidgets(
+      '확인할 신고만 있으면 보내기 대기 0건을 숨긴다',
+      (tester) async {
+        await pumpPanel(tester, data(blocked: 3));
+        expect(find.text('확인이 필요한 신고 3건'), findsOneWidget);
+        expect(find.text('보내기 대기 0건'), findsNothing);
+        expect(
+          find.text('신고는 휴대폰에 그대로 있어요. 문제가 계속되면 설정에서 문의해 주세요.'),
+          findsOneWidget,
+        );
+      },
+    );
+
+    testWidgets('확인할 신고가 없으면 보내기 대기 0건을 보여 준다', (tester) async {
+      await pumpPanel(tester, data());
+      expect(find.text('보내기 대기 0건'), findsOneWidget);
+      expect(find.text('확인이 필요한 신고 0건'), findsNothing);
+    });
+
     testWidgets('reshare 후보와 무관하게 버튼 숨김', (tester) async {
       await pumpPanel(tester, data(reshare: 0));
       expect(find.textContaining('다시 공유'), findsNothing);
