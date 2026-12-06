@@ -120,6 +120,7 @@ void main() {
         events.add('login:$u:$p');
     SetupScreen.ownerCheckOverride = db.check;
     SetupScreen.ownerAdoptOverride = db.adopt;
+    SetupScreen.lastOwnerWasEmptyForTest = null;
     addTearDown(() {
       SetupScreen.standaloneLoginOverride = null;
       SetupScreen.ownerCheckOverride = null;
@@ -156,6 +157,20 @@ void main() {
       'activate:user:01012345678:demo=false',
     ]);
     expect(db.owner, '12345');
+  });
+
+  testWidgets('empty owner DB keeps the pre-adopt empty verdict (P0-1)', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      app(owner: FakeLocalOwnerIdentity(memberId: '12345')),
+    );
+    await tester.pumpAndSettle();
+    await _enterLogin(tester);
+    expect(db.owner, '12345');
+    // adoptOwnerIfEmpty 가 verdict 를 'ok' 로 바꾸기 전의 'empty' 를 기록해야
+    // 첫 실행 서버 복원 제안이 뜬다. 수리를 빼면 false 가 되어 실패한다.
+    expect(SetupScreen.lastOwnerWasEmptyForTest, isTrue);
   });
 
   for (final alreadyAuthorized in [true, false]) {

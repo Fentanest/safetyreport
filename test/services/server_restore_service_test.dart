@@ -217,6 +217,22 @@ void main() {
     final kept = rows.first;
     expect(kept['신고명'], '휴대폰에 있던 신고');
     expect(kept['감시목록'], 'Y');
+    // 추가된 신고는 원문 표(report_raw)와 상세 원본도 함께 와야 한다(P0-3).
+    final added = rows.last;
+    expect(added['ID'], 'R-2');
+    final addedRaw = await (await LocalDbService.db).query(
+      'report_raw',
+      where: 'ID=?',
+      whereArgs: ['R-2'],
+    );
+    expect(addedRaw, hasLength(1));
+    expect(addedRaw.single['raw_content'], contains('합성 첫 줄'));
+    final addedDetail = await (await LocalDbService.db).query(
+      'report_detail_raw',
+      where: 'ID=?',
+      whereArgs: ['R-2'],
+    );
+    expect(addedDetail, hasLength(1));
     expect(await (await LocalDbService.db).query('report_override'), hasLength(1));
     expect(await (await LocalDbService.db).query('duplicate_decision'), hasLength(1));
     expect(File(communityPath).existsSync(), isFalse);
@@ -352,32 +368,40 @@ void main() {
     expect(File(communityPath).existsSync(), isFalse);
   });
 
-  test('a reporter key in the raw body is rejected', () async {
-    final envelope = _envelope('R-1');
-    (envelope['result'] as Map)['C_NAME'] = '신고자';
-    final body = jsonEncode(envelope);
-    final item = _item('R-1');
-    (item['raw']! as Map)['body'] = body;
-    (item['raw']! as Map)['sha256'] = sha256.convert(utf8.encode(body)).toString();
-    (item['raw']! as Map)['size'] = utf8.encode(body).length;
-    final svc = service((_) async => _pageResponse([item]));
-    await expectLater(
-      svc.restore(
-        mode: ServerRestoreMode.fresh,
-        datasetKey: _dataset,
-        idToken: token(),
-        memberId: '910001',
-      ),
-      throwsA(
-        isA<ServerRestoreFailure>().having(
-          (e) => e.kind,
-          'kind',
-          ServerRestoreErrorKind.corruptPayload,
+  for (final atTop in [false, true]) {
+    test('a reporter key in the raw body is rejected (top=$atTop)', () async {
+      final envelope = _envelope('R-1');
+      if (atTop) {
+        envelope['C_NAME'] = '신고자';
+      } else {
+        (envelope['result'] as Map)['C_NAME'] = '신고자';
+      }
+      final body = jsonEncode(envelope);
+      final item = _item('R-1');
+      (item['raw']! as Map)['body'] = body;
+      (item['raw']! as Map)['sha256'] = sha256
+          .convert(utf8.encode(body))
+          .toString();
+      (item['raw']! as Map)['size'] = utf8.encode(body).length;
+      final svc = service((_) async => _pageResponse([item]));
+      await expectLater(
+        svc.restore(
+          mode: ServerRestoreMode.fresh,
+          datasetKey: _dataset,
+          idToken: token(),
+          memberId: '910001',
         ),
-      ),
-    );
-    expect(await (await LocalDbService.db).query('reports'), isEmpty);
-  });
+        throwsA(
+          isA<ServerRestoreFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ServerRestoreErrorKind.corruptPayload,
+          ),
+        ),
+      );
+      expect(await (await LocalDbService.db).query('reports'), isEmpty);
+    });
+  }
 
   test('a mid-page 503 leaves the live DB untouched and resumes at the saved cursor', () async {
     var calls = 0;
@@ -459,5 +483,191 @@ void main() {
     final rows = await (await LocalDbService.db).query('reports');
     expect(rows.map((r) => r['ID']), ['CONCURRENT']);
     expect(File(communityPath).existsSync(), isFalse);
+  });
+
+  test('fill missing refuses a concurrent write during staging', () async {
+    var injected = false;
+    final svc = service((_) async {
+      if (!injected) {
+        injected = true;
+        await (await LocalDbService.db).insert('reports', {
+          'ID': 'CONCURRENT',
+          '신고번호': 'SPP-C',
+          '신고명': '동시 쓰기',
+          '상태': '처리중',
+          '종결여부': 'N',
+          '감시목록': 'N',
+          'category': 'traffic',
+          'raw_content': '',
+          'synced_at': 1,
+        });
+      }
+      return _pageResponse([_item('R-1')]);
+    });
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fillMissing,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.concurrentWrite,
+        ),
+      ),
+    );
+    final rows = await (await LocalDbService.db).query('reports');
+    expect(rows.map((r) => r['ID']), ['CONCURRENT']);
+  });
+
+  test('overwrite counts pending v3 queue rows and discards staging on cancel', () async {
+    // v3_source_queue 만 있는 공유 DB 모양(읽기 전용 미리보기 시험).
+    final community = await databaseFactory.openDatabase(
+      communityPath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: (db, version) async {
+          await db.execute(
+            'CREATE TABLE v3_source_queue(source_id TEXT NOT NULL, delivery TEXT NOT NULL)',
+          );
+        },
+      ),
+    );
+    await community.insert('v3_source_queue', {
+      'source_id': 'PENDING-1',
+      'delivery': 'pending',
+    });
+    await community.insert('v3_source_queue', {
+      'source_id': 'PENDING-2',
+      'delivery': 'pending',
+    });
+    await community.insert('v3_source_queue', {
+      'source_id': 'DONE-1',
+      'delivery': 'done',
+    });
+    await community.close();
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    final preview = await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(preview.unsentReportCount, 2);
+    expect(Directory(dir.path).listSync().whereType<File>().where((f) => f.path.endsWith('.restore-stage.db')), hasLength(1));
+    await svc.discardStaging();
+    expect(
+      Directory(dir.path).listSync().whereType<File>().where((f) => f.path.endsWith('.restore-stage.db')),
+      isEmpty,
+    );
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
+  });
+
+  test('overwrite refuses a write between preview and commit', () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'R-1',
+      '신고번호': 'SPP-R-1',
+      '신고명': '로컬',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final svc = service((_) async => _pageResponse([_item('R-2')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await (await LocalDbService.db).insert('reports', {
+      'ID': 'AFTER-PREVIEW',
+      '신고번호': 'SPP-A',
+      '신고명': '미리보기 뒤',
+      '상태': '처리중',
+      '종결여부': 'N',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    await expectLater(
+      svc.commitOverwrite(),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.concurrentWrite,
+        ),
+      ),
+    );
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['AFTER-PREVIEW', 'R-1']);
+  });
+
+  test('purge_in_progress never writes the done summary or changes the live DB', () async {
+    final svc = service(
+      (_) async => http.Response(
+        jsonEncode({'error': 'purge_in_progress'}),
+        503,
+      ),
+    );
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.purgeInProgress,
+        ),
+      ),
+    );
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
+    final summary = await (await LocalDbService.db).query(
+      'sync_meta',
+      where: 'key=?',
+      whereArgs: [ServerRestoreService.summaryMetaKey],
+    );
+    expect(summary, isEmpty);
+  });
+
+  test('a 401 mid-page re-authenticates and resumes from the same cursor', () async {
+    var calls = 0;
+    var reauths = 0;
+    final cursors = <Object?>[];
+    final svc = service((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      cursors.add(body['cursor']);
+      calls++;
+      if (calls == 1) return _pageResponse([_item('R-1')], next: 'cursor-1');
+      if (calls == 2) {
+        return http.Response(jsonEncode({'error': 'auth_required'}), 401);
+      }
+      return _pageResponse([_item('R-2')]);
+    });
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+      reauth: () async {
+        reauths++;
+        return 'id-token-2';
+      },
+    );
+    expect(outcome.restored, 2);
+    expect(reauths, 1);
+    expect(cursors, [null, 'cursor-1', 'cursor-1']);
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
   });
 }

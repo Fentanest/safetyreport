@@ -204,41 +204,70 @@ Future<void> runExistingPhoneRestore(
     holder.put(owner.takeLastLoginIdToken() ?? candidate.idToken);
     if (!context.mounted) return;
     final service = ServerRestoreService(client: client);
-    await _runWithProgress(context, (onProgress) async {
-      if (mode == ServerRestoreMode.overwrite) {
-        final preview = await service.prepareOverwrite(
+    Future<String?> reauth() => _reauthForRestore(
+      context,
+      client: client,
+      owner: owner,
+      expectedMemberId: memberId,
+    );
+    if (mode == ServerRestoreMode.overwrite) {
+      // 진행 대화상자를 닫은 뒤에 확인 대화상자를 띄운다(겹침 방지).
+      final preview = await runWithRestoreProgress(
+        context,
+        (onProgress) => service.prepareOverwrite(
           datasetKey: datasetKey,
           idToken: holder,
           memberId: memberId,
+          reauth: reauth,
           onProgress: onProgress,
-        );
-        if (!context.mounted) return;
-        final confirmed = await showServerRestoreOverwriteConfirm(
+        ),
+      );
+      if (!context.mounted) {
+        await service.discardStaging();
+        return;
+      }
+      if (!context.mounted) {
+        await service.discardStaging();
+        return;
+      }
+      final confirmed = await showServerRestoreOverwriteConfirm(context, preview);
+      if (!confirmed || !context.mounted) {
+        // 확인을 취소하면 받아 둔 스테이징을 즉시 버린다(개인 DB 는 그대로).
+        await service.discardStaging();
+        return;
+      }
+      await runWithRestoreProgress(context, (_) => service.commitOverwrite());
+      final total = await service.liveReportCount();
+      if (context.mounted) {
+        showSrSnack(
           context,
-          preview,
+          total == 0 ? '서버에 보관된 백업 신고가 없어요.' : '서버 백업으로 복원했어요.',
+          kind: SrSnackKind.success,
         );
-        if (!confirmed) return;
-        await service.commitOverwrite();
-      } else {
-        await service.restore(
+      }
+    } else {
+      final outcome = await runWithRestoreProgress(
+        context,
+        (onProgress) => service.restore(
           mode: mode,
           datasetKey: datasetKey,
           idToken: holder,
           memberId: memberId,
+          reauth: reauth,
           onProgress: onProgress,
-        );
-      }
-      await provider?.refreshAll();
+        ),
+      );
       if (context.mounted) {
         showSrSnack(
           context,
-          mode == ServerRestoreMode.fillMissing
-              ? '서버 백업에서 없는 신고를 채웠어요.'
-              : '서버 백업으로 복원했어요.',
+          outcome.restored == 0
+              ? '새로 채울 신고가 없어요.'
+              : '서버 백업에서 없는 신고를 채웠어요.',
           kind: SrSnackKind.success,
         );
       }
-    });
+    }
+    await provider?.refreshAll();
   } on ServerRestoreFailure catch (error) {
     if (context.mounted) {
       showSrSnack(context, restoreFailureMessage(error.kind), kind: SrSnackKind.error);
@@ -249,15 +278,49 @@ Future<void> runExistingPhoneRestore(
     }
   } finally {
     holder.clear();
+    DirectKakaoOwner.clearLastLoginIdToken();
   }
 }
 
-Future<void> _runWithProgress(
+/// 다중 페이지 401 만료 시 `/nonce` → 카카오 로그인(nonce)로 새 id_token 을 받는다.
+/// 취소·실패·다른 계정이면 null(복원 취소).
+Future<String?> _reauthForRestore(
+  BuildContext context, {
+  required ServerRestoreClient client,
+  required DirectKakaoOwner owner,
+  required String expectedMemberId,
+}) async {
+  if (!context.mounted) return null;
+  try {
+    final nonce = await client.requestNonce();
+    if (!context.mounted) return null;
+    final interaction = localOwnerInteraction(context);
+    final candidate = await owner.authenticateCandidate(
+      chooseMethod: interaction.chooseMethod,
+      current: () => context.mounted,
+      serverNonce: nonce.nonce,
+    );
+    if (candidate == null || !context.mounted) return null;
+    final decision = await interaction.confirm(candidate.account);
+    if (decision != LocalOwnerConfirmation.accept ||
+        candidate.account.memberId != expectedMemberId) {
+      DirectKakaoOwner.clearLastLoginIdToken();
+      return null;
+    }
+    return owner.takeLastLoginIdToken() ?? candidate.idToken;
+  } on ServerRestoreFailure {
+    return null;
+  }
+}
+
+Future<T> runWithRestoreProgress<T>(
   BuildContext context,
-  Future<void> Function(RestoreProgress onProgress) body,
+  Future<T> Function(RestoreProgress onProgress) body,
 ) async {
   final progress = ValueNotifier<(int, int?)>((0, null));
-  if (!context.mounted) return;
+  if (!context.mounted) {
+    throw const ServerRestoreFailure(ServerRestoreErrorKind.cancelled);
+  }
   final dialog = showDialog<void>(
     context: context,
     barrierDismissible: false,
@@ -276,7 +339,7 @@ Future<void> _runWithProgress(
     ),
   );
   try {
-    await body((received, total) => progress.value = (received, total));
+    return await body((received, total) => progress.value = (received, total));
   } finally {
     if (context.mounted) Navigator.of(context, rootNavigator: true).pop();
     progress.dispose();

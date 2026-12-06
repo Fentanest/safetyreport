@@ -269,13 +269,34 @@ class ServerRestoreService {
     Database? community;
     try {
       community = await openAppDatabase(path, readOnly: true, singleInstance: false);
+      final tables = (await community.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+        "('v3_source_queue','source_journal','outbox')",
+      )).map((r) => r['name'] as String).toSet();
+      final parts = <String>[];
+      if (tables.contains('v3_source_queue')) {
+        parts.add(
+          "SELECT source_id AS id FROM v3_source_queue WHERE delivery='pending'",
+        );
+      }
+      if (tables.contains('source_journal')) {
+        final outboxJoin = tables.contains('outbox')
+            ? 'LEFT JOIN outbox o ON o.event_id=j.event_id'
+            : '';
+        final outboxWhere = tables.contains('outbox')
+            ? "OR (o.event_id IS NOT NULL AND o.state IN "
+                  "('pending','in_flight','retry_wait','auth_required','blocked'))"
+            : '';
+        parts.add(
+          'SELECT j.source_report_id AS id FROM source_journal j $outboxJoin '
+          'WHERE j.ack_status IS NULL '
+          "OR j.ack_status NOT IN ('stored','accepted','transferred','no_change','stale_ignored','duplicate') "
+          '$outboxWhere',
+        );
+      }
+      if (parts.isEmpty) return 0;
       final rows = await community.rawQuery(
-        'SELECT COUNT(DISTINCT j.source_report_id) AS n FROM source_journal j '
-        'LEFT JOIN outbox o ON o.event_id=j.event_id '
-        "WHERE (o.event_id IS NOT NULL AND o.state IN "
-        "('pending','in_flight','retry_wait','auth_required','blocked')) "
-        "OR j.ack_status IS NULL "
-        "OR j.ack_status NOT IN ('stored','accepted','transferred','no_change','stale_ignored','duplicate')",
+        'SELECT COUNT(DISTINCT id) AS n FROM (${parts.join(' UNION ')})',
       );
       return _firstInt(rows);
     } catch (_) {
@@ -285,6 +306,15 @@ class ServerRestoreService {
       await community?.close();
     }
   }
+
+  /// 덮어쓰기 확인 취소·화면 이탈 시 받아 둔 스테이징을 즉시 지운다.
+  /// 살아 있는 개인 DB 는 건드리지 않는다.
+  Future<void> discardStaging() => LocalDbService.runServerRestore(
+    () => _deleteStaging(),
+  );
+
+  /// 현재 개인 DB 신고 수(복원 결과 0건 안내용).
+  Future<int> liveReportCount() => _countLiveReports();
 
   Future<Database> _stage({
     required ServerRestoreMode mode,
@@ -524,13 +554,25 @@ class ServerRestoreService {
           whereArgs: [id],
           limit: 1,
         );
+        final rawRows = await staged.query(
+          'report_raw',
+          columns: ['raw_content', 'raw_type'],
+          where: 'ID=?',
+          whereArgs: [id],
+          limit: 1,
+        );
         final report = _reportFromStagingRow(rows.single);
         await LocalDbService.upsertReportInto(
           txn,
           report.$1,
           report.$2,
           report.$3,
-          rawContent: report.$4,
+          rawContent: rawRows.isEmpty
+              ? ''
+              : (rawRows.single['raw_content'] as String? ?? ''),
+          rawType: rawRows.isEmpty
+              ? 'report_body'
+              : (rawRows.single['raw_type'] as String? ?? 'report_body'),
           ratingLookup: RatingLookup.found,
           photoCapture: report.$5,
           ssnpcCd: report.$1.ssnpcCd,
@@ -721,6 +763,10 @@ class ServerRestoreService {
     try {
       final decoded = jsonDecode(item.raw.body);
       if (decoded is! Map || decoded['result'] is! Map) {
+        throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
+      }
+      // 최상위 envelope 전체를 검사한다(신고자 5키가 어디에 있든 거절).
+      if (_containsReporterKey(decoded)) {
         throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
       }
       result = Map<String, dynamic>.from(decoded['result'] as Map);
