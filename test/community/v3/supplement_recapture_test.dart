@@ -14,6 +14,7 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show compactRawEvent;
 import 'package:safetyreport/community/capture/report_adapter.dart';
+import 'package:safetyreport/community/capture/reshare.dart';
 import 'package:safetyreport/community/capture/supplement_recapture.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
@@ -224,6 +225,116 @@ void main() {
         whereArgs: [sourceId],
         orderBy: 'source_revision DESC',
       );
+
+  String retryKey(String eventId) => '${f.bridge.retryPrefix}$eventId';
+
+  /// A later legacy backfill copied the observation into another namespace and
+  /// became the absolute latest / `report_latest` pointer.
+  Future<Map<String, Object?>> insertAbove(
+    Map<String, Object?> active, {
+    String projectNamespace = 'unconfigured',
+    String? consentGrantId,
+    String? datasetKey,
+    String? contributorFingerprint,
+    String? blockedReason,
+  }) async {
+    final row = <String, Object?>{
+      ...active,
+      'event_id': 'above-${active['event_id']}',
+      'project_namespace': projectNamespace,
+      'source_revision': (active['source_revision'] as int) + 1,
+      'capture_trigger': 'raw_backfill',
+      'personal_save_state': 'saved',
+      'blocked_reason': blockedReason,
+      'consent_grant_id': consentGrantId ?? active['consent_grant_id'],
+      'dataset_key': datasetKey ?? active['dataset_key'],
+      'contributor_fingerprint':
+          contributorFingerprint ?? active['contributor_fingerprint'],
+    };
+    await f.store.db.insert('source_journal', row);
+    // The manual evidence revision must not collide with the next revision the
+    // recapture path allocates.
+    final revision = row['source_revision'] as int;
+    final next = int.tryParse(await f.store.meta('next_revision') ?? '1') ?? 1;
+    if (next <= revision) {
+      await f.store.setMeta('next_revision', '${revision + 1}');
+    }
+    await f.store.db.insert('report_latest', {
+      'local_dataset_id': row['local_dataset_id'],
+      'source_report_id': row['source_report_id'],
+      'event_id': row['event_id'],
+      'payload_sha256': row['payload_sha256'],
+      'eligible': row['eligible'],
+      'source_generation': 0,
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+    return row;
+  }
+
+  /// RC 319 shape: five-key unverified ineligible verdict with a future retry.
+  Future<void> seedUnverifiedIneligible(String eventId) => f.state.write(
+    retryKey(eventId),
+    {
+      'source_id': 'seed',
+      'journal_event_id': eventId,
+      'retries': 7,
+      'reason': 'ineligible_current_status',
+      'next_retry_ms': f.now
+          .add(const Duration(days: 16))
+          .millisecondsSinceEpoch,
+    },
+  );
+
+  /// Replace the saved raw body (and the journal's raw digest) so the stored
+  /// status becomes genuinely ineligible without moving the supplement.
+  Future<void> rewriteRawBody(
+    int index,
+    Map<String, Object?> result,
+  ) async {
+    final sourceId = f.id(index);
+    final prepared = prepareRawDetail({
+      'result': {'C_NO': sourceId, ...result},
+    });
+    final body = prepared.canonical;
+    await f.personal.update(
+      'report_detail_raw',
+      {
+        'raw_zlib': compressRawDetail(body),
+        'raw_sha256': prepared.sha256,
+        'raw_size': body.length,
+        'fetched_at': f.now.toIso8601String(),
+        'source': 'crawl',
+      },
+      where: 'ID=?',
+      whereArgs: [sourceId],
+    );
+    final row = (await f.store.db.query(
+      'source_journal',
+      where: 'source_report_id=?',
+      whereArgs: [sourceId],
+    )).single;
+    final event =
+        jsonDecode(row['raw_event_json'] as String) as Map<String, Object?>;
+    final raw = Map<String, Object?>.from(event['raw'] as Map);
+    raw
+      ..['body'] = body
+      ..['sha256'] = prepared.sha256
+      ..['size'] = body.length;
+    event['raw'] = raw;
+    await f.store.db.update(
+      'source_journal',
+      {'raw_event_json': jsonEncode(event)},
+      where: 'event_id=?',
+      whereArgs: [row['event_id']],
+    );
+  }
+
+  Future<DateTime?> dueNow({bool blocked = false}) => normalJournalNextDue(
+    db: f.store.db,
+    scope: f.scope,
+    context: f.context,
+    now: f.now,
+    recaptureBlocked: blocked,
+  );
 
   test('fold compact row with a photo count change recaptures once', () async {
     await f.seed(1);
@@ -818,5 +929,290 @@ void main() {
       )).single['신고명'],
       'new title',
     );
+  });
+
+  test(
+    'fold unverified ineligible recovers despite a higher unconfigured revision',
+    () async {
+      await f.seed(1);
+      final active = await observeEligible(1);
+      final activeEvent = active['event_id'] as String;
+      // The completed observation was already delivered once.
+      await linkAndSend();
+      // A later legacy backfill copied it into the unconfigured namespace and
+      // is now the absolute latest / `report_latest` pointer.
+      final legacy = await insertAbove(active);
+      await seedUnverifiedIneligible(activeEvent);
+      await f.personal.update(
+        'reports',
+        {'사진_촬영수': 0},
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      );
+
+      expect(
+        (await dueNow())?.millisecondsSinceEpoch,
+        f.now.millisecondsSinceEpoch,
+        reason: 'an unverified ineligible row wakes immediately',
+      );
+      expect(await resync(), 1);
+
+      final rows = await journal(f.id(1));
+      final activeRows = rows
+          .where((r) => r['project_namespace'] == f.scope.projectNamespace)
+          .toList();
+      expect(activeRows, hasLength(2));
+      final latest = activeRows.first;
+      expect(latest['capture_trigger'], supplementRecaptureTrigger);
+      expect(latest['personal_save_state'], 'saved');
+      final raw = jsonDecode(latest['raw_event_json'] as String) as Map;
+      expect(raw['compact'], isNot(true));
+      expect((raw['supplement'] as Map)['photo_count'], 0);
+
+      final legacyAfter = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [legacy['event_id']],
+      )).single;
+      expect(legacyAfter['project_namespace'], 'unconfigured');
+      expect(legacyAfter['raw_event_json'], legacy['raw_event_json']);
+
+      await linkAndSend();
+      await linkAndSend();
+      final status = await backlog();
+      expect(status.pending, 0);
+      expect(status.cannotSend, 0);
+      expect(await dueNow(), isNull);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('an unconfigured revision from another grant is never relabelled', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final activeEvent = active['event_id'] as String;
+    final legacy = await insertAbove(
+      active,
+      consentGrantId: 'foreign-grant-0000',
+    );
+    await seedUnverifiedIneligible(activeEvent);
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+    final before = await journal(f.id(1));
+
+    expect(await resync(), 0);
+    final after = await journal(f.id(1));
+    expect(
+      after.map((row) => row['event_id']).toList(),
+      before.map((row) => row['event_id']).toList(),
+    );
+    expect(after.first['event_id'], legacy['event_id']);
+    expect(after.first['consent_grant_id'], 'foreign-grant-0000');
+    expect(
+      (await f.store.db.query(
+        'report_latest',
+        where: 'source_report_id=?',
+        whereArgs: [f.id(1)],
+      )).single['event_id'],
+      legacy['event_id'],
+    );
+  });
+
+  test('a revision from another configured namespace is rejected', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final activeEvent = active['event_id'] as String;
+    final other = await insertAbove(
+      active,
+      projectNamespace: 'other-namespace-123456',
+    );
+    await seedUnverifiedIneligible(activeEvent);
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+
+    expect(await resync(), 0);
+    final after = await journal(f.id(1));
+    expect(after.first['event_id'], other['event_id']);
+    expect(
+      after.where(
+        (row) => row['project_namespace'] == 'other-namespace-123456',
+      ),
+      hasLength(1),
+    );
+    expect(
+      after.where((row) => row['capture_trigger'] == supplementRecaptureTrigger),
+      isEmpty,
+    );
+  });
+
+  test('a deleted active observation is not recaptured', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    await f.store.db.update(
+      'source_journal',
+      {'blocked_reason': 'deleted_by_user'},
+      where: 'event_id=?',
+      whereArgs: [active['event_id']],
+    );
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+    final before = await journal(f.id(1));
+
+    final result = await recaptureSupplementForId(
+      f.id(1),
+      store: f.store,
+      sharing: sharing,
+      isRebuildBlocked: () async => false,
+      now: f.now,
+    );
+    expect(result, isNull);
+    expect(await journal(f.id(1)), before);
+  });
+
+  test('a deleted unconfigured revision blocks recapture and stays deleted', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final activeEvent = active['event_id'] as String;
+    final legacy = await insertAbove(
+      active,
+      blockedReason: 'deleted_by_user',
+    );
+    await seedUnverifiedIneligible(activeEvent);
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+
+    expect(await resync(), 0);
+    final after = await journal(f.id(1));
+    expect(after.first['event_id'], legacy['event_id']);
+    expect(after.first['blocked_reason'], 'deleted_by_user');
+    expect(
+      after.where((row) => row['capture_trigger'] == supplementRecaptureTrigger),
+      isEmpty,
+    );
+  });
+
+  test('reshare copies the active row, never the unconfigured revision', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final legacy = await insertAbove(active);
+
+    final eventId = await issueReshare(f.id(1), store: f.store, now: f.now);
+    expect(eventId, isNotNull);
+    final created = (await f.store.db.query(
+      'source_journal',
+      where: 'event_id=?',
+      whereArgs: [eventId],
+    )).single;
+    expect(created['project_namespace'], f.scope.projectNamespace);
+    expect(created['payload_sha256'], active['payload_sha256']);
+    expect(created['event_id'], isNot(legacy['event_id']));
+  });
+
+  test('reshare refuses when only an unconfigured row exists', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    await f.store.db.update(
+      'source_journal',
+      {'eligible': 0},
+      where: 'event_id=?',
+      whereArgs: [active['event_id']],
+    );
+    await insertAbove(active);
+
+    expect(await issueReshare(f.id(1), store: f.store, now: f.now), isNull);
+  });
+
+  test('foreground recapture reads the active row below an unconfigured anchor', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    await insertAbove(active);
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+
+    final result = await recaptureSupplementForId(
+      f.id(1),
+      store: f.store,
+      sharing: sharing,
+      isRebuildBlocked: () async => false,
+      now: f.now,
+    );
+    expect(result, isNotNull);
+    expect(result!.eventId, isNotNull);
+    final rows = await journal(f.id(1));
+    final latestActive = rows.firstWhere(
+      (row) => row['project_namespace'] == f.scope.projectNamespace,
+    );
+    expect(latestActive['capture_trigger'], supplementRecaptureTrigger);
+  });
+
+  test('a genuinely ineligible status is sealed and never loops', () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final eventId = active['event_id'] as String;
+    await seedUnverifiedIneligible(eventId);
+    await rewriteRawBody(1, {'C_NOW': 20, 'answers': <Object?>[]});
+
+    expect(await resync(), 0);
+    final retry = (await f.state.read(retryKey(eventId)))!;
+    expect(retry['reason'], 'ineligible_current_status');
+    expect(retry['ineligible_verified'], true);
+    expect(retry['recapture_attempts'], isNull);
+    expect(await journal(f.id(1)), hasLength(1));
+    expect(await dueNow(), isNull);
+    final status = await backlog();
+    expect(status.cannotSend, 1);
+    expect(status.pending, 0);
+
+    final snapshot = await f.state.entries(f.bridge.retryPrefix);
+    expect(await resync(), 0);
+    expect(await f.state.entries(f.bridge.retryPrefix), snapshot);
+  });
+
+  test('an eligible row whose recapture is guard-rejected is never labelled ineligible',
+      () async {
+    await f.seed(1);
+    final active = await observeEligible(1);
+    final activeEvent = active['event_id'] as String;
+    await insertAbove(active, consentGrantId: 'foreign-grant-0000');
+    await f.state.write(retryKey(activeEvent), {
+      'source_id': f.id(1),
+      'journal_event_id': activeEvent,
+      'retries': 1,
+      'reason': 'personal_snapshot_changed',
+      'next_retry_ms': 0,
+    });
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+
+    expect(await resync(), 0);
+    final retry = (await f.state.read(retryKey(activeEvent)))!;
+    expect(retry['reason'], 'personal_snapshot_changed');
+    expect(retry['recapture_last_error'], 'recapture_guard_rejected');
+    expect(retry['recapture_attempts'], 1);
+    expect(retry.containsKey('ineligible_verified'), isFalse);
   });
 }

@@ -27,8 +27,10 @@ import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/client.dart';
 import 'package:safetyreport/community/v3/legacy_outbox.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
+import 'package:safetyreport/community/v3/normal_capture_bridge.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
+import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
@@ -820,6 +822,78 @@ void main() {
       expect(data.completed, n);
       expect(data.pending, 0);
       expect(data.cannotSend, 0);
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'twenty recapture failures share one owner write',
+    () async {
+      const n = 20;
+      await f.seed(n);
+      for (var index = 1; index <= n; index++) {
+        final row = await observeEligible(f, index);
+        // A missing report row makes every recapture fail before writing any
+        // new revision, so the whole pass produces failure verdicts.
+        await f.personal.delete(
+          'reports',
+          where: 'ID=?',
+          whereArgs: [f.id(index)],
+        );
+        await f.state.write('${f.bridge.retryPrefix}${row['event_id']}', {
+          'source_id': f.id(index),
+          'journal_event_id': row['event_id'],
+          'retries': 1,
+          'reason': 'personal_snapshot_changed',
+          'next_retry_ms': 0,
+        });
+      }
+      // The counting executor is the same boundary as the production
+      // `writer.atomic` owner write permit: one call == one native grant.
+      var ownerWrites = 0;
+      final queue = V3SourceQueue(
+        f.store.db,
+        f.queue.scope,
+        current: f.queue.current,
+        writeExecutor: <T>(action) {
+          ownerWrites++;
+          return f.store.transaction(action);
+        },
+      );
+      final bridge = NormalCaptureBridge(
+        queue: queue,
+        source: f.source,
+        state: f.state,
+        stateIn: f.state.inExecutor,
+        scope: f.scope,
+        context: f.context,
+        sharing: f.sharing,
+      );
+      final issued = await resyncRawObservationMismatches(
+        store: f.store,
+        scope: f.scope,
+        context: f.context,
+        isRebuildBlocked: () async => false,
+        recordOutcome: bridge.recordRecaptureOutcome,
+        recordOutcomes: bridge.recordRecaptureOutcomes,
+        now: f.now,
+      );
+      expect(issued, 0);
+      // b43 budget: twenty failure verdicts must not cost twenty owner writes.
+      expect(ownerWrites, lessThanOrEqualTo(10));
+      expect(ownerWrites, 1, reason: 'the batch writer is one transaction');
+      for (var index = 1; index <= n; index++) {
+        final row = (await f.store.db.query(
+          'source_journal',
+          where: 'source_report_id=?',
+          whereArgs: [f.id(index)],
+        )).single;
+        final retry = await f.state.read(
+          '${f.bridge.retryPrefix}${row['event_id']}',
+        );
+        expect(retry, isNotNull);
+        expect(retry!['recapture_attempts'], 1);
+      }
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );

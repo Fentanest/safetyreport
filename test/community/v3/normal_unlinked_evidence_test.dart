@@ -4,6 +4,10 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show compactRawEvent;
+import 'package:safetyreport/community/capture/supplement_recapture.dart'
+    show resyncRawObservationMismatches;
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/v3/capture_retry_policy.dart';
 import 'package:safetyreport/community/v3/normal_backlog.dart';
@@ -52,14 +56,23 @@ void main() {
         whereArgs: [id],
       )).single;
 
-  Future<String> capture(String title, {String trigger = 'realtime'}) async {
+  Future<String> capture(
+    String title, {
+    String trigger = 'realtime',
+    Map<String, Object?>? rawResult,
+  }) async {
     await f.personal.update(
       'reports',
       {'신고명': title},
       where: 'ID=?',
       whereArgs: [f.id(1)],
     );
-    return (await f.observe(1, 'same raw text', trigger: trigger)).eventId!;
+    return (await f.observe(
+      1,
+      'same raw text',
+      trigger: trigger,
+      rawResult: rawResult,
+    )).eventId!;
   }
 
   Future<
@@ -73,8 +86,13 @@ void main() {
   sendUnlinked({
     String trigger = 'realtime',
     String title = 'plain answer',
+    Map<String, Object?>? rawResult,
   }) async {
-    final journalId = await capture(title, trigger: trigger);
+    final journalId = await capture(
+      title,
+      trigger: trigger,
+      rawResult: rawResult,
+    );
     final drain = await f.collect();
     final itemId = drain.observations.single.itemId;
     final input = drain.inputs.single;
@@ -609,5 +627,188 @@ void main() {
     final witness = await f.state.read('observation:${issued['event_id']}');
     expect(witness, containsPair('journal_event_id', old.journalId));
     expect(witness, contains('journal_revision'));
+  });
+
+  group('legacy compact control-character unlinked rows', () {
+    Future<List<Map<String, Object?>>> rows(String sourceId) =>
+        f.store.db.query(
+          'source_journal',
+          where: 'source_report_id=?',
+          whereArgs: [sourceId],
+          orderBy: 'source_revision DESC',
+        );
+
+    Future<void> compactRow(String journalId, {int? writerEpoch}) async {
+      final current = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [journalId],
+      )).single;
+      final compact = compactRawEvent(current['raw_event_json'] as String)!;
+      await f.store.db.update('source_journal', {
+        'raw_event_json': compact,
+        'ack_status': 'stored',
+        'receipt_id': 'legacy-receipt',
+        'acked_at': f.now.toIso8601String(),
+        'writer_epoch': ?writerEpoch,
+      }, where: 'event_id=?', whereArgs: [journalId]);
+      if (writerEpoch != null) {
+        // Model the original capture at the legacy epoch; the current binding
+        // later moved on. The link keeps the evidence it was written with.
+        final linkKey = '${f.bridge.linkPrefix}$journalId';
+        final link = await f.state.read(linkKey);
+        if (link != null) {
+          await f.state.write(linkKey, {
+            ...link,
+            'original_binding': {
+              ...(link['original_binding'] as Map).cast<String, Object?>(),
+              'writer_epoch': writerEpoch,
+            },
+          });
+        }
+      }
+    }
+
+    Future<void> insertUnconfiguredAbove(
+      Map<String, Object?> active,
+    ) async {
+      final revision = (active['source_revision'] as int) + 1;
+      final row = <String, Object?>{
+        ...active,
+        'event_id': 'legacy-${active['event_id']}',
+        'project_namespace': 'unconfigured',
+        'source_revision': revision,
+        'capture_trigger': 'raw_backfill',
+        'blocked_reason': null,
+      };
+      await f.store.db.insert('source_journal', row);
+      final next = int.tryParse(await f.store.meta('next_revision') ?? '1') ?? 1;
+      if (next <= revision) await f.store.setMeta('next_revision', '${revision + 1}');
+      await f.store.db.delete(
+        'report_latest',
+        where: 'source_report_id=?',
+        whereArgs: [active['source_report_id']],
+      );
+      await f.store.db.insert('report_latest', {
+        'local_dataset_id': row['local_dataset_id'],
+        'source_report_id': row['source_report_id'],
+        'event_id': row['event_id'],
+        'payload_sha256': row['payload_sha256'],
+        'eligible': row['eligible'],
+        'source_generation': 0,
+      });
+    }
+
+    Future<({String journalId, Map<String, Object?> latestActive})>
+    arrangeCompact({required int? writerEpoch}) async {
+      await f.personal.update(
+        'reports',
+        {'별점사유': '첫줄\n둘째줄', '별점': 4},
+        where: 'ID=?',
+        whereArgs: [f.id(1)],
+      );
+      final old = await sendUnlinked(
+        title: 'control',
+        rawResult: {'C_NOW': 10, 'answers': <Object?>[]},
+      );
+      await compactRow(old.journalId, writerEpoch: writerEpoch);
+      final active = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [old.journalId],
+      )).single;
+      await insertUnconfiguredAbove(active);
+      final due = await normalJournalNextDue(
+        db: f.store.db,
+        scope: f.scope,
+        context: f.context,
+        now: f.now,
+      );
+      expect(due?.millisecondsSinceEpoch, f.now.millisecondsSinceEpoch);
+      return (journalId: old.journalId, latestActive: active);
+    }
+
+    Future<void> expectConverged(String journalId) async {
+      final activeRows = (await rows(f.id(1)))
+          .where((row) => row['project_namespace'] == f.scope.projectNamespace)
+          .toList();
+      expect(activeRows, hasLength(2));
+      final latest = activeRows.first;
+      expect(latest['capture_trigger'], supplementRecaptureTrigger);
+      expect(latest['event_id'], isNot(journalId));
+      final raw = jsonDecode(latest['raw_event_json'] as String) as Map;
+      expect(raw['compact'], isNot(true));
+      expect((raw['supplement'] as Map)['rating_cause'], '첫줄\n둘째줄');
+
+      await f.collect();
+      final drain = await f.collect();
+      final sent = await f.send(drain);
+      final newEvent = sent.settlements.single.eventId;
+      final witness = await f.state.read('observation:$newEvent');
+      expect(witness, containsPair('journal_event_id', latest['event_id']));
+      expect(witness, contains('journal_revision'));
+
+      final status = await backlog();
+      expect(status.pending, 0);
+      expect(status.cannotSend, 0);
+      expect(
+        await normalJournalNextDue(
+          db: f.store.db,
+          scope: f.scope,
+          context: f.context,
+          now: f.now,
+        ),
+        isNull,
+      );
+    }
+
+    Future<int> resync() => resyncRawObservationMismatches(
+      store: f.store,
+      scope: f.scope,
+      context: f.context,
+      isRebuildBlocked: () async => false,
+      recordOutcome: f.bridge.recordRecaptureOutcome,
+      now: f.now,
+    );
+
+    test(
+      '(a) an existing personal_snapshot_changed hold recovers',
+      () async {
+        final arranged = await arrangeCompact(writerEpoch: null);
+        await f.state.write(
+          '${f.bridge.retryPrefix}${arranged.journalId}',
+          {
+            'source_id': f.id(1),
+            'journal_event_id': arranged.journalId,
+            'retries': 1,
+            'reason': 'personal_snapshot_changed',
+            'next_retry_ms': f.now
+                .add(const Duration(hours: 1))
+                .millisecondsSinceEpoch,
+          },
+        );
+
+        expect(await resync(), 1);
+        await expectConverged(arranged.journalId);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
+
+    test(
+      '(b) an upgrade with no hold wakes then recovers',
+      () async {
+        final arranged = await arrangeCompact(writerEpoch: 241);
+        // The first link pass records the exact hold the woken run retries.
+        await f.bridge.link(now: f.now);
+        final hold = await f.state.read(
+          '${f.bridge.retryPrefix}${arranged.journalId}',
+        );
+        expect(hold?['reason'], 'personal_snapshot_changed');
+
+        expect(await resync(), 1);
+        await expectConverged(arranged.journalId);
+      },
+      timeout: const Timeout(Duration(minutes: 2)),
+    );
   });
 }

@@ -1227,6 +1227,7 @@ class V3AppRuntime {
         context: context,
         isRebuildBlocked: isRebuildBlocked,
         recordOutcome: bridge.recordRecaptureOutcome,
+        recordOutcomes: bridge.recordRecaptureOutcomes,
       );
       await bridge.link(pageBudget: slice == null ? 5 : 1);
       slice?.bridgePrepared = true;

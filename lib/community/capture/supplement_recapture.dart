@@ -39,6 +39,7 @@ import '../v3/normal_observation.dart';
 import '../v3/persistence.dart';
 import '../v3/source_queue.dart';
 import 'community_capture.dart';
+import 'observation_rules.dart' show payloadEligible;
 import 'original_observation_scope.dart';
 import 'raw_capture_source.dart';
 import 'raw_ingest.dart';
@@ -84,6 +85,7 @@ typedef RecaptureOutcomeRecorder =
       String? lastError,
       DateTime? nextRetryAt,
       bool onlyIfStillLatest,
+      bool? ineligibleVerified,
     });
 
 /// Fail-closed foreground rebuild decision: a missing callback or a throwing
@@ -296,6 +298,7 @@ Future<CaptureResult?> recaptureSupplementForId(
   final anchor = await s.db.rawQuery(
     'SELECT project_namespace FROM source_journal '
     'WHERE local_dataset_id=? AND source_report_id=? '
+    "AND project_namespace <> 'unconfigured' "
     'ORDER BY source_revision DESC LIMIT 1',
     [origin.localDatasetId, id],
   );
@@ -412,9 +415,11 @@ Future<int> resyncRawObservationMismatches({
   required Map<String, Object?> context,
   required Future<bool> Function() isRebuildBlocked,
   required RecaptureOutcomeRecorder recordOutcome,
+  RecaptureBatchOutcomeRecorder? recordOutcomes,
   DateTime? now,
 }) async {
   final at = now ?? DateTime.now();
+  final pendingOutcomes = <RecaptureOutcomeEntry>[];
   final stateScope = v3StateScope(
     owner: scope.ownerId,
     dataset: scope.datasetKey,
@@ -432,19 +437,39 @@ Future<int> resyncRawObservationMismatches({
 
   try {
     final scoped = store.db;
-    final hasTables = await scoped.rawQuery(
-      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_client_state','source_journal')",
-    );
-    if (hasTables.length < 2) return 0;
+    final tables = (await scoped.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_client_state','source_journal','v3_source_queue')",
+    )).map((row) => row['name']).toSet();
+    if (!tables.contains('v3_client_state') ||
+        !tables.contains('source_journal')) {
+      return 0;
+    }
+    final hasQueue = tables.contains('v3_source_queue');
     if (await _recaptureBlocked(scoped, isRebuildBlocked)) {
       _emitSkippedBlocked();
       return 0;
     }
     final recapturable = sqlStringList(recapturableCaptureRetryReasons);
+    final unverified = unverifiedIneligibleSql;
+    final openLink = hasQueue
+        ? '''AND (
+          l.key IS NULL
+          OR (
+            json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.completion_key') IS NULL
+            AND NOT EXISTS(SELECT 1 FROM v3_source_queue ql WHERE ql.scope=?
+              AND ql.item_id=json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.queue_item_id')
+              AND ql.delivery='pending')
+          )
+        )'''
+        : '''AND (
+          l.key IS NULL
+          OR json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.completion_key') IS NULL
+        )''';
     final rows = await scoped.rawQuery(
       '''SELECT j.*, r.value AS retry_value
       FROM source_journal j
       JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id
+      LEFT JOIN v3_client_state l ON l.scope=? AND l.key=?||j.event_id
       WHERE $normalJournalScope
         AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
         AND j.raw_event_json IS NOT NULL
@@ -453,22 +478,25 @@ Future<int> resyncRawObservationMismatches({
           AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
           AND newer.consent_grant_id=j.consent_grant_id AND newer.source_report_id=j.source_report_id
           AND newer.source_revision>j.source_revision)
-        AND NOT EXISTS(SELECT 1 FROM v3_client_state l WHERE l.scope=? AND l.key=?||j.event_id)
         AND json_valid(r.value)=1
-        AND json_extract(r.value,'\$.reason') IN ($recapturable)
+        AND (json_extract(r.value,'\$.reason') IN ($recapturable) OR $unverified)
         AND (COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0
+          OR $unverified
           OR COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?)
-      ORDER BY CASE WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 THEN 0 ELSE 1 END ASC,
+        $openLink
+      ORDER BY CASE WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0
+          OR $unverified THEN 0 ELSE 1 END ASC,
         COALESCE(json_extract(r.value,'\$.recapture_last_attempt_ms'),0) ASC,
         j.source_revision ASC
       LIMIT 20''',
       [
         stateScope,
         retryPrefix,
-        ...normalJournalArgs(scope),
         stateScope,
         linkPrefix,
+        ...normalJournalArgs(scope),
         nowMs,
+        if (hasQueue) queueScope,
       ],
     );
     if (rows.isEmpty) return 0;
@@ -486,23 +514,45 @@ Future<int> resyncRawObservationMismatches({
       final priorAttempts = (retry['recapture_attempts'] as int?) ?? 0;
       final original = _decodeRawEvent(row['raw_event_json']);
       final isCompact = original?['compact'] == true;
+      final unverifiedIneligible =
+          priorReason == unverifiedIneligibleReason &&
+          retry[ineligibleVerifiedField] != true;
 
-      Future<bool> record(
+      Future<void> record(
         String reason, {
         int? attempts,
         String? lastError,
         DateTime? nextRetryAt,
         bool onlyIfStillLatest = true,
-      }) => recordOutcome(
-        sourceId,
-        eventId,
-        reason,
-        at,
-        recaptureAttempts: attempts,
-        lastError: lastError,
-        nextRetryAt: nextRetryAt,
-        onlyIfStillLatest: onlyIfStillLatest,
-      );
+        bool? ineligibleVerified,
+      }) async {
+        final entry = RecaptureOutcomeEntry(
+          sourceId: sourceId,
+          eventId: eventId,
+          reason: reason,
+          at: at,
+          recaptureAttempts: attempts,
+          lastError: lastError,
+          nextRetryAt: nextRetryAt,
+          onlyIfStillLatest: onlyIfStillLatest,
+          ineligibleVerified: ineligibleVerified,
+        );
+        if (recordOutcomes != null) {
+          pendingOutcomes.add(entry);
+          return;
+        }
+        await recordOutcome(
+          sourceId,
+          eventId,
+          reason,
+          at,
+          recaptureAttempts: attempts,
+          lastError: lastError,
+          nextRetryAt: nextRetryAt,
+          onlyIfStillLatest: onlyIfStillLatest,
+          ineligibleVerified: ineligibleVerified,
+        );
+      }
 
       Future<void> transient(String errorCode) async {
         final nextAttempts = priorAttempts + 1;
@@ -582,6 +632,17 @@ Future<int> resyncRawObservationMismatches({
           photoFirstCapture: baseRow['사진_첫촬영'] as String?,
           photoLastCapture: baseRow['사진_끝촬영'] as String?,
         );
+        final currentEligible = payloadEligible(buildPayload(input));
+        if (!currentEligible) {
+          // The official status read from the stored raw is genuinely not a
+          // completed answer. Seal the verdict so this row never wakes again.
+          await record(
+            unverifiedIneligibleReason,
+            nextRetryAt: at.add(const Duration(days: 1)),
+            ineligibleVerified: true,
+          );
+          continue;
+        }
         late final CaptureResult result;
         try {
           result = await capture(
@@ -592,6 +653,10 @@ Future<int> resyncRawObservationMismatches({
             rawDetailSnapshot: snapshot,
             store: store,
             now: at,
+            // An unverified ineligible row was never really compared with the
+            // current personal data. Force one fresh revision so the spurious
+            // verdict is cleared even when the payload did not change.
+            force: unverifiedIneligible,
             beforeWrite: (tx) => verifySupplementSnapshotBeforeWrite(
               journal: tx,
               scope: scope,
@@ -617,15 +682,10 @@ Future<int> resyncRawObservationMismatches({
           recaptured++;
           continue;
         }
-        if (!result.eligible) {
-          await record(
-            'ineligible_current_status',
-            nextRetryAt: at.add(const Duration(days: 1)),
-            onlyIfStillLatest: true,
-          );
-          continue;
-        }
-        await transient('recapture_event_missing');
+        // The payload is eligible, so a missing event is a guard or scoping
+        // refusal, never a permanent ineligible status. Keep the prior retry
+        // with backoff and the bounded attempt cap.
+        await transient('recapture_guard_rejected');
       } catch (_) {
         // One unexpected row must not stop the rest of the batch without a
         // backoff: otherwise the same twenty rows would be due again forever.
@@ -635,5 +695,18 @@ Future<int> resyncRawObservationMismatches({
     return recaptured;
   } catch (_) {
     return 0;
+  } finally {
+    // One owner write for the whole twenty-row pass (b43 write budget). The
+    // fallback `recordOutcome` path above already wrote per row, so only a
+    // supplied batch recorder is flushed here.
+    if (recordOutcomes != null && pendingOutcomes.isNotEmpty) {
+      try {
+        await recordOutcomes(List<RecaptureOutcomeEntry>.unmodifiable(
+          pendingOutcomes,
+        ));
+      } catch (_) {
+        // A failed batch write keeps the rows due for the next pass.
+      }
+    }
   }
 }

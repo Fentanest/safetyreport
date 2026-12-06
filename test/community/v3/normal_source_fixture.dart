@@ -140,9 +140,13 @@ class NormalSourceFixture {
     await dir.delete(recursive: true);
   }
 
-  Map<String, Object?> rawRow(String sourceId, String text) {
+  Map<String, Object?> rawRow(
+    String sourceId,
+    String text, {
+    Map<String, Object?>? result,
+  }) {
     final prepared = prepareRawDetail({
-      'result': {'C_NO': sourceId, 'synthetic': text},
+      'result': {'C_NO': sourceId, 'synthetic': text, ...?result},
     });
     return {
       'ID': sourceId,
@@ -169,12 +173,13 @@ class NormalSourceFixture {
     String text, {
     bool saved = true,
     Map<String, Object?>? adapterInput,
+    Map<String, Object?>? rawResult,
     String trigger = 'realtime',
     bool force = false,
   }) async {
     final sourceId = id(index);
     now = now.add(const Duration(seconds: 3));
-    final raw = rawRow(sourceId, text);
+    final raw = rawRow(sourceId, text, result: rawResult);
     final fields = (await personal.query(
       'reports',
       where: 'ID=?',
