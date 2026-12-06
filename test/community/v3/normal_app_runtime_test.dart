@@ -3575,4 +3575,90 @@ void main() {
       timeout: const Timeout(Duration(minutes: 3)),
     );
   }
+
+  test(
+    'a busy lease at the next fresh segment keeps progress as waiting',
+    () async {
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = auth;
+      addTearDown(() => CommunityAuthService.instance = previousAuth);
+      CommunityUploader.stagingBranchForTest = true;
+      addTearDown(() => CommunityUploader.stagingBranchForTest = null);
+      await f.seed(1);
+      await f.observe(1, 'segment zero sends one report');
+      await f.store.releaseLease('upload', 'synthetic-lease');
+      await f.store.setMeta(
+        ownershipUploadKey('db-1', f.scope.ownerId),
+        jsonEncode(uploadControl),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.appMode, AppMode.standalone.name);
+      await prefs.setBool(AppPrefsKeys.secureStorageV10Migrated, true);
+
+      final busyUntil = DateTime.now().toUtc().add(const Duration(minutes: 1));
+      var entryChecks = 0;
+      final sharing = SharingStatusService(
+        serverCheck: () async => SharingServerDecision.allowed,
+        uploadFreshness: (maxAge, refresh) async {
+          if (maxAge == const Duration(seconds: 35)) {
+            entryChecks++;
+            if (entryChecks > 1) throw HeadlessUploadBusy(busyUntil);
+            return SharingServerDecision.allowed;
+          }
+          // The first segment sends, then yields for a fresh status. The
+          // second fresh entry finds the main engine holding the lease.
+          if (f.server.sent.isNotEmpty) return SharingServerDecision.unknown;
+          return SharingServerDecision.allowed;
+        },
+      );
+      final logs = captureStalls();
+      final uploader = CommunityUploader(
+        sharing: sharing,
+        gate: legacy.FakeGate(),
+        tokens: legacy.FakeTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: api.origin,
+        publishableKey: 'synthetic',
+        clientVersion: '2.7.5',
+        openStore: () async => f.store,
+        openV3RuntimeForTest: (service, participation) async =>
+            V3AppRuntime.forTesting(
+              auth: auth,
+              identity: (owner: f.scope.ownerId, loginEpoch: 'work-log-scope'),
+              client: client,
+              api: api,
+              store: f.store,
+              sharing: service,
+              participation: participation,
+              testUploadSession: () async => wire.issued(
+                overrides: {
+                  'dataset_key': f.context['dataset_key'],
+                  'connection_id': f.context['connection_id'],
+                  'writer_epoch': f.context['writer_epoch'],
+                },
+              ),
+            ),
+      );
+
+      final result = await uploader.drainFreshUpload('realtime');
+      expect(result.result, 'busy_other_run');
+      expect(result.errorCode, 'busy_other_run');
+      expect(result.madeV3Progress, isTrue);
+      expect(f.server.sent, hasLength(1));
+      final ended = logs.where(
+        (line) =>
+            line.contains('"event":"uploadRun"') &&
+            line.contains('"stage":"ended"'),
+      );
+      expect(
+        ended.where(
+          (line) =>
+              line.contains('"outcome":"waiting"') &&
+              line.contains('"reason":"busy_other_run"'),
+        ),
+        hasLength(1),
+      );
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }

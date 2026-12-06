@@ -20,6 +20,7 @@ import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/capture/community_capture.dart' show mobileParserVersion;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/status_verification.dart';
@@ -1107,6 +1108,73 @@ void main() {
       expect(reservations, hasLength(1));
       expect(reservations.single['task'], communityRecoveryTaskName);
       expect(reservations.single['delay_ms'], 30000);
+    },
+  );
+
+  test(
+    'a busy lease entry reports contention without a native entry stall',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: AppMode.standalone.name,
+        AppPrefsKeys.secureStorageV10Migrated: true,
+        AppPrefsKeys.sharingSelected: true,
+        'community_gate_cache_v1': jsonEncode({
+          'state': 'ok',
+          'verified_at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      });
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final reservations = <Map<Object?, Object?>>[];
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+        call,
+      ) async {
+        if (call.method == 'scheduleWork') {
+          final args = Map<Object?, Object?>.of(call.arguments as Map);
+          if (args['unique'] == communityRecoveryUniqueName) {
+            reservations.add(args);
+          }
+        }
+        return {'registered': true};
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          NativeWorkScheduler.channel,
+          null,
+        ),
+      );
+      final stalls = <Map<String, Object?>>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        final record = (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+            .cast<String, Object?>();
+        if (record['event'] == 'uploadStall') stalls.add(record);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final now = DateTime.now().toUtc();
+      final until = now.add(const Duration(minutes: 1));
+      expect(
+        await runCommunityUploadTask(
+          communityRecoveryTaskName,
+          now: now,
+          openStore: () async => store,
+          verifyGate: (s, p) async => HeadlessGate.ok,
+          upload: (_) async => throw HeadlessUploadBusy(until),
+          recoveryCheck: (s, {now}) async => true,
+        ),
+        isTrue,
+      );
+      expect(reservations, hasLength(1));
+      expect(stalls.where((r) => r['phase'] == 'nativeEntry'), isEmpty);
+      expect(
+        stalls.where(
+          (r) =>
+              r['phase'] == 'preflight' && r['code'] == 'busy_other_run',
+        ),
+        hasLength(1),
+      );
     },
   );
 

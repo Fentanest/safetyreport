@@ -54,6 +54,24 @@ void main() {
     expect(record(lines.single), containsPair('error', 'auth_fence_wait'));
   });
 
+  test('a busy upload lease keeps its own reason but other fences stay generic', () {
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.nativeEntry,
+      error: const AuthFenceWait('busy_other_run'),
+    );
+    expect(record(lines.single), containsPair('code', 'busy_other_run'));
+    expect(record(lines.single), containsPair('error', 'busy_other_run'));
+
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.nativeEntry,
+      error: const AuthFenceWait('db_unverified'),
+    );
+    expect(record(lines.last), containsPair('code', 'db_unverified'));
+    expect(record(lines.last), containsPair('error', 'auth_fence_wait'));
+  });
+
   test(
     'failure locations keep only the first app frame and share the upload run',
     () async {

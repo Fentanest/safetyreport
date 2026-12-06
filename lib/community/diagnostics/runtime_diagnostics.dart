@@ -1488,6 +1488,7 @@ class RuntimeDiagnostics {
     SocketException() => 'socket',
     HttpException() => 'http',
     DatabaseStorageBusy() => 'sqlite_busy',
+    AuthFenceWait(:final code) when code == 'busy_other_run' => code,
     AuthFenceWait() => 'auth_fence_wait',
     // V3Failure extends AttestationExchangeFailure for retry semantics, but it
     // is not a Play Integrity exchange failure. Classify it before the base so
