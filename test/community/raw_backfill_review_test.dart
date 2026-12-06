@@ -13,6 +13,7 @@ import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/raw_detail.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -115,6 +116,27 @@ Future<void> seed(String id, CommunityStore store, {String survey = '참여 완�
   await store.setMeta('next_revision', '${revision + 1}');
 }
 
+/// D528: 저장 원문이 비완료(처리중)인 신고. 예전에는 prepare 가 not_eligible 로
+/// 제외했지만 이제는 백필 대상이다.
+Future<void> seedIneligible(String id, CommunityStore store) async {
+  await seed(id, store, survey: '미참여');
+  final envelope = envelopeFor(id);
+  (envelope['result'] as Map)
+    ..['C_NOW'] = 0
+    ..['answers'] = <Object?>[];
+  final prepared = prepareRawDetail(envelope);
+  final db = await LocalDbService.db;
+  await db.update('report_detail_raw', {
+    'raw_zlib': compressRawDetail(prepared.canonical),
+    'raw_sha256': prepared.sha256,
+    'raw_size': prepared.canonical.length,
+  }, where: 'ID=?', whereArgs: [id]);
+  await db.update('reports', {
+    '상태': '처리중',
+    '처리상태': '처리중',
+  }, where: 'ID=?', whereArgs: [id]);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Directory dbDir;
@@ -155,10 +177,12 @@ void main() {
     );
     RawBackfillRuntimeBackend.satisfactionForTest = null;
     RawBackfillRuntimeBackend.totalCountForTest = null;
+    StandaloneApiService.listForTest = null;
   });
   tearDown(() async {
     RawBackfillRuntimeBackend.satisfactionForTest = null;
     RawBackfillRuntimeBackend.totalCountForTest = null;
+    StandaloneApiService.listForTest = null;
     await u.closeStore(store);
   });
 
@@ -191,6 +215,71 @@ void main() {
       local: localId,
     ),
   );
+
+  group('비완료 신고도 원문 백필 대상이다 (D528)', () {
+    test('inventory·prepare·enqueue·집계가 전 상태를 포함한다', () async {
+      await seedIneligible('P1', store);
+      StandaloneApiService.listForTest = (start, end) async => {
+        'resultCode': '0000',
+        'result': [
+          {
+            'C_NO': 'P1',
+            'C_NOW': '0',
+            'C_A_TITLE': '(자동차·교통위반) 신호위반',
+            'C_DATE': '2025-12-30 23:40:00',
+            'STTEMNT_NO': 'SPP-2512-P1',
+          },
+        ],
+        'totalCnt': 1,
+      };
+      RawBackfillRuntimeBackend.totalCountForTest = () async => 1;
+      final b = backend();
+      expect(await b.scope(), isNotNull);
+
+      final inventory = await b.inventory();
+      expect(inventory['list_ok'], isTrue);
+      expect(
+        (inventory['eligible_ids'] as List).cast<String>(),
+        contains('P1'),
+        reason: '답변 완료 상태만 백필 후보로 두면 비완료가 빠진다',
+      );
+
+      final prepared = await b.prepare('P1');
+      expect(prepared['eligible'], isTrue);
+      expect(prepared['raw_state'], 'ready');
+
+      final event = await b.enqueue('P1', 'run-x');
+      expect(event, isNotNull);
+      final row = (await store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [event],
+      )).single;
+      expect(row['eligible'], 0);
+      expect(row['capture_trigger'], 'raw_backfill:run-x');
+      expect(row['raw_event_json'], isNotNull);
+
+      final items = SqliteBackfillItems(store, b.check);
+      await items.reset('run-x', {
+        'P1': {
+          'state': 'queued',
+          'attempts': 0,
+          'eligible': true,
+          'was_missing': false,
+        },
+      });
+      final summary = await items.summary('run-x');
+      expect(summary['total'], 1);
+      expect(summary['queued'], 1);
+      expect((await items.stateCounts('run-x'))['not_eligible'], 0);
+      expect(
+        summarizeBackfill([
+          {'eligible': true, 'state': 'queued'},
+        ])['total'],
+        1,
+      );
+    });
+  });
 
   group('supplements never block the raw event', () {
     test(

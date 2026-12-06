@@ -262,6 +262,31 @@ void main() {
         equals('completed_observation'),
       );
     });
+    // D528: 앱 캡처 경로(backupAllStatuses)는 eligible 을 보지 않고 백업 이벤트를 만든다.
+    test('전 상태 백업 모드: 처음부터 부적격이어도 이벤트', () {
+      expect(
+        decideEvent(
+          eligible: false,
+          prevSha: null,
+          prevEligible: null,
+          payloadSha: 'b',
+          backupAllStatuses: true,
+        ),
+        equals('completed_observation'),
+      );
+    });
+    test('전 상태 백업 모드: 같은 내용이면 이벤트 없음', () {
+      expect(
+        decideEvent(
+          eligible: false,
+          prevSha: 'a',
+          prevEligible: false,
+          payloadSha: 'a',
+          backupAllStatuses: true,
+        ),
+        isNull,
+      );
+    });
   });
 
   group('capture transaction', () {
@@ -462,7 +487,9 @@ void main() {
       expect(r3.eventId, isNull); // A는 이미 같은 내용을 냈다
     });
 
-    test('상태 변경: 적격→취하도 이벤트 없음(중앙은 마지막 답변 유지)', () async {
+    // 2026-12-07 D528·D542(이슈 156): 비완료도 서버 백업 대상이므로 상태 변경도
+    // 새 백업 이벤트(completed_observation)를 만든다. eligible 은 로컬 메타(0)로 남는다.
+    test('상태 변경: 적격→취하도 백업 이벤트를 발급한다', () async {
       await capture(
         adapter(),
         scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
@@ -477,8 +504,8 @@ void main() {
         trigger: 'realtime',
         store: store,
       );
-      expect(r.eventType, isNull);
-      expect(r.eventId, isNull);
+      expect(r.eventType, equals('completed_observation'));
+      expect(r.eventId, isNotNull);
       expect(r.eligible, isFalse);
       final detail = await store.db.rawQuery(
         'SELECT * FROM detail_status WHERE source_report_id=?',
@@ -486,12 +513,19 @@ void main() {
       );
       expect(detail.first['c_now_label'], equals('취하'));
       final journals = await store.db.rawQuery(
-        'SELECT COUNT(*) AS c FROM source_journal',
+        'SELECT eligible, event_type FROM source_journal ORDER BY source_revision',
       );
-      expect(journals.first['c'], equals(1));
+      expect(journals.length, equals(2));
+      expect(journals.last['eligible'], equals(0));
+      expect(journals.last['event_type'], equals('completed_observation'));
+      final outbox = await store.db.rawQuery(
+        'SELECT state FROM outbox WHERE event_id=?',
+        [r.eventId],
+      );
+      expect(outbox.single['state'], equals('pending'));
     });
 
-    test('무이벤트·무prev: report_latest 안 씀, detail_status 만', () async {
+    test('비완료 첫 캡처도 백업 이벤트·report_latest 를 기록한다', () async {
       final r = await capture(
         adapter(status: '처리중', fine: '', progress: '처리중'),
         scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
@@ -499,12 +533,15 @@ void main() {
         trigger: 'realtime',
         store: store,
       );
-      expect(r.eventId, isNull);
+      expect(r.eventType, equals('completed_observation'));
+      expect(r.eventId, isNotNull);
+      expect(r.eligible, isFalse);
       final latest = await store.db.rawQuery(
-        'SELECT * FROM report_latest WHERE source_report_id=?',
+        'SELECT event_id, eligible FROM report_latest WHERE source_report_id=?',
         ['R9'],
       );
-      expect(latest, isEmpty);
+      expect(latest.single['eligible'], equals(0));
+      expect(latest.single['event_id'], equals(r.eventId));
       final detail = await store.db.rawQuery(
         'SELECT * FROM detail_status WHERE source_report_id=?',
         ['R9'],
@@ -934,9 +971,9 @@ void main() {
       expect(await reshareCandidates(store: store), equals(1));
     });
 
-    // 2026-09-28: server_completed 적중해도 첫 비적격은 이벤트 없음(정정 발급 중단).
-    // 표·manifest 신선도 검사는 그대로 유지한다.
-    test('server_completed hit: 첫 비적격도 이벤트 없음', () async {
+    // 2026-12-07 D528·D542(이슈 156): server_completed 적중 여부와 무관하게 비완료도
+    // 백업 이벤트를 발급한다. 표·manifest 신선도 검사는 그대로 유지한다.
+    test('server_completed hit: 첫 비적격도 백업 이벤트를 발급한다', () async {
       final prefix = sourceReportKeyPrefix('RX');
       await store.db.insert('server_completed', {
         'dataset_key': 'ds1',
@@ -950,8 +987,9 @@ void main() {
         trigger: 'realtime',
         store: store,
       );
-      expect(r.eventType, isNull);
-      expect(r.eventId, isNull);
+      expect(r.eventType, equals('completed_observation'));
+      expect(r.eventId, isNotNull);
+      expect(r.eligible, isFalse);
       final detail = await store.db.rawQuery(
         'SELECT * FROM detail_status WHERE source_report_id=?',
         ['RX'],

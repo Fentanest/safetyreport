@@ -20,7 +20,6 @@ import '../services/maintenance_service.dart';
 import '../services/standalone_api_service.dart';
 import '../services/standalone_auth_service.dart';
 import '../services/standalone_auto_sync_service.dart';
-import '../services/standalone_parser.dart';
 import '../services/sync_engine.dart';
 import '../services/sync_inventory.dart';
 import '../services/sync_operation_admission.dart';
@@ -52,7 +51,6 @@ import 'v3/normal_personal_commit.dart';
 import 'v3/wire.dart' show v3Hash, v3SourceKey;
 import 'v3/persistence.dart';
 
-const _answered = ['수용', '일부수용', '불수용', '답변완료', '기타'];
 const _manualLoginKey = rawLoginManualKey;
 
 /// 보류만 남은 run 을 다음 보류 시각에 깨우는 1회 작업(WorkManager). 디스패처가 업로드 작업과 같은 경로로 처리한다.
@@ -770,9 +768,8 @@ class RawBackfillRuntimeBackend
         for (final row in rows) {
           final id = row['C_NO'].toString();
           ids.add(id);
-          if (_answered.contains(mapCNowStatus(row['C_NOW']))) {
-            eligible.add(id);
-          }
+          // D528: 지도 공개 적격(답변 완료)만이 아니라 전 상태 신고가 백업 대상이다.
+          eligible.add(id);
           // Only the keys the detail parser reads from a list row.
           _listItems[id] = {
             for (final k in [
@@ -995,15 +992,8 @@ class RawBackfillRuntimeBackend
         'unfilled': 1,
       };
     }
-    final parsed = reportFromStoredSnapshot(id, row, loaded.snapshot!);
-    if (!_answered.contains(parsed.status)) {
-      return {
-        'eligible': false,
-        'raw_state': 'ready',
-        'filled': filled,
-        'unfilled': 0,
-      };
-    }
+    // D528: 비완료(처리 중·취하·이송·보완요청·기타)도 원문 백필 대상이다.
+    // 적격 여부는 로컬 메타일 뿐 백필 차단 사유가 아니다.
 
     // C: run-level 실패는 현재 신고에서 중단한다. item-level만 종류를 기록하고 계속한다.
     // 앞서 저장한 원본·성공한 부가 값은 그대로 두며, 실패한 값을 unavailable로 낮추지 않는다.
@@ -1275,9 +1265,8 @@ class RawBackfillRuntimeBackend
     });
     await check();
     if (result.eventId == null) {
-      // No event for a report that cannot be shared (deleted by the user, not an answered
-      // observation) is "not eligible", not a defect to retry.
-      if (!result.eligible) throw BackfillBlocked('not_eligible');
+      // D528: 비완료 상태는 더 이상 'not_eligible' 차단 사유가 아니다. 이벤트가
+      // 없으면 사용자가 지운 신고뿐이므로 그때만 제외로 기록한다.
       final gone = await store.db.rawQuery(
         "SELECT 1 FROM source_journal WHERE source_report_id=? AND blocked_reason='deleted_by_user' LIMIT 1",
         [id],

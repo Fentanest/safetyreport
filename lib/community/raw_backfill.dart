@@ -531,13 +531,10 @@ class RawBackfill {
                   ).toJson(),
                 });
                 holdItem(item, _whole);
-              } else if (item['eligible'] != true &&
-                  item['raw_state'] != 'ready') {
-                item['state'] = 'not_eligible';
-                item['server_state'] = 'not_eligible';
               } else {
-                item['eligible'] =
-                    true; // Raw transport eligibility is decided by the server.
+                // D528: 지도 공개 적격 여부는 백필 차단 사유가 아니다. 원문이 준비된
+                // 전 상태 신고를 원문 전송 큐에 넣는다(전송 적격은 서버가 판정).
+                item['eligible'] = true;
                 item['raw_state'] = 'ready';
                 item['event_id'] = await b.enqueue(id, run);
                 if (item['event_id'] == null) {

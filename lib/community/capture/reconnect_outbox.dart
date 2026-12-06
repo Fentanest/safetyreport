@@ -183,7 +183,7 @@ WHERE l.local_dataset_id=? AND j.local_dataset_id=l.local_dataset_id
   AND j.source_report_id=l.source_report_id
   AND (j.project_namespace=? OR (?=1 AND j.project_namespace='unconfigured'))
   AND j.dataset_key IS ? AND j.contributor_fingerprint IS ? AND j.consent_grant_id IS ?
-  AND j.eligible=1 AND j.ack_status IS NULL AND j.personal_save_state='saved'
+  AND j.ack_status IS NULL AND j.personal_save_state='saved'
   AND (j.blocked_reason IS NULL OR j.blocked_reason IN ('blocked:writer_superseded','context_mismatch'))
   AND ((?=1 AND o.state='blocked' AND o.last_error_code='context_mismatch')
     OR (?=0 AND (j.connection_id IS ? OR (o.state='blocked' AND o.last_error_code='context_mismatch'))

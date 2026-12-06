@@ -1206,8 +1206,9 @@ class LegacyOutbox {
             !scope.binding.keys.every((k) => scope.binding[k] == row[k])) {
           return 'waiting';
         }
-        if (row['eligible'] != 1 ||
-            row['personal_save_state'] != 'saved' ||
+        // D528: 완료(eligible=1) 여부는 이관 차단 사유가 아니다. 옛 앱이 남긴
+        // 비완료 백업 행도 원문 증거가 맞으면 V3 큐로 이관해 서버가 판정하게 한다.
+        if (row['personal_save_state'] != 'saved' ||
             _parked(row) ||
             _decode(row['raw_event_json'])['compact'] == true) {
           return 'waiting';

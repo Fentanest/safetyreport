@@ -76,13 +76,14 @@ void main() {
 
   /// Captures a saved observation whose stored body carries a completed
   /// official status so a later offline reparse is still eligible.
-  Future<Map<String, Object?>> observeEligible(int index) async {
+  /// [cNow] 20(취하)·30(이송) 등으로 바꾸면 비완료 백업 관측을 만든다(D528).
+  Future<Map<String, Object?>> observeEligible(int index, {int cNow = 10}) async {
     final sourceId = f.id(index);
     f.now = f.now.add(const Duration(seconds: 3));
     final prepared = prepareRawDetail({
       'result': {
         'C_NO': sourceId,
-        'C_NOW': 10,
+        'C_NOW': cNow,
         'answers': <Object?>[],
         'synthetic': 'body $index',
       },
@@ -282,6 +283,93 @@ void main() {
     final result = await backlog();
     expect(result.completed, 1);
     expect(result.pending, 0);
+    expect(result.cannotSend, 0);
+  });
+
+  // D528·D542(이슈 156): 비완료 신고의 보충 변경도 ineligible_current_status 로
+  // 영구 보류하지 않고 새 revision 을 재캡처한다.
+  test('비완료 신고의 보충 변경도 재캡처한다', () async {
+    await f.seed(1);
+    final original = await observeEligible(1, cNow: 20); // 취하
+    expect(original['eligible'], 0);
+    final eventId = original['event_id'] as String;
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+    await seedRetry(eventId, reason: 'personal_snapshot_changed');
+
+    expect(await resync(), 1);
+    final rows = await journal(f.id(1));
+    expect(rows, hasLength(2));
+    expect(rows.first['capture_trigger'], supplementRecaptureTrigger);
+    expect(rows.first['eligible'], 0);
+    final retry = (await f.state.read('${f.bridge.retryPrefix}$eventId'))!;
+    expect(
+      retry['reason'],
+      isNot('ineligible_current_status'),
+      reason: '비완료를 영구 보류로 기록하면 안 된다',
+    );
+    final result = await backlog();
+    expect(result.cannotSend, 0);
+    expect(result.pending + result.completed, 1);
+  });
+
+  // 변경 없이 재시도된 비완료 행도 영구 사유로 굳지 않는다. (수리 전에는 eventId null +
+  // !eligible 이라 ineligible_current_status 를 기록했다.)
+  test('변경 없는 비완료 재시도는 ineligible_current_status 로 굳지 않는다', () async {
+    await f.seed(1);
+    final original = await observeEligible(1, cNow: 20);
+    final eventId = original['event_id'] as String;
+    await seedRetry(eventId, reason: 'personal_snapshot_changed');
+    expect(await resync(), 0);
+    expect(await journal(f.id(1)), hasLength(1));
+    final retry = (await f.state.read('${f.bridge.retryPrefix}$eventId'))!;
+    expect(retry['reason'], isNot('ineligible_current_status'));
+    expect(retry['recapture_attempts'], 1);
+  });
+
+  // b47 실행 중 이미 영구 사유로 저장된 행은 분류가 recapturable 이어야 하고,
+  // next_retry_ms 가 미래여도(recapture_attempts 0) 다음 due 가 즉시 잡힌다.
+  test('기존 ineligible_current_status 행은 재캡처 대상으로 풀린다', () async {
+    await f.seed(1);
+    final original = await observeEligible(1, cNow: 20);
+    final eventId = original['event_id'] as String;
+    await seedRetry(
+      eventId,
+      reason: 'ineligible_current_status',
+      nextMs: f.now.add(const Duration(days: 1)).millisecondsSinceEpoch,
+    );
+    expect(
+      captureRetryClass('ineligible_current_status'),
+      CaptureRetryClass.recapturable,
+    );
+    expect(captureRetryBlocksDue('ineligible_current_status'), isFalse);
+    final due = await normalJournalNextDue(
+      db: f.store.db,
+      scope: _uploadScope(f),
+      context: f.context,
+      now: f.now,
+    );
+    expect(due, isNotNull);
+    expect(due!.isAfter(f.now), isFalse);
+    var result = await backlog();
+    expect(result.cannotSend, 0);
+    expect(result.pending, 1);
+
+    await f.personal.update(
+      'reports',
+      {'사진_촬영수': 0},
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
+    expect(await resync(), 1);
+    final rows = await journal(f.id(1));
+    expect(rows, hasLength(2));
+    expect(rows.first['eligible'], 0);
+    result = await backlog();
     expect(result.cannotSend, 0);
   });
 

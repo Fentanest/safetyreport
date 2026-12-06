@@ -54,6 +54,9 @@ const transientCaptureRetryReasons = <String>{
 const recapturableCaptureRetryReasons = <String>{
   'raw_observation_mismatch',
   'personal_snapshot_changed',
+  // D528·D542: b47 이전/실행 중 비완료 관측을 영구 보류로 남긴 사유. 이제 전 상태가
+  // 백업 대상이므로 재캡처로 풀린다(기존에 저장된 행도 즉시 재캡처 후보가 된다).
+  'ineligible_current_status',
 };
 
 /// Retry reasons that cannot be sent any more. They are excluded from `due`
@@ -70,7 +73,6 @@ const permanentCaptureRetryReasons = <String>{
   'journal_raw_format_unrecognized',
   'legacy_ack_quarantined',
   'ownership_excluded',
-  'ineligible_current_status',
   'recapture_failed_cap',
 };
 

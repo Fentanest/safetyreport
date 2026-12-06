@@ -171,6 +171,7 @@ class NormalSourceFixture {
     Map<String, Object?>? adapterInput,
     String trigger = 'realtime',
     bool force = false,
+    bool expectEvent = true,
   }) async {
     final sourceId = id(index);
     now = now.add(const Duration(seconds: 3));
@@ -222,16 +223,18 @@ class NormalSourceFixture {
       }
     });
     if (saved) await markPersonalSave(result.eventId, true, store: store);
-    expect(result.eventId, isNotNull);
-    expect(
-      (await store.db.query(
-        'source_journal',
-        columns: ['raw_event_json'],
-        where: 'event_id=?',
-        whereArgs: [result.eventId],
-      )).single['raw_event_json'],
-      isNotNull,
-    );
+    if (expectEvent) {
+      expect(result.eventId, isNotNull);
+      expect(
+        (await store.db.query(
+          'source_journal',
+          columns: ['raw_event_json'],
+          where: 'event_id=?',
+          whereArgs: [result.eventId],
+        )).single['raw_event_json'],
+        isNotNull,
+      );
+    }
     return result;
   }
 

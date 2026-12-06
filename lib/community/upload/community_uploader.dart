@@ -1530,7 +1530,7 @@ class CommunityUploader {
     final latest = await store.db.rawQuery('''
 SELECT rl.source_report_id AS id FROM report_latest rl
 JOIN source_journal j ON j.event_id = rl.event_id
-WHERE j.eligible = 1 AND j.blocked_reason IS NULL
+WHERE j.blocked_reason IS NULL
 ORDER BY rl.source_report_id
 ''');
     await verifyReshareSourceGrants(store, latest.map((row) => row['id'] as String));

@@ -571,10 +571,9 @@ class _Snapshot {
               'quarantined',
             }.contains(row['projection_status']);
       }
-      if (!settled &&
-          (save == 'pending' ||
-              eligible == 1 ||
-              row['blocked_reason'] != null)) {
+      // D528·D542(이슈 156): 완료/비완료(eligible)를 가리지 않고, 정산 증거가 없는
+      // journal 행은 모두 미정산 업로드 의무다. 비완료 백업 행도 같은 규칙으로 본다.
+      if (!settled) {
         // A V3 proof can settle a journal event even when its old ACK column is empty.
         final valid = _hasJournalCompletion(id, row);
         if (!valid) _outstanding();

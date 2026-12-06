@@ -617,14 +617,8 @@ Future<int> resyncRawObservationMismatches({
           recaptured++;
           continue;
         }
-        if (!result.eligible) {
-          await record(
-            'ineligible_current_status',
-            nextRetryAt: at.add(const Duration(days: 1)),
-            onlyIfStillLatest: true,
-          );
-          continue;
-        }
+        // D528: 비완료(eligible=0)도 백업 대상이므로 여기서 영구 보류하지 않는다.
+        // 이벤트가 없으면 내용 변화가 없었다는 뜻이므로 일반 재시도로 둔다.
         await transient('recapture_event_missing');
       } catch (_) {
         // One unexpected row must not stop the rest of the batch without a

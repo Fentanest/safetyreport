@@ -32,7 +32,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#0#1810ce8a645a",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#0#f17a0291b68c",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -42,7 +42,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#1#b25ba2f697b3",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#1#48f73d05c279",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -52,7 +52,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#2#b25ba2f697b3",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#catch#2#48f73d05c279",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -62,7 +62,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#0#1810ce8a645a",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#0#f17a0291b68c",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -72,7 +72,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#1#1810ce8a645a",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#1#f17a0291b68c",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -82,7 +82,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#2#1810ce8a645a",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-catch#2#f17a0291b68c",
     "disposition": "reviewed_owner",
     "reason": "반복 terminal: run은 현재 cursor/attempts 유지, kind/notice marker. item은 로컬 kind/안내와 기존 raw_unavailable 보고 코드로 해당 항목만 보류. 이전 성공 event 유지.",
     "owner": "RawBackfill.run",
@@ -92,7 +92,7 @@
     "test2": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.inventory#catch#0#d54cc59a95a2",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.inventory#catch#0#dd55ecbf3b6f",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.inventory",
@@ -100,7 +100,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#0#6651d3360039",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#0#ca4fbe3d1ea1",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -108,7 +108,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#1#6651d3360039",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#1#ca4fbe3d1ea1",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -116,7 +116,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#2#16a99f285ad9",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#2#3bc69f5fde5b",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -124,7 +124,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#3#9651a8eeb064",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#3#8eb249e39413",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -132,7 +132,7 @@
     "test": "iOS runtime propagates pending before any unavailable marker or event"
   },
   {
-    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#4#b4e41f3e615f",
+    "id": "lib/community/raw_backfill_runtime.dart#RawBackfillRuntimeBackend.prepare#catch#4#b3fffe29a34c",
     "disposition": "reviewed_owner",
     "reason": "runtime marker가 최종 owner. 목록은 완료 여부 판단에 필요하므로 kind/안내와 함께 쉼. prepare는 run을 그대로 올리고 item만 failure:kind 부가 marker/안내; 로컬 lastReloginStatus 읽기는 전송 아님.",
     "owner": "RawBackfillRuntimeBackend.prepare",
@@ -2210,7 +2210,7 @@
     "test": "no official account is denied before touching the DB"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#finally#0#c0148ab5a631",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#finally#0#66c7f9ba254f",
     "disposition": "reviewed_owner",
     "reason": "filling과 uploading 슬라이스의 로컬 배치 변경을 flush한다. 완료 마커는 flush 뒤 확정하며 iOS 중단은 그 커서와 안내를 유지한다.",
     "owner": "RawBackfill.run",
@@ -2218,7 +2218,7 @@
     "test": "iOS backfill pending keeps cursor attempts and progress notice"
   },
   {
-    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-finally#1#0688ca96d189",
+    "id": "lib/community/raw_backfill.dart#RawBackfill.run#reach-finally#1#1fcf5ce86d65",
     "disposition": "reviewed_owner",
     "reason": "filling과 uploading 슬라이스의 로컬 배치 변경을 flush한다. 완료 마커는 flush 뒤 확정하며 iOS 중단은 그 커서와 안내를 유지한다.",
     "owner": "RawBackfill.run",

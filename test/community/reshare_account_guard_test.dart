@@ -64,6 +64,62 @@ void main() {
     expect(await reshareCandidates(store: store), 1);
   });
 
+  // 이슈 156 결함 A: 완료(rev 1)→취하(rev 2) 뒤 재공유는 구 완료 행이 아니라
+  // 최신(비완료) 행을 발급해야 한다.
+  test('reshare uses the latest row even after completing -> withdrawn', () async {
+    Future<void> insert(
+      int revision,
+      String eventId,
+      String sha,
+      int eligible,
+      String payload,
+    ) => store.db.insert('source_journal', {
+      'event_id': eventId,
+      'project_namespace': 'ns1',
+      'local_dataset_id': 'local',
+      'dataset_key': 'ds1',
+      'source_report_id': 'SW',
+      'source_revision': revision,
+      'event_type': 'completed_observation',
+      'captured_at': '2026-10-21T00:00:00Z',
+      'capture_trigger': 'realtime',
+      'schema_version': 1,
+      'parser_version': 'mobile-v3-1',
+      'payload_json': payload,
+      'payload_sha256': sha,
+      'eligible': eligible,
+      'personal_save_state': 'saved',
+      'consent_grant_id': 'grant-1',
+      'connection_id': '11111111-1111-4111-8111-111111111111',
+      'contributor_fingerprint': 'fp1',
+      'writer_epoch': 1,
+    });
+
+    await insert(10, 'sw-complete', 'b' * 64, 1, '{"status":"accepted"}');
+    await insert(11, 'sw-withdrawn', 'c' * 64, 0, '{"status":"withdrawn"}');
+    await store.setMeta('next_revision', '12');
+
+    expect(await reshareCandidates(store: store), 2);
+    final issued = await issueReshare('SW', store: store);
+    expect(issued, isNotNull);
+    final row = (await store.db.query(
+      'source_journal',
+      where: 'event_id=?',
+      whereArgs: [issued],
+    )).single;
+    expect(row['payload_json'], '{"status":"withdrawn"}');
+    expect(row['payload_sha256'], 'c' * 64);
+    expect(row['eligible'], 0);
+    expect(row['event_type'], 'reshare');
+    final latest = (await store.db.query(
+      'report_latest',
+      where: 'source_report_id=?',
+      whereArgs: ['SW'],
+    )).single;
+    expect(latest['event_id'], issued);
+    expect(latest['eligible'], 0);
+  });
+
   test('foreign account rows are never reshare candidates', () async {
     // 다른 계정으로 전환: 이전 계정의 적격·미차단 행이 있어도 후보 0.
     await store.db.update(

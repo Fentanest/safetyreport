@@ -134,6 +134,36 @@ void main() {
     });
   }
 
+  // D528·D542(이슈 156): 완료(eligible=1)만 미정산 의무로 보면 비완료 백업 행이
+  // 조용히 빠진다. 정산 증거가 없으면 eligible=0 도 outstanding 이다.
+  test('an ineligible saved row without settlement is an obligation', () async {
+    await store.raiseRevisionFloor(1);
+    await store.db.insert('source_journal', {
+      'event_id': _event,
+      'project_namespace': 'fixture',
+      'local_dataset_id': 'fixture-dataset',
+      'source_report_id': 'fixture-report',
+      'source_revision': 1,
+      'event_type': 'completed_observation',
+      'captured_at': _time,
+      'capture_trigger': 'fixture',
+      'schema_version': 1,
+      'parser_version': '1',
+      'payload_json': '{}',
+      'payload_sha256': 'c' * 64,
+      'eligible': 0,
+      'personal_save_state': 'saved',
+    });
+    expect(await read(), SharedUploadObligations.outstanding);
+    await store.db.update('source_journal', {
+      'ack_status': 'accepted',
+      'receipt_id': _event,
+      'acked_at': _time,
+      'projection_status': 'published',
+    });
+    expect(await read(), SharedUploadObligations.idle);
+  });
+
   test(
     'unknown schemas, damaged JSON and due-only rows cannot be called idle',
     () async {

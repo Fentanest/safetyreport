@@ -171,6 +171,22 @@ void main() {
     },
   );
 
+  // D528: 표시용 최신 저장 보고 집계도 완료 여부(eligible)로 거르지 않는다.
+  test('pending banner counts an eligible=0 latest saved report', () async {
+    await seed();
+    await store.db.update(
+      'source_journal',
+      {'project_namespace': u.kNs},
+      where: "event_id='blocked-0'",
+    );
+    await store.db.update(
+      'source_journal',
+      {'eligible': 0},
+      where: "event_id='blocked-0'",
+    );
+    expect(await gate.pendingUploads(), 1);
+  });
+
   test(
     'banner excludes the sealed event and retains live and completed evidence',
     () async {
@@ -369,7 +385,6 @@ void main() {
     ('project_namespace', 'foreign-server'),
     ('blocked_reason', 'deleted_by_user'),
     ('blocked_reason', 'blocked:ownership_excluded'),
-    ('eligible', 0),
     ('personal_save_state', 'failed'),
     ('ack_status', 'stored'),
     ('ack_status', 'duplicate'),
@@ -386,6 +401,25 @@ void main() {
       expect(await store.db.query('outbox'), boxes);
     });
   }
+
+  // D528·D542: eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 자동 복구도
+  // 비완료(0) 행을 같은 원문 증거로 새 연결에 재발급한다.
+  test('automatic recovery reissues an eligible=0 backup row', () async {
+    await seed();
+    await store.db.update(
+      'source_journal',
+      {'eligible': 0},
+      where: "event_id='blocked-0'",
+    );
+    await gate.refreshNow();
+    final rows = await store.db.query(
+      'source_journal',
+      orderBy: 'source_revision',
+    );
+    expect(rows, hasLength(3));
+    expect(rows.last['eligible'], 0);
+    expect(rows.last['connection_id'], context['connection_id']);
+  });
 
   for (final queue in [
     'in_flight',

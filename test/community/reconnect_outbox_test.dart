@@ -109,7 +109,6 @@ void main() {
     ('local_dataset_id', 'other-local'),
     ('blocked_reason', 'deleted_by_user'),
     ('personal_save_state', 'failed'),
-    ('eligible', 0),
     ('ack_status', 'stored'),
   ]) {
     test('context mismatch preserves protected $field', () async {
@@ -123,6 +122,26 @@ void main() {
       expect(await store.db.query('outbox'), boxes);
     });
   }
+
+  // D528·D542: eligible 은 지도 공개 적격 로컬 메타일 뿐이므로, 비완료(0) 행도
+  // 연결 재설정 때 같은 원문 증거로 새 연결에 재발급한다.
+  test('context mismatch recovers an ineligible backup row too', () async {
+    await mismatch();
+    await store.db.update('source_journal', {'eligible': 0});
+    await activate();
+    await recover();
+    final rows = await store.db.query(
+      'source_journal',
+      orderBy: 'source_revision',
+    );
+    expect(rows, hasLength(2));
+    expect(rows.last['eligible'], 0);
+    expect(rows.last['connection_id'], 'new-connection');
+    expect(
+      (await store.db.query('outbox')).single['event_id'],
+      rows.last['event_id'],
+    );
+  });
 
   test(
     'context mismatch with a newer saved replacement is never reissued',
