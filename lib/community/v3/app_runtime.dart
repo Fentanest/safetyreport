@@ -21,6 +21,7 @@ import '../upload/upload_lease.dart';
 import 'normal_writer.dart';
 import 'normal_capture_bridge.dart';
 import '../gate/status_read_cache.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -30,16 +31,20 @@ import '../auth/product_auth_fence.dart' show authorizedV3State;
 import '../auth/sql_authority_errors.dart' show rethrowSqlAuthorityFailure;
 import '../attestation/session_contract.dart'
     show AttestationRetryMode, IssuedUploadSession;
+
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:community_attestation/community_attestation.dart';
 import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
+
 import '../../services/community_auth_service.dart';
 import '../../services/local_db_service.dart';
 import '../../services/work_log.dart';
 import '../attestation/attestation_issue.dart';
 import '../attestation/handshake.dart';
 import '../capture/raw_capture_source.dart';
+import '../capture/supplement_recapture.dart'
+    show foregroundRecaptureBlocked, resyncRawObservationMismatches;
 import '../community_store.dart';
 import '../gate/community_account_client.dart';
 import 'client.dart';
@@ -393,8 +398,10 @@ class V3AppRuntime {
     this.sharing,
     this.testUploadSession,
     this.participation,
+    Future<bool> Function()? isRebuildBlocked,
     Future<bool> Function()? consentCandidateCurrent,
-  }) : _consentCandidateCurrent = consentCandidateCurrent;
+  }) : _isRebuildBlocked = isRebuildBlocked,
+       _consentCandidateCurrent = consentCandidateCurrent;
 
   /// Slice already owns the opened bound store and tracked unit lifetime.
   /// This factory performs no I/O and never re-enters bootstrap/another driver.
@@ -406,6 +413,7 @@ class V3AppRuntime {
     required CommunityStore store,
     SharingStatusService? sharing,
     SyncSqlParticipation? participation,
+    Future<bool> Function()? isRebuildBlocked,
   }) => V3AppRuntime._(
     auth,
     identity,
@@ -414,6 +422,7 @@ class V3AppRuntime {
     store,
     sharing: sharing,
     participation: participation,
+    isRebuildBlocked: isRebuildBlocked,
   );
   @visibleForTesting
   factory V3AppRuntime.forTesting({
@@ -425,6 +434,7 @@ class V3AppRuntime {
     SharingStatusService? sharing,
     SyncSqlParticipation? participation,
     Future<IssuedUploadSession> Function()? testUploadSession,
+    Future<bool> Function()? isRebuildBlocked,
   }) => V3AppRuntime._(
     auth,
     identity,
@@ -434,6 +444,7 @@ class V3AppRuntime {
     sharing: sharing,
     participation: participation,
     testUploadSession: testUploadSession,
+    isRebuildBlocked: isRebuildBlocked,
   );
   final CommunityAuthService auth;
   final ({String owner, String loginEpoch}) identity;
@@ -442,7 +453,13 @@ class V3AppRuntime {
   final CommunityStore store;
   final SharingStatusService? sharing;
   final SyncSqlParticipation? participation;
+  final Future<bool> Function()? _isRebuildBlocked;
   final Future<bool> Function()? _consentCandidateCurrent;
+
+  /// Fail-closed rebuild decision used by the Part 2A recapture. A missing or
+  /// throwing callback blocks recapture instead of assuming a clear rebuild.
+  Future<bool> Function() get isRebuildBlocked =>
+      _isRebuildBlocked ?? foregroundRecaptureBlocked;
   @visibleForTesting
   final Future<IssuedUploadSession> Function()? testUploadSession;
   static const provider = AndroidAttestationProvider();
@@ -477,7 +494,9 @@ class V3AppRuntime {
     if (candidate != null && !await current()) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
-    final config = candidate == null ? CommunityAuthConfig.fromEnvironment : auth.config;
+    final config = candidate == null
+        ? CommunityAuthConfig.fromEnvironment
+        : auth.config;
     final store = await CommunityStore.open();
     final ownership = await OwnershipUploadGate.forStore(store);
     final client = http.Client();
@@ -491,7 +510,8 @@ class V3AppRuntime {
       current: current,
       token: ({String? rejected}) async {
         if (candidate == null) {
-          return (await auth.getAccessTokenResult(rejected: rejected)).accessToken;
+          return (await auth.getAccessTokenResult(rejected: rejected))
+              .accessToken;
         }
         if (!await current()) return null;
         final token = auth.sharingCandidateToken(candidate);
@@ -547,7 +567,8 @@ class V3AppRuntime {
       }
     }
 
-    if (_consentCandidateCurrent != null && !await _proofIdentityCurrent(purpose)) {
+    if (_consentCandidateCurrent != null &&
+        !await _proofIdentityCurrent(purpose)) {
       throw const V3Failure('context_mismatch', retryable: false);
     }
     final lease = LeaseLiveness.system.mint();
@@ -1176,18 +1197,19 @@ class V3AppRuntime {
         db: source.db,
       );
     }
+    final shareScope = ShareUploadScope(
+      projectNamespace: projectNamespace(api.origin),
+      ownerId: identity.owner,
+      datasetKey: context['dataset_key'] as String,
+      localDatasetId: local,
+      consentGrantId: context['consent_grant_id'] as String,
+    );
     final bridge = NormalCaptureBridge(
       queue: queue,
       source: source,
       state: state,
       stateIn: (tx) => writer.stateIn(tx, scope),
-      scope: ShareUploadScope(
-        projectNamespace: projectNamespace(api.origin),
-        ownerId: identity.owner,
-        datasetKey: context['dataset_key'] as String,
-        localDatasetId: local,
-        consentGrantId: context['consent_grant_id'] as String,
-      ),
+      scope: shareScope,
       context: context,
       sharing: sharing,
       reuploadRequiredSourceKeys: rules?.owed.keys.toSet() ?? const {},
@@ -1199,6 +1221,13 @@ class V3AppRuntime {
               DateTime.now().millisecondsSinceEpoch,
             ) <
             20) {
+      await resyncRawObservationMismatches(
+        store: store,
+        scope: shareScope,
+        context: context,
+        isRebuildBlocked: isRebuildBlocked,
+        recordOutcome: bridge.recordRecaptureOutcome,
+      );
       await bridge.link(pageBudget: slice == null ? 5 : 1);
       slice?.bridgePrepared = true;
     }

@@ -5,6 +5,14 @@ import 'dart:async';
 import 'package:safetyreport/community/community_store.dart' show isoUtc;
 import 'package:safetyreport/community/upload/staging_status_view.dart';
 import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/raw_capture_source.dart';
+import 'package:safetyreport/community/capture/raw_ingest.dart'
+    show compactRawEvent;
+import 'package:safetyreport/community/capture/report_adapter.dart';
+import 'package:safetyreport/community/capture/supplement_recapture.dart';
+import 'package:safetyreport/community/v3/capture_retry_policy.dart';
+import 'package:safetyreport/services/raw_detail.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'dart:convert';
 import 'dart:io';
@@ -23,14 +31,14 @@ import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/community/v3/persistence.dart' show SqlV3State;
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'normal_source_fixture.dart';
 import 'panel_backlog_fixture.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/auth/fence_facts.dart';
 import 'package:safetyreport/community/v3/product_authority.dart'
     show NormalProductAuthority;
-import 'package:safetyreport/community/v3/app_runtime.dart'
-    show V3AppRuntime;
+import 'package:safetyreport/community/v3/app_runtime.dart' show V3AppRuntime;
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:sqflite_common/sqflite_logger.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart' show databaseFactoryFfi;
@@ -40,6 +48,87 @@ import '../fake_account.dart';
 import '../ownership/common_status_test.dart' as ownership;
 import '../../support/capture_judge.dart';
 
+/// A saved observation whose stored body has a completed official status, so
+/// the offline recapture reparse is still eligible.
+Future<Map<String, Object?>> observeEligible(
+  NormalSourceFixture f,
+  int index,
+) async {
+  final sourceId = f.id(index);
+  f.now = f.now.add(const Duration(seconds: 3));
+  final prepared = prepareRawDetail({
+    'result': {
+      'C_NO': sourceId,
+      'C_NOW': 10,
+      'answers': <Object?>[],
+      'synthetic': 'cost body $index',
+    },
+  });
+  final raw = <String, Object?>{
+    'ID': sourceId,
+    'raw_zlib': compressRawDetail(prepared.canonical),
+    'raw_sha256': prepared.sha256,
+    'raw_size': prepared.canonical.length,
+    'fetched_at': f.now.toIso8601String(),
+    'source': 'crawl',
+  };
+  final fields = (await f.personal.query(
+    'reports',
+    where: 'ID=?',
+    whereArgs: [sourceId],
+  )).single;
+  final snapshot = await rawSnapshotIfReady(
+    f.store,
+    RawDetailUpsert(
+      zlib: raw['raw_zlib'] as Uint8List,
+      sha256: raw['raw_sha256'] as String,
+      size: raw['raw_size'] as int,
+      fetchedAt: raw['fetched_at'] as String,
+      source: raw['source'] as String,
+    ),
+    fields,
+  );
+  final report = reportFromStoredSnapshot(sourceId, fields, snapshot!);
+  final input = buildReportAdapterInput(
+    report,
+    (fields['entry_value'] ?? '').toString(),
+    photoFirstCapture: fields['사진_첫촬영'] as String?,
+    photoLastCapture: fields['사진_끝촬영'] as String?,
+  );
+  final result = await capture(
+    input,
+    sourceReportId: sourceId,
+    trigger: 'realtime',
+    store: f.store,
+    scope: await UploadScope.read(
+      projectNamespace: f.scope.projectNamespace,
+      store: f.store,
+    ),
+    rawDetailSnapshot: snapshot,
+    now: f.now,
+  );
+  await f.personal.transaction((tx) async {
+    await tx.insert(
+      'report_detail_raw',
+      raw,
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await tx.insert('sync_meta', {
+      'key': personalCaptureCommitKey(sourceId),
+      'value': jsonEncode({
+        'local_dataset_id': f.scope.localDatasetId,
+        'event_id': result.eventId,
+      }),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
+  });
+  await markPersonalSave(result.eventId, true, store: f.store);
+  return (await f.store.db.query(
+    'source_journal',
+    where: 'event_id=?',
+    whereArgs: [result.eventId],
+  )).single;
+}
+
 class _Auth extends StubAuthService {
   int identityReads = 0;
   @override
@@ -47,14 +136,15 @@ class _Auth extends StubAuthService {
     identityReads++;
     return (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope');
   }
+
   @override
   Future<ExternalAuthSession?> externalAuthSession() async {
     identityReads++;
     return const ExternalAuthSession(
-        ownerId: NormalSourceFixture.owner,
-        loginInstance: 'original-login-instance',
-        usable: true,
-      );
+      ownerId: NormalSourceFixture.owner,
+      loginInstance: 'original-login-instance',
+      usable: true,
+    );
   }
 }
 
@@ -76,10 +166,12 @@ class CountingSharing extends SharingStatusService {
 class Tally {
   int statements = 0, writeTx = 0, readTx = 0, autocommitWrites = 0;
   int panelReads = 0;
+  int recaptureCandidateReads = 0;
   void Function(SqfliteLoggerSqlEvent)? onPanelRead;
   final _openWrites = <int, bool>{};
   void reset() {
     statements = writeTx = readTx = autocommitWrites = panelReads = 0;
+    recaptureCandidateReads = 0;
     _openWrites.clear();
   }
 
@@ -113,6 +205,7 @@ class Tally {
       return;
     }
     statements++;
+    if (sql.contains('R.VALUE AS RETRY_VALUE')) recaptureCandidateReads++;
     if (Zone.current[_panelSql] == true) {
       panelReads++;
       onPanelRead?.call(e);
@@ -142,16 +235,12 @@ class _PanelReadCost {
     final sql = event.sql;
     if (sql.contains('w.origin')) {
       lineages++;
-    } else if (sql.contains('j.raw_event_json') &&
-        sql.contains('FROM source_journal j')) {
+    } else if (sql.contains('WITH validated AS MATERIALIZED') &&
+        sql.contains('jsonb(j.raw_event_json)') &&
+        sql.contains('FROM validated j')) {
       bodyPages++;
       bodyRows += (event.result as List).length;
-      if (sql.contains('WITH validated AS MATERIALIZED') &&
-          sql.contains('jsonb(j.raw_event_json)') &&
-          sql.contains('FROM validated j') &&
-          _jsonb.allMatches(sql).length == 1) {
-        jsonbPages++;
-      }
+      if (_jsonb.allMatches(sql).length == 1) jsonbPages++;
     } else if (sql.contains('ORDER BY j.source_report_id COLLATE BINARY')) {
       metadata ??= event;
     }
@@ -182,7 +271,6 @@ class _Units implements AuthBusinessUnitProvider {
   }
 }
 
-
 /// Ordered events: native permits, token callbacks, actual requests.
 final events = <String>[];
 Future<void> Function()? onToken;
@@ -209,6 +297,7 @@ void main() {
   late http.Client client;
   int sequence = 0;
   final routes = <String>[];
+  int sessionIssues = 0;
   String? lock;
   String? expectedCollector;
   Completer<void>? holdRaw;
@@ -237,6 +326,7 @@ void main() {
     onRoute = null;
     sequence = 0;
     routes.clear();
+    sessionIssues = 0;
     lock = null;
     expectedCollector = null;
     holdRaw = null;
@@ -355,6 +445,7 @@ void main() {
   V3AppRuntime runtime({
     bool inject = true,
     SyncSqlParticipation? participation,
+    Future<bool> Function()? isRebuildBlocked,
   }) => V3AppRuntime.forTesting(
     auth: auth,
     identity: (owner: NormalSourceFixture.owner, loginEpoch: 'work-log-scope'),
@@ -363,8 +454,10 @@ void main() {
     store: f.store,
     sharing: inject ? countingSharing : null,
     participation: participation,
+    isRebuildBlocked: isRebuildBlocked,
     testUploadSession: () async {
       expect(AuthExecutionContext.current, isNotNull);
+      sessionIssues++;
       return wire.issued();
     },
   );
@@ -403,6 +496,7 @@ void main() {
         );
       }
     }
+
     if (mode == 'independent') {
       await loop(null);
     } else {
@@ -485,13 +579,16 @@ void main() {
     'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
   };
   final measured = <String, Map<int, Map<String, num>>>{};
-  Future<({
-    int controlMs,
-    int mountedMs,
-    int controlSql,
-    int mountedSql,
-    int panelReads,
-  })> measureMountedPanel(WidgetTester tester) async {
+  Future<
+    ({
+      int controlMs,
+      int mountedMs,
+      int controlSql,
+      int mountedSql,
+      int panelReads,
+    })
+  >
+  measureMountedPanel(WidgetTester tester) async {
     late Zone real;
     Future<({Duration elapsed, int statements, int panelReads})>
     firstSubmission(int index, {Future<void> Function()? startPanel}) async {
@@ -546,8 +643,11 @@ void main() {
           : event.sql.contains('source_journal')
           ? 'journal'
           : 'schema';
-      queryMicros.update(kind, (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
-          ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0);
+      queryMicros.update(
+        kind,
+        (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
+        ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0,
+      );
       if (!sqlStarted.isCompleted) sqlStarted.complete();
     };
     late Future<CommunityPanelData> panelRead;
@@ -557,23 +657,25 @@ void main() {
           body: CommunityUploadPanelHost(
             sharing: UploadPanelSharingReady(f.sharing),
             loader: ({CommunityServerUploadClient? serverClient}) {
-              panelRead = real.run(() => runZoned(() async {
-                if (!admitted.isCompleted) admitted.complete();
-                await startRead.future;
-                panelWatch.start();
-                final data = await readNormalUploadBacklog(
-                  db: f.store.db,
-                  namespace: f.scope.projectNamespace,
-                  local: f.scope.localDatasetId,
-                  context: f.context,
-                  owner: f.scope.ownerId,
-                );
-                panelWatch.stop();
-                return CommunityPanelData(
-                  clientMode: false,
-                  pending: data.pending,
-                );
-              }, zoneValues: {_panelSql: true}));
+              panelRead = real.run(
+                () => runZoned(() async {
+                  if (!admitted.isCompleted) admitted.complete();
+                  await startRead.future;
+                  panelWatch.start();
+                  final data = await readNormalUploadBacklog(
+                    db: f.store.db,
+                    namespace: f.scope.projectNamespace,
+                    local: f.scope.localDatasetId,
+                    context: f.context,
+                    owner: f.scope.ownerId,
+                  );
+                  panelWatch.stop();
+                  return CommunityPanelData(
+                    clientMode: false,
+                    pending: data.pending,
+                  );
+                }, zoneValues: {_panelSql: true}),
+              );
               return panelRead;
             },
           ),
@@ -584,10 +686,13 @@ void main() {
     try {
       await tester.runAsync(() => admitted.future);
       withPanel = (await tester.runAsync(
-          () => firstSubmission(3, startPanel: () async {
+        () => firstSubmission(
+          3,
+          startPanel: () async {
             startRead.complete();
             await sqlStarted.future;
-          }),
+          },
+        ),
       ))!;
       final data = (await tester.runAsync(() => panelRead))!;
       expect(data.pending, greaterThanOrEqualTo(500));
@@ -622,6 +727,88 @@ void main() {
       panelReads: withPanel.panelReads,
     );
   }
+
+  test(
+    'twenty stuck supplements use one candidate read and one session',
+    () async {
+      const n = 20;
+      await f.seed(n);
+      for (var index = 1; index <= n; index++) {
+        final row = await observeEligible(f, index);
+        await f.personal.update(
+          'reports',
+          {'사진_촬영수': 0},
+          where: 'ID=?',
+          whereArgs: [f.id(index)],
+        );
+        final compact = compactRawEvent(row['raw_event_json'] as String)!;
+        await f.store.db.transaction((tx) async {
+          await tx.delete(
+            'outbox',
+            where: 'event_id=?',
+            whereArgs: [row['event_id']],
+          );
+          await tx.update(
+            'source_journal',
+            {
+              'raw_event_json': compact,
+              'ack_status': 'stored',
+              'receipt_id': 'legacy-$index',
+              'acked_at': f.now.toIso8601String(),
+            },
+            where: 'event_id=?',
+            whereArgs: [row['event_id']],
+          );
+        });
+        await f.state.write('${f.bridge.retryPrefix}${row['event_id']}', {
+          'source_id': f.id(index),
+          'journal_event_id': row['event_id'],
+          'retries': 1,
+          'reason': 'raw_observation_mismatch',
+          'next_retry_ms': 0,
+        });
+      }
+      tally.reset();
+      routes.clear();
+      sessionIssues = 0;
+
+      final result = await upload(runtime(isRebuildBlocked: () async => false));
+      expect(result['acked'], n);
+      expect(sentEvents(), n);
+      for (var index = 1; index <= n; index++) {
+        final rows = await f.store.db.query(
+          'source_journal',
+          where: 'source_report_id=?',
+          whereArgs: [f.id(index)],
+          orderBy: 'source_revision DESC',
+        );
+        expect(rows, hasLength(2));
+        expect(rows.first['capture_trigger'], supplementRecaptureTrigger);
+        expect(rows.first['personal_save_state'], 'saved');
+      }
+      expect(
+        tally.recaptureCandidateReads,
+        1,
+        reason: 'one candidate pass covers the twenty recaptures',
+      );
+      expect(sessionIssues, 1, reason: 'the issued session is reused');
+      expect(
+        routes.where((route) => route.contains('session')),
+        isEmpty,
+        reason: 'no extra session exchange request',
+      );
+      final data = await readNormalUploadBacklog(
+        db: f.store.db,
+        namespace: f.scope.projectNamespace,
+        local: f.scope.localDatasetId,
+        context: f.context,
+        owner: f.scope.ownerId,
+      );
+      expect(data.completed, n);
+      expect(data.pending, 0);
+      expect(data.cannotSend, 0);
+    },
+  );
 
   for (final (rows, completed, queryLimit, bodyPages, unique) in [
     (300, 80, 9, 1, false),

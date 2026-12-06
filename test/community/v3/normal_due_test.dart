@@ -58,54 +58,36 @@ void main() {
       expect(await due(), f.now);
     },
   );
-  test(
-    'journal holds wake at increasing retry times and remain pending at the daily cap',
-    () async {
-      await f.seed(1);
-      await f.observe(1, 'new');
-      final original = (await f.store.db.query('source_journal')).single;
-      final key = '${f.bridge.retryPrefix}${original['event_id']}';
-      await f.personal.delete(
-        'report_detail_raw',
-        where: 'ID=?',
-        whereArgs: [f.id(1)],
-      );
+  test('permanent journal holds never wake the due scheduler', () async {
+    await f.seed(1);
+    await f.observe(1, 'new');
+    final original = (await f.store.db.query('source_journal')).single;
+    final key = '${f.bridge.retryPrefix}${original['event_id']}';
+    await f.personal.delete(
+      'report_detail_raw',
+      where: 'ID=?',
+      whereArgs: [f.id(1)],
+    );
 
-      const delays = [
-        Duration(minutes: 15),
-        Duration(minutes: 30),
-        Duration(hours: 1),
-        Duration(hours: 2),
-        Duration(hours: 4),
-        Duration(hours: 8),
-        Duration(hours: 16),
-        Duration(days: 1),
-        Duration(days: 1),
-      ];
-      for (final (index, delay) in delays.indexed) {
-        expect(await due(), f.now);
-        expect(await f.bridge.link(now: f.now), 0);
-        final next = f.now.add(delay);
-        final hold = await f.state.read(key);
-        expect(hold, {
-          'source_id': f.id(1),
-          'journal_event_id': original['event_id'],
-          'retries': index + 1,
-          'reason': 'missing',
-          'next_retry_ms': next.millisecondsSinceEpoch,
-        });
-        expect(await due(), next);
-
-        f.now = next.subtract(const Duration(milliseconds: 1));
-        expect(await f.bridge.link(now: f.now), 0);
-        expect(await f.state.read(key), hold);
-        expect(await due(), next);
-        f.now = next;
-      }
-      expect((await f.store.db.query('source_journal')).single, original);
-      expect(await f.state.entries(f.bridge.linkPrefix), isEmpty);
-    },
-  );
+    expect(await due(), f.now);
+    expect(await f.bridge.link(now: f.now), 0);
+    final hold = await f.state.read(key);
+    expect(hold, {
+      'source_id': f.id(1),
+      'journal_event_id': original['event_id'],
+      'retries': 1,
+      'reason': 'missing',
+      'next_retry_ms': f.now
+          .add(const Duration(minutes: 15))
+          .millisecondsSinceEpoch,
+    });
+    // A permanent reason is excluded from the wake, so the daily hold cap
+    // never turns into a fifteen-minute read loop.
+    expect(await due(), isNull);
+    f.now = f.now.add(const Duration(days: 1));
+    expect(await due(), isNull);
+    expect((await f.store.db.query('source_journal')).single, original);
+  });
   test(
     'exact pending recovery is durable due; actual blocks and foreign grants schedule zero',
     () async {
@@ -177,44 +159,47 @@ void main() {
   }
 
   for (final legacyJob in [false, true]) {
-  test(
-    'completed private rebuild staging merges only on original grant pump and is independently durable due (${legacyJob ? "legacy shared job" : "personal publish marker"})',
-    () async {
-      await f.seed(2);
-      await f.observe(1, 'new');
-      await f.observe(2, 'carry');
-      await f.drainAll();
-      await stageCompleted(legacyJob: legacyJob);
-      final journal = await f.store.db.query('source_journal');
-      expect(await due(), f.now);
-      await expectLater(
-        f.store.transaction((tx) async {
-          expect(await mergeNormalRebuildStaging(tx, f.scope), 1);
-          throw StateError('original transaction failed');
-        }),
-        throwsStateError,
-      );
-      expect(
-        (await f.store.db.query('report_latest')).single['source_report_id'],
-        f.id(2),
-      );
-      expect(await f.store.meta('source_generation'), isNull);
-      expect(
-        legacyJob
-            ? (await f.store.db.query('rebuild_jobs')).single['state']
-            : await f.store.meta('rebuild_shared_pending_v1:original-rebuild') != null,
-        legacyJob ? 'completed' : isTrue,
-      );
-      await f.bridge.initialize();
-      expect(await f.store.db.query('report_latest'), hasLength(2));
-      expect(await f.store.meta('source_generation'), '1');
-      expect(await due(), isNull);
-      await f.bridge.initialize();
-      expect(await f.store.meta('source_generation'), '1');
-      expect(await f.store.db.query('source_journal'), journal);
-      expect(f.server.sent, hasLength(2));
-    },
-  );
+    test(
+      'completed private rebuild staging merges only on original grant pump and is independently durable due (${legacyJob ? "legacy shared job" : "personal publish marker"})',
+      () async {
+        await f.seed(2);
+        await f.observe(1, 'new');
+        await f.observe(2, 'carry');
+        await f.drainAll();
+        await stageCompleted(legacyJob: legacyJob);
+        final journal = await f.store.db.query('source_journal');
+        expect(await due(), f.now);
+        await expectLater(
+          f.store.transaction((tx) async {
+            expect(await mergeNormalRebuildStaging(tx, f.scope), 1);
+            throw StateError('original transaction failed');
+          }),
+          throwsStateError,
+        );
+        expect(
+          (await f.store.db.query('report_latest')).single['source_report_id'],
+          f.id(2),
+        );
+        expect(await f.store.meta('source_generation'), isNull);
+        expect(
+          legacyJob
+              ? (await f.store.db.query('rebuild_jobs')).single['state']
+              : await f.store.meta(
+                      'rebuild_shared_pending_v1:original-rebuild',
+                    ) !=
+                    null,
+          legacyJob ? 'completed' : isTrue,
+        );
+        await f.bridge.initialize();
+        expect(await f.store.db.query('report_latest'), hasLength(2));
+        expect(await f.store.meta('source_generation'), '1');
+        expect(await due(), isNull);
+        await f.bridge.initialize();
+        expect(await f.store.meta('source_generation'), '1');
+        expect(await f.store.db.query('source_journal'), journal);
+        expect(f.server.sent, hasLength(2));
+      },
+    );
   }
   test(
     'new grant cannot merge original rebuild staging or treat it as new work',

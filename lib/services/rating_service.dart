@@ -1,5 +1,6 @@
 import 'official_ios_failure.dart';
 import 'work_log.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -270,13 +271,15 @@ class RatingService {
     Report report,
     ({int? score, String cause, bool confirmed, bool exists}) site,
   ) async {
-    await LocalDbService.updateReportRatingByNumber(
+    final changed = await LocalDbService.updateReportRatingByNumber(
       report.reportNumber,
       pollStatus: '참여 완료',
       rating: site.score,
       ratingCause: site.cause,
     );
-    if (site.score != null && site.score! >= 1 && site.score! <= 5) {
+    // A changed rating, cause or survey state (including a null score) needs a
+    // new supplement revision. The next sync retries the capture.
+    if (changed) {
       await SyncEngine.queueRatingRecapture(report.id);
     }
   }

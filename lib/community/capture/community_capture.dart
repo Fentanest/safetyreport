@@ -1,5 +1,6 @@
 import 'server_completed.dart' show applyPendingDeletionIn;
 import 'original_observation_scope.dart';
+
 // 커뮤니티 capture (contracts/community-ingest/observation.md 4절, local-store.md).
 //
 // 인터페이스 계약 interfaces.md 모바일 절의 Dart 동등 이름:
@@ -12,6 +13,7 @@ import 'package:sqflite/sqflite.dart';
 
 import '../../services/law_values.dart';
 import '../community_store.dart';
+import '../v3/capture_retry_policy.dart' show supplementRecaptureTrigger;
 import 'canonical_json.dart';
 import 'raw_ingest.dart';
 import 'raw_capture_source.dart';
@@ -191,7 +193,11 @@ Future<CaptureResult> capture(
   // 만들지 않는다(서버 community_capture 의 보충 경로와 같은 검사, 발급 트랜잭션 안).
   // 재파싱은 일반 payload 를 그대로 쓰므로 삭제 검사만 공유하고, 아래 resend 의
   // 옛 관측 재해석은 재전송에만 둔다.
-  final guardDeleted = trigger == 'reparse';
+  final guardDeleted =
+      trigger == 'reparse' || trigger == supplementRecaptureTrigger;
+  if (trigger == supplementRecaptureTrigger && beforeWrite == null) {
+    throw StateError('supplement_recapture_requires_before_write');
+  }
   var payload = resend ? <String, Object?>{} : buildPayload(adapterInput);
   // REVIEW3 낮음-1: 상한 초과 원문 기관코드는 조용히 null 로 버리지 않고 명시적
   // 거절한다. 원문은 로컬 신고 DB에 그대로 있고, journal/outbox 에 사유를
@@ -497,8 +503,9 @@ Future<CaptureResult> capture(
       }
     }
 
-    // 재전송은 새로운 상세 관측이 아니므로 진행 상태·관측 시각을 덮지 않는다.
-    if (!resend) {
+    // 재전송·보충 재캡처는 새로운 상세 관측이 아니므로 진행 상태·관측 시각을
+    // 덮지 않는다(shouldRefetchListItem 보호).
+    if (!resend && trigger != supplementRecaptureTrigger) {
       await tx.insert('detail_status', {
         'local_dataset_id': localDatasetId,
         'source_report_id': sourceReportId,
@@ -566,7 +573,13 @@ Future<CaptureResult> capture(
       'consent_grant_id': hasObservationScope
           ? contextRow!['consent_grant_id']
           : null,
-      'personal_save_state': 'pending',
+      // The recapture path does not write the personal DB: the exact personal
+      // bytes were already there and are re-verified in `beforeWrite`. Write
+      // `saved` atomically with the revision so an interrupted run cannot
+      // leave a `pending` row that `recoverPending` (exactSave) never fixes.
+      'personal_save_state': trigger == supplementRecaptureTrigger
+          ? 'saved'
+          : 'pending',
       'blocked_reason': rawMissing
           ? 'raw_required'
           : codeBlocked

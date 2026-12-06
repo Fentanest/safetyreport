@@ -9,6 +9,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../community/capture/fine_estimate_resend.dart';
+import '../community/capture/supplement_recapture.dart'
+    show foregroundRecaptureBlocked, recaptureSupplementForId;
 import '../community/sharing/sharing_assembly.dart'
     show mayQuerySharingBackground;
 import '../community/sharing/sharing_status.dart';
@@ -378,6 +380,10 @@ class MaintenanceService {
   @visibleForTesting
   static Future<void> Function(String id)? refreshSharedEstimateForTest;
 
+  /// 테스트용: 공유 갱신·재캡처가 쓰는 프로젝트 네임스페이스(빌드 설정 대신).
+  @visibleForTesting
+  static String? projectNamespaceForTest;
+
   /// 테스트용: 공유 갱신 실패 때 재시도 의도 기록(기본 [SyncEngine.queueCaptureRetry]).
   @visibleForTesting
   static Future<void> Function(String id, String reason)? queueRetryForTest;
@@ -492,7 +498,23 @@ class MaintenanceService {
       if (refresh != null) {
         await refresh(id);
       } else {
-        await refreshFineEstimateFor(id, sharing: sharing);
+        final namespace = projectNamespaceForTest;
+        final result = await refreshFineEstimateFor(
+          id,
+          sharing: sharing,
+          projectNamespaceOverride: namespace,
+        );
+        // A photo-count/supplement change does not always change the
+        // fine_estimate payload. When the resend issued no revision, capture
+        // the exact current personal supplement as a new saved revision.
+        if (result?.eventId == null) {
+          await recaptureSupplementForId(
+            id,
+            sharing: sharing,
+            projectNamespaceOverride: namespace,
+            isRebuildBlocked: foregroundRecaptureBlocked,
+          );
+        }
       }
       return _PhotoFillOutcome.sharedOk;
     } catch (_) {
@@ -621,6 +643,7 @@ class MaintenanceService {
   static void resetForTest() {
     refreshSharedEstimateForTest = null;
     queueRetryForTest = null;
+    projectNamespaceForTest = null;
     photoJob.value = null;
     _running = null;
     _starting = false;

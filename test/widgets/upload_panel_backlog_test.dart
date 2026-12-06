@@ -90,11 +90,10 @@ void main() {
               'compact': compact,
               'raw': {
                 'sha256': rawSha,
-                if (!compact)
-                  ...{
-                    'fetched_at': '2026-11-21T12:00:00.000Z',
-                    'source': 'crawl',
-                  },
+                if (!compact) ...{
+                  'fetched_at': '2026-11-21T12:00:00.000Z',
+                  'source': 'crawl',
+                },
               },
               'supplement_sha256': 'b' * 64,
             })
@@ -252,19 +251,9 @@ void main() {
           .millisecondsSinceEpoch;
       for (var i = 0; i < cases.length; i++) {
         final (reason, compact) = cases[i];
-        final event = 'transient-event-$i',
-            source = 'transient-source-$i';
-        await insertJournal(
-          eventId: event,
-          sourceId: source,
-          compact: compact,
-        );
-        await writeRetry(
-          event,
-          source,
-          reason,
-          nextRetryMs: nextRetry,
-        );
+        final event = 'transient-event-$i', source = 'transient-source-$i';
+        await insertJournal(eventId: event, sourceId: source, compact: compact);
+        await writeRetry(event, source, reason, nextRetryMs: nextRetry);
         final b = await read(fixture.store.db);
         expect(b.pending, i + 1, reason: '$reason compact=$compact');
         expect(b.cannotSend, 0, reason: '$reason compact=$compact');
@@ -288,17 +277,8 @@ void main() {
       for (var i = 0; i < cases.length; i++) {
         final (reason, compact) = cases[i];
         final event = 'permanent-event-$i', source = 'permanent-source-$i';
-        await insertJournal(
-          eventId: event,
-          sourceId: source,
-          compact: compact,
-        );
-        await writeRetry(
-          event,
-          source,
-          reason,
-          nextRetryMs: nextRetry,
-        );
+        await insertJournal(eventId: event, sourceId: source, compact: compact);
+        await writeRetry(event, source, reason, nextRetryMs: nextRetry);
         final b = await read(fixture.store.db);
         expect(b.pending, 0, reason: '$reason compact=$compact');
         expect(b.cannotSend, i + 1, reason: '$reason compact=$compact');
@@ -347,7 +327,12 @@ void main() {
       expect(b.cannotSend, 0);
     });
 
-    for (final state in ['missing', 'corrupt', 'unsupported', 'raw_too_large']) {
+    for (final state in [
+      'missing',
+      'corrupt',
+      'unsupported',
+      'raw_too_large',
+    ]) {
       test('a linked queue row in $state is cannotSend', () async {
         final row = await insertJournal(
           eventId: 'link-event-$state',
@@ -381,13 +366,10 @@ void main() {
         sourceId: 'ready-link-source',
       );
       final itemId = 'ready-link-item', queueScope = fixture.queue.scope;
-      await fixture.state.write(
-        'capture_link:$queueScope:${row['event_id']}',
-        {
-          'queue_item_id': itemId,
-          'scope': normalObligationScope(fixture.scope),
-        },
-      );
+      await fixture.state.write('capture_link:$queueScope:${row['event_id']}', {
+        'queue_item_id': itemId,
+        'scope': normalObligationScope(fixture.scope),
+      });
       await fixture.store.db.insert('v3_source_queue', {
         'scope': queueScope,
         'item_id': itemId,
@@ -431,43 +413,46 @@ void main() {
       expect(b.cannotSend, 1);
     });
 
-    test('an older quarantined head with a new revision stays pending', () async {
-      await insertJournal(
-        eventId: 'old-head-event',
-        sourceId: 'replaced-source',
-        revision: 1,
-      );
-      final latest = await insertJournal(
-        eventId: 'new-head-event',
-        sourceId: 'replaced-source',
-        revision: 2,
-      );
-      await fixture.state.write('head:replaced-source', {
-        'revision': 1,
-        'event': {
-          'event_id': 'old-head-event',
-          'source_report_id': 'replaced-source',
-          'source_revision': 1,
-          'raw': {'sha256': 'c' * 64},
+    test(
+      'an older quarantined head with a new revision stays pending',
+      () async {
+        await insertJournal(
+          eventId: 'old-head-event',
+          sourceId: 'replaced-source',
+          revision: 1,
+        );
+        final latest = await insertJournal(
+          eventId: 'new-head-event',
+          sourceId: 'replaced-source',
+          revision: 2,
+        );
+        await fixture.state.write('head:replaced-source', {
+          'revision': 1,
+          'event': {
+            'event_id': 'old-head-event',
+            'source_report_id': 'replaced-source',
+            'source_revision': 1,
+            'raw': {'sha256': 'c' * 64},
+            'supplement_sha256': 'b' * 64,
+          },
+        });
+        await fixture.state.write('observation:old-head-event', {
+          'journal_event_id': 'old-head-event',
+          'journal_revision': 1,
+          'raw_sha256': 'c' * 64,
           'supplement_sha256': 'b' * 64,
-        },
-      });
-      await fixture.state.write('observation:old-head-event', {
-        'journal_event_id': 'old-head-event',
-        'journal_revision': 1,
-        'raw_sha256': 'c' * 64,
-        'supplement_sha256': 'b' * 64,
-        'source_revision': 1,
-      });
-      await fixture.state.write('quarantined:old-head-event', {
-        'fixture': true,
-      });
-      final b = await read(fixture.store.db);
-      expect(latest['source_revision'], 2);
-      expect(b.owed, 1);
-      expect(b.pending, 1);
-      expect(b.cannotSend, 0);
-    });
+          'source_revision': 1,
+        });
+        await fixture.state.write('quarantined:old-head-event', {
+          'fixture': true,
+        });
+        final b = await read(fixture.store.db);
+        expect(latest['source_revision'], 2);
+        expect(b.owed, 1);
+        expect(b.pending, 1);
+        expect(b.cannotSend, 0);
+      },
+    );
 
     test('normalJournalNextDue excludes only permanent retries', () async {
       final now = fixture.now;
@@ -546,9 +531,15 @@ void main() {
         context: fixture.context,
         now: now,
       );
+      // Part 2A activates an immediate due for untried recapturable rows
+      // (including compact). The earliest due is therefore `now`, while the
+      // permanent rows still contribute nothing.
       expect(
         due,
-        DateTime.fromMillisecondsSinceEpoch(transientAt, isUtc: true),
+        DateTime.fromMillisecondsSinceEpoch(
+          now.millisecondsSinceEpoch,
+          isUtc: true,
+        ),
       );
     });
 
@@ -577,10 +568,7 @@ void main() {
     });
 
     test('an unreadable retry witness does not break the due read', () async {
-      await insertJournal(
-        eventId: 'bad-json',
-        sourceId: 'bad-json-source',
-      );
+      await insertJournal(eventId: 'bad-json', sourceId: 'bad-json-source');
       await fixture.store.db.insert('v3_client_state', {
         'scope': fixture.state.scope,
         'key': retryKey('bad-json'),

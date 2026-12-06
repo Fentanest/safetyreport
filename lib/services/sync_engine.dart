@@ -12,9 +12,11 @@ import 'official_api_error.dart';
 import 'work_log.dart';
 import '../community/capture/raw_capture_source.dart' show rawSnapshotIfReady;
 import '../models/rating_lookup.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -442,9 +444,9 @@ class SyncEngine {
   /// 목록 동기화와 대기 목록 확인이 같은 촬영 시각 보충 경계를 사용한다.
   static Future<PhotoBackfillResult> backfillMissingPhotos() =>
       (backfillForTest ??
-          () => MaintenanceService.backfillMissing(
-            share: PhotoShareGate.of(SharingScope.service),
-          ))();
+      () => MaintenanceService.backfillMissing(
+        share: PhotoShareGate.of(SharingScope.service),
+      ))();
 
   /// 중앙 manifest 신선도 확보 (T5 가 refreshServerCompleted 로 연결).
   /// null 이면 scope 검사를 건너뛴다(연결 전 — REQUESTS.md).
@@ -1124,6 +1126,9 @@ class SyncEngine {
       final retryIds = await CaptureRetryStore.captureRetryIds(
         community.retryFile,
       );
+      final changedIds = <String>[];
+      final selectedIds = <String>[];
+      final savedDetailIds = <String>{};
       await for (final page in stage.pages()) {
         if (_stopping || !await proceed()) break;
         await SyncOperationAdmission.checkOwnership();
@@ -1185,10 +1190,18 @@ class SyncEngine {
                   })
                   .map((r) => r.item['C_NO'].toString());
         await stage.select(selected);
+        selectedIds.addAll(selected);
         // Eligibility used the original personal snapshot, before title updates.
-        await SyncOperationAdmission.protectWrite(
-          () => LocalDbService.updateTitlesFromList(items),
+        final changed = await SyncOperationAdmission.protectWrite(
+          () => LocalDbService.updateTitlesFromListChanged(items),
         );
+        changedIds.addAll(changed);
+        // A changed report that this run will not fetch needs its supplement
+        // recaptured later. Avoid reading the whole stored body here.
+        final selectedSet = selected.toSet();
+        for (final id in changed) {
+          if (!selectedSet.contains(id)) await _queueSupplementUpdated(id);
+        }
       }
       if (isRebuild && !_stopping) {
         await markRebuildListComplete(rebuildRunId);
@@ -1277,17 +1290,13 @@ class SyncEngine {
               isCancelled: () => _stopping,
             );
             if (isRebuild && cStore != null) {
-              await _markRebuildItem(
-                rebuildRunId,
-                cNo,
-                'fetched',
-                null,
-              );
+              await _markRebuildItem(rebuildRunId, cNo, 'fetched', null);
             }
             if (!fullSync && !isRebuild) {
               _trackChange(staged.previous, saved.report, saved.saved);
             }
             done++;
+            savedDetailIds.add(cNo);
             if (collectionSaved != null) {
               await collectionSaved(cNo, saved);
             } else if (catchupKey != null) {
@@ -1391,6 +1400,18 @@ class SyncEngine {
         _log(
           '[포털 보강] 이번 동기화 $total건 — ${portalReasons.entries.map((e) => '${StandaloneApiService.portalReasonLabel(e.key)} ${e.value}건').join(', ')}',
         );
+      }
+
+      // Selected reports whose detail save was interrupted or failed still owe
+      // the changed supplement. Queue the intent now instead of leaving the
+      // catch-up selection to guess.
+      if (changedIds.isNotEmpty) {
+        final selectedSet = selectedIds.toSet();
+        for (final id in changedIds) {
+          if (selectedSet.contains(id) && !savedDetailIds.contains(id)) {
+            await _queueSupplementUpdated(id);
+          }
+        }
       }
 
       if (!_stopping && !rebuildDetailRetriesPaused) {
@@ -1704,6 +1725,16 @@ class SyncEngine {
           ),
         );
     await CaptureRetryStore.addIntent(file, sourceReportId, reason);
+  }
+
+  /// 목록에서 실제로 바뀐 신고의 보충 재캡처 의도. 기록 실패는 동기화를
+  /// 멈추지 않는다(다음 목록 비교가 같은 변경을 다시 찾는다).
+  static Future<void> _queueSupplementUpdated(String sourceReportId) async {
+    try {
+      await queueCaptureRetry(sourceReportId, 'supplement_updated');
+    } catch (_) {
+      // The next list comparison still sees the same changed values.
+    }
   }
 
   /// manifest scope 검사. context 가 없으면(journal-only) true.
@@ -2184,13 +2215,18 @@ class SyncEngine {
         previousConsecutiveFailures: previousConsecutiveFailures,
         loginRequired: loginRequired,
       );
-      await PersonalRebuildState.updateItem(tx, runId, cNo, (current) => {
-        ...current,
-        'state': failure.state,
-        'attempts': attempts,
-        'last_error': '$error',
-        if (failure.state == 'failed_permanent') 'last_list_label': listLabel,
-      });
+      await PersonalRebuildState.updateItem(
+        tx,
+        runId,
+        cNo,
+        (current) => {
+          ...current,
+          'state': failure.state,
+          'attempts': attempts,
+          'last_error': '$error',
+          if (failure.state == 'failed_permanent') 'last_list_label': listLabel,
+        },
+      );
       await PersonalRebuildState.updateJob(tx, runId, {
         'updated_at': isoUtc(DateTime.now()),
         if (failure.pause) ...{

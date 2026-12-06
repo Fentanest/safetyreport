@@ -1,4 +1,5 @@
 import '../capture/rebuild_helpers.dart' show rebuildPublicationGate;
+
 import 'package:sqflite/sqflite.dart';
 
 import '../upload/share_upload_service.dart';
@@ -57,10 +58,24 @@ Future<DateTime?> normalJournalNextDue({
   required ShareUploadScope scope,
   required Map<String, Object?> context,
   required DateTime now,
+  bool recaptureBlocked = false,
 }) async {
   final tables = (await db.rawQuery(
-    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_client_state','v3_source_queue')",
+    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('v3_client_state','v3_source_queue','rebuild_jobs')",
   )).map((r) => r['name']).toSet();
+  var effectiveRecaptureBlocked = recaptureBlocked;
+  if (tables.contains('rebuild_jobs')) {
+    try {
+      final active = await db.rawQuery(
+        "SELECT 1 FROM rebuild_jobs WHERE state NOT IN "
+        "('completed','completed_with_gaps','abandoned') LIMIT 1",
+      );
+      if (active.isNotEmpty) effectiveRecaptureBlocked = true;
+    } catch (_) {
+      // An unreadable rebuild table cannot prove the rebuild is clear.
+      effectiveRecaptureBlocked = true;
+    }
+  }
   final stateScope = v3StateScope(
     owner: scope.ownerId,
     dataset: scope.datasetKey,
@@ -74,11 +89,27 @@ Future<DateTime?> normalJournalNextDue({
   );
   final hasState = tables.contains('v3_client_state');
   // Permanent capture_retry reasons never wake the upload scheduler again.
-  // Recapturable reasons (including compact rows) stay in `pending`; the
-  // Part 2A `due = 0` activation is not enabled here.
+  // Untried recapturable rows (including compact) are due now unless a
+  // rebuild blocks recapture; blocked rows must never return a zero due.
   final permanentReasons = sqlStringList(permanentCaptureRetryReasons);
+  final recapturableReasons = sqlStringList(recapturableCaptureRetryReasons);
+  final blockedFlag = effectiveRecaptureBlocked ? 1 : 0;
+  final blockedDue =
+      now.millisecondsSinceEpoch + const Duration(minutes: 15).inMilliseconds;
+  final dueExpression = hasState
+      ? '''CASE WHEN json_valid(r.value) THEN
+          CASE WHEN COALESCE(json_extract(r.value,'\$.reason'),'') IN ($recapturableReasons) THEN
+            CASE
+              WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 AND ?=0 THEN 0
+              WHEN ?=1 THEN MAX(COALESCE(json_extract(r.value,'\$.next_retry_ms'),0), ?)
+              ELSE COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)
+            END
+          ELSE COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)
+          END
+        ELSE 0 END'''
+      : '0';
   final journal = await db.rawQuery(
-    '''SELECT MIN(${hasState ? "COALESCE(CASE WHEN json_valid(r.value) THEN json_extract(r.value,'\$.next_retry_ms') END,0)" : '0'}) due
+    '''SELECT MIN($dueExpression) due
     FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
     WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ($recoverablePendingTriggersSql)))
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
@@ -92,6 +123,7 @@ Future<DateTime?> normalJournalNextDue({
         OR COALESCE(json_extract(r.value,'\$.reason'),'') NOT IN ($permanentReasons)
       )''' : ''}''',
     [
+      if (hasState) ...[blockedFlag, blockedFlag, blockedDue],
       if (hasState) ...[
         stateScope,
         'capture_retry:${normalObligationScope(scope)}:',
@@ -147,7 +179,10 @@ Future<DateTime?> normalJournalNextDue({
             (await state.read('rev:$sourceId'))?['max'] != revision ||
             await readNormalAdoption(
                   state,
-                  normalAdoptionKey(normalObligationScope(scope), latest.eventId),
+                  normalAdoptionKey(
+                    normalObligationScope(scope),
+                    latest.eventId,
+                  ),
                   latest,
                   headId: id,
                   headRevision: revision,
@@ -162,11 +197,7 @@ Future<DateTime?> normalJournalNextDue({
                     requiredBinding: context,
                   ),
                   matchesPersonal: () async =>
-                      await normalRecoveryOwnershipAllows(
-                        db,
-                        scope,
-                        latest,
-                      ) &&
+                      await normalRecoveryOwnershipAllows(db, scope, latest) &&
                       await matchesPersonalObservation(
                         await LocalDbService.db,
                         latest,

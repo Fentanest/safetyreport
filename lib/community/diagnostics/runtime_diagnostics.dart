@@ -127,11 +127,7 @@ enum ParticipationEndReason {
   notStarted,
 }
 
-enum SharingStatusCheck {
-  startSharingWork,
-  notificationWork,
-  serverCheck,
-}
+enum SharingStatusCheck { startSharingWork, notificationWork, serverCheck }
 
 enum LegacyRecoveryHistoryInput {
   leaseName,
@@ -569,6 +565,8 @@ class RuntimeDiagnostics {
   static const _codes = {
     'consent_reset_resume_failed',
     'consent_reset_database_changed',
+    'supplement_recapture',
+    'recapture_skipped_rebuild_blocked',
     ..._nativeInstallWaits,
     // D290 카카오 끊김 확인(게이트). 값이 아니라 닫힌 결과 이름만 남긴다.
     'kakao_unlink_token',
@@ -987,14 +985,15 @@ class RuntimeDiagnostics {
     );
   }
 
-  static void legacyRecoveryHistoryMalformed(LegacyRecoveryHistoryInput input) =>
-      emit(
-        RuntimeDiagEvent.bootstrap,
-        RuntimeDiagStage.error,
-        code: 'legacy_recovery_history_malformed',
-        target: 'legacy_input_owner',
-        phase: input.name,
-      );
+  static void legacyRecoveryHistoryMalformed(
+    LegacyRecoveryHistoryInput input,
+  ) => emit(
+    RuntimeDiagEvent.bootstrap,
+    RuntimeDiagStage.error,
+    code: 'legacy_recovery_history_malformed',
+    target: 'legacy_input_owner',
+    phase: input.name,
+  );
 
   /// Codes shared by the setup notice and its sanitized diagnostic.
   static String? knownShareStartCode(String? code) =>
@@ -1064,6 +1063,7 @@ class RuntimeDiagnostics {
     'normal_writer_closed',
     'cloud_cooldown',
   };
+
   /// Closed outputs of [_uploadError]/[_error], plus every allowlisted code.
   ///
   /// Used only for the `original`/`cause` detail fields on an upload stall
@@ -1085,7 +1085,8 @@ class RuntimeDiagnostics {
     'argument',
     'format',
     'other',
-    for (final code in CreationScopeFailure.values) 'creation_scope_${code.name}',
+    for (final code in CreationScopeFailure.values)
+      'creation_scope_${code.name}',
   };
   static final _stallPhases = UploadStallPhase.values
       .map((p) => p.name)
@@ -1642,10 +1643,12 @@ class RuntimeDiagnostics {
       }
       value('code', code, switch (event) {
         RuntimeDiagEvent.reconfirmation => _reconfirmationCodes,
-        RuntimeDiagEvent.uploadStall || RuntimeDiagEvent.admission =>
-          _stallCodes,
+        RuntimeDiagEvent.uploadStall ||
+        RuntimeDiagEvent.admission => _stallCodes,
         RuntimeDiagEvent.authInstall || RuntimeDiagEvent.authRecovery =>
-          isIosApp ? {..._authStartupCodes, 'native_Unsupported'} : _authStartupCodes,
+          isIosApp
+              ? {..._authStartupCodes, 'native_Unsupported'}
+              : _authStartupCodes,
         _ => isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
       });
       value('target', target, _codes);

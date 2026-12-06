@@ -1,7 +1,8 @@
 import 'file_storage.dart';
 import 'sharing_restart_native.dart' show ChannelSharingRestartNative;
 import '../community/auth/auth_commit_fence.dart';
-import '../community/auth/pending_account_change.dart' show officialChangeTargetDigest;
+import '../community/auth/pending_account_change.dart'
+    show officialChangeTargetDigest;
 import '../community/auth/shared_scope_assessment.dart';
 import 'official_account_change_display.dart';
 import '../community/campaign/control/ownership.dart' show OwnershipBroker;
@@ -11,7 +12,9 @@ import '../community/gate/community_account_client.dart'
 import 'app_storage_scope.dart';
 import 'official_session.dart';
 import 'standalone_auth_service.dart';
+
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
 import '../models/report_sort.dart';
 import 'report_sort_store.dart';
 import 'law_values.dart';
@@ -30,16 +33,21 @@ import 'local_owner/direct_kakao_owner.dart';
 import 'local_owner/local_owner_identity.dart';
 import 'sync_operation_admission.dart';
 import 'orphan_db_recovery.dart' show OwnerHelperPortServer;
+
 // The pinned helper's request client (third_party/sqflite_common_ffi, SR patch P8).
 // ignore: implementation_imports
 import 'package:sqflite_common_ffi/src/isolate.dart' show SqfliteIsolate;
 // ignore: implementation_imports
 import 'package:sqflite_common_ffi/src/method_call.dart' show FfiMethodCall;
+
 import '../community/diagnostics/runtime_diagnostics.dart';
+
 import 'package:crypto/crypto.dart' as crypto;
+
 import '../models/editor_schema.dart';
 import '../models/rating_lookup.dart';
 import '../storage/schema_utils.dart';
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -53,7 +61,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../community/rebuild/personal_rebuild_state.dart';
-import '../community/capture/community_capture.dart' show CaptureResult, PersonalCaptureCommitWitness, personalCaptureCommitKey;
+import '../community/capture/community_capture.dart'
+    show CaptureResult, PersonalCaptureCommitWitness, personalCaptureCommitKey;
 import '../community/community_store.dart';
 import '../models/report.dart';
 import 'agency_registry.dart';
@@ -296,7 +305,8 @@ class LocalDbService {
     String? path,
     void Function()? afterSuccessfulRelease,
   }) async {
-    if (refuseIfBusy && (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
+    if (refuseIfBusy &&
+        (_fileOp != null || _closeRequested || _backgroundWork != 0)) {
       throw const OwnerChangeRejected(OwnerChangeFailure.busy);
     }
     if (Zone.current[_fileOpZoneKey] == true) return body();
@@ -340,19 +350,30 @@ class LocalDbService {
     bool waitForDrain = true,
   }) async {
     if (await DatabaseStorage.isExclusive(path)) {
-      return DatabaseStorage.withExchange(path, body, waitForDrain: waitForDrain);
+      return DatabaseStorage.withExchange(
+        path,
+        body,
+        waitForDrain: waitForDrain,
+      );
     }
     final target = (await DatabaseStorage.resolve(path)).family;
     // Host copies can run in a plain isolate. Personal families still take
     // the local file guard there, including when their first open has yet to run.
     final personal = DatabaseStorage.platform.coordinated
         ? target == (await DatabaseStorage.resolve(await getDbPath())).family
-        : const {_personalDbFileName, demoDbFileName}.contains(basename(target));
+        : const {
+            _personalDbFileName,
+            demoDbFileName,
+          }.contains(basename(target));
     final opened = _db;
     if (!personal) {
       if (opened == null ||
           target != (await DatabaseStorage.resolve(opened.path)).family) {
-        return DatabaseStorage.withExchange(path, body, waitForDrain: waitForDrain);
+        return DatabaseStorage.withExchange(
+          path,
+          body,
+          waitForDrain: waitForDrain,
+        );
       }
     }
     if (_fileOp != null ||
@@ -529,11 +550,9 @@ class LocalDbService {
         path,
       );
       if (helper != null) {
-        final r =
-            await SqfliteIsolate(
-                  sendPort: helper,
-                ).handle(FfiMethodCall('srOpenReserve', {'path': path}))
-                as Map;
+        final r = await SqfliteIsolate(
+          sendPort: helper,
+        ).handle(FfiMethodCall('srOpenReserve', {'path': path})) as Map;
         scopeHost = r['hostId'] as String;
         scopeReservation = r['reservation'] as int;
       }
@@ -705,11 +724,7 @@ class LocalDbService {
         .convert(utf8.encode('sr-local-owner|v1|$kakao'))
         .toString()
         .substring(0, 32);
-    return (
-      kakaoId: kakao,
-      fingerprint: fingerprint,
-      connectedAt: fingerprint,
-    );
+    return (kakaoId: kakao, fingerprint: fingerprint, connectedAt: fingerprint);
   }
 
   /// 게이트 진입 시점의 로컬 주인 스냅샷. 재개·재확인 때 같은 값이어야 한다.
@@ -1127,7 +1142,8 @@ class LocalDbService {
   /// D274 v4.5 검토 ④: 죽은 프로세스가 남긴 native 임시 사본(공유 신고가 담긴 community.db 사본,
   /// `cacheDir/transfer-incarnation-*`)을 지운다. 그 사본은 Android native만 만든다. 시험은 이 값을 바꾼다.
   @visibleForTesting
-  static Future<void> Function() sweepTransferTempCopies = _sweepTransferTempCopies;
+  static Future<void> Function() sweepTransferTempCopies =
+      _sweepTransferTempCopies;
 
   static Future<void> _sweepTransferTempCopies() async {
     if (!Platform.isAndroid) return; // 다른 플랫폼에는 그 사본을 만드는 쪽이 없다.
@@ -1141,9 +1157,7 @@ class LocalDbService {
   }) async {
     if (thenOwner != null &&
         !sameLocalOwner(thenOwner, await currentKakaoId())) {
-      throw ForeignDatabaseException(
-        '이 휴대폰에 연결된 카카오 계정으로 로그인해 주세요.',
-      );
+      throw ForeignDatabaseException('이 휴대폰에 연결된 카카오 계정으로 로그인해 주세요.');
     }
     // Sweep copies before any destructive step. A failed sweep leaves both stores intact.
     await sweepTransferTempCopies();
@@ -1462,9 +1476,9 @@ class LocalDbService {
         await copyReadOnlyDatabaseSnapshot(path, backup, sourceSnapshot: txn);
         await (beforeReset ??
             () => _rotateCommunityDataset(
-                  'legacy_reset',
-                  scopeRoot: scopeRoot,
-                ))();
+              'legacy_reset',
+              scopeRoot: scopeRoot,
+            ))();
 
         for (final r in await txn.rawQuery(
           "SELECT name FROM sqlite_master WHERE type='view'",
@@ -1606,42 +1620,83 @@ class LocalDbService {
   /// 새 값이 비면 기존 값 유지, '참여 완료' 는 되돌리지 않는다(결정 D-3). 반환: 갱신한 신고 수.
   static Future<int> updateTitlesFromList(
     List<Map<String, dynamic>> items,
+  ) async => (await updateTitlesFromListChanged(items)).length;
+
+  /// [updateTitlesFromList] 와 같은 규칙으로 실제 값이 달라진 행만 갱신하고
+  /// 변경된 `source_report_id` 목록을 돌려준다. 바뀐 목록 값은 보충 재캡처
+  /// 대상이므로 호출자가 그 ID 로 재시도 의도를 남긴다.
+  static Future<List<String>> updateTitlesFromListChanged(
+    List<Map<String, dynamic>> items,
   ) async {
     final d = await db;
-    var updated = 0;
+    final changed = <String>[];
     await d.transaction((txn) async {
-      final batch = txn.batch();
+      final ids = <String>[];
+      final fields = <String, Map<String, String>>{};
       for (final item in items) {
         final id = item['C_NO']?.toString() ?? '';
-        if (id.isEmpty) continue;
-        final t = titleFieldsFromListItem(item);
-        batch.rawUpdate(
-          '''
-          UPDATE reports SET
-            상태 = CASE WHEN ? = '' THEN 상태 ELSE ? END,
-            신고번호 = CASE WHEN ? = '' THEN 신고번호 ELSE ? END,
-            신고명 = CASE WHEN ? = '' THEN 신고명 ELSE ? END,
-            신고일 = CASE WHEN ? = '' THEN 신고일 ELSE ? END,
-            만족도조사여부 = CASE
-              WHEN ? = '' THEN 만족도조사여부
-              WHEN 만족도조사여부 = '참여 완료' THEN 만족도조사여부
-              ELSE ? END
-          WHERE ID = ?
-          ''',
-          [
-            for (final k in ['상태', '신고번호', '신고명', '신고일', '만족도조사여부']) ...[
-              t[k],
-              t[k],
-            ],
-            id,
-          ],
-        );
+        if (id.isEmpty || fields.containsKey(id)) continue;
+        ids.add(id);
+        fields[id] = titleFieldsFromListItem(item);
       }
-      final results = await batch.commit();
-      updated = results.whereType<int>().fold(0, (a, b) => a + b);
+      const chunkSize = 400;
+      for (var start = 0; start < ids.length; start += chunkSize) {
+        final end = start + chunkSize > ids.length
+            ? ids.length
+            : start + chunkSize;
+        final part = ids.sublist(start, end);
+        final rows = await txn.query(
+          'reports',
+          columns: ['ID', '상태', '신고번호', '신고명', '신고일', '만족도조사여부'],
+          where: 'ID IN (${List.filled(part.length, '?').join(',')})',
+          whereArgs: part,
+        );
+        final current = {for (final row in rows) row['ID'] as String: row};
+        final batch = txn.batch();
+        for (final id in part) {
+          final row = current[id];
+          if (row == null) continue;
+          final t = fields[id]!;
+          String keepWhenEmpty(String key) {
+            final value = t[key] ?? '';
+            return value == '' ? (row[key]?.toString() ?? '') : value;
+          }
+
+          final status = keepWhenEmpty('상태');
+          final number = keepWhenEmpty('신고번호');
+          final name = keepWhenEmpty('신고명');
+          final date = keepWhenEmpty('신고일');
+          final oldPoll = row['만족도조사여부']?.toString() ?? '';
+          final newPoll = t['만족도조사여부'] ?? '';
+          final poll = newPoll == ''
+              ? oldPoll
+              : (oldPoll == '참여 완료' ? oldPoll : newPoll);
+          final equal =
+              status == (row['상태']?.toString() ?? '') &&
+              number == (row['신고번호']?.toString() ?? '') &&
+              name == (row['신고명']?.toString() ?? '') &&
+              date == (row['신고일']?.toString() ?? '') &&
+              poll == oldPoll;
+          if (equal) continue;
+          batch.update(
+            'reports',
+            {
+              '상태': status,
+              '신고번호': number,
+              '신고명': name,
+              '신고일': date,
+              '만족도조사여부': poll,
+            },
+            where: 'ID = ?',
+            whereArgs: [id],
+          );
+          changed.add(id);
+        }
+        await batch.commit(noResult: true);
+      }
     });
-    if (updated > 0) invalidateCaches();
-    return updated;
+    if (changed.isNotEmpty) invalidateCaches();
+    return changed;
   }
 
   static const _pendingPhotoWhere =
@@ -1876,9 +1931,9 @@ class LocalDbService {
   static const effectiveReportsView = 'reports_effective';
 
   static Future<void> _ensureEffectiveView(DatabaseExecutor db) async {
-    final columns = (await db.rawQuery(
-      'PRAGMA table_info("reports")',
-    )).map((r) => r['name'] as String).toList();
+    final columns = (await db.rawQuery('PRAGMA table_info("reports")'))
+        .map((r) => r['name'] as String)
+        .toList();
     final editable = EditorSchema.defaultDetailFields.toSet();
     // 사용자 수정 주소는 표시용이다. 좌표는 공식 신고 원본에서 읽은 값을 유지한다.
     final select = columns
@@ -2585,14 +2640,18 @@ class LocalDbService {
       }
       // D214: same fate as the original report/raw transaction. No witness
       // argument means the exact existing SQL path, including zero meta writes.
-      final witness=captureCommitWitness;
-      if(witness!=null) {
+      final witness = captureCommitWitness;
+      if (witness != null) {
         if (witness.localDatasetId.isEmpty || witness.eventId.isEmpty) {
           throw const FormatException('capture_commit_witness_invalid');
         }
-        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
-          'value':jsonEncode({'local_dataset_id':witness.localDatasetId,'event_id':witness.eventId})},
-          conflictAlgorithm:ConflictAlgorithm.replace);
+        await txn.insert('sync_meta', {
+          'key': personalCaptureCommitKey(r.id),
+          'value': jsonEncode({
+            'local_dataset_id': witness.localDatasetId,
+            'event_id': witness.eventId,
+          }),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
     _invalidateProjectRowsCache();
@@ -2806,14 +2865,15 @@ class LocalDbService {
       // D214 separate reparse hunk: the real capture callback produced this
       // nonce BEFORE the personal transaction; post-save marking must prove
       // this transaction too. Null/legacy test callbacks add no SQL.
-      final eventId=capResult?.eventId, local=capResult?.localDatasetId;
-      if(eventId!=null && local!=null) {
+      final eventId = capResult?.eventId, local = capResult?.localDatasetId;
+      if (eventId != null && local != null) {
         if (eventId.isEmpty || local.isEmpty) {
           throw const FormatException('capture_commit_witness_invalid');
         }
-        await txn.insert('sync_meta',{'key':personalCaptureCommitKey(r.id),
-          'value':jsonEncode({'local_dataset_id':local,'event_id':eventId})},
-          conflictAlgorithm:ConflictAlgorithm.replace);
+        await txn.insert('sync_meta', {
+          'key': personalCaptureCommitKey(r.id),
+          'value': jsonEncode({'local_dataset_id': local, 'event_id': eventId}),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
     });
     if (changedResult) _invalidateProjectRowsCache();
@@ -3018,8 +3078,7 @@ class LocalDbService {
               filter.onlyPolice ||
               filter.excludePolice) {
             await _ensureAgencyLookup(connection, executor: d);
-            agencyExpression =
-                "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
+            agencyExpression = "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
           }
           List<String>? lawValues;
           if (filter.law.isNotEmpty) {
@@ -3621,13 +3680,26 @@ class LocalDbService {
     return rows.isEmpty ? null : _rowToReport(rows.first);
   }
 
-  static Future<void> updateReportRatingByNumber(
+  static Future<bool> updateReportRatingByNumber(
     String reportNumber, {
     required String pollStatus,
     int? rating,
     String? ratingCause,
   }) async {
     final d = await db;
+    final current = await d.query(
+      'reports',
+      columns: ['별점', '별점사유', '만족도조사여부'],
+      where: '신고번호 = ?',
+      whereArgs: [reportNumber],
+    );
+    if (current.isEmpty) return false;
+    final row = current.first;
+    final changed =
+        (row['만족도조사여부']?.toString() ?? '') != pollStatus ||
+        (rating != null && row['별점'] != rating) ||
+        (ratingCause != null && (row['별점사유']?.toString() ?? '') != ratingCause);
+    if (!changed) return false;
     final values = <String, Object?>{'만족도조사여부': pollStatus};
     if (rating != null) values['별점'] = rating;
     if (ratingCause != null) values['별점사유'] = ratingCause;
@@ -3638,6 +3710,7 @@ class LocalDbService {
       whereArgs: [reportNumber],
     );
     _invalidateProjectRowsCache(); // 별점은 대표건 선정에 쓰인다(M-4)
+    return true;
   }
 
   static Future<int> getTotalCount() async {
@@ -4058,9 +4131,8 @@ class LocalDbService {
   static DateTime? _parseOverviewDate(Object? value) {
     final text = (value?.toString() ?? '').trim();
     if (text.length < 10) return null;
-    final m = RegExp(
-      r'^(\d{4})-(\d{2})-(\d{2})$',
-    ).firstMatch(text.substring(0, 10));
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$')
+        .firstMatch(text.substring(0, 10));
     if (m == null) return null;
     final y = int.parse(m.group(1)!);
     final mo = int.parse(m.group(2)!);
@@ -5452,9 +5524,10 @@ class LocalDbService {
         label: '앱',
       );
       await _refuseForeignOwner(source, 'sync_meta');
-      final result = (await source.rawQuery(
-        'PRAGMA integrity_check',
-      )).first.values.first;
+      final result = (await source.rawQuery('PRAGMA integrity_check'))
+          .first
+          .values
+          .first;
       if (result != 'ok') throw Exception('백업 파일 검사에서 문제가 발견됐어요: $result');
     } finally {
       await source?.close();
@@ -5484,7 +5557,11 @@ class LocalDbService {
     if (!src.existsSync()) {
       throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
     }
-    final source = await openAppDatabase(dbPath, readOnly: true, singleInstance: false);
+    final source = await openAppDatabase(
+      dbPath,
+      readOnly: true,
+      singleInstance: false,
+    );
     try {
       await LocalOwnerChange._requireNoMarker(source);
     } finally {
@@ -5892,9 +5969,10 @@ class LocalDbService {
         whereArgs: ['map_backfill_state'],
       );
       await DuplicateProjectionService.refreshDuplicateGroups(staged);
-      final integrity = (await staged.rawQuery(
-        'PRAGMA integrity_check',
-      )).first.values.first;
+      final integrity = (await staged.rawQuery('PRAGMA integrity_check'))
+          .first
+          .values
+          .first;
       if (integrity != 'ok') {
         throw Exception('백업 파일 검사에서 문제가 발견됐어요: $integrity');
       }
