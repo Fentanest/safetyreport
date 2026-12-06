@@ -18,6 +18,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_standalone_credentials.dart';
+import 'package:safetyreport/services/server_restore_client.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Provider extends ReportProvider {
@@ -121,10 +122,13 @@ void main() {
     SetupScreen.ownerCheckOverride = db.check;
     SetupScreen.ownerAdoptOverride = db.adopt;
     SetupScreen.lastOwnerWasEmptyForTest = null;
+    SetupScreen.lastRestoreIdTokenPresentForTest = null;
+    SetupScreen.restoreNonceOverride = null;
     addTearDown(() {
       SetupScreen.standaloneLoginOverride = null;
       SetupScreen.ownerCheckOverride = null;
       SetupScreen.ownerAdoptOverride = null;
+      SetupScreen.restoreNonceOverride = null;
     });
   });
 
@@ -221,6 +225,39 @@ void main() {
       },
     );
   }
+
+  testWidgets(
+    'restore accept keeps the id token and stores no Kakao credential (r2 P0)',
+    (tester) async {
+      final backend = FakeDirectKakaoBackend();
+      final owner = DirectKakaoOwner(
+        backend: backend,
+        nativeAppKey: 'test-key',
+      );
+      SetupScreen.restoreNonceOverride = () async => ServerRestoreNonce(
+        nonce: 'server-nonce',
+        expiresAt: DateTime.utc(2099),
+        serverTime: DateTime.utc(2026),
+      );
+      await tester.pumpWidget(app(owner: owner));
+      await tester.pumpAndSettle();
+      await _enterLogin(tester);
+      await tester.tap(find.text('카카오톡으로 로그인'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('이 계정 연결하기'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      // 빈 DB 신규 채택이므로 복원용 accept 가 타야 하고, 로그인 id_token 은
+      // 메모리 홀더에 살아 있어야 한다. 수리를 빼면 accept 가 토큰을 지워 false.
+      expect(SetupScreen.lastOwnerWasEmptyForTest, isTrue);
+      expect(SetupScreen.lastRestoreIdTokenPresentForTest, isTrue);
+      expect(db.owner, testKakaoId);
+      // acceptForRestore 는 보안 저장소에 카카오 자격을 쓰지 않는다.
+      expect(await owner.currentKakaoId(), isNull);
+    },
+  );
 
   testWidgets(
     'failed protected save cannot stamp a blank DB or block the next choice',

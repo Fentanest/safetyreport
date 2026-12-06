@@ -226,10 +226,6 @@ Future<void> runExistingPhoneRestore(
         await service.discardStaging();
         return;
       }
-      if (!context.mounted) {
-        await service.discardStaging();
-        return;
-      }
       final confirmed = await showServerRestoreOverwriteConfirm(context, preview);
       if (!confirmed || !context.mounted) {
         // 확인을 취소하면 받아 둔 스테이징을 즉시 버린다(개인 DB 는 그대로).
