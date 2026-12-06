@@ -481,11 +481,10 @@ Future<int> resyncRawObservationMismatches({
         AND json_valid(r.value)=1
         AND (json_extract(r.value,'\$.reason') IN ($recapturable) OR $unverified)
         AND (COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0
-          OR $unverified
           OR COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?)
         $openLink
-      ORDER BY CASE WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0
-          OR $unverified THEN 0 ELSE 1 END ASC,
+      ORDER BY CASE WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 THEN 0
+          ELSE 1 END ASC,
         COALESCE(json_extract(r.value,'\$.recapture_last_attempt_ms'),0) ASC,
         j.source_revision ASC
       LIMIT 20''',

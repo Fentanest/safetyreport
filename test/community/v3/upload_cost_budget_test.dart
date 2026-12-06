@@ -898,6 +898,69 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
+  test(
+    'twenty closed unlinked holds share one owner write',
+    () async {
+      const n = 20;
+      await f.seed(n);
+      for (var index = 1; index <= n; index++) {
+        // A control character makes the compact wire hash differ from the
+        // stored journal digest, so the nine-fold evidence cannot complete.
+        await f.personal.update(
+          'reports',
+          {'별점사유': '첫줄\n둘째줄', '별점': 4},
+          where: 'ID=?',
+          whereArgs: [f.id(index)],
+        );
+        await f.observe(index, 'body-$index', rawResult: {'C_NOW': 10});
+      }
+      final drain = await f.collect();
+      expect(drain.inputs, hasLength(n));
+      await f.send(drain, journalEvidence: (_) async => null);
+      for (final row in await f.store.db.query('source_journal')) {
+        final compact = compactRawEvent(row['raw_event_json'] as String)!;
+        await f.store.db.update('source_journal', {
+          'raw_event_json': compact,
+          'ack_status': 'stored',
+          'receipt_id': 'legacy-${row['event_id']}',
+          'acked_at': f.now.toIso8601String(),
+        }, where: 'event_id=?', whereArgs: [row['event_id']]);
+      }
+
+      var ownerWrites = 0;
+      final queue = V3SourceQueue(
+        f.store.db,
+        f.queue.scope,
+        current: f.queue.current,
+        writeExecutor: <T>(action) {
+          ownerWrites++;
+          return f.store.transaction(action);
+        },
+      );
+      final bridge = NormalCaptureBridge(
+        queue: queue,
+        source: f.source,
+        state: f.state,
+        stateIn: f.state.inExecutor,
+        scope: f.scope,
+        context: f.context,
+        sharing: f.sharing,
+      );
+      await bridge.link(now: f.now);
+
+      // b43 budget: twenty closed-link holds must not cost twenty owner writes.
+      expect(ownerWrites, lessThanOrEqualTo(10));
+      expect(ownerWrites, 1, reason: 'the closed-link page is one transaction');
+      for (final row in await f.store.db.query('source_journal')) {
+        final retry = await f.state.read(
+          '${f.bridge.retryPrefix}${row['event_id']}',
+        );
+        expect(retry?['reason'], 'personal_snapshot_changed');
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
   for (final (rows, completed, queryLimit, bodyPages, unique) in [
     (300, 80, 9, 1, false),
     (300, 300, 9, 2, false),

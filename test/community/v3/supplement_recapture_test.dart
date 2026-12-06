@@ -77,7 +77,10 @@ void main() {
 
   /// Captures a saved observation whose stored body carries a completed
   /// official status so a later offline reparse is still eligible.
-  Future<Map<String, Object?>> observeEligible(int index) async {
+  Future<Map<String, Object?>> observeEligible(
+    int index, {
+    Map<String, Object?>? rawResult,
+  }) async {
     final sourceId = f.id(index);
     f.now = f.now.add(const Duration(seconds: 3));
     final prepared = prepareRawDetail({
@@ -86,6 +89,7 @@ void main() {
         'C_NOW': 10,
         'answers': <Object?>[],
         'synthetic': 'body $index',
+        ...?rawResult,
       },
     });
     final raw = <String, Object?>{
@@ -283,6 +287,21 @@ void main() {
           .millisecondsSinceEpoch,
     },
   );
+
+  /// Convert one journal revision to the legacy compact projection.
+  Future<void> compactJournal(
+    Map<String, Object?> row, {
+    int? writerEpoch,
+  }) async {
+    final compact = compactRawEvent(row['raw_event_json'] as String)!;
+    await f.store.db.update('source_journal', {
+      'raw_event_json': compact,
+      'ack_status': 'stored',
+      'receipt_id': 'legacy-receipt',
+      'acked_at': f.now.toIso8601String(),
+      'writer_epoch': ?writerEpoch,
+    }, where: 'event_id=?', whereArgs: [row['event_id']]);
+  }
 
   /// Replace the saved raw body (and the journal's raw digest) so the stored
   /// status becomes genuinely ineligible without moving the supplement.
@@ -935,14 +954,69 @@ void main() {
     'fold unverified ineligible recovers despite a higher unconfigured revision',
     () async {
       await f.seed(1);
-      final active = await observeEligible(1);
+      final active = await observeEligible(
+        1,
+        rawResult: {
+          'C_NOW': '10',
+          'answers': <Object?>[
+            {'C_MANAGER_TYPE_NM': '수용', 'C_R_PROC_STAT_NM': ''},
+          ],
+        },
+      );
       final activeEvent = active['event_id'] as String;
-      // The completed observation was already delivered once.
-      await linkAndSend();
+      // The fold shape has no detail status and no personal commit witness.
+      await f.store.db.delete(
+        'detail_status',
+        where: 'source_report_id=?',
+        whereArgs: [f.id(1)],
+      );
+      await f.personal.delete(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(f.id(1))],
+      );
+      // 313 rows are compact revisions captured by the legacy epoch.
+      await compactJournal(active, writerEpoch: 241);
+      expect(
+        await f.personal.query(
+          'sync_meta',
+          where: 'key=?',
+          whereArgs: [personalCaptureCommitKey(f.id(1))],
+        ),
+        isEmpty,
+      );
+      expect(await f.store.db.query('detail_status'), isEmpty);
+
+      final compacted = (await f.store.db.query(
+        'source_journal',
+        where: 'event_id=?',
+        whereArgs: [activeEvent],
+      )).single;
+      expect(compacted['writer_epoch'], 241);
+      expect(
+        (jsonDecode(compacted['raw_event_json'] as String) as Map)['compact'],
+        true,
+      );
       // A later legacy backfill copied it into the unconfigured namespace and
       // is now the absolute latest / `report_latest` pointer.
-      final legacy = await insertAbove(active);
+      final legacy = await insertAbove(compacted);
+      expect(legacy['capture_trigger'], 'raw_backfill');
+      expect(
+        legacy['source_revision'] as int,
+        greaterThan(compacted['source_revision'] as int),
+      );
+      expect(
+        (await f.store.db.query(
+          'report_latest',
+          where: 'source_report_id=?',
+          whereArgs: [f.id(1)],
+        )).single['event_id'],
+        legacy['event_id'],
+      );
       await seedUnverifiedIneligible(activeEvent);
+      final seeded = (await f.state.read(retryKey(activeEvent)))!;
+      expect(seeded['retries'], 7);
+      expect(seeded['reason'], 'ineligible_current_status');
       await f.personal.update(
         'reports',
         {'사진_촬영수': 0},
@@ -985,6 +1059,39 @@ void main() {
       expect(await dueNow(), isNull);
     },
     timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'a transient failure on an unverified ineligible row backs off',
+    () async {
+      await f.seed(1);
+      final active = await observeEligible(1);
+      final eventId = active['event_id'] as String;
+      await seedUnverifiedIneligible(eventId);
+      // A missing report row fails the recapture transiently.
+      await f.personal.delete('reports', where: 'ID=?', whereArgs: [f.id(1)]);
+
+      expect(await resync(), 0);
+      final retry = (await f.state.read(retryKey(eventId)))!;
+      expect(retry['reason'], 'ineligible_current_status');
+      expect(retry['recapture_attempts'], 1);
+      expect(retry.containsKey('ineligible_verified'), isFalse);
+      final next = f.now.add(const Duration(minutes: 15));
+      expect(retry['next_retry_ms'], next.millisecondsSinceEpoch);
+
+      final due = await dueNow();
+      expect(due?.millisecondsSinceEpoch, next.millisecondsSinceEpoch);
+      expect(
+        due?.millisecondsSinceEpoch,
+        isNot(f.now.millisecondsSinceEpoch),
+        reason: 'a failed attempt must honour the recorded backoff',
+      );
+
+      final snapshot = await f.state.entries(f.bridge.retryPrefix);
+      expect(await resync(), 0);
+      expect(await f.state.entries(f.bridge.retryPrefix), snapshot);
+      expect(await journal(f.id(1)), hasLength(1));
+    },
   );
 
   test('an unconfigured revision from another grant is never relabelled', () async {

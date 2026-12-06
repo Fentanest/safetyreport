@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
+import 'package:safetyreport/community/capture/community_capture.dart'
+    show personalCaptureCommitKey;
 import 'package:safetyreport/community/capture/raw_ingest.dart'
     show compactRawEvent;
 import 'package:safetyreport/community/capture/supplement_recapture.dart'
@@ -711,6 +713,12 @@ void main() {
         title: 'control',
         rawResult: {'C_NOW': 10, 'answers': <Object?>[]},
       );
+      // The fold's 37 rows have no personal commit witness (0/37).
+      await f.personal.delete(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [personalCaptureCommitKey(f.id(1))],
+      );
       await compactRow(old.journalId, writerEpoch: writerEpoch);
       final active = (await f.store.db.query(
         'source_journal',
@@ -725,6 +733,8 @@ void main() {
         now: f.now,
       );
       expect(due?.millisecondsSinceEpoch, f.now.millisecondsSinceEpoch);
+      // No false completion is manufactured before the recapture (D541).
+      expect(await f.state.read(f.bridge.completionKey(f.id(1))), isNull);
       return (journalId: old.journalId, latestActive: active);
     }
 
@@ -809,6 +819,30 @@ void main() {
         await expectConverged(arranged.journalId);
       },
       timeout: const Timeout(Duration(minutes: 2)),
+    );
+  });
+
+  test('a normally completed row never wakes the due scheduler', () async {
+    await f.observe(1, 'normal complete', rawResult: {'C_NOW': 10});
+    await f.drainAll();
+    final row = (await f.store.db.query('source_journal')).single;
+    final link = await f.state.read('${f.bridge.linkPrefix}${row['event_id']}');
+    expect(link, isNotNull);
+    expect(link!['completion_key'], isNull);
+    expect(
+      (await f.store.db.query('v3_source_queue')).single['delivery'],
+      'delivered',
+    );
+    expect(await f.state.read('${f.bridge.retryPrefix}${row['event_id']}'),
+        isNull);
+    expect(
+      await normalJournalNextDue(
+        db: f.store.db,
+        scope: f.scope,
+        context: f.context,
+        now: f.now,
+      ),
+      isNull,
     );
   });
 }

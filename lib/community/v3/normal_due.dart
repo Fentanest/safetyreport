@@ -105,7 +105,7 @@ Future<DateTime?> normalJournalNextDue({
           CASE WHEN COALESCE(json_extract(r.value,'\$.reason'),'') IN ($recapturableReasons)
               OR $unverified THEN
             CASE
-              WHEN (COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 OR $unverified) AND ?=0 THEN 0
+              WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 AND ?=0 THEN 0
               WHEN ?=1 THEN MAX(COALESCE(json_extract(r.value,'\$.next_retry_ms'),0), ?)
               ELSE COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)
             END
