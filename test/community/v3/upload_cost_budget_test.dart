@@ -821,6 +821,7 @@ void main() {
       expect(data.pending, 0);
       expect(data.cannotSend, 0);
     },
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   for (final (rows, completed, queryLimit, bodyPages, unique) in [

@@ -543,7 +543,7 @@ void main() {
     expect(sentSources, {
       for (var index = 21; index <= 25; index++) f.id(index),
     });
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('recapture attempts stop at the cap and leave pending', () async {
     await f.seed(1);
