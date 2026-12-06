@@ -358,6 +358,7 @@ enum UploadStep {
   panelUnread,
   panelLegacy,
   panelBackfill,
+  workerAuthority,
 }
 
 enum UploadJoin { controller, uploader }
@@ -697,6 +698,13 @@ class RuntimeDiagnostics {
     'creation_receipt_legacy',
     'creation_binding_mismatch',
     'creation_db_mismatch',
+    // 백그라운드 워커의 원 생성 판독(R1 ExistingVerified 포함) 결과.
+    'creation_present',
+    'creation_receipt_v2_without_record',
+    'creation_file_identity_mismatch',
+    'creation_file_identity_unavailable',
+    // 워커 권한 준비 단계의 닫힌 phase 이름(값이 아니라 단계 이름만).
+    'worker_creation',
     'creation_not_published',
     'creation_operation_changed',
     'creation_lock_busy',

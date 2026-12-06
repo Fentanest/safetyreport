@@ -479,6 +479,37 @@ void main() {
     },
   );
 
+  test(
+    'a db_unverified authority read after a successful sharing check is workerAuthority',
+    () async {
+      final progress = UploadProgress(now: () => DateTime.utc(2026, 1, 2));
+      await expectLater(
+        RuntimeDiagnostics.traceUploadRun(progress, 'manual', () async {
+          await RuntimeDiagnostics.uploadStep(
+            UploadStep.sharingCheck,
+            () async => true,
+          );
+          await RuntimeDiagnostics.uploadStep(
+            UploadStep.workerAuthority,
+            () async => throw const AuthFenceWait('db_unverified'),
+          );
+        }),
+        throwsA(isA<AuthFenceWait>()),
+      );
+      final end = record(
+        lines.lastWhere(
+          (line) =>
+              line.contains('"event":"uploadRun"') &&
+              line.contains('"stage":"ended"'),
+        ),
+      );
+      expect(end['outcome'], 'exception');
+      expect(end['reason'], 'auth_fence_wait');
+      expect(end['failed_step'], 'workerAuthority');
+      expect(end['failed_step'], isNot('sharingCheck'));
+    },
+  );
+
   group('Q8 storage wait diagnostics', () {
     test('a storage wait keeps the original failure, cause and back-off', () {
       const wait = V3StorageWait(

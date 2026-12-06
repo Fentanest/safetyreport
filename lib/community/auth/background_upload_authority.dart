@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../services/community_auth_service.dart';
 import '../../services/file_storage.dart';
 import '../community_store.dart';
 import '../creation_identity_reader.dart';
+import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/access_evidence.dart';
 import '../gate/gate_state.dart';
 import '../gate/status_verification.dart';
@@ -167,16 +170,43 @@ final class BackgroundUploadAuthority {
   final CommunityAuthService auth;
   Future<AuthBusinessUnitProvider>? _installing;
 
+  /// Success outcomes are reported once; a refusal is always reported. The
+  /// verifier calls [_read] again for every unit, so repeated successful
+  /// reads must not turn a healthy upload into a logcat loop.
+  int _creationReports = 0;
+
+  /// The opened-file identity is compared on the first read only. Later reads
+  /// pin the current identity in the returned scope, so a replacement during
+  /// the run is a scope change (not a second opened-file comparison).
+  bool _openedIdentityChecked = false;
+
   Future<T> run<T>(Future<T> Function() body) =>
       AuthControlSharing.withWorkerSharing(
         service: sharing,
         mayQueryServer: sharing.mayQueryServer,
         isSharingActive: sharing.isSharingActive,
         body: () async {
-          final units = await (_installing ??= _prepare());
+          final units = await (_installing ??= RuntimeDiagnostics.uploadStep(
+            UploadStep.workerAuthority,
+            _prepare,
+          ));
           return AuthCommitFenceBindings.withWorkerUnits(units, body);
         },
       );
+
+  void _creationReport(String code, {required bool ok}) {
+    if (ok) {
+      if (_creationReports++ > 0) return;
+    } else {
+      _creationReports++;
+    }
+    RuntimeDiagnostics.emit(
+      RuntimeDiagEvent.authPreparation,
+      ok ? RuntimeDiagStage.result : RuntimeDiagStage.error,
+      phase: 'worker_creation',
+      code: code,
+    );
+  }
 
   Future<AuthBusinessUnitProvider> _prepare() async {
     final initial = await _read();
@@ -261,13 +291,56 @@ final class BackgroundUploadAuthority {
         (journal != null && journal.phase != PublicationPhase.published)) {
       throw const AuthFenceWait('db_unverified');
     }
+    // The open store's file and the file behind `target.path` must be the same
+    // inode before creation metadata is trusted. A read failure is not a
+    // silent "absent": it is a closed refusal.
+    final String currentIdentity;
+    try {
+      currentIdentity = await DatabaseFiles.identity(File(target.path));
+    } catch (_) {
+      _creationReport('creation_file_identity_unavailable', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    final opened = store.openedFileIdentity;
+    if (!_openedIdentityChecked) {
+      _openedIdentityChecked = true;
+      if (opened != null && currentIdentity != opened) {
+        _creationReport('creation_file_identity_mismatch', ok: false);
+        throw const AuthFenceWait('db_unverified');
+      }
+    }
     final creation = await FileCreationIdentityReader(
       logicalStore: target.path,
       scopeRoot: store.creationScopeRoot,
     ).readCurrent();
-    if (creation is! CreationIdentityPresent ||
-        creation.dbUuid != binding.database) {
-      throw const AuthFenceWait('db_unverified');
+    final Object creationScope;
+    switch (creation) {
+      case CreationIdentityPresent():
+        if (creation.dbUuid != binding.database) {
+          _creationReport('creation_db_mismatch', ok: false);
+          throw const AuthFenceWait('db_unverified');
+        }
+        _creationReport('creation_present', ok: true);
+        creationScope = (
+          'present',
+          creation.creationOperationId,
+          currentIdentity,
+        );
+      case CreationIdentityMalformed(:final reason):
+        _creationReport(
+          _creationMalformedReasons.contains(reason)
+              ? reason
+              : 'creation_malformed',
+          ok: false,
+        );
+        throw const AuthFenceWait('db_unverified');
+      case CreationIdentityUnreadable():
+        _creationReport('creation_unreadable', ok: false);
+        throw const AuthFenceWait('db_unverified');
+      case CreationIdentityAbsent():
+        await _verifyR1Absent(target.path, currentIdentity);
+        _creationReport('creation_absent', ok: true);
+        creationScope = ('r1_absent', currentIdentity);
     }
     final status = await BackgroundUploadStatus.read(evidence, clock());
     if (status == null ||
@@ -288,7 +361,7 @@ final class BackgroundUploadAuthority {
       database: binding.database,
       admission: admission,
       scope: (
-        creation.creationOperationId,
+        creationScope,
         target.family,
         binding.identity,
         writer.digest,
@@ -300,5 +373,64 @@ final class BackgroundUploadAuthority {
       ),
       status: status,
     );
+  }
+
+  /// Refusal reasons the OWNER reader already produces as a closed value.
+  static const _creationMalformedReasons = {
+    'creation_malformed',
+    'creation_foreign',
+    'creation_receipt_absent',
+    'creation_receipt_malformed',
+    'creation_receipt_legacy',
+    'creation_binding_mismatch',
+  };
+
+  /// R1 ExistingVerified: a pre-receipt file with no creation record may still
+  /// upload, but only after the SQL receipt and the file itself prove that no
+  /// later (record-backed) generation lost its external record.
+  Future<void> _verifyR1Absent(
+    String targetPath,
+    String currentIdentity,
+  ) async {
+    final List<Map<String, Object?>> rows;
+    try {
+      rows = await store.db.query(
+        'meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: ['creation_receipt'],
+      );
+    } catch (_) {
+      _creationReport('creation_unreadable', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    final String after;
+    try {
+      after = await DatabaseFiles.identity(File(targetPath));
+    } catch (_) {
+      _creationReport('creation_file_identity_mismatch', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    if (after != currentIdentity) {
+      _creationReport('creation_file_identity_mismatch', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    if (rows.length > 1) {
+      _creationReport('creation_receipt_malformed', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    if (rows.isEmpty) return;
+    final raw = rows.single['value'];
+    final receipt = raw is String ? CommunityCreationReceipt.parse(raw) : null;
+    if (receipt == null) {
+      _creationReport('creation_receipt_malformed', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
+    // A v2 receipt belongs to a record-backed generation. Absent record
+    // therefore means the external record was lost or tampered with.
+    if (receipt.creationOperationId != null) {
+      _creationReport('creation_receipt_v2_without_record', ok: false);
+      throw const AuthFenceWait('db_unverified');
+    }
   }
 }

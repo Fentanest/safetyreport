@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,8 @@ import 'package:safetyreport/community/auth/bootstrap_first_bind.dart'
     show CreationIdentityPresent;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/gate_state.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
@@ -69,6 +72,7 @@ void main() {
   late SharingStatusService sharing;
   late BackgroundUploadAuthority authority;
   late String dbUuid;
+  late List<String> logs;
 
   Future<void> confirm() async {
     final binding = await AccessBinding.current(
@@ -102,6 +106,9 @@ void main() {
     fixture = FenceFixture();
     await fixture.open(seed: false);
     store = fixture.store;
+    logs = [];
+    RuntimeDiagnostics.sink = logs.add;
+    addTearDown(() => RuntimeDiagnostics.sink = null);
     addTearDown(() async {
       SharingScope.resetForTest();
       CommunityAuthService.instance = previousAuth;
@@ -174,6 +181,218 @@ void main() {
           },
     );
   });
+
+  Future<File> creationRecordFile() async {
+    final canonical = await CreationScopeRecord.canonicalize(store.path);
+    return CreationScopeRecord.fileFor(
+      canonical,
+      scopeRoot: store.creationScopeRoot,
+    );
+  }
+
+  Future<void> removeCreationRecord() async {
+    final file = await creationRecordFile();
+    if (await file.exists()) await file.delete();
+  }
+
+  Future<String> readCreationRecord() async =>
+      (await creationRecordFile()).readAsString();
+
+  Future<void> writeCreationRecord(String raw) async =>
+      (await creationRecordFile()).writeAsString(raw);
+
+  Map<String, Object?> decodeRecord(String raw) =>
+      (jsonDecode(raw) as Map).cast<String, Object?>();
+
+  /// Replace the file at [store.path] with a same-content copy that has a new
+  /// inode, leaving the already-open handle on the old inode.
+  Future<void> replaceDatabaseFile() async {
+    final original = File(store.path);
+    final backup = File('${store.path}.identity-backup');
+    await original.rename(backup.path);
+    await backup.copy(original.path);
+  }
+
+  Future<void> rejectCreation(String expectedCode) async {
+    logs.clear();
+    await expectLater(
+      authority.run(() async => 'must not enter'),
+      throwsA(waitCode('db_unverified')),
+    );
+    expect(
+      logs.where(
+        (line) =>
+            line.contains('"event":"authPreparation"') &&
+            line.contains('"phase":"worker_creation"') &&
+            line.contains('"code":"$expectedCode"'),
+      ),
+      hasLength(1),
+      reason: logs.join('\n'),
+    );
+  }
+
+  test(
+    'R1 legacy file without a creation record or receipt prepares units',
+    () async {
+      await removeCreationRecord();
+      await store.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['creation_receipt'],
+      );
+      logs.clear();
+      expect(await authority.run(() async => 'entered'), 'entered');
+      expect(
+        logs.where(
+          (line) =>
+              line.contains('"event":"authPreparation"') &&
+              line.contains('"phase":"worker_creation"') &&
+              line.contains('"code":"creation_absent"'),
+        ),
+        hasLength(1),
+      );
+    },
+  );
+
+  test('R1 legacy file with a v1 receipt prepares units', () async {
+    await removeCreationRecord();
+    await store.setMeta(
+      'creation_receipt',
+      jsonEncode({
+        'v': 1,
+        'creator': 'legacy-creator',
+        'operation': 'legacy-operation',
+        'created_at': '2024-01-02T03:04:05.000Z',
+      }),
+    );
+    logs.clear();
+    expect(await authority.run(() async => 'entered'), 'entered');
+    expect(
+      logs.where(
+        (line) =>
+            line.contains('"event":"authPreparation"') &&
+            line.contains('"code":"creation_absent"'),
+      ),
+      hasLength(1),
+    );
+  });
+
+  test('R1 rejected when a v2 receipt lost its creation record', () async {
+    await removeCreationRecord();
+    await rejectCreation('creation_receipt_v2_without_record');
+  });
+
+  test('R1 rejected for a malformed receipt', () async {
+    await removeCreationRecord();
+    await store.setMeta('creation_receipt', '{not-json');
+    await rejectCreation('creation_receipt_malformed');
+  });
+
+  test('a refused preparation is attributed to workerAuthority', () async {
+    await removeCreationRecord();
+    await store.setMeta('creation_receipt', '{not-json');
+    logs.clear();
+    final progress = UploadProgress(now: () => now);
+    await expectLater(
+      RuntimeDiagnostics.traceUploadRun(
+        progress,
+        'manual',
+        () => authority.run(() async => 'must not enter'),
+      ),
+      throwsA(isA<AuthFenceWait>()),
+    );
+    final end = logs.lastWhere(
+      (line) =>
+          line.contains('"event":"uploadRun"') &&
+          line.contains('"stage":"ended"'),
+    );
+    final record = (jsonDecode(end.substring('SR_U2 '.length)) as Map)
+        .cast<String, Object?>();
+    expect(record['failed_step'], 'workerAuthority');
+    expect(record['failed_step'], isNot('sharingCheck'));
+  });
+
+  for (final (name, mutate) in <(String, Future<void> Function())>[
+    ('malformed', () async => writeCreationRecord('garbage')),
+    (
+      'foreign',
+      () async {
+        final decoded = decodeRecord(await readCreationRecord());
+        decoded['logicalStore'] = '/other/community.db';
+        await writeCreationRecord(jsonEncode(decoded));
+      },
+    ),
+    (
+      'receipt_absent',
+      () async {
+        await store.db.delete(
+          'meta',
+          where: 'key = ?',
+          whereArgs: ['creation_receipt'],
+        );
+      },
+    ),
+  ]) {
+    test('R1 rejected when the creation record is $name', () async {
+      await mutate();
+      logs.clear();
+      await expectLater(
+        authority.run(() async => 'must not enter'),
+        throwsA(waitCode('db_unverified')),
+      );
+    });
+  }
+
+  test('R1 rejected when the present record names another DB', () async {
+    final other = '40000000-0000-4000-8000-000000000009';
+    final decoded = decodeRecord(await readCreationRecord());
+    decoded['dbUuid'] = other;
+    await writeCreationRecord(jsonEncode(decoded));
+    final receipt = (jsonDecode((await store.meta('creation_receipt'))!) as Map)
+        .cast<String, Object?>();
+    receipt['dbUuid'] = other;
+    await store.setMeta('creation_receipt', jsonEncode(receipt));
+    await rejectCreation('creation_db_mismatch');
+  });
+
+  test('a swapped database file is refused before any work', () async {
+    await removeCreationRecord();
+    await store.db.delete(
+      'meta',
+      where: 'key = ?',
+      whereArgs: ['creation_receipt'],
+    );
+    await replaceDatabaseFile();
+    await rejectCreation('creation_file_identity_mismatch');
+  });
+
+  test(
+    'a database file swapped during the run is refused as a scope change',
+    () async {
+      await removeCreationRecord();
+      await store.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['creation_receipt'],
+      );
+      final swapping = BackgroundUploadAuthority(
+        store: store,
+        prefs: prefs,
+        sharing: sharing,
+        clock: () => now,
+        prepareUnits:
+            ({required store, required dbUuid, required verifyCurrent}) async {
+              await replaceDatabaseFile();
+              await verifyCurrent();
+              return _Units(verifyCurrent, fixture.native);
+            },
+      );
+      await expectLater(
+        swapping.run(() async => 'must not enter'),
+        throwsA(waitCode('scope_changed')),
+      );
+    },
+  );
 
   test(
     'new same-scope success keeps upload freshness with and without a unit',

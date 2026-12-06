@@ -59,6 +59,7 @@ import 'package:safetyreport/community/v3/wire.dart' show v3HashForRequest;
 import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/community_store.dart'
     show CommunityStore, CommunityCreationReceipt, isoUtc;
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/community_assembly.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import '../../support/auth_product_restart_fixture.dart';
@@ -3252,6 +3253,8 @@ void main() {
   for (final (cold, writerChanged, hold) in [
     (false, false, null),
     (true, false, null),
+    (false, false, 'R1'),
+    (true, false, 'R1'),
     (false, true, null),
     (true, false, 'reset pending'),
     (true, false, 'different D'),
@@ -3270,6 +3273,24 @@ void main() {
         )!.dbUuid!;
         await f.store.setMeta('db_incarnation', dbUuid);
         await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
+        // R1: a pre-4.9 file has neither the external creation record nor a
+        // receipt. The same bound database must still supply its worker units.
+        if (hold == 'R1') {
+          final canonical = await CreationScopeRecord.canonicalize(
+            f.store.path,
+          );
+          final record = await CreationScopeRecord.fileFor(
+            canonical,
+            scopeRoot: f.store.creationScopeRoot,
+          );
+          if (await record.exists()) await record.delete();
+          await f.store.db.delete(
+            'meta',
+            where: 'key = ?',
+            whereArgs: ['creation_receipt'],
+          );
+        }
+        final refusal = hold != null && hold != 'R1';
         f.context.addAll({
           'dataset_key': datasetKeyForOfficialId(official),
           'policy_version': '2026-09-28.1',
@@ -3368,7 +3389,7 @@ void main() {
         final observation = CampaignControlClient(
           native.invoke, newRequestId: controlV2NewNonce, broker: OwnershipBroker(),
         );
-        if (hold != null) {
+        if (refusal) {
           final initial = await observation.status();
           expect(initial.code, 'Recovering');
           expect(initial.data['boundDbUuid'], boundD);
@@ -3507,9 +3528,9 @@ void main() {
         expect(account.statusCalls, 2);
         expect(AuthCommitFenceBindings.businessUnits, isNull);
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
-        expect(protectedCalls, hold == null ? 1 : 0);
-        expect(f.server.sent, hasLength(hold != null || writerChanged ? 0 : 1));
-        if (hold == null && !writerChanged) {
+        expect(protectedCalls, refusal ? 0 : 1);
+        expect(f.server.sent, hasLength(refusal || writerChanged ? 0 : 1));
+        if (!refusal && !writerChanged) {
           final event = (f.server.sent.single['events'] as List).single as Map;
           final receipts = await f.store.db.query(
             'v3_client_state', where: 'key=?', whereArgs: ["receipt:${event['event_id']}"],
@@ -3518,12 +3539,19 @@ void main() {
           expect((jsonDecode(receipts.single['value'] as String) as Map)['_validated'], isTrue);
           expect(await f.store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
         }
-        if (hold != null || writerChanged) expect(reservations, isNotEmpty);
+        if (refusal || writerChanged) expect(reservations, isNotEmpty);
         expect(account.requests.every((request) => !request.body.contains('"action":"connections"')), isTrue);
-        expect(stagedDuringWorker('beginBootstrap'),
-          cold && (hold == null || hold == 'D changed at verification') ? 1 : 0);
-        expect(stagedDuringWorker('bootstrapDbVerified'), cold && hold == null ? 1 : 0);
-        if (hold != null) {
+        expect(
+          stagedDuringWorker('beginBootstrap'),
+          cold && (hold == null || hold == 'R1' || hold == 'D changed at verification')
+              ? 1
+              : 0,
+        );
+        expect(
+          stagedDuringWorker('bootstrapDbVerified'),
+          cold && (hold == null || hold == 'R1') ? 1 : 0,
+        );
+        if (refusal) {
           expect(ran, isFalse);
           expect(await f.store.db.query('source_journal'), journalBefore);
           expect(await f.store.db.query('v3_source_queue'), queueBefore);

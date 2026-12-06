@@ -181,6 +181,7 @@ class CommunityStore {
     this.db,
     this.path, {
     this.creationScopeRoot,
+    this.openedFileIdentity,
     LeaseLiveness? liveness,
   }) : _liveness = liveness ?? LeaseLiveness.system;
 
@@ -200,6 +201,14 @@ class CommunityStore {
   /// platform's confirmed root, null here). The first bind reads this store's creation record under the same
   /// root (D253).
   final String? creationScopeRoot;
+
+  /// The DB file identity observed when this store was opened. It is the
+  /// coordinated platform's file identity (Android/Darwin) or, on a
+  /// non-coordinated host such as the Linux test VM, the identity of the real
+  /// file behind [path]. Null for in-memory stores or when the identity could
+  /// not be read. Workers compare it with the current file identity so a file
+  /// swapped under an open store is visible before any work starts.
+  final String? openedFileIdentity;
   static final Map<String, Future<CommunityStore>> _open = {};
   static final Map<String, _CommunityConnection> _connections = {};
   static final Map<String, Completer<void>> _exchanges = {};
@@ -353,7 +362,13 @@ class CommunityStore {
           scopeRoot: scopeRoot,
         );
         if (Platform.isIOS || !DatabaseStorage.platform.coordinated) {
-          return store;
+          final identity = await _openFileIdentity(resolved);
+          return CommunityStore._(
+            db,
+            resolved,
+            creationScopeRoot: scopeRoot,
+            openedFileIdentity: identity,
+          );
         }
         final identity = await DatabaseFiles.identity(File(resolved));
         final connection = _connections[resolved] = _CommunityConnection(
@@ -372,6 +387,7 @@ class CommunityStore {
           connection,
           resolved,
           creationScopeRoot: scopeRoot,
+          openedFileIdentity: identity,
         );
       } catch (_) {
         await db.close();
@@ -383,6 +399,19 @@ class CommunityStore {
     } catch (_) {
       if (identical(_open[resolved], pending)) _open.remove(resolved);
       rethrow;
+    }
+  }
+
+  /// Capture the identity of a real file behind [resolved] on a host whose
+  /// storage platform is not coordinated (Linux tests). In-memory names have
+  /// no file and stay null. A read failure is not fatal here: the worker's own
+  /// strict read reports the closed diagnostic at work time.
+  static Future<String?> _openFileIdentity(String resolved) async {
+    if (!File(resolved).existsSync()) return null;
+    try {
+      return await DatabaseFiles.identity(File(resolved));
+    } catch (_) {
+      return null;
     }
   }
 
