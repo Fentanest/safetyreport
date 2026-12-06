@@ -134,8 +134,8 @@ void main() {
   }
 
   Future<({String journalId, String eventId, String itemId})>
-  sendLikeOldRelease() async {
-    final id = await capture('first\nsecond');
+  sendLikeOldRelease({String text = 'first\nsecond'}) async {
+    final id = await capture(text);
     final drain = await f.collect();
     final item = drain.observations.single.itemId;
     final result = await f.send(drain, journalEvidence: (_) async => null);
@@ -149,6 +149,32 @@ void main() {
     await f.state.write(linkKey, link);
     return (journalId: id, eventId: event, itemId: item);
   }
+
+  test(
+    'a closed old item without control characters links its original receipt',
+    () async {
+      // D541: the old-release check must no longer depend on control characters
+      // in the stored supplement. A plain answer links exactly like an escaped one.
+      final old = await sendLikeOldRelease(text: 'plain old answer');
+      final original = await journal(old.journalId);
+      final wake = await normalJournalNextDue(
+        db: f.store.db,
+        scope: f.scope,
+        context: f.context,
+        now: f.now,
+      );
+      expect(wake?.millisecondsSinceEpoch, f.now.millisecondsSinceEpoch);
+      expect((await f.collect()).inputs, isEmpty);
+      expect(f.server.sent, hasLength(1));
+      final status = await backlog();
+      expect((status.completed, status.pending), (1, 0));
+      expect(
+        await f.state.read(f.bridge.completionKey(f.id(1))),
+        containsPair('origin_event_id', old.eventId),
+      );
+      expect(await journal(old.journalId), original);
+    },
+  );
 
   test(
     'a closed old item links its original receipt without replay or rewriting evidence',

@@ -1,0 +1,108 @@
+/// D540/D541 shared retry policy.
+///
+/// The normal due wake-up, the upload backlog counting and the bridge failure
+/// writer must all agree on what a stored `capture_retry` reason means. Keep
+/// the classification, the recapture trigger and the pending trigger set in
+/// this one place so a future SQL change cannot drift from the writer.
+library;
+
+/// A retained capture retry reason is either a temporary wait, an automatic
+/// recapture candidate, or a permanent non-send.
+enum CaptureRetryClass { transient, recapturable, permanent }
+
+/// Trigger used when the current personal data is captured again without
+/// writing the personal database. It never produces a `pending` save.
+const supplementRecaptureTrigger = 'supplement_recapture';
+
+/// Upper bound of automatic recapture attempts before a row becomes a
+/// permanent `cannotSend` obligation.
+const maxRecaptureAttempts = 5;
+
+/// Personal-save states that are still recoverable by the normal link/replay
+/// path. Kept as the single SQL source for `normal_due` and the bridge.
+const recoverablePendingTriggers = <String>{
+  'realtime',
+  'rebuild',
+  'sync',
+  'reparse',
+};
+
+/// Quote values for a literal SQL `IN` list. The accepted values are internal
+/// fixed identifiers, never user text, but a doubling quote keeps this helper
+/// safe if a later caller passes a new token.
+String sqlStringList(Iterable<String> values) =>
+    values.map((value) => "'${value.replaceAll("'", "''")}'").join(',');
+
+/// SQL literal list for [recoverablePendingTriggers].
+String get recoverablePendingTriggersSql =>
+    sqlStringList(recoverablePendingTriggers);
+
+/// Retry reasons that only wait for the next scheduled try. They keep
+/// `next_retry_ms` backoff and stay in the `pending` count.
+const transientCaptureRetryReasons = <String>{
+  'unavailable',
+  'personal_raw_unavailable',
+  'original_ack_unconfirmed',
+  'raw_hash_changed_refetch',
+};
+
+/// Retry reasons that can be solved by recapturing the current personal data.
+/// They are only recapturable while the journal row is not compact.
+const recapturableCaptureRetryReasons = <String>{
+  'raw_observation_mismatch',
+  'personal_snapshot_changed',
+};
+
+/// Retry reasons that cannot be sent any more. They are excluded from `due`
+/// and counted as `cannotSend`, never as `pending`.
+const permanentCaptureRetryReasons = <String>{
+  'personal_raw_missing',
+  'personal_raw_corrupt',
+  'personal_raw_unsupported',
+  'missing',
+  'corrupt',
+  'unsupported',
+  'compact_personal_lineage_unproven',
+  'journal_raw_format_unrecognized',
+  'legacy_ack_quarantined',
+  'ownership_excluded',
+  'ineligible_current_status',
+  'recapture_failed_cap',
+};
+
+/// Classify one stored reason. An unknown reason is treated as a temporary
+/// wait so an unrecognised new value cannot silently drop an obligation. The
+/// permanent list and a compact recapturable reason always win.
+CaptureRetryClass captureRetryClass(Object? reason, {bool isCompact = false}) {
+  if (reason is! String || reason.isEmpty) {
+    return CaptureRetryClass.transient;
+  }
+  if (permanentCaptureRetryReasons.contains(reason)) {
+    return CaptureRetryClass.permanent;
+  }
+  if (recapturableCaptureRetryReasons.contains(reason)) {
+    return isCompact
+        ? CaptureRetryClass.permanent
+        : CaptureRetryClass.recapturable;
+  }
+  if (transientCaptureRetryReasons.contains(reason)) {
+    return CaptureRetryClass.transient;
+  }
+  return CaptureRetryClass.transient;
+}
+
+/// Whether the reason should be excluded from the next-due wake-up.
+bool captureRetryBlocksDue(Object? reason, {bool isCompact = false}) =>
+    captureRetryClass(reason, isCompact: isCompact) ==
+    CaptureRetryClass.permanent;
+
+/// Exponential recapture backoff: 15 minutes for the first attempt, doubling
+/// each time, capped at one day.
+Duration recaptureBackoff(int attempt) {
+  final steps = attempt < 1 ? 1 : attempt;
+  const base = Duration(minutes: 15);
+  const cap = Duration(days: 1);
+  final multiplier = 1 << (steps - 1).clamp(0, 16);
+  final delay = base * multiplier;
+  return delay > cap ? cap : delay;
+}

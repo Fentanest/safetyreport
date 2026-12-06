@@ -11,6 +11,7 @@ import '../sharing/sharing_status.dart';
 import '../upload/share_upload_service.dart';
 import '../upload/upload_policy.dart' show isReceiptUuid;
 import 'client.dart';
+import 'capture_retry_policy.dart';
 import 'normal_observation.dart';
 import 'normal_due.dart';
 import 'metadata.dart';
@@ -373,7 +374,7 @@ class NormalCaptureBridge {
     }
     final at = now ?? DateTime.now();
     await recoverPending(now: at);
-    var linked = await _recoverClosedHashAliases(at);
+    var linked = await _recoverClosedUnlinkedLinks(at);
     linked += await recoverCompletionAliases();
     for (var page = 0; page < pageBudget; page++) {
       final rows = await candidates(nowMs: at.millisecondsSinceEpoch);
@@ -548,7 +549,12 @@ class NormalCaptureBridge {
   /// Older releases delivered the wire event without its journal witness.
   /// Reuse only matching frozen evidence. A failed match gets a new queue item
   /// from the exact still-saved personal bytes, never a rewritten old receipt.
-  Future<int> _recoverClosedHashAliases(DateTime at) async {
+  ///
+  /// Verification order is fixed. The nine-fold frozen evidence chain is
+  /// checked first, so a row that is already complete finishes with zero
+  /// network even when the personal copy changed afterwards. Only a failed
+  /// chain compares the personal snapshot and re-queues the current bytes.
+  Future<int> _recoverClosedUnlinkedLinks(DateTime at) async {
     final rows = await queue.db.rawQuery(
       '''SELECT $normalObservationColumns,q.item_id $normalClosedHashCandidates
       AND COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)<=?
@@ -580,7 +586,8 @@ class NormalCaptureBridge {
         final key = '$linkPrefix${latest.eventId}';
         final link = await durable.read(key);
         if (link == null ||
-            link['wire_hash_checked'] != null ||
+            link['unlinked_evidence_checked'] != null ||
+            link['completion_key'] != null ||
             link['queue_item_id'] != row['item_id'] ||
             link['scope'] != normalObligationScope(scope) ||
             link['client_observation_sha256'] != latest.clientObservationSha ||
@@ -600,30 +607,12 @@ class NormalCaptureBridge {
             queued.single['delivery'] != 'delivered') {
           return 0;
         }
-        if (latest.alternateWireSupplementSha == null) {
-          await durable.write(key, {...link, 'wire_hash_checked': true});
-          return 0;
-        }
         if (excludedSourceKeys.contains(v3SourceKey(latest.sourceId))) {
           await _hold(
             durable,
             latest.sourceId,
             latest.eventId,
             'ownership_excluded',
-            at,
-          );
-          return 0;
-        }
-        if (loaded.state != RawSnapshotState.ready ||
-            snapshot == null ||
-            (snapshot['raw'] as Map)['sha256'] != latest.rawSha ||
-            v3Hash(snapshot['supplement']) != latest.wireSupplementSha ||
-            !await _samePersonal(tx, latest)) {
-          await _hold(
-            durable,
-            latest.sourceId,
-            latest.eventId,
-            'personal_snapshot_changed',
             at,
           );
           return 0;
@@ -641,63 +630,86 @@ class NormalCaptureBridge {
           personal: source.db,
         );
         final complete = normalAdoptedCompletion(reference) ? null : reference;
-        final updated = {...link, 'wire_hash_checked': true};
+        final updated = {
+          ...link,
+          'unlinked_evidence_checked': true,
+          'wire_hash_checked': true,
+        };
         if (complete != null) {
           final completion = completionKey(latest.sourceId);
           await durable.write(completion, complete);
           updated['completion_key'] = completion;
-        } else {
-          final superseded = reupload
-              ? null
-              : await normalSupersededEventForObservation(
-                  durable,
-                  scope,
-                  latest,
-                );
-          if (superseded != null) {
-            if (await validatedV3ServerSuperseded(durable, superseded) ==
-                null) {
-              await _hold(
+          await durable.write(key, updated);
+          await durable.remove('$retryPrefix${latest.eventId}');
+          return 1;
+        }
+        // The nine-fold evidence did not match. Only now compare the exact
+        // personal snapshot and re-queue the still-saved bytes for delivery.
+        if (loaded.state != RawSnapshotState.ready ||
+            snapshot == null ||
+            (snapshot['raw'] as Map)['sha256'] != latest.rawSha ||
+            v3Hash(snapshot['supplement']) != latest.wireSupplementSha ||
+            !await _samePersonal(tx, latest)) {
+          await _hold(
+            durable,
+            latest.sourceId,
+            latest.eventId,
+            loaded.state == RawSnapshotState.ready
+                ? 'personal_snapshot_changed'
+                : 'personal_raw_${loaded.state.name}',
+            at,
+          );
+          return 0;
+        }
+        final superseded = reupload
+            ? null
+            : await normalSupersededEventForObservation(
                 durable,
-                latest.sourceId,
-                latest.eventId,
-                'original_ack_unconfirmed',
-                at,
+                scope,
+                latest,
               );
-              return 0;
-            }
-          } else {
-            final oldSettlement = await durable.read(
-              'settlement:${v3Hash(queue.scope)}:${row['item_id']}',
-            );
-            if (!reupload && oldSettlement?['kind'] == 'serverSuperseded') {
-              await _hold(
-                durable,
-                latest.sourceId,
-                latest.eventId,
-                'original_ack_unconfirmed',
-                at,
-              );
-              return 0;
-            }
-            final item = V3SourceItem(
+        if (superseded != null) {
+          if (await validatedV3ServerSuperseded(durable, superseded) == null) {
+            await _hold(
+              durable,
               latest.sourceId,
-              'ready',
-              v3ReadyInput(
-                latest.sourceId,
-                snapshot,
-                DateTime.parse(latest.capturedAt),
-              ),
+              latest.eventId,
+              'original_ack_unconfirmed',
+              at,
             );
-            final retry = await queue.enqueueIn(
-              tx,
-              item,
-              priority: latest.revision,
-              retryDelivered: true,
-            );
-            updated['queue_item_id'] = retry.itemId;
-            updated.remove('completion_key');
+            return 0;
           }
+        } else {
+          final oldSettlement = await durable.read(
+            'settlement:${v3Hash(queue.scope)}:${row['item_id']}',
+          );
+          if (!reupload && oldSettlement?['kind'] == 'serverSuperseded') {
+            await _hold(
+              durable,
+              latest.sourceId,
+              latest.eventId,
+              'original_ack_unconfirmed',
+              at,
+            );
+            return 0;
+          }
+          final item = V3SourceItem(
+            latest.sourceId,
+            'ready',
+            v3ReadyInput(
+              latest.sourceId,
+              snapshot,
+              DateTime.parse(latest.capturedAt),
+            ),
+          );
+          final retry = await queue.enqueueIn(
+            tx,
+            item,
+            priority: latest.revision,
+            retryDelivered: true,
+          );
+          updated['queue_item_id'] = retry.itemId;
+          updated.remove('completion_key');
         }
         await durable.write(key, updated);
         await durable.remove('$retryPrefix${latest.eventId}');
@@ -714,7 +726,7 @@ class NormalCaptureBridge {
     final rows = await queue.db.rawQuery('''SELECT $normalObservationColumns
       FROM source_journal j WHERE $normalJournalScope
       AND j.personal_save_state='pending'
-      AND j.capture_trigger IN ('realtime','rebuild','sync','reparse')
+      AND j.capture_trigger IN ($recoverablePendingTriggersSql)
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
         newer.local_dataset_id=j.local_dataset_id AND newer.source_report_id=j.source_report_id
@@ -759,6 +771,62 @@ class NormalCaptureBridge {
       return fixed;
     });
   }
+
+  /// Part 2A recapture outcome writer. It only touches the existing
+  /// `capture_retry:*` JSON so `v3_client_state` keeps its frozen key set.
+  /// The required fields (`journal_event_id`, `source_id`, `retries`,
+  /// `next_retry_ms`, `reason`) are preserved; the recapture attempt details
+  /// are added as optional fields inside the same JSON object.
+  Future<bool> recordRecaptureOutcome(
+    String sourceId,
+    String eventId,
+    String reason,
+    DateTime at, {
+    int? recaptureAttempts,
+    String? lastError,
+    DateTime? nextRetryAt,
+    bool onlyIfStillLatest = true,
+  }) => _write<bool>((tx) async {
+    if (onlyIfStillLatest) {
+      final latest = await tx.rawQuery(
+        'SELECT j.event_id FROM source_journal j WHERE $normalJournalScope '
+        'AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
+        [...normalJournalArgs(scope), sourceId],
+      );
+      if (latest.isEmpty || latest.single['event_id'] != eventId) {
+        return false;
+      }
+    }
+    final durable = stateIn(tx);
+    final key = '$retryPrefix$eventId';
+    final prior = await durable.read(key);
+    final priorAttempts = prior?['recapture_attempts'];
+    final attempts = recaptureAttempts ??
+        (priorAttempts is int ? priorAttempts : 0);
+    final priorRetries = prior?['retries'];
+    final retries = priorRetries is int && priorRetries >= 1
+        ? priorRetries
+        : 1;
+    final priorNext = prior?['next_retry_ms'];
+    final nextMs =
+        nextRetryAt?.millisecondsSinceEpoch ??
+        (priorNext is int ? priorNext : null) ??
+        at
+            .add(recaptureBackoff(attempts < 1 ? 1 : attempts))
+            .millisecondsSinceEpoch;
+    await durable.write(key, {
+      'source_id': sourceId,
+      'journal_event_id': eventId,
+      'retries': retries,
+      'reason': reason,
+      'next_retry_ms': nextMs,
+      'recapture_attempts': ?recaptureAttempts,
+      if (recaptureAttempts != null)
+        'recapture_last_attempt_ms': at.millisecondsSinceEpoch,
+      'recapture_last_error': ?lastError,
+    });
+    return true;
+  });
 
   Future<void> _hold(
     SqlV3State durable,

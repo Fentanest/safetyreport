@@ -53,7 +53,6 @@ String? unlinkedNormalQueueScope(
   ShareUploadScope scope,
   NormalObservation observation,
 ) {
-  if (observation.alternateWireSupplementSha == null) return null;
   try {
     return v3NormalQueueScope(
       namespace: scope.projectNamespace,
@@ -877,7 +876,6 @@ Future<NormalStorageStatus?> _normalStorageStatus({
       witness != null &&
       witness['journal_event_id'] == null &&
       witness['journal_revision'] == null;
-  if (unlinked && observation.alternateWireSupplementSha == null) return null;
   final journalId = unlinked
       ? observation.eventId
       : witness?['journal_event_id'];

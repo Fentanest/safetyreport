@@ -3,14 +3,17 @@ import 'package:sqflite/sqflite.dart';
 
 import '../upload/share_upload_service.dart';
 import '../../services/local_db_service.dart';
+import 'capture_retry_policy.dart';
 import 'normal_personal_commit.dart';
 import 'normal_observation.dart';
 import 'persistence.dart';
 import 'source_queue.dart';
 import 'ownership_pending.dart';
 
-/// Only old delivered links with a stored control-character supplement need
-/// this check. The write path revalidates the journal and original settlement.
+/// Older releases delivered the wire event without a journal witness. A link
+/// is a closed-link candidate until the nine-fold evidence check records
+/// `unlinked_evidence_checked`, independent of any control character in the
+/// stored supplement. The write path revalidates the journal and settlement.
 const normalClosedHashCandidates =
     '''
 FROM source_journal j
@@ -24,10 +27,10 @@ LEFT JOIN v3_client_state r ON r.scope=l.scope AND r.key=?||j.event_id
 WHERE $normalJournalScope
 AND j.personal_save_state='saved' AND j.blocked_reason IS NULL
 AND q.source_id=j.source_report_id AND q.source_state='ready' AND q.delivery='delivered'
-AND json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.wire_hash_checked') IS NULL
+AND json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.unlinked_evidence_checked') IS NULL
+AND json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.completion_key') IS NULL
 AND json_extract(CASE WHEN json_valid(w.value) THEN w.value END,'\$.journal_event_id') IS NULL
 AND json_extract(CASE WHEN json_valid(w.value) THEN w.value END,'\$.journal_revision') IS NULL
-AND ($normalJournalContainsControls)
 AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE
   newer.project_namespace=j.project_namespace AND newer.local_dataset_id=j.local_dataset_id
   AND newer.dataset_key=j.dataset_key AND newer.contributor_fingerprint=j.contributor_fingerprint
@@ -73,7 +76,7 @@ Future<DateTime?> normalJournalNextDue({
   final journal = await db.rawQuery(
     '''SELECT MIN(${hasState ? "COALESCE(json_extract(r.value,'\$.next_retry_ms'),0)" : '0'}) due
     FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
-    WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ('realtime','rebuild','sync','reparse')))
+    WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ($recoverablePendingTriggersSql)))
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.project_namespace=j.project_namespace
         AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key

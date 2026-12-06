@@ -363,16 +363,30 @@ class V3Upload {
       if (headId is String && await v3IsInactive(state, headId)) {
         throw StateError('quarantined');
       }
-      // head 재사용 때 floor 복구 (P2-A): head durable 저장 뒤 floor write가
-      // 중간에 실패한 상태(DB reopen 등)에서도 단조성을 복구한다.
-      // 같은 바이트 멱등 재전송은 복구 후 같은 event를 돌려준다.
-      final headRevReuse = (h['revision'] as int?) ?? 0;
-      if (headRevReuse > sharedMax) {
-        await state.write('rev:${rawEvent['source_report_id']}', {
-          'max': headRevReuse,
-        });
+      // An old unlinked head (delivered before its journal witness existed)
+      // must not be reused for a re-queued observation: reusing it would keep
+      // `journal_event_id` null on the new delivery and loop forever. Fall
+      // through to a fresh witnessed event at floor + 1 instead.
+      var unlinkedHead = false;
+      if (headNamespace.isEmpty && evidence != null && headId is String) {
+        final witness = await state.read('observation:$headId');
+        unlinkedHead =
+            witness == null ||
+            witness['journal_event_id'] == null ||
+            witness['journal_revision'] == null;
       }
-      return (h['event'] as Map).cast<String, Object?>();
+      if (!unlinkedHead) {
+        // head 재사용 때 floor 복구 (P2-A): head durable 저장 뒤 floor write가
+        // 중간에 실패한 상태(DB reopen 등)에서도 단조성을 복구한다.
+        // 같은 바이트 멱등 재전송은 복구 후 같은 event를 돌려준다.
+        final headRevReuse = (h['revision'] as int?) ?? 0;
+        if (headRevReuse > sharedMax) {
+          await state.write('rev:${rawEvent['source_report_id']}', {
+            'max': headRevReuse,
+          });
+        }
+        return (h['event'] as Map).cast<String, Object?>();
+      }
     }
     if (head != null && revisionOverride != null) {
       // 기존 head와 다른 revision·content: 덮어쓰지 않는다.
