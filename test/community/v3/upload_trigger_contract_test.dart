@@ -68,6 +68,7 @@ void main() {
       reasons,
       containsAll([
         'fine_estimate_resend',
+        'supplement_recapture',
         'rebuild:run-123-0',
         'raw_backfill',
       ]),
@@ -83,6 +84,7 @@ void main() {
       );
     }
     expect(envelope('fine_estimate_resend')['trigger'], 'recovery');
+    expect(envelope('supplement_recapture')['trigger'], 'recovery');
     expect(envelope('rebuild:run-123-0')['trigger'], 'rebuild');
   });
 
@@ -97,6 +99,7 @@ void main() {
       final wakeReasons = <String>[
         ...allowed,
         'fine_estimate_resend',
+        'supplement_recapture',
         'rebuild:$runId',
       ];
       for (final reason in wakeReasons) {
@@ -119,6 +122,7 @@ void main() {
       );
       for (final entry in {
         'fine_estimate_resend': 'recovery',
+        'supplement_recapture': 'recovery',
         'rebuild:$runId': 'rebuild',
         'raw_backfill': 'raw_backfill',
       }.entries) {

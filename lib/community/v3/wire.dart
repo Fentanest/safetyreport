@@ -56,7 +56,11 @@ final class InvalidV3UploadTrigger extends FormatException {
 /// Internal wake reasons that older apps could sign, but the server has never
 /// accepted as an envelope trigger.
 String? v3InternalWakeTrigger(Object? reason) {
-  if (reason == 'fine_estimate_resend') return 'recovery';
+  // Supplement recapture is the same internal recovery wake as a fine
+  // estimate resend; both use the server contract's `recovery` trigger.
+  if (reason == 'fine_estimate_resend' || reason == 'supplement_recapture') {
+    return 'recovery';
+  }
   if (reason is String &&
       reason.startsWith('rebuild:') &&
       reason.length > 'rebuild:'.length) {

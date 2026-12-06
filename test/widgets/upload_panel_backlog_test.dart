@@ -287,7 +287,7 @@ void main() {
     });
 
     test(
-      'failed save, unrecoverable pending trigger and missing raw are cannotSend',
+      'failed save and an unrecoverable pending trigger are cannotSend',
       () async {
         await insertJournal(
           eventId: 'failed-event',
@@ -300,18 +300,61 @@ void main() {
           saveState: 'pending',
           trigger: 'manual',
         );
-        await insertJournal(
-          eventId: 'noraw-event',
-          sourceId: 'noraw-source',
-          includeRaw: false,
-        );
         final b = await read(fixture.store.db);
-        expect(b.owed, 3);
+        expect(b.owed, 2);
         expect(b.pending, 0);
-        expect(b.cannotSend, 3);
+        expect(b.cannotSend, 2);
         expect(b.awaitingPersonalSave, 0);
       },
     );
+
+    // A saved row whose raw event body is still missing is not a V3 non-send.
+    // It is the legacy V1 durable obligation that raw backfill must complete,
+    // so it stays pending (and keeps its waiting time) until backfill catches up.
+    test('a saved row awaiting raw backfill stays a pending obligation', () async {
+      await insertJournal(
+        eventId: 'noraw-event',
+        sourceId: 'noraw-source',
+        includeRaw: false,
+      );
+      final b = await read(fixture.store.db);
+      expect(b.owed, 1);
+      expect(b.pending, 1);
+      expect(b.cannotSend, 0);
+      expect(b.oldest, isNotNull);
+    });
+
+    test('a missing raw that is blocked as raw_required counts as blocked', () async {
+      await insertJournal(
+        eventId: 'raw-required-event',
+        sourceId: 'raw-required-source',
+        includeRaw: false,
+        blockedReason: 'raw_required',
+      );
+      final b = await read(fixture.store.db);
+      expect(b.blocked, 1);
+      expect(b.pending, 0);
+      expect(b.cannotSend, 0);
+    });
+
+    test('a missing raw with a permanent capture retry is cannotSend', () async {
+      await insertJournal(
+        eventId: 'noraw-permanent-event',
+        sourceId: 'noraw-permanent-source',
+        includeRaw: false,
+      );
+      await writeRetry(
+        'noraw-permanent-event',
+        'noraw-permanent-source',
+        'personal_raw_missing',
+        nextRetryMs: fixture.now
+            .add(const Duration(minutes: 15))
+            .millisecondsSinceEpoch,
+      );
+      final b = await read(fixture.store.db);
+      expect(b.pending, 0);
+      expect(b.cannotSend, 1);
+    });
 
     test('a recoverable pending trigger still counts as waiting', () async {
       await insertJournal(

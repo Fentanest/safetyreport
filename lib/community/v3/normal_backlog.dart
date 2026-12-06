@@ -117,8 +117,7 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
     checkCancelled();
     final rows = await db.rawQuery(
       '''SELECT j.event_id,j.source_report_id,j.source_revision,j.captured_at,
-      j.personal_save_state,j.blocked_reason,j.capture_trigger,
-      j.raw_event_json IS NOT NULL AS has_raw
+      j.personal_save_state,j.blocked_reason,j.capture_trigger
       FROM source_journal j WHERE j.project_namespace=? AND j.local_dataset_id=?
       AND j.dataset_key=? AND j.contributor_fingerprint=? AND j.consent_grant_id=?
       AND (? IS NULL OR EXISTS(SELECT 1 FROM meta cp JOIN source_journal witness
@@ -172,11 +171,6 @@ Future<NormalUploadBacklog> readNormalUploadBacklog({
       }
       if (row['blocked_reason'] != null) {
         blocked++;
-        continue;
-      }
-      if (row['has_raw'] != 1) {
-        // Without the raw event body the row cannot produce an upload.
-        cannotSend++;
         continue;
       }
       final captured = row['captured_at'] as String;
@@ -265,8 +259,7 @@ Future<Map<String, _Status>> _readStatusPage(
   final candidates = {
     for (final row in rows)
       if (row['personal_save_state'] == 'saved' &&
-          row['blocked_reason'] == null &&
-          row['has_raw'] == 1)
+          row['blocked_reason'] == null)
         row['source_report_id'] as String: (
           row: row,
           event: row['event_id'] as String,
