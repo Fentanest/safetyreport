@@ -1186,11 +1186,7 @@ class CommunityUploadPanel extends StatelessWidget {
     final issue = attestationIssue;
     if (issue != null) {
       lines.add(issue.message);
-      if (!issue.retryable) {
-        lines.add('Play 스토어에서 설치한 앱인지 확인해 주세요.');
-      } else if (issue.reason != 'attestation_temporary') {
-        lines.add('잠시 뒤 다시 시도해 주세요.');
-      }
+      if (issue.nextStep case final nextStep?) lines.add(nextStep);
     }
     if (uploading) lines.add('신고를 보내고 있어요');
     final waiting = '보내기 대기 ${data.pending}건';

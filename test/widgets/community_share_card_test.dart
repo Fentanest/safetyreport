@@ -159,8 +159,10 @@ void main() {
     gate.canned = CommunityAccountStatus.parse(statusJson());
     await pumpCard(tester);
     expect(find.text('공유 중'), findsNothing);
+    // 안내 줄도 지도·대시보드와 같은 문구를 쓴다(b41). 공유 섹션의 같은 안내가 함께
+    // 보일 때는 문장을 두 번 적지 않는다.
     expect(find.text(WriterReconnectNotice.message), findsOneWidget);
-    expect(find.textContaining('이 휴대폰에서 보내려면 지도 탭에서'), findsOneWidget);
+    expect(find.textContaining('이 휴대폰에서 보내려면 지도 탭에서'), findsNothing);
     gate.superseded = false;
     gate.forcedState = 'verification_required';
     gate.notifyListeners();

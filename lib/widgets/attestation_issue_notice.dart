@@ -63,6 +63,10 @@ class _AttestationIssueNoticeState extends State<AttestationIssueNotice>
                 ),
                 const SizedBox(height: 6),
                 Text(_issue!.message),
+                if (_issue!.nextStep case final nextStep?) ...[
+                  const SizedBox(height: 4),
+                  Text(nextStep),
+                ],
               ],
             ),
           ),

@@ -35,6 +35,26 @@ class AttestationIssue {
     'attestation_configuration_error' => '기기 확인 서버 설정을 점검 중이에요.',
     _ => '이 휴대폰의 기기 확인을 마치지 못했어요.',
   };
+
+  /// What the user can do next. null when [message] already says it or no
+  /// action is required.
+  String? get nextStep => switch (reason) {
+    'device_integrity_failed' =>
+      '이 휴대폰에서는 지도에 신고를 보낼 수 없어요. 휴대폰 소프트웨어를 바꿨다면(루팅 등) 이 확인을 통과하지 못해요. 다른 휴대폰에서 공유해 주세요.',
+    'app_unrecognized' =>
+      'Play 스토어에서 설치한 앱에서만 보낼 수 있어요. Play 스토어에서 앱을 설치해 주세요.',
+    'play_services_unavailable' => 'Google Play 서비스를 켜거나 업데이트한 뒤 다시 확인해 주세요.',
+    'attestation_temporary' => null,
+    'attestation_configuration_error' => '서버를 고치면 자동으로 이어서 보내요. 따로 할 일은 없어요.',
+    _ => switch (code) {
+      // These codes come from the transfer (takeover) wait, which the user
+      // starts again; no upload wake is armed for them.
+      'rate_limited' || 'attestation_busy' => '잠시 뒤 다시 시도해 주세요.',
+      _ when retryable =>
+        '잠시 뒤 자동으로 다시 시도해요. 계속되면 설정의 도움·문의로 알려 주세요.',
+      _ => '설정의 도움·문의로 알려 주세요.',
+    },
+  };
 }
 
 /// Scope of the upload that requested device verification. Only the digest

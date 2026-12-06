@@ -75,6 +75,10 @@ void main() {
           random: const FixedRandom(),
         );
         final calls = <String>[];
+        // slow200: /user 단계에서만 결정적으로 타임아웃이 나도록 응답을 막아 둔다.
+        // 벽시계(20ms) 경합 대신 Completer로 /user를 붙잡고, 실패 뒤 늦은 200을 완료해
+        // 잔여 응답 관찰이 DB 닫힘과 경합하지 않게 한다.
+        final lateUser = Completer<http.Response>();
         final client = MockClient((r) async {
           expect(r.url.origin, url);
           calls.add(r.url.path);
@@ -114,7 +118,8 @@ void main() {
               throw TimeoutException('fixture timeout');
             }
             if (scenario == 'slow200') {
-              await Future<void>.delayed(const Duration(milliseconds: 80));
+              // 응답을 붙잡아 서비스 타임아웃이 반드시 /user 단계에서만 나게 한다.
+              return lateUser.future;
             }
             if (scenario == '401_logout503') return http.Response('{}', 401);
             final status = int.tryParse(scenario);
@@ -152,9 +157,13 @@ void main() {
           client: client,
           storage: const FlutterSecureStorage(),
           now: () => now,
+          // 타임아웃 시나리오가 아닌 나머지는 제품 기본 타임아웃을 쓴다.
+          // 복구 /token 프로브 1회에는 synchronous=FULL SQLite 트랜잭션 3회
+          // (probe lease -> 쿨다운 삭제 -> lease 해제)가 포함되어, 1초 인위적
+          // 타임아웃은 CI의 디스크 fsync 경합에서 오발한다.
           timeout: scenario == 'slow200'
-              ? const Duration(milliseconds: 20)
-              : const Duration(seconds: 1),
+              ? const Duration(milliseconds: 200)
+              : const Duration(seconds: 15),
           launcher: (_) async {
             launched++;
             return true;
@@ -255,7 +264,30 @@ void main() {
             expect(secure[CommunityAuthService.sessionKey], old);
           }
           if (scenario == 'slow200') {
-            await Future<void>.delayed(const Duration(milliseconds: 100));
+            // 붙잡아 둔 /user 응답을 이제 200으로 완료해, 타임아웃으로 failed가
+            // 된 뒤 '늦게 도착한 200'을 결정적으로 전달한다. 잔여 응답 관찰이
+            // DB 닫힘과 경합하지 않도록 짧게 yield한 뒤, 늦은 200이 쿨다운을
+            // 만들거나 저장된 세션을 바꾸지 않았음을 다시 확인한다.
+            expect(lateUser.isCompleted, false);
+            lateUser.complete(
+              http.Response(
+                jsonEncode({
+                  'id': 'fixture-user',
+                  'identities': [
+                    {
+                      'provider': 'kakao',
+                      'id': '12345',
+                      'identity_data': {'provider_id': '12345'},
+                    },
+                  ],
+                }),
+                200,
+              ),
+            );
+            await Future<void>.delayed(Duration.zero);
+            await Future<void>.delayed(Duration.zero);
+            expect(await CloudAvailability.shared!.coolingDown(), false);
+            expect(secure[CommunityAuthService.sessionKey], old);
           }
           debugPrint(
             'RESULT ${existing ? "existing" : "new"}/$scenario outcome=${outcome.name} cooldown=$cooldown retry=${retry.name} networkCalls=${calls.length}',
@@ -263,6 +295,11 @@ void main() {
         } finally {
           CloudAvailability.shared = null;
           client.close();
+          // 시험 도중 예외로 빠져나와도 붙잡힌 /user가 남지 않게 한다.
+          if (scenario == 'slow200' && !lateUser.isCompleted) {
+            lateUser.complete(http.Response('{}', 200));
+            await Future<void>.delayed(Duration.zero);
+          }
           await store.db.close();
           await dir.delete(recursive: true);
         }

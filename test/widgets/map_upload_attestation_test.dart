@@ -39,7 +39,8 @@ class _Auth extends StubAuthService {
 }
 
 const _integrityMessage = '이 휴대폰은 기기 확인(Google Play 확인)을 통과하지 못했어요.';
-const _installationGuidance = 'Play 스토어에서 설치한 앱인지 확인해 주세요.';
+const _integrityNextStep =
+    '이 휴대폰에서는 지도에 신고를 보낼 수 없어요. 휴대폰 소프트웨어를 바꿨다면(루팅 등) 이 확인을 통과하지 못해요. 다른 휴대폰에서 공유해 주세요.';
 const _temporaryMessage = '기기 확인을 지금은 할 수 없어요. 나중에 다시 시도해요.';
 
 void main() {
@@ -234,7 +235,7 @@ void main() {
     await tester.runAsync(() => prove(403, reason: permanentReason));
     await openPanel();
     expect(find.text(_integrityMessage), findsOneWidget);
-    expect(find.text(_installationGuidance), findsOneWidget);
+    expect(find.text(_integrityNextStep), findsOneWidget);
     expect(find.textContaining(permanentReason), findsNothing);
 
     await tester.runAsync(() => prove(503, reason: 'attestation_temporary'));
@@ -242,7 +243,7 @@ void main() {
     expect(find.text(_integrityMessage), findsNothing);
     await openPanel();
     expect(find.text(_temporaryMessage), findsOneWidget);
-    expect(find.text(_installationGuidance), findsNothing);
+    expect(find.text(_integrityNextStep), findsNothing);
 
     await tester.runAsync(() => prove(403, reason: permanentReason));
     await openPanel();
@@ -277,7 +278,7 @@ void main() {
     await tester.pump();
     expect(find.text(_integrityMessage), findsNothing);
     await openPanel();
-    expect(find.text(_installationGuidance), findsNothing);
+    expect(find.text(_integrityNextStep), findsNothing);
 
     auth.owner = NormalSourceFixture.owner;
     auth.session = 'third-auth-session';

@@ -27,6 +27,15 @@ if [[ $mode == stall-* ]]; then
   if [[ $mode == stall-then-fail ]]; then exit 3; fi
   echo '{"type":"testDone","testID":2,"result":"success","skipped":false,"hidden":false}' >> "$json"
 fi
+if [[ $mode == write-continuously ]]; then
+  # A step that keeps writing: the JSON file grows for much longer than the stall limit, at an interval far
+  # shorter than the limit, then the run finishes normally. It is not stalled however loaded the machine is.
+  for ((i=0; i<${FAKE_WRITE_COUNT:-32}; i++)); do
+    echo "{\"type\":\"testStart\",\"test\":{\"id\":$((100+i)),\"name\":\"write $i\"}}" >> "$json"
+    echo "{\"type\":\"testDone\",\"testID\":$((100+i)),\"result\":\"success\",\"skipped\":false,\"hidden\":false}" >> "$json"
+    sleep "${FAKE_WRITE_INTERVAL:-0.25}"
+  done
+fi
 if [[ $mode == sigterm-exit-0 ]]; then
   trap 'echo "Failing tests: t (did not complete)"; exit 0' TERM
   kill -TERM $$
@@ -294,11 +303,15 @@ run_step last true
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     expect(_tables(r.stdout), 1, reason: 'one step table per run');
     expect(_row(r.stdout as String, 'middle'), allOf(contains('PASS'), contains('STALL_DUMPED(')));
+    expect(_row(r.stdout as String, 'middle'), isNot(contains(':incomplete')),
+        reason: 'a dump that finished all of its collection is not marked incomplete');
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
     expect(r.stdout, contains('jobs_after=0 watch_pid=[]'), reason: 'the watcher is gone after the step');
     final d = dumps();
     expect(d, isNotEmpty);
     final first = d.first.path;
+    expect(File('$first/complete.txt').existsSync(), isTrue);
+    expect(File('$first/incomplete.txt').existsSync(), isFalse);
     expect(File('$first/open-tests.txt').readAsStringSync(), contains('test/fake/stuck_test.dart: stuck case'));
     for (final f in ['load.txt', 'at.txt', 'last.txt', 'watched-file.txt']) {
       expect(File('$first/$f').existsSync(), isTrue, reason: f);
@@ -325,10 +338,71 @@ run_step last true
     expect(dumps(), hasLength(3));
   });
 
-  test('a step that keeps writing is not recorded', () async {
-    final r = await _run(steps(), env: {...stallEnv('pass'), 'VERIFY_STALL_SECONDS': '1'});
+  test('a dump cut off when its step ends still shows its folder in the table', () async {
+    final r = await _run(r'''
+export VERIFY_STALL_DIR="${_tmpPath}/stalls"
+mkdir -p "$VERIFY_STALL_DIR"
+fifo="${_tmpPath}/pipe"
+mkfifo "$fifo"
+# The writer opens the fifo and never writes, so the dump's `tail -n 40` blocks reading it: the dump is still
+# running when the step ends and cannot finish on its own.
+sleep 300 > "$fifo" &
+writer_pid=$!
+wait_for_dump() {
+  local i
+  for ((i=0; i<400; i++)); do
+    if compgen -G "$VERIFY_STALL_DIR/middle-*/at.txt" > /dev/null; then return 0; fi
+    sleep 0.05
+  done
+  return 1
+}
+# The dump's `tail` while it is alive. pgrep -f on the unique fifo path is read-only; [t] keeps this command
+# from matching itself. The writer's redirection is not in its command line, so only the tail can match.
+stray_tails() {
+  if pgrep -f -- "[t]ail -n 40 $fifo" > /dev/null; then echo 1; else echo 0; fi
+}
+run_step first true
+run_step_watched middle "$fifo" wait_for_dump
+echo "stray_fifo_users=$(stray_tails)"
+kill "$writer_pid" 2>/dev/null || true
+wait "$writer_pid" 2>/dev/null || true
+run_step last true
+'''.replaceAll(r'${_tmpPath}', _tmp.path), env: {
+      'VERIFY_STALL_SECONDS': '1',
+      'VERIFY_STALL_POLL': '1',
+    });
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(_row(r.stdout as String, 'middle'), contains('PASS'), reason: 'the dump never changes PASS/FAIL');
+    // verify_stall_stop stopped the watcher and the collectors it had started: the blocked tail is gone before
+    // the test closes the writer. Without that cleanup it is orphaned here.
+    expect(r.stdout, contains('stray_fifo_users=0'), reason: '${r.stdout}');
+    final d = dumps();
+    expect(d, hasLength(1), reason: 'the watcher had started exactly one dump');
+    final dir = d.single.path;
+    // The folder was created before the stop; it must be in the step row even though the dump was cut off
+    // before its collection finished (CI 47516946602 left this folder unlisted), and it must say it is partial.
+    expect(_row(r.stdout as String, 'middle'), contains('STALL_DUMPED($dir:incomplete)'),
+        reason: 'a cut-off dump must stay in the step row and be marked incomplete');
+    expect(File('$dir/incomplete.txt').existsSync(), isTrue, reason: 'the folder says why it is partial');
+    expect(File('$dir/complete.txt').existsSync(), isFalse);
+    expect(_row(r.stdout as String, 'last'), contains('PASS'));
+  });
+
+  test('a step that keeps writing is not recorded', () async {
+    // Writes every 0.25 s for 8 s (32 pairs) against a 3 s limit and 1 s poll: every poll sees growth, so the
+    // step is never stalled. The 3 s limit also leaves 3 s of slack for the JSON judge that runs after the last
+    // write, so a loaded runner cannot turn the final gap into a dump. The expectations stay strict.
+    final r = await _run(steps(), env: {
+      ...stallEnv('write-continuously'),
+      'VERIFY_STALL_SECONDS': '3',
+      'VERIFY_STALL_POLL': '1',
+      'FAKE_WRITE_INTERVAL': '0.25',
+      'FAKE_WRITE_COUNT': '32',
+    });
+    expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+    expect(_tables(r.stdout), 1, reason: 'one step table per run');
+    expect(_row(r.stdout as String, 'middle'), contains('PASS'));
     expect(r.stdout, isNot(contains('STALL_DUMPED')));
     expect(dumps(), isEmpty);
   });
