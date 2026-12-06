@@ -23,6 +23,10 @@ import '../services/pending_db_import_action.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
 import '../services/server_connection_service.dart';
+import '../services/server_restore_client.dart';
+import '../services/server_restore_entry.dart';
+import '../services/server_restore_service.dart';
+import '../services/local_owner/restore_token_holder.dart';
 import '../services/standalone_auth_service.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/sr_snack_bar.dart';
@@ -142,6 +146,14 @@ class _SetupScreenState extends State<SetupScreen> {
   final _phoneController = TextEditingController();
   bool _obscurePw = true;
   bool _loading = false;
+
+  /// 첫 실행 빈 DB 복원 후보일 때 로그인 전에 받은 서버 nonce(메모리만).
+  String? _restoreNonce;
+  /// 같은 로그인에서 받은 id_token(메모리만, 복원 대화상자에 넘긴다).
+  RestoreTokenHolder? _restoreIdToken;
+  /// 주인 확인 결과가 빈 DB(새 기록)였는지. 빈 DB 복원 제안 조건이다.
+  bool _ownerWasEmpty = false;
+  String? _ownerMemberId;
 
   /// 직접 카카오 주인 확인 중인가(공식 로그인 성공 뒤, 설정 적용 전).
   bool _verifyingOwner = false;
@@ -521,6 +533,9 @@ class _SetupScreenState extends State<SetupScreen> {
         phone: rawPhone,
         officialLoginDone: true,
         ownerMemberId: memberId,
+        restoreNonce: _restoreNonce,
+        restoreIdToken: _restoreIdToken?.peek(),
+        restoreEligible: _ownerWasEmpty,
       );
       widget.onModeSelected!(AppMode.standalone);
       return;
@@ -545,6 +560,11 @@ class _SetupScreenState extends State<SetupScreen> {
         carried.username == _usernameController.text.trim() &&
         carried.ownerMemberId.isNotEmpty &&
         carried.ownerMemberId == current) {
+      // 첫 화면에서 빈 DB 복원용으로 받아 둔 nonce·id_token 은 메모리에서 이어받는다.
+      _restoreNonce = carried.restoreNonce;
+      _restoreIdToken = RestoreTokenHolder()..put(carried.restoreIdToken);
+      _ownerWasEmpty = carried.restoreEligible;
+      _ownerMemberId = carried.ownerMemberId;
       await _applyOfficialConfig(carried.username, carried.phone);
       return;
     }
@@ -586,11 +606,24 @@ class _SetupScreenState extends State<SetupScreen> {
       }
 
       if (!mounted || !current()) return null;
-      final result = await identity.verify(
-        interaction: localOwnerInteraction(context),
-        current: current,
-        databaseScope: readDatabase,
-      );
+      // 빈 DB 복원 후보면 주인 확인 카카오 로그인 전에 서버 nonce 를 먼저 받는다.
+      // 받지 못하면 nonce 없이 일반 주인 확인으로 폴백한다(로그인 한 번 유지).
+      _restoreNonce = (await _tryRestoreNonce())?.nonce;
+      if (!mounted || !current()) return null;
+      final serverNonce = _restoreNonce;
+      final forRestore = serverNonce != null;
+      final LocalOwnerResult result = identity is DirectKakaoOwner
+          ? await identity.verify(
+              interaction: localOwnerInteraction(context),
+              current: current,
+              databaseScope: readDatabase,
+              serverNonce: serverNonce,
+            )
+          : await identity.verify(
+              interaction: localOwnerInteraction(context),
+              current: current,
+              databaseScope: readDatabase,
+            );
       if (!current()) return null;
       switch (result) {
         case LocalOwnerVerified(:final memberId):
@@ -603,36 +636,57 @@ class _SetupScreenState extends State<SetupScreen> {
                 await readDatabase() == database && current();
           }
 
-          final accepted = await identity.accept(
-            result,
-            current: () async {
-              if (!await sameScope()) return false;
-              verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
-                  LocalDbService.checkOwner(memberId));
-              return (verdict == 'ok' || verdict == 'empty') && await sameScope();
-            },
-            recordOwner: () async {
-              if (!await sameScope()) return false;
-              if (verdict == 'empty') {
-                verdict =
-                    await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
-                        LocalDbService.adoptOwnerIfEmpty(
-                          memberId,
-                          expectedDatabase: database,
-                          checkScope: () {
-                            if (!current() ||
-                                (prefs.getInt('native_config_generation') ?? 0) != config) {
-                              throw StateError('owner_scope_changed');
-                            }
-                          },
-                        ));
-              }
-              // If the transaction committed, keep the credential even when
-              // the originating screen has already been dismissed.
-              return verdict == 'ok';
-            },
-          );
-          if (accepted) return memberId;
+          Future<bool> recordOwner() async {
+            if (!await sameScope()) return false;
+            if (verdict == 'empty') {
+              verdict =
+                  await (SetupScreen.ownerAdoptOverride?.call(memberId) ??
+                      LocalDbService.adoptOwnerIfEmpty(
+                        memberId,
+                        expectedDatabase: database,
+                        checkScope: () {
+                          if (!current() ||
+                              (prefs.getInt('native_config_generation') ?? 0) != config) {
+                            throw StateError('owner_scope_changed');
+                          }
+                        },
+                      ));
+            }
+            // If the transaction committed, keep the credential even when
+            // the originating screen has already been dismissed.
+            return verdict == 'ok';
+          }
+          final accepted = forRestore && identity is DirectKakaoOwner
+              ? await identity.acceptForRestore(
+                  result,
+                  current: () async {
+                    if (!await sameScope()) return false;
+                    verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                        LocalDbService.checkOwner(memberId));
+                    return (verdict == 'ok' || verdict == 'empty') &&
+                        await sameScope();
+                  },
+                  recordOwner: recordOwner,
+                )
+              : await identity.accept(
+                  result,
+                  current: () async {
+                    if (!await sameScope()) return false;
+                    verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                        LocalDbService.checkOwner(memberId));
+                    return (verdict == 'ok' || verdict == 'empty') && await sameScope();
+                  },
+                  recordOwner: recordOwner,
+                );
+          if (accepted) {
+            _ownerWasEmpty = verdict == 'empty';
+            _ownerMemberId = memberId;
+            if (forRestore && identity is DirectKakaoOwner) {
+              _restoreIdToken = RestoreTokenHolder()
+                ..put(identity.takeLastLoginIdToken());
+            }
+            return memberId;
+          }
           if (!current()) return null;
           if (verdict == 'mismatch' || verdict == 'quarantined') {
             await StandaloneAuthService.clearToken();
@@ -662,6 +716,86 @@ class _SetupScreenState extends State<SetupScreen> {
       return null;
     } finally {
       if (mounted) setState(() => _verifyingOwner = false);
+    }
+  }
+
+  /// 첫 실행 빈 DB 복원 후보일 때만 `/nonce` 를 먼저 받는다. 받지 못하면 null
+  /// (nonce 없이 일반 주인 확인으로 폴백). 조건은 발주서 §2.5-1 그대로다.
+  Future<ServerRestoreNonce?> _tryRestoreNonce() async {
+    if (SetupScreen.ownerCheckOverride != null) return null;
+    final client = ServerRestoreClient.configured();
+    if (client == null) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return null;
+      if ((prefs.getString(AppPrefsKeys.pendingDbImport) ?? '').isNotEmpty) {
+        return null;
+      }
+      final db = await LocalDbService.db;
+      final count = await db.rawQuery('SELECT COUNT(*) AS n FROM reports');
+      if (((count.first['n'] as int?) ?? 0) != 0) return null;
+      final blocked = await db.query(
+        'sync_meta',
+        columns: ['key'],
+        where: 'key IN (?,?)',
+        whereArgs: [
+          LocalDbService.legacyResetMetaKey,
+          ServerRestoreService.summaryMetaKey,
+        ],
+      );
+      if (blocked.isNotEmpty) return null;
+      return await client.requestNonce();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 주인 확인으로 빈 DB(새 기록)가 확인된 직후, 서버 백업 제안·복원을 한다.
+  /// id_token·nonce 는 메모리에만 있고 끝나면 지운다.
+  Future<void> _maybeRestoreFresh(String username) async {
+    final idToken = _restoreIdToken;
+    try {
+      final nonce = _restoreNonce;
+      if (!_ownerWasEmpty ||
+          nonce == null ||
+          idToken == null ||
+          !idToken.isPresent) {
+        return;
+      }
+      final client = ServerRestoreClient.configured();
+      if (client == null) return;
+      if (!mounted) return;
+      final accepted = await showServerRestoreOffer(context);
+      if (!accepted || !mounted) return;
+      final memberId = _ownerMemberId ?? '';
+      if (memberId.isEmpty) return;
+      final service = ServerRestoreService(client: client);
+      try {
+        await service.restore(
+          mode: ServerRestoreMode.fresh,
+          datasetKey: datasetKeyForOfficialId(username),
+          idToken: idToken,
+          memberId: memberId,
+        );
+        if (mounted) {
+          showSrSnack(context, '서버 백업을 받아왔어요.', kind: SrSnackKind.success);
+          unawaited(context.read<ReportProvider>().refreshAll());
+        }
+      } on ServerRestoreFailure catch (error) {
+        if (mounted) {
+          showSrSnack(
+            context,
+            restoreFailureMessage(error.kind),
+            kind: SrSnackKind.error,
+          );
+        }
+      }
+    } finally {
+      // 건너뛰기·취소·실패를 포함해 이 화면을 떠나면 토큰을 남기지 않는다.
+      idToken?.clear();
+      _restoreIdToken = null;
+      _restoreNonce = null;
     }
   }
 
@@ -747,6 +881,8 @@ class _SetupScreenState extends State<SetupScreen> {
     if (imported.status == PendingDbImportStatus.applied) {
       unawaited(provider.refreshAll());
     }
+    // 빈 DB 복원 후보면 서버 백업을 먼저 제안한다(설정 적용 뒤).
+    await _maybeRestoreFresh(username);
     // 설정 저장 후 루트가 다음 화면을 선택한다.
     _finishSetup();
   }

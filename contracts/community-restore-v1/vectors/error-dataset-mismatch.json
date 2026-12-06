@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "dataset_mismatch",
+    "message": "this restore does not match the upload account",
+    "retryable": false
+  }
+}

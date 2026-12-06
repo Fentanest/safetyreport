@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "purge_in_progress",
+    "message": "deletion is still in progress",
+    "retryable": true
+  }
+}

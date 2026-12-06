@@ -1183,6 +1183,8 @@ class SyncEngine {
                       detailStatusLabel: detailLabels[id],
                       closed: r.previous!['종결여부'],
                       supplementOpen: r.previous!['보완_미응답'],
+                      hasPersonalDetailRaw: r.previous!['_detail_raw'] == 'Y',
+                      personalStatusLabel: r.previous!['상태'],
                       rebuildFailedPermanent: permanentFails.containsKey(id),
                       failedListLabel: permanentFails[id],
                       inCaptureRetry: retryIds.contains(id),

@@ -655,7 +655,8 @@ void main() {
     expect(scope.localDatasetId, isNotEmpty);
     // 진행 표시: 확인 N / 완료 M / 대기 K를 따로 보인다.
     expect(find.textContaining('신고 확인 10건'), findsOneWidget);
-    expect(find.textContaining('전송 완료 4건'), findsOneWidget);
+    expect(find.textContaining('서버 보관 완료 4건'), findsOneWidget);
+    expect(find.textContaining('지도 공개 0건'), findsOneWidget);
     expect(find.textContaining('전송 대기 6건'), findsOneWidget);
     expect(find.byKey(const Key('sharingSetupOpenMap')), findsOneWidget);
     final prefs = await SharedPreferences.getInstance();

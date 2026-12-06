@@ -1892,7 +1892,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const Text(
           '공유하면 신고 내용과 처리 결과가 서버에 올라가요.\n'
           '올린 뒤에는 신고를 전체 확인하는 과정이 한 번 시작돼요.\n'
-          '공유를 철회하면 서버에 올린 자료가 지워져요. 카카오 연결을 끊으면 계정도 지워져요. 휴대폰 자료는 그대로 남아요.\n'
+          '공유를 철회하면 지도에서 내려가고, 서버에 보관한 백업 자료(처리 중·취하 포함)도 모두 지워져요. 카카오 연결을 끊으면 계정도 지워져요. 휴대폰의 신고는 그대로 남아요.\n'
           '다시 공유하면 전체 자료를 다시 올려요.',
           style: TextStyle(fontSize: 13, height: 1.6),
         ),
@@ -2197,7 +2197,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         ],
         const SizedBox(height: 8),
         const Text(
-          '신고가 모이면 커뮤니티 지도에 보여요. 전송이 끝난 것만 "전송 완료"예요.',
+          '모든 신고(처리 중·취하 포함)를 서버에 백업하고, 답변이 끝난 신고만 지도에 공개해요.',
           style: TextStyle(fontSize: 12, height: 1.5),
         ),
         const SizedBox(height: 16),
@@ -2224,7 +2224,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 /// get their own plain-language line instead.
 List<String> sharingProgressCountLines(ShareUploadProgress progress) => [
   '신고 확인 ${progress.checkedReports}건 / '
-      '전송 완료 ${progress.completedReports}건 / '
+      '서버 보관 완료 ${progress.completedReports}건 '
+      '(지도 공개 ${progress.publishedReports}건) / '
       '전송 대기 ${progress.pendingReports}건',
   if (progress.cannotSendReports > 0)
     '확인 필요 ${progress.cannotSendReports}건',

@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "method_not_allowed",
+    "message": "use POST",
+    "retryable": false
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safetyreport.example/contracts/community-restore-v1/nonce-response.schema.json",
+  "title": "community-restore-v1 nonce response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "nonce", "expires_at", "server_time"],
+  "properties": {
+    "protocol": { "const": 1 },
+    "nonce": { "type": "string", "minLength": 16, "maxLength": 128, "pattern": "^[A-Za-z0-9_-]+$" },
+    "expires_at": { "type": "string", "format": "date-time" },
+    "server_time": { "type": "string", "format": "date-time" }
+  }
+}

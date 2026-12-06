@@ -1,10 +1,20 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'file_storage.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
+import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import '../community/community_store.dart';
 import '../community/sharing/sharing_assembly.dart';
+
+/// 개인 DB 전용 교환이 공유 파일(`community.db`)을 만나 거절할 때 던진다.
+class PersonalOnlyPublishRefused implements Exception {
+  const PersonalOnlyPublishRefused(this.code);
+  final String code;
+  @override
+  String toString() => 'PersonalOnlyPublishRefused($code)';
+}
 
 /// Connects the personal-file publication and community dataset rotation.
 /// This private journal is not part of the server/mobile exchange schema.
@@ -12,6 +22,12 @@ class LocalDatabaseExchange {
   static Future<String> _hash(String path) async => Platform.isIOS
       ? DatabaseFiles.hash(File(path))
       : (await sha256.bind(File(path).openRead()).first).toString();
+
+  /// 공유 저장소 파일(`community.db`)의 실제 경로. 파일이 없어도 해석한다.
+  static Future<String> communityDbPath() async =>
+      (await DatabaseStorage.resolve(
+        p.join(await getDatabasesPath(), communityStoreFileName),
+      )).path;
 
   static Future<void> _write(File file, Map<String, Object?> data) async {
     await DatabaseFiles.writeJournal(file, data);
@@ -97,6 +113,67 @@ class LocalDatabaseExchange {
     }
   }
 
+  /// 첫 설치 빈 DB 복원: `community.db` 를 절대 열지도 만들지도 않고 개인 DB
+  /// 하나만 원자 교환한다(발주서 T5). 공유 파일이 이미 있으면 거절한다.
+  static Future<void> publishPersonalOnly({
+    required String destination,
+    required String prepared,
+  }) => DatabaseStorage.withExchange(
+    destination,
+    () => _publishPersonalOnly(destination: destination, prepared: prepared),
+  );
+
+  static Future<void> _publishPersonalOnly({
+    required String destination,
+    required String prepared,
+  }) async {
+    final community = await communityDbPath();
+    if (await File(community).exists()) {
+      throw const PersonalOnlyPublishRefused('shared_store_present');
+    }
+    await recover(destination);
+    await DatabaseFiles.requireCheckpointedClosed(destination);
+    await DatabaseFiles.requireStandaloneFile(prepared);
+    final journal = File('$destination.exchange.json');
+    final previous = File(destination);
+    final operation = newUuidV4();
+    final backup = '$destination.exchange-good-$operation.db';
+    final hadPrevious = await previous.exists();
+    if (hadPrevious) {
+      await DatabaseFiles.copy(File(destination), File(backup), replace: false);
+    }
+    final record = <String, Object?>{
+      'format_version': 2,
+      'personal_only': true,
+      'operation_id': operation,
+      'stage': 'prepared',
+      'previous_good': hadPrevious ? backup : null,
+      'previous_sha256': hadPrevious ? await _hash(backup) : null,
+      'previous_target_sha256': hadPrevious ? await _hash(destination) : null,
+      'prepared_sha256': await _hash(prepared),
+    };
+    await _write(journal, record);
+    try {
+      record['stage'] = 'publishing';
+      await _write(journal, record);
+      if (await File(community).exists()) {
+        throw const PersonalOnlyPublishRefused('shared_store_present');
+      }
+      await DatabaseFiles.atomicPublish(File(prepared), File(destination));
+      if (await _hash(destination) != record['prepared_sha256']) {
+        throw const FormatException('새 DB 파일을 확인하지 못했어요.');
+      }
+      record['stage'] = 'published';
+      await _write(journal, record);
+      if (hadPrevious) await DatabaseFiles.remove(File(backup));
+      await DatabaseFiles.remove(journal);
+    } catch (_) {
+      await recover(destination);
+      rethrow;
+    }
+  }
+
+
   /// Called before opening the personal DB, after a crash or failed publication.
   /// Unknown formats, damaged backups and unexpected paths fail closed.
   static Future<void> recover(String destination, {CommunityStore? store}) =>
@@ -134,11 +211,19 @@ class LocalDatabaseExchange {
       return;
     }
     if (record is! Map ||
-        record['format_version'] != 1 ||
+        !const [1, 2].contains(record['format_version']) ||
         !['prepared', 'publishing', 'published'].contains(record['stage'])) {
       throw const FormatException('DB 복구 기록 형식을 알 수 없어요.');
     }
-    for (final key in ['operation_id', 'previous_dataset', 'next_dataset']) {
+    final personalOnly = record['format_version'] == 2;
+    if (personalOnly && record['personal_only'] != true) {
+      throw const FormatException('DB 복구 기록 형식을 알 수 없어요.');
+    }
+    for (final key in [
+      'operation_id',
+      if (!personalOnly) 'previous_dataset',
+      if (!personalOnly) 'next_dataset',
+    ]) {
       if (record[key] is! String || (record[key] as String).isEmpty) {
         throw const FormatException('DB 복구 기록에 식별 정보가 없어요.');
       }
@@ -156,7 +241,9 @@ class LocalDatabaseExchange {
     }
     if (record['previous_history'] is! String ||
         jsonDecode(record['previous_history'] as String) is! List) {
-      throw const FormatException('DB 복구 기록 형식이 올바르지 않아요.');
+      if (!personalOnly) {
+        throw const FormatException('DB 복구 기록 형식이 올바르지 않아요.');
+      }
     }
     final backup = record['previous_good'];
     if (backup != null &&
@@ -166,7 +253,14 @@ class LocalDatabaseExchange {
             !backup.endsWith('.db'))) {
       throw const FormatException('DB 복구 기록의 파일 위치가 올바르지 않아요.');
     }
-    final s = store ?? await CommunityStore.open();
+    if (personalOnly) {
+      // 첫 설치 빈 DB 복원은 공유 파일을 만들지 않는다. 그 사이 공유 파일이
+      // 생겼다면(다른 경로가 공유를 시작했다면) 이 기록을 적용하지 않고 보존한다.
+      if (await File(await communityDbPath()).exists()) {
+        throw const FormatException('공유 자료가 있어 DB 복구 기록을 적용하지 않았어요.');
+      }
+    }
+    final s = personalOnly ? null : (store ?? await CommunityStore.open());
     final target = File(destination);
     final exists = await target.exists();
     if (exists) await DatabaseFiles.sync(target);
@@ -200,7 +294,9 @@ class LocalDatabaseExchange {
       throw const FormatException('DB를 가져온 뒤 내용이 바뀌어 있어서 덮어쓰지 않았어요.');
     }
     if (published) {
-      await s.setMeta('local_dataset_id', record['next_dataset'] as String);
+      if (s != null) {
+        await s.setMeta('local_dataset_id', record['next_dataset'] as String);
+      }
     } else {
       if (backup != null) {
         if (!await File(backup as String).exists() ||
@@ -217,23 +313,28 @@ class LocalDatabaseExchange {
       } else if (await target.exists()) {
         throw const FormatException('알 수 없는 DB 파일이라 덮어쓰지 않았어요.');
       }
-      await s.transaction((tx) async {
-        await s.setMeta(
-          'local_dataset_id',
-          record['previous_dataset'] as String,
-          tx,
-        );
-        await s.setMeta(
-          'dataset_history',
-          record['previous_history'] as String,
-          tx,
-        );
-      });
+      final recoveryStore = s;
+      if (recoveryStore != null) {
+        await recoveryStore.transaction((tx) async {
+          await recoveryStore.setMeta(
+            'local_dataset_id',
+            record['previous_dataset'] as String,
+            tx,
+          );
+          await recoveryStore.setMeta(
+            'dataset_history',
+            record['previous_history'] as String,
+            tx,
+          );
+        });
+      }
     }
-    await s.deactivateContext(
-      'database_exchange_recovery',
-      preserveUnshared: true,
-    );
+    if (s != null) {
+      await s.deactivateContext(
+        'database_exchange_recovery',
+        preserveUnshared: true,
+      );
+    }
     // A process kill skips the kernel's finally. Only after this journal and
     // the winning complete DB are proven can its owned partial copies be lost.
     for (final partial in [

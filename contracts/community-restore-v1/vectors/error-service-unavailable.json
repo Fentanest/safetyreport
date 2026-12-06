@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "service_unavailable",
+    "message": "the restore service is unavailable",
+    "retryable": true
+  }
+}

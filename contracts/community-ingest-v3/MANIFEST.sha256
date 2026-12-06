@@ -64,7 +64,7 @@ a2268d2434bb327c1f942b1944fc53f1a8c1f44d0ea89b2d3d5d3c946c871777  ./receipt-quer
 2dc4e30da118a09ac53f2caaa2904fb8839b52d57c033307df0f780d4261aa27  ./reconcile.schema.json
 6dbb40928a8fa9c2faf8969febd60ecbc3e088c5f06081941f10b082d77469f0  ./report-state-request.schema.json
 30ce3f130d43d9a2eeef6ab44f6500ca138eea9c8c467acf6fc600bfe30a608a  ./report-state-response.schema.json
-3e58217da67de33f939bad691f0c31c34064dea4015ade4ef55a3bf88c21f9f7  ./retention.md
+17107ba9212bca8d8a6c2fd9a9643f18284d57d246ed9ff9d61c072e76b4024c  ./retention.md
 b18b7cf2fa9e7a55b74da8e601d15d6639cbcebd67cfea2a56cc727802554ff5  ./runtime/attestation.ts
 ba3eacc72051c25ffdf1842fe40b3ccca577c28e6ae1b03ab8085d2bce289605  ./runtime/canonical.dart
 07ea94923dd5d3f01de0c26dcfbfe22f09609eb40d548e49ac1eddb6f19dcdd0  ./runtime/canonical.ts

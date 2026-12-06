@@ -360,8 +360,9 @@ String uploadErrorText(String? code) {
     'connection_superseded': '이 휴대폰에서 다시 연결해 주세요',
     'blocked:writer_superseded': '다른 휴대폰에서 공유 중이라 멈췄어요',
     'ownership_blocked': '공유가 보류됐어요. 운영자에게 문의해 주세요.',
-    'ownership_review': '공유 기준에 맞지 않아 비공개로 뒀어요',
-    'policy_or_quality': '공유 기준에 맞지 않아 비공개로 뒀어요',
+    'ownership_review': '서버에 백업으로만 보관하고 지도에는 공개하지 않아요',
+    'policy_or_quality': '서버에 백업으로만 보관하고 지도에는 공개하지 않아요',
+    'not_completed': '서버에 백업으로만 보관하고 지도에는 공개하지 않아요',
     'ownership_excluded': '운영자 확인으로 공유에서 뺐어요',
     'rate_limited': '요청이 많아 서버가 잠시 기다려 달라고 했어요(429)',
     'busy': '서버가 붐벼요(503)',
@@ -1230,6 +1231,8 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     return [
       ...lines,
+      if (data.stored > 0)
+        '서버 보관 완료 ${data.stored}건 (지도 공개 ${data.published}건)',
       if (data.storageUnconfirmed > 0) '저장 여부 확인 필요 ${data.storageUnconfirmed}건',
       if (_needsCheck > data.storageUnconfirmed)
         '확인이 필요한 신고 ${_needsCheck - data.storageUnconfirmed}건',

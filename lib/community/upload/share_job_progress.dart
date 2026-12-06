@@ -90,6 +90,7 @@ Future<ShareUploadProgress> readShareJobProgress({
     phase: phase,
     checkedReports: n,
     completedReports: backlog.completed,
+    publishedReports: backlog.published,
     pendingReports: k,
     unconfirmedReports: unknown,
     serverProcessingReports: backlog.serverProcessing,

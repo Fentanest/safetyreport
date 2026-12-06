@@ -18,6 +18,7 @@ import '../../community/diagnostics/runtime_diagnostics.dart';
 import '../file_storage.dart';
 import '../standalone_auth_service.dart';
 import 'local_owner_identity.dart';
+import 'restore_token_holder.dart';
 
 /// SDK 호출 뒷면. 시험에서는 가짜를 끼운다.
 abstract class DirectKakaoBackend {
@@ -273,6 +274,10 @@ final class KakaoOwnerCandidate {
   bool get selectionCurrent => _selectionCurrent();
 
   Future<bool> isCurrent() => _isCurrent();
+
+  /// 카카오 로그인이 발급한 OIDC id_token. 서버 복원처럼 메모리에서만 쓰는
+  /// 흐름은 이 값을 복사해 두고 쓰고 나면 즉시 지운다(디스크 저장 금지).
+  String? get idToken => credential.idToken;
 }
 
 final class _ConfirmedOwner extends LocalOwnerVerified {
@@ -405,6 +410,38 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     });
   }
 
+  /// 서버 복원 진입용 확인. 주인 표식(`recordOwner`)만 남기고 로그인 자격
+  /// (id_token·access_token)은 어디에도 저장하지 않는다. 복원에 쓰는 id_token 은
+  /// 호출자가 메모리 홀더에만 두고 끝나면 지운다.
+  Future<bool> acceptForRestore(
+    LocalOwnerVerified result, {
+    required Future<bool> Function() current,
+    Future<bool> Function()? recordOwner,
+  }) async {
+    if (_accepting ||
+        result is! _ConfirmedOwner ||
+        !identical(result.issuer, this)) {
+      _lastLoginIdToken.clear();
+      return false;
+    }
+    final candidate = result.candidate;
+    _accepting = true;
+    try {
+      if (!await candidate.isCurrent() || !await current()) {
+        _lastLoginIdToken.clear();
+        return false;
+      }
+      if (recordOwner != null && !await recordOwner()) {
+        _lastLoginIdToken.clear();
+        return false;
+      }
+      invalidateOwnerConfirmations();
+      return true;
+    } finally {
+      _accepting = false;
+    }
+  }
+
   Future<void> prepareOwnerChange(
     String operation,
     KakaoOwnerCandidate candidate,
@@ -449,6 +486,14 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     _verifySeq++;
     _slot = null;
   }
+
+  static final _lastLoginIdToken = RestoreTokenHolder();
+
+  /// 서버 복원 진입에서 방금 로그인의 id_token 을 메모리에서 꺼낸다(꺼내면 지운다).
+  /// 일반 주인 기록([accept])은 저장된 자격을 쓰므로 이 값을 남기지 않는다.
+  String? takeLastLoginIdToken() => _lastLoginIdToken.take();
+
+  static void clearLastLoginIdToken() => _lastLoginIdToken.clear();
 
   static final DirectKakaoOwner instance = DirectKakaoOwner();
 
@@ -502,6 +547,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     required LocalOwnerInteraction interaction,
     required bool Function() current,
     Future<Object?> Function()? databaseScope,
+    String? serverNonce,
   }) async {
     try {
       while (current()) {
@@ -509,6 +555,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
           chooseMethod: interaction.chooseMethod,
           current: current,
           databaseScope: databaseScope,
+          serverNonce: serverNonce,
         );
         if (candidate == null) break;
         switch (await interaction.confirm(candidate.account)) {
@@ -543,6 +590,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     chooseMethod,
     required bool Function() current,
     Future<Object?> Function()? databaseScope,
+    String? serverNonce,
   }) async {
     if (_nativeAppKey.isEmpty) {
       throw const LocalOwnerFailure(
@@ -586,7 +634,10 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       if (!await scopeCurrent()) throw stale;
 
       final rawNonce = _randomNonce();
-      final nonce = crypto.sha256.convert(utf8.encode(rawNonce)).toString();
+      // 서버 복원은 서버가 발급한 1회용 nonce 를 카카오 OIDC nonce 클레임으로
+      // 그대로 쓴다(서버 검증용). 일반 주인 확인은 기존처럼 로컬 난수를 해시한다.
+      final nonce =
+          serverNonce ?? crypto.sha256.convert(utf8.encode(rawNonce)).toString();
       final done = Completer<void>();
       _sdkFlight = done.future;
       final kakao.OAuthToken token;
@@ -614,6 +665,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         throw malformed;
       }
       if (!await scopeCurrent()) throw stale;
+      _lastLoginIdToken.put(token.idToken);
       return KakaoOwnerCandidate._(
         account,
         KakaoOwnerCredential._(
@@ -736,6 +788,7 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       if (!await candidate.isCurrent() || !await current()) {
         return false;
       }
+      _lastLoginIdToken.clear();
       final previous = recordOwner == null
           ? null
           : await _storage.read(key: _acceptedKey);

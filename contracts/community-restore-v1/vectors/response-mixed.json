@@ -1,0 +1,53 @@
+{
+  "protocol": 1,
+  "total": 8,
+  "items": [
+    {
+      "source_report_id": "SOURCE-0001",
+      "report_number": "SPP-2026-000001",
+      "captured_at": "2026-03-01T01:00:00.000Z",
+      "raw": {
+        "body": "{\"title\":\"신고 원문 1\"}",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 24,
+        "fetched_at": "2026-03-01T01:00:05.000Z",
+        "source": "safetyreport"
+      },
+      "supplement": {
+        "rating": 4,
+        "rating_cause": "처리 완료",
+        "survey_state": "answered",
+        "photo_first_at": "2026-03-01T01:10:00Z",
+        "photo_last_at": "2026-03-01T01:12:00Z",
+        "photo_count": 2,
+        "list": {
+          "title": "신고 1",
+          "report_date": "2026-03-01",
+          "status": "accepted",
+          "entry_value": "0001",
+          "ssnpc_cd": "10",
+          "ssnpc_type": "traffic"
+        }
+      },
+      "supplement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    {
+      "source_report_id": "SOURCE-0002",
+      "report_number": null,
+      "captured_at": "2026-03-02T01:00:00.000Z",
+      "raw": {
+        "body": "{\"title\":\"신고 원문 2\"}",
+        "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "size": 24,
+        "fetched_at": "2026-03-02T01:00:05.000Z",
+        "source": "safetyreport"
+      },
+      "supplement": {},
+      "supplement_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "next_cursor": "eyJ2IjoxLCJ1IjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJrIjoiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiIsImV4cCI6MTc2NTA3NzIwMH0.c2ln",
+  "restore_token": "eyJ2IjoxLCJ1IjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJzIjoicmVzdG9yZV9vbmx5IiwiZXhwIjoxNzY1MDc3MjAwfQ.c2ln",
+  "restore_token_expires_at": "2026-12-07T03:15:00.000Z",
+  "server_time": "2026-12-07T03:00:00.000Z"
+}

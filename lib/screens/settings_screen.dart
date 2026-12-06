@@ -22,6 +22,7 @@ import '../models/app_theme_mode.dart';
 import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/local_db_service.dart';
+import '../services/server_restore_entry.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
@@ -1862,6 +1863,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
+                    Text(
+                      '서버 백업에서 복원',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: cs.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '서버에 보관된 신고를 이 휴대폰으로 가져와요',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: mutedColor,
+                        height: 1.5,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.tonalIcon(
+                        key: const ValueKey('settings-server-restore'),
+                        icon: const Icon(Icons.cloud_download, size: 18),
+                        label: const Text('서버 백업에서 복원'),
+                        onPressed:
+                            provider.appMode == AppMode.standalone &&
+                                !_isRestoringDb &&
+                                !_isBackingUpDb
+                            ? () => runExistingPhoneRestore(
+                                context,
+                                provider: provider,
+                              )
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(height: 14),
                     // D-06: 하단 '파일' 탭이 이곳으로 이동했다(기능·화면은 그대로).
                     SizedBox(
                       width: double.infinity,

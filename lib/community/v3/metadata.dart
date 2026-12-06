@@ -234,9 +234,10 @@ Future<void> writeV3Metadata(
 
 String? ownershipReceiptText(Map row) => switch (row['not_public_reason']) {
   'ownership_review' ||
+  'policy_or_quality' ||
+  'not_completed' => '서버에 백업으로만 보관하고 지도에는 공개하지 않아요',
   'ownership_excluded' ||
-  'operator_excluded' ||
-  'policy_or_quality' => '공유 기준에 맞지 않아 비공개로 뒀어요',
+  'operator_excluded' => '운영자 확인으로 공유에서 뺐어요',
   _ =>
     row['error'] is Map && (row['error'] as Map)['code'] == 'ownership_excluded'
         ? '운영자 확인으로 공유에서 뺐어요'

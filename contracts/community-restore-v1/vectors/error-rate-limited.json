@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "rate_limited",
+    "message": "try again in a minute",
+    "retryable": true
+  }
+}

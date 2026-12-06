@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "invalid_cursor",
+    "message": "the cursor is not valid",
+    "retryable": false
+  }
+}

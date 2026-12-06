@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "account_unavailable",
+    "message": "this account cannot be restored now",
+    "retryable": false
+  }
+}

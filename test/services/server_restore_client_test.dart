@@ -1,0 +1,207 @@
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:safetyreport/services/server_restore_client.dart';
+
+const _dataset =
+    '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+
+ServerRestoreClient _client(MockClientHandler handler) => ServerRestoreClient(
+  origin: Uri.parse('https://example.test'),
+  client: MockClient(handler),
+);
+
+Map<String, Object?> _item(String id) => {
+  'source_report_id': id,
+  'report_number': 'SPP-$id',
+  'captured_at': '2026-03-01T01:00:00.000Z',
+  'raw': {
+    'body': '{"result":{"C_NO":"$id"}}',
+    'sha256': 'a' * 64,
+    'size': 20,
+    'fetched_at': '2026-03-01T01:00:05.000Z',
+    'source': 'safetyreport',
+  },
+  'supplement': {'rating': 4},
+  'supplement_sha256': 'b' * 64,
+};
+
+Map<String, Object?> _page({String? next, String token = 'rt-1'}) => {
+  'protocol': 1,
+  'total': 1,
+  'items': [_item('1')],
+  'next_cursor': next,
+  'restore_token': token,
+  'restore_token_expires_at': '2026-12-07T03:15:00.000Z',
+  'server_time': '2026-12-07T03:00:00.000Z',
+};
+
+void main() {
+  test('nonce request uses the contract route and parses the response', () async {
+    late http.Request seen;
+    final client = _client((request) async {
+      seen = request;
+      return http.Response(
+        jsonEncode({
+          'protocol': 1,
+          'nonce': 'nonce_1234567890',
+          'expires_at': '2026-12-07T03:05:00.000Z',
+          'server_time': '2026-12-07T03:00:00.000Z',
+        }),
+        200,
+      );
+    });
+    final nonce = await client.requestNonce();
+    expect(seen.method, 'POST');
+    expect(seen.url.path, '/functions/v1/community-restore/nonce');
+    expect(seen.headers['Accept-Encoding'], contains('gzip'));
+    expect(nonce.nonce, 'nonce_1234567890');
+    expect(nonce.expiresAt.isUtc, isTrue);
+  });
+
+  test('first page uses kakao-oidc id_token and returns the server restore token', () async {
+    late http.Request seen;
+    final client = _client((request) async {
+      seen = request;
+      return http.Response(jsonEncode(_page(next: 'c1')), 200);
+    });
+    final page = await client.fetchPage(
+      datasetKey: _dataset,
+      cursor: null,
+      idToken: 'id-token-1',
+    );
+    expect(seen.headers['Authorization'], 'Bearer id-token-1');
+    expect(seen.headers['X-Restore-Auth'], 'kakao-oidc');
+    final body = jsonDecode(seen.body) as Map;
+    expect(body['protocol'], 1);
+    expect(body['dataset_key'], _dataset);
+    expect(body['cursor'], isNull);
+    expect(body['page_size'], 100);
+    expect(page.items.single.sourceReportId, '1');
+    expect(page.nextCursor, 'c1');
+    expect(page.restoreToken, 'rt-1');
+  });
+
+  test('later pages use the stateless restore token', () async {
+    late http.Request seen;
+    final client = _client((request) async {
+      seen = request;
+      return http.Response(jsonEncode(_page()), 200);
+    });
+    await client.fetchPage(
+      datasetKey: _dataset,
+      cursor: 'c1',
+      restoreToken: 'rt-9',
+    );
+    expect(seen.headers['Authorization'], 'Bearer rt-9');
+    expect(seen.headers['X-Restore-Auth'], 'restore-token');
+    expect((jsonDecode(seen.body) as Map)['cursor'], 'c1');
+  });
+
+  test('a re-login can send the id token with a cursor', () async {
+    late http.Request seen;
+    final client = _client((request) async {
+      seen = request;
+      return http.Response(jsonEncode(_page()), 200);
+    });
+    await client.fetchPage(
+      datasetKey: _dataset,
+      cursor: 'c1',
+      idToken: 'id-token-2',
+      forceOidc: true,
+    );
+    expect(seen.headers['Authorization'], 'Bearer id-token-2');
+    expect(seen.headers['X-Restore-Auth'], 'kakao-oidc');
+  });
+
+  test('contract error codes keep their meaning', () async {
+    Future<ServerRestoreFailure> failureFrom(int status, String code) async {
+      final client = _client(
+        (_) async => http.Response(jsonEncode({'error': code}), status),
+      );
+      try {
+        await client.fetchPage(
+          datasetKey: _dataset,
+          cursor: null,
+          idToken: 'id-token-1',
+        );
+        throw StateError('expected a failure');
+      } on ServerRestoreFailure catch (error) {
+        return error;
+      }
+    }
+
+    expect(
+      (await failureFrom(401, 'auth_required')).kind,
+      ServerRestoreErrorKind.authRequired,
+    );
+    expect(
+      (await failureFrom(403, 'account_unavailable')).kind,
+      ServerRestoreErrorKind.accountUnavailable,
+    );
+    expect(
+      (await failureFrom(409, 'dataset_mismatch')).kind,
+      ServerRestoreErrorKind.datasetMismatch,
+    );
+    final purge = await failureFrom(503, 'purge_in_progress');
+    expect(purge.kind, ServerRestoreErrorKind.purgeInProgress);
+    expect(purge.retryable, isTrue);
+    expect(purge.requiresLogin, isFalse);
+    final unavailable = await failureFrom(503, 'service_unavailable');
+    expect(unavailable.retryable, isTrue);
+    final limited = await failureFrom(429, 'rate_limited');
+    expect(limited.retryable, isTrue);
+  });
+
+  test('a malformed page is rejected as corrupt, not silently accepted', () async {
+    final client = _client(
+      (_) async => http.Response(
+        jsonEncode({..._page(), 'items': [{'source_report_id': '1'}]}),
+        200,
+      ),
+    );
+    expect(
+      () => client.fetchPage(
+        datasetKey: _dataset,
+        cursor: null,
+        idToken: 'id-token-1',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.corruptPayload,
+        ),
+      ),
+    );
+  });
+
+  test('missing credentials never leave the device without a closed error', () async {
+    final client = _client((_) async => http.Response('{}', 200));
+    expect(
+      () => client.fetchPage(datasetKey: _dataset, cursor: null),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.kakaoRequired,
+        ),
+      ),
+    );
+    expect(
+      () => client.fetchPage(
+        datasetKey: _dataset,
+        cursor: 'c1',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.authRequired,
+        ),
+      ),
+    );
+  });
+}

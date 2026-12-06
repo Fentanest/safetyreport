@@ -240,6 +240,43 @@ class LocalDbService {
     return join(dbPath, demo ? demoDbFileName : _personalDbFileName);
   }
 
+  /// 서버 복원이 개인 DB 하나만 다루는 동안 다른 쓰기를 막는 표식.
+  /// 복원 자체의 쓰기는 이 표식을 세운 뒤 [LocalDbService] 의 일반 저장 함수로 한다.
+  static bool _serverRestoreInProgress = false;
+  static bool get serverRestoreInProgress => _serverRestoreInProgress;
+  static const _serverRestoreZoneKey = #srLocalDbServerRestore;
+
+  /// 서버 복원 전체를 감싼다. 이미 진행 중인 백그라운드 작업이 있으면 시작하지 않는다.
+  /// 복원 안에서 부르는 개인 DB 유지 작업(중복군 재계산 등)만 같은 zone 으로 통과한다.
+  static Future<T> runServerRestore<T>(Future<T> Function() body) async {
+    if (_serverRestoreInProgress) {
+      throw DbBusyException('서버 복원이 이미 진행 중이에요.');
+    }
+    _refuseDuringBackgroundWork('서버 복원을');
+    _serverRestoreInProgress = true;
+    try {
+      return await runZoned(
+        body,
+        zoneValues: {_serverRestoreZoneKey: true},
+      );
+    } finally {
+      _serverRestoreInProgress = false;
+    }
+  }
+
+  /// 다른 개인 DB(서버 복원 스테이징)를 같은 스키마로 연다. 읽기 전용이면
+  /// 만들지 않는다. 시험·복원 서비스만 쓴다.
+  static Future<Database> openPersonalDatabaseAt(
+    String path, {
+    bool readOnly = false,
+  }) => openAppDatabase(
+    path,
+    version: dbVersion,
+    readOnly: readOnly,
+    onCreate: _create,
+    onUpgrade: _refuseLegacyUpgrade,
+  );
+
   // ── 공유 연결과 백그라운드 작업 (M-25) ──────────────────────────────────
   // 동기화·자동 동기화·지오코딩 백필은 공유 연결로 오래 쓴다. 예전엔 백업·복원·데모 전환·로그아웃이
   // 그 사이 연결을 닫아 진행 중인 쓰기가 "database is closed" 로 깨졌다.
@@ -253,6 +290,10 @@ class LocalDbService {
     // 파일 교체 중에는 시작하지 않는다. 잠금이 없으면 기다리지 않고 바로 센다 —
     // 여기서 한 번이라도 넘기면 그 틈에 closeDb 가 "작업 없음"으로 보고 닫는다.
     if (_fileOp != null) await _waitForFileOp();
+    if (_serverRestoreInProgress &&
+        Zone.current[_serverRestoreZoneKey] != true) {
+      throw DbBusyException('서버 복원이 끝난 뒤 다시 시도해 주세요.');
+    }
     _backgroundWork++;
     try {
       return await runZoned(body, zoneValues: {_backgroundZoneKey: true});
@@ -278,9 +319,9 @@ class LocalDbService {
 
   /// 사용자가 누른 파일 교체(백업·복원·서버 DB 가져오기)는 작업 중이면 거절한다 — 서버 복원의 409 와 같음.
   static void _refuseDuringBackgroundWork(String action) {
-    if (_backgroundWork > 0) {
+    if (_backgroundWork > 0 || _serverRestoreInProgress) {
       throw DbBusyException(
-        '동기화, 신고 내역 다시 불러오기, 지도 위치 변환 중 하나가 진행 중이라 $action 할 수 없어요. 끝난 뒤 다시 시도해 주세요.',
+        '동기화, 신고 내역 다시 불러오기, 지도 위치 변환, 서버 복원 중 하나가 진행 중이라 $action 할 수 없어요. 끝난 뒤 다시 시도해 주세요.',
       );
     }
   }
@@ -2460,14 +2501,43 @@ class LocalDbService {
     String? ssnpcType,
     RawDetailUpsert? rawDetail,
     PersonalCaptureCommitWitness? captureCommitWitness,
+  }) async => upsertReportInto(
+    await db,
+    r,
+    category,
+    entryValue,
+    rawContent: rawContent,
+    rawType: rawType,
+    ratingLookup: ratingLookup,
+    photoCapture: photoCapture,
+    ssnpcCd: ssnpcCd,
+    ssnpcType: ssnpcType,
+    rawDetail: rawDetail,
+    captureCommitWitness: captureCommitWitness,
+  );
+
+  /// 같은 저장 규칙을 다른 개인 DB(서버 복원 스테이징)에도 쓴다. 호출자가
+  /// 트랜잭션을 열고 이 함수를 부르면 그 트랜잭션 안에서 저장한다.
+  static Future<({bool isNew, bool changed, int syncedAt})> upsertReportInto(
+    DatabaseExecutor d,
+    Report r,
+    String category,
+    String entryValue, {
+    String rawContent = '',
+    String rawType = 'report_body',
+    RatingLookup ratingLookup = RatingLookup.notTried,
+    PhotoCapture? photoCapture,
+    String? ssnpcCd,
+    String? ssnpcType,
+    RawDetailUpsert? rawDetail,
+    PersonalCaptureCommitWitness? captureCommitWitness,
   }) async {
-    final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
     final code = report_category.normalizeCode(ssnpcCd, ssnpcType);
     var isNew = false;
     var changedResult = false;
     var syncedAtResult = now;
-    await d.transaction((txn) async {
+    Future<void> write(Transaction txn) async {
       final existingRows = await txn.query(
         'reports',
         where: 'ID = ?',
@@ -2653,7 +2723,14 @@ class LocalDbService {
           }),
         }, conflictAlgorithm: ConflictAlgorithm.replace);
       }
-    });
+    }
+    if (d is Transaction) {
+      await write(d);
+    } else if (d is Database) {
+      await d.transaction(write);
+    } else {
+      throw ArgumentError('personal_write_executor');
+    }
     _invalidateProjectRowsCache();
     return (isNew: isNew, changed: changedResult, syncedAt: syncedAtResult);
   }
@@ -5604,6 +5681,16 @@ class LocalDbService {
     } catch (_) {}
   }
 
+  /// 서버 복원 교환의 마무리: 닫힌 스테이징 파일을 개인 DB 자리로 원자 발행한다.
+  /// 호출자는 이미 개인 DB 를 닫고 교환 잠금을 쥐고 있어야 한다.
+  static Future<void> commitPreparedServerRestore(
+    String prepared,
+    String destination,
+  ) async {
+    _invalidateProjectRowsCache();
+    await _commitImportedDatabaseLocked(prepared, destination: destination);
+  }
+
   static Future<void> _commitImportedDatabaseLocked(
     String importedDbPath, {
     String? destination,
@@ -5650,6 +5737,25 @@ class LocalDbService {
       purpose: ImportPurpose.revertPrevious,
     );
     return true;
+  }
+
+  /// 서버 복원 「통째로 덮어쓰기」 직전 사본. 개인 DB 를 닫은 뒤(체크포인트가
+  /// 끝난 상태) 부른다. 설정의 [revertToPreviousImport] 가 같은 이름 규칙으로 찾는다.
+  static Future<String> backupBeforeServerRestore() async {
+    final dbPath = await getDbPath();
+    final source = File(dbPath);
+    if (!await source.exists()) {
+      throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
+    }
+    var stamp = DateTime.now().millisecondsSinceEpoch;
+    var undo = File('$dbPath.before_import.$stamp.bak');
+    while (await undo.exists()) {
+      undo = File('$dbPath.before_import.${++stamp}.bak');
+    }
+    await DatabaseFiles.copy(source, undo, replace: false);
+    await DatabaseFiles.sync(undo);
+    await _pruneImportBackups(dbPath);
+    return undo.path;
   }
 
   /// 가장 최근 가져오기·복원 직전 사본(없으면 null) — 설정 화면의 되돌리기 버튼이 쓴다.

@@ -327,7 +327,7 @@ void main() {
       expect(p.cannotSendReports, 1);
       expect(p.phase, ShareUploadPhase.blocked);
       expect(sharingProgressCountLines(p), [
-        '신고 확인 1건 / 전송 완료 0건 / 전송 대기 0건',
+        '신고 확인 1건 / 서버 보관 완료 0건 (지도 공개 0건) / 전송 대기 0건',
         '확인 필요 1건',
       ]);
     });
@@ -356,7 +356,7 @@ void main() {
       expect(p.cannotSendReports, 0);
       expect(p.phase, ShareUploadPhase.confirming);
       expect(sharingProgressCountLines(p), [
-        '신고 확인 1건 / 전송 완료 0건 / 전송 대기 1건',
+        '신고 확인 1건 / 서버 보관 완료 0건 (지도 공개 0건) / 전송 대기 1건',
       ]);
     });
   });

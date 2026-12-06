@@ -26,6 +26,8 @@ D5: 마지막 점수 가산·정정·초기화부터 180일 동안 변동이 없
 | content receipt | 해당 raw 행이 있는 동안, raw 삭제와 같은 트랜잭션에 FK CASCADE 삭제 |
 | foreign_hold 원문 본문·개인 보충 내용 | 수신 후 30일에 제거, 논리 키·해시·receipt는 유지 |
 
+- 본인 소유 신고 원문(ownership_state='owned', 답변 완료·처리 중·취하 백업 포함): 공유 동의를 유지하는 동안 보관하며 D8 30일·90일·1년 운영 보조 기록 정리의 대상이 아니다. 동의 철회 또는 카카오 연결 끊기·탈퇴 시 revoke_purge_batch로 전부 삭제한다.
+
 foreign_hold의 30일 처리는 raw 행 자체의 삭제가 아니다. 본문/신고번호/보충 내용만 지우고 원문 해시와 receipt 대조를 유지한다. 재전송은 서버 received_at을 갱신하며, 만료 작업이 새 전송을 조기 삭제하지 않도록 같은 raw 행을 잠근다. 정상 원문은 이 30일 정리의 대상이 아니다.
 
 request 보관 30일이 지난 재시도는 저장 ACK 복구를 보장하지 않는다. 앱은 receipt 및 현재 서버 목록으로 다시 대조하고 새 request_id를 사용한다. 완료 확인서 만료 후 앱의 오래된 완료 표시를 새 캠페인의 완료로 재사용하지 않는다. 만료 작업은 internal_community_v3_campaign_retention(500), 스케줄은 승인된 배포에서 heartbeat와 함께 명시 등록한다.

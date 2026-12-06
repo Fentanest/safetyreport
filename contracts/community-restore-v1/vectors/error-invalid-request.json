@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "invalid_request",
+    "message": "the request is not valid",
+    "retryable": false
+  }
+}

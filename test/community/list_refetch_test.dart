@@ -73,6 +73,90 @@ void main() {
               snapClosed: 'Y', listLabel: '답변완료', detailLabel: '답변완료'),
           isFalse);
     });
+
+    test('복원 직후 개인 기준선: 닫힌 신고의 상세 재조회를 건너뛴다', () {
+      // 공유 상세 상태 라벨이 없어도(미연동) 개인 DB 에 유효한 상세 원본이 있고
+      // 목록 라벨이 개인 DB 상태와 같으면 재조회하지 않는다 — 복원 별점 보존.
+      expect(
+        shouldRefetchListItem(
+          inPersonalDetail: true,
+          listLabel: '답변완료',
+          detailStatusLabel: null,
+          closed: 'Y',
+          supplementOpen: 'N',
+          rebuildFailedPermanent: false,
+          failedListLabel: null,
+          inCaptureRetry: false,
+          hasPersonalDetailRaw: true,
+          personalStatusLabel: '답변완료',
+        ),
+        isFalse,
+      );
+      // 상세 원본이 없으면 받는다.
+      expect(
+        shouldRefetchListItem(
+          inPersonalDetail: true,
+          listLabel: '답변완료',
+          detailStatusLabel: null,
+          closed: 'Y',
+          supplementOpen: 'N',
+          rebuildFailedPermanent: false,
+          failedListLabel: null,
+          inCaptureRetry: false,
+          hasPersonalDetailRaw: false,
+          personalStatusLabel: '답변완료',
+        ),
+        isTrue,
+      );
+      // 상태가 바뀌었으면 받는다.
+      expect(
+        shouldRefetchListItem(
+          inPersonalDetail: true,
+          listLabel: '취하',
+          detailStatusLabel: null,
+          closed: 'Y',
+          supplementOpen: 'N',
+          rebuildFailedPermanent: false,
+          failedListLabel: null,
+          inCaptureRetry: false,
+          hasPersonalDetailRaw: true,
+          personalStatusLabel: '답변완료',
+        ),
+        isTrue,
+      );
+      // 미종결 신고는 받는다.
+      expect(
+        shouldRefetchListItem(
+          inPersonalDetail: true,
+          listLabel: '처리중',
+          detailStatusLabel: null,
+          closed: 'N',
+          supplementOpen: 'N',
+          rebuildFailedPermanent: false,
+          failedListLabel: null,
+          inCaptureRetry: false,
+          hasPersonalDetailRaw: true,
+          personalStatusLabel: '처리중',
+        ),
+        isTrue,
+      );
+      // 보완 미응답은 받는다.
+      expect(
+        shouldRefetchListItem(
+          inPersonalDetail: true,
+          listLabel: '답변완료',
+          detailStatusLabel: null,
+          closed: 'Y',
+          supplementOpen: 'Y',
+          rebuildFailedPermanent: false,
+          failedListLabel: null,
+          inCaptureRetry: false,
+          hasPersonalDetailRaw: true,
+          personalStatusLabel: '답변완료',
+        ),
+        isTrue,
+      );
+    });
   });
 
   group('rebuild selection', () {

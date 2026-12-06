@@ -1,0 +1,15 @@
+{
+  "invalid_request": { "status": 400, "message": "the request is not valid", "retryable": false },
+  "invalid_cursor": { "status": 400, "message": "the cursor is not valid", "retryable": false },
+  "auth_required": { "status": 401, "message": "sign in again", "retryable": false },
+  "kakao_required": { "status": 403, "message": "connect your Kakao account", "retryable": false },
+  "account_unavailable": { "status": 403, "message": "this account cannot be restored now", "retryable": false },
+  "origin_forbidden": { "status": 403, "message": "browser requests are not allowed", "retryable": false },
+  "method_not_allowed": { "status": 405, "message": "use POST", "retryable": false },
+  "payload_too_large": { "status": 413, "message": "the request is too large", "retryable": false },
+  "unsupported_media_type": { "status": 415, "message": "send application/json", "retryable": false },
+  "dataset_mismatch": { "status": 409, "message": "this restore does not match the upload account", "retryable": false },
+  "rate_limited": { "status": 429, "message": "try again in a minute", "retryable": true },
+  "purge_in_progress": { "status": 503, "message": "deletion is still in progress", "retryable": true },
+  "service_unavailable": { "status": 503, "message": "the restore service is unavailable", "retryable": true }
+}

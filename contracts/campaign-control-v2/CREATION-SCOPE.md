@@ -697,7 +697,20 @@ prefs keep transferring as today (no contract change).
   without receipt is never the C row of T2(b). Such input stays on the D244/D246/D228/§5 rows. Only
   positive transfer evidence routes to T. Same-phone users without any v2.7.5 control family (e.g.
   API<28, or no plugin) route to T; this is accepted (no shared state was possible for them).
-- Server restore (D243) is the NEXT release (D245) — outside this contract; no restore row here.
+- T5 Server restore (D243, D245, D545, D547) — `contracts/community-restore-v1/` only.
+  A server restore never creates, opens, writes or rotates the shared family: `community.db`
+  stays absent on a first-install restore (`exists == false`, zero shared writes). Restored
+  rows are personal DB rows only (`standalone_reports.db` schema 19) and include every
+  ownership state the server backs up for this account: the four completed states plus
+  withdrawn, processing, transferred, supplement and other non-final states with their
+  rating and photo-capture times (D545). A first-install restore exchanges only the personal
+  database (`exchange.json` journal + SHA-256, `community.db`-absent branch). On an existing
+  phone the two D547 modes write only the personal DB: "fill missing reports" inserts the
+  IDs the personal DB lacks and keeps watchlist, overrides, duplicate decisions and unsent
+  reports; "overwrite all" writes `.before_import.<ms>.bak` and rotates the personal dataset
+  only when `community.db` already exists. Neither mode adds `source_journal`, `outbox`,
+  `v3_source_queue` or `v3_client_state` rows. The map-tab link (takeover → D206) is still
+  the only way a restored install starts sharing.
 - Release-blocking real-device item: whether a v2.7.5 user who never linked has app-created
   no-backup entries (bounds T2(a) misclassification; include an API<28 device), and the D2D simulation on S20 (old-source with
   all files, new-source with rules) → T → quarantine → new install → map-tab link. (4.9.1) S20 (API 33) DONE for a

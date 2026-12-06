@@ -122,6 +122,7 @@ class ShareUploadProgress {
     required this.completedReports,
     required this.pendingReports,
     required this.collectionComplete,
+    this.publishedReports = 0,
     required DateTime updatedAt,
     this.waitReason,
     this.unconfirmedReports = 0,
@@ -159,6 +160,9 @@ class ShareUploadProgress {
   /// across a connection change, preserving its original binding and revision.
   /// Never search old equal hashes past a newer observation (A -> B -> A).
   final int completedReports;
+
+  /// 완료 보고 중 서버가 지도에 공개(published)로 확정한 건수. 나머지는 백업 전용.
+  final int publishedReports;
 
   /// K: distinct owed sources without that receipt, including unsent, receipt
   /// waiting and action-required sources. Those groups are not added twice.

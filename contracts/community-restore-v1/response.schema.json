@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safetyreport.example/contracts/community-restore-v1/response.schema.json",
+  "title": "community-restore-v1 reports response",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "total", "items", "next_cursor", "restore_token", "restore_token_expires_at", "server_time"],
+  "properties": {
+    "protocol": { "const": 1 },
+    "total": { "type": "integer", "minimum": 0 },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source_report_id", "report_number", "captured_at", "raw", "supplement", "supplement_sha256"],
+        "properties": {
+          "source_report_id": { "type": "string" },
+          "report_number": { "type": ["string", "null"] },
+          "captured_at": { "type": "string", "format": "date-time" },
+          "raw": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["body", "sha256", "size", "fetched_at", "source"],
+            "properties": {
+              "body": { "type": "string" },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "size": { "type": "integer", "minimum": 1 },
+              "fetched_at": { "type": "string", "format": "date-time" },
+              "source": { "type": "string" }
+            }
+          },
+          "supplement": { "type": "object" },
+          "supplement_sha256": { "type": "string" }
+        }
+      }
+    },
+    "next_cursor": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "minLength": 1, "maxLength": 8192 }
+      ]
+    },
+    "restore_token": { "type": "string", "minLength": 1, "maxLength": 8192 },
+    "restore_token_expires_at": { "type": "string", "format": "date-time" },
+    "server_time": { "type": "string", "format": "date-time" }
+  }
+}

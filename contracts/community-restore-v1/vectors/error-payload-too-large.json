@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "payload_too_large",
+    "message": "the request is too large",
+    "retryable": false
+  }
+}

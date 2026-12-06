@@ -36,7 +36,7 @@ class SyncRunStage {
       release,
     );
     try {
-      await personal.execute('CREATE TEMP TABLE ${stage.table}(seq INTEGER PRIMARY KEY, source_id TEXT UNIQUE NOT NULL, item TEXT NOT NULL, original_exists INTEGER NOT NULL, original_status TEXT, original_finished TEXT, original_supplement TEXT, todo INTEGER NOT NULL DEFAULT 0)');
+      await personal.execute('CREATE TEMP TABLE ${stage.table}(seq INTEGER PRIMARY KEY, source_id TEXT UNIQUE NOT NULL, item TEXT NOT NULL, original_exists INTEGER NOT NULL, original_status TEXT, original_report_status TEXT, original_finished TEXT, original_supplement TEXT, original_detail_raw INTEGER NOT NULL DEFAULT 0, todo INTEGER NOT NULL DEFAULT 0)');
       try {
         await community.db.execute(
           'CREATE TEMP TABLE ${stage.events}(event_id TEXT PRIMARY KEY NOT NULL)',
@@ -55,7 +55,7 @@ class SyncRunStage {
   Future<void> addPage(List<Map<String,dynamic>> items) => personal.transaction((tx) async {
     final batch = tx.batch();
     for (final item in items) {
-      batch.rawInsert('INSERT INTO $table(source_id,item,original_exists,original_status,original_finished,original_supplement) SELECT ?,?,r.ID IS NOT NULL,r.처리상태,r.종결여부,r.보완_미응답 FROM (SELECT 1) LEFT JOIN reports r ON r.ID=?', [item['C_NO'].toString(),jsonEncode(item),item['C_NO'].toString()]);
+      batch.rawInsert('INSERT INTO $table(source_id,item,original_exists,original_status,original_report_status,original_finished,original_supplement,original_detail_raw) SELECT ?,?,r.ID IS NOT NULL,r.처리상태,r.상태,r.종결여부,r.보완_미응답,EXISTS(SELECT 1 FROM report_detail_raw d WHERE d.ID=r.ID) FROM (SELECT 1) LEFT JOIN reports r ON r.ID=?', [item['C_NO'].toString(),jsonEncode(item),item['C_NO'].toString()]);
     }
     await batch.commit(noResult:true);
   });
@@ -68,8 +68,10 @@ class SyncRunStage {
       cursor=rows.last['seq'] as int;
       yield [for(final row in rows) SyncStagedItem(Map<String,dynamic>.from(jsonDecode(row['item'] as String) as Map),row['original_exists']==1?{
         '처리상태':row['original_status']?.toString()??'',
+        '상태':row['original_report_status']?.toString()??'',
         '종결여부':row['original_finished']?.toString()??'',
         '보완_미응답':row['original_supplement']=='Y'?'Y':'N',
+        '_detail_raw':row['original_detail_raw']==1?'Y':'N',
       }:null)];
     }
   }

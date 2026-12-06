@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://safetyreport.example/contracts/community-restore-v1/request.schema.json",
+  "title": "community-restore-v1 reports request",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "dataset_key", "cursor"],
+  "properties": {
+    "protocol": { "const": 1 },
+    "dataset_key": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "cursor": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string", "minLength": 1, "maxLength": 8192 }
+      ]
+    },
+    "page_size": { "type": "integer", "minimum": 1, "maximum": 200, "default": 100 }
+  }
+}

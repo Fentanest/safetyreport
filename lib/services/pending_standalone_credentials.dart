@@ -15,8 +15,16 @@ class PendingStandaloneCredentials {
   /// 첫 화면에서 직접 확인한 폰 DB 주인(카카오 앱별 회원번호 숫자 문자열).
   String? _ownerMemberId;
 
+  /// 첫 화면에서 빈 DB 복원 후보로 확인했을 때의 서버 nonce·id_token(메모리만).
+  String? _restoreNonce;
+  String? _restoreIdToken;
+  bool _restoreEligible = false;
+
   bool get officialLoginDone => _officialLoginDone;
   String get ownerMemberId => _ownerMemberId ?? '';
+  String? get restoreNonce => _restoreNonce;
+  String? get restoreIdToken => _restoreIdToken;
+  bool get restoreEligible => _restoreEligible;
 
   String get username => _username ?? '';
   String get password => _password ?? '';
@@ -32,12 +40,18 @@ class PendingStandaloneCredentials {
     required String phone,
     bool officialLoginDone = false,
     String? ownerMemberId,
+    String? restoreNonce,
+    String? restoreIdToken,
+    bool restoreEligible = false,
   }) {
     _username = username;
     _password = password;
     _phone = phone;
     _officialLoginDone = officialLoginDone;
     _ownerMemberId = ownerMemberId;
+    _restoreNonce = restoreNonce;
+    _restoreIdToken = restoreIdToken;
+    _restoreEligible = restoreEligible;
   }
 
   /// 두 번째 화면에서 비밀번호 없이(공식 로그인 생략) 설정을 적용해도 되는가.
@@ -57,5 +71,8 @@ class PendingStandaloneCredentials {
     _phone = null;
     _officialLoginDone = false;
     _ownerMemberId = null;
+    _restoreNonce = null;
+    _restoreIdToken = null;
+    _restoreEligible = false;
   }
 }

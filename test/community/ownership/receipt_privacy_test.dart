@@ -90,14 +90,14 @@ void main() {
     },
   );
   test('old provenance-free notes cannot disclose an operator exclusion', () {
-    for (final reason in [
-      'ownership_review',
-      'ownership_excluded',
-      'operator_excluded',
-    ]) {
+    expect(
+      ownershipSavedReceiptText({'code': 'ownership_review'}),
+      '서버에 백업으로만 보관하고 지도에는 공개하지 않아요',
+    );
+    for (final reason in ['ownership_excluded', 'operator_excluded']) {
       expect(
         ownershipSavedReceiptText({'code': reason}),
-        '공유 기준에 맞지 않아 비공개로 뒀어요',
+        '운영자 확인으로 공유에서 뺐어요',
       );
     }
     expect(

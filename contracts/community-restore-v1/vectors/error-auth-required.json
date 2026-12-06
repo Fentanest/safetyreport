@@ -1,0 +1,8 @@
+{
+  "protocol": 1,
+  "error": {
+    "code": "auth_required",
+    "message": "sign in again",
+    "retryable": false
+  }
+}
