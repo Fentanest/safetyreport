@@ -16,6 +16,7 @@ import '../app_prefs_keys.dart';
 import '../app_storage_scope.dart';
 import '../../community/diagnostics/runtime_diagnostics.dart';
 import '../file_storage.dart';
+import '../local_db_service.dart';
 import '../standalone_auth_service.dart';
 import 'local_owner_identity.dart';
 import 'restore_token_holder.dart';
@@ -347,9 +348,11 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     String? nativeAppKey,
     int Function()? nowMs,
     FlutterSecureStorage? storage,
+    Future<String?> Function()? readCommittedOwner,
   }) : _backend = backend ?? KakaoSdkBackend(),
        _nativeAppKey = nativeAppKey ?? _envNativeAppKey,
        _nowMs = nowMs ?? _uptimeMs,
+       _readCommittedOwner = readCommittedOwner ?? LocalDbService.dbOwner,
        _storage =
            storage ??
            const FlutterSecureStorage(
@@ -457,6 +460,10 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       }
       invalidateOwnerConfirmations();
       return true;
+    } catch (_) {
+      // 예외가 나도 이 경로가 방금 로그인한 id_token 을 메모리에 남기지 않는다.
+      _lastLoginIdToken.clear();
+      rethrow;
     } finally {
       _accepting = false;
     }
@@ -465,8 +472,9 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   /// 복원 확인 경로(`acceptForRestore`·서버 nonce `accept`)가 「확인된 주인 번호」
   /// 표식을 같은 규칙으로 남긴다. 다른 회원의 옛 교환 자격만 지우고 표식을 쓴 뒤
   /// 주인 변경과 같이 `includeOwnerPreferences: true` 로 디스크에 확정한다.
-  /// [recordOwner] 가 false 를 돌려주거나 예외를 던지면 표식과 지운 자격을 모두
-  /// 호출 전 상태로 되돌려 확정하고, 예외는 되돌린 뒤 다시 던진다.
+  /// [recordOwner] 가 false 를 돌려주면 표식과 지운 자격을 호출 전 상태로 되돌려
+  /// 확정하고 false 를 돌려준다. 예외를 던지면 권위 있는 DB 주인을 다시 읽어,
+  /// 이 회원이 이미 커밋됐으면 표식과 자격을 남기고, 아니면 되돌린 뒤 예외를 다시 던진다.
   Future<bool> _recordRestoreOwnerMarker({
     required String memberId,
     required Future<bool> Function()? recordOwner,
@@ -491,10 +499,17 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     try {
       recorded = await recordOwner();
     } catch (_) {
-      await _rollbackRestoreOwnerMarker(
-        previousMember: previousMember,
-        previousAccepted: removedAccepted ? previousAccepted : null,
-      );
+      // DB 에 이 회원이 이미 커밋된 뒤 플랫폼 응답만 끊긴 경우(acknowledgement
+      // loss)에는 표식을 되돌리면 DB 주인과 어긋나 다음 실행에서 격리된다.
+      // 권위 있는 DB 주인을 다시 읽어 이 회원이면 표식을 남긴다.
+      if (await _isCommittedOwner(memberId)) {
+        invalidateOwnerConfirmations();
+      } else {
+        await _rollbackRestoreOwnerMarker(
+          previousMember: previousMember,
+          previousAccepted: removedAccepted ? previousAccepted : null,
+        );
+      }
       rethrow;
     }
     if (!recorded) {
@@ -506,6 +521,16 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       return false;
     }
     return true;
+  }
+
+  /// 권위 있는 DB 주인이 [memberId] 인지 다시 읽는다. 읽지 못하면 false 로
+  /// 두어 되돌리는(안전한) 쪽을 고른다.
+  Future<bool> _isCommittedOwner(String memberId) async {
+    try {
+      return await _readCommittedOwner() == memberId;
+    } catch (_) {
+      return false;
+    }
   }
 
   /// 복원 확인 경로가 남긴 표식(과 지운 다른 회원의 교환 자격)을 호출 전으로
@@ -624,6 +649,9 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   final DirectKakaoBackend _backend;
   final String _nativeAppKey;
   final FlutterSecureStorage _storage;
+
+  /// 권위 있는 DB 주인 조회. 시험은 생성자로 끼운다(기본값 `LocalDbService.dbOwner`).
+  final Future<String?> Function() _readCommittedOwner;
   static int _attempt = 0;
   static Future<void>? _sdkFlight;
   static bool _accepting = false;
@@ -953,16 +981,20 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         try {
           recorded = await recordOwner();
         } catch (_) {
-          await _rollbackAcceptedCredential(
-            encoded: encoded,
-            previous: previous,
-            previousMember: previousMember,
-          );
+          // DB 에 이 회원이 이미 커밋된 뒤 응답만 끊긴 경우(acknowledgement loss)
+          // 에는 자격과 표식을 남긴다. DB 의 주인 검사가 앱이 다시 뜰 때 권위다.
+          // 커밋 전 예외(예: owner_scope_changed)면 호출 전으로 되돌린다.
+          if (await _isCommittedOwner(candidate.account.memberId)) {
+            invalidateOwnerConfirmations();
+          } else {
+            await _rollbackAcceptedCredential(
+              encoded: encoded,
+              previous: previous,
+              previousMember: previousMember,
+            );
+          }
           rethrow;
         }
-        // A thrown DB error may be an acknowledgement loss after commit.
-        // Keep the accepted credential then. The DB's owner check remains
-        // authoritative when the app resumes.
         if (!recorded) {
           await _rollbackAcceptedCredential(
             encoded: encoded,

@@ -255,7 +255,14 @@ class ServerRestoreService {
       await _finishStaging(staged, memberId: memberId, datasetKey: datasetKey);
       await _writeBaselineFingerprint(staged, liveBefore);
       await staged.close();
-      return await _preview();
+      try {
+        return await _preview();
+      } catch (_) {
+        // 미리보기가 실패하면 다 받아 둔 원문 사본을 남기지 않는다. 단, _stage
+        // 도중의 네트워크·503 실패는 이어받기를 위해 이 catch 에 닿지 않는다.
+        await _deleteStaging();
+        rethrow;
+      }
     } finally {
       idToken.clear();
       _restoreToken.clear();

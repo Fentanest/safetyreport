@@ -105,7 +105,7 @@ String restoreFailureMessage(ServerRestoreErrorKind kind) => switch (kind) {
   ServerRestoreErrorKind.notConfigured =>
     '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
   ServerRestoreErrorKind.unsentCountUnavailable =>
-    '아직 서버에 보내지 않은 신고 수를 확인할 수 없어 덮어쓰기를 멈췄어요. 공유 설정에서 카카오 계정을 확인한 뒤 다시 시도해 주세요.',
+    '아직 서버에 보내지 않은 신고 수를 확인할 수 없어 덮어쓰기를 멈췄어요. 지도 탭의 「지도에 자료 공유하기」 화면에서 카카오 계정을 확인한 뒤 다시 시도해 주세요.',
 };
 
 class ServerRestoreNonce {

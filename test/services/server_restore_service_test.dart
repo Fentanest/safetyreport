@@ -812,6 +812,8 @@ void main() {
           ),
         ),
       );
+      // R2-2: 미리보기가 실패하면 다 받아 둔 스테이징 원문 사본을 남기지 않는다.
+      expect(await File(await svc.stagingPath()).exists(), isFalse);
     } finally {
       await f.close();
     }

@@ -243,6 +243,140 @@ void main() {
     expect(await owner.currentKakaoId(), '910001');
   });
 
+  // R3-1: DB 커밋 뒤 응답만 끊긴 예외는 자격·표식을 유지한다. 권위 있는 DB
+  // 주인을 다시 읽어 같을 때만 남긴다.
+  test('a committed owner survives a throwing record owner on the normal accept (R3-1)',
+      () async {
+    await _configureOfficial();
+    final backend = FakeDirectKakaoBackend(memberId: 910001);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+
+    final first = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    );
+    expect(first, isA<LocalOwnerVerified>());
+    expect(
+      await owner.accept(
+        first as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async {
+          await LocalDbService.setMeta(
+            LocalDbService.kakaoMemberMetaKey,
+            '910001',
+          );
+          return true;
+        },
+      ),
+      isTrue,
+    );
+
+    backend.memberId = 910002;
+    final second = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    );
+    expect(second, isA<LocalOwnerVerified>());
+    await expectLater(
+      owner.accept(
+        second as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async {
+          await LocalDbService.setMeta(
+            LocalDbService.kakaoMemberMetaKey,
+            '910002',
+          );
+          throw StateError('owner_ack_lost');
+        },
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(await LocalDbService.dbOwner(), '910002');
+    expect(await owner.currentKakaoId(), '910002');
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '910002');
+    final access = await check();
+    expect(access.status, PersonalAccessStatus.ok);
+    expect(access.status, isNot(PersonalAccessStatus.ownerQuarantined));
+  });
+
+  test('a committed owner survives a throwing record owner on the restore accept (R3-1)',
+      () async {
+    await _configureOfficial();
+    final backend = FakeDirectKakaoBackend(memberId: 910002);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '910001');
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+
+    final result = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+      serverNonce: 'server-nonce',
+    );
+    expect(result, isA<LocalOwnerVerified>());
+    await expectLater(
+      owner.acceptForRestore(
+        result as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async {
+          await LocalDbService.setMeta(
+            LocalDbService.kakaoMemberMetaKey,
+            '910002',
+          );
+          throw StateError('owner_ack_lost');
+        },
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(await LocalDbService.dbOwner(), '910002');
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '910002');
+    expect(await owner.currentKakaoId(), '910002');
+    final access = await check();
+    expect(access.status, PersonalAccessStatus.ok);
+    expect(access.status, isNot(PersonalAccessStatus.ownerQuarantined));
+  });
+
+  test('a committed owner survives a throwing record owner on the server nonce accept (R3-1)',
+      () async {
+    await _configureOfficial();
+    final backend = FakeDirectKakaoBackend(memberId: 910002);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '910001');
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+
+    final result = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+      serverNonce: 'server-nonce',
+    );
+    expect(result, isA<LocalOwnerVerified>());
+    await expectLater(
+      owner.accept(
+        result as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async {
+          await LocalDbService.setMeta(
+            LocalDbService.kakaoMemberMetaKey,
+            '910002',
+          );
+          throw StateError('owner_ack_lost');
+        },
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(await LocalDbService.dbOwner(), '910002');
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '910002');
+    expect(await owner.currentKakaoId(), '910002');
+    final access = await check();
+    expect(access.status, PersonalAccessStatus.ok);
+    expect(access.status, isNot(PersonalAccessStatus.ownerQuarantined));
+  });
+
   test('messages are plain language', () {
     expect(personalAccessMessage(PersonalAccessStatus.ok), isEmpty);
     for (final status in PersonalAccessStatus.values) {

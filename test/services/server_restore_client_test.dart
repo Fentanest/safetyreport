@@ -200,6 +200,8 @@ void main() {
       ServerRestoreErrorKind.unsentCountUnavailable,
     );
     expect(message, contains('확인할 수 없'));
+    expect(message, contains('지도에 자료 공유하기'));
+    expect(message, isNot(contains('공유 설정')));
     expect(message, isNot(contains('PC')));
     const failure = ServerRestoreFailure(
       ServerRestoreErrorKind.unsentCountUnavailable,
