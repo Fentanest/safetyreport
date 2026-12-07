@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:sqflite/sqflite.dart';
 
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/rebuild/community_rebuild.dart'
     show communityRebuildRequiredVersion;
 import '../community/rebuild/personal_rebuild_state.dart';
@@ -180,49 +181,67 @@ class ServerRestoreService {
             reauth: reauth,
             onProgress: onProgress,
           );
-          switch (mode) {
-            case ServerRestoreMode.fresh:
-              final stagedCount = await _countStagedReports(staged);
-              await _finishStaging(
-                staged,
-                memberId: memberId,
-                datasetKey: datasetKey,
-              );
-              await staged.close();
-              final after = await _fingerprint(await _liveDb());
-              if (!_sameFingerprint(liveBefore, after)) {
-                throw const ServerRestoreFailure(
-                  ServerRestoreErrorKind.concurrentWrite,
+          var stagedClosed = false;
+          Future<void> closeStaged() async {
+            if (stagedClosed) return;
+            stagedClosed = true;
+            await staged.close();
+          }
+
+          try {
+            switch (mode) {
+              case ServerRestoreMode.fresh:
+                final stagedCount = await _countStagedReports(staged);
+                await _finishStaging(
+                  staged,
+                  memberId: memberId,
+                  datasetKey: datasetKey,
                 );
-              }
-              await _closeLiveDb();
-              await LocalDatabaseExchange.publishPersonalOnly(
-                destination: await _liveDbPath(),
-                prepared: await stagingPath(),
-              );
-              replaced = true;
-              return ServerRestoreOutcome(
-                restored: stagedCount,
-                total: stagedCount,
-              );
-            case ServerRestoreMode.fillMissing:
-              final outcome = await _insertMissing(staged, liveBefore);
-              await staged.close();
-              await _deleteStaging();
-              return outcome;
-            case ServerRestoreMode.overwrite:
-              // 이미 이 runServerRestore 안이다: 중첩 호출 없이 잠금 안에서
-              // 바로 커밋한다.
-              await _finishStaging(
-                staged,
-                memberId: memberId,
-                datasetKey: datasetKey,
-              );
-              await _writeBaselineFingerprint(staged, liveBefore);
-              await staged.close();
-              replaced = await _commitOverwriteLocked();
-              final total = await _countLiveReports();
-              return ServerRestoreOutcome(restored: total, total: total);
+                await closeStaged();
+                final after = await _fingerprint(await _liveDb());
+                if (!_sameFingerprint(liveBefore, after)) {
+                  throw const ServerRestoreFailure(
+                    ServerRestoreErrorKind.concurrentWrite,
+                  );
+                }
+                await _closeLiveDb();
+                await LocalDatabaseExchange.publishPersonalOnly(
+                  destination: await _liveDbPath(),
+                  prepared: await stagingPath(),
+                );
+                replaced = true;
+                // 성공한 복원 결과를 뒤집지 않는다. 정리에 실패하면 진단만 남기고
+                // 다음 복원 시작(_openOrCreateStaging)이 교환 토큰 안에서 다시 지운다.
+                await _cleanupStagingAfterCommit(phase: 'fresh');
+                return ServerRestoreOutcome(
+                  restored: stagedCount,
+                  total: stagedCount,
+                );
+              case ServerRestoreMode.fillMissing:
+                final outcome = await _insertMissing(staged, liveBefore);
+                await closeStaged();
+                await _cleanupStagingAfterCommit(phase: 'fillMissing');
+                return outcome;
+              case ServerRestoreMode.overwrite:
+                // 이미 이 runServerRestore 안이다: 중첩 호출 없이 잠금 안에서
+                // 바로 커밋한다.
+                await _finishStaging(
+                  staged,
+                  memberId: memberId,
+                  datasetKey: datasetKey,
+                );
+                await _writeBaselineFingerprint(staged, liveBefore);
+                await closeStaged();
+                replaced = await _commitOverwriteLocked();
+                final total = await _countLiveReports();
+                return ServerRestoreOutcome(restored: total, total: total);
+            }
+          } finally {
+            // 중간 단계(_finishStaging·_insertMissing 등)가 던져도 열어 둔
+            // 스테이징 핸들을 남기지 않는다.
+            try {
+              await closeStaged();
+            } catch (_) {}
           }
         } finally {
           idToken.clear();
@@ -258,16 +277,33 @@ class ServerRestoreService {
         reauth: reauth,
         onProgress: onProgress,
       );
-      await _finishStaging(staged, memberId: memberId, datasetKey: datasetKey);
-      await _writeBaselineFingerprint(staged, liveBefore);
-      await staged.close();
+      var stagedClosed = false;
+      Future<void> closeStaged() async {
+        if (stagedClosed) return;
+        stagedClosed = true;
+        await staged.close();
+      }
+
       try {
-        return await _preview();
-      } catch (_) {
-        // 미리보기가 실패하면 다 받아 둔 원문 사본을 남기지 않는다. 단, _stage
-        // 도중의 네트워크·503 실패는 이어받기를 위해 이 catch 에 닿지 않는다.
-        await _deleteStaging();
-        rethrow;
+        await _finishStaging(
+          staged,
+          memberId: memberId,
+          datasetKey: datasetKey,
+        );
+        await _writeBaselineFingerprint(staged, liveBefore);
+        await closeStaged();
+        try {
+          return await _preview();
+        } catch (_) {
+          // 미리보기가 실패하면 다 받아 둔 원문 사본을 남기지 않는다. 단, _stage
+          // 도중의 네트워크·503 실패는 이어받기를 위해 이 catch 에 닿지 않는다.
+          await _deleteStaging();
+          rethrow;
+        }
+      } finally {
+        try {
+          await closeStaged();
+        } catch (_) {}
       }
     } finally {
       idToken.clear();
@@ -478,7 +514,8 @@ class ServerRestoreService {
     RestoreProgress? onProgress,
   }) async {
     var staged = await _openOrCreateStaging(datasetKey);
-    var cursor = await _resumeCursor(staged, datasetKey);
+    try {
+      var cursor = await _resumeCursor(staged, datasetKey);
     var restoreToken = _restoreToken.peek();
     var token = idToken.peek();
     var received = await _stageItemCount(staged);
@@ -589,6 +626,13 @@ class ServerRestoreService {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
     }
     return staged;
+    } catch (_) {
+      // 받는 도중에 실패해도 열어 둔 스테이징 핸들을 남기지 않는다.
+      try {
+        await staged.close();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   /// I3: `Retry-After` 가 붙은 `429 rate_limited`·`503 service_unavailable` 만
@@ -608,8 +652,10 @@ class ServerRestoreService {
   Future<Database> _openOrCreateStaging(String datasetKey) async {
     final path = await stagingPath();
     if (await _exists(path)) {
+      Database? existing;
+      var keep = false;
       try {
-        final existing = await LocalDbService.openPersonalDatabaseAt(path);
+        existing = await LocalDbService.openPersonalDatabaseAt(path);
         final meta = await _readJsonMeta(existing, stageMetaKey);
         // F8-8: 마지막 페이지(cursor == null)를 커밋한 뒤 마무리 전에 멈춘
         // 스테이징은 이어받을 커서가 없다. 재사용하면 받은 수가 두 번 더해지므로
@@ -619,11 +665,19 @@ class ServerRestoreService {
         if (meta != null &&
             meta['dataset_key'] == datasetKey &&
             resumable) {
+          keep = true;
           return existing;
         }
-        await existing.close();
       } catch (_) {
         // 손상된 스테이징은 새로 만든다(살아 있는 DB 는 건드리지 않았다).
+      } finally {
+        // 반환하지 않는 경우(손상·이어받기 불가)에는 연 핸들을 반드시 닫아야
+        // 네이티브 Connection 잠금이 새지 않는다.
+        if (!keep) {
+          try {
+            await existing?.close();
+          } catch (_) {}
+        }
       }
       await _deleteStaging();
     }
@@ -857,7 +911,28 @@ class ServerRestoreService {
   Future<void> _deleteStaging() async {
     final path = await stagingPath();
     if (!await _exists(path)) return;
-    await DatabaseFiles.removeFamily(path);
+    // 스테이징 파일은 Android `databases/`(dbRoot) 안에 있다. 네이티브
+    // `dbValidateFile` 은 dbRoot 안의 비읽기 파일 작업에 활성 교환 토큰을
+    // 요구하므로(DatabaseBridge.kt), 개인 DB 연결을 닫고 교환 잠금 안에서 지운다.
+    await _closeLiveDb();
+    await LocalDbService.withStorageExchange(
+      await _liveDbPath(),
+      () => DatabaseFiles.removeFamily(path),
+    );
+  }
+
+  /// 복원이 이미 성공한 뒤의 스테이징 정리. 정리 실패는 복원 성공 결과를
+  /// 뒤집지 않는다(진단만 남기고, 다음 복원 시작이 교환 토큰 안에서 다시 지운다).
+  Future<void> _cleanupStagingAfterCommit({required String phase}) async {
+    try {
+      await _deleteStaging();
+    } catch (error) {
+      RuntimeDiagnostics.restoreFailure(
+        code: 'restore_staging_cleanup_failed',
+        phase: phase,
+        error: error,
+      );
+    }
   }
 
   Future<int> _countStagedReports(Database staged) async => _firstInt(

@@ -1911,22 +1911,28 @@ class LocalDbService {
     if (version < 1 || version >= dbVersion) return null;
     final target =
         '$path.pre_v$version.${DateTime.now().millisecondsSinceEpoch}.bak';
-    await copyDatabaseConsistent(path, target);
-    final dir = file.parent;
-    final name = file.uri.pathSegments.last;
-    final olds = dir.listSync().whereType<File>().where((f) {
-      final n = f.uri.pathSegments.last;
-      return n.startsWith('$name.pre_v') && n.endsWith('.bak');
-    }).toList()..sort((a, b) => _backupStamp(a).compareTo(_backupStamp(b)));
-    for (final f in olds.take(
-      olds.length > preUpgradeBackupKeep
-          ? olds.length - preUpgradeBackupKeep
-          : 0,
-    )) {
-      try {
-        unawaited(DatabaseFiles.remove(f));
-      } catch (_) {}
-    }
+    // 복사와 오래된 백업 정리는 모두 개인 DB(dbRoot) 안의 파일 작업이다.
+    // 한 교환 잠금 안에서 해야 Android dbValidateFile 이 토큰 없음으로
+    // 거절하지 않는다. copyDatabaseConsistent 는 이미 배타 잠금이면 중첩 없이
+    // 바로 복사한다.
+    await withStorageExchange(path, () async {
+      await copyDatabaseConsistent(path, target);
+      final dir = file.parent;
+      final name = file.uri.pathSegments.last;
+      final olds = dir.listSync().whereType<File>().where((f) {
+        final n = f.uri.pathSegments.last;
+        return n.startsWith('$name.pre_v') && n.endsWith('.bak');
+      }).toList()..sort((a, b) => _backupStamp(a).compareTo(_backupStamp(b)));
+      for (final f in olds.take(
+        olds.length > preUpgradeBackupKeep
+            ? olds.length - preUpgradeBackupKeep
+            : 0,
+      )) {
+        try {
+          await DatabaseFiles.remove(f);
+        } catch (_) {}
+      }
+    });
     return target;
   }
 
@@ -5852,6 +5858,18 @@ class LocalDbService {
               }
               await DatabaseFiles.rename(pendingUndo, undo);
               await _pruneImportBackups(destination);
+            }
+            // 스테이징 원문 사본은 이미 개인 DB 로 교환됐다. 아직 교환 잠금
+            // 안이므로 여기서 지운다(밖에서 지우면 Android dbValidateFile 이
+            // 토큰 없음으로 거절한다). 정리 실패는 커밋 성공을 뒤집지 않는다.
+            try {
+              await DatabaseFiles.removeFamily(prepared);
+            } catch (error) {
+              RuntimeDiagnostics.restoreFailure(
+                code: 'restore_staging_cleanup_failed',
+                phase: 'overwrite_commit',
+                error: error,
+              );
             }
           } finally {
             // 실패한 시도는 정식 되돌리기 칸(3칸)에 절대 들어가지 않는다.

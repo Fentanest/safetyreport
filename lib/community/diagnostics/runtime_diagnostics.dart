@@ -672,6 +672,10 @@ class RuntimeDiagnostics {
     'restore_nonce_reports_present',
     'restore_nonce_meta_blocked',
     'restore_nonce_request_failed',
+    // 서버 복원 실패 기록(사용자 값·경로·원문 예외 없음).
+    'restore_staging_cleanup_failed',
+    'restore_unexpected_error',
+    'restore_storage_busy',
     // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
     'local_owner_not_configured',
     'owner_change_official_refresh',
@@ -1491,6 +1495,95 @@ class RuntimeDiagnostics {
     CreationScopeException(:final code) => 'creation_scope_${code.name}',
     _ => 'other',
   };
+
+  static const _restoreFailureCodes = {
+    'restore_staging_cleanup_failed',
+    'restore_unexpected_error',
+    'restore_storage_busy',
+  };
+
+  static const _restoreFailurePhases = {
+    'fresh',
+    'fillMissing',
+    'overwrite',
+    'overwrite_commit',
+    'overwrite_discard',
+    'staging_cleanup',
+  };
+
+  static const _platformCodes = {
+    'FILE_STORAGE',
+    'PICKER',
+    'IO',
+    'SECURITY',
+    'UNAVAILABLE',
+    'BUSY',
+  };
+
+  static const _platformMethods = {
+    'dbValidateFile',
+    'dbDrain',
+    'dbExchange',
+    'dbConnect',
+    'dbRelease',
+    'dbResolve',
+    'dbCheckExclusiveOpen',
+    'dbCheck',
+    'dbWrite',
+    'dbBorrow',
+    'dbTag',
+    'dbIdentity',
+    'dbPublishNoReplace',
+    'dbNoBackupRoot',
+    'dbEnsureDatabaseParent',
+    'removePrivate',
+    'movePrivate',
+  };
+
+  /// 서버 복원 경로가 예기치 않게 멈췄거나 스테이징 정리에 실패했을 때 남기는
+  /// 닫힌 기록. 경로·예외 문구·사용자 자료는 절대 넣지 않는다.
+  static void restoreFailure({
+    required String code,
+    required String phase,
+    required Object error,
+  }) {
+    if (!enabled) return;
+    try {
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.channel.name,
+        'stage': RuntimeDiagStage.error.name,
+        'code': _restoreFailureCodes.contains(code) ? code : 'other',
+        'phase': _restoreFailurePhases.contains(phase) ? phase : 'other',
+        'error': error is DatabaseStorageBusy ? 'storage_busy' : _error(error),
+      };
+      if (error is PlatformException) {
+        final rawCode = error.code;
+        if (_platformCodes.contains(rawCode)) {
+          record['platform_code'] = rawCode;
+        } else {
+          record['platform_code'] = 'other';
+          record['platform_code_ref'] = _ref(rawCode);
+        }
+        final details = error.details;
+        final method = details is Map ? details['method'] : null;
+        if (method is String) {
+          if (_platformMethods.contains(method)) {
+            record['platform_method'] = method;
+          } else {
+            record['platform_method'] = 'other';
+            record['platform_method_ref'] = _ref(method);
+          }
+        }
+      }
+      _write(record);
+    } catch (_) {
+      // 진단은 호출자의 결과·예외를 바꾸지 않는다.
+    }
+  }
 
   static String _uploadError(Object error) => switch (error) {
     TimeoutException() => 'timeout',

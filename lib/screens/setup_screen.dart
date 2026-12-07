@@ -20,6 +20,7 @@ import '../services/local_db_service.dart';
 import '../services/local_owner/local_owner_identity.dart';
 import '../services/local_owner/owner_failure_report.dart';
 import '../services/db_failure.dart';
+import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
 import '../widgets/official_account_reset_dialog.dart';
@@ -899,6 +900,37 @@ class _SetupScreenState extends State<SetupScreen> {
           showSrSnack(
             context,
             restoreFailureMessage(error.kind),
+            kind: SrSnackKind.error,
+          );
+        }
+      } on DbBusyException catch (error) {
+        if (mounted) {
+          showSrSnack(context, error.message, kind: SrSnackKind.error);
+        }
+      } on DatabaseStorageBusy catch (error) {
+        RuntimeDiagnostics.restoreFailure(
+          code: 'restore_storage_busy',
+          phase: 'fresh',
+          error: error,
+        );
+        if (mounted) {
+          showSrSnack(
+            context,
+            '다른 작업이 끝난 뒤 다시 시도해 주세요.',
+            kind: SrSnackKind.error,
+          );
+        }
+      } catch (error) {
+        // PlatformException·FileSystemException·StateError 도 조용히 삼키지 않는다.
+        RuntimeDiagnostics.restoreFailure(
+          code: 'restore_unexpected_error',
+          phase: 'fresh',
+          error: error,
+        );
+        if (mounted) {
+          showSrSnack(
+            context,
+            restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
             kind: SrSnackKind.error,
           );
         }

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../providers/report_provider.dart';
 import '../services/app_prefs_keys.dart';
+import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../services/local_db_service.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/local_owner/local_owner_identity.dart' show LocalOwnerConfirmation;
@@ -12,6 +14,15 @@ import '../services/server_restore_service.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
+
+/// 시험 전용: 지정하면 실제 로그인·복원 본문 대신 이 콜백을 실행한다.
+/// 예기치 않은 예외가 스낵바·진단으로 처리되는지 위젯 시험으로 확인한다.
+@visibleForTesting
+Future<void> Function()? restoreRunOverride;
+
+/// [restoreRunOverride] 가 도는 동안 진단에 남길 복원 단계.
+@visibleForTesting
+ServerRestoreMode restoreRunOverridePhase = ServerRestoreMode.fillMissing;
 
 /// 첫 실행 빈 DB 복원 제안(D550 §5.2 문구 그대로).
 Future<bool> showServerRestoreOffer(BuildContext context) async {
@@ -142,6 +153,86 @@ Future<void> runExistingPhoneRestore(
   BuildContext context, {
   ReportProvider? provider,
 }) async {
+  final override = restoreRunOverride;
+  if (override != null) {
+    await _runRestoreWithErrorHandling(
+      context,
+      phase: () => restoreRunOverridePhase.name,
+      body: override,
+    );
+    return;
+  }
+  var mode = ServerRestoreMode.fresh;
+  await _runRestoreWithErrorHandling(
+    context,
+    phase: () => mode.name,
+    body: () => _runExistingPhoneRestoreBody(
+      context,
+      provider: provider,
+      onModeSelected: (selected) => mode = selected,
+    ),
+  );
+}
+
+/// 복원 본문과 시험 대체 경로가 **같은** 예외 처리 한 벌을 타게 한다.
+/// `ServerRestoreFailure`·`DbBusyException`은 기존 문구를 유지하고,
+/// `DatabaseStorageBusy`·그 밖 예외는 닫힌 진단과 오류 스낵바로 표면화한다.
+Future<void> _runRestoreWithErrorHandling(
+  BuildContext context, {
+  required String Function() phase,
+  required Future<void> Function() body,
+}) async {
+  try {
+    await body();
+  } on ServerRestoreFailure catch (error) {
+    if (context.mounted) {
+      showSrSnack(
+        context,
+        restoreFailureMessage(error.kind),
+        kind: SrSnackKind.error,
+      );
+    }
+  } on DbBusyException catch (error) {
+    if (context.mounted) {
+      showSrSnack(context, error.message, kind: SrSnackKind.error);
+    }
+  } on DatabaseStorageBusy catch (error) {
+    // 조용히 끝내지 않는다. 진단은 화면이 사라졌어도 남긴다.
+    RuntimeDiagnostics.restoreFailure(
+      code: 'restore_storage_busy',
+      phase: phase(),
+      error: error,
+    );
+    if (context.mounted) {
+      showSrSnack(
+        context,
+        '다른 작업이 끝난 뒤 다시 시도해 주세요.',
+        kind: SrSnackKind.error,
+      );
+    }
+  } catch (error) {
+    // PlatformException·FileSystemException·StateError 등 예기치 않은 예외도
+    // 복원 잠금만 풀고 조용히 사라지지 않게 한다.
+    RuntimeDiagnostics.restoreFailure(
+      code: 'restore_unexpected_error',
+      phase: phase(),
+      error: error,
+    );
+    if (context.mounted) {
+      showSrSnack(
+        context,
+        restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
+        kind: SrSnackKind.error,
+      );
+    }
+  }
+}
+
+Future<void> _runExistingPhoneRestoreBody(
+  BuildContext context, {
+  ReportProvider? provider,
+  required void Function(ServerRestoreMode) onModeSelected,
+}) async {
   final client = ServerRestoreClient.configured();
   if (client == null) {
     showSrSnack(
@@ -153,6 +244,7 @@ Future<void> runExistingPhoneRestore(
   }
   final mode = await showServerRestoreModeChoice(context);
   if (mode == null || !context.mounted) return;
+  onModeSelected(mode);
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
   final official = (prefs.getString(AppPrefsKeys.standaloneUsername) ?? '')
@@ -264,14 +356,6 @@ Future<void> runExistingPhoneRestore(
       }
     }
     await provider?.refreshAll();
-  } on ServerRestoreFailure catch (error) {
-    if (context.mounted) {
-      showSrSnack(context, restoreFailureMessage(error.kind), kind: SrSnackKind.error);
-    }
-  } on DbBusyException catch (error) {
-    if (context.mounted) {
-      showSrSnack(context, error.message, kind: SrSnackKind.error);
-    }
   } finally {
     holder.clear();
     DirectKakaoOwner.clearLastLoginIdToken();
