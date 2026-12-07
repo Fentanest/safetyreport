@@ -380,10 +380,17 @@ class ServerRestoreClient {
       'rate_limited' => ServerRestoreErrorKind.rateLimited,
       'purge_in_progress' => ServerRestoreErrorKind.purgeInProgress,
       'service_unavailable' => ServerRestoreErrorKind.serviceUnavailable,
+      // F8-4: 요청 자체가 잘못된 계약 오류는 재시도 대상이 아니다.
+      'method_not_allowed' ||
+      'payload_too_large' ||
+      'unsupported_media_type' => ServerRestoreErrorKind.invalidRequest,
       _ => switch (response.statusCode) {
         400 => ServerRestoreErrorKind.invalidRequest,
         401 => ServerRestoreErrorKind.authRequired,
         403 => ServerRestoreErrorKind.kakaoRequired,
+        405 ||
+        413 ||
+        415 => ServerRestoreErrorKind.invalidRequest,
         409 => ServerRestoreErrorKind.datasetMismatch,
         429 => ServerRestoreErrorKind.rateLimited,
         503 => ServerRestoreErrorKind.serviceUnavailable,

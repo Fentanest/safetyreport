@@ -153,6 +153,23 @@ void main() {
     expect(unavailable.retryable, isTrue);
     final limited = await failureFrom(429, 'rate_limited');
     expect(limited.retryable, isTrue);
+    // F8-4: 계약의 요청 오류 3종은 재시도 가능한 serviceUnavailable 로 떨어지지
+    // 않고 요청 오류(invalidRequest)로 닫힌다.
+    for (final code in [
+      'method_not_allowed',
+      'payload_too_large',
+      'unsupported_media_type',
+    ]) {
+      final failure = await failureFrom(400, code);
+      expect(failure.kind, ServerRestoreErrorKind.invalidRequest, reason: code);
+      expect(failure.retryable, isFalse, reason: code);
+    }
+    // 오류 본문이 없어도 상태 코드로 같은 분류를 유지한다.
+    for (final status in [405, 413, 415]) {
+      final failure = await failureFrom(status, 'unknown');
+      expect(failure.kind, ServerRestoreErrorKind.invalidRequest, reason: '$status');
+      expect(failure.retryable, isFalse, reason: '$status');
+    }
   });
 
   test('a malformed page is rejected as corrupt, not silently accepted', () async {

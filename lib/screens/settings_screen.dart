@@ -1863,42 +1863,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    Text(
-                      '서버 백업에서 복원',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w600,
-                        color: cs.primary,
+                    // F8-6: 데모(합성 자료)에서는 서버 복원을 숨긴다. 데모 DB 에
+                    // 주인을 채택한 뒤 서버 409 로 끝나는 경로를 열지 않는다.
+                    if (provider.appMode == AppMode.standalone &&
+                        !provider.isStandaloneDemo) ...[
+                      Text(
+                        '서버 백업에서 복원',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                          color: cs.primary,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '서버에 보관된 신고를 이 휴대폰으로 가져와요',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: mutedColor,
-                        height: 1.5,
+                      const SizedBox(height: 4),
+                      Text(
+                        '서버에 보관된 신고를 이 휴대폰으로 가져와요',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: mutedColor,
+                          height: 1.5,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton.tonalIcon(
-                        key: const ValueKey('settings-server-restore'),
-                        icon: const Icon(Icons.cloud_download, size: 18),
-                        label: const Text('서버 백업에서 복원'),
-                        onPressed:
-                            provider.appMode == AppMode.standalone &&
-                                !_isRestoringDb &&
-                                !_isBackingUpDb
-                            ? () => runExistingPhoneRestore(
-                                context,
-                                provider: provider,
-                              )
-                            : null,
+                      const SizedBox(height: 8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.tonalIcon(
+                          key: const ValueKey('settings-server-restore'),
+                          icon: const Icon(Icons.cloud_download, size: 18),
+                          label: const Text('서버 백업에서 복원'),
+                          onPressed:
+                              !_isRestoringDb && !_isBackingUpDb
+                              ? () async {
+                                  await runExistingPhoneRestore(
+                                    context,
+                                    provider: provider,
+                                  );
+                                  // F7: 덮어쓰기 직후 「직전 DB 로 되돌리기」 버튼이
+                                  // 바로 보이도록 사본 목록을 다시 읽는다.
+                                  if (mounted) await _loadPreviousImportBackup();
+                                }
+                              : null,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
+                      const SizedBox(height: 14),
+                    ],
                     // D-06: 하단 '파일' 탭이 이곳으로 이동했다(기능·화면은 그대로).
                     SizedBox(
                       width: double.infinity,

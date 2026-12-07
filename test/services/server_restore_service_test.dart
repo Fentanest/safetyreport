@@ -16,6 +16,8 @@ import 'package:safetyreport/services/safepeople_adapter.dart';
 import 'package:safetyreport/services/server_restore_client.dart';
 import 'package:safetyreport/services/server_restore_service.dart';
 
+import '../community/v3/normal_source_fixture.dart';
+
 const _dataset =
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
@@ -401,40 +403,87 @@ void main() {
     expect(File(communityPath).existsSync(), isFalse);
   });
 
-  for (final atTop in [false, true]) {
-    test('a reporter key in the raw body is rejected (top=$atTop)', () async {
-      final envelope = _envelope('R-1');
-      if (atTop) {
-        envelope['C_NAME'] = '신고자';
-      } else {
-        (envelope['result'] as Map)['C_NAME'] = '신고자';
-      }
-      final body = jsonEncode(envelope);
-      final item = _item('R-1');
-      (item['raw']! as Map)['body'] = body;
-      (item['raw']! as Map)['sha256'] = sha256
-          .convert(utf8.encode(body))
-          .toString();
-      (item['raw']! as Map)['size'] = utf8.encode(body).length;
-      final svc = service((_) async => _pageResponse([item]));
-      await expectLater(
-        svc.restore(
-          mode: ServerRestoreMode.fresh,
-          datasetKey: _dataset,
-          idToken: token(),
-          memberId: '910001',
-        ),
-        throwsA(
-          isA<ServerRestoreFailure>().having(
-            (e) => e.kind,
-            'kind',
-            ServerRestoreErrorKind.corruptPayload,
-          ),
-        ),
-      );
-      expect(await (await LocalDbService.db).query('reports'), isEmpty);
-    });
+  Map<String, Object?> itemWithBody(String id, String body) {
+    final item = _item(id);
+    final bytes = utf8.encode(body);
+    (item['raw']! as Map)
+      ..['body'] = body
+      ..['sha256'] = sha256.convert(bytes).toString()
+      ..['size'] = bytes.length;
+    return item;
   }
+
+  // F6: 계약(raw-detail-vectors.json case 3)과 같은 범위다. result 바로 아래
+  // 신고자 5키만 거절하고, 최상위 C_NAME 과 result 안 깊은 곳의 C_EMAIL 은 정상이다.
+  test('a reporter key at the top level is kept, not rejected', () async {
+    final envelope = _envelope('R-1');
+    envelope['C_NAME'] = '최상위 이름(보존)';
+    final svc = service(
+      (_) async => _pageResponse([itemWithBody('R-1', jsonEncode(envelope))]),
+    );
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 1);
+    expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+  });
+
+  test('the contract case 3 body with nested reporter keys restores', () async {
+    final contract =
+        jsonDecode(File('contracts/raw-detail-vectors.json').readAsStringSync())
+            as Map;
+    final cases = (contract['cases'] as List).cast<Map>();
+    final vector = cases.firstWhere(
+      (c) => c['name'] == 'reporter_keys_only_in_result',
+    );
+    // 저장된 계약 형식(canonical): 최상위 C_NAME 과 result/nested/C_EMAIL 은 남고
+    // result 직속 C_NAME 은 이미 제거돼 있다.
+    final body = vector['canonical'] as String;
+    final decoded = jsonDecode(body) as Map;
+    expect(decoded.containsKey('C_NAME'), isTrue);
+    final result = decoded['result'] as Map;
+    expect((result['nested'] as Map).containsKey('C_EMAIL'), isTrue);
+    expect(result.containsKey('C_NAME'), isFalse);
+
+    final svc = service(
+      (_) async => _pageResponse([itemWithBody('R-1', body)]),
+    );
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 1);
+    expect((await (await LocalDbService.db).query('reports')).single['ID'], 'R-1');
+  });
+
+  test('a reporter key directly under result is rejected', () async {
+    final envelope = _envelope('R-1');
+    (envelope['result'] as Map)['C_NAME'] = '신고자';
+    final svc = service(
+      (_) async => _pageResponse([itemWithBody('R-1', jsonEncode(envelope))]),
+    );
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.corruptPayload,
+        ),
+      ),
+    );
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
+  });
 
   test('a mid-page 503 leaves the live DB untouched and resumes at the saved cursor', () async {
     var calls = 0;
@@ -556,8 +605,9 @@ void main() {
     expect(rows.map((r) => r['ID']), ['CONCURRENT']);
   });
 
-  test('overwrite counts pending v3 queue rows and discards staging on cancel', () async {
-    // v3_source_queue 만 있는 공유 DB 모양(읽기 전용 미리보기 시험).
+  test('overwrite counts zero without an active sharing context and discards staging on cancel', () async {
+    // 활성 공유 범위(context·meta)가 없는 공유 DB 모양. 보낼 신고를 셀 근거가 없으므로
+    // 0 이다(옛 구현은 ack_status IS NULL 만 보고 부풀렸다).
     final community = await databaseFactory.openDatabase(
       communityPath,
       options: OpenDatabaseOptions(
@@ -588,7 +638,7 @@ void main() {
       idToken: token(),
       memberId: '910001',
     );
-    expect(preview.unsentReportCount, 2);
+    expect(preview.unsentReportCount, 0);
     expect(Directory(dir.path).listSync().whereType<File>().where((f) => f.path.endsWith('.restore-stage.db')), hasLength(1));
     await svc.discardStaging();
     expect(
@@ -596,6 +646,118 @@ void main() {
       isEmpty,
     );
     expect(await (await LocalDbService.db).query('reports'), isEmpty);
+  });
+
+  // F5: 「아직 서버에 보내지 않은 신고」는 업로드 패널과 같은 v3 기준이다.
+  // v3로 전송을 마친 신고(delivered·completed)는 0, 아직 대기 중인 신고만 센다.
+  test('unsent count follows the v3 panel scope and never counts delivered rows', () async {
+    final f = NormalSourceFixture();
+    await f.open();
+    try {
+      await f.seed(5);
+      for (var index = 1; index <= 5; index++) {
+        await f.observe(index, 'body-$index');
+      }
+      final drain = await f.collect();
+      expect(drain.inputs, hasLength(5));
+      await f.send(drain);
+      // 옛 개정·다른 데이터셋·unconfigured 행이 섞여도 세지 않는다.
+      await f.store.db.insert('source_journal', {
+        'event_id': 'noise-unconfigured',
+        'project_namespace': 'unconfigured',
+        'local_dataset_id': f.scope.localDatasetId,
+        'dataset_key': f.context['dataset_key'],
+        'source_report_id': 'NOISE-1',
+        'source_revision': 999,
+        'event_type': 'raw_backfill',
+        'captured_at': f.now.toIso8601String(),
+        'capture_trigger': 'raw_backfill',
+        'schema_version': 1,
+        'parser_version': 1,
+        'payload_json': '{}',
+        'payload_sha256': 'a' * 64,
+        'eligible': 0,
+        'contributor_fingerprint': f.context['contributor_fingerprint'],
+        'consent_grant_id': f.context['consent_grant_id'],
+        'personal_save_state': 'saved',
+      });
+      await f.store.db.insert('source_journal', {
+        'event_id': 'noise-other-dataset',
+        'project_namespace': f.scope.projectNamespace,
+        'local_dataset_id': f.scope.localDatasetId,
+        'dataset_key': 'b' * 64,
+        'source_report_id': 'NOISE-2',
+        'source_revision': 1000,
+        'event_type': 'completed_observation',
+        'captured_at': f.now.toIso8601String(),
+        'capture_trigger': 'realtime',
+        'schema_version': 1,
+        'parser_version': 1,
+        'payload_json': '{}',
+        'payload_sha256': 'b' * 64,
+        'eligible': 1,
+        'contributor_fingerprint': f.context['contributor_fingerprint'],
+        'consent_grant_id': f.context['consent_grant_id'],
+        'personal_save_state': 'saved',
+      });
+
+      final svc = ServerRestoreService(
+        client: ServerRestoreClient(
+          origin: Uri.parse('https://example.test'),
+          client: MockClient((_) async => _pageResponse([_item('R-1')])),
+        ),
+        communityDbPath: () async => '${f.dir.path}/community.db',
+        sharingOwnerId: () async => f.scope.ownerId,
+        sharingNamespace: () => f.scope.projectNamespace,
+        now: () => '2026-12-07T00:00:00.000Z',
+      );
+      final preview = await svc.prepareOverwrite(
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: NormalSourceFixture.owner,
+      );
+      expect(preview.unsentReportCount, 0);
+    } finally {
+      await f.close();
+    }
+  });
+
+  test('unsent count reports only the reports still waiting in the v3 queue', () async {
+    final f = NormalSourceFixture();
+    await f.open();
+    try {
+      await f.seed(5);
+      for (var index = 1; index <= 3; index++) {
+        await f.observe(index, 'sent-$index');
+      }
+      final first = await f.collect();
+      expect(first.inputs, hasLength(3));
+      await f.send(first);
+      for (var index = 4; index <= 5; index++) {
+        await f.observe(index, 'waiting-$index');
+      }
+      final waiting = await f.collect();
+      expect(waiting.inputs, hasLength(2));
+
+      final svc = ServerRestoreService(
+        client: ServerRestoreClient(
+          origin: Uri.parse('https://example.test'),
+          client: MockClient((_) async => _pageResponse([_item('R-1')])),
+        ),
+        communityDbPath: () async => '${f.dir.path}/community.db',
+        sharingOwnerId: () async => f.scope.ownerId,
+        sharingNamespace: () => f.scope.projectNamespace,
+        now: () => '2026-12-07T00:00:00.000Z',
+      );
+      final preview = await svc.prepareOverwrite(
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: NormalSourceFixture.owner,
+      );
+      expect(preview.unsentReportCount, 2);
+    } finally {
+      await f.close();
+    }
   });
 
   test('overwrite refuses a write between preview and commit', () async {
@@ -879,4 +1041,402 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 10)),
   );
+
+  // F8-1: 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인한다.
+  test('fresh restore refuses a non-empty personal DB and changes nothing', () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'LOCAL-1',
+      '신고번호': 'SPP-LOCAL-1',
+      '신고명': '휴대폰에 있던 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.concurrentWrite,
+        ),
+      ),
+    );
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['LOCAL-1']);
+    expect(
+      Directory(dir.path)
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.contains('.restore-stage.')),
+      isEmpty,
+    );
+  });
+
+  // F8-2: 항목이 주장한 ID 와 원문 ID 가 다르면 다른 신고를 덮지 않고 거절한다.
+  test('an item whose raw body names another report is rejected', () async {
+    final item = _item('R-BODY');
+    item['source_report_id'] = 'R-CLAIMED';
+    final svc = service((_) async => _pageResponse([item]));
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.code,
+          'code',
+          'restore_payload_corrupt',
+        ),
+      ),
+    );
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
+  });
+
+  // F8-3: 진척 없는 401 재인증은 한 번만. 서버 인증 설정이 틀려도 카카오 로그인을
+  // 끝없이 반복하지 않는다.
+  test('repeated 401 stops after one re-authentication', () async {
+    var calls = 0;
+    var reauths = 0;
+    final svc = service((_) async {
+      calls++;
+      return http.Response(jsonEncode({'error': 'auth_required'}), 401);
+    });
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+        reauth: () async {
+          reauths++;
+          return 'id-token-2';
+        },
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.authRequired,
+        ),
+      ),
+    );
+    expect(reauths, 1);
+    expect(calls, 2);
+  });
+
+  // F3: 만료·무효 커서(400 invalid_cursor)에서 영구히 멈추지 않고 스테이징을 버린 뒤
+  // 처음부터 다시 받는다. 재시작 첫 요청이 401 이면 재인증 1회로 이어 간다.
+  test('an invalid cursor restarts from the first page and can re-authenticate once',
+      () async {
+    var run = 0;
+    var reauthenticated = false;
+    var expired = false;
+    final cursors = <Object?>[];
+    final svc = service((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      final cursor = body['cursor'] as String?;
+      cursors.add(cursor);
+      if (run == 0) {
+        if (cursor == null) {
+          return _pageResponse([_item('R-1')], next: 'cursor-1', total: 2);
+        }
+        // Retry-After 없는 503: 이번 실행을 멈추고 커서를 저장한 채 끝난다.
+        return http.Response(
+          jsonEncode({'error': 'service_unavailable'}),
+          503,
+        );
+      }
+      if (cursor == 'cursor-1' && !expired) {
+        expired = true;
+        return http.Response(jsonEncode({'error': 'invalid_cursor'}), 400);
+      }
+      if (!reauthenticated) {
+        reauthenticated = true;
+        return http.Response(jsonEncode({'error': 'auth_required'}), 401);
+      }
+      if (cursor == null) {
+        return _pageResponse([_item('R-1')], next: 'cursor-1', total: 2);
+      }
+      return _pageResponse([_item('R-2')], total: 2);
+    });
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.serviceUnavailable,
+        ),
+      ),
+    );
+    run = 1;
+    var reauths = 0;
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+      reauth: () async {
+        reauths++;
+        return 'id-token-2';
+      },
+    );
+    expect(outcome.restored, 2);
+    expect(reauths, 1);
+    // 이어받기 커서 → invalid_cursor → 처음(null) → 401 → 재인증 → 처음 → 다음 페이지.
+    expect(cursors, [
+      null,
+      'cursor-1',
+      'cursor-1',
+      null,
+      null,
+      'cursor-1',
+    ]);
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
+    final summary = await (await LocalDbService.db).query(
+      'sync_meta',
+      where: 'key=?',
+      whereArgs: [ServerRestoreService.summaryMetaKey],
+    );
+    expect(summary, hasLength(1));
+  });
+
+  // F8-8: 마지막 페이지(cursor == null)를 커밋한 뒤 마무리 전에 멈춘 스테이징은
+  // 이어받지 않는다. 재사용하면 받은 수가 두 번 더해진다.
+  test('a staging without a resume cursor restarts instead of doubling received',
+      () async {
+    final stagePath = '${await LocalDbService.getDbPath()}.restore-stage.db';
+    final staged = await LocalDbService.openPersonalDatabaseAt(stagePath);
+    await staged.insert('sync_meta', {
+      'key': ServerRestoreService.stageMetaKey,
+      'value': jsonEncode({
+        'version': 1,
+        'dataset_key': _dataset,
+        'cursor': null,
+        'received': 2,
+        'updated_at': '2026-12-07T00:00:00.000Z',
+      }),
+    });
+    await staged.close();
+    final progress = <(int, int?)>[];
+    final svc = service((_) async {
+      return _pageResponse([_item('R-1'), _item('R-2')], total: 2);
+    });
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+      onProgress: (received, total) => progress.add((received, total)),
+    );
+    expect(outcome.restored, 2);
+    expect(progress.first, (2, 2));
+    expect(
+      await (await LocalDbService.db).query('reports'),
+      hasLength(2),
+    );
+  });
+
+  // F4: 덮어쓰기 교체가 실패하면 정식 되돌리기 칸(3칸)을 건드리지 않고, 임시
+  // `import-undo-pending` 파일도 남기지 않는다.
+  test('a failed overwrite exchange leaves the undo slots untouched', () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'KEEP-1',
+      '신고번호': 'SPP-KEEP-1',
+      '신고명': '지킬 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final dbPath = await LocalDbService.getDbPath();
+    final existing = File('$dbPath.before_import.1.bak')
+      ..writeAsBytesSync(await File(dbPath).readAsBytes());
+    final existingHash = sha256.convert(existing.readAsBytesSync()).toString();
+    await expectLater(
+      LocalDbService.commitServerRestoreOverwrite(
+        prepared: '$dbPath.missing-prepared.db',
+        personalOnly: true,
+      ),
+      throwsA(anything),
+    );
+    final slots = Directory(dir.path)
+        .listSync()
+        .whereType<File>()
+        .where((f) => p.basename(f.path).contains('.before_import.'))
+        .toList();
+    expect(slots, hasLength(1));
+    expect(slots.single.path, existing.path);
+    expect(
+      sha256.convert(slots.single.readAsBytesSync()).toString(),
+      existingHash,
+    );
+    expect(
+      Directory(dir.path)
+          .listSync()
+          .whereType<File>()
+          .where((f) => p.basename(f.path).contains('import-undo-pending')),
+      isEmpty,
+    );
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['KEEP-1']);
+  });
+
+  // F4: 성공한 덮어쓰기의 되돌리기 사본은 체크포인트 뒤에 뜬 「덮어쓰기 직전」
+  // 개인 DB 다. 그 사본을 열면 옛 신고가 하나도 빠지지 않는다(방금 쓴 WAL 행 포함).
+  test('the undo copy after a successful overwrite is the exact previous DB',
+      () async {
+    final db = await LocalDbService.db;
+    // 방금 쓴 행이 아직 본체로 체크포인트되지 않은 상태를 만든다.
+    await db.rawQuery('PRAGMA journal_mode=WAL');
+    await db.rawQuery('PRAGMA wal_autocheckpoint=0');
+    for (final id in ['OLD-1', 'OLD-2']) {
+      await db.insert('reports', {
+        'ID': id,
+        '신고번호': 'SPP-$id',
+        '신고명': '옛 $id',
+        '상태': '답변완료',
+        '종결여부': 'Y',
+        '감시목록': 'N',
+        'category': 'traffic',
+        'raw_content': '',
+        'synced_at': 1,
+      });
+    }
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await svc.commitOverwrite();
+    final backups = Directory(dir.path)
+        .listSync()
+        .whereType<File>()
+        .where((f) => p.basename(f.path).startsWith('standalone_reports.db.before_import.'))
+        .toList();
+    expect(backups, hasLength(1));
+    expect(await LocalDbService.latestImportBackup(), backups.single.path);
+    final live = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(live.map((r) => r['ID']), ['R-1']);
+    // 사본을 직접 열어 「덮어쓰기 직전」 자료가 그대로인지 확인한다(되돌리기 지점).
+    final undo = await LocalDbService.openPersonalDatabaseAt(
+      backups.single.path,
+      readOnly: true,
+    );
+    try {
+      final rows = await undo.query('reports', orderBy: 'ID');
+      expect(rows.map((r) => r['ID']), ['OLD-1', 'OLD-2']);
+      final integrity = await undo.rawQuery('PRAGMA integrity_check');
+      expect(integrity.first.values.first, 'ok');
+    } finally {
+      await undo.close();
+    }
+    // 교환 저널은 성공하면 남지 않는다.
+    expect(
+      Directory(dir.path)
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.exchange.json')),
+      isEmpty,
+    );
+  });
+
+  // F7: 덮어쓰기 성공은 되돌리기 개정을 올리고 DB 교체 훅을 부른다. 실패는 올리지 않는다.
+  test('a successful overwrite bumps the revert revision and notifies', () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'OLD-1',
+      '신고번호': 'SPP-OLD-1',
+      '신고명': '옛 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final previous = LocalDbService.onDatabaseReplaced;
+    var notified = 0;
+    LocalDbService.onDatabaseReplaced = () => notified++;
+    addTearDown(() => LocalDbService.onDatabaseReplaced = previous);
+    final revision = LocalDbService.backupRestoreRevision.value;
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await svc.commitOverwrite();
+    expect(LocalDbService.backupRestoreRevision.value, revision + 1);
+    expect(notified, greaterThanOrEqualTo(1));
+  });
+
+  test('a failed overwrite does not bump the revert revision', () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'OLD-1',
+      '신고번호': 'SPP-OLD-1',
+      '신고명': '옛 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final revision = LocalDbService.backupRestoreRevision.value;
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    // 미리보기와 확인 사이에 휴대폰 자료가 바뀐 상황.
+    await db.insert('reports', {
+      'ID': 'NEW-1',
+      '신고번호': 'SPP-NEW-1',
+      '신고명': '새 신고',
+      '상태': '처리중',
+      '종결여부': 'N',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 2,
+    });
+    await expectLater(
+      svc.commitOverwrite(),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.concurrentWrite,
+        ),
+      ),
+    );
+    expect(LocalDbService.backupRestoreRevision.value, revision);
+  });
 }

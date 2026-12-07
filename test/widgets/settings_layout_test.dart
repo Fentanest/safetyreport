@@ -34,6 +34,14 @@ class _DemoProvider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
+class _StandaloneProvider extends ReportProvider {
+  @override
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<void> refreshAll() async {}
+}
+
 class _ClientProvider extends ReportProvider {
   @override
   Future<void> refreshAll() async {}
@@ -240,6 +248,38 @@ void main() {
     expectInSection(tester, find.text('파일 관리 (내보낸 파일 · Excel)'), 'data');
     expectInSection(tester, find.text('공유 기록 저장'), 'data');
     expect(find.textContaining('DB 복원에는 쓰지 않아요.'), findsOneWidget);
+  });
+
+  // F8-6: 데모(합성 자료)에서는 「서버 백업에서 복원」을 숨긴다. 데모 DB 에 주인을
+  // 채택한 뒤 서버 409 로 끝나는 경로를 열지 않는다.
+  testWidgets('F8-6 server restore is hidden in demo and shown for a real DB', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+    });
+    final real = _StandaloneProvider();
+    addTearDown(real.dispose);
+    await pumpSettings(tester, real);
+    // 제목과 버튼이 같은 이름을 쓴다.
+    expect(find.text('서버 백업에서 복원'), findsNWidgets(2));
+    expect(
+      find.byKey(const ValueKey('settings-server-restore')),
+      findsOneWidget,
+    );
+
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'demo',
+    });
+    final demo = _DemoProvider();
+    addTearDown(demo.dispose);
+    await pumpSettings(tester, demo);
+    expect(find.text('서버 백업에서 복원'), findsNothing);
+    expect(
+      find.byKey(const ValueKey('settings-server-restore')),
+      findsNothing,
+    );
   });
 
   testWidgets('single bug-report entry; 앱 정보 keeps source link and notice; '

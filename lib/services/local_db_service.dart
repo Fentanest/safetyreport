@@ -5739,23 +5739,145 @@ class LocalDbService {
     return true;
   }
 
-  /// 서버 복원 「통째로 덮어쓰기」 직전 사본. 개인 DB 를 닫은 뒤(체크포인트가
-  /// 끝난 상태) 부른다. 설정의 [revertToPreviousImport] 가 같은 이름 규칙으로 찾는다.
-  static Future<String> backupBeforeServerRestore() async {
-    final dbPath = await getDbPath();
-    final source = File(dbPath);
-    if (!await source.exists()) {
-      throw Exception('휴대폰의 DB 파일을 찾지 못했어요: $dbPath');
+  /// 서버 복원 「통째로 덮어쓰기」 직전 사본은 교환이 성공한 뒤에만 정식 되돌리기
+  /// 칸(`<db>.before_import.<ms>.bak`)에 들어간다(F4). 가져오기·되돌리기와 같은
+  /// 순서로 만든다:
+  /// 1. 개인 DB 를 닫고 미완료 교환 저널을 복구한다.
+  /// 2. 체크포인트·닫힘을 확인하고 읽기 스냅샷을 임시 `import-undo-pending` 파일로 뜬다.
+  /// 3. 실제 교환(publish / publishPersonalOnly)을 한다.
+  /// 4. 성공했을 때만 임시 사본을 정식 이름으로 바꾸고 오래된 사본을 정리한다.
+  /// 실패한 시도는 정식 칸에 들어가지 않는다(이전 되돌리기 지점을 밀어내지 않는다).
+  /// 성공하면 되돌리기 개정을 올리고, 성공·실패 공통 종료에서 DB 교체 훅을 부른다(F7).
+  static Future<void> commitServerRestoreOverwrite({
+    required String prepared,
+    required bool personalOnly,
+
+    /// 시험용 명시 루트(인자·생성자 주입). 없으면 플랫폼 확정 루트를 쓴다.
+    String? scopeRoot,
+  }) async {
+    final destination = await getDbPath();
+    final owner = await currentKakaoId();
+    final preferences = await SharedPreferences.getInstance();
+    final generation = preferences.getInt('native_config_generation') ?? 0;
+    try {
+      // 파일 교체 창(교환 잠금·네이티브 드레인) 안에서 사본을 뜨고 교환한다.
+      // 가져오기·되돌리기(_withFileExclusive → _publishDatabaseExchange)와 같은
+      // 창을 써야 열린 핸들이 남지 않고, 그 사이 다시 열리지 않는다.
+      await _withFileExclusive(() async {
+          _invalidateProjectRowsCache();
+          final store = personalOnly
+              ? null
+              : await CommunityStore.open(scopeRoot: scopeRoot);
+          await LocalDatabaseExchange.recover(destination, store: store);
+          final pendingUndo = File(
+            '$destination.import-undo-pending-${newUuidV4()}.db',
+          );
+          String? previousHash;
+          try {
+            if (await File(destination).exists()) {
+              final checkpoint = await openAppDatabase(
+                destination,
+                singleInstance: false,
+              );
+              Future<void> flushWal() async {
+                final result = await checkpoint.rawQuery(
+                  'PRAGMA wal_checkpoint(TRUNCATE)',
+                );
+                if (result.length != 1 || result.single.values.length != 3) {
+                  throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
+                }
+                final values = result.single.values.toList();
+                if (values[0] != 0 ||
+                    values[1] != values[2] ||
+                    !const [0, -1].contains(values[1])) {
+                  throw DbBusyException('자료 저장이 끝나기를 기다려 주세요.');
+                }
+              }
+
+              try {
+                await flushWal();
+                await checkpoint.transaction(
+                  (tx) => copyReadOnlyDatabaseSnapshot(
+                    destination,
+                    pendingUndo.path,
+                    sourceSnapshot: tx,
+                  ),
+                );
+                await flushWal();
+              } finally {
+                await checkpoint.close();
+              }
+              await DatabaseFiles.requireCheckpointedClosed(destination);
+              previousHash = await DatabaseFiles.hash(File(destination));
+            }
+            Future<void> checkScope() async {
+              final preferences = await SharedPreferences.getInstance();
+              await preferences.reload();
+              if ((preferences.getInt('native_config_generation') ?? 0) !=
+                      generation ||
+                  (owner != null && await currentKakaoId() != owner) ||
+                  await getDbPath() != destination) {
+                throw ForeignDatabaseException(
+                  'DB를 준비하는 동안 계정이나 저장 위치가 바뀌었어요. 자료는 바꾸지 않았어요.',
+                );
+              }
+            }
+
+            await checkScope();
+            if (personalOnly) {
+              await LocalDatabaseExchange.publishPersonalOnly(
+                destination: destination,
+                prepared: prepared,
+              );
+            } else {
+              await LocalDatabaseExchange.publish(
+                destination: destination,
+                prepared: prepared,
+                reason: 'server_restore',
+                store: store!,
+                commit: () async {
+                  await checkScope();
+                  await _commitImportedDatabaseLocked(
+                    prepared,
+                    destination: destination,
+                  );
+                },
+              );
+            }
+            if (await pendingUndo.exists()) {
+              var stamp = DateTime.now().millisecondsSinceEpoch;
+              var undo = File('$destination.before_import.$stamp.bak');
+              while (await undo.exists()) {
+                undo = File('$destination.before_import.${++stamp}.bak');
+              }
+              await DatabaseFiles.rename(pendingUndo, undo);
+              await _pruneImportBackups(destination);
+            }
+          } finally {
+            // 실패한 시도는 정식 되돌리기 칸(3칸)에 절대 들어가지 않는다.
+            if (await pendingUndo.exists() &&
+                previousHash != null &&
+                await File(destination).exists() &&
+                await DatabaseFiles.hash(File(destination)) == previousHash) {
+              await DatabaseFiles.removeFamily(pendingUndo.path);
+            }
+          }
+      }, recoverOwnerChange: false, path: destination, afterSuccessfulRelease: () {
+        // F7: 성공한 교체만 되돌리기 개정을 올린다(실패는 올리지 않는다).
+        _backupRestoreRevision.value++;
+      });
+    } finally {
+      // 성공·실패 공통 종료에서 새 DB 기준 재판정을 알린다.
+      _notifyDatabaseReplaced();
     }
-    var stamp = DateTime.now().millisecondsSinceEpoch;
-    var undo = File('$dbPath.before_import.$stamp.bak');
-    while (await undo.exists()) {
-      undo = File('$dbPath.before_import.${++stamp}.bak');
-    }
-    await DatabaseFiles.copy(source, undo, replace: false);
-    await DatabaseFiles.sync(undo);
-    await _pruneImportBackups(dbPath);
-    return undo.path;
+  }
+
+  /// 서버 복원(fresh·overwrite)이 개인 DB 파일을 바꾼 뒤 알린다. 파일 교체가
+  /// 끝난 지점에서 부른다. 설정의 되돌리기 버튼·다시 불러오기·최적화 판정이
+  /// 새 DB 를 즉시 본다.
+  static void notifyServerRestoreReplaced({bool restored = true}) {
+    if (restored) _backupRestoreRevision.value++;
+    _notifyDatabaseReplaced();
   }
 
   /// 가장 최근 가져오기·복원 직전 사본(없으면 null) — 설정 화면의 되돌리기 버튼이 쓴다.

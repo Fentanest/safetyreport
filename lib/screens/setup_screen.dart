@@ -84,6 +84,13 @@ class SetupScreen extends StatefulWidget {
   /// 테스트 전용: 복원 대화상자 직전에 메모리 id_token 이 살아 있었는지.
   @visibleForTesting
   static bool? lastRestoreIdTokenPresentForTest;
+
+  /// 테스트 전용: 복원 클라이언트를 바꿔 끼운다. 운영에서는 null 이라
+  /// [ServerRestoreClient.configured] 를 그대로 쓴다. 빈 DB 복원 제안이 실제
+  /// 대화상자까지 도달하는 두 화면 흐름을 네트워크 없이 시험하기 위한 주입점이다.
+  @visibleForTesting
+  static ServerRestoreClient? Function()? restoreClientOverride;
+
   final AppMode? initialMode;
   final ValueChanged<AppMode>? onModeSelected;
 
@@ -770,7 +777,7 @@ class _SetupScreenState extends State<SetupScreen> {
     final override = SetupScreen.restoreNonceOverride;
     if (override != null) return override();
     if (SetupScreen.ownerCheckOverride != null) return null;
-    final client = ServerRestoreClient.configured();
+    final client = _restoreClient();
     if (client == null) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -781,6 +788,10 @@ class _SetupScreenState extends State<SetupScreen> {
       }
       final community = await LocalDatabaseExchange.communityDbPath();
       if (await File(community).exists()) return null;
+      // F2: 이미 주인이 있는 DB 에서는 서버 nonce 를 받지 않는다. nonce 로그인
+      // 결과는 교환용 자격이 없어 일반 accept 와 섞이면 안 된다.
+      final owner = await LocalDbService.dbOwner();
+      if (owner != null && owner.isNotEmpty) return null;
       final db = await LocalDbService.db;
       final count = await db.rawQuery('SELECT COUNT(*) AS n FROM reports');
       if (((count.first['n'] as int?) ?? 0) != 0) return null;
@@ -800,6 +811,12 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
+  /// 복원 클라이언트. 시험 주입([SetupScreen.restoreClientOverride])이 있으면 그것을,
+  /// 없으면 빌드 설정의 서버 주소로 만든 실제 클라이언트를 쓴다.
+  ServerRestoreClient? _restoreClient() =>
+      (SetupScreen.restoreClientOverride?.call()) ??
+      ServerRestoreClient.configured();
+
   /// 주인 확인으로 빈 DB(새 기록)가 확인된 직후, 서버 백업 제안·복원을 한다.
   /// id_token·nonce 는 메모리에만 있고 끝나면 지운다.
   Future<bool> _maybeRestoreFresh(String username) async {
@@ -814,7 +831,7 @@ class _SetupScreenState extends State<SetupScreen> {
           !idToken.isPresent) {
         return false;
       }
-      final client = ServerRestoreClient.configured();
+      final client = _restoreClient();
       if (client == null) return false;
       if (!mounted) return false;
       final accepted = await showServerRestoreOffer(context);
@@ -865,7 +882,7 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 다중 페이지 도중 401 만료 시 `/nonce` → 카카오 로그인(nonce)로 새
   /// id_token 을 받는다. 취소·실패·다른 계정이면 null(복원 취소).
   Future<String?> _restoreReauth(String expectedMemberId) async {
-    final client = ServerRestoreClient.configured();
+    final client = _restoreClient();
     if (client == null || !mounted) return null;
     try {
       final nonce = await client.requestNonce();

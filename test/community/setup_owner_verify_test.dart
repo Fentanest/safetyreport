@@ -6,6 +6,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import '../support/kakao_owner.dart';
 
@@ -136,12 +138,14 @@ void main() {
     LocalOwnerIdentity? owner,
     PendingStandaloneCredentials? carried,
     void Function(AppMode)? onModeSelected,
+    AppMode? initialMode,
   }) {
     return MultiProvider(
       providers: [ChangeNotifierProvider<ReportProvider>.value(value: provider)],
       child: MaterialApp(
         home: SetupScreen(
-          initialMode: onModeSelected == null ? AppMode.standalone : null,
+          initialMode:
+              initialMode ?? (onModeSelected == null ? AppMode.standalone : null),
           credentials: carried,
           onModeSelected: onModeSelected,
           localOwnerIdentity: owner,
@@ -254,8 +258,93 @@ void main() {
       expect(SetupScreen.lastOwnerWasEmptyForTest, isTrue);
       expect(SetupScreen.lastRestoreIdTokenPresentForTest, isTrue);
       expect(db.owner, testKakaoId);
-      // acceptForRestore 는 보안 저장소에 카카오 자격을 쓰지 않는다.
-      expect(await owner.currentKakaoId(), isNull);
+      // acceptForRestore 는 보안 저장소에 카카오 교환 자격을 쓰지 않는다(F2).
+      // 다만 확인된 주인 표식은 남겨 두 번째 화면이 같은 주인을 확인하게 한다(F1).
+      expect(await owner.currentKakaoId(), testKakaoId);
+      expect(await owner.acceptedCredential(testKakaoId), isNull);
+    },
+  );
+
+  // F1: 실제 첫 실행은 두 화면 흐름이다(첫 화면 로그인 → 권한 → 둘째 화면).
+  // 복원 경로로 확인한 주인이 표식을 남기지 않으면 둘째 화면이 같은 주인을
+  // 확인하지 못해 공식·카카오 로그인을 다시 하고 복원 제안도 사라진다.
+  testWidgets(
+    'the real two-screen first run keeps one login and still offers the backup (F1)',
+    (tester) async {
+      final backend = FakeDirectKakaoBackend();
+      final owner = DirectKakaoOwner(
+        backend: backend,
+        nativeAppKey: 'test-key',
+      );
+      SetupScreen.restoreNonceOverride = () async => ServerRestoreNonce(
+        nonce: 'server-nonce',
+        expiresAt: DateTime.utc(2099),
+        serverTime: DateTime.utc(2026),
+      );
+      SetupScreen.restoreClientOverride = () => ServerRestoreClient(
+        origin: Uri.parse('https://example.test'),
+        client: MockClient((_) async => http.Response('{}', 503)),
+      );
+      addTearDown(() => SetupScreen.restoreClientOverride = null);
+      final carried = PendingStandaloneCredentials();
+      AppMode? selected;
+
+      // 첫 화면: 공식 로그인 1회 → 카카오 로그인 1회 → 주인 채택 → 모드 선택.
+      await tester.pumpWidget(
+        app(
+          owner: owner,
+          carried: carried,
+          onModeSelected: (mode) => selected = mode,
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _enterLogin(tester);
+      await tester.tap(find.text('카카오톡으로 로그인'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.text('이 계정 연결하기'));
+      for (var i = 0; i < 20; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(selected, AppMode.standalone);
+      expect(events.where((e) => e.startsWith('login:')), hasLength(1));
+      expect(backend.attempts, hasLength(1));
+      expect(await owner.currentKakaoId(), testKakaoId);
+      expect(await owner.acceptedCredential(testKakaoId), isNull);
+      // 둘째 화면: 같은 입력을 이어받아 다시 로그인하지 않고 설정을 적용하며,
+      // 빈 DB 복원 제안 대화상자까지 실제로 도달한다.
+      // 실제 앱은 _SetupFlow(권한 화면)를 거쳐 새 State 로 다시 연다. 위젯 시험도
+      // 같은 State 재사용을 피하려고 한 번 비운 뒤 새 화면을 세운다.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpWidget(
+        app(
+          owner: owner,
+          carried: carried,
+          initialMode: AppMode.standalone,
+        ),
+      );
+      await tester.pump();
+      for (var i = 0; i < 40; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(
+        find.text('서버에 백업된 신고를 받아올까요?'),
+        findsOneWidget,
+        reason:
+            'events=$events present=${SetupScreen.lastRestoreIdTokenPresentForTest} '
+            'carriedEmpty=${carried.isEmpty}',
+      );
+      await tester.tap(find.text('건너뛰기'));
+      await tester.pumpAndSettle();
+
+      // 값 단언: 공식 로그인 1회, 카카오 로그인 1회, 제안 1회.
+      expect(events.where((e) => e.startsWith('login:')), hasLength(1));
+      expect(backend.attempts, hasLength(1));
+      expect(find.text('서버에 백업된 신고를 받아올까요?'), findsNothing);
+      expect(events.last, 'activate:user:01012345678:demo=false');
+      expect(await owner.currentKakaoId(), testKakaoId);
+      expect(await owner.acceptedCredential(testKakaoId), isNull);
     },
   );
 

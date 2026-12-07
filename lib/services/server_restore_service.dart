@@ -9,9 +9,11 @@ import '../community/community_store.dart';
 import '../community/rebuild/community_rebuild.dart'
     show communityRebuildRequiredVersion;
 import '../community/rebuild/personal_rebuild_state.dart';
+import '../community/v3/normal_backlog.dart' show readNormalUploadBacklog;
 import '../community/v3/wire.dart' show v3Hash;
 import '../models/rating_lookup.dart';
 import '../models/report.dart';
+import 'community_auth_service.dart';
 import 'duplicate_projection_service.dart';
 import 'file_storage.dart';
 import 'local_database_exchange.dart';
@@ -80,12 +82,22 @@ class ServerRestoreService {
     String Function()? now,
     Future<void> Function(Duration)? wait,
     this.maxRetryAfterAttempts = 3,
+    Future<String?> Function()? sharingOwnerId,
+    String Function()? sharingNamespace,
   }) : _liveDb = liveDb ?? (() => LocalDbService.db),
        _liveDbPath = liveDbPath ?? LocalDbService.getDbPath,
        _closeLiveDb = closeLiveDb ?? LocalDbService.closeDb,
        _communityDbPath = communityDbPath ?? LocalDatabaseExchange.communityDbPath,
        _now = now ?? (() => DateTime.now().toUtc().toIso8601String()),
-       _wait = wait ?? _defaultWait;
+       _wait = wait ?? _defaultWait,
+       _sharingOwnerId =
+           sharingOwnerId ??
+           (() => CommunityAuthService.instance.sessionUserId()),
+       _sharingNamespace =
+           sharingNamespace ??
+           (() => projectNamespace(
+             CommunityAuthService.instance.config.supabaseUrl,
+           ));
 
   final ServerRestoreClient client;
   final Future<Database> Function() _liveDb;
@@ -95,9 +107,18 @@ class ServerRestoreService {
   final String Function() _now;
   final Future<void> Function(Duration) _wait;
 
+  /// F5: 「아직 서버에 보내지 않은 신고」를 업로드 패널과 같은 기준으로 세기 위한
+  /// 현재 공유 주인·네임스페이스. 시험은 생성자로 바꿔 끼운다.
+  final Future<String?> Function() _sharingOwnerId;
+  final String Function() _sharingNamespace;
+
   /// I3: 서버가 `Retry-After` 를 알려 준 `429`·`503` 을 같은 커서로 이어받을 때
   /// 연속으로 기다릴 수 있는 횟수. 페이지가 하나라도 성공하면 0 으로 돌아간다.
   final int maxRetryAfterAttempts;
+
+  /// F8-3: 페이지 진척 없이 같은 커서에서 반복할 수 있는 401 재인증 횟수.
+  /// 서버 인증 설정이 잘못돼도 카카오 로그인을 끝없이 반복하지 않는다.
+  static const int maxReauthAttemptsWithoutProgress = 1;
   final _restoreToken = RestoreTokenHolder();
 
   static Future<void> _defaultWait(Duration delay) => Future<void>.delayed(delay);
@@ -132,6 +153,14 @@ class ServerRestoreService {
         }
       }
       final liveBefore = await _fingerprint(await _liveDb());
+      // F8-1: 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인해
+      // 호출자 버그·경합으로 기존 자료를 통째로 바꾸지 않는다.
+      if (mode == ServerRestoreMode.fresh &&
+          (liveBefore.reports != 0 ||
+              liveBefore.overrides != 0 ||
+              liveBefore.decisions != 0)) {
+        throw const ServerRestoreFailure(ServerRestoreErrorKind.concurrentWrite);
+      }
       final staged = await _stage(
         mode: mode,
         datasetKey: datasetKey,
@@ -152,10 +181,18 @@ class ServerRestoreService {
             );
           }
           await _closeLiveDb();
-          await LocalDatabaseExchange.publishPersonalOnly(
-            destination: await _liveDbPath(),
-            prepared: await stagingPath(),
-          );
+          var replaced = false;
+          try {
+            await LocalDatabaseExchange.publishPersonalOnly(
+              destination: await _liveDbPath(),
+              prepared: await stagingPath(),
+            );
+            replaced = true;
+          } finally {
+            // F7: 새 DB 로 바뀌었으니 되돌리기 개정·다시 불러오기·최적화 판정을
+            // 다시 알린다(성공·실패 공통 종료).
+            LocalDbService.notifyServerRestoreReplaced(restored: replaced);
+          }
           return ServerRestoreOutcome(restored: stagedCount, total: stagedCount);
         case ServerRestoreMode.fillMissing:
           final outcome = await _insertMissing(staged, liveBefore);
@@ -220,24 +257,11 @@ class ServerRestoreService {
     }
     final personalOnly = !await _exists(await _communityDbPath());
     // D547: 「통째로 덮어쓰기」는 공유 연동 여부와 관계없이 직전 개인 DB 사본을 남긴다.
-    await _backupBeforeOverwrite();
-    if (!personalOnly) {
-      await _closeLiveDb();
-      final store = await CommunityStore.open();
-      await LocalDatabaseExchange.publish(
-        destination: await _liveDbPath(),
-        prepared: await stagingPath(),
-        reason: 'server_restore',
-        store: store,
-        commit: () async => _commitPrepared(await _liveDbPath()),
-      );
-    } else {
-      await _closeLiveDb();
-      await LocalDatabaseExchange.publishPersonalOnly(
-        destination: await _liveDbPath(),
-        prepared: await stagingPath(),
-      );
-    }
+    // F4: 사본은 교환이 성공한 뒤에만 정식 되돌리기 칸에 들어간다(LocalDbService).
+    await LocalDbService.commitServerRestoreOverwrite(
+      prepared: await stagingPath(),
+      personalOnly: personalOnly,
+    );
   });
 
   Future<ServerRestorePreview> _preview() async {
@@ -273,40 +297,95 @@ class ServerRestoreService {
     }
   }
 
+  /// 「아직 서버에 보내지 않은 신고」. 업로드 패널과 같은 기준(F5)을 쓴다.
+  ///
+  /// 활성 공유 범위(`context` state='active' + `local_dataset_id`)에서
+  /// - v3: [readNormalUploadBacklog] 의 대기·확인 전·보낼 수 없음 건수. 이미 서버가
+  ///   받은 `delivered`·`completed`·`serverProcessing` 은 세지 않는다.
+  /// - 옛 경로: 최신 개정·활성 범위의 `source_journal` 중 ack 가 없고 outbox 가
+  ///   아직 보내야 하는 행.
+  /// 활성 공유 컨텍스트나 현재 주인이 없으면 0(셀 수 없다고 부풀리지 않는다).
   Future<int> _unsentReportCount() async {
     final path = await _communityDbPath();
     if (!await _exists(path)) return 0;
     Database? community;
     try {
-      community = await openAppDatabase(path, readOnly: true, singleInstance: false);
+      community = await openAppDatabase(
+        path,
+        readOnly: true,
+        singleInstance: false,
+      );
       final tables = (await community.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
-        "('v3_source_queue','source_journal','outbox')",
+        "('v3_source_queue','source_journal','outbox','context','meta')",
       )).map((r) => r['name'] as String).toSet();
-      final parts = <String>[];
+      if (!tables.contains('context') || !tables.contains('meta')) return 0;
+      final contexts = await community.rawQuery(
+        "SELECT * FROM context WHERE id=1 AND state='active'",
+      );
+      if (contexts.isEmpty) return 0;
+      final context = Map<String, Object?>.from(contexts.single);
+      if (context['dataset_key'] == null ||
+          context['contributor_fingerprint'] == null ||
+          context['consent_grant_id'] == null) {
+        return 0;
+      }
+      final localRows = await community.query(
+        'meta',
+        columns: ['value'],
+        where: 'key=?',
+        whereArgs: ['local_dataset_id'],
+        limit: 1,
+      );
+      final local = localRows.isEmpty ? null : localRows.single['value'];
+      if (local is! String || local.isEmpty) return 0;
+      final owner = await _sharingOwnerId();
+      if (owner == null || owner.isEmpty) return 0;
+      final namespace = _sharingNamespace();
+      if (namespace == 'unconfigured') return 0;
       if (tables.contains('v3_source_queue')) {
-        parts.add(
-          "SELECT source_id AS id FROM v3_source_queue WHERE delivery='pending'",
+        final backlog = await readNormalUploadBacklog(
+          db: community,
+          namespace: namespace,
+          local: local,
+          context: context,
+          owner: owner,
         );
+        return backlog.pending + backlog.unconfirmed + backlog.cannotSend;
       }
-      if (tables.contains('source_journal')) {
-        final outboxJoin = tables.contains('outbox')
-            ? 'LEFT JOIN outbox o ON o.event_id=j.event_id'
-            : '';
-        final outboxWhere = tables.contains('outbox')
-            ? "OR (o.event_id IS NOT NULL AND o.state IN "
-                  "('pending','in_flight','retry_wait','auth_required','blocked'))"
-            : '';
-        parts.add(
-          'SELECT j.source_report_id AS id FROM source_journal j $outboxJoin '
-          'WHERE j.ack_status IS NULL '
-          "OR j.ack_status NOT IN ('stored','accepted','transferred','no_change','stale_ignored','duplicate') "
-          '$outboxWhere',
-        );
-      }
-      if (parts.isEmpty) return 0;
+      if (!tables.contains('source_journal')) return 0;
+      final outboxJoin = tables.contains('outbox')
+          ? 'LEFT JOIN outbox o ON o.event_id=j.event_id'
+          : '';
+      final outboxWhere = tables.contains('outbox')
+          ? "OR (o.event_id IS NOT NULL AND o.state IN "
+                "('pending','in_flight','retry_wait','auth_required'))"
+          : '';
       final rows = await community.rawQuery(
-        'SELECT COUNT(DISTINCT id) AS n FROM (${parts.join(' UNION ')})',
+        'SELECT COUNT(DISTINCT j.source_report_id) AS n FROM source_journal j '
+        '$outboxJoin '
+        'WHERE j.project_namespace=? AND j.local_dataset_id=? '
+        "AND j.project_namespace <> 'unconfigured' "
+        'AND j.dataset_key IS ? AND j.contributor_fingerprint IS ? '
+        'AND j.consent_grant_id IS ? '
+        'AND NOT EXISTS(SELECT 1 FROM source_journal newer '
+        '  WHERE newer.project_namespace=j.project_namespace '
+        '  AND newer.local_dataset_id=j.local_dataset_id '
+        '  AND newer.dataset_key IS j.dataset_key '
+        '  AND newer.contributor_fingerprint IS j.contributor_fingerprint '
+        '  AND newer.consent_grant_id IS j.consent_grant_id '
+        '  AND newer.source_report_id=j.source_report_id '
+        '  AND newer.source_revision>j.source_revision) '
+        'AND (j.ack_status IS NULL '
+        "  OR j.ack_status NOT IN ('stored','accepted','transferred','no_change','stale_ignored','duplicate')) "
+        '$outboxWhere',
+        [
+          namespace,
+          local,
+          context['dataset_key'],
+          context['contributor_fingerprint'],
+          context['consent_grant_id'],
+        ],
       );
       return _firstInt(rows);
     } catch (_) {
@@ -341,6 +420,8 @@ class ServerRestoreService {
     var received = await _stageItemCount(staged);
     int? total;
     var retryAfterAttempts = 0;
+    var reauthAttemptsWithoutProgress = 0;
+    var cursorResetUsed = false;
     while (true) {
       ServerRestorePage page;
       try {
@@ -353,6 +434,12 @@ class ServerRestoreService {
         );
       } on ServerRestoreFailure catch (error) {
         if (error.requiresLogin && reauth != null) {
+          // F8-3: 진척 없는 401 재인증은 한 번만. 각 설정 오류로 카카오 로그인을
+          // 끝없이 반복하지 않는다.
+          if (reauthAttemptsWithoutProgress >= maxReauthAttemptsWithoutProgress) {
+            rethrow;
+          }
+          reauthAttemptsWithoutProgress++;
           final next = await reauth();
           if (next == null) {
             throw const ServerRestoreFailure(ServerRestoreErrorKind.cancelled);
@@ -360,6 +447,27 @@ class ServerRestoreService {
           token = next;
           idToken.put(next);
           restoreToken = null;
+          continue;
+        }
+        // F3: 만료·무효 커서(400 invalid_cursor)로 이어받기가 막히면 그 스테이징을
+        // 버리고 처음(cursor=null)부터 다시 받는다. 실행당 한 번만.
+        if (error.kind == ServerRestoreErrorKind.invalidCursor &&
+            cursor != null &&
+            !cursorResetUsed) {
+          cursorResetUsed = true;
+          await staged.close();
+          await _deleteStaging();
+          staged = await _openOrCreateStaging(datasetKey);
+          cursor = null;
+          restoreToken = null;
+          received = 0;
+          total = null;
+          retryAfterAttempts = 0;
+          reauthAttemptsWithoutProgress = 0;
+          _restoreToken.clear();
+          // 이어받기 첫 요청은 이미 서버 nonce 를 소비했을 수 있다. 다시 첫
+          // 페이지(kakao-oidc)로 갈 때 id_token 이 없으면 401 이 오고, 위
+          // reauth 경로가 새 nonce 로 한 번 재인증해 이어 간다.
           continue;
         }
         // I3: 서버가 Retry-After 를 준 429·503 은 그 시간만큼 쉬었다가 같은
@@ -374,6 +482,7 @@ class ServerRestoreService {
         rethrow;
       }
       retryAfterAttempts = 0;
+      reauthAttemptsWithoutProgress = 0;
       _verifyItems(page.items);
       final reports = [
         for (final item in page.items) _reportFromItem(item, datasetKey),
@@ -438,7 +547,16 @@ class ServerRestoreService {
       try {
         final existing = await LocalDbService.openPersonalDatabaseAt(path);
         final meta = await _readJsonMeta(existing, stageMetaKey);
-        if (meta != null && meta['dataset_key'] == datasetKey) return existing;
+        // F8-8: 마지막 페이지(cursor == null)를 커밋한 뒤 마무리 전에 멈춘
+        // 스테이징은 이어받을 커서가 없다. 재사용하면 받은 수가 두 번 더해지므로
+        // 지우고 처음부터 받는다.
+        final cursor = meta?['cursor'];
+        final resumable = cursor is String && cursor.isNotEmpty;
+        if (meta != null &&
+            meta['dataset_key'] == datasetKey &&
+            resumable) {
+          return existing;
+        }
         await existing.close();
       } catch (_) {
         // 손상된 스테이징은 새로 만든다(살아 있는 DB 는 건드리지 않았다).
@@ -672,19 +790,6 @@ class ServerRestoreService {
     return staged;
   }
 
-  Future<void> _backupBeforeOverwrite() async {
-    await _closeLiveDb();
-    if (await _exists(await _liveDbPath())) {
-      await LocalDbService.backupBeforeServerRestore();
-    }
-  }
-
-  Future<void> _commitPrepared(String destination) async {
-    await _closeLiveDb();
-    final prepared = await stagingPath();
-    await LocalDbService.commitPreparedServerRestore(prepared, destination);
-  }
-
   Future<void> _deleteStaging() async {
     final path = await stagingPath();
     if (!await _exists(path)) return;
@@ -800,34 +905,19 @@ class ServerRestoreService {
       if (decoded is! Map || decoded['result'] is! Map) {
         throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
       }
-      // 최상위 envelope 전체를 검사한다(신고자 5키가 어디에 있든 거절).
-      if (_containsReporterKey(decoded)) {
-        throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
-      }
       result = Map<String, dynamic>.from(decoded['result'] as Map);
     } on FormatException {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
     }
-    if (_containsReporterKey(result)) {
+    // F6: 상세 원본 계약과 같은 범위다. `result` 바로 아래에 있는 신고자 5키만
+    // 거절하고, 최상위나 더 깊은 곳의 같은 이름은 정상 자료로 둔다
+    // (raw_ingest.dart 의 업로드 검사와 같은 규칙).
+    if (result.keys.any(_forbiddenReporterKeys.contains)) {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
     }
     if (v3Hash(item.supplement) != item.supplementSha256) {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
     }
-  }
-
-  bool _containsReporterKey(Object? value) {
-    if (value is Map) {
-      for (final entry in value.entries) {
-        if (_forbiddenReporterKeys.contains(entry.key)) return true;
-        if (_containsReporterKey(entry.value)) return true;
-      }
-    } else if (value is List) {
-      for (final v in value) {
-        if (_containsReporterKey(v)) return true;
-      }
-    }
-    return false;
   }
 
   _ParsedRestoreReport _reportFromItem(
@@ -850,6 +940,11 @@ class ServerRestoreService {
       if (text(list['report_date']) != null) 'C_DATE': text(list['report_date']),
     };
     var report = parseJsonToReport(listData, detail);
+    // F8-2: 항목이 주장한 ID 와 원문이 담은 ID 가 다르면 다른 신고로 덮어쓰지
+    // 않도록 거절한다(원문이 진실, 항목 ID 는 서버 색인).
+    if (report.id != item.sourceReportId) {
+      throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
+    }
     final entryValue =
         text(list['entry_value']) ?? entryValueFromDetail(listData, detail);
     final category = categoryFromDetail(report, entryValue);

@@ -245,6 +245,55 @@ void main() {
     });
 
     test(
+      'a server-nonce login never stores an exchange credential (F2)',
+      () async {
+        final result = await owner.verify(
+          interaction: acceptTestOwner,
+          current: screen,
+          serverNonce: 'server-nonce-1',
+        );
+        expect(result, isA<LocalOwnerVerified>());
+        // 서버 nonce 로그인 결과는 교환용 자격이 없어야 한다.
+        expect(
+          await owner.accept(result as LocalOwnerVerified, current: () async => scope),
+          isTrue,
+        );
+        expect(
+          secure.containsKey('local_owner_kakao_accepted_v1'),
+          isFalse,
+          reason: 'nonce 가 맞지 않는 토큰을 보안 저장소에 남기면 안 된다',
+        );
+        expect(await owner.acceptedCredential(testKakaoId), isNull);
+        expect(await owner.currentKakaoId(), testKakaoId);
+        // 교환 자격이 없으므로 공유 준비는 거절(rejected)이 아니라 재인증을 요구한다.
+        expect(await prepare(), SharingOwnerLogin.reauthRequired);
+        expect(fake.requests, isEmpty);
+      },
+    );
+
+    // F8-5: 복원용 메모리 id_token 슬롯은 서버 nonce 로그인에서만 채운다.
+    test('a normal owner login keeps no restore id token (F8-5)', () async {
+      final normal = await owner.verify(
+        interaction: acceptTestOwner,
+        current: screen,
+      );
+      expect(normal, isA<LocalOwnerVerified>());
+      expect(
+        owner.takeLastLoginIdToken(),
+        isNull,
+        reason: '일반 공유·재확인 로그인은 복원 슬롯을 채우지 않는다',
+      );
+
+      final restore = await owner.verify(
+        interaction: acceptTestOwner,
+        current: screen,
+        serverNonce: 'server-nonce-1',
+      );
+      expect(restore, isA<LocalOwnerVerified>());
+      expect(owner.takeLastLoginIdToken(), isNotNull);
+    });
+
+    test(
       'restart exchanges the original issuing tokens without opening any login',
       () async {
         await authenticate();

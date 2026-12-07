@@ -260,14 +260,23 @@ final class KakaoOwnerCandidate {
     this.credential,
     this._isCurrent,
     this._selectionCurrent,
-    this._issuer,
-  );
+    this._issuer, {
+    this.usedServerNonce = false,
+    String? restoreIdToken,
+  }) : _restoreIdToken = restoreIdToken;
 
   final LocalOwnerAccount account;
   final KakaoOwnerCredential credential;
   final Future<bool> Function() _isCurrent;
   final bool Function() _selectionCurrent;
   final DirectKakaoOwner _issuer;
+
+  /// 서버 복원용 1회용 nonce 로 로그인했는가. 이 후보의 [credential] 에는 교환용
+  /// 토큰이 없으므로 일반 `accept` 로도 보안 저장소에 쓸 수 없다.
+  final bool usedServerNonce;
+
+  /// 복원 흐름에서만 쓰는 메모리 전용 id_token(서버 nonce 로그인 결과).
+  final String? _restoreIdToken;
 
   // The DB is deliberately reopened under the exchange lease. The transition
   // checks its file/settings separately after that reopen.
@@ -277,7 +286,9 @@ final class KakaoOwnerCandidate {
 
   /// 카카오 로그인이 발급한 OIDC id_token. 서버 복원처럼 메모리에서만 쓰는
   /// 흐름은 이 값을 복사해 두고 쓰고 나면 즉시 지운다(디스크 저장 금지).
-  String? get idToken => credential.idToken;
+  /// 서버 nonce 로그인은 교환용 자격 대신 이 메모리 값만 돌려준다.
+  String? get idToken =>
+      usedServerNonce ? _restoreIdToken : credential.idToken;
 }
 
 final class _ConfirmedOwner extends LocalOwnerVerified {
@@ -413,6 +424,11 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
   /// 서버 복원 진입용 확인. 주인 표식(`recordOwner`)만 남기고 로그인 자격
   /// (id_token·access_token)은 어디에도 저장하지 않는다. 복원에 쓰는 id_token 은
   /// 호출자가 메모리 홀더에만 두고 끝나면 지운다.
+  ///
+  /// F1: 복원 경로로 확인한 주인도 일반 경로와 같은 「확인된 주인」 표식
+  /// (`prefsMemberIdKey`)을 남긴다. 그러지 않으면 `currentKakaoId()` 가 null 이라
+  /// 두 화면 첫 실행에서 둘째 화면이 같은 주인을 확인하지 못하고 다시 로그인한다.
+  /// 토큰·nonce 는 절대 쓰지 않는다.
   Future<bool> acceptForRestore(
     LocalOwnerVerified result, {
     required Future<bool> Function() current,
@@ -425,13 +441,37 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       return false;
     }
     final candidate = result.candidate;
+    final memberId = candidate.account.memberId;
     _accepting = true;
     try {
       if (!await candidate.isCurrent() || !await current()) {
         _lastLoginIdToken.clear();
         return false;
       }
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final previousMember = prefs.getString(prefsMemberIdKey);
+      // 다른 회원의 옛 교환 자격이 남아 있으면 currentKakaoId() 가 그 회원을
+      // 돌려주므로 지운다. 같은 회원의 기존 자격은 유효하므로 그대로 둔다.
+      final String? previousAccepted = await _storage.read(key: _acceptedKey);
+      final removedAccepted = await _clearForeignAcceptedCredential(
+        previousAccepted,
+        memberId,
+      );
+      await prefs.setString(prefsMemberIdKey, memberId);
       if (recordOwner != null && !await recordOwner()) {
+        // 실패한 시도가 표식을 남기지 않게 이전 상태로 되돌린다.
+        if (previousMember == null) {
+          await prefs.remove(prefsMemberIdKey);
+        } else {
+          await prefs.setString(prefsMemberIdKey, previousMember);
+        }
+        if (removedAccepted && previousAccepted != null) {
+          await _storage.write(key: _acceptedKey, value: previousAccepted);
+          await PrivateFiles.commitOwnerCredentials(
+            appSecureStorageNamespace,
+          );
+        }
         _lastLoginIdToken.clear();
         return false;
       }
@@ -440,6 +480,25 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     } finally {
       _accepting = false;
     }
+  }
+
+  /// [raw] 자격이 [memberId] 가 아니면 지운다. 손상된 값도 남기지 않는다.
+  /// 지웠으면 true.
+  Future<bool> _clearForeignAcceptedCredential(
+    String? raw,
+    String memberId,
+  ) async {
+    if (raw == null) return false;
+    KakaoOwnerCredential? accepted;
+    try {
+      accepted = KakaoOwnerCredential._decode(raw);
+    } on FormatException {
+      accepted = null;
+    }
+    if (accepted != null && accepted.memberId == memberId) return false;
+    await _storage.delete(key: _acceptedKey);
+    await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
+    return true;
   }
 
   Future<void> prepareOwnerChange(
@@ -665,19 +724,34 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         throw malformed;
       }
       if (!await scopeCurrent()) throw stale;
-      _lastLoginIdToken.put(token.idToken);
+      // F8-5: 복원 전용 메모리 id_token 은 서버 nonce 로그인에서만 채운다.
+      // 일반 공유·재확인·계정변경 로그인은 이 슬롯을 건드리지 않는다.
+      if (serverNonce != null) _lastLoginIdToken.put(token.idToken);
       return KakaoOwnerCandidate._(
         account,
-        KakaoOwnerCredential._(
-          account.memberId,
-          token.idToken,
-          token.accessToken,
-          rawNonce,
-          _oidcExpiry(token),
-        ),
+        // F2: 서버 nonce 로그인 결과는 교환용 자격(id_token·access_token·nonce)을
+        // 담지 않는다. nonce 클레임(서버 nonce)과 저장 nonce(로컬 난수)가 달라
+        // GoTrue 교환이 실패하고, id_token 이 디스크에 남을 수 있기 때문이다.
+        serverNonce == null
+            ? KakaoOwnerCredential._(
+                account.memberId,
+                token.idToken,
+                token.accessToken,
+                rawNonce,
+                _oidcExpiry(token),
+              )
+            : KakaoOwnerCredential._(
+                account.memberId,
+                null,
+                '',
+                '',
+                DateTime.fromMillisecondsSinceEpoch(0),
+              ),
         scopeCurrent,
         live,
         this,
+        usedServerNonce: serverNonce != null,
+        restoreIdToken: serverNonce == null ? null : token.idToken,
       );
     } on Exception catch (error) {
       if (!live()) throw stale;
@@ -789,6 +863,37 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         return false;
       }
       _lastLoginIdToken.clear();
+      if (candidate.usedServerNonce) {
+        // F2: 서버 nonce 로그인 결과는 교환용 자격이 없다. 보안 저장소에 절대
+        // 쓰지 않고(같은 회원의 기존 자격도 덮어쓰지 않는다), 다른 회원의 옛
+        // 자격만 지운 뒤 주인 번호 표식만 기록한다. 이후 공유 시작은
+        // acceptedCredential == null 이므로 reauthRequired 로 정상 재인증한다.
+        final String? previousAccepted = await _storage.read(key: _acceptedKey);
+        final removedAccepted = await _clearForeignAcceptedCredential(
+          previousAccepted,
+          candidate.account.memberId,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        final previousMember = prefs.getString(prefsMemberIdKey);
+        await prefs.setString(prefsMemberIdKey, candidate.account.memberId);
+        if (recordOwner != null && !await recordOwner()) {
+          if (previousMember == null) {
+            await prefs.remove(prefsMemberIdKey);
+          } else {
+            await prefs.setString(prefsMemberIdKey, previousMember);
+          }
+          if (removedAccepted && previousAccepted != null) {
+            await _storage.write(key: _acceptedKey, value: previousAccepted);
+            await PrivateFiles.commitOwnerCredentials(
+              appSecureStorageNamespace,
+            );
+          }
+          return false;
+        }
+        invalidateOwnerConfirmations();
+        return true;
+      }
       final previous = recordOwner == null
           ? null
           : await _storage.read(key: _acceptedKey);

@@ -108,7 +108,7 @@ void main() {
     expect(find.text('• 아직 서버에 보내지 않은 신고: 6건'), findsOneWidget);
     expect(
       find.text(
-        "덮어쓰기 직전 상태는 따로 저장해 두므로, 설정의 '직전 상태로 되돌리기'로 복구할 수 있어요.",
+        "덮어쓰기 직전 상태는 따로 저장해 두므로, 설정의 '직전 DB 로 되돌리기'로 복구할 수 있어요.",
       ),
       findsOneWidget,
     );
