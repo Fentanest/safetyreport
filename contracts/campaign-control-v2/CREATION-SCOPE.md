@@ -699,13 +699,17 @@ prefs keep transferring as today (no contract change).
   API<28, or no plugin) route to T; this is accepted (no shared state was possible for them).
 - T5 Server restore (D243, originally the NEXT release (D245), now implemented via
   `contracts/community-restore-v1/` with D545, D547) — `contracts/community-restore-v1/` only.
-  A server restore never creates, opens, writes or rotates the shared family: `community.db`
-  stays absent on a first-install restore (`exists == false`, zero shared writes). Restored
+  A server restore never creates, opens, writes or rotates the shared family. A first-install
+  restore keeps `community.db` absent when it was absent (`exists == false`, zero shared writes).
+  If the app start already created the neutral initial `community.db`, the restore inspects it
+  read-only and leaves it as-is: zero shared writes, zero shared rotation, and the neutral file is
+  not proof of shared use. Restored
   rows are personal DB rows only (`standalone_reports.db` schema 19) and include every
   ownership state the server backs up for this account: the four completed states plus
   withdrawn, processing, transferred, supplement and other non-final states with their
   rating and photo-capture times (D545). A first-install restore exchanges only the personal
-  database (`exchange.json` journal + SHA-256, `community.db`-absent branch). On an existing
+  database (`exchange.json` journal + SHA-256, `community.db`-absent branch or a neutral
+  `community.db` kept unchanged). On an existing
   phone the two D547 modes write only the personal DB: "fill missing reports" inserts the
   IDs the personal DB lacks and keeps watchlist, overrides, duplicate decisions and unsent
   reports; "overwrite all" writes `.before_import.<ms>.bak` and rotates the personal dataset

@@ -663,6 +663,15 @@ class RuntimeDiagnostics {
     'community_creation_record_foreign',
     'community_creation_write_failed',
     'community_creation_installation_unavailable',
+    // 첫 실행 빈 DB 복원 후보 판정의 닫힌 사유(값·토큰·경로 없음).
+    'restore_nonce_not_configured',
+    'restore_nonce_demo',
+    'restore_nonce_pending_import',
+    'restore_nonce_shared_history',
+    'restore_nonce_owner_present',
+    'restore_nonce_reports_present',
+    'restore_nonce_meta_blocked',
+    'restore_nonce_request_failed',
     // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
     'local_owner_not_configured',
     'owner_change_official_refresh',

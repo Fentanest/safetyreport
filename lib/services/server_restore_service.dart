@@ -14,6 +14,8 @@ import '../community/v3/wire.dart' show v3Hash;
 import '../models/rating_lookup.dart';
 import '../models/report.dart';
 import 'community_auth_service.dart';
+import 'control_bootstrap_inspection.dart'
+    show hasCommunityStoreSharedHistory;
 import 'duplicate_projection_service.dart';
 import 'file_storage.dart';
 import 'local_database_exchange.dart';
@@ -79,6 +81,7 @@ class ServerRestoreService {
     Future<String> Function()? liveDbPath,
     Future<void> Function()? closeLiveDb,
     Future<String> Function()? communityDbPath,
+    Future<bool> Function(String path)? hasSharedStoreHistory,
     String Function()? now,
     Future<void> Function(Duration)? wait,
     this.maxRetryAfterAttempts = 3,
@@ -88,6 +91,8 @@ class ServerRestoreService {
        _liveDbPath = liveDbPath ?? LocalDbService.getDbPath,
        _closeLiveDb = closeLiveDb ?? LocalDbService.closeDb,
        _communityDbPath = communityDbPath ?? LocalDatabaseExchange.communityDbPath,
+       _hasSharedStoreHistory =
+           hasSharedStoreHistory ?? hasCommunityStoreSharedHistory,
        _now = now ?? (() => DateTime.now().toUtc().toIso8601String()),
        _wait = wait ?? _defaultWait,
        _sharingOwnerId =
@@ -104,6 +109,7 @@ class ServerRestoreService {
   final Future<String> Function() _liveDbPath;
   final Future<void> Function() _closeLiveDb;
   final Future<String> Function() _communityDbPath;
+  final Future<bool> Function(String path) _hasSharedStoreHistory;
   final String Function() _now;
   final Future<void> Function(Duration) _wait;
 
@@ -149,7 +155,7 @@ class ServerRestoreService {
         try {
           if (mode == ServerRestoreMode.fresh) {
             final community = await _communityDbPath();
-            if (await _exists(community)) {
+            if (await _hasSharedStoreHistory(community)) {
               throw const ServerRestoreFailure(
                 ServerRestoreErrorKind.sharedStorePresent,
               );

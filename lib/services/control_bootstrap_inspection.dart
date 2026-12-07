@@ -27,8 +27,10 @@ import 'package:sqflite/sqflite.dart';
 import 'app_prefs_keys.dart';
 import 'app_storage_scope.dart';
 import '../community/community_store.dart';
+import '../community/campaign/control/control_recovery_types.dart';
 import '../community/campaign/control/legacy_producer_inventory.dart';
-import '../community/sharing/first_share_confirmation.dart' show firstShareConfirmationKey;
+import '../community/sharing/first_share_confirmation.dart'
+    show firstShareConfirmationKey;
 import '../community/creation_scope_record.dart';
 import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
@@ -269,10 +271,7 @@ Future<BootstrapItem> _readMetaAccess(DatabaseExecutor db) async {
     }
   }
 
-  bool advancedGeneration(String raw) {
-    final n = int.tryParse(raw);
-    return n != null && n > 0;
-  }
+  bool advancedGeneration(String raw) => _advancedGeneration(raw);
 
   bool isZero(String raw) => raw == '0';
 
@@ -312,10 +311,7 @@ Future<BootstrapItem> _readMetaAccess(DatabaseExecutor db) async {
     await one('revoke_pending', positive: (_) => true, neutral: (_) => false),
   );
   for (final key in ['work_generation', 'source_generation']) {
-    note(
-      key,
-      await one(key, positive: advancedGeneration, neutral: isZero),
-    );
+    note(key, await one(key, positive: advancedGeneration, neutral: isZero));
   }
   note(
     'sharing_capture_origin_v1',
@@ -331,6 +327,102 @@ Future<BootstrapItem> _readMetaAccess(DatabaseExecutor db) async {
   if (sawUnreadable) return _unreadable;
   if (sawPresent) return BootstrapItem(BootstrapItemState.present, states);
   return _absent;
+}
+
+bool _advancedGeneration(String raw) {
+  final n = int.tryParse(raw);
+  return n != null && n > 0;
+}
+
+/// community 쪽 dataset 교환 묶음(meta.dataset_history·next_revision).
+/// 초기값(dataset_history=[]·next_revision=1)은 neutral(absent)이다.
+/// 계약 4.3 meta.dataset_exchange. 부트스트랩 관찰과 중립 판정기가 함께 쓴다.
+Future<BootstrapItem> _readCommunityDatasetExchange(DatabaseExecutor db) async {
+  Future<BootstrapItem> one(
+    String key, {
+    required bool Function(String value) positive,
+    required bool Function(String value) neutral,
+  }) async {
+    try {
+      final rows = await db.query(
+        'meta',
+        columns: ['value'],
+        where: 'key = ?',
+        whereArgs: [key],
+      );
+      if (rows.isEmpty) return _absent;
+      final raw = rows.single['value'];
+      if (raw is! String || raw.isEmpty) return _malformed;
+      if (neutral(raw)) return _absent;
+      return positive(raw) ? _present : _malformed;
+    } catch (_) {
+      return _unreadable;
+    }
+  }
+
+  final history = await one(
+    'dataset_history',
+    positive: (raw) {
+      try {
+        final decoded = jsonDecode(raw);
+        return decoded is List && decoded.isNotEmpty;
+      } catch (_) {
+        return false;
+      }
+    },
+    neutral: (raw) => raw == '[]',
+  );
+  final nextRevision = await one(
+    'next_revision',
+    positive: _advancedGeneration,
+    neutral: (raw) => raw == '1',
+  );
+  return _combineEvidence({
+    'dataset_history': history,
+    'next_revision': nextRevision,
+  });
+}
+
+/// `leases` 표 묶음. recognized 공유 lease가 있으면 present, 개인 lease만
+/// 있으면 absent, 빈 표면 absent, 모르는 이름은 malformed, 조회 실패는
+/// unreadable이다 (계약 4.3 sql.shared_leases).
+/// 부트스트랩 관찰과 중립 판정기가 함께 쓴다.
+Future<BootstrapItem> _readSharedLeases(DatabaseExecutor db) async {
+  try {
+    final rows = await db.query('leases', columns: ['name']);
+    if (rows.isEmpty) return _absent;
+    var shared = 0;
+    var personal = 0;
+    var unknown = false;
+    for (final r in rows) {
+      final name = r['name'];
+      if (name is! String) {
+        unknown = true;
+        continue;
+      }
+      if (name == 'auth_refresh') {
+        // The snapshot above validates owner and expiry together.
+        continue;
+      }
+      if (_isSharedLease(name)) {
+        shared++;
+      } else if (_isPersonalLease(name)) {
+        personal++;
+      } else {
+        unknown = true;
+      }
+    }
+    if (unknown) return _malformed;
+    if (shared > 0) {
+      return BootstrapItem(BootstrapItemState.present, {
+        'shared': shared,
+        'personal': personal,
+      });
+    }
+    return _absent;
+  } catch (_) {
+    return _unreadable;
+  }
 }
 
 /// 읽기 전용 관찰 묶음. 판정이 아니라 관찰값이다.
@@ -1046,10 +1138,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           // neutral(absent)이다. 0을 present로 뭉개지 않는다.
           preparationCount = rows.isEmpty
               ? _absent
-              : BootstrapItem(
-                  BootstrapItemState.present,
-                  rows.length,
-                );
+              : BootstrapItem(BootstrapItemState.present, rows.length);
         } else {
           preparationCount = _absent;
         }
@@ -1129,10 +1218,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           if (raw is! String || raw.isEmpty) return _malformed;
           final receipt = CommunityCreationReceipt.parse(raw);
           if (receipt == null) return _malformed;
-          return BootstrapItem(
-            BootstrapItemState.present,
-            receipt.toValues(),
-          );
+          return BootstrapItem(BootstrapItemState.present, receipt.toValues());
         } catch (_) {
           return _unreadable;
         }
@@ -1164,14 +1250,12 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           final parsed = PublicationJournal.parse(raw);
           // binding: journal이 가리키는 target·stage는 고정 namespace여야
           // 한다. 다르면 이 journal이 이 파일의 것이 아니다.
-          if (parsed.target != communityPath ||
-              parsed.stage != stagePath) {
+          if (parsed.target != communityPath || parsed.stage != stagePath) {
             journalItem = _malformed;
           } else {
-            journalItem = BootstrapItem(
-              BootstrapItemState.present,
-              {'phase': parsed.phase.name},
-            );
+            journalItem = BootstrapItem(BootstrapItemState.present, {
+              'phase': parsed.phase.name,
+            });
           }
         } on PublicationJournalCorrupt {
           journalItem = _malformed;
@@ -1190,8 +1274,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       BootstrapItem recordItem;
       Map<String, Object?>? recordBindings;
       try {
-        final canonical =
-            await CreationScopeRecord.canonicalize(communityPath);
+        final canonical = await CreationScopeRecord.canonicalize(communityPath);
         final recordFile = await CreationScopeRecord.fileFor(
           canonical,
           scopeRoot: scopeRoot,
@@ -1202,8 +1285,9 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         if (!await recordFile.exists()) {
           recordItem = _absent;
         } else {
-          final decoded =
-              CreationScopeRecord.decode(await recordFile.readAsString());
+          final decoded = CreationScopeRecord.decode(
+            await recordFile.readAsString(),
+          );
           if (decoded == null) {
             recordItem = _malformed;
           } else {
@@ -1255,8 +1339,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // v2 receipt의 설치 ID 쌍방 대조 (F1). 둘 다 알려져 있고 현재 ID와
       // 다르면 Fresh0이다. 판독 불가면 triple 판정에 맡긴다.
       var installPairOk = true;
-      final receiptValues =
-          (receiptPart.value as Map<String, Object?>?) ?? {};
+      final receiptValues = (receiptPart.value as Map<String, Object?>?) ?? {};
       final receiptInstallId = receiptValues['installationId'];
       final recordInstallId = recordBindings?['installationId'];
       if ((receiptInstallId is String && receiptInstallId.isNotEmpty) ||
@@ -1291,11 +1374,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // v2만 돌아온 복원(A)·불일치 바인딩은 새 생성 승인이 아니다(malformed).
       // record 읽기 실패(unreadable)는 판독 미완이므로 triple 판정을 따른다.
       final receiptIsV2 = receiptValues.containsKey('creationOperationId');
-      if (receiptIsV2 &&
-          recordItem.state != BootstrapItemState.unreadable) {
-        final canonical =
-            await CreationScopeRecord.canonicalize(communityPath);
-        final matched = recordItem.state == BootstrapItemState.present &&
+      if (receiptIsV2 && recordItem.state != BootstrapItemState.unreadable) {
+        final canonical = await CreationScopeRecord.canonicalize(communityPath);
+        final matched =
+            recordItem.state == BootstrapItemState.present &&
             recordBindings != null &&
             recordBindings['creationOperationId'] ==
                 receiptValues['creationOperationId'] &&
@@ -1308,8 +1390,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // 세 행은 같은 snapshot의 보수적 중복 집계다(독립 저장소가 아니다).
       if (combined.state == BootstrapItemState.present &&
           receiptPart.state == BootstrapItemState.present) {
-        final receiptValue =
-            (receiptPart.value as Map<String, Object?>?) ?? {};
+        final receiptValue = (receiptPart.value as Map<String, Object?>?) ?? {};
         creationReceipt = BootstrapItem(BootstrapItemState.present, {
           ...receiptValue,
           'inventory': combined.value,
@@ -1368,97 +1449,11 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // 계약 4.3 meta.dataset_exchange (community 쪽: dataset_history·
       // next_revision). 초기값(dataset_history=[]·next_revision=1)은
       // neutral(absent), avanzado만 positive, 무효 값은 malformed다.
-      Future<BootstrapItem> communityMeta(
-        String key, {
-        required bool Function(String value) positive,
-        required bool Function(String value) neutral,
-      }) async {
-        try {
-          final rows = await db!.query(
-            'meta',
-            columns: ['value'],
-            where: 'key = ?',
-            whereArgs: [key],
-          );
-          if (rows.isEmpty) return _absent;
-          final raw = rows.single['value'];
-          if (raw is! String || raw.isEmpty) return _malformed;
-          if (neutral(raw)) return _absent;
-          return positive(raw) ? _present : _malformed;
-        } catch (_) {
-          return _unreadable;
-        }
-      }
-
-      bool advancedGeneration(String raw) {
-        final n = int.tryParse(raw);
-        return n != null && n > 0;
-      }
-
-      final history = await communityMeta(
-        'dataset_history',
-        positive: (raw) {
-          try {
-            final decoded = jsonDecode(raw);
-            return decoded is List && decoded.isNotEmpty;
-          } catch (_) {
-            return false;
-          }
-        },
-        neutral: (raw) => raw == '[]',
-      );
-      final nextRevision = await communityMeta(
-        'next_revision',
-        positive: advancedGeneration,
-        neutral: (raw) => raw == '1',
-      );
-      datasetExchangeCommunity = _combineEvidence({
-        'dataset_history': history,
-        'next_revision': nextRevision,
-      });
+      datasetExchangeCommunity = await _readCommunityDatasetExchange(db);
 
       // 계약 4.3 sql.shared_leases: recognized 공유 lease면 present, 개인
       // lease만 있으면 absent, 빈 표면 absent, 모르는 이름은 malformed.
-      try {
-        final rows = await db.query('leases', columns: ['name']);
-        if (rows.isEmpty) {
-          sharedLeases = _absent;
-        } else {
-          var shared = 0;
-          var personal = 0;
-          var unknown = false;
-          for (final r in rows) {
-            final name = r['name'];
-            if (name is! String) {
-              unknown = true;
-              continue;
-            }
-            if (name == 'auth_refresh') {
-              // The snapshot above validates owner and expiry together.
-              continue;
-            }
-            if (_isSharedLease(name)) {
-              shared++;
-            } else if (_isPersonalLease(name)) {
-              personal++;
-            } else {
-              unknown = true;
-            }
-          }
-          if (unknown) {
-            sharedLeases = _malformed;
-          } else if (shared > 0) {
-            sharedLeases = BootstrapItem(BootstrapItemState.present, {
-              'shared': shared,
-              'personal': personal,
-            });
-          } else {
-            sharedLeases = _absent;
-          }
-        }
-      } catch (_) {
-        sharedLeases = _unreadable;
-      }
+      sharedLeases = await _readSharedLeases(db);
     } catch (_) {
       // 파일을 열지 못하면 전부 unreadable이다(없음 아님).
     } finally {
@@ -1671,7 +1666,9 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
 
     secureSession = singleSecure(CommunityAuthService.sessionKey);
     securePendingLogin = singleSecure(AppPrefsKeys.communityPendingLogin);
-    secureConsumedCallback = singleSecure(AppPrefsKeys.communityConsumedCallback);
+    secureConsumedCallback = singleSecure(
+      AppPrefsKeys.communityConsumedCallback,
+    );
     // 'community_connection_v1' (CommunityGate.connectionStorageKey).
     // gate 파일은 import하지 않는다(계약 고정 문자열, 무거운 의존 방지).
     secureConnection = singleSecure('community_connection_v1');
@@ -1764,14 +1761,16 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   }
 
   final writers = producerInventory.writers;
-  final writerState = BootstrapItemState.values.byName(combineLegacyReads([
-    writers.journal,
-    writers.receipt,
-    writers.access,
-    writers.recovery,
-    writers.pending,
-    writers.neutral,
-  ]).name);
+  final writerState = BootstrapItemState.values.byName(
+    combineLegacyReads([
+      writers.journal,
+      writers.receipt,
+      writers.access,
+      writers.recovery,
+      writers.pending,
+      writers.neutral,
+    ]).name,
+  );
   if (communityCatalogOk) {
     metaAccess = _withWriterEvidence(metaAccess, BootstrapItem(writerState));
   }
@@ -1855,4 +1854,194 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
     sourceStamp: stamp,
     producerInventory: producerInventory,
   );
+}
+
+/// 중립 초기 생성(`CommunityStore._migrate` + `writeCreationReceiptOnce`)이
+/// 쓰는 meta 키 전체. 이 밖의 키가 하나라도 있으면 공유 이력으로 본다.
+const _neutralCommunityMetaKeys = {
+  'schema_version',
+  'local_dataset_id',
+  'next_revision',
+  'dataset_history',
+  'creation_receipt',
+  'db_incarnation',
+};
+
+/// `CommunityStore` 스키마가 항상 만드는 기본 표. 하나라도 빠진 손상 DB는
+/// 중립 초기 상태가 아니므로 fail-closed다.
+const _requiredNeutralTables = {
+  'meta',
+  'context',
+  'source_journal',
+  'outbox',
+  'leases',
+};
+
+/// `CommunityStore._migrate`가 반드시 기록하는 초기 meta 키. 하나라도 빠지면
+/// 손상·다른 상태이므로 fail-closed다.
+const _requiredNeutralMetaKeys = {
+  'schema_version',
+  'local_dataset_id',
+  'next_revision',
+  'dataset_history',
+};
+
+/// 중립 v2 receipt가 가질 수 있는 phase. ACTIVATING/ACTIVATED와 소문자는
+/// 공유 이력이다(계약 CREATION-SCOPE §3·§4).
+const _neutralCreationReceiptPhases = {'PREPARED', 'SQL_PREPARED', 'PUBLISHED'};
+
+/// 한 읽기 전용 snapshot 안에서 [tx]의 community DB가 중립인지 판정한다.
+/// 공유 흔적·형식 위반이 하나라도 있으면 true(fail-closed)를 돌려준다.
+Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
+  final tables = [
+    for (final row in await tx.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    ))
+      row['name'] as String,
+  ];
+  // meta 표가 없으면 이 DB는 우리가 만든 중립 초기 상태가 아니다.
+  if (!tables.contains('meta')) return true;
+  for (final required in _requiredNeutralTables) {
+    if (!tables.contains(required)) return true;
+  }
+  for (final t in tables) {
+    if (t == 'android_metadata') continue;
+    if (!_knownCommunityTables.contains(t) ||
+        legacyMigrationStagingTables.contains(t)) {
+      return true;
+    }
+  }
+  // 모든 데이터 표가 0행이어야 한다. leases는 아래에서 따로 본다.
+  for (final t in tables) {
+    if (t == 'meta' || t == 'leases' || t == 'android_metadata') continue;
+    final rows = await tx.rawQuery('SELECT 1 FROM "$t" LIMIT 1');
+    if (rows.isNotEmpty) return true;
+  }
+
+  final leases = await readLegacyProducerLeases(tx);
+  if (leases == null) return true;
+  for (final row in leases) {
+    final name = row['name'];
+    // auth_refresh는 공유 회복 기록이다. 개인 lease(personal_sync·rebuild)만
+    // 중립으로 허용하고, 그 밖의 이름·비문자열은 전부 fail-closed다.
+    if (name is! String || !_isPersonalLease(name)) return true;
+  }
+  if ((await _readSharedLeases(tx)).state != BootstrapItemState.absent) {
+    return true;
+  }
+  if ((await _readMetaAccess(tx)).state != BootstrapItemState.absent) {
+    return true;
+  }
+  if ((await _readCommunityDatasetExchange(tx)).state !=
+      BootstrapItemState.absent) {
+    return true;
+  }
+
+  final rows = await tx.query('meta', columns: ['key', 'value']);
+  final meta = <String, Object?>{};
+  for (final row in rows) {
+    final key = row['key'];
+    final value = row['value'];
+    if (key is! String || value is! String) return true;
+    if (!_neutralCommunityMetaKeys.contains(key)) return true;
+    meta[key] = value;
+  }
+
+  for (final required in _requiredNeutralMetaKeys) {
+    if (!meta.containsKey(required)) return true;
+  }
+  final schema = meta['schema_version'];
+  final schemaVersion = schema is String ? int.tryParse(schema) : null;
+  if (schemaVersion == null ||
+      schemaVersion < 1 ||
+      schemaVersion > communityStoreSchemaVersion) {
+    return true;
+  }
+  final localDataset = meta['local_dataset_id'];
+  if (localDataset is! String || localDataset.isEmpty) return true;
+  if (meta['next_revision'] != '1') return true;
+  if (meta['dataset_history'] != '[]') return true;
+
+  CommunityCreationReceipt? receipt;
+  final rawReceipt = meta['creation_receipt'];
+  if (rawReceipt is String) {
+    receipt = CommunityCreationReceipt.parse(rawReceipt);
+    if (receipt == null ||
+        receipt.creationOperationId == null ||
+        receipt.dbUuid == null ||
+        !_neutralCreationReceiptPhases.contains(receipt.phase) ||
+        receipt.activation != null) {
+      return true;
+    }
+  }
+  final rawIncarnation = meta['db_incarnation'];
+  if (rawIncarnation != null) {
+    // db_incarnation 단독(v2.7.5/D246)이나 receipt.dbUuid 불일치는 공유 이력이다.
+    if (receipt == null || receipt.dbUuid != rawIncarnation) return true;
+  }
+
+  final producer = await readLegacyProducerRows(
+    tx,
+    meta: meta,
+    leases: leases,
+    tables: tables,
+    knownMeta: (key) =>
+        _knownCommunityMetaKeys.contains(key) ||
+        _knownCommunityMetaPrefixes.any(key.startsWith),
+    knownLease: (key) => _isPersonalLease(key) || _isSharedLease(key),
+  );
+  const absent = RecoveryIntakeReadStatus.absent;
+  if (producer.sharedJournal != absent ||
+      producer.sharedAccessEvidence != absent ||
+      producer.recoveryHistory != absent ||
+      producer.unclassified != absent ||
+      producer.writers.journal != absent ||
+      producer.writers.receipt != absent ||
+      producer.writers.access != absent ||
+      producer.writers.recovery != absent ||
+      producer.writers.pending != absent ||
+      producer.writers.neutral != absent) {
+    return true;
+  }
+  return false;
+}
+
+/// 읽기 전용: [communityPath] 에 공유 이력·상태가 있는지 판정한다.
+/// 파일이 없으면 열지도 만들지도 않고 false. 쓰기 0, 마이그레이션 0, 회전 0.
+/// 읽기 오류·닫기 오류·형식 위반·알 수 없는 표/메타·비중립 항목이 하나라도
+/// 있으면 true(fail-closed)다. 공유 이력이 있는 DB를 중립으로 잘못 보는
+/// 경우가 0이어야 한다.
+Future<bool> hasCommunityStoreSharedHistory(String communityPath) async {
+  final bool exists;
+  try {
+    exists = await File(communityPath).exists();
+  } catch (_) {
+    return true;
+  }
+  if (!exists) return false;
+  Database? db;
+  var shared = true;
+  try {
+    db = await _openReadOnly(communityPath);
+    await db.transaction((tx) async {
+      await tx.execute('BEGIN');
+      try {
+        shared = await _snapshotHasSharedHistory(tx);
+      } finally {
+        await tx.execute('ROLLBACK');
+      }
+    });
+  } catch (_) {
+    shared = true;
+  }
+  final pending = db;
+  if (pending != null) {
+    try {
+      await pending.close();
+    } catch (_) {
+      // fail-closed: 닫기 오류도 중립 증명이 아니다.
+      shared = true;
+    }
+  }
+  return shared;
 }

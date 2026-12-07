@@ -10,6 +10,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/v3/wire.dart' show v3Hash;
+import 'package:safetyreport/services/control_bootstrap_inspection.dart'
+    show hasCommunityStoreSharedHistory;
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/restore_token_holder.dart';
 import 'package:safetyreport/services/safepeople_adapter.dart';
@@ -105,6 +107,43 @@ http.Response _pageResponse(
   headers: {'content-type': 'application/json'},
 );
 
+Future<Map<String, String>> _communityMeta(String path) async {
+  final db = await databaseFactory.openDatabase(
+    path,
+    options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+  );
+  try {
+    final rows = await db.query('meta');
+    return {
+      for (final row in rows) row['key']! as String: row['value']! as String,
+    };
+  } finally {
+    await db.close();
+  }
+}
+
+Future<Map<String, int>> _communityNonMetaCounts(String path) async {
+  final db = await databaseFactory.openDatabase(
+    path,
+    options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+  );
+  try {
+    final tables = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    );
+    final counts = <String, int>{};
+    for (final row in tables) {
+      final name = row['name']! as String;
+      if (name == 'meta' || name == 'android_metadata') continue;
+      final count = await db.rawQuery('SELECT COUNT(*) AS n FROM "$name"');
+      counts[name] = count.single['n']! as int;
+    }
+    return counts;
+  } finally {
+    await db.close();
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -141,6 +180,7 @@ void main() {
 
   tearDown(() async {
     await LocalDbService.closeDb();
+    await CommunityStore.closeForTest(communityPath);
     if (dir.existsSync()) dir.deleteSync(recursive: true);
   });
 
@@ -187,6 +227,90 @@ void main() {
     expect((jsonDecode(summary.single['value']! as String) as Map)['status'], 'done');
     expect(requests, hasLength(1));
     expect(requests.single['cursor'], isNull);
+  });
+
+  test('fresh restore keeps an existing neutral community.db byte-for-byte',
+      () async {
+    await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: p.join(dir.path, 'creation-scope'),
+    );
+    await CommunityStore.closeForTest(communityPath);
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    final beforeHash =
+        sha256.convert(File(communityPath).readAsBytesSync()).toString();
+    final beforeMeta = await _communityMeta(communityPath);
+    final beforeCounts = await _communityNonMetaCounts(communityPath);
+    expect(beforeMeta['dataset_history'], '[]');
+    expect(beforeMeta['next_revision'], '1');
+    expect(beforeMeta.containsKey('local_dataset_id'), isTrue);
+    expect(beforeMeta.containsKey('creation_receipt'), isTrue);
+    expect(beforeMeta.containsKey('db_incarnation'), isTrue);
+    expect(beforeCounts.values.every((n) => n == 0), isTrue);
+
+    final svc = service(
+      (_) async => _pageResponse([_item('R-1'), _item('R-2')]),
+    );
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 2);
+    final personal = await LocalDbService.db;
+    expect(await personal.query('reports'), hasLength(2));
+    // 복원 경로는 중립 community.db 를 읽기 전용으로만 보고 그대로 둔다.
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    expect(
+      sha256.convert(File(communityPath).readAsBytesSync()).toString(),
+      beforeHash,
+    );
+    expect(await _communityMeta(communityPath), beforeMeta);
+    expect(await _communityNonMetaCounts(communityPath), beforeCounts);
+  });
+
+  test('fresh restore with no community.db keeps it absent', () async {
+    expect(File(communityPath).existsSync(), isFalse);
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 1);
+    expect(File(communityPath).existsSync(), isFalse);
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+  });
+
+  test('fresh restore succeeds while the neutral store stays open (WAL)',
+      () async {
+    // 실기기: CommunityAssembly.startForeground() 가 CommunityStore 를 WAL 로
+    // 열어 둔 상태에서 복원이 돈다. 닫힌 파일만 보는 시험으로는 이 공존을 못 본다.
+    await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: p.join(dir.path, 'creation-scope'),
+    );
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    final beforeMeta = await _communityMeta(communityPath);
+    final beforeCounts = await _communityNonMetaCounts(communityPath);
+    expect(beforeMeta['next_revision'], '1');
+    expect(beforeMeta['dataset_history'], '[]');
+    expect(beforeCounts.values.every((n) => n == 0), isTrue);
+
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 1);
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    expect(await _communityMeta(communityPath), beforeMeta);
+    expect(await _communityNonMetaCounts(communityPath), beforeCounts);
+    await CommunityStore.closeForTest(communityPath);
   });
 
   test('fill missing adds only reports the phone lacks and keeps local state', () async {

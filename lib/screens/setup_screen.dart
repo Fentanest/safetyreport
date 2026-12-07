@@ -1,17 +1,20 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
+import '../community/diagnostics/runtime_diagnostics.dart'
+    show RuntimeDiagEvent, RuntimeDiagStage, RuntimeDiagnostics;
 import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
 import '../models/app_mode.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/community_auth_service.dart';
+import '../services/control_bootstrap_inspection.dart'
+    show hasCommunityStoreSharedHistory;
 import '../services/local_database_exchange.dart';
 import '../services/local_db_service.dart';
 import '../services/local_owner/local_owner_identity.dart';
@@ -773,28 +776,55 @@ class _SetupScreenState extends State<SetupScreen> {
 
   /// 첫 실행 빈 DB 복원 후보일 때만 `/nonce` 를 먼저 받는다. 받지 못하면 null
   /// (nonce 없이 일반 주인 확인으로 폴백). 조건은 발주서 §2.5-1 그대로다.
+  ///
+  /// 닫힌 사유 코드만 진단에 남긴다(토큰·계정·개인정보·원문 예외 금지).
+  void _emitRestoreNonceClosed(String code) => RuntimeDiagnostics.emit(
+    RuntimeDiagEvent.bootstrap,
+    RuntimeDiagStage.result,
+    code: code,
+  );
+
   Future<ServerRestoreNonce?> _tryRestoreNonce() async {
     final override = SetupScreen.restoreNonceOverride;
     if (override != null) return override();
+    // 시험 주입(ownerCheckOverride)은 실제 주인 확인을 대신하므로 nonce 대상이 아니다.
     if (SetupScreen.ownerCheckOverride != null) return null;
     final client = _restoreClient();
-    if (client == null) return null;
+    if (client == null) {
+      _emitRestoreNonceClosed('restore_nonce_not_configured');
+      return null;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.reload();
-      if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) return null;
+      if (prefs.getBool(AppPrefsKeys.standaloneDemoMode) ?? false) {
+        _emitRestoreNonceClosed('restore_nonce_demo');
+        return null;
+      }
       if ((prefs.getString(AppPrefsKeys.pendingDbImport) ?? '').isNotEmpty) {
+        _emitRestoreNonceClosed('restore_nonce_pending_import');
         return null;
       }
       final community = await LocalDatabaseExchange.communityDbPath();
-      if (await File(community).exists()) return null;
+      // 파일 존재만으로 막지 않는다. 앱 시작이 이미 만든 중립 community.db는
+      // 공유 이력이 아니며, 복원 경로는 그 파일에 쓰기·회전 0으로 둔다.
+      if (await hasCommunityStoreSharedHistory(community)) {
+        _emitRestoreNonceClosed('restore_nonce_shared_history');
+        return null;
+      }
       // F2: 이미 주인이 있는 DB 에서는 서버 nonce 를 받지 않는다. nonce 로그인
       // 결과는 교환용 자격이 없어 일반 accept 와 섞이면 안 된다.
       final owner = await LocalDbService.dbOwner();
-      if (owner != null && owner.isNotEmpty) return null;
+      if (owner != null && owner.isNotEmpty) {
+        _emitRestoreNonceClosed('restore_nonce_owner_present');
+        return null;
+      }
       final db = await LocalDbService.db;
       final count = await db.rawQuery('SELECT COUNT(*) AS n FROM reports');
-      if (((count.first['n'] as int?) ?? 0) != 0) return null;
+      if (((count.first['n'] as int?) ?? 0) != 0) {
+        _emitRestoreNonceClosed('restore_nonce_reports_present');
+        return null;
+      }
       final blocked = await db.query(
         'sync_meta',
         columns: ['key'],
@@ -804,9 +834,13 @@ class _SetupScreenState extends State<SetupScreen> {
           ServerRestoreService.summaryMetaKey,
         ],
       );
-      if (blocked.isNotEmpty) return null;
+      if (blocked.isNotEmpty) {
+        _emitRestoreNonceClosed('restore_nonce_meta_blocked');
+        return null;
+      }
       return await client.requestNonce();
     } catch (_) {
+      _emitRestoreNonceClosed('restore_nonce_request_failed');
       return null;
     }
   }

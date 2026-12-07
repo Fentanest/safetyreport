@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import '../community/community_store.dart';
 import '../community/sharing/sharing_assembly.dart';
+import 'control_bootstrap_inspection.dart' show hasCommunityStoreSharedHistory;
 
 /// 개인 DB 전용 교환이 공유 파일(`community.db`)을 만나 거절할 때 던진다.
 class PersonalOnlyPublishRefused implements Exception {
@@ -128,7 +129,7 @@ class LocalDatabaseExchange {
     required String prepared,
   }) async {
     final community = await communityDbPath();
-    if (await File(community).exists()) {
+    if (await hasCommunityStoreSharedHistory(community)) {
       throw const PersonalOnlyPublishRefused('shared_store_present');
     }
     await recover(destination);
@@ -156,7 +157,7 @@ class LocalDatabaseExchange {
     try {
       record['stage'] = 'publishing';
       await _write(journal, record);
-      if (await File(community).exists()) {
+      if (await hasCommunityStoreSharedHistory(community)) {
         throw const PersonalOnlyPublishRefused('shared_store_present');
       }
       await DatabaseFiles.atomicPublish(File(prepared), File(destination));
@@ -256,7 +257,7 @@ class LocalDatabaseExchange {
     if (personalOnly) {
       // 첫 설치 빈 DB 복원은 공유 파일을 만들지 않는다. 그 사이 공유 파일이
       // 생겼다면(다른 경로가 공유를 시작했다면) 이 기록을 적용하지 않고 보존한다.
-      if (await File(await communityDbPath()).exists()) {
+      if (await hasCommunityStoreSharedHistory(await communityDbPath())) {
         throw const FormatException('공유 자료가 있어 DB 복구 기록을 적용하지 않았어요.');
       }
     }
