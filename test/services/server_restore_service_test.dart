@@ -1381,8 +1381,25 @@ void main() {
     });
     final previous = LocalDbService.onDatabaseReplaced;
     var notified = 0;
-    LocalDbService.onDatabaseReplaced = () => notified++;
-    addTearDown(() => LocalDbService.onDatabaseReplaced = previous);
+    var revisionSawReleased = false;
+    LocalDbService.onDatabaseReplaced = () {
+      // F7: 리스너가 도는 시점에 복원 잠금·파일 교환 잠금이 모두 풀려 있어야
+      // 다시 DB 를 열 수 있다(`_refuseDuringBackgroundWork` 에 막히지 않는다).
+      expect(LocalDbService.serverRestoreInProgress, isFalse);
+      expect(LocalDbService.fileOperationInProgress, isFalse);
+      notified++;
+    };
+    void onRevision() {
+      expect(LocalDbService.serverRestoreInProgress, isFalse);
+      expect(LocalDbService.fileOperationInProgress, isFalse);
+      revisionSawReleased = true;
+    }
+
+    LocalDbService.backupRestoreRevision.addListener(onRevision);
+    addTearDown(() {
+      LocalDbService.onDatabaseReplaced = previous;
+      LocalDbService.backupRestoreRevision.removeListener(onRevision);
+    });
     final revision = LocalDbService.backupRestoreRevision.value;
     final svc = service((_) async => _pageResponse([_item('R-1')]));
     await svc.prepareOverwrite(
@@ -1392,6 +1409,7 @@ void main() {
     );
     await svc.commitOverwrite();
     expect(LocalDbService.backupRestoreRevision.value, revision + 1);
+    expect(revisionSawReleased, isTrue);
     expect(notified, greaterThanOrEqualTo(1));
   });
 
@@ -1409,6 +1427,14 @@ void main() {
       'synced_at': 1,
     });
     final revision = LocalDbService.backupRestoreRevision.value;
+    final previous = LocalDbService.onDatabaseReplaced;
+    var notified = 0;
+    LocalDbService.onDatabaseReplaced = () {
+      expect(LocalDbService.serverRestoreInProgress, isFalse);
+      expect(LocalDbService.fileOperationInProgress, isFalse);
+      notified++;
+    };
+    addTearDown(() => LocalDbService.onDatabaseReplaced = previous);
     final svc = service((_) async => _pageResponse([_item('R-1')]));
     await svc.prepareOverwrite(
       datasetKey: _dataset,
@@ -1438,5 +1464,67 @@ void main() {
       ),
     );
     expect(LocalDbService.backupRestoreRevision.value, revision);
+    expect(notified, greaterThanOrEqualTo(1), reason: '실패도 잠금이 풀린 뒤 알린다');
+  });
+
+  // Neon 추가 검수: restore(overwrite) 가 자기 runServerRestore 안에서
+  // commitOverwrite() 를 중첩 호출해 늘 DbBusyException 으로 실패하던 결함.
+  test('restore(overwrite) commits in one restore lock and notifies after release',
+      () async {
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'OLD-1',
+      '신고번호': 'SPP-OLD-1',
+      '신고명': '옛 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+    final previous = LocalDbService.onDatabaseReplaced;
+    var notified = 0;
+    LocalDbService.onDatabaseReplaced = () {
+      expect(LocalDbService.serverRestoreInProgress, isFalse);
+      expect(LocalDbService.fileOperationInProgress, isFalse);
+      notified++;
+    };
+    addTearDown(() => LocalDbService.onDatabaseReplaced = previous);
+    final revision = LocalDbService.backupRestoreRevision.value;
+    final svc = service(
+      (_) async => _pageResponse([_item('R-1'), _item('R-2')]),
+    );
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.overwrite,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 2);
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
+    expect(LocalDbService.backupRestoreRevision.value, revision + 1);
+    expect(notified, greaterThanOrEqualTo(1));
+    final backups = Directory(dir.path)
+        .listSync()
+        .whereType<File>()
+        .where(
+          (f) => p.basename(f.path).startsWith(
+            'standalone_reports.db.before_import.',
+          ),
+        )
+        .toList();
+    expect(backups, hasLength(1), reason: '되돌리기 사본도 남는다');
+    final undo = await LocalDbService.openPersonalDatabaseAt(
+      backups.single.path,
+      readOnly: true,
+    );
+    try {
+      final old = await undo.query('reports', columns: ['ID']);
+      expect(old.map((r) => r['ID']), ['OLD-1']);
+    } finally {
+      await undo.close();
+    }
   });
 }

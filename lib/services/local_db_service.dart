@@ -5747,8 +5747,9 @@ class LocalDbService {
   /// 3. 실제 교환(publish / publishPersonalOnly)을 한다.
   /// 4. 성공했을 때만 임시 사본을 정식 이름으로 바꾸고 오래된 사본을 정리한다.
   /// 실패한 시도는 정식 칸에 들어가지 않는다(이전 되돌리기 지점을 밀어내지 않는다).
-  /// 성공하면 되돌리기 개정을 올리고, 성공·실패 공통 종료에서 DB 교체 훅을 부른다(F7).
-  static Future<void> commitServerRestoreOverwrite({
+  /// 교체가 실제로 일어났으면 true. 되돌리기 개정·DB 교체 알림은 호출자가
+  /// [runServerRestore] 의 잠금이 모두 풀린 뒤 [notifyServerRestoreReplaced] 로 낸다(F7).
+  static Future<bool> commitServerRestoreOverwrite({
     required String prepared,
     required bool personalOnly,
 
@@ -5759,11 +5760,10 @@ class LocalDbService {
     final owner = await currentKakaoId();
     final preferences = await SharedPreferences.getInstance();
     final generation = preferences.getInt('native_config_generation') ?? 0;
-    try {
-      // 파일 교체 창(교환 잠금·네이티브 드레인) 안에서 사본을 뜨고 교환한다.
-      // 가져오기·되돌리기(_withFileExclusive → _publishDatabaseExchange)와 같은
-      // 창을 써야 열린 핸들이 남지 않고, 그 사이 다시 열리지 않는다.
-      await _withFileExclusive(() async {
+    // 파일 교체 창(교환 잠금·네이티브 드레인) 안에서 사본을 뜨고 교환한다.
+    // 가져오기·되돌리기(_withFileExclusive → _publishDatabaseExchange)와 같은
+    // 창을 써야 열린 핸들이 남지 않고, 그 사이 다시 열리지 않는다.
+    await _withFileExclusive(() async {
           _invalidateProjectRowsCache();
           final store = personalOnly
               ? null
@@ -5862,14 +5862,9 @@ class LocalDbService {
               await DatabaseFiles.removeFamily(pendingUndo.path);
             }
           }
-      }, recoverOwnerChange: false, path: destination, afterSuccessfulRelease: () {
-        // F7: 성공한 교체만 되돌리기 개정을 올린다(실패는 올리지 않는다).
-        _backupRestoreRevision.value++;
-      });
-    } finally {
-      // 성공·실패 공통 종료에서 새 DB 기준 재판정을 알린다.
-      _notifyDatabaseReplaced();
-    }
+    }, recoverOwnerChange: false, path: destination);
+    // 여기까지 왔으면 교환이 끝났다(실패는 위에서 던진다).
+    return true;
   }
 
   /// 서버 복원(fresh·overwrite)이 개인 DB 파일을 바꾼 뒤 알린다. 파일 교체가

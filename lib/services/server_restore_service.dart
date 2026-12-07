@@ -142,76 +142,96 @@ class ServerRestoreService {
     required String memberId,
     RestoreReauth? reauth,
     RestoreProgress? onProgress,
-  }) => LocalDbService.runServerRestore(() async {
+  }) async {
+    var replaced = false;
     try {
-      if (mode == ServerRestoreMode.fresh) {
-        final community = await _communityDbPath();
-        if (await _exists(community)) {
-          throw const ServerRestoreFailure(
-            ServerRestoreErrorKind.sharedStorePresent,
-          );
-        }
-      }
-      final liveBefore = await _fingerprint(await _liveDb());
-      // F8-1: 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인해
-      // 호출자 버그·경합으로 기존 자료를 통째로 바꾸지 않는다.
-      if (mode == ServerRestoreMode.fresh &&
-          (liveBefore.reports != 0 ||
-              liveBefore.overrides != 0 ||
-              liveBefore.decisions != 0)) {
-        throw const ServerRestoreFailure(ServerRestoreErrorKind.concurrentWrite);
-      }
-      final staged = await _stage(
-        mode: mode,
-        datasetKey: datasetKey,
-        idToken: idToken,
-        memberId: memberId,
-        reauth: reauth,
-        onProgress: onProgress,
-      );
-      switch (mode) {
-        case ServerRestoreMode.fresh:
-          final stagedCount = await _countStagedReports(staged);
-          await _finishStaging(staged, memberId: memberId, datasetKey: datasetKey);
-          await staged.close();
-          final after = await _fingerprint(await _liveDb());
-          if (!_sameFingerprint(liveBefore, after)) {
+      return await LocalDbService.runServerRestore(() async {
+        try {
+          if (mode == ServerRestoreMode.fresh) {
+            final community = await _communityDbPath();
+            if (await _exists(community)) {
+              throw const ServerRestoreFailure(
+                ServerRestoreErrorKind.sharedStorePresent,
+              );
+            }
+          }
+          final liveBefore = await _fingerprint(await _liveDb());
+          // F8-1: 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인해
+          // 호출자 버그·경합으로 기존 자료를 통째로 바꾸지 않는다.
+          if (mode == ServerRestoreMode.fresh &&
+              (liveBefore.reports != 0 ||
+                  liveBefore.overrides != 0 ||
+                  liveBefore.decisions != 0)) {
             throw const ServerRestoreFailure(
               ServerRestoreErrorKind.concurrentWrite,
             );
           }
-          await _closeLiveDb();
-          var replaced = false;
-          try {
-            await LocalDatabaseExchange.publishPersonalOnly(
-              destination: await _liveDbPath(),
-              prepared: await stagingPath(),
-            );
-            replaced = true;
-          } finally {
-            // F7: 새 DB 로 바뀌었으니 되돌리기 개정·다시 불러오기·최적화 판정을
-            // 다시 알린다(성공·실패 공통 종료).
-            LocalDbService.notifyServerRestoreReplaced(restored: replaced);
+          final staged = await _stage(
+            mode: mode,
+            datasetKey: datasetKey,
+            idToken: idToken,
+            memberId: memberId,
+            reauth: reauth,
+            onProgress: onProgress,
+          );
+          switch (mode) {
+            case ServerRestoreMode.fresh:
+              final stagedCount = await _countStagedReports(staged);
+              await _finishStaging(
+                staged,
+                memberId: memberId,
+                datasetKey: datasetKey,
+              );
+              await staged.close();
+              final after = await _fingerprint(await _liveDb());
+              if (!_sameFingerprint(liveBefore, after)) {
+                throw const ServerRestoreFailure(
+                  ServerRestoreErrorKind.concurrentWrite,
+                );
+              }
+              await _closeLiveDb();
+              await LocalDatabaseExchange.publishPersonalOnly(
+                destination: await _liveDbPath(),
+                prepared: await stagingPath(),
+              );
+              replaced = true;
+              return ServerRestoreOutcome(
+                restored: stagedCount,
+                total: stagedCount,
+              );
+            case ServerRestoreMode.fillMissing:
+              final outcome = await _insertMissing(staged, liveBefore);
+              await staged.close();
+              await _deleteStaging();
+              return outcome;
+            case ServerRestoreMode.overwrite:
+              // 이미 이 runServerRestore 안이다: 중첩 호출 없이 잠금 안에서
+              // 바로 커밋한다.
+              await _finishStaging(
+                staged,
+                memberId: memberId,
+                datasetKey: datasetKey,
+              );
+              await _writeBaselineFingerprint(staged, liveBefore);
+              await staged.close();
+              replaced = await _commitOverwriteLocked();
+              final total = await _countLiveReports();
+              return ServerRestoreOutcome(restored: total, total: total);
           }
-          return ServerRestoreOutcome(restored: stagedCount, total: stagedCount);
-        case ServerRestoreMode.fillMissing:
-          final outcome = await _insertMissing(staged, liveBefore);
-          await staged.close();
-          await _deleteStaging();
-          return outcome;
-        case ServerRestoreMode.overwrite:
-          await _finishStaging(staged, memberId: memberId, datasetKey: datasetKey);
-          await _writeBaselineFingerprint(staged, liveBefore);
-          await staged.close();
-          await commitOverwrite();
-          final total = await _countLiveReports();
-          return ServerRestoreOutcome(restored: total, total: total);
-      }
+        } finally {
+          idToken.clear();
+          _restoreToken.clear();
+        }
+      });
     } finally {
-      idToken.clear();
-      _restoreToken.clear();
+      // F7: 복원 잠금(`_serverRestoreInProgress`)·파일 교환 잠금(`_fileOp`)이
+      // 모두 풀린 뒤에 되돌리기 개정과 DB 교체 훅을 한 번만 알린다. 리스너가
+      // 그 자리에서 DB 를 다시 열어도 `_refuseDuringBackgroundWork` 에 막히지 않는다.
+      if (mode != ServerRestoreMode.fillMissing) {
+        LocalDbService.notifyServerRestoreReplaced(restored: replaced);
+      }
     }
-  });
+  }
 
   /// 「통째로 덮어쓰기」 미리보기. 스테이징을 먼저 완성한다(D547: 건수는 서버
   /// 자료를 모두 받은 뒤 정확히 센다). 확인 뒤 [commitOverwrite] 를 부른다.
@@ -243,7 +263,22 @@ class ServerRestoreService {
   });
 
   /// 사용자가 5종 건수를 확인한 뒤에만 부른다. 스테이징은 이미 완성돼 있다.
-  Future<void> commitOverwrite() => LocalDbService.runServerRestore(() async {
+  Future<void> commitOverwrite() async {
+    var replaced = false;
+    try {
+      await LocalDbService.runServerRestore(() async {
+        replaced = await _commitOverwriteLocked();
+      });
+    } finally {
+      // 복원 잠금이 풀린 뒤에 한 번만 알린다(F7).
+      LocalDbService.notifyServerRestoreReplaced(restored: replaced);
+    }
+  }
+
+  /// 덮어쓰기 커밋 본문. [LocalDbService.runServerRestore] 안에서만 부른다
+  /// (그 안에서 다시 runServerRestore 를 부르면 `DbBusyException`).
+  /// 교체가 실제로 일어났으면 true.
+  Future<bool> _commitOverwriteLocked() async {
     final baseline = await _readBaselineFingerprint();
     if (baseline == null) {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.serviceUnavailable);
@@ -258,11 +293,11 @@ class ServerRestoreService {
     final personalOnly = !await _exists(await _communityDbPath());
     // D547: 「통째로 덮어쓰기」는 공유 연동 여부와 관계없이 직전 개인 DB 사본을 남긴다.
     // F4: 사본은 교환이 성공한 뒤에만 정식 되돌리기 칸에 들어간다(LocalDbService).
-    await LocalDbService.commitServerRestoreOverwrite(
+    return LocalDbService.commitServerRestoreOverwrite(
       prepared: await stagingPath(),
       personalOnly: personalOnly,
     );
-  });
+  }
 
   Future<ServerRestorePreview> _preview() async {
     final live = await _liveDb();
