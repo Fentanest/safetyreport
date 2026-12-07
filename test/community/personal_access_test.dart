@@ -1,5 +1,6 @@
 // 개인 사용 판정: 공식 계정·로컬 주인·DB 범위만 본다(206 요청 0).
 // 실제 DB를 쓴다(일반 async 시험 — 위젯 FakeAsync와 섞지 않는다).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -7,9 +8,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/personal_access.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/kakao_owner.dart';
 
 Future<void> _resetDb() async {
   await LocalDbService.closeDb();
@@ -127,6 +132,115 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppPrefsKeys.standaloneUsername, 'other-official');
     expect((await check()).status, PersonalAccessStatus.noOfficialAccount);
+  });
+
+  // R2-1: 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
+  // 회원으로 맞춘다. 표식이 옛 회원에 남으면 개인 접근이 격리로 막힌다.
+  test('a restore accept then a normal accept keeps the owner gate open (R2-1)',
+      () async {
+    await _configureOfficial();
+    final backend = FakeDirectKakaoBackend(memberId: 910001);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+
+    final restoreResult = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+      serverNonce: 'server-nonce',
+    );
+    expect(restoreResult, isA<LocalOwnerVerified>());
+    expect(
+      await owner.acceptForRestore(
+        restoreResult as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async => true,
+      ),
+      isTrue,
+    );
+    expect(await owner.currentKakaoId(), '910001');
+
+    backend.memberId = 910002;
+    final normalResult = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    );
+    expect(normalResult, isA<LocalOwnerVerified>());
+    expect(
+      await owner.accept(
+        normalResult as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async => true,
+      ),
+      isTrue,
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(await owner.currentKakaoId(), '910002');
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '910002');
+    expect(await LocalDbService.adoptOwnerIfEmpty('910002'), 'ok');
+    final result = await check();
+    expect(result.status, PersonalAccessStatus.ok);
+    expect(result.status, isNot(PersonalAccessStatus.ownerQuarantined));
+  });
+
+  test('a throwing record owner rolls the restore marker back (R2-1)', () async {
+    final backend = FakeDirectKakaoBackend(memberId: 910001);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '900009');
+
+    final result = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+      serverNonce: 'server-nonce',
+    );
+    expect(result, isA<LocalOwnerVerified>());
+    await expectLater(
+      owner.acceptForRestore(
+        result as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async => throw StateError('owner_scope_changed'),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '900009');
+    expect(await owner.currentKakaoId(), '900009');
+  });
+
+  test('a throwing record owner rolls the normal accept marker back (R2-1)',
+      () async {
+    final backend = FakeDirectKakaoBackend(memberId: 910002);
+    final owner = DirectKakaoOwner(backend: backend, nativeAppKey: 'test-key');
+    final prefs = await SharedPreferences.getInstance();
+    const storage = FlutterSecureStorage();
+    final previous = jsonEncode({
+      'member': '910001',
+      'id_token': null,
+      'access_token': 'a',
+      'nonce': 'n',
+      'expires_at': 0,
+    });
+    await storage.write(key: 'local_owner_kakao_accepted_v1', value: previous);
+    await prefs.setString(DirectKakaoOwner.prefsMemberIdKey, '910001');
+
+    final result = await owner.verify(
+      interaction: acceptTestOwner,
+      current: () => true,
+    );
+    expect(result, isA<LocalOwnerVerified>());
+    await expectLater(
+      owner.accept(
+        result as LocalOwnerVerified,
+        current: () async => true,
+        recordOwner: () async => throw StateError('owner_scope_changed'),
+      ),
+      throwsA(isA<StateError>()),
+    );
+    expect(prefs.getString(DirectKakaoOwner.prefsMemberIdKey), '910001');
+    expect(
+      await storage.read(key: 'local_owner_kakao_accepted_v1'),
+      previous,
+    );
+    expect(await owner.currentKakaoId(), '910001');
   });
 
   test('messages are plain language', () {

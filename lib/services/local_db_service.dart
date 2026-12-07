@@ -5862,7 +5862,10 @@ class LocalDbService {
               await DatabaseFiles.removeFamily(pendingUndo.path);
             }
           }
-    }, recoverOwnerChange: false, path: destination);
+    }, path: destination);
+    // R2-3: 파일 복원(_replaceFromBackupLocked)과 같이 기본값
+    // `recoverOwnerChange: true` 를 쓴다. 교체 전에 끊긴 주인 변경 저널을
+    // 복구해, 반쯤 적용된 주인 변경 위에 DB 를 갈아 끼우지 않는다.
     // 여기까지 왔으면 교환이 끝났다(실패는 위에서 던진다).
     return true;
   }

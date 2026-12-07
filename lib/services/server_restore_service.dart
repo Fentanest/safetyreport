@@ -339,7 +339,9 @@ class ServerRestoreService {
   ///   받은 `delivered`·`completed`·`serverProcessing` 은 세지 않는다.
   /// - 옛 경로: 최신 개정·활성 범위의 `source_journal` 중 ack 가 없고 outbox 가
   ///   아직 보내야 하는 행.
-  /// 활성 공유 컨텍스트나 현재 주인이 없으면 0(셀 수 없다고 부풀리지 않는다).
+  /// 활성 공유 컨텍스트가 없으면(비공유) 0 이다. 활성 공유 컨텍스트가 있는데
+  /// 주인·데이터셋·이름공간을 읽지 못하면 0 으로 대신하지 않고
+  /// [ServerRestoreErrorKind.unsentCountUnavailable] 로 실패해 덮어쓰기를 막는다.
   Future<int> _unsentReportCount() async {
     final path = await _communityDbPath();
     if (!await _exists(path)) return 0;
@@ -363,7 +365,10 @@ class ServerRestoreService {
       if (context['dataset_key'] == null ||
           context['contributor_fingerprint'] == null ||
           context['consent_grant_id'] == null) {
-        return 0;
+        // 활성 범위인데 범위 키가 비어 있으면 셀 근거가 없다. 0 으로 보이지 않는다.
+        throw const ServerRestoreFailure(
+          ServerRestoreErrorKind.unsentCountUnavailable,
+        );
       }
       final localRows = await community.query(
         'meta',
@@ -373,11 +378,20 @@ class ServerRestoreService {
         limit: 1,
       );
       final local = localRows.isEmpty ? null : localRows.single['value'];
-      if (local is! String || local.isEmpty) return 0;
-      final owner = await _sharingOwnerId();
-      if (owner == null || owner.isEmpty) return 0;
       final namespace = _sharingNamespace();
-      if (namespace == 'unconfigured') return 0;
+      final owner = await _sharingOwnerId();
+      // R2-2: 활성 공유 범위인데 주인·데이터셋·이름공간을 읽지 못하면 셀 수
+      // 없다. 0건이라고 보이면 실제로 사라질 미전송 신고를 「0건」으로 안내하게
+      // 되므로(D547), 덮어쓰기를 멈추도록 실패로 닫는다.
+      if (local is! String ||
+          local.isEmpty ||
+          owner == null ||
+          owner.isEmpty ||
+          namespace == 'unconfigured') {
+        throw const ServerRestoreFailure(
+          ServerRestoreErrorKind.unsentCountUnavailable,
+        );
+      }
       if (tables.contains('v3_source_queue')) {
         final backlog = await readNormalUploadBacklog(
           db: community,
@@ -423,8 +437,10 @@ class ServerRestoreService {
         ],
       );
       return _firstInt(rows);
-    } catch (_) {
+    } catch (error) {
       // 공유 DB 를 읽지 못하면 0 이라고 주장하지 않고 복원을 멈춘다(건수 안내가 틀리면 안 된다).
+      // R2-2: 셀 수 없다고 판정한 실패는 serviceUnavailable 로 뭉개지 않는다.
+      if (error is ServerRestoreFailure) rethrow;
       throw const ServerRestoreFailure(ServerRestoreErrorKind.serviceUnavailable);
     } finally {
       await community?.close();

@@ -448,30 +448,10 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         _lastLoginIdToken.clear();
         return false;
       }
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.reload();
-      final previousMember = prefs.getString(prefsMemberIdKey);
-      // 다른 회원의 옛 교환 자격이 남아 있으면 currentKakaoId() 가 그 회원을
-      // 돌려주므로 지운다. 같은 회원의 기존 자격은 유효하므로 그대로 둔다.
-      final String? previousAccepted = await _storage.read(key: _acceptedKey);
-      final removedAccepted = await _clearForeignAcceptedCredential(
-        previousAccepted,
-        memberId,
-      );
-      await prefs.setString(prefsMemberIdKey, memberId);
-      if (recordOwner != null && !await recordOwner()) {
-        // 실패한 시도가 표식을 남기지 않게 이전 상태로 되돌린다.
-        if (previousMember == null) {
-          await prefs.remove(prefsMemberIdKey);
-        } else {
-          await prefs.setString(prefsMemberIdKey, previousMember);
-        }
-        if (removedAccepted && previousAccepted != null) {
-          await _storage.write(key: _acceptedKey, value: previousAccepted);
-          await PrivateFiles.commitOwnerCredentials(
-            appSecureStorageNamespace,
-          );
-        }
+      if (!await _recordRestoreOwnerMarker(
+        memberId: memberId,
+        recordOwner: recordOwner,
+      )) {
         _lastLoginIdToken.clear();
         return false;
       }
@@ -480,6 +460,74 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     } finally {
       _accepting = false;
     }
+  }
+
+  /// 복원 확인 경로(`acceptForRestore`·서버 nonce `accept`)가 「확인된 주인 번호」
+  /// 표식을 같은 규칙으로 남긴다. 다른 회원의 옛 교환 자격만 지우고 표식을 쓴 뒤
+  /// 주인 변경과 같이 `includeOwnerPreferences: true` 로 디스크에 확정한다.
+  /// [recordOwner] 가 false 를 돌려주거나 예외를 던지면 표식과 지운 자격을 모두
+  /// 호출 전 상태로 되돌려 확정하고, 예외는 되돌린 뒤 다시 던진다.
+  Future<bool> _recordRestoreOwnerMarker({
+    required String memberId,
+    required Future<bool> Function()? recordOwner,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    final previousMember = prefs.getString(prefsMemberIdKey);
+    // 다른 회원의 옛 교환 자격이 남아 있으면 currentKakaoId() 가 그 회원을
+    // 돌려주므로 지운다. 같은 회원의 기존 자격은 유효하므로 그대로 둔다.
+    final String? previousAccepted = await _storage.read(key: _acceptedKey);
+    final removedAccepted = await _clearForeignAcceptedCredential(
+      previousAccepted,
+      memberId,
+    );
+    await prefs.setString(prefsMemberIdKey, memberId);
+    await PrivateFiles.commitOwnerCredentials(
+      appSecureStorageNamespace,
+      includeOwnerPreferences: true,
+    );
+    if (recordOwner == null) return true;
+    bool recorded;
+    try {
+      recorded = await recordOwner();
+    } catch (_) {
+      await _rollbackRestoreOwnerMarker(
+        previousMember: previousMember,
+        previousAccepted: removedAccepted ? previousAccepted : null,
+      );
+      rethrow;
+    }
+    if (!recorded) {
+      // 실패한 시도가 표식을 남기지 않게 이전 상태로 되돌린다.
+      await _rollbackRestoreOwnerMarker(
+        previousMember: previousMember,
+        previousAccepted: removedAccepted ? previousAccepted : null,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  /// 복원 확인 경로가 남긴 표식(과 지운 다른 회원의 교환 자격)을 호출 전으로
+  /// 되돌리고 디스크에 확정한다.
+  Future<void> _rollbackRestoreOwnerMarker({
+    required String? previousMember,
+    required String? previousAccepted,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (previousMember == null) {
+      await prefs.remove(prefsMemberIdKey);
+    } else {
+      await prefs.setString(prefsMemberIdKey, previousMember);
+    }
+    if (previousAccepted != null) {
+      await _storage.write(key: _acceptedKey, value: previousAccepted);
+    }
+    await PrivateFiles.commitOwnerCredentials(
+      appSecureStorageNamespace,
+      includeOwnerPreferences: true,
+    );
   }
 
   /// [raw] 자격이 [memberId] 가 아니면 지운다. 손상된 값도 남기지 않는다.
@@ -868,27 +916,10 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
         // 쓰지 않고(같은 회원의 기존 자격도 덮어쓰지 않는다), 다른 회원의 옛
         // 자격만 지운 뒤 주인 번호 표식만 기록한다. 이후 공유 시작은
         // acceptedCredential == null 이므로 reauthRequired 로 정상 재인증한다.
-        final String? previousAccepted = await _storage.read(key: _acceptedKey);
-        final removedAccepted = await _clearForeignAcceptedCredential(
-          previousAccepted,
-          candidate.account.memberId,
-        );
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.reload();
-        final previousMember = prefs.getString(prefsMemberIdKey);
-        await prefs.setString(prefsMemberIdKey, candidate.account.memberId);
-        if (recordOwner != null && !await recordOwner()) {
-          if (previousMember == null) {
-            await prefs.remove(prefsMemberIdKey);
-          } else {
-            await prefs.setString(prefsMemberIdKey, previousMember);
-          }
-          if (removedAccepted && previousAccepted != null) {
-            await _storage.write(key: _acceptedKey, value: previousAccepted);
-            await PrivateFiles.commitOwnerCredentials(
-              appSecureStorageNamespace,
-            );
-          }
+        if (!await _recordRestoreOwnerMarker(
+          memberId: candidate.account.memberId,
+          recordOwner: recordOwner,
+        )) {
           return false;
         }
         invalidateOwnerConfirmations();
@@ -900,25 +931,44 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
       if (!await candidate.isCurrent()) return false;
       final encoded = candidate.credential._encode();
       await _storage.write(key: _acceptedKey, value: encoded);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      final previousMember = prefs.getString(prefsMemberIdKey);
       if (recordOwner != null) {
         await PrivateFiles.commitOwnerCredentials(appSecureStorageNamespace);
         if (await _storage.read(key: _acceptedKey) != encoded) {
           throw const FormatException('owner_credentials_unavailable');
         }
+      }
+      // R2-1: 복원 경로가 남긴 「확인된 주인 번호」 표식을 일반 accept 도 같은
+      // 회원으로 맞춘다. 표식이 옛 회원에 남으면 개인 접근 게이트가 새 주인을
+      // 격리(ownerQuarantined)로 막는다. 주인 변경과 같이 디스크에 확정한다.
+      await prefs.setString(prefsMemberIdKey, candidate.account.memberId);
+      await PrivateFiles.commitOwnerCredentials(
+        appSecureStorageNamespace,
+        includeOwnerPreferences: true,
+      );
+      if (recordOwner != null) {
+        bool recorded;
+        try {
+          recorded = await recordOwner();
+        } catch (_) {
+          await _rollbackAcceptedCredential(
+            encoded: encoded,
+            previous: previous,
+            previousMember: previousMember,
+          );
+          rethrow;
+        }
         // A thrown DB error may be an acknowledgement loss after commit.
         // Keep the accepted credential then. The DB's owner check remains
         // authoritative when the app resumes.
-        if (!await recordOwner()) {
-          if (await _storage.read(key: _acceptedKey) == encoded) {
-            if (previous == null) {
-              await _storage.delete(key: _acceptedKey);
-            } else {
-              await _storage.write(key: _acceptedKey, value: previous);
-            }
-            await PrivateFiles.commitOwnerCredentials(
-              appSecureStorageNamespace,
-            );
-          }
+        if (!recorded) {
+          await _rollbackAcceptedCredential(
+            encoded: encoded,
+            previous: previous,
+            previousMember: previousMember,
+          );
           return false;
         }
       }
@@ -927,6 +977,34 @@ final class DirectKakaoOwner implements LocalOwnerIdentity {
     } finally {
       _accepting = false;
     }
+  }
+
+  /// 일반 `accept` 가 쓴 교환 자격과 「확인된 주인 번호」 표식을 호출 전으로
+  /// 되돌리고 디스크에 확정한다. 이번 시도가 쓴 값만 되돌려, 확정 응답을 잃은
+  /// 다른 경로의 자격을 덮지 않는다.
+  Future<void> _rollbackAcceptedCredential({
+    required String encoded,
+    required String? previous,
+    required String? previousMember,
+  }) async {
+    if (await _storage.read(key: _acceptedKey) == encoded) {
+      if (previous == null) {
+        await _storage.delete(key: _acceptedKey);
+      } else {
+        await _storage.write(key: _acceptedKey, value: previous);
+      }
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    if (previousMember == null) {
+      await prefs.remove(prefsMemberIdKey);
+    } else {
+      await prefs.setString(prefsMemberIdKey, previousMember);
+    }
+    await PrivateFiles.commitOwnerCredentials(
+      appSecureStorageNamespace,
+      includeOwnerPreferences: true,
+    );
   }
 
   Future<KakaoOwnerCredential?> acceptedCredential(String memberId) async {

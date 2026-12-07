@@ -26,6 +26,11 @@ enum ServerRestoreErrorKind {
   cancelled,
   notConfigured,
   sharedStorePresent,
+
+  /// 클라이언트 전용. 활성 공유 범위인데 세션 주인·데이터셋·이름공간을 읽지
+  /// 못해 「아직 서버에 보내지 않은 신고」를 셀 수 없을 때 덮어쓰기를 멈춘다.
+  /// 서버가 보내는 코드가 아니다(닫힌 서버 오류 어휘 밖).
+  unsentCountUnavailable,
 }
 
 class ServerRestoreFailure implements Exception {
@@ -55,6 +60,8 @@ class ServerRestoreFailure implements Exception {
     ServerRestoreErrorKind.cancelled => 'restore_cancelled',
     ServerRestoreErrorKind.notConfigured => 'restore_not_configured',
     ServerRestoreErrorKind.sharedStorePresent => 'restore_shared_store_present',
+    ServerRestoreErrorKind.unsentCountUnavailable =>
+      'restore_unsent_count_unavailable',
   };
 
   /// 503 `purge_in_progress`·`service_unavailable` 과 429 는 기다렸다 다시 시도할 수 있다.
@@ -97,6 +104,8 @@ String restoreFailureMessage(ServerRestoreErrorKind kind) => switch (kind) {
   ServerRestoreErrorKind.cancelled => '서버 복원을 취소했어요.',
   ServerRestoreErrorKind.notConfigured =>
     '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+  ServerRestoreErrorKind.unsentCountUnavailable =>
+    '아직 서버에 보내지 않은 신고 수를 확인할 수 없어 덮어쓰기를 멈췄어요. 공유 설정에서 카카오 계정을 확인한 뒤 다시 시도해 주세요.',
 };
 
 class ServerRestoreNonce {

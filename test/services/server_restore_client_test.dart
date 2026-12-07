@@ -195,6 +195,20 @@ void main() {
     );
   });
 
+  test('the unsent count failure has a plain warning without PC wording', () {
+    final message = restoreFailureMessage(
+      ServerRestoreErrorKind.unsentCountUnavailable,
+    );
+    expect(message, contains('확인할 수 없'));
+    expect(message, isNot(contains('PC')));
+    const failure = ServerRestoreFailure(
+      ServerRestoreErrorKind.unsentCountUnavailable,
+    );
+    expect(failure.code, 'restore_unsent_count_unavailable');
+    expect(failure.retryable, isFalse);
+    expect(failure.requiresLogin, isFalse);
+  });
+
   test('missing credentials never leave the device without a closed error', () async {
     final client = _client((_) async => http.Response('{}', 200));
     expect(

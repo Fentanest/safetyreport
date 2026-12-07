@@ -632,7 +632,17 @@ void main() {
       'delivery': 'done',
     });
     await community.close();
-    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    final svc = ServerRestoreService(
+      client: ServerRestoreClient(
+        origin: Uri.parse('https://example.test'),
+        client: MockClient((_) async => _pageResponse([_item('R-1')])),
+      ),
+      communityDbPath: () async => communityPath,
+      // 비공유 상태에서는 주인·이름공간을 읽지 못해도 0 이 맞다(R2-2).
+      sharingOwnerId: () async => null,
+      sharingNamespace: () => 'unconfigured',
+      now: () => '2026-12-07T00:00:00.000Z',
+    );
     final preview = await svc.prepareOverwrite(
       datasetKey: _dataset,
       idToken: token(),
@@ -755,6 +765,53 @@ void main() {
         memberId: NormalSourceFixture.owner,
       );
       expect(preview.unsentReportCount, 2);
+    } finally {
+      await f.close();
+    }
+  });
+
+  // R2-2: 활성 공유 범위인데 세션 주인을 읽지 못하면 0건으로 보이지 않고
+  // 덮어쓰기를 멈춘다. 실제로 사라질 미전송 신고 2건이 0건으로 안내되면 안 된다.
+  test('an active sharing scope without a readable owner fails closed (R2-2)',
+      () async {
+    final f = NormalSourceFixture();
+    await f.open();
+    try {
+      await f.seed(5);
+      for (var index = 1; index <= 3; index++) {
+        await f.observe(index, 'sent-$index');
+      }
+      final first = await f.collect();
+      await f.send(first);
+      for (var index = 4; index <= 5; index++) {
+        await f.observe(index, 'waiting-$index');
+      }
+      await f.collect();
+
+      final svc = ServerRestoreService(
+        client: ServerRestoreClient(
+          origin: Uri.parse('https://example.test'),
+          client: MockClient((_) async => _pageResponse([_item('R-1')])),
+        ),
+        communityDbPath: () async => '${f.dir.path}/community.db',
+        sharingOwnerId: () async => null,
+        sharingNamespace: () => f.scope.projectNamespace,
+        now: () => '2026-12-07T00:00:00.000Z',
+      );
+      await expectLater(
+        svc.prepareOverwrite(
+          datasetKey: _dataset,
+          idToken: token(),
+          memberId: NormalSourceFixture.owner,
+        ),
+        throwsA(
+          isA<ServerRestoreFailure>().having(
+            (e) => e.kind,
+            'kind',
+            ServerRestoreErrorKind.unsentCountUnavailable,
+          ),
+        ),
+      );
     } finally {
       await f.close();
     }
@@ -1303,6 +1360,34 @@ void main() {
     );
     final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
     expect(rows.map((r) => r['ID']), ['KEEP-1']);
+  });
+
+  // R2-3: 덮어쓰기 교환도 파일 복원과 같이 끊긴 주인 변경 저널을 복구한다.
+  // `recoverOwnerChange: false` 로 되돌리면 임시 저널이 그대로 남아 실패한다.
+  test('overwrite exchange recovers an interrupted owner-change journal',
+      () async {
+    await LocalDbService.db;
+    final dbPath = await LocalDbService.getDbPath();
+    final temporary = File('$dbPath.owner-change.json.tmp');
+    await temporary.parent.create(recursive: true);
+    await temporary.writeAsString('{"interrupted":true}');
+    expect(temporary.existsSync(), isTrue);
+
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await svc.commitOverwrite();
+
+    expect(
+      temporary.existsSync(),
+      isFalse,
+      reason: 'a finished owner-change journal recovery removes its temp file',
+    );
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1']);
   });
 
   // F4: 성공한 덮어쓰기의 되돌리기 사본은 체크포인트 뒤에 뜬 「덮어쓰기 직전」
