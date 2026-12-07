@@ -1231,8 +1231,6 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     return [
       ...lines,
-      if (data.stored > 0)
-        '서버 보관 완료 ${data.stored}건 (지도 공개 ${data.published}건)',
       if (data.storageUnconfirmed > 0) '저장 여부 확인 필요 ${data.storageUnconfirmed}건',
       if (_needsCheck > data.storageUnconfirmed)
         '확인이 필요한 신고 ${_needsCheck - data.storageUnconfirmed}건',

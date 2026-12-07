@@ -305,8 +305,26 @@ void main() {
   });
 
   test('overwrite with an existing shared store adds no upload queue rows', () async {
-    final store = await CommunityStore.open(path: communityPath);
+    // 새 공유 파일은 테스트 root 가 필요하다. 만든 뒤 닫으면 복원의 기본 open 은
+    // 이미 있는 파일을 다시 열 뿐이라 rootUnavailable 이 나지 않는다.
+    final scopeRoot = '${dir.path}/creation-scope';
+    final store = await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: scopeRoot,
+    );
     addTearDown(() => CommunityStore.closeForTest(communityPath));
+    // v3 표는 첫 사용 때 만들어지므로, 행 추가 0 단언을 위해 미리 만든다.
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_source_queue('
+      'position INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, '
+      'item_id TEXT NOT NULL UNIQUE, source_id TEXT NOT NULL, identity TEXT NOT NULL, '
+      "source_state TEXT NOT NULL, input_json TEXT, supersedes_id TEXT, "
+      "delivery TEXT NOT NULL DEFAULT 'pending', retry_count INTEGER NOT NULL DEFAULT 0, "
+      'next_retry_ms INTEGER)',
+    );
+    await store.db.execute(
+      'CREATE TABLE IF NOT EXISTS v3_client_state(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
     final db = await LocalDbService.db;
     await db.insert('reports', {
       'ID': 'R-1',
@@ -320,6 +338,7 @@ void main() {
       'synced_at': 1,
     });
     final before = await store.localDatasetId();
+    await CommunityStore.closeForTest(communityPath);
     final svc = service((_) async => _pageResponse([_item('R-2')]));
     await svc.prepareOverwrite(
       datasetKey: _dataset,
@@ -327,7 +346,10 @@ void main() {
       memberId: '910001',
     );
     await svc.commitOverwrite();
-    final rotated = await CommunityStore.open(path: communityPath);
+    final rotated = await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: scopeRoot,
+    );
     expect(await rotated.localDatasetId(), isNot(before));
     for (final table in [
       'source_journal',
@@ -341,9 +363,7 @@ void main() {
     final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
     expect(rows.map((r) => r['ID']), ['R-2']);
     expect(File(communityPath).existsSync(), isTrue);
-  }, skip: Platform.environment['SR_CONTROL_V2_HOST'] == null
-      ? 'requires actual native host'
-      : false);
+  });
 
   test('a tampered body stops before the live personal DB changes', () async {
     final svc = service(
