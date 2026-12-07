@@ -1,5 +1,11 @@
+import 'dart:async';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../providers/report_provider.dart';
@@ -21,8 +27,9 @@ import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
 Future<void> Function()? restoreRunOverride;
 
 /// [restoreRunOverride] 가 도는 동안 진단에 남길 복원 단계.
+/// 정하지 않으면(설정 경로에서 방식 선택 전) `other` 로 남는다.
 @visibleForTesting
-ServerRestoreMode restoreRunOverridePhase = ServerRestoreMode.fillMissing;
+ServerRestoreMode? restoreRunOverridePhase;
 
 /// 첫 실행 빈 DB 복원 제안(D550 §5.2 문구 그대로).
 Future<bool> showServerRestoreOffer(BuildContext context) async {
@@ -157,15 +164,15 @@ Future<void> runExistingPhoneRestore(
   if (override != null) {
     await _runRestoreWithErrorHandling(
       context,
-      phase: () => restoreRunOverridePhase.name,
+      phase: () => restoreRunOverridePhase?.name ?? 'other',
       body: override,
     );
     return;
   }
-  var mode = ServerRestoreMode.fresh;
+  ServerRestoreMode? mode;
   await _runRestoreWithErrorHandling(
     context,
-    phase: () => mode.name,
+    phase: () => mode?.name ?? 'other',
     body: () => _runExistingPhoneRestoreBody(
       context,
       provider: provider,
@@ -221,11 +228,56 @@ Future<void> _runRestoreWithErrorHandling(
     if (context.mounted) {
       showSrSnack(
         context,
-        restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
+        restoreUnexpectedErrorMessage(error, isFresh: false),
         kind: SrSnackKind.error,
       );
     }
   }
+}
+
+/// 포괄 `catch` 가 보여 줄 안내 문구. 예외 원문·경로·개인정보는 드러내지 않고
+/// 닫힌 분류만 고른다.
+///
+/// - 서버·네트워크 오류: 첫 실행 제안이면 건너뛰기 안내, 설정 경로면 재시도 안내.
+/// - 휴대폰 저장 오류: 휴대폰 저장 실패 안내.
+/// - 그 밖의 처리 오류: 복원 자료 처리 실패 안내.
+String restoreUnexpectedErrorMessage(Object error, {required bool isFresh}) {
+  if (error is SocketException ||
+      error is TimeoutException ||
+      error is HttpException ||
+      error is http.ClientException) {
+    return isFresh
+        ? restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable)
+        : '지금은 서버와 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+  }
+  if (error is FileSystemException ||
+      error is DatabaseException ||
+      (error is PlatformException && _isStoragePlatformError(error))) {
+    return '휴대폰에 자료를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+  }
+  return '복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+}
+
+/// 휴대폰 저장(파일·DB) 실패로 확정되는 플랫폼 오류만 고른다.
+bool _isStoragePlatformError(PlatformException error) {
+  if (const {
+    'FILE_STORAGE',
+    'DATABASE_BUSY',
+    'DATABASE_ACCESS',
+    'STORAGE_ERROR',
+  }.contains(error.code)) {
+    return true;
+  }
+  final details = error.details;
+  if (details is Map) {
+    final method = details['method'];
+    if (method is String) {
+      return method.startsWith('db') ||
+          method == 'removePrivate' ||
+          method == 'movePrivate';
+    }
+  }
+  return false;
 }
 
 Future<void> _runExistingPhoneRestoreBody(

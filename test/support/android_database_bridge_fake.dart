@@ -7,6 +7,8 @@
 // disagreeing about) the rule. It also models `dbExchange` failing while a
 // Connection lease is still open, so a leaked staging handle is caught the same
 // way the device catches it.
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -163,8 +165,18 @@ class AndroidDatabaseBridgeFake {
       if (injected != null) throw injected;
     }
     if (path.contains('\x00')) throw ArgumentError('invalid_path');
+    // Kotlin `DatabaseBridge.kt`: `if (args["read"] == true)
+    // requested.canonicalFile.also { require(it.isFile) }` runs before any root
+    // scope check, so a read of a missing file or a directory fails even when the
+    // path is outside `dbRoot`.
+    if (read) {
+      if (FileSystemEntity.typeSync(path, followLinks: true) !=
+          FileSystemEntityType.file) {
+        throw _scopeViolation('dbValidateFile');
+      }
+      return File(path).resolveSymbolicLinksSync();
+    }
     if (!_insideDbRoot(path)) return raw;
-    if (read) return raw;
     final active = _tokens[token];
     if (active == null || active.kind != _FakeTokenKind.exchange) {
       throw _leaseMissing('dbValidateFile');

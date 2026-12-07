@@ -3,6 +3,7 @@
 // 요구하므로(DatabaseBridge.kt `dbValidateFile`) 정리·재삭제도 교환 잠금 안에서
 // 해야 한다. 이 시험은 실제 Kotlin 규칙을 옮긴 공용 대역
 // (`test/support/android_database_bridge_fake.dart`) 위에서 돈다.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -134,6 +135,17 @@ Map<String, Object?>? _diagnostic(
   return null;
 }
 
+/// `DatabaseException` 은 추상이라 시험용 구체 하위형을 둔다(분류는 타입만 본다).
+class _TestDatabaseException extends DatabaseException {
+  _TestDatabaseException(super.message);
+
+  @override
+  int? getResultCode() => 5;
+
+  @override
+  Object? result = 'database is locked';
+}
+
 class _Provider extends ReportProvider {
   _Provider(this.events);
 
@@ -196,12 +208,13 @@ void main() {
     logs.clear();
     RuntimeDiagnostics.sink = logs.add;
     restoreRunOverride = null;
-    restoreRunOverridePhase = ServerRestoreMode.fillMissing;
+    restoreRunOverridePhase = null;
     await LocalDbService.closeDb();
   });
 
   tearDown(() async {
     restoreRunOverride = null;
+    restoreRunOverridePhase = null;
     bridge?.uninstall();
     bridge = null;
     DatabaseStorage.debugNativeBridge = false;
@@ -533,9 +546,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(
-        find.text(
-          restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
-        ),
+        find.text('휴대폰에 자료를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
         findsOneWidget,
       );
       final record = _diagnostic(
@@ -683,16 +694,12 @@ void main() {
       await settle(
         tester,
         () => find
-            .text(
-              restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
-            )
+            .text('휴대폰에 자료를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.')
             .evaluate()
             .isNotEmpty,
       );
       expect(
-        find.text(
-          restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
-        ),
+        find.text('휴대폰에 자료를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
         findsOneWidget,
       );
       final record = _diagnostic(
@@ -706,6 +713,157 @@ void main() {
       expect(record['platform_method'], 'dbValidateFile');
     },
   );
+
+  test('restoreUnexpectedErrorMessage classifies closed error kinds', () {
+    const storage = '휴대폰에 자료를 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+    const processing = '복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+    const existingPhoneServer = '지금은 서버와 연결하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
+    final freshServer = restoreFailureMessage(
+      ServerRestoreErrorKind.serviceUnavailable,
+    );
+
+    for (final error in <Object>[
+      PlatformException(code: 'FILE_STORAGE'),
+      const FileSystemException('/private/secret.db'),
+      _TestDatabaseException('database is locked'),
+      PlatformException(
+        code: 'UNKNOWN',
+        details: {'method': 'dbValidateFile'},
+      ),
+      PlatformException(
+        code: 'UNKNOWN',
+        details: {'method': 'removePrivate'},
+      ),
+      PlatformException(code: 'UNKNOWN', details: {'method': 'movePrivate'}),
+    ]) {
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: true),
+        storage,
+        reason: '${error.runtimeType} is a phone storage error',
+      );
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: false),
+        storage,
+        reason: '${error.runtimeType} is a phone storage error',
+      );
+    }
+
+    for (final error in <Object>[
+      StateError('boom /private/secret.db'),
+      PlatformException(code: 'UNKNOWN'),
+      FormatException('bad payload'),
+    ]) {
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: true),
+        processing,
+        reason: '${error.runtimeType} is a phone processing error',
+      );
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: false),
+        processing,
+        reason: '${error.runtimeType} is a phone processing error',
+      );
+    }
+
+    for (final error in <Object>[
+      const SocketException('connection refused'),
+      TimeoutException('slow'),
+      const HttpException('500'),
+      http.ClientException('closed', Uri.parse('https://example.test')),
+    ]) {
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: true),
+        freshServer,
+        reason: '${error.runtimeType} keeps the first-run skip wording',
+      );
+      expect(
+        restoreUnexpectedErrorMessage(error, isFresh: false),
+        existingPhoneServer,
+        reason: '${error.runtimeType} uses the settings retry wording',
+      );
+    }
+  });
+
+  testWidgets(
+    'runExistingPhoneRestore records phase other when it fails before a mode is chosen',
+    (tester) async {
+      // 설정 경로는 방식을 고르기 전이면 진단 단계가 other 여야 한다.
+      expect(restoreRunOverridePhase, isNull);
+      restoreRunOverride = () async =>
+          throw PlatformException(code: 'UNKNOWN');
+      restoreRunOverridePhase = null;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => runExistingPhoneRestore(context),
+                child: const Text('restore'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('restore'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+        findsOneWidget,
+      );
+      final record = _diagnostic(logs, code: 'restore_unexpected_error');
+      expect(record, isNotNull);
+      expect(record!['v'], 1);
+      expect(record['phase'], 'other');
+      expect(record['platform_code'], 'other');
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  test('AndroidDatabaseBridgeFake dbValidateFile read requires a real file', () {
+    final fake = AndroidDatabaseBridgeFake(dbRoot: dir.path);
+    final real = File(p.join(dir.path, 'standalone_reports.db'))
+      ..writeAsStringSync('db');
+    expect(
+      fake.validateFile({'path': real.path, 'read': true}),
+      File(real.path).resolveSymbolicLinksSync(),
+    );
+
+    final rejected = throwsA(
+      isA<PlatformException>()
+          .having((e) => e.code, 'code', 'FILE_STORAGE')
+          .having(
+            (e) => (e.details as Map)['method'],
+            'method',
+            'dbValidateFile',
+          )
+          .having(
+            (e) => (e.details as Map)['error'],
+            'error',
+            'java.lang.IllegalArgumentException',
+          ),
+    );
+    // 없는 파일·디렉터리는 dbRoot 안이든 밖이든 Kotlin `require(it.isFile)` 처럼 거절한다.
+    expect(
+      () => fake.validateFile({
+        'path': p.join(dir.path, 'missing.db'),
+        'read': true,
+      }),
+      rejected,
+    );
+    expect(
+      () => fake.validateFile({
+        'path': p.join(p.dirname(dir.path), 'outside-missing.db'),
+        'read': true,
+      }),
+      rejected,
+    );
+    final nested = Directory(p.join(dir.path, 'nested'))..createSync();
+    expect(
+      () => fake.validateFile({'path': nested.path, 'read': true}),
+      rejected,
+    );
+  });
 }
 
 Future<void> settle(

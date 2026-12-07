@@ -930,7 +930,7 @@ class _SetupScreenState extends State<SetupScreen> {
         if (mounted) {
           showSrSnack(
             context,
-            restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
+            restoreUnexpectedErrorMessage(error, isFresh: true),
             kind: SrSnackKind.error,
           );
         }
