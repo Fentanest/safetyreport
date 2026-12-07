@@ -96,6 +96,7 @@
 - 인증 전(`/nonce`, `kakao-oidc` 첫 페이지·재인증)은 IP 버킷으로 분당 30회다.
 - 인증된 `restore-token` 페이지는 복원 세션(`restore_token` 의 `sid`) 버킷으로 분당 300회다.
   `page_size=100` 이면 분당 30,000건, `page_size=200` 이면 분당 60,000건을 429 없이 받는다.
+- 카카오 로그인을 되풀이해 복원 세션을 여러 개 만들어도, 사용자 한 명의 인증된 페이지 총량은 모든 세션을 합쳐 분당 600회다.
 - `429 rate_limited` 나 재시도 가능한 `503` 을 받으면 `Retry-After` 를 따라 같은 커서로 이어받는다.
 - 클라이언트는 `raw.sha256` 이 `raw.body` 의 실제 SHA-256 과 다르면 `restore_payload_corrupt` 로 거절한다
   (계약 벡터 `vectors/corrupt-hash-mismatch.json`).
