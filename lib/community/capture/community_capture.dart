@@ -244,19 +244,41 @@ Future<CaptureResult> capture(
         'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? ORDER BY source_revision DESC LIMIT 1',
         [localDatasetId, sourceReportId],
       );
+      Map<String, Object?>? originalRow = original.isEmpty
+          ? null
+          : original.single;
+      // A legacy `unconfigured` revision can sit above the active namespace
+      // row. It is preserved as evidence but must never drive a capture: read
+      // the active namespace row when the top row belongs to the same grant.
+      // A row with a different grant, or any other namespace, keeps the strict
+      // rejection below (never re-label an old grant).
+      if (originalRow != null &&
+          originalRow['project_namespace'] == 'unconfigured' &&
+          originalRow['blocked_reason'] == null &&
+          sameGrantObservationScope(
+            observation: originalRow,
+            localDatasetId: localDatasetId,
+            context: scope.context,
+          )) {
+        final active = await tx.rawQuery(
+          'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? AND project_namespace=? ORDER BY source_revision DESC LIMIT 1',
+          [localDatasetId, sourceReportId, scope.projectNamespace],
+        );
+        if (active.isNotEmpty) originalRow = active.single;
+      }
       // 같은 grant·owner·dataset·이름공간의 관측만 재해석한다(재라벨 금지, D206·D212·D215).
       // 개인 저장이 확인된(saved) 관측만 발급한다 — 미확인 pending/failed는 보내지 않고
       // 호출자가 보류한다(D212·D214·D234). 재파싱은 차단된 관측 전체를 막고, 재전송의
       // 삭제 차단은 아래 resend 검사가 맡는다(그 밖의 차단 사유는 새 관측에서 다시 정한다).
-      if (original.isEmpty ||
+      if (originalRow == null ||
           !sameGrantObservationScope(
-            observation: original.single,
+            observation: originalRow,
             localDatasetId: localDatasetId,
             context: scope.context,
             projectNamespace: scope.projectNamespace,
           ) ||
-          original.single['personal_save_state'] != 'saved' ||
-          (guardDeleted && original.single['blocked_reason'] != null)) {
+          originalRow['personal_save_state'] != 'saved' ||
+          (guardDeleted && originalRow['blocked_reason'] != null)) {
         return CaptureResult(
           eventId: null,
           eventType: null,
@@ -293,8 +315,18 @@ Future<CaptureResult> capture(
         'ORDER BY source_revision DESC LIMIT 1',
         [localDatasetId, sourceReportId],
       );
-      if (latest.isNotEmpty &&
-          latest.first['blocked_reason'] == 'deleted_by_user') {
+      // The active namespace row can sit below a legacy `unconfigured`
+      // revision; a user deletion in either place must stay deleted.
+      final activeLatest = await tx.rawQuery(
+        'SELECT blocked_reason FROM source_journal '
+        'WHERE local_dataset_id=? AND source_report_id=? AND project_namespace=? '
+        'ORDER BY source_revision DESC LIMIT 1',
+        [localDatasetId, sourceReportId, scope.projectNamespace],
+      );
+      if ((latest.isNotEmpty &&
+              latest.first['blocked_reason'] == 'deleted_by_user') ||
+          (activeLatest.isNotEmpty &&
+              activeLatest.first['blocked_reason'] == 'deleted_by_user')) {
         return CaptureResult(
           eventId: null,
           eventType: null,
@@ -473,7 +505,12 @@ Future<CaptureResult> capture(
           previous.isNotEmpty && previous.first['raw_event_json'] != null
           ? jsonDecode(previous.first['raw_event_json'] as String) as Map
           : <String, Object?>{};
-      if (jsonEncode(rawContentKey(prior)) !=
+      // A compact prior row stores hashes only. Re-issue a full $.supplement
+      // revision on recapture so the wire hash can be proven again, even when
+      // the content key is unchanged (same-epoch compact deadlock).
+      if (trigger == supplementRecaptureTrigger && prior['compact'] == true) {
+        eventType = 'completed_observation';
+      } else if (jsonEncode(rawContentKey(prior)) !=
           jsonEncode(rawContentKey(rawEvent))) {
         eventType = 'completed_observation';
       }

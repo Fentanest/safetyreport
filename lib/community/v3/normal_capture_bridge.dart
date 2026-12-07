@@ -564,14 +564,36 @@ class NormalCaptureBridge {
         at.millisecondsSinceEpoch,
       ],
     );
-    var count = 0;
+    // Load every body before entering the write transaction. The whole page
+    // then shares one owner write permit instead of one per row.
+    final prepared =
+        <
+          ({
+            Map<String, Object?> row,
+            NormalObservation observation,
+            RawSnapshotState state,
+            Map<String, Object?>? snapshot,
+          })
+        >[];
     for (final row in rows) {
       final original = NormalObservation.tryRead(row);
       if (original == null) continue;
       final loaded = await source.load(original.sourceId);
-      final snapshot = loaded.snapshot;
-      count += await _write<int>((tx) async {
-        final durable = stateIn(tx);
+      prepared.add((
+        row: row,
+        observation: original,
+        state: loaded.state,
+        snapshot: loaded.snapshot,
+      ));
+    }
+    if (prepared.isEmpty) return 0;
+    return _write<int>((tx) async {
+      final durable = stateIn(tx);
+      var count = 0;
+      for (final p in prepared) {
+        final row = p.row;
+        final original = p.observation;
+        final snapshot = p.snapshot;
         final latest = await readNormalObservation(
           tx,
           scope,
@@ -581,7 +603,7 @@ class NormalCaptureBridge {
             latest.eventId != original.eventId ||
             latest.revision != original.revision ||
             latest.wireSupplementSha != original.wireSupplementSha) {
-          return 0;
+          continue;
         }
         final key = '$linkPrefix${latest.eventId}';
         final link = await durable.read(key);
@@ -594,7 +616,7 @@ class NormalCaptureBridge {
             normalCaptureLinkObservationFields(latest).entries.any(
               (field) => v3Hash(link[field.key]) != v3Hash(field.value),
             )) {
-          return 0;
+          continue;
         }
         final queued = await tx.query(
           'v3_source_queue',
@@ -605,7 +627,7 @@ class NormalCaptureBridge {
         if (queued.isEmpty ||
             queued.single['source_id'] != latest.sourceId ||
             queued.single['delivery'] != 'delivered') {
-          return 0;
+          continue;
         }
         if (excludedSourceKeys.contains(v3SourceKey(latest.sourceId))) {
           await _hold(
@@ -615,7 +637,7 @@ class NormalCaptureBridge {
             'ownership_excluded',
             at,
           );
-          return 0;
+          continue;
         }
         final reupload = reuploadRequiredSourceKeys.contains(
           v3SourceKey(latest.sourceId),
@@ -641,11 +663,12 @@ class NormalCaptureBridge {
           updated['completion_key'] = completion;
           await durable.write(key, updated);
           await durable.remove('$retryPrefix${latest.eventId}');
-          return 1;
+          count++;
+          continue;
         }
         // The nine-fold evidence did not match. Only now compare the exact
         // personal snapshot and re-queue the still-saved bytes for delivery.
-        if (loaded.state != RawSnapshotState.ready ||
+        if (p.state != RawSnapshotState.ready ||
             snapshot == null ||
             (snapshot['raw'] as Map)['sha256'] != latest.rawSha ||
             v3Hash(snapshot['supplement']) != latest.wireSupplementSha ||
@@ -654,12 +677,12 @@ class NormalCaptureBridge {
             durable,
             latest.sourceId,
             latest.eventId,
-            loaded.state == RawSnapshotState.ready
+            p.state == RawSnapshotState.ready
                 ? 'personal_snapshot_changed'
-                : 'personal_raw_${loaded.state.name}',
+                : 'personal_raw_${p.state.name}',
             at,
           );
-          return 0;
+          continue;
         }
         final superseded = reupload
             ? null
@@ -677,7 +700,7 @@ class NormalCaptureBridge {
               'original_ack_unconfirmed',
               at,
             );
-            return 0;
+            continue;
           }
         } else {
           final oldSettlement = await durable.read(
@@ -691,7 +714,7 @@ class NormalCaptureBridge {
               'original_ack_unconfirmed',
               at,
             );
-            return 0;
+            continue;
           }
           final item = V3SourceItem(
             latest.sourceId,
@@ -699,13 +722,13 @@ class NormalCaptureBridge {
             v3ReadyInput(
               latest.sourceId,
               snapshot,
-              DateTime.parse(latest.capturedAt),
+              latest.isCompact ? at : DateTime.parse(latest.capturedAt),
             ),
           );
           final retry = await queue.enqueueIn(
             tx,
             item,
-            priority: latest.revision,
+            priority: latest.isCompact ? 0 : latest.revision,
             retryDelivered: true,
           );
           updated['queue_item_id'] = retry.itemId;
@@ -713,10 +736,10 @@ class NormalCaptureBridge {
         }
         await durable.write(key, updated);
         await durable.remove('$retryPrefix${latest.eventId}');
-        return 1;
-      });
-    }
-    return count;
+        count++;
+      }
+      return count;
+    });
   }
 
   /// Exact raw recovery of the personal-save -> saved marker crash cut.
@@ -776,7 +799,8 @@ class NormalCaptureBridge {
   /// `capture_retry:*` JSON so `v3_client_state` keeps its frozen key set.
   /// The required fields (`journal_event_id`, `source_id`, `retries`,
   /// `next_retry_ms`, `reason`) are preserved; the recapture attempt details
-  /// are added as optional fields inside the same JSON object.
+  /// and the `ineligible_verified` seal are optional fields inside the same
+  /// JSON object.
   Future<bool> recordRecaptureOutcome(
     String sourceId,
     String eventId,
@@ -786,47 +810,79 @@ class NormalCaptureBridge {
     String? lastError,
     DateTime? nextRetryAt,
     bool onlyIfStillLatest = true,
-  }) => _write<bool>((tx) async {
-    if (onlyIfStillLatest) {
-      final latest = await tx.rawQuery(
-        'SELECT j.event_id FROM source_journal j WHERE $normalJournalScope '
-        'AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
-        [...normalJournalArgs(scope), sourceId],
-      );
-      if (latest.isEmpty || latest.single['event_id'] != eventId) {
-        return false;
+    bool? ineligibleVerified,
+  }) async =>
+      await recordRecaptureOutcomes([
+            RecaptureOutcomeEntry(
+              sourceId: sourceId,
+              eventId: eventId,
+              reason: reason,
+              at: at,
+              recaptureAttempts: recaptureAttempts,
+              lastError: lastError,
+              nextRetryAt: nextRetryAt,
+              onlyIfStillLatest: onlyIfStillLatest,
+              ineligibleVerified: ineligibleVerified,
+            ),
+          ]) ==
+          1;
+
+  /// Writes a whole recapture verdict batch in one owner write transaction.
+  /// Returns how many entries were actually written (stale `event_id`s are
+  /// skipped, exactly like the single-row writer).
+  Future<int> recordRecaptureOutcomes(
+    List<RecaptureOutcomeEntry> entries,
+  ) async {
+    if (entries.isEmpty) return 0;
+    return _write<int>((tx) async {
+      final durable = stateIn(tx);
+      var written = 0;
+      for (final entry in entries) {
+        if (entry.onlyIfStillLatest) {
+          final latest = await tx.rawQuery(
+            'SELECT j.event_id FROM source_journal j WHERE $normalJournalScope '
+            'AND j.source_report_id=? ORDER BY j.source_revision DESC LIMIT 1',
+            [...normalJournalArgs(scope), entry.sourceId],
+          );
+          if (latest.isEmpty || latest.single['event_id'] != entry.eventId) {
+            continue;
+          }
+        }
+        final key = '$retryPrefix${entry.eventId}';
+        final prior = await durable.read(key);
+        final priorAttempts = prior?['recapture_attempts'];
+        final attempts =
+            entry.recaptureAttempts ??
+            (priorAttempts is int ? priorAttempts : 0);
+        final priorRetries = prior?['retries'];
+        final retries = priorRetries is int && priorRetries >= 1
+            ? priorRetries
+            : 1;
+        final priorNext = prior?['next_retry_ms'];
+        final nextMs =
+            entry.nextRetryAt?.millisecondsSinceEpoch ??
+            (priorNext is int ? priorNext : null) ??
+            entry.at
+                .add(recaptureBackoff(attempts < 1 ? 1 : attempts))
+                .millisecondsSinceEpoch;
+        await durable.write(key, {
+          'source_id': entry.sourceId,
+          'journal_event_id': entry.eventId,
+          'retries': retries,
+          'reason': entry.reason,
+          'next_retry_ms': nextMs,
+          'recapture_attempts': ?entry.recaptureAttempts,
+          if (entry.recaptureAttempts != null)
+            'recapture_last_attempt_ms': entry.at.millisecondsSinceEpoch,
+          'recapture_last_error': ?entry.lastError,
+          if (entry.ineligibleVerified != null)
+            ineligibleVerifiedField: entry.ineligibleVerified,
+        });
+        written++;
       }
-    }
-    final durable = stateIn(tx);
-    final key = '$retryPrefix$eventId';
-    final prior = await durable.read(key);
-    final priorAttempts = prior?['recapture_attempts'];
-    final attempts = recaptureAttempts ??
-        (priorAttempts is int ? priorAttempts : 0);
-    final priorRetries = prior?['retries'];
-    final retries = priorRetries is int && priorRetries >= 1
-        ? priorRetries
-        : 1;
-    final priorNext = prior?['next_retry_ms'];
-    final nextMs =
-        nextRetryAt?.millisecondsSinceEpoch ??
-        (priorNext is int ? priorNext : null) ??
-        at
-            .add(recaptureBackoff(attempts < 1 ? 1 : attempts))
-            .millisecondsSinceEpoch;
-    await durable.write(key, {
-      'source_id': sourceId,
-      'journal_event_id': eventId,
-      'retries': retries,
-      'reason': reason,
-      'next_retry_ms': nextMs,
-      'recapture_attempts': ?recaptureAttempts,
-      if (recaptureAttempts != null)
-        'recapture_last_attempt_ms': at.millisecondsSinceEpoch,
-      'recapture_last_error': ?lastError,
+      return written;
     });
-    return true;
-  });
+  }
 
   Future<void> _hold(
     SqlV3State durable,

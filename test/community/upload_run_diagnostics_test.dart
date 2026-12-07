@@ -6,10 +6,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart'
+    show AuthFenceWait;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_background.dart'
+    show HeadlessUploadBusy;
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -37,6 +41,21 @@ class _BlockingSharing extends AllowedSharing {
 
   @override
   Future<SharingStatus> check() => pending.future;
+}
+
+/// Fresh entry is allowed, but the sharing check itself hits a live upload
+/// lease owned by another run (the segment hand-off race).
+class _ThrowingCheckSharing extends SharingStatusService {
+  _ThrowingCheckSharing(this.error)
+    : super(uploadFreshness: (_, _) async => SharingServerDecision.allowed);
+
+  final Object error;
+
+  @override
+  Future<SharingStatus> check() async => throw error;
+
+  @override
+  Future<bool> mayQueryServer() async => true;
 }
 
 void main() {
@@ -216,6 +235,52 @@ void main() {
       expect(controller.scheduledAt, now.add(const Duration(seconds: 5)));
     },
   );
+
+  test(
+    'a lease taken while the sharing check runs is waiting, not an exception',
+    () async {
+      final delivery = uploader(
+        sharing: _ThrowingCheckSharing(
+          HeadlessUploadBusy(now.add(const Duration(minutes: 1))),
+        ),
+      );
+      final result = await delivery.drainFreshUpload('manual');
+      expect(result.result, 'busy_other_run');
+      expect(result.errorCode, 'busy_other_run');
+      expect(result.runId, isEmpty);
+
+      summary(
+        'waiting',
+        'busy_other_run',
+        trigger: 'manual',
+        failedStep: 'sharingCheck',
+      );
+      expect(
+        records.where(
+          (r) => r['event'] == 'uploadStall' && r['phase'] == 'sharingActive',
+        ),
+        isEmpty,
+      );
+    },
+  );
+
+  for (final code in ['db_unverified', 'scope_changed', 'driver_Coalesced']) {
+    test('the $code fence keeps the exception classification', () async {
+      final delivery = uploader(
+        sharing: _ThrowingCheckSharing(AuthFenceWait(code)),
+      );
+      await expectLater(
+        delivery.drainFreshUpload('manual'),
+        throwsA(isA<AuthFenceWait>()),
+      );
+      summary(
+        'exception',
+        'auth_fence_wait',
+        trigger: 'manual',
+        failedStep: 'sharingCheck',
+      );
+    });
+  }
 
   test('a client-mode uploader produces a rejected summary', () async {
     final delivery = uploader(appMode: () async => AppMode.server);

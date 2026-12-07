@@ -59,6 +59,59 @@ const recapturableCaptureRetryReasons = <String>{
   'ineligible_current_status',
 };
 
+/// Marker written into the stored `capture_retry` JSON after the current
+/// official status was checked directly. Without it an
+/// [unverifiedIneligibleReason] row is only an untrusted guess: an older build
+/// could classify a completed report from a stale `unconfigured` revision.
+const ineligibleVerifiedField = 'ineligible_verified';
+
+/// Retry reason that is permanent only after [ineligibleVerifiedField] is set.
+const unverifiedIneligibleReason = 'ineligible_current_status';
+
+/// SQL predicate: the stored `capture_retry` JSON in `r.value` is an
+/// unverified [unverifiedIneligibleReason] obligation. Kept as one string so
+/// the due query and the recapture writer cannot drift.
+const unverifiedIneligibleSql = '''(
+  json_valid(r.value)
+  AND json_extract(r.value,'\$.reason')='$unverifiedIneligibleReason'
+  AND COALESCE(json_extract(r.value,'\$.$ineligibleVerifiedField'),0)!=1
+)''';
+
+/// One recapture verdict that must be written to `capture_retry`. A twenty-row
+/// pass batches these so the owner write permit is taken once, not once per
+/// row (b43 budget: <= 10 writes per run).
+class RecaptureOutcomeEntry {
+  const RecaptureOutcomeEntry({
+    required this.sourceId,
+    required this.eventId,
+    required this.reason,
+    required this.at,
+    this.recaptureAttempts,
+    this.lastError,
+    this.nextRetryAt,
+    this.onlyIfStillLatest = true,
+    this.ineligibleVerified,
+  });
+
+  final String sourceId;
+  final String eventId;
+  final String reason;
+  final DateTime at;
+  final int? recaptureAttempts;
+  final String? lastError;
+  final DateTime? nextRetryAt;
+  final bool onlyIfStillLatest;
+
+  /// `true` seals an [unverifiedIneligibleReason] verdict. `null` keeps any
+  /// previously stored marker untouched.
+  final bool? ineligibleVerified;
+}
+
+/// Writes a batch of recapture verdicts in one owner transaction. Implemented
+/// by [NormalCaptureBridge.recordRecaptureOutcomes].
+typedef RecaptureBatchOutcomeRecorder =
+    Future<int> Function(List<RecaptureOutcomeEntry> entries);
+
 /// Retry reasons that cannot be sent any more. They are excluded from `due`
 /// and counted as `cannotSend`, never as `pending`.
 const permanentCaptureRetryReasons = <String>{

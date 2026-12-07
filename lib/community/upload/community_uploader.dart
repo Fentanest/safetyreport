@@ -839,10 +839,25 @@ class CommunityUploader {
           CloudAvailability.operationWriteExecutor != null ||
           SharingStatusService.insideUploadLease;
       if (!inherited) {
-        final readiness = await RuntimeDiagnostics.uploadStep(
-          UploadStep.sharingCheck,
-          sharing.ensureUploadEntry,
-        );
+        final SharingServerDecision readiness;
+        try {
+          readiness = await RuntimeDiagnostics.uploadStep(
+            UploadStep.sharingCheck,
+            sharing.ensureUploadEntry,
+          );
+        } on AuthFenceWait catch (error) {
+          // 세그먼트 전환 사이에 메인 엔진이 lease를 잡으면 이 경로는 정상
+          // 경합이다. 예외로 올리지 않고 다음 시도로 넘긴다(busy 판정 보존).
+          if (error.code != 'busy_other_run') rethrow;
+          return finish(
+            UploadRunResult(
+              runId: '',
+              result: 'busy_other_run',
+              errorCode: error.code,
+              runIdKeyed: false,
+            ),
+          );
+        }
         if (readiness != SharingServerDecision.allowed) {
           RuntimeDiagnostics.uploadStall(
             UploadStallPhase.sharingActive,
@@ -921,6 +936,16 @@ class CommunityUploader {
         runIdKeyed: false,
       );
     } catch (error, trace) {
+      if (error is AuthFenceWait && error.code == 'busy_other_run') {
+        // 다른 실행이 lease를 잡은 정상 경합이다. 실패로 기록하지 않고
+        // 다음 시도로 넘긴다.
+        return UploadRunResult(
+          runId: '',
+          result: 'busy_other_run',
+          errorCode: error.code,
+          runIdKeyed: false,
+        );
+      }
       RuntimeDiagnostics.failureLocation(
         RuntimeDiagFailureStage.uploadPreflight,
         error,

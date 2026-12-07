@@ -88,9 +88,13 @@ Future<DateTime?> normalJournalNextDue({
     context: context,
   );
   final hasState = tables.contains('v3_client_state');
+  final hasQueue = tables.contains('v3_source_queue');
   // Permanent capture_retry reasons never wake the upload scheduler again.
   // Untried recapturable rows (including compact) are due now unless a
   // rebuild blocks recapture; blocked rows must never return a zero due.
+  // An unverified `ineligible_current_status` row is only a guess from an
+  // older build: it stays due until the current status is checked again.
+  final unverified = hasState ? unverifiedIneligibleSql : '0';
   final permanentReasons = sqlStringList(permanentCaptureRetryReasons);
   final recapturableReasons = sqlStringList(recapturableCaptureRetryReasons);
   final blockedFlag = effectiveRecaptureBlocked ? 1 : 0;
@@ -98,7 +102,8 @@ Future<DateTime?> normalJournalNextDue({
       now.millisecondsSinceEpoch + const Duration(minutes: 15).inMilliseconds;
   final dueExpression = hasState
       ? '''CASE WHEN json_valid(r.value) THEN
-          CASE WHEN COALESCE(json_extract(r.value,'\$.reason'),'') IN ($recapturableReasons) THEN
+          CASE WHEN COALESCE(json_extract(r.value,'\$.reason'),'') IN ($recapturableReasons)
+              OR $unverified THEN
             CASE
               WHEN COALESCE(json_extract(r.value,'\$.recapture_attempts'),0)=0 AND ?=0 THEN 0
               WHEN ?=1 THEN MAX(COALESCE(json_extract(r.value,'\$.next_retry_ms'),0), ?)
@@ -108,19 +113,36 @@ Future<DateTime?> normalJournalNextDue({
           END
         ELSE 0 END'''
       : '0';
+  // A capture link only hides a row when it is a settled completion or still
+  // has a pending queue item. A delivered-but-unlinked link (the fold's closed
+  // unlinked rows) must stay visible so its recapture can supersede it. Normal
+  // completed rows have no retry reason, so the second branch never matches.
+  final openLink = hasState
+      ? '''AND (
+        l.key IS NULL
+        OR (
+          json_valid(r.value)
+          AND (json_extract(r.value,'\$.reason') IN ($recapturableReasons) OR $unverified)
+          AND json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.completion_key') IS NULL
+          ${hasQueue ? "AND NOT EXISTS(SELECT 1 FROM v3_source_queue ql WHERE ql.scope=? AND ql.item_id=json_extract(CASE WHEN json_valid(l.value) THEN l.value END,'\$.queue_item_id') AND ql.delivery='pending')" : ''}
+        )
+      )'''
+      : '';
   final journal = await db.rawQuery(
     '''SELECT MIN($dueExpression) due
     FROM source_journal j ${hasState ? 'LEFT JOIN v3_client_state r ON r.scope=? AND r.key=?||j.event_id' : ''}
+    ${hasState ? 'LEFT JOIN v3_client_state l ON l.scope=? AND l.key=?||j.event_id' : ''}
     WHERE $normalJournalScope AND (j.personal_save_state='saved' OR (j.personal_save_state='pending' AND j.capture_trigger IN ($recoverablePendingTriggersSql)))
       AND j.blocked_reason IS NULL AND j.raw_event_json IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM source_journal newer WHERE newer.project_namespace=j.project_namespace
         AND newer.local_dataset_id=j.local_dataset_id AND newer.dataset_key=j.dataset_key
         AND newer.contributor_fingerprint=j.contributor_fingerprint AND newer.consent_grant_id=j.consent_grant_id
         AND newer.source_report_id=j.source_report_id AND newer.source_revision>j.source_revision)
-      ${hasState ? 'AND NOT EXISTS(SELECT 1 FROM v3_client_state l WHERE l.scope=? AND l.key=?||j.event_id)' : ''}
+      $openLink
       ${hasState ? '''AND (
         COALESCE(json_valid(r.value),0) = 0
         OR COALESCE(json_extract(r.value,'\$.reason'),'') NOT IN ($permanentReasons)
+        OR $unverified
       )''' : ''}''',
     [
       if (hasState) ...[blockedFlag, blockedFlag, blockedDue],
@@ -128,8 +150,9 @@ Future<DateTime?> normalJournalNextDue({
         stateScope,
         'capture_retry:${normalObligationScope(scope)}:',
       ],
-      ...normalJournalArgs(scope),
       if (hasState) ...[stateScope, 'capture_link:$queueScope:'],
+      ...normalJournalArgs(scope),
+      if (hasState && hasQueue) queueScope,
     ],
   );
   int? ms = journal.single['due'] as int?;

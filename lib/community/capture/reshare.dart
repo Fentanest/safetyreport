@@ -131,9 +131,11 @@ Future<String?> issueReshare(
     final context = contextRows.first;
     final localDatasetId = await s.meta('local_dataset_id', tx) ?? '';
     // 현 계정의 최신 행만 재발급한다(타 계정 행 rebind 금지). D528: 완료 여부는 보지 않는다.
+    // `unconfigured` 는 활성 설정 이전의 증거 행이므로 새 행으로 복사하지 않는다(b47).
     final journals = await tx.rawQuery(
       'SELECT * FROM source_journal WHERE local_dataset_id=? AND source_report_id=? '
       'AND dataset_key IS ? AND contributor_fingerprint IS ? '
+      "AND project_namespace <> 'unconfigured' "
       'ORDER BY source_revision DESC LIMIT 1',
       [
         localDatasetId,
@@ -144,6 +146,7 @@ Future<String?> issueReshare(
     );
     if (journals.isEmpty) return null;
     final journal = journals.first;
+    if (journal['project_namespace'] == 'unconfigured') return null;
     _requireSameGrant(context, journal, localDatasetId);
     if (journal['blocked_reason'] != null) return null;
     final revision = await s.nextRevision(tx);
