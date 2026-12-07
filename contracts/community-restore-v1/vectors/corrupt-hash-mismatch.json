@@ -1,0 +1,24 @@
+{
+  "protocol": 1,
+  "total": 1,
+  "items": [
+    {
+      "source_report_id": "SOURCE-CORRUPT-1",
+      "report_number": "SPP-2026-900001",
+      "captured_at": "2026-03-01T01:00:00.000Z",
+      "raw": {
+        "body": "{\"title\":\"변조된 원문\"}",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": 22,
+        "fetched_at": "2026-03-01T01:00:05.000Z",
+        "source": "safetyreport"
+      },
+      "supplement": {},
+      "supplement_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ],
+  "next_cursor": null,
+  "restore_token": "eyJ2IjoxLCJ1IjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZCI6IjAxMjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWYiLCJhIjoxNzY1MDc2MzAwLCJzaWQiOiJhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OSIsImV4cCI6MTc2NTA3NzIwMH0.c2ln",
+  "restore_token_expires_at": "2026-12-07T03:15:00.000Z",
+  "server_time": "2026-12-07T03:00:00.000Z"
+}

@@ -1457,6 +1457,35 @@ void main() {
     });
   }
 
+  // 2.7.19 가 봉인한 기존 행은 원문·보충이 그대로여도 1C 업그레이드 뒤 한 번 깨어나
+  // 비완료 백업을 만들고, 두 번째 resync 는 더 만들 것이 없다.
+  test('2.7.19 봉인 행은 원문이 그대로여도 백업 이벤트를 한 번 만든다', () async {
+    await f.seed(1);
+    final original = await observeEligible(1, cNow: 20); // 비완료(취하)
+    final eventId = original['event_id'] as String;
+    await f.state.write(retryKey(eventId), {
+      'source_id': 'seed',
+      'journal_event_id': eventId,
+      'retries': 7,
+      'reason': 'ineligible_current_status',
+      'next_retry_ms': f.now
+          .add(const Duration(days: 16))
+          .millisecondsSinceEpoch,
+      'ineligible_verified': true,
+    });
+
+    expect(await resync(), 1);
+    final rows = await journal(f.id(1));
+    expect(rows, hasLength(2));
+    expect(rows.first['capture_trigger'], supplementRecaptureTrigger);
+    expect(rows.first['event_type'], 'completed_observation');
+    expect(rows.first['eligible'], 0);
+    expect(rows.first['payload_sha256'], original['payload_sha256'],
+        reason: '원문이 바뀌지 않아도 새 revision 을 한 번 만든다');
+    expect(await resync(), 0);
+    expect(await journal(f.id(1)), hasLength(2));
+  });
+
   test('an eligible row whose recapture is guard-rejected is never labelled ineligible',
       () async {
     await f.seed(1);

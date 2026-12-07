@@ -19,11 +19,17 @@ import 'package:safetyreport/services/server_restore_service.dart';
 const _dataset =
     '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
-Map<String, dynamic> _envelope(String id, {int cNow = 20}) {
+Map<String, dynamic>? _contractBaseCache;
+
+Map<String, dynamic> _contractBase() => _contractBaseCache ??= () {
   final contract =
       jsonDecode(File('contracts/safepeople-read-vectors.json').readAsStringSync())
           as Map;
-  final base = jsonDecode(jsonEncode(contract['base'])) as Map<String, dynamic>;
+  return jsonDecode(jsonEncode(contract['base'])) as Map<String, dynamic>;
+}();
+
+Map<String, dynamic> _envelope(String id, {int cNow = 20}) {
+  final base = jsonDecode(jsonEncode(_contractBase())) as Map<String, dynamic>;
   base['report_id'] = id;
   (base['detail'] as Map)['singoList']['cNo'] = id;
   (base['vehicle'] as Map)['C_NO'] = id;
@@ -79,20 +85,23 @@ Map<String, Object?> _item(
   };
 }
 
-http.Response _pageResponse(List<Map<String, Object?>> items, {String? next}) =>
-    http.Response(
-      jsonEncode({
-        'protocol': 1,
-        'total': items.length,
-        'items': items,
-        'next_cursor': next,
-        'restore_token': 'restore-token-next',
-        'restore_token_expires_at': '2026-12-07T03:15:00.000Z',
-        'server_time': '2026-12-07T03:00:00.000Z',
-      }),
-      200,
-      headers: {'content-type': 'application/json'},
-    );
+http.Response _pageResponse(
+  List<Map<String, Object?>> items, {
+  String? next,
+  int? total,
+}) => http.Response(
+  jsonEncode({
+    'protocol': 1,
+    'total': total ?? items.length,
+    'items': items,
+    'next_cursor': next,
+    'restore_token': 'restore-token-next',
+    'restore_token_expires_at': '2026-12-07T03:15:00.000Z',
+    'server_time': '2026-12-07T03:00:00.000Z',
+  }),
+  200,
+  headers: {'content-type': 'application/json'},
+);
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -103,6 +112,8 @@ void main() {
   ServerRestoreService service(
     MockClientHandler handler, {
     String Function()? now,
+    Future<void> Function(Duration)? wait,
+    int maxRetryAfterAttempts = 3,
   }) => ServerRestoreService(
     client: ServerRestoreClient(
       origin: Uri.parse('https://example.test'),
@@ -110,6 +121,8 @@ void main() {
     ),
     communityDbPath: () async => communityPath,
     now: now ?? () => '2026-12-07T00:00:00.000Z',
+    wait: wait,
+    maxRetryAfterAttempts: maxRetryAfterAttempts,
   );
 
   RestoreTokenHolder token() => RestoreTokenHolder()..put('id-token-1');
@@ -690,4 +703,180 @@ void main() {
     final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
     expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
   });
+
+  test('429 rate_limited waits Retry-After and resumes the same cursor', () async {
+    var calls = 0;
+    final cursors = <Object?>[];
+    final waits = <Duration>[];
+    final svc = service((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      cursors.add(body['cursor']);
+      calls++;
+      if (calls == 1) return _pageResponse([_item('R-1')], next: 'cursor-1');
+      if (calls == 2) {
+        return http.Response(
+          jsonEncode({'error': 'rate_limited'}),
+          429,
+          headers: {'retry-after': '60'},
+        );
+      }
+      return _pageResponse([_item('R-2')]);
+    }, wait: (delay) async => waits.add(delay));
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 2);
+    expect(waits, [const Duration(seconds: 60)]);
+    expect(cursors, [null, 'cursor-1', 'cursor-1']);
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
+  });
+
+  test('503 service_unavailable with Retry-After waits once, then resumes', () async {
+    var failed = false;
+    final waits = <Duration>[];
+    final cursors = <Object?>[];
+    final svc = service((request) async {
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      cursors.add(body['cursor']);
+      if (body['cursor'] == null) {
+        return _pageResponse([_item('R-1')], next: 'cursor-1', total: 2);
+      }
+      if (!failed) {
+        failed = true;
+        return http.Response(
+          jsonEncode({'error': 'service_unavailable'}),
+          503,
+          headers: {'retry-after': '5'},
+        );
+      }
+      return _pageResponse([_item('R-2')], total: 2);
+    }, wait: (delay) async => waits.add(delay));
+    final outcome = await svc.restore(
+      mode: ServerRestoreMode.fresh,
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(outcome.restored, 2);
+    expect(waits, [const Duration(seconds: 5)]);
+    expect(cursors, [null, 'cursor-1', 'cursor-1']);
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
+  });
+
+  test('four consecutive Retry-After failures stop and leave the live DB untouched',
+      () async {
+    var calls = 0;
+    final waits = <Duration>[];
+    final svc = service((_) async {
+      calls++;
+      return http.Response(
+        jsonEncode({'error': 'service_unavailable'}),
+        503,
+        headers: {'retry-after': '2'},
+      );
+    }, wait: (delay) async => waits.add(delay));
+    await expectLater(
+      svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+      ),
+      throwsA(
+        isA<ServerRestoreFailure>().having(
+          (e) => e.kind,
+          'kind',
+          ServerRestoreErrorKind.serviceUnavailable,
+        ),
+      ),
+    );
+    expect(calls, 4);
+    expect(waits, hasLength(3));
+    expect(await (await LocalDbService.db).query('reports'), isEmpty);
+    final summary = await (await LocalDbService.db).query(
+      'sync_meta',
+      where: 'key=?',
+      whereArgs: [ServerRestoreService.summaryMetaKey],
+    );
+    expect(summary, isEmpty);
+  });
+
+  test(
+    '10,000 reports across 100 pages survive a 429 wait and a 401 reauth',
+    () async {
+      const pages = 100;
+      const pageSize = 100;
+      const total = pages * pageSize;
+      var rateLimited = false;
+      var reauthenticated = false;
+      final cursors = <Object?>[];
+      final waits = <Duration>[];
+      final svc = service((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final cursor = body['cursor'] as String?;
+        cursors.add(cursor);
+        final page = cursor == null || cursor == 'cursor-0'
+            ? 0
+            : int.parse(cursor.split('-')[1]);
+        if (!rateLimited && page == 1) {
+          rateLimited = true;
+          return http.Response(
+            jsonEncode({'error': 'rate_limited'}),
+            429,
+            headers: {'retry-after': '1'},
+          );
+        }
+        if (!reauthenticated && page == 2) {
+          reauthenticated = true;
+          return http.Response(jsonEncode({'error': 'auth_required'}), 401);
+        }
+        final items = [
+          for (var i = 0; i < pageSize; i++)
+            _item('R-${page * pageSize + i}'),
+        ];
+        return _pageResponse(
+          items,
+          next: page == pages - 1 ? null : 'cursor-${page + 1}',
+          total: total,
+        );
+      }, wait: (delay) async => waits.add(delay));
+      var reauths = 0;
+      final outcome = await svc.restore(
+        mode: ServerRestoreMode.fresh,
+        datasetKey: _dataset,
+        idToken: token(),
+        memberId: '910001',
+        reauth: () async {
+          reauths++;
+          return 'id-token-2';
+        },
+      );
+      expect(outcome.restored, total);
+      expect(outcome.total, total);
+      expect(reauths, 1);
+      expect(waits, [const Duration(seconds: 1)]);
+      // 429 와 401 은 각각 같은 커서로 한 번 더 갔고, 잃은 페이지는 없다.
+      expect(cursors.where((c) => c == 'cursor-1'), hasLength(2));
+      expect(cursors.where((c) => c == 'cursor-2'), hasLength(2));
+      final db = await LocalDbService.db;
+      final rows = await db.query('reports', columns: ['ID']);
+      expect(rows, hasLength(total));
+      expect(rows.map((r) => r['ID']).toSet(), hasLength(total));
+      final summary = await db.query(
+        'sync_meta',
+        where: 'key=?',
+        whereArgs: [ServerRestoreService.summaryMetaKey],
+      );
+      expect(summary, hasLength(1));
+      final decoded = jsonDecode(summary.single['value']! as String) as Map;
+      expect(decoded['status'], 'done');
+      expect(decoded['reports'], total);
+    },
+    timeout: const Timeout(Duration(minutes: 10)),
+  );
 }

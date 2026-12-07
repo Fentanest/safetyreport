@@ -78,11 +78,14 @@ class ServerRestoreService {
     Future<void> Function()? closeLiveDb,
     Future<String> Function()? communityDbPath,
     String Function()? now,
+    Future<void> Function(Duration)? wait,
+    this.maxRetryAfterAttempts = 3,
   }) : _liveDb = liveDb ?? (() => LocalDbService.db),
        _liveDbPath = liveDbPath ?? LocalDbService.getDbPath,
        _closeLiveDb = closeLiveDb ?? LocalDbService.closeDb,
        _communityDbPath = communityDbPath ?? LocalDatabaseExchange.communityDbPath,
-       _now = now ?? (() => DateTime.now().toUtc().toIso8601String());
+       _now = now ?? (() => DateTime.now().toUtc().toIso8601String()),
+       _wait = wait ?? _defaultWait;
 
   final ServerRestoreClient client;
   final Future<Database> Function() _liveDb;
@@ -90,7 +93,14 @@ class ServerRestoreService {
   final Future<void> Function() _closeLiveDb;
   final Future<String> Function() _communityDbPath;
   final String Function() _now;
+  final Future<void> Function(Duration) _wait;
+
+  /// I3: 서버가 `Retry-After` 를 알려 준 `429`·`503` 을 같은 커서로 이어받을 때
+  /// 연속으로 기다릴 수 있는 횟수. 페이지가 하나라도 성공하면 0 으로 돌아간다.
+  final int maxRetryAfterAttempts;
   final _restoreToken = RestoreTokenHolder();
+
+  static Future<void> _defaultWait(Duration delay) => Future<void>.delayed(delay);
 
   static const stageMetaKey = 'server_restore_stage_v1';
   static const summaryMetaKey = 'server_restore_v1';
@@ -330,6 +340,7 @@ class ServerRestoreService {
     var token = idToken.peek();
     var received = await _stageItemCount(staged);
     int? total;
+    var retryAfterAttempts = 0;
     while (true) {
       ServerRestorePage page;
       try {
@@ -351,8 +362,18 @@ class ServerRestoreService {
           restoreToken = null;
           continue;
         }
+        // I3: 서버가 Retry-After 를 준 429·503 은 그 시간만큼 쉬었다가 같은
+        // 커서로 다시 받는다. 이미 커밋한 페이지와 restoreToken 은 그대로 둔다.
+        final delay = _retryAfterDelay(error);
+        if (delay != null) {
+          if (retryAfterAttempts >= maxRetryAfterAttempts) rethrow;
+          retryAfterAttempts++;
+          await _wait(delay);
+          continue;
+        }
         rethrow;
       }
+      retryAfterAttempts = 0;
       _verifyItems(page.items);
       final reports = [
         for (final item in page.items) _reportFromItem(item, datasetKey),
@@ -395,6 +416,20 @@ class ServerRestoreService {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.corruptPayload);
     }
     return staged;
+  }
+
+  /// I3: `Retry-After` 가 붙은 `429 rate_limited`·`503 service_unavailable` 만
+  /// 기다렸다 다시 시도한다. `503 purge_in_progress` 는 삭제 정리 중이라 두드리지
+  /// 않고, Retry-After 가 없는 실패는 기존 계약대로 이번 실행을 멈추고 저장된
+  /// 커서에서 다음 실행에 이어받는다.
+  Duration? _retryAfterDelay(ServerRestoreFailure error) {
+    if (error.kind != ServerRestoreErrorKind.rateLimited &&
+        error.kind != ServerRestoreErrorKind.serviceUnavailable) {
+      return null;
+    }
+    final after = error.retryAfter;
+    if (after == null) return null;
+    return Duration(seconds: after.inSeconds.clamp(1, 120));
   }
 
   Future<Database> _openOrCreateStaging(String datasetKey) async {

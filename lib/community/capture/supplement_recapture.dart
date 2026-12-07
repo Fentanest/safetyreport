@@ -512,9 +512,10 @@ Future<int> resyncRawObservationMismatches({
       final priorAttempts = (retry['recapture_attempts'] as int?) ?? 0;
       final original = _decodeRawEvent(row['raw_event_json']);
       final isCompact = original?['compact'] == true;
-      final unverifiedIneligible =
-          priorReason == unverifiedIneligibleReason &&
-          retry[ineligibleVerifiedField] != true;
+      // D528·D542: 2.7.19 가 `ineligible_verified: true` 로 봉인한 행도 1C 에서는
+      // 깨어나 비완료 백업을 만든다. 원문·보충이 그대로여도 한 번은 새 revision 을
+      // 강제해 봉인 판정을 지운다(봉인 여부로 force 를 끄지 않는다).
+      final forceRecapture = priorReason == unverifiedIneligibleReason;
 
       Future<void> record(
         String reason, {
@@ -642,10 +643,10 @@ Future<int> resyncRawObservationMismatches({
             rawDetailSnapshot: snapshot,
             store: store,
             now: at,
-            // An unverified ineligible row was never really compared with the
-            // current personal data. Force one fresh revision so the spurious
-            // verdict is cleared even when the payload did not change.
-            force: unverifiedIneligible,
+            // An ineligible-current-status row was never really compared with the
+            // current personal data. Force one fresh revision so the spurious or
+            // sealed verdict is cleared even when the payload did not change.
+            force: forceRecapture,
             beforeWrite: (tx) => verifySupplementSnapshotBeforeWrite(
               journal: tx,
               scope: scope,

@@ -26,6 +26,30 @@
 
 커서와 후속 토큰은 서명 도메인이 달라 서로 바꿔 쓸 수 없다(교차 사용 100% 거절). 둘 다 `dataset_key` 에 묶인다.
 
+`restore_token` 의 만료는 **최초 카카오 로그인 시각 기준 절대 15분**이다. 페이지 요청으로 연장되지 않으며,
+후속 응답의 `restore_token`·`restore_token_expires_at` 은 같은 절대 만료를 다시 서명해 돌려줄 뿐이다.
+15분이 지나면 `401 auth_required` 이고, 클라이언트는 `/nonce` → 카카오 재로그인 → 같은 커서로 이어받는다.
+`next_cursor` 는 24시간 유효하다. 그래서 15분이 지나 재인증해도 같은 커서에서 이어받을 수 있다.
+
+`X-Restore-Auth` 는 첫 페이지에서 생략하거나 `kakao-oidc` 를 보낸다. 후속 페이지는 `restore-token` 이다.
+그 밖의 값은 `400 invalid_request` 다.
+
+## 환경값
+
+206 셀프호스트 functions `.env`(모든 함수가 하나를 같이 쓴다)에 아래 네 값을 둔다. 이름을 바꾸지 않는다.
+
+| 이름 | 값 |
+|---|---|
+| `COMMUNITY_RESTORE_ENABLED` | `'true'` 일 때만 동작한다(그 밖의 값은 `503`) |
+| `KAKAO_RESTORE_AUDIENCES` | 쉼표 구분 카카오 OIDC `id_token` 의 `aud` 앱 키 목록. 비어 있으면 `503` |
+| `RESTORE_CURSOR_SECRET` | 32바이트 이상 난수 |
+| `RESTORE_TOKEN_SECRET` | 32바이트 이상 난수(위와 다른 값) |
+
+`KAKAO_APP_ID`(숫자 앱 ID)는 카카오 연결 끊기 웹훅용이므로 이 함수는 읽지 않는다. 숫자 앱 ID를 `aud` 허용
+목록에 섞지 않는다. 206 라우터(`volumes/functions/main/index.ts`)의 `NO_JWT_FUNCTIONS` 와 함수 목록
+(`COMMUNITY_FUNCTIONS`)에 `community-restore` 를 등록해야 한다. `supabase/config.toml` 의 `verify_jwt=false`
+는 로컬/CLI 스택에만 적용된다.
+
 ## 바이트 상한
 
 - 요청 본문: 최대 64 KiB.
@@ -36,12 +60,15 @@
 ## 응답
 
 - `protocol`: 항상 1
-- `total`: 조건에 맞는 전체 행 수
+- `total`: 조건에 맞는 전체 행 수(진행 표시용 참고값)
 - `items`: `source_report_id`, `report_number`, `captured_at`, `raw{body,sha256,size,fetched_at,source}`,
   `supplement`, `supplement_sha256`
 - `next_cursor`: 다음 페이지 커서 또는 `null`
-- `restore_token`, `restore_token_expires_at`: 항상 새로 발급
+- `restore_token`, `restore_token_expires_at`: 최초 카카오 로그인 시각 + 15분의 절대 만료를 다시 서명해 발급
 - `server_time`
+
+정렬 기준은 기본키 `source_report_key` 다. `total` 은 진행 표시용 참고값이며, 복원하는 동안 현재 커서보다
+작은 키로 새로 올라온 신고는 이 복원에서 빠질 수 있다. 그런 신고는 이후 공식 동기화가 채운다.
 
 응답 헤더는 `Cache-Control: no-store` 이고, `Accept-Encoding` 에 `gzip` 이 있으면 gzip 으로 압축한다.
 
@@ -66,5 +93,10 @@
 
 - `Origin` 헤더가 있으면 OPTIONS 를 포함해 무조건 `403 origin_forbidden` 이다(브라우저 직접 호출 금지).
 - Kill switch `COMMUNITY_RESTORE_ENABLED` 와 필수 시크릿이 없으면 `503 service_unavailable` 이다.
-- Rate limit 은 분당 30회다.
+- 인증 전(`/nonce`, `kakao-oidc` 첫 페이지·재인증)은 IP 버킷으로 분당 30회다.
+- 인증된 `restore-token` 페이지는 복원 세션(`restore_token` 의 `sid`) 버킷으로 분당 300회다.
+  `page_size=100` 이면 분당 30,000건, `page_size=200` 이면 분당 60,000건을 429 없이 받는다.
+- `429 rate_limited` 나 재시도 가능한 `503` 을 받으면 `Retry-After` 를 따라 같은 커서로 이어받는다.
+- 클라이언트는 `raw.sha256` 이 `raw.body` 의 실제 SHA-256 과 다르면 `restore_payload_corrupt` 로 거절한다
+  (계약 벡터 `vectors/corrupt-hash-mismatch.json`).
 - 로그에는 원문·신고번호·차량번호·카카오 `sub`·토큰·nonce·`dataset_key` 원값을 절대 남기지 않는다.
