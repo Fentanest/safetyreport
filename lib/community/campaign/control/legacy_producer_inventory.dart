@@ -203,6 +203,41 @@ bool _collected(String source, Object? raw, Map<String, Object?>? sql) {
 RecoveryIntakeReadStatus _merge(RecoveryIntakeReadStatus current, bool valid) =>
     combineLegacyReads([current, valid ? _present : _malformed]);
 
+/// `cloud_availability:<namespace>` 계열 meta 키를 해석한다. 전체 일치가 아니면 null.
+/// D228 legacy intake 분류와 중립 판정기가 같은 규칙을 쓰도록 여기 한 곳에 둔다.
+({String namespace, String? suffix})? parseCloudAvailabilityMetaKey(String key) {
+  final match = _cloud.firstMatch(key);
+  if (match == null || match.end != key.length) return null;
+  return (namespace: match[1]!, suffix: match[2]);
+}
+
+/// [parseCloudAvailabilityMetaKey]가 아는 키의 저장값이 그 키의 형식에 맞는가.
+/// 서버 대기 3키(마감 시각·연속 실패 수·정책)는 모두 일시 운영 상태다.
+bool isValidCloudAvailabilityMetaValue(String key, Object? value) {
+  final parsed = parseCloudAvailabilityMetaKey(key);
+  if (parsed == null) return false;
+  return switch (parsed.suffix) {
+    'failures' => _matches(_positiveDecimal, value),
+    'server_wait_v1' => value == '429' || value == '503',
+    _ => validCaptureOriginUtc(value),
+  };
+}
+
+/// 서버 대기 확인 잠금(`cloud_availability:<namespace>:probe`)의 이름인가.
+bool isCloudAvailabilityProbeLeaseName(String name) => _matches(_probe, name);
+
+/// 확인 잠금 행이 이름·소유자·만료 형식을 갖췄는가(일시 운영 상태로만 인정).
+bool isValidCloudAvailabilityProbeLease(Map<String, Object?> row) {
+  final name = row['name'];
+  if (name is! String || !isCloudAvailabilityProbeLeaseName(name)) return false;
+  final owner = row['owner'];
+  final processOwner = owner is String ? _leaseOwner.firstMatch(owner) : null;
+  final validOwner =
+      _matches(_uuid, owner) ||
+      (processOwner != null && _matches(_uuid, processOwner[3]));
+  return validOwner && validCaptureOriginUtc(row['until']);
+}
+
 /// Classifies historical producer rows alongside the unchanged ordinary intake.
 /// The projection is private evidence and grants no authority.
 LegacyProducerInventory classifyLegacyProducerRows({
@@ -229,7 +264,6 @@ LegacyProducerInventory classifyLegacyProducerRows({
   }
 
   for (final MapEntry(:key, :value) in meta.entries) {
-    final cloud = _cloud.firstMatch(key);
     final job = _job.firstMatch(key);
     final kind = _writerKind(key);
     if (kind != null) {
@@ -280,12 +314,8 @@ LegacyProducerInventory classifyLegacyProducerRows({
       access = _merge(access, valid);
     } else if (key == 'consent_record_pending_v1') {
       access = _merge(access, _matches(RegExp(r'^[0-9a-f]{32}$'), value));
-    } else if (cloud != null && cloud.end == key.length) {
-      access = _merge(access, switch (cloud[2]) {
-        'failures' => _matches(_positiveDecimal, value),
-        'server_wait_v1' => value == '429' || value == '503',
-        _ => validCaptureOriginUtc(value),
-      });
+    } else if (parseCloudAvailabilityMetaKey(key) != null) {
+      access = _merge(access, isValidCloudAvailabilityMetaValue(key, value));
     } else if (job != null && job.end == key.length) {
       final source = job[2];
       final scope = job[1]!;
@@ -320,7 +350,7 @@ LegacyProducerInventory classifyLegacyProducerRows({
       );
       continue;
     }
-    final probe = _matches(_probe, name);
+    final probe = isCloudAvailabilityProbeLeaseName(name);
     final job = _job.firstMatch(name);
     final fullSync = job?.end == name.length && job?[2] == null;
     if (!probe &&
@@ -332,17 +362,22 @@ LegacyProducerInventory classifyLegacyProducerRows({
       }
       continue;
     }
-    final processOwner = owner is String ? _leaseOwner.firstMatch(owner) : null;
-    final validOwner = switch (name) {
-      'raw_backfill' || 'revoke' =>
-        owner is String &&
-            owner.startsWith(name == 'revoke' ? 'revoke:' : 'raw-backfill:') &&
-            _matches(_uuid, owner.substring(owner.indexOf(':') + 1)),
-      _ =>
-        _matches(_uuid, owner) ||
-            (probe && processOwner != null && _matches(_uuid, processOwner[3])),
-    };
-    final valid = validOwner && validCaptureOriginUtc(row['until']);
+    final bool valid;
+    if (probe) {
+      // 확인 잠금은 중립 판정기와 같은 형식 검사를 쓴다.
+      valid = isValidCloudAvailabilityProbeLease(row);
+    } else {
+      final validOwner = switch (name) {
+        'raw_backfill' || 'revoke' =>
+          owner is String &&
+              owner.startsWith(
+                name == 'revoke' ? 'revoke:' : 'raw-backfill:',
+              ) &&
+              _matches(_uuid, owner.substring(owner.indexOf(':') + 1)),
+        _ => _matches(_uuid, owner),
+      };
+      valid = validOwner && validCaptureOriginUtc(row['until']);
+    }
     if (!valid) onMalformedRecovery?.call(LegacyRecoveryHistoryInput.leaseValue);
     recovery = _merge(recovery, valid);
   }

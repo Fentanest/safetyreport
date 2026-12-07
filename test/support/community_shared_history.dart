@@ -1,8 +1,30 @@
 // 중립 community.db 판정 시험이 함께 쓰는 공유 흔적 변이 모음.
 // 각 변이는 중립 DB(CommunityStore.open 이 만든 상태)에 하나의 공유 흔적만 더한다.
+import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import 'package:safetyreport/community/auth/auth_control_sharing.dart';
+import 'package:safetyreport/community/backfill_progress.dart';
+import 'package:safetyreport/community/client_notice.dart';
+import 'package:safetyreport/community/cloud_availability.dart';
+import 'package:safetyreport/community/community_assembly.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/community/upload_pause.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
+
+import '../community/fake_account.dart';
 
 typedef CommunityHistoryMutation = Future<void> Function(String communityPath);
 
@@ -207,3 +229,106 @@ final Map<String, CommunityHistoryMutation> communitySharedHistoryVariants = {
     (db) => db.execute('CREATE TABLE upload_runs_v2 (x TEXT)'),
   ),
 };
+
+/// 실제 앱 시작 조립(`CommunityAssembly.startForeground`)을 호스트에서 돌린
+/// 결과. `community.db` 는 WAL 로 열린 채 남는다.
+class ForegroundCommunityStart {
+  ForegroundCommunityStart._({
+    required this.store,
+    required this.gate,
+    required this.cloud,
+    required this.path,
+    required this.scopeRoot,
+    required this.previousAuth,
+  });
+
+  final CommunityStore store;
+  final CommunityGate gate;
+  final CloudAvailability cloud;
+  final String path;
+  final String scopeRoot;
+  final CommunityAuthService previousAuth;
+
+  /// 시작이 띄운 전역 상태를 모두 되돌리고 저장소를 닫는다.
+  Future<void> cleanup() async {
+    await Future<void>.delayed(Duration.zero);
+    CommunityAssembly.resetForTest();
+    SharingScope.resetForTest();
+    AuthControlSharing.unbind();
+    CloudAvailability.shared = null;
+    MainProcessTransferEvidence.resetForTest();
+    BackfillProgress.resetForTest();
+    ClientNotice.current.value = null;
+    UploadPause.current.value = null;
+    CommunityWiring.gate = null;
+    gate.dispose();
+    CommunityAuthService.instance = previousAuth;
+    try {
+      await CommunityStore.closeForTest(path);
+    } catch (_) {}
+  }
+}
+
+/// 로그인 전 실제 시작 경로를 그대로 돌린다: 전송 결정 → 저장소 열기(WAL) →
+/// 서버 대기 판정 설치(`CloudAvailability.shared`) → 업로드 일시정지 읽기 →
+/// 공유 조립(wire·인증 복원·진단·재확인·진행 보고) → 공유 작업 시작 →
+/// `ClientNotice.load` → 게이트 조용한 확인(`refreshNow`).
+///
+/// 게이트는 실제 `CommunityGate` 다. `appMode` 는 처음 `unselected` 였다가
+/// 공유 작업 시작 때 `standalone` 으로 바뀌어 마지막 확인까지 그 모드로 돈다.
+/// 네트워크는 쓰지 않는다(`mayQuerySharingOverride` false, 미로그인 세션).
+Future<ForegroundCommunityStart> startNeutralCommunityForeground({
+  required String communityPath,
+  required String scopeRoot,
+}) async {
+  SharedPreferences.setMockInitialValues({});
+  FlutterSecureStorage.setMockInitialValues({});
+  final previousAuth = CommunityAuthService.instance;
+  final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+  CommunityAuthService.instance = auth;
+  MainProcessTransferEvidence.resetForTest();
+  SharingScope.resetForTest();
+  CommunityAssembly.resetForTest();
+  CommunityWiring.gate = null;
+  CloudAvailability.shared = null;
+  BackfillProgress.resetForTest();
+  ClientNotice.current.value = null;
+  UploadPause.current.value = null;
+
+  var mode = 'unselected';
+  final gate = CommunityGate(
+    config: testAuthConfig(),
+    configStatus: () => 'ok',
+    appMode: () => mode,
+    auth: auth,
+    sharingStartup: SharingStartupPhase.preparing,
+    mayQuerySharingOverride: () async => false,
+  );
+  await CommunityAssembly.startForeground(
+    gate: gate,
+    runTransfer: (_) async =>
+        const TransferIntakeOutcome(NotTransferred('no shared files')),
+    open: () => CommunityStore.open(path: communityPath, scopeRoot: scopeRoot),
+    startSharingWork: () async {
+      mode = 'standalone';
+      if (!await SharingScope.isSharingActive()) {
+        await CommunityUploadHooks.cancelBackgroundJobsNow();
+      }
+    },
+  );
+  final cloud = CloudAvailability.shared;
+  if (cloud == null) {
+    gate.dispose();
+    CommunityAuthService.instance = previousAuth;
+    throw StateError('foreground_prepare_did_not_install_cloud_availability');
+  }
+  await ClientNotice.load(cloud.store);
+  return ForegroundCommunityStart._(
+    store: cloud.store,
+    gate: gate,
+    cloud: cloud,
+    path: communityPath,
+    scopeRoot: scopeRoot,
+    previousAuth: previousAuth,
+  );
+}

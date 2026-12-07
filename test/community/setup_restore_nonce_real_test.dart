@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
@@ -84,6 +85,7 @@ void main() {
     SetupScreen.ownerAdoptOverride = null;
     SetupScreen.restoreNonceOverride = null;
     SetupScreen.restoreClientOverride = null;
+    RuntimeDiagnostics.sink = null;
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest(communityPath);
     if (dir.existsSync()) dir.deleteSync(recursive: true);
@@ -251,6 +253,139 @@ void main() {
       expect(find.text('서버에 백업된 신고를 받아올까요?'), findsOneWidget);
       await tester.tap(find.text('건너뛰기'));
       await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'the real app start with 429/503 server waits still calls /nonce and '
+    'offers the backup',
+    (tester) async {
+      final start = await tester.runAsync(() async {
+        final started = await startNeutralCommunityForeground(
+          communityPath: communityPath,
+          scopeRoot: scopeRoot,
+        );
+        await started.cloud.failed(statusCode: 503);
+        await started.cloud.failed(statusCode: 429, retryAfterSeconds: 120);
+        return started;
+      });
+      addTearDown(start!.cleanup);
+      expect(
+        await tester.runAsync(
+          () => hasCommunityStoreSharedHistory(communityPath),
+        ),
+        isFalse,
+      );
+
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(),
+        nativeAppKey: 'test-key',
+      );
+      var nonceCalls = 0;
+      SetupScreen.standaloneLoginOverride = (u, p) async {};
+      SetupScreen.restoreClientOverride = () =>
+          countingClient(() => nonceCalls++);
+      final carried = PendingStandaloneCredentials();
+      AppMode? selected;
+      await tester.binding.setSurfaceSize(const Size(900, 2400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await tester.pumpWidget(
+        app(
+          owner: owner,
+          carried: carried,
+          onModeSelected: (mode) => selected = mode,
+        ),
+      );
+      await tester.pump();
+      await enterLogin(tester);
+      await settle(
+        tester,
+        () => find.text('카카오톡으로 로그인').evaluate().isNotEmpty,
+      );
+      await tester.tap(find.text('카카오톡으로 로그인'));
+      await settle(
+        tester,
+        () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+      );
+      await tester.tap(find.text('이 계정 연결하기'));
+      await settle(tester, () => selected == AppMode.standalone);
+      expect(selected, AppMode.standalone);
+      expect(nonceCalls, 1);
+      expect(carried.restoreNonce, 'server-nonce');
+      expect(carried.restoreEligible, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpWidget(
+        app(owner: owner, carried: carried, initialMode: AppMode.standalone),
+      );
+      await tester.pump();
+      await settle(
+        tester,
+        () => find.text('서버에 백업된 신고를 받아올까요?').evaluate().isNotEmpty,
+      );
+      expect(find.text('서버에 백업된 신고를 받아올까요?'), findsOneWidget);
+      await tester.tap(find.text('건너뛰기'));
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'a partial cloud_availability key from the real app start closes the '
+    'nonce gate without a request',
+    (tester) async {
+      final start = await tester.runAsync(
+        () => startNeutralCommunityForeground(
+          communityPath: communityPath,
+          scopeRoot: scopeRoot,
+        ),
+      );
+      addTearDown(start!.cleanup);
+      await tester.runAsync(
+        () => editCommunityDb(
+          communityPath,
+          (db) => db.insert('meta', {
+            'key': 'cloud_availability:0123456789abcdef',
+            'value': '2026-12-07T00:00:00.000Z',
+          }),
+        ),
+      );
+      expect(
+        await tester.runAsync(
+          () => hasCommunityStoreSharedHistory(communityPath),
+        ),
+        isTrue,
+      );
+
+      final lines = <String>[];
+      RuntimeDiagnostics.sink = lines.add;
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(),
+        nativeAppKey: 'test-key',
+      );
+      var nonceCalls = 0;
+      SetupScreen.standaloneLoginOverride = (u, p) async {};
+      SetupScreen.restoreClientOverride = () =>
+          countingClient(() => nonceCalls++);
+      final carried = PendingStandaloneCredentials();
+      AppMode? selected;
+      await tester.binding.setSurfaceSize(const Size(900, 2400));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      await driveFirstScreen(
+        tester,
+        owner: owner,
+        carried: carried,
+        onSelected: (mode) => selected = mode,
+      );
+      expect(selected, AppMode.standalone);
+      expect(nonceCalls, 0);
+      expect(carried.restoreNonce, isNull);
+      expect(
+        lines.any((line) => line.contains('restore_nonce_shared_history')),
+        isTrue,
+      );
     },
   );
 

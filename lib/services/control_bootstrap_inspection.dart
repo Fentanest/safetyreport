@@ -389,39 +389,43 @@ Future<BootstrapItem> _readCommunityDatasetExchange(DatabaseExecutor db) async {
 /// 있으면 absent, 빈 표면 absent, 모르는 이름은 malformed, 조회 실패는
 /// unreadable이다 (계약 4.3 sql.shared_leases).
 /// 부트스트랩 관찰과 중립 판정기가 함께 쓴다.
+BootstrapItem _classifySharedLeases(List<Map<String, Object?>> rows) {
+  if (rows.isEmpty) return _absent;
+  var shared = 0;
+  var personal = 0;
+  var unknown = false;
+  for (final r in rows) {
+    final name = r['name'];
+    if (name is! String) {
+      unknown = true;
+      continue;
+    }
+    if (name == 'auth_refresh') {
+      // The snapshot above validates owner and expiry together.
+      continue;
+    }
+    if (_isSharedLease(name)) {
+      shared++;
+    } else if (_isPersonalLease(name)) {
+      personal++;
+    } else {
+      unknown = true;
+    }
+  }
+  if (unknown) return _malformed;
+  if (shared > 0) {
+    return BootstrapItem(BootstrapItemState.present, {
+      'shared': shared,
+      'personal': personal,
+    });
+  }
+  return _absent;
+}
+
 Future<BootstrapItem> _readSharedLeases(DatabaseExecutor db) async {
   try {
     final rows = await db.query('leases', columns: ['name']);
-    if (rows.isEmpty) return _absent;
-    var shared = 0;
-    var personal = 0;
-    var unknown = false;
-    for (final r in rows) {
-      final name = r['name'];
-      if (name is! String) {
-        unknown = true;
-        continue;
-      }
-      if (name == 'auth_refresh') {
-        // The snapshot above validates owner and expiry together.
-        continue;
-      }
-      if (_isSharedLease(name)) {
-        shared++;
-      } else if (_isPersonalLease(name)) {
-        personal++;
-      } else {
-        unknown = true;
-      }
-    }
-    if (unknown) return _malformed;
-    if (shared > 0) {
-      return BootstrapItem(BootstrapItemState.present, {
-        'shared': shared,
-        'personal': personal,
-      });
-    }
-    return _absent;
+    return _classifySharedLeases(rows);
   } catch (_) {
     return _unreadable;
   }
@@ -1899,6 +1903,31 @@ const _requiredNeutralMetaKeys = {
 /// 공유 이력이다(계약 CREATION-SCOPE §3·§4).
 const _neutralCreationReceiptPhases = {'PREPARED', 'SQL_PREPARED', 'PUBLISHED'};
 
+/// `cloud_availability:<ns>` 서버 대기 3키가 namespace마다 완전하고 형식에
+/// 맞는지 판정한다. 하나라도 빠지거나 값이 틀리면 false(fail-closed)다.
+bool _hasOnlyValidCloudAvailabilityWaits(Map<String, String> cloudMeta) {
+  final byNamespace = <String, Set<String?>>{};
+  for (final entry in cloudMeta.entries) {
+    final parsed = parseCloudAvailabilityMetaKey(entry.key);
+    if (parsed == null) return false;
+    if (!isValidCloudAvailabilityMetaValue(entry.key, entry.value)) {
+      return false;
+    }
+    byNamespace
+        .putIfAbsent(parsed.namespace, () => <String?>{})
+        .add(parsed.suffix);
+  }
+  for (final suffixes in byNamespace.values) {
+    if (suffixes.length != 3 ||
+        !suffixes.contains(null) ||
+        !suffixes.contains('failures') ||
+        !suffixes.contains('server_wait_v1')) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// 한 읽기 전용 snapshot 안에서 [tx]의 community DB가 중립인지 판정한다.
 /// 공유 흔적·형식 위반이 하나라도 있으면 true(fail-closed)를 돌려준다.
 Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
@@ -1929,13 +1958,22 @@ Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
 
   final leases = await readLegacyProducerLeases(tx);
   if (leases == null) return true;
+  final nonCloudLeases = <Map<String, Object?>>[];
   for (final row in leases) {
     final name = row['name'];
+    // 서버 대기 확인 잠금은 일시 운영 상태다. 형식이 맞는 probe 행만 중립으로
+    // 허용하고, 형식이 깨졌으면 fail-closed다.
+    if (name is String && isCloudAvailabilityProbeLeaseName(name)) {
+      if (!isValidCloudAvailabilityProbeLease(row)) return true;
+      continue;
+    }
     // auth_refresh는 공유 회복 기록이다. 개인 lease(personal_sync·rebuild)만
     // 중립으로 허용하고, 그 밖의 이름·비문자열은 전부 fail-closed다.
     if (name is! String || !_isPersonalLease(name)) return true;
+    nonCloudLeases.add(row);
   }
-  if ((await _readSharedLeases(tx)).state != BootstrapItemState.absent) {
+  if (_classifySharedLeases(nonCloudLeases).state !=
+      BootstrapItemState.absent) {
     return true;
   }
   if ((await _readMetaAccess(tx)).state != BootstrapItemState.absent) {
@@ -1948,13 +1986,21 @@ Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
 
   final rows = await tx.query('meta', columns: ['key', 'value']);
   final meta = <String, Object?>{};
+  final cloudMeta = <String, String>{};
   for (final row in rows) {
     final key = row['key'];
     final value = row['value'];
     if (key is! String || value is! String) return true;
-    if (!_neutralCommunityMetaKeys.contains(key)) return true;
-    meta[key] = value;
+    if (_neutralCommunityMetaKeys.contains(key)) {
+      meta[key] = value;
+    } else if (parseCloudAvailabilityMetaKey(key) != null) {
+      cloudMeta[key] = value;
+    } else {
+      return true;
+    }
   }
+  // 429/503 서버 대기 3키는 namespace마다 완전한 묶음이어야만 일시 운영 상태다.
+  if (!_hasOnlyValidCloudAvailabilityWaits(cloudMeta)) return true;
 
   for (final required in _requiredNeutralMetaKeys) {
     if (!meta.containsKey(required)) return true;
@@ -1992,7 +2038,7 @@ Future<bool> _snapshotHasSharedHistory(DatabaseExecutor tx) async {
   final producer = await readLegacyProducerRows(
     tx,
     meta: meta,
-    leases: leases,
+    leases: nonCloudLeases,
     tables: tables,
     knownMeta: (key) =>
         _knownCommunityMetaKeys.contains(key) ||
