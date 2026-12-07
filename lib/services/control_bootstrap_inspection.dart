@@ -29,8 +29,7 @@ import 'app_storage_scope.dart';
 import '../community/community_store.dart';
 import '../community/campaign/control/control_recovery_types.dart';
 import '../community/campaign/control/legacy_producer_inventory.dart';
-import '../community/sharing/first_share_confirmation.dart'
-    show firstShareConfirmationKey;
+import '../community/sharing/first_share_confirmation.dart' show firstShareConfirmationKey;
 import '../community/creation_scope_record.dart';
 import '../community/installation_identity_port.dart';
 import 'community_auth_service.dart';
@@ -311,7 +310,10 @@ Future<BootstrapItem> _readMetaAccess(DatabaseExecutor db) async {
     await one('revoke_pending', positive: (_) => true, neutral: (_) => false),
   );
   for (final key in ['work_generation', 'source_generation']) {
-    note(key, await one(key, positive: advancedGeneration, neutral: isZero));
+    note(
+      key,
+      await one(key, positive: advancedGeneration, neutral: isZero),
+    );
   }
   note(
     'sharing_capture_origin_v1',
@@ -1138,7 +1140,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           // neutral(absent)이다. 0을 present로 뭉개지 않는다.
           preparationCount = rows.isEmpty
               ? _absent
-              : BootstrapItem(BootstrapItemState.present, rows.length);
+              : BootstrapItem(
+                  BootstrapItemState.present,
+                  rows.length,
+                );
         } else {
           preparationCount = _absent;
         }
@@ -1218,7 +1223,10 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           if (raw is! String || raw.isEmpty) return _malformed;
           final receipt = CommunityCreationReceipt.parse(raw);
           if (receipt == null) return _malformed;
-          return BootstrapItem(BootstrapItemState.present, receipt.toValues());
+          return BootstrapItem(
+            BootstrapItemState.present,
+            receipt.toValues(),
+          );
         } catch (_) {
           return _unreadable;
         }
@@ -1250,12 +1258,14 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
           final parsed = PublicationJournal.parse(raw);
           // binding: journal이 가리키는 target·stage는 고정 namespace여야
           // 한다. 다르면 이 journal이 이 파일의 것이 아니다.
-          if (parsed.target != communityPath || parsed.stage != stagePath) {
+          if (parsed.target != communityPath ||
+              parsed.stage != stagePath) {
             journalItem = _malformed;
           } else {
-            journalItem = BootstrapItem(BootstrapItemState.present, {
-              'phase': parsed.phase.name,
-            });
+            journalItem = BootstrapItem(
+              BootstrapItemState.present,
+              {'phase': parsed.phase.name},
+            );
           }
         } on PublicationJournalCorrupt {
           journalItem = _malformed;
@@ -1274,7 +1284,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       BootstrapItem recordItem;
       Map<String, Object?>? recordBindings;
       try {
-        final canonical = await CreationScopeRecord.canonicalize(communityPath);
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
         final recordFile = await CreationScopeRecord.fileFor(
           canonical,
           scopeRoot: scopeRoot,
@@ -1285,9 +1296,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
         if (!await recordFile.exists()) {
           recordItem = _absent;
         } else {
-          final decoded = CreationScopeRecord.decode(
-            await recordFile.readAsString(),
-          );
+          final decoded =
+              CreationScopeRecord.decode(await recordFile.readAsString());
           if (decoded == null) {
             recordItem = _malformed;
           } else {
@@ -1339,7 +1349,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // v2 receipt의 설치 ID 쌍방 대조 (F1). 둘 다 알려져 있고 현재 ID와
       // 다르면 Fresh0이다. 판독 불가면 triple 판정에 맡긴다.
       var installPairOk = true;
-      final receiptValues = (receiptPart.value as Map<String, Object?>?) ?? {};
+      final receiptValues =
+          (receiptPart.value as Map<String, Object?>?) ?? {};
       final receiptInstallId = receiptValues['installationId'];
       final recordInstallId = recordBindings?['installationId'];
       if ((receiptInstallId is String && receiptInstallId.isNotEmpty) ||
@@ -1374,10 +1385,11 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // v2만 돌아온 복원(A)·불일치 바인딩은 새 생성 승인이 아니다(malformed).
       // record 읽기 실패(unreadable)는 판독 미완이므로 triple 판정을 따른다.
       final receiptIsV2 = receiptValues.containsKey('creationOperationId');
-      if (receiptIsV2 && recordItem.state != BootstrapItemState.unreadable) {
-        final canonical = await CreationScopeRecord.canonicalize(communityPath);
-        final matched =
-            recordItem.state == BootstrapItemState.present &&
+      if (receiptIsV2 &&
+          recordItem.state != BootstrapItemState.unreadable) {
+        final canonical =
+            await CreationScopeRecord.canonicalize(communityPath);
+        final matched = recordItem.state == BootstrapItemState.present &&
             recordBindings != null &&
             recordBindings['creationOperationId'] ==
                 receiptValues['creationOperationId'] &&
@@ -1390,7 +1402,8 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
       // 세 행은 같은 snapshot의 보수적 중복 집계다(독립 저장소가 아니다).
       if (combined.state == BootstrapItemState.present &&
           receiptPart.state == BootstrapItemState.present) {
-        final receiptValue = (receiptPart.value as Map<String, Object?>?) ?? {};
+        final receiptValue =
+            (receiptPart.value as Map<String, Object?>?) ?? {};
         creationReceipt = BootstrapItem(BootstrapItemState.present, {
           ...receiptValue,
           'inventory': combined.value,
@@ -1666,9 +1679,7 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
 
     secureSession = singleSecure(CommunityAuthService.sessionKey);
     securePendingLogin = singleSecure(AppPrefsKeys.communityPendingLogin);
-    secureConsumedCallback = singleSecure(
-      AppPrefsKeys.communityConsumedCallback,
-    );
+    secureConsumedCallback = singleSecure(AppPrefsKeys.communityConsumedCallback);
     // 'community_connection_v1' (CommunityGate.connectionStorageKey).
     // gate 파일은 import하지 않는다(계약 고정 문자열, 무거운 의존 방지).
     secureConnection = singleSecure('community_connection_v1');
@@ -1761,16 +1772,14 @@ Future<OwnerBootstrapInspection> inspectControlBootstrapSources({
   }
 
   final writers = producerInventory.writers;
-  final writerState = BootstrapItemState.values.byName(
-    combineLegacyReads([
-      writers.journal,
-      writers.receipt,
-      writers.access,
-      writers.recovery,
-      writers.pending,
-      writers.neutral,
-    ]).name,
-  );
+  final writerState = BootstrapItemState.values.byName(combineLegacyReads([
+    writers.journal,
+    writers.receipt,
+    writers.access,
+    writers.recovery,
+    writers.pending,
+    writers.neutral,
+  ]).name);
   if (communityCatalogOk) {
     metaAccess = _withWriterEvidence(metaAccess, BootstrapItem(writerState));
   }
