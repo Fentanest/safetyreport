@@ -697,7 +697,8 @@ prefs keep transferring as today (no contract change).
   without receipt is never the C row of T2(b). Such input stays on the D244/D246/D228/§5 rows. Only
   positive transfer evidence routes to T. Same-phone users without any v2.7.5 control family (e.g.
   API<28, or no plugin) route to T; this is accepted (no shared state was possible for them).
-- T5 Server restore (D243, D245, D545, D547) — `contracts/community-restore-v1/` only.
+- T5 Server restore (D243, originally the NEXT release (D245), now implemented via
+  `contracts/community-restore-v1/` with D545, D547) — `contracts/community-restore-v1/` only.
   A server restore never creates, opens, writes or rotates the shared family: `community.db`
   stays absent on a first-install restore (`exists == false`, zero shared writes). Restored
   rows are personal DB rows only (`standalone_reports.db` schema 19) and include every
