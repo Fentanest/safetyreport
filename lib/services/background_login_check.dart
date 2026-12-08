@@ -335,21 +335,22 @@ Future<bool> _scheduleUploadContention(
   UploadLeaseScope? scope,
 }) async {
   final checkedAt = now ?? DateTime.now();
-  // Reading the lease here is observation only: a store hiccup must not change
-  // the retry delay computed below.
-  ActiveUploadLease? live;
-  try {
-    live = await activeUploadLeaseInfo(store, checkedAt);
-  } catch (_) {
-    live = null;
-  }
+  // The caller already knows the live lease (it just hit it): do not read the
+  // row again. Only the leaseless contention path has to look it up, and a
+  // storage failure there must stay visible, not be swallowed.
+  final live = until == null
+      ? await activeUploadLeaseInfo(store, checkedAt)
+      : null;
   final liveUntil = until ?? live?.until;
+  final leaseScope = until == null
+      ? live?.scope
+      : (scope ?? UploadLeaseScope.unknown);
   final remaining = liveUntil?.difference(checkedAt).inMilliseconds;
   RuntimeDiagnostics.uploadStall(
     UploadStallPhase.preflight,
     code: 'busy_other_run',
     leaseRemainingMs: remaining != null && remaining >= 0 ? remaining : null,
-    leaseScope: scope ?? live?.scope,
+    leaseScope: leaseScope,
     wakeSource: UploadWakeSource.workManager,
   );
   return scheduleCloudRecovery(

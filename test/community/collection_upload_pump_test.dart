@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
@@ -438,6 +439,196 @@ void main() {
           );
           expect(independent, 1, reason: 'only the startup attempt is independent');
           expect(permits, hasLength(3));
+        }, sharing: f.sharing),
+        null,
+        openStore: () async => f.store,
+      );
+    },
+  );
+
+  test(
+    'requestWakeAt moving an armed busy retry keeps its live permit',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+      final permits = <SyncSqlParticipation?>[];
+      CommunityUploadHooks.prepareCollectionUploadPump = () async {
+        if (controller.isStarted) return;
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: f.sharing,
+          prepareSharing: () async =>
+              const ManifestResult(ManifestStatus.busyUploadLease),
+          buildParticipating: (permit) async {
+            permits.add(permit);
+            return _Probe(() async {});
+          },
+        );
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+      };
+      CommunityUploadHooks.wakeUpload = (_) =>
+          throw StateError('legacy fallback forbidden');
+
+      await SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          await controller.idle();
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await controller.idle();
+          final armed = permits.where((permit) => permit != null).toList();
+          expect(armed, hasLength(1));
+          final due = controller.scheduledAt;
+          expect(due, isNotNull);
+
+          // A durable job moves the retry earlier while the permit waits on it.
+          controller.requestWakeAt(due!.subtract(const Duration(seconds: 1)));
+          final moved = timers.last;
+          expect(moved.isActive, isTrue);
+          moved.fire();
+          await controller.idle();
+
+          final after = permits.where((permit) => permit != null).toList();
+          expect(
+            after.map((permit) => permit!.diagnosticSequence).toList(),
+            hasLength(2),
+            reason: 'the earlier wake must still carry the live permit',
+          );
+          expect(
+            after[1]!.diagnosticSequence,
+            after[0]!.diagnosticSequence,
+          );
+          expect(after[1]!.isLive, isTrue);
+        }, sharing: f.sharing),
+        null,
+        openStore: () async => f.store,
+      );
+    },
+  );
+
+  test(
+    'a newer collector permit replaces the armed one and is the one consumed',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.resetParticipationForTest();
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      final permits = <SyncSqlParticipation?>[];
+      CommunityUploadHooks.prepareCollectionUploadPump = () async {
+        if (controller.isStarted) return;
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: f.sharing,
+          prepareSharing: () async =>
+              const ManifestResult(ManifestStatus.busyUploadLease),
+          buildParticipating: (permit) async {
+            permits.add(permit);
+            return _Probe(() async {});
+          },
+        );
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+      };
+      CommunityUploadHooks.wakeUpload = (_) =>
+          throw StateError('legacy fallback forbidden');
+
+      await SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          await controller.idle();
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await controller.idle();
+          final armed = permits.singleWhere(
+            (permit) => permit != null,
+          )!;
+          expect(controller.scheduledAt, isNotNull);
+
+          // A second, distinct live permit arrives while the first waits on the
+          // timer. The old one is dropped, never queued next to the new one.
+          final newer = SyncOperationAdmission.issueSqlParticipation();
+          expect(newer, isNotNull);
+          expect(
+            newer!.diagnosticSequence,
+            isNot(armed.diagnosticSequence),
+          );
+          controller.wakeWithParticipation('manual', participation: newer);
+          await controller.idle();
+
+          final newerBuilds = permits
+              .where(
+                (permit) =>
+                    permit?.diagnosticSequence == newer.diagnosticSequence,
+              )
+              .toList();
+          expect(newerBuilds, hasLength(1));
+
+          final records = lines
+              .map(
+                (line) =>
+                    jsonDecode(line.substring('SR_U2 '.length)) as Map,
+              )
+              .where((row) => row['event'] == 'participation')
+              .where(
+                (row) => row['permit'] == armed.diagnosticSequence,
+              )
+              .toList();
+          expect(
+            records.where(
+              (row) =>
+                  row['stage'] == 'discarded' && row['reason'] == 'replaced',
+            ),
+            hasLength(1),
+            reason: 'the replaced permit is discarded, not carried',
+          );
+
+          // The timer now holds the newer permit: firing it consumes the newer
+          // one, so the replaced permit never runs again.
+          timers.last.fire();
+          await controller.idle();
+          expect(
+            permits
+                .where(
+                  (permit) =>
+                      permit?.diagnosticSequence == newer.diagnosticSequence,
+                )
+                .length,
+            2,
+          );
+          expect(
+            permits
+                .where(
+                  (permit) =>
+                      permit?.diagnosticSequence ==
+                      armed.diagnosticSequence,
+                )
+                .length,
+            1,
+            reason: 'the replaced permit is never handed to a later attempt',
+          );
         }, sharing: f.sharing),
         null,
         openStore: () async => f.store,

@@ -200,6 +200,10 @@ class CommunityUploadController {
                     ? UploadWakeSource.manual
                     : UploadWakeSource.other));
       _pendingFreezeGapMs = freezeGapMs;
+    } else if (freezeGapMs != null && _pendingFreezeGapMs == null) {
+      // A same-rank wake does not replace the trigger, but the first observed
+      // freeze gap still describes the wait that is about to run.
+      _pendingFreezeGapMs = freezeGapMs;
     }
     final active = _activeProgress;
     if (active != null) {
@@ -531,7 +535,12 @@ class CommunityUploadController {
     }
   }
 
-  void _clearTimer() {
+  /// Cancel the single timer. A permit that was waiting on it is not lost:
+  /// by default a live permit becomes the next attempt's queued participation
+  /// (or is discarded as replaced when a newer permit is already queued). A
+  /// run-ending rejection passes [discardReason] so the permit is dropped
+  /// instead of being carried into work the gate refused.
+  void _clearTimer({ParticipationEndReason? discardReason}) {
     final armed = _armedParticipation;
     _armedParticipation = null;
     final wasScheduled = scheduledAt != null;
@@ -539,18 +548,20 @@ class CommunityUploadController {
     _timer = null;
     scheduledAt = null;
     if (wasScheduled) _stateChanges.value++;
-    if (armed != null) _retireArmed(armed);
-  }
-
-  /// Preserve a permit that was waiting on a cancelled timer. A live permit
-  /// becomes the next attempt's queued participation, an ended one is recorded
-  /// as owner-ended, and a permit replaced by a newer queue is discarded.
-  void _retireArmed(SyncSqlParticipation armed) {
+    if (armed == null) return;
     if (!armed.isLive) {
       RuntimeDiagnostics.participation(
         ParticipationStage.ended,
         permit: armed.diagnosticSequence,
         reason: ParticipationEndReason.ownerEnded,
+      );
+      return;
+    }
+    if (discardReason != null) {
+      RuntimeDiagnostics.participation(
+        ParticipationStage.discarded,
+        permit: armed.diagnosticSequence,
+        reason: discardReason,
       );
       return;
     }
@@ -585,7 +596,30 @@ class CommunityUploadController {
   }) {
     final previous = _armedParticipation;
     _timer?.cancel();
-    _armedParticipation = participation;
+    // A timer can only hold one permit. When this arm has no permit of its own
+    // (requestWakeAt moving the due earlier) a live previous permit stays with
+    // the new timer. When this arm brings a different permit, the previous one
+    // is dropped here and never queued alongside the new one.
+    var armed = participation;
+    if (previous != null &&
+        previous.diagnosticSequence != participation?.diagnosticSequence) {
+      if (!previous.isLive) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.ended,
+          permit: previous.diagnosticSequence,
+          reason: ParticipationEndReason.ownerEnded,
+        );
+      } else if (participation == null) {
+        armed = previous;
+      } else {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.discarded,
+          permit: previous.diagnosticSequence,
+          reason: ParticipationEndReason.replaced,
+        );
+      }
+    }
+    _armedParticipation = armed;
     scheduledAt = due;
     _timer = _makeTimer(delay, () {
       _timer = null;
@@ -594,17 +628,13 @@ class CommunityUploadController {
       final gap = _now().difference(due).inMilliseconds;
       wakeWithParticipation(
         trigger,
-        participation: participation,
+        participation: armed,
         source: UploadWakeSource.timer,
         freezeGapMs: gap < 0 ? 0 : gap,
       );
       _stateChanges.value++;
     });
     _stateChanges.value++;
-    if (previous != null &&
-        previous.diagnosticSequence != participation?.diagnosticSequence) {
-      _retireArmed(previous);
-    }
   }
 
   Future<void> _schedule(
@@ -618,7 +648,7 @@ class CommunityUploadController {
     final advanced = result?.madeV3Progress == true;
     if (advanced) _pastDueStreak = 0;
     if (_rejectsRun(result)) {
-      _clearTimer();
+      _clearTimer(discardReason: ParticipationEndReason.gateDenied);
       _pastDueStreak = 0;
       return;
     }
@@ -651,7 +681,7 @@ class CommunityUploadController {
         if (decision == SharingServerDecision.unknown) {
           _scheduleGateRetry(participation);
         } else {
-          _clearTimer();
+          _clearTimer(discardReason: ParticipationEndReason.gateDenied);
           _pastDueStreak = 0;
         }
         return;
