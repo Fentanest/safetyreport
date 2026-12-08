@@ -339,7 +339,10 @@ class ServerRestoreService {
     if (!_sameFingerprint(baseline, after)) {
       throw const ServerRestoreFailure(ServerRestoreErrorKind.concurrentWrite);
     }
-    final personalOnly = !await _exists(await _communityDbPath());
+    // 공유 이력이 없는 중립(빈) `community.db` 는 공유 경로로 열지 않는다.
+    // 파일이 있는지만 보면 로그인 전 `main()` 이 만든 중립 파일도 공유로 오인해
+    // 회전 기록을 남긴다. fresh·publishPersonalOnly 와 같은 판정기를 쓴다.
+    final personalOnly = !await _hasSharedStoreHistory(await _communityDbPath());
     // D547: 「통째로 덮어쓰기」는 공유 연동 여부와 관계없이 직전 개인 DB 사본을 남긴다.
     // F4: 사본은 교환이 성공한 뒤에만 정식 되돌리기 칸에 들어간다(LocalDbService).
     return LocalDbService.commitServerRestoreOverwrite(

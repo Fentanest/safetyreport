@@ -195,6 +195,45 @@ void main() {
     );
   });
 
+  test('restore failure wording separates the first run from settings', () {
+    // 첫 실행(기본)은 「건너뛰고 안전신문고에서 다시 불러올 수 있어요.」를 유지한다.
+    expect(
+      restoreFailureMessage(ServerRestoreErrorKind.serviceUnavailable),
+      '지금은 서버에서 받아올 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+    );
+    expect(
+      restoreFailureMessage(
+        ServerRestoreErrorKind.serviceUnavailable,
+        isFresh: true,
+      ),
+      '지금은 서버에서 받아올 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+    );
+    expect(
+      restoreFailureMessage(ServerRestoreErrorKind.notConfigured),
+      '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+    );
+    expect(
+      restoreFailureMessage(ServerRestoreErrorKind.notConfigured, isFresh: true),
+      '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+    );
+
+    // 설정 경로는 첫 실행 안내(건너뛰기·다시 불러오기)를 쓰지 않는다.
+    final unavailable = restoreFailureMessage(
+      ServerRestoreErrorKind.serviceUnavailable,
+      isFresh: false,
+    );
+    expect(unavailable, '지금은 서버 백업을 받아올 수 없어요. 잠시 뒤 다시 시도해 주세요.');
+    expect(unavailable, isNot(contains('건너뛰고')));
+
+    final notConfigured = restoreFailureMessage(
+      ServerRestoreErrorKind.notConfigured,
+      isFresh: false,
+    );
+    expect(notConfigured, '지금은 서버 복원을 쓸 수 없어요.');
+    expect(notConfigured, isNot(contains('건너뛰고')));
+    expect(notConfigured, isNot(contains('PC')));
+  });
+
   test('the unsent count failure has a plain warning without PC wording', () {
     final message = restoreFailureMessage(
       ServerRestoreErrorKind.unsentCountUnavailable,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
 import 'package:safetyreport/community/v3/client.dart';
@@ -13,6 +14,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 
 import 'fixed_random.dart';
 
@@ -346,5 +348,139 @@ void main() {
       expect(await avail.consecutiveFailures(), expected, reason: '$status');
       clock = clock.add(const Duration(seconds: 5000));
     }
+  });
+
+  /// RuntimeDiagnostics lines captured for one test.
+  final diagnostics = <String>[];
+  setUp(() {
+    diagnostics.clear();
+    final previous = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = diagnostics.add;
+    addTearDown(() => RuntimeDiagnostics.sink = previous);
+  });
+
+  List<Map<String, dynamic>> records() => [
+    for (final line in diagnostics)
+      jsonDecode(line.substring(line.indexOf('{'))) as Map<String, dynamic>,
+  ];
+
+  int count(String event, {String? reason, String? stage}) => records()
+      .where(
+        (r) =>
+            r['event'] == event &&
+            (reason == null || r['reason'] == reason) &&
+            (stage == null || r['stage'] == stage),
+      )
+      .length;
+
+  test(
+    'HTTP 200 뒤 local DB 기록 실패는 net/timeout이 아니라 localDb 저장 오류로 남는다',
+    () async {
+      var clock = DateTime.utc(2026, 12, 8, 12);
+      final avail = CloudAvailability(
+        store,
+        _url,
+        now: () => clock,
+        random: const FixedRandom(),
+      );
+      final request = http.Request(
+        'POST',
+        Uri.parse('$_url/functions/v1/community-ingest-v3/attestation/session'),
+      );
+      // A stored deadline that has just expired makes admit() take a probe and
+      // keeps `pass.at`, so a 200 response goes through the meta-clearing write.
+      await avail.failed(statusCode: 503);
+      clock = clock.add(const Duration(seconds: 301));
+      final pass = await avail.admit(request);
+      expect(pass.refusal, isNull);
+      expect(pass.probe, isTrue);
+      expect(pass.at, isNotNull);
+
+      final localDbError = StateError('injected community.db write failure');
+      var writes = 0;
+      Future<T> inject<T>(Future<T> Function(Transaction tx) body) {
+        writes++;
+        // First write is the response observation; the second is the probe
+        // lease release in `finally`, which must keep working.
+        if (writes == 1) return Future<T>.error(localDbError);
+        return store.transaction(body);
+      }
+
+      await expectLater(
+        CloudAvailability.withWriteExecutor(
+          inject,
+          () => avail.complete(
+            pass,
+            request,
+            () async => http.StreamedResponse(
+              Stream.value(utf8.encode('{}')),
+              200,
+              request: request,
+            ),
+          ),
+        ),
+        throwsA(same(localDbError)),
+      );
+      expect(writes, 2);
+      expect(count('backgroundCheck', reason: 'net'), 0);
+      expect(count('backgroundCheck', reason: 'timeout'), 0);
+      expect(count('localDb', stage: 'error'), 1);
+    },
+  );
+
+  test('HTTP 송신 실패는 여전히 backgroundCheck net이고 localDb는 남기지 않는다', () async {
+    final avail = CloudAvailability(
+      store,
+      _url,
+      now: () => DateTime.utc(2026, 12, 8, 12),
+      random: const FixedRandom(),
+    );
+    final request = http.Request(
+      'POST',
+      Uri.parse('$_url/functions/v1/community-ingest-v3/attestation/session'),
+    );
+    final pass = await avail.admit(request);
+    expect(pass.probe, isFalse);
+    final sendError = http.ClientException(
+      'injected send failure',
+      request.url,
+    );
+    await expectLater(
+      avail.complete(pass, request, () async => throw sendError),
+      throwsA(same(sendError)),
+    );
+    expect(count('backgroundCheck', reason: 'net'), 1);
+    expect(count('backgroundCheck', reason: 'timeout'), 0);
+    expect(count('localDb', stage: 'error'), 0);
+  });
+
+  test('HTTP 본문 읽기 timeout은 backgroundCheck timeout이고 localDb는 남기지 않는다', () async {
+    final avail = CloudAvailability(
+      store,
+      _url,
+      now: () => DateTime.utc(2026, 12, 8, 12),
+      random: const FixedRandom(),
+    );
+    final request = http.Request(
+      'POST',
+      Uri.parse('$_url/functions/v1/community-ingest-v3/attestation/session'),
+    );
+    final pass = await avail.admit(request);
+    final timeout = TimeoutException('injected body timeout');
+    await expectLater(
+      avail.complete(
+        pass,
+        request,
+        () async => http.StreamedResponse(
+          Stream<List<int>>.error(timeout),
+          200,
+          request: request,
+        ),
+      ),
+      throwsA(same(timeout)),
+    );
+    expect(count('backgroundCheck', reason: 'timeout'), 1);
+    expect(count('backgroundCheck', reason: 'net'), 0);
+    expect(count('localDb', stage: 'error'), 0);
   });
 }

@@ -176,6 +176,47 @@ String newUuidV4([Random? random]) {
   return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-${h.substring(16, 20)}-${h.substring(20)}';
 }
 
+/// The database opened, but migration/initialization failed and the rollback
+/// `close()` failed too. Keeps the original open failure and its stack (first)
+/// and the close failure and its stack (second) so a cleanup failure cannot
+/// hide why the store could not be opened.
+class CommunityStoreOpenFailure implements Exception {
+  CommunityStoreOpenFailure({
+    required this.error,
+    required this.stackTrace,
+    required this.closeError,
+    required this.closeStackTrace,
+    required this.dbStillOpen,
+  });
+
+  /// The first failure (migration or initialization) that started the rollback.
+  final Object error;
+  final StackTrace stackTrace;
+
+  /// The failure of the rollback `close()`.
+  final Object closeError;
+  final StackTrace closeStackTrace;
+
+  /// Whether the database was still open when the rollback close failed.
+  final bool dbStillOpen;
+
+  /// The open failure first, the close failure second.
+  List<Object> get errors => List.unmodifiable([error, closeError]);
+
+  @override
+  String toString() {
+    final b = StringBuffer(
+      'CommunityStoreOpenFailure: open failed ($error) and rollback close '
+      'failed ($closeError)',
+    );
+    if (dbStillOpen) b.write('; database still open');
+    b
+      ..write('\n[open error] $error\n$stackTrace')
+      ..write('\n[close error] $closeError\n$closeStackTrace');
+    return b.toString();
+  }
+}
+
 class CommunityStore {
   CommunityStore._(
     this.db,
@@ -389,8 +430,24 @@ class CommunityStore {
           creationScopeRoot: scopeRoot,
           openedFileIdentity: identity,
         );
-      } catch (_) {
-        await db.close();
+      } catch (error, stack) {
+        // A failed rollback close used to replace the original migration
+        // failure. Keep both, and keep the open failure's stack as the main
+        // one, until the caller can report the live database.
+        try {
+          await db.close();
+        } catch (closeError, closeStack) {
+          Error.throwWithStackTrace(
+            CommunityStoreOpenFailure(
+              error: error,
+              stackTrace: stack,
+              closeError: closeError,
+              closeStackTrace: closeStack,
+              dbStillOpen: db.isOpen,
+            ),
+            stack,
+          );
+        }
         rethrow;
       }
     });

@@ -209,12 +209,14 @@ void main() {
     RuntimeDiagnostics.sink = logs.add;
     restoreRunOverride = null;
     restoreRunOverridePhase = null;
+    restoreClientOverride = null;
     await LocalDbService.closeDb();
   });
 
   tearDown(() async {
     restoreRunOverride = null;
     restoreRunOverridePhase = null;
+    restoreClientOverride = null;
     bridge?.uninstall();
     bridge = null;
     DatabaseStorage.debugNativeBridge = false;
@@ -595,6 +597,77 @@ void main() {
       expect(record, isNotNull);
       expect(record!['v'], 1);
       expect(record['error'], 'storage_busy');
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'runExistingPhoneRestore shows the settings wording for a server 503',
+    (tester) async {
+      // 설정 경로(기존 폰 복원)는 첫 실행 제안의 「건너뛰고 …」 안내를 쓰지 않는다.
+      restoreRunOverride = () async => throw const ServerRestoreFailure(
+        ServerRestoreErrorKind.serviceUnavailable,
+      );
+      restoreRunOverridePhase = ServerRestoreMode.fillMissing;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => runExistingPhoneRestore(context),
+                child: const Text('restore'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('restore'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('지금은 서버 백업을 받아올 수 없어요. 잠시 뒤 다시 시도해 주세요.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('건너뛰고'), findsNothing);
+      await tester.pump(const Duration(seconds: 5));
+    },
+  );
+
+  testWidgets(
+    'runExistingPhoneRestore nonce 503 shows the settings wording',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({'standaloneUsername': 'user1'});
+      restoreClientOverride = () => ServerRestoreClient(
+        origin: Uri.parse('https://example.test'),
+        client: MockClient(
+          (_) async =>
+              http.Response(jsonEncode({'error': 'service_unavailable'}), 503),
+        ),
+      );
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () => runExistingPhoneRestore(context),
+                child: const Text('restore'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('restore'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('없는 신고만 채우기 (추천)'), findsOneWidget);
+      await tester.tap(find.text('없는 신고만 채우기 (추천)'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(
+        find.text('지금은 서버 백업을 받아올 수 없어요. 잠시 뒤 다시 시도해 주세요.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('건너뛰고'), findsNothing);
       await tester.pump(const Duration(seconds: 5));
     },
   );
