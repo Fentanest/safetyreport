@@ -451,4 +451,49 @@ void main() {
     expect((other?['last_g1'] as Map?)?['member'], 'other-member');
     expect(await evidence(), isFalse);
   });
+
+  test('개인 DB를 열지 못해도 이력 없음·철회·정지는 false로 끝난다', () async {
+    // 개인 DB를 여는 호출 자체가 실패로 드러나게 한다. 이 세 경우에는 G1 비교가
+    // 없으므로 dbOwner를 부를 이유가 없다(미선택 폰·개인 DB 미초기화 환경).
+    Future<bool> evidence() => sharingConsentEvidence(
+      store: store,
+      dbOwner: () async => throw StateError('must not open personal db'),
+      sessionFingerprint: () async => null,
+    );
+
+    Future<void> seedContext(String fingerprint) => store.setContext({
+      'contributor_fingerprint': fingerprint,
+      'dataset_key': 'dataset-key',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+
+    // 이력 없음: 세션은 없고 문맥 행에 기여자 지문만 남은 폰.
+    await seedContext('fp-no-history');
+    expect(await ConsentHistory(store).latest('fp-no-history'), isNull);
+    expect(await evidence(), isFalse);
+
+    // 로컬 철회.
+    await seedContext('fp-db-revoked');
+    await ConsentHistory(store).event(
+      'fp-db-revoked',
+      'consent_required',
+      'local-revoke',
+      localRevoke: true,
+    );
+    expect((await ConsentHistory(store).latest('fp-db-revoked'))?['local_revoke'],
+        isTrue);
+    expect(await evidence(), isFalse);
+
+    // 서버 정지.
+    await seedContext('fp-db-suspended');
+    await ConsentHistory(store).event(
+      'fp-db-suspended',
+      'suspended',
+      'server-status',
+    );
+    expect((await ConsentHistory(store).latest('fp-db-suspended'))?['suspended'],
+        isTrue);
+    expect(await evidence(), isFalse);
+  });
 }

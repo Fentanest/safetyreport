@@ -137,17 +137,22 @@ Future<bool> sharingConsentEvidence({
       return false;
     }
   }
-  final owner = await dbOwner();
   final history = await ConsentHistory(store).latest(fingerprint);
   if (history == null) return false;
   if (history['local_revoke'] == true || history['suspended'] == true) {
     return false;
   }
   final lastG1 = history['last_g1'];
-  if (lastG1 is Map && owner != null && owner.isNotEmpty) {
-    // 현재 DB 주인으로 확인된 G1만 근거다. 다른 주인의 G1은 타 계정 기록이
-    // 새지 않도록 막는다.
-    return lastG1['member'] == owner;
+  if (lastG1 is Map) {
+    // DB 주인은 G1을 실제로 비교할 때만 읽는다. 개인 DB를 열지 못하는
+    // 환경(문맥 지문만 남은 폰)에서도 철회·정지 판정은 개인 DB 없이 끝난다.
+    // 읽기 실패는 기존처럼 그대로 전파한다(fail-closed).
+    final owner = await dbOwner();
+    if (owner != null && owner.isNotEmpty) {
+      // 현재 DB 주인으로 확인된 G1만 근거다. 다른 주인의 G1은 타 계정 기록이
+      // 새지 않도록 막는다.
+      return lastG1['member'] == owner;
+    }
   }
   if ((history['consent_state'] == 'active' ||
           history['consent_state'] == 'outdated') &&
