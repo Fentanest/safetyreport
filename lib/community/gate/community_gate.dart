@@ -1108,22 +1108,41 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   /// 상태는 없다). 서버 장애·판정 실패는 동의 없음으로 치지 않는다(여기 오지 않음).
   /// 저장 직후·기록 대기·명시적 동의 이력·철회 진행 중인 계정은 손대지 않는다
   /// (신규 동의 흐름·재시도 보호). 이번 실행에서 새로 로그인한 세션도 손대지 않는다.
-  Future<void> _releaseDormantSessionIfUnconsented(String? account) async {
+  ///
+  /// 실제로 정리했으면 true, 가드에 걸려 아무것도 지우지 않았으면 false.
+  /// 호출부는 true일 때만 `preserveUnshared`로 문맥을 닫아, 미공유 폰에 빈 비활성
+  /// `gate:consent_required` 문맥 행을 새로 만들지 않는다(재시작 교착 방지).
+  ///
+  /// 서버가 이번에 확정한 동의 상태([statusConsentState])가 'none'일 때만 온다.
+  /// 기존 기여자(동의문 갱신 outdated·철회 등)는 여기서 세션을 지우면 안 되므로,
+  /// 이전 이력([priorHistory])과 최신 이력 어느 하나라도 동의 흔적이 있으면
+  /// 정리하지 않는다.
+  Future<bool> _releaseDormantSessionIfUnconsented(
+    String? account, {
+    required String? statusConsentState,
+    Map<String, Object?>? priorHistory,
+  }) async {
     final currentStore = _storeSlot;
     try {
-      if (account == null || account.isEmpty) return;
-      if (_consentRecordLost) return;
+      // 심층 방어: "동의 없음" 확정이 아니면 절대 세션을 정리하지 않는다.
+      if (statusConsentState != 'none') return false;
+      if (account == null || account.isEmpty) return false;
+      if (_consentRecordLost) return false;
       final store = currentStore;
-      if (store == null) return;
-      if (await store.meta(_consentRecordPendingKey) != null) return;
-      final history = await ConsentHistory(store).latest(account);
-      if (history != null) {
-        if (history['accepted_explicitly'] == true) return;
-        if (history['consent_state'] == 'active' &&
-            history['grant_id'] != null) {
-          return;
-        }
-        if (history['local_revoke'] == true) return;
+      if (store == null) return false;
+      if (await store.meta(_consentRecordPendingKey) != null) return false;
+      // 사전 공유 문맥(기여자 지문·grant 등)이 남아 있으면 세션·표시만 지우면
+      // 문맥과 어긋난다. 그런 폰은 순수 미동의 묵은 세션이 아니므로 손대지 않는다.
+      if (_hasPriorSharingContext(await store.context())) return false;
+      final latest = await ConsentHistory(store).latest(account);
+      for (final history in [priorHistory, latest]) {
+        if (history == null) continue;
+        if (history['accepted_explicitly'] == true) return false;
+        if (history['consent_state'] == 'active') return false;
+        if (history['grant_id'] != null) return false;
+        if (history['last_g1'] != null) return false;
+        if (history['last_success_at'] != null) return false;
+        if (history['local_revoke'] == true) return false;
       }
       // 이번 실행에서 새로 로그인한 세션은 공유 설정 진행 중일 수 있어 손대지 않는다.
       // 시계 오차·같은 실행 내 로그인을 위해 5분 여유를 둔다(늦어도 다음 확인에 정리됨).
@@ -1133,12 +1152,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           : DateTime.tryParse(connectedAt);
       if (connected != null &&
           !connected.isBefore(_bornAt.subtract(const Duration(minutes: 5)))) {
-        return;
+        return false;
       }
       await _auth.disconnect();
       await _clearSharingSelectionMarks();
+      return true;
     } catch (_) {
       // 정리 실패는 다음 확인에 맡긴다. 개인 사용은 막지 않는다.
+      return false;
     }
   }
 
@@ -3322,18 +3343,27 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (!next.canEnter) {
         _localAllowed = false;
         _cancelSharingOnDenial(next.state);
+        var releasedDormant = false;
         if (next.state == 'consent_required') {
           _assertCurrent(authGen, checkedMode);
           await _clearWriterRegistrationBlock(authGen, checkedMode);
           try {
             await _prepareLocalUse(consentDenied: true);
           } catch (_) {}
-          // D216: 서버 확정 "동의 없음" + 로컬 흔적 없는 묵은 세션 → 정리.
-          await _releaseDormantSessionIfUnconsented(account);
+          // D216: 서버가 "동의 없음"을 확정했을 때만 묵은 미동의 세션을 정리한다.
+          // 동의 흔적이 있는 기존 기여자(outdated 등)는 여기서 세션을 지우지 않는다.
+          if (status.consentState == 'none') {
+            releasedDormant = await _releaseDormantSessionIfUnconsented(
+              account,
+              statusConsentState: status.consentState,
+              priorHistory: prior,
+            );
+          }
         }
         _apply(next);
         await _deactivate(
           'gate:${explicitAccessDenial(next.state) ? next.state : 'needs_foreground'}',
+          preserveUnshared: releasedDormant,
         );
         _checked = true;
         _notifyIfChanged();
@@ -4102,7 +4132,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  Future<void> _deactivate(String reason, {bool consentEnded = false}) async {
+  Future<void> _deactivate(
+    String reason, {
+    bool consentEnded = false,
+    bool preserveUnshared = false,
+  }) async {
     final currentStore = _storeSlot;
     final generation = _authGen;
     final mode = appMode;
@@ -4159,6 +4193,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           await SharedPreferences.getInstance(),
         ).reject(
           deny,
+          preserveUnshared: preserveUnshared,
           stillCurrent: () =>
               !_disposed && generation == _authGen && mode == appMode,
         );
@@ -4221,7 +4256,11 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
             return;
           }
         }
-        await currentStore.deactivateContext(reason, executor: tx);
+        await currentStore.deactivateContext(
+          reason,
+          executor: tx,
+          preserveUnshared: preserveUnshared,
+        );
       });
     } catch (_) {}
     if (consentEnded) {

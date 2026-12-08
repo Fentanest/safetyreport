@@ -276,7 +276,11 @@ void main() {
     auth.setPhase(CommunityAccountPhase.connected);
     auth.connectedAt = '2026-10-21T01:00:00.000Z'; // 묵은 세션으로 둔다.
     server = FakeAccountServer(
-      status: () => statusJson(consentState: 'none', consentPolicy: null),
+      status: () => statusJson(
+        consentState: 'none',
+        consentPolicy: null,
+        grantId: null,
+      ),
     );
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.sharingSelected, true);

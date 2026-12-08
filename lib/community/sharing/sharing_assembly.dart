@@ -111,7 +111,8 @@ Future<ShareUploadScope?> buildShareUploadScope({
 
 /// 이 폰에 남은 실제 과거 동의 기록이 있는가(서버를 물어도 되는지의 한 근거).
 ///
-/// - 저장된 206 세션 지문이 있어야 한다(연동한 적 없는 폰은 false).
+/// - 세션 지문이 있으면 그 지문으로, 없으면(로그아웃했지만 문맥이 남은 폰)
+///   공유 문맥의 기여자 지문으로 이력을 찾는다(연동한 적 없는 폰은 false).
 /// - 그 지문의 이력에 철회·정지가 없고, (a) 현재 DB 주인과 같은 주인으로 확인된
 ///   G1이 있거나 (b) 서버가 준 동의 grant가 남아 있어야 한다.
 /// (b)는 "동의는 했는데 막혔던" 경우를 살린다 — 서버 재확인이 정본이므로
@@ -122,10 +123,20 @@ Future<bool> sharingConsentEvidence({
   required Future<String?> Function() sessionFingerprint,
 }) async {
   if (store == null) return false;
-  // 세션 지문이 없으면 과거 동의 기록을 찾을 열쇠가 없다 — 개인 DB를 읽기 전에
-  // 끝낸다. 지문 읽기 자체가 실패하면 예외가 전파된다(확인 못 함).
-  final fingerprint = await sessionFingerprint();
-  if (fingerprint == null) return false;
+  // 세션 지문을 먼저 읽는다(읽기 실패 예외는 확인 못 함으로 전파).
+  var fingerprint = await sessionFingerprint();
+  if (fingerprint == null) {
+    // 2.7.18~2.7.19의 결함으로 세션은 지워졌지만 community.db의 문맥 행에
+    // 기여자 지문이 남은 폰(예: Fold)을 살린다. 그 지문이 없으면 개인 DB를
+    // 읽기 전에 끝낸다.
+    final context = await store.context();
+    final stored = context?['contributor_fingerprint'];
+    if (stored is String && stored.isNotEmpty) {
+      fingerprint = stored;
+    } else {
+      return false;
+    }
+  }
   final owner = await dbOwner();
   final history = await ConsentHistory(store).latest(fingerprint);
   if (history == null) return false;
@@ -133,13 +144,14 @@ Future<bool> sharingConsentEvidence({
     return false;
   }
   final lastG1 = history['last_g1'];
-  if (lastG1 is Map &&
-      owner != null &&
-      owner.isNotEmpty &&
-      lastG1['member'] == owner) {
-    return true;
+  if (lastG1 is Map && owner != null && owner.isNotEmpty) {
+    // 현재 DB 주인으로 확인된 G1만 근거다. 다른 주인의 G1은 타 계정 기록이
+    // 새지 않도록 막는다.
+    return lastG1['member'] == owner;
   }
-  if (history['consent_state'] == 'active' && history['grant_id'] != null) {
+  if ((history['consent_state'] == 'active' ||
+          history['consent_state'] == 'outdated') &&
+      history['grant_id'] != null) {
     return true;
   }
   return false;

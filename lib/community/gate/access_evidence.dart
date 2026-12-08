@@ -395,6 +395,7 @@ class AccessEvidence {
     Future<bool> Function(Transaction)? currentSql,
     String? expectedWorkGeneration,
     String? expectedLocal,
+    bool preserveUnshared = false,
   }) async {
     if (!explicitAccessDenial(reason) || stillCurrent?.call() == false) return;
     var written = false;
@@ -413,7 +414,11 @@ class AccessEvidence {
             (int.tryParse(await store.meta(_revisionKey, tx) ?? '0') ?? 0) + 1;
         await store.setMeta(_revisionKey, '$rev', tx);
         await store.setMeta(_rejectionKey, reason, tx);
-        await store.deactivateContext('gate:$reason', executor: tx);
+        await store.deactivateContext(
+          'gate:$reason',
+          executor: tx,
+          preserveUnshared: preserveUnshared,
+        );
         if (stillCurrent?.call() == false) {
           throw StateError('access_scope_changed');
         }
