@@ -244,5 +244,146 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(main(["--version-code", "206", "--allowlist", "206"]), 0)
 
 
+SSH_SCRIPT = r"""#!/usr/bin/env bash
+set -u
+record="${SR_FAKE_SSH_RECORD:?}"
+: > "$record"
+for a in "$@"; do printf 'ARG %s\n' "$a" >> "$record"; done
+key=''
+prev=''
+for a in "$@"; do
+  if [ "$prev" = '-i' ]; then key="$a"; fi
+  prev="$a"
+done
+if [ -n "$key" ]; then
+  printf 'KEYMODE %s\n' "$(stat -c '%a' "$key")" >> "$record"
+  printf 'KEYDIR %s\n' "$key" >> "$record"
+fi
+printf '%s' "${SR_FAKE_SSH_OUTPUT-}"
+printf '%s' "${SR_FAKE_SSH_STDERR-}" >&2
+exit "${SR_FAKE_SSH_EXIT:-0}"
+"""
+
+
+class FromSsh(unittest.TestCase):
+    """forced-command SSH path: key/host handling and the same strict parser (issue 155)."""
+
+    KEY = "SECRET_KEY_MATERIAL"
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.record = str(Path(self.tmp.name) / "record.txt")
+        self.ssh = Path(self.tmp.name) / "fake-ssh"
+        self.ssh.write_text(SSH_SCRIPT, encoding="utf-8")
+        self.ssh.chmod(0o755)
+
+    def _base_env(self, **overrides):
+        env = dict(os.environ)
+        env.update({
+            "PLAY_INTEGRITY_206_SSH_KEY": self.KEY,
+            "PLAY_INTEGRITY_206_KNOWN_HOSTS": "206.example ssh-ed25519 AAAAC3Nza",
+            "PLAY_INTEGRITY_206_SSH_TARGET": "ops@206.example",
+            "SR_FAKE_SSH_RECORD": self.record,
+            "SR_FAKE_SSH_OUTPUT": "206,315,330\n",
+            "SR_FAKE_SSH_EXIT": "0",
+        })
+        for key, value in overrides.items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        return env
+
+    def _run(self, env, *args):
+        return subprocess.run(
+            [sys.executable, str(SCRIPT), "--from-ssh", "--ssh-bin", str(self.ssh), *args],
+            capture_output=True, text=True, check=False, env=env,
+        )
+
+    def _values(self, marker):
+        return [line.split(" ", 1)[1] for line in Path(self.record).read_text().splitlines()
+                if line.startswith(marker + " ")]
+
+    def test_success_reads_forced_command_and_deletes_the_key(self):
+        result = self._run(self._base_env(), "--version-code", "315")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS", result.stdout)
+        arguments = self._values("ARG")
+        self.assertIn("-T", arguments, "no PTY allocation")
+        self.assertIn("-n", arguments, "stdin is blocked")
+        self.assertIn("BatchMode=yes", arguments)
+        self.assertIn("IdentitiesOnly=yes", arguments)
+        self.assertIn("StrictHostKeyChecking=yes", arguments)
+        self.assertTrue(any(a.startswith("UserKnownHostsFile=") for a in arguments))
+        self.assertIn("ConnectTimeout=10", arguments)
+        self.assertIn("--", arguments)
+        self.assertEqual(arguments[-1], "ops@206.example")
+        self.assertEqual(self._values("KEYMODE"), ["600"])
+        key_path = Path(self._values("KEYDIR")[0])
+        self.assertFalse(key_path.exists(), "temporary private key must be deleted")
+        self.assertFalse(key_path.parent.exists(), "temporary directory must be deleted")
+        self.assertNotIn(self.KEY, result.stdout + result.stderr)
+
+    def test_version_not_in_loaded_list_blocks(self):
+        result = self._run(self._base_env(), "--version-code", "316")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("316", result.stderr)
+
+    def test_ssh_failure_blocks_without_the_key(self):
+        result = self._run(self._base_env(SR_FAKE_SSH_EXIT="255", SR_FAKE_SSH_STDERR="Host key verification failed"),
+                           "--version-code", "315")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exit 255", result.stderr)
+        self.assertNotIn(self.KEY, result.stdout + result.stderr)
+
+    def test_a_key_body_in_ssh_stderr_is_redacted(self):
+        key_body = "Zk9uZZLeReVIEwBODYLINE9x"
+        key = f"-----BEGIN OPENSSH PRIVATE KEY-----\n{key_body}\n-----END OPENSSH PRIVATE KEY-----"
+        result = self._run(
+            self._base_env(
+                PLAY_INTEGRITY_206_SSH_KEY=key,
+                SR_FAKE_SSH_EXIT="255",
+                SR_FAKE_SSH_STDERR=f"warning: {key_body}\nPermission denied (publickey).",
+            ),
+            "--version-code",
+            "315",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(key_body, result.stdout + result.stderr)
+        self.assertIn("[key redacted]", result.stderr)
+        self.assertIn("Permission denied", result.stderr)
+
+    def test_empty_output_blocks(self):
+        result = self._run(self._base_env(SR_FAKE_SSH_OUTPUT=""), "--version-code", "315")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("비어 있습니다", result.stderr)
+
+    def test_malformed_output_blocks(self):
+        result = self._run(self._base_env(SR_FAKE_SSH_OUTPUT="315, 316\n"), "--version-code", "315")
+        self.assertEqual(result.returncode, 1)
+
+    def test_each_missing_setting_blocks(self):
+        for name in ("PLAY_INTEGRITY_206_SSH_KEY", "PLAY_INTEGRITY_206_KNOWN_HOSTS",
+                     "PLAY_INTEGRITY_206_SSH_TARGET"):
+            with self.subTest(name=name):
+                result = self._run(self._base_env(**{name: None}), "--version-code", "315")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(name, result.stderr)
+
+    def test_option_injection_in_target_blocks(self):
+        for target in ("-oProxyCommand=evil", "ops@206 example", "ops@206\x01"):
+            with self.subTest(target=target):
+                result = self._run(self._base_env(PLAY_INTEGRITY_206_SSH_TARGET=target),
+                                   "--version-code", "315")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("올바르지 않습니다", result.stderr)
+
+    def test_from_ssh_cannot_be_combined_with_an_inline_source(self):
+        result = self._run(self._base_env(), "--version-code", "315", "--allowlist", "206,315")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("함께", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
