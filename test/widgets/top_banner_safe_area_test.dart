@@ -19,6 +19,8 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -94,10 +96,13 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    await pumpUntil(
+      tester,
+      () =>
+          find.byType(NavigationBar).evaluate().isNotEmpty &&
+          find.byType(AppBar).evaluate().isNotEmpty,
+      reason: 'main screen drawn',
+    );
   }
 
   Finder appBar() => find.byType(AppBar).first;
@@ -120,8 +125,8 @@ void main() {
     UserActionNotifier.items.value = const [
       UserActionItem(UserActionNotifier.reasonOfficialLogin),
     ];
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // 띠가 실제로 나타나고 크기·여백 애니메이션이 끝날 때까지 기다린다.
+    await tester.pumpAndSettle();
 
     final text = find.byKey(const Key('user_action_banner_text'));
     expect(text, findsOneWidget);
@@ -147,8 +152,8 @@ void main() {
     UserActionNotifier.items.value = const [
       UserActionItem(UserActionNotifier.reasonOfficialLogin),
     ];
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // 띠가 실제로 나타나고 크기·여백 애니메이션이 끝날 때까지 기다린다.
+    await tester.pumpAndSettle();
 
     final first = find.byKey(const Key('uploadPauseBanner'));
     final text = find.byKey(const Key('user_action_banner_text'));
@@ -209,15 +214,18 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    await pumpUntil(
+      tester,
+      () =>
+          find.byType(NavigationBar).evaluate().isNotEmpty &&
+          find.byType(AppBar).evaluate().isNotEmpty,
+      reason: 'landscape main screen drawn',
+    );
     UserActionNotifier.items.value = const [
       UserActionItem(UserActionNotifier.reasonOfficialLogin),
     ];
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // 띠가 실제로 나타나고 크기·여백 애니메이션이 끝날 때까지 기다린다.
+    await tester.pumpAndSettle();
 
     final text = find.byKey(const Key('user_action_banner_text'));
     expect(text, findsOneWidget);
@@ -236,8 +244,8 @@ void main() {
     UserActionNotifier.items.value = const [
       UserActionItem(UserActionNotifier.reasonOfficialLogin),
     ];
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 200));
+    // 띠가 실제로 나타나고 크기·여백 애니메이션이 끝날 때까지 기다린다.
+    await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('user_action_banner_text')), findsOneWidget);
     expect(

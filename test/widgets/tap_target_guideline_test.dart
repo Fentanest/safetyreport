@@ -9,6 +9,7 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
+import 'package:safetyreport/screens/data_editor_screen.dart';
 import 'package:safetyreport/screens/notifications_screen.dart';
 import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/screens/report_management_screen.dart';
@@ -17,6 +18,8 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/pump_until.dart';
 
 class _ClientProvider extends ReportProvider {
   @override
@@ -86,12 +89,21 @@ void main() {
         child: MaterialApp(theme: AppTheme.light(), home: home),
       ),
     );
-    for (var i = 0; i < 3; i++) {
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
-      );
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await pumpUntil(
+      tester,
+      () =>
+          tester
+              .widgetList<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .isEmpty &&
+          tester
+              .widgetList<CircularProgressIndicator>(
+                find.byType(CircularProgressIndicator),
+              )
+              .isEmpty,
+      reason: 'screen data load finished',
+    );
   }
 
   Future<void> expectGuidelines(WidgetTester tester) async {
@@ -115,9 +127,18 @@ void main() {
     await pump(tester, p, const ReportManagementScreen());
     await expectGuidelines(tester);
     await tester.tap(find.text('데이터 수정'));
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 50));
-    }
+    await pumpUntil(
+      tester,
+      () {
+        final controller = tester
+            .widget<TabBarView>(find.byType(TabBarView))
+            .controller;
+        return find.byType(DataEditorPanel).evaluate().isNotEmpty &&
+            (controller == null || !controller.indexIsChanging) &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty;
+      },
+      reason: '데이터 수정 tab shown and loaded',
+    );
     await expectGuidelines(tester);
   });
 

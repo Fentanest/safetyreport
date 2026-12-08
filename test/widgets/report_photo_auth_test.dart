@@ -14,6 +14,8 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _Headers implements HttpHeaders {
   final values = <String, String>{};
   @override
@@ -172,9 +174,19 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      final retries = ['401', '403', 'expired', 'native403'].contains(scenario);
+      final expectedRequests = scenario == 'expired' ? 3 : retries ? 2 : 1;
+      final expectRetry = ['expired', 'missing', 'foreign'].contains(scenario);
+      // 사진 요청(과 401/403 재시도)이 끝나고, 그 결과 화면(재시도 단추 표시 여부)까지
+      // 반영될 때를 기다린다.
+      await pumpUntil(
+        tester,
+        () =>
+            requests.length >= expectedRequests &&
+            PaintingBinding.instance.imageCache.pendingImageCount == 0 &&
+            (find.text('다시 시도').evaluate().isNotEmpty == expectRetry),
+        reason: 'photo authorization load finished ($scenario)',
+      );
       expect(requests, isNotEmpty);
       // 첫 요청의 쿠키: 외부 주소·저장 세션 없음 → 없음, 포털 → 포털 쿠키, 앱용 → 앱용 쿠키와 공식 앱 UA.
       if (scenario == 'foreign' || scenario == 'missing') {
@@ -187,7 +199,6 @@ void main() {
         expect(requests.first['Cookie'], 'JSESSIONID=synthetic-session');
         expect(requests.first.containsKey('Authorization'), false);
       }
-      final retries = ['401', '403', 'expired', 'native403'].contains(scenario);
       expect(
         requests.length,
         scenario == 'expired'

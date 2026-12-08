@@ -9,6 +9,7 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:video_player/video_player.dart';
+import '../support/pump_until.dart';
 import '../support/ui_harness.dart';
 
 class _Headers implements HttpHeaders {
@@ -122,9 +123,12 @@ void main() {
         .state<ScrollableState>(find.byType(Scrollable).first)
         .position;
     position.jumpTo(0);
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 150));
-    }
+    // 보완 사진 디코딩까지 끝날 때를 기다린다(프레임 수가 아니라 이미지 로드 상태).
+    await pumpUntil(
+      tester,
+      () => PaintingBinding.instance.imageCache.pendingImageCount == 0,
+      reason: 'supplement images loaded',
+    );
     await tester.runAsync(() async {
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });

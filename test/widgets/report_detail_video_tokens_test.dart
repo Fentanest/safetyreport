@@ -27,6 +27,8 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:video_player/video_player.dart';
 
+import '../support/pump_until.dart';
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.path);
   final String path;
@@ -221,6 +223,7 @@ void main() {
     AppMode mode = AppMode.standalone,
     bool supplement = false,
     ValueChanged<SnackBar>? onSnackBar,
+    FutureOr<bool> Function()? ready,
   }) async {
     supplementVideos = supplement;
     SafepeopleClientIdentity.setDeviceForTest('30', 'synthetic');
@@ -263,10 +266,16 @@ void main() {
         .position;
     position.jumpTo(position.maxScrollExtent);
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 150));
-    for (var i = 0; i < 8; i++) {
-      await tester.pump(const Duration(milliseconds: 150));
-    }
+    // 스크롤이 멈춘 뒤 대기열에 들어간 동영상 불러오기가 끝나고,
+    // 컨트롤러(또는 실패 안내)가 실제로 화면에 붙을 때까지 기다린다.
+    await pumpUntil(
+      tester,
+      ready ??
+          () =>
+              created.length == 2 &&
+              find.byType(VideoPlayer).evaluate().length == 2,
+      reason: 'detail video load settled',
+    );
   }
 
   Future<void> close(WidgetTester tester) async {
@@ -309,7 +318,11 @@ void main() {
       'detail $error shows retry without auto loops; retry refetches',
       (tester) async {
         status = error;
-        await show(tester);
+        await show(
+          tester,
+          ready: () =>
+              find.text('동영상을 불러오지 못했습니다').evaluate().length == 2,
+        );
         expect(details, 1);
         expect(created, isEmpty);
         expect(find.text('동영상을 불러오지 못했습니다'), findsNWidgets(2));
@@ -329,7 +342,10 @@ void main() {
     'playback error hides credential URL and retry refreshes cached tokens',
     (tester) async {
       failPlayback = true;
-      await show(tester);
+      await show(
+        tester,
+        ready: () => find.text('동영상을 불러오지 못했습니다').evaluate().length == 2,
+      );
       expect(details, 1);
       expect(find.text('동영상을 불러오지 못했습니다'), findsNWidgets(2));
       expect(logs.join().contains(_token(1, 0)), isFalse);
@@ -346,7 +362,7 @@ void main() {
     tester,
   ) async {
     holdDetail = Completer<void>();
-    await show(tester);
+    await show(tester, ready: () => details == 1);
     expect(details, 1);
     await close(tester);
     holdDetail!.complete();

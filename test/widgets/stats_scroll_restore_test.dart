@@ -12,6 +12,7 @@ import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
 import '../support/selfhost_client_fixture.dart';
 
 class _Client extends ReportProvider {
@@ -69,10 +70,12 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 12; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
         final trend = find.byWidgetPredicate((w) => w is SingleChildScrollView && w.scrollDirection == Axis.horizontal);
+        await pumpUntil(
+          tester,
+          () => trend.evaluate().isNotEmpty,
+          reason: 'monthly trend chart rendered',
+        );
         expect(trend, findsOneWidget);
         ScrollPosition trendPosition() => tester
             .state<ScrollableState>(

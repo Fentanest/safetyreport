@@ -22,6 +22,8 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/local_paged_report_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -104,10 +106,12 @@ class _EpochScanProvider extends _QuietProvider {
 const _perm = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
 Future<void> _settle(WidgetTester tester) async {
-  await tester.pump();
-  for (var i = 0; i < 5; i++) {
-    await tester.pump(const Duration(milliseconds: 200));
-  }
+  // 목록의 불러오기 표시가 사라질 때까지(제품의 로드 완료 신호) 기다린다.
+  await pumpUntil(
+    tester,
+    () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+    reason: 'report list load finished',
+  );
 }
 
 Future<_QuietProvider> _pumpMain(WidgetTester tester) async {
@@ -379,15 +383,21 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 100));
+      await pumpUntil(
+        tester,
+        () => find.byType(LinearProgressIndicator).evaluate().isNotEmpty,
+        reason: 'rating scan loading shown',
+      );
       expect(provider.reads, greaterThanOrEqualTo(1));
       expect(find.byType(LinearProgressIndicator), findsOneWidget);
 
       provider.bumpEpoch();
       provider.hangFirstRead!.complete();
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.pump(const Duration(milliseconds: 200));
+      await pumpUntil(
+        tester,
+        () => find.byType(LinearProgressIndicator).evaluate().isEmpty,
+        reason: 'discarded scan loading cleared',
+      );
 
       expect(
         find.byType(LinearProgressIndicator),
@@ -415,7 +425,11 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await pumpUntil(
+        tester,
+        () => provider.reads > 0,
+        reason: 'hidden rating scan issued its first read',
+      );
       final readsAfterFirstLoad = provider.reads;
       expect(readsAfterFirstLoad, greaterThan(0));
 
@@ -465,7 +479,11 @@ void main() {
         ),
       );
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
+      await pumpUntil(
+        tester,
+        () => provider.reads > readsAfterFirstLoad,
+        reason: 'visible rating tab rescanned once',
+      );
       expect(provider.reads, greaterThan(readsAfterFirstLoad));
       await tester.pumpWidget(const SizedBox());
     });

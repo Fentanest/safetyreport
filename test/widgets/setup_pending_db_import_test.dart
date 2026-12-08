@@ -30,6 +30,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/pump_until.dart';
 import '../support/selfhost_client_fixture.dart';
 import '../support/server_db_fixture.dart';
 
@@ -394,10 +395,12 @@ void main() {
     expect(find.text('DB 가져오기 실패'), findsOneWidget);
 
     await tester.tap(find.text('다시 시도'));
-    // 닫히는 대화상자를 끝까지 그린 뒤에 다음 결과(모드 켜짐·다시 실패)를 기다린다.
-    for (var i = 0; i < 10; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    // 닫히는 대화상자가 실제로 사라진 뒤에 다음 결과(모드 켜짐·다시 실패)를 기다린다.
+    await pumpUntil(
+      tester,
+      () => find.text('DB 가져오기 실패').evaluate().isEmpty,
+      reason: 'import failure dialog closed',
+    );
     expect(find.text('DB 가져오기 실패'), findsNothing);
     await settleImport(tester);
     await settle(tester);

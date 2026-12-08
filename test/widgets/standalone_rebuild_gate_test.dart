@@ -9,6 +9,8 @@ import 'package:safetyreport/services/db_failure.dart';
 import 'package:safetyreport/services/file_storage.dart'
     show DatabaseStorageBusy;
 
+import '../support/pump_until.dart';
+
 void main() {
   Future<int Function()> pumpGate(
     WidgetTester tester,
@@ -102,9 +104,11 @@ void main() {
         ),
       ),
     );
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 10));
-    }
+    await pumpUntil(
+      tester,
+      () => done == 1,
+      reason: 'lock retry finished and gate skipped',
+    );
     expect(attempts, 2);
     expect(done, 1);
     expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
@@ -131,8 +135,12 @@ void main() {
     expect(done, 0);
     expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
     expect(find.byKey(const Key('rebuildGuideConfirm')), findsNothing);
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump();
+    // 2초 뒤 다시 판정하는 대기 타이머가 지나 판정이 끝날 때까지 기다린다.
+    await pumpUntil(
+      tester,
+      () => done == 1,
+      reason: 'deferred judgment retried and gate skipped',
+    );
     expect(attempts, 2);
     expect(done, 1);
   });
@@ -162,8 +170,12 @@ void main() {
     expect(find.byType(RebuildPrepareFailureScreen), findsNothing);
     expect(done, 0, reason: '판정은 끝나지 않았다');
     gateOpen.complete();
-    await tester.pump(const Duration(seconds: 3));
-    await tester.pump();
+    // 보류 뒤 다시 판정하는 대기 타이머가 지나 판정이 끝날 때까지 기다린다.
+    await pumpUntil(
+      tester,
+      () => done == 1,
+      reason: 'long deferral retried and gate skipped',
+    );
     expect(done, 1);
     expect(find.text('HOME-SCREEN'), findsOneWidget);
     expect(attempts, greaterThanOrEqualTo(2));
