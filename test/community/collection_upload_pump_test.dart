@@ -27,6 +27,57 @@ class _Probe implements CommunityUploader {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// A timer that only fires when the test says so.
+class _ManualTimer implements Timer {
+  _ManualTimer(this.delay, this.callback);
+  final Duration delay;
+  final void Function() callback;
+  var _active = true;
+
+  @override
+  bool get isActive => _active;
+  @override
+  int get tick => 0;
+  @override
+  void cancel() => _active = false;
+
+  void fire() {
+    if (!_active) return;
+    _active = false;
+    callback();
+  }
+}
+
+/// A real collector-issued permit fixture. The collection is still running
+/// while the returned body awaits, so its permit is live.
+Future<NormalSourceFixture> _openCollectionFixture() async {
+  final f = NormalSourceFixture();
+  await f.open();
+  await f.store.setMeta('db_incarnation', 'pump-participation-db');
+  await f.store.setMeta(
+    localCaptureOriginMetaKey,
+    jsonEncode({
+      'owner_id': f.scope.ownerId,
+      'dataset_key': f.scope.datasetKey,
+      'grant_id': f.scope.consentGrantId,
+      'local_dataset_id': f.scope.localDatasetId,
+      'db_incarnation': 'pump-participation-db',
+      'contributor_fingerprint': f.context['contributor_fingerprint'],
+      'connection_id': f.context['connection_id'],
+      'writer_epoch': f.context['writer_epoch'],
+      'revocation_revision': 0,
+    }),
+  );
+  f.sharing = SharingStatusService(
+    store: f.store,
+    serverCheck: () async => SharingServerDecision.allowed,
+  );
+  SyncEngine.openCommunityStoreForTest = () async => f.store;
+  SyncEngine.projectNamespaceForTest = f.scope.projectNamespace;
+  SyncEngine.retryFileForTest = File('${f.dir.path}/retry.json');
+  return f;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   tearDown(() {
@@ -231,6 +282,166 @@ void main() {
       expect(raw, 1);
       expect(independent, beforeRelease + 1);
       expect(await f.personal.query('reports'), hasLength(1));
+    },
+  );
+
+  test('an unselected pump never reads either lease reader', () async {
+    SharedPreferences.setMockInitialValues({});
+    final controller = CommunityUploadController();
+    addTearDown(controller.stop);
+    var builds = 0, untilReads = 0, leaseReads = 0;
+    controller.start(
+      () async {
+        builds++;
+        return _Probe(() async {});
+      },
+      sharing: SharingStatusService(),
+      activeLeaseUntil: () async {
+        untilReads++;
+        return null;
+      },
+      activeLease: () async {
+        leaseReads++;
+        return null;
+      },
+    );
+    await controller.idle();
+    expect(builds, 0, reason: 'never selected means no upload attempt');
+    expect(untilReads, 0);
+    expect(leaseReads, 0);
+  });
+
+  test('a busy manifest retry keeps the live collector permit', () async {
+    final f = await _openCollectionFixture();
+    addTearDown(f.close);
+    final timers = <_ManualTimer>[];
+    final controller = CommunityUploadController(
+      makeTimer: (delay, callback) {
+        final timer = _ManualTimer(delay, callback);
+        timers.add(timer);
+        return timer;
+      },
+    );
+    addTearDown(controller.stop);
+    var permitsHanded = 0;
+    final permits = <SyncSqlParticipation?>[];
+    CommunityUploadHooks.prepareCollectionUploadPump = () async {
+      if (controller.isStarted) return;
+      controller.start(
+        () async => _Probe(() async {}),
+        sharing: f.sharing,
+        prepareSharing: () async {
+          // Busy until a permit has been handed twice: the startup attempt has
+          // none, the collection attempt has one, and only its retry proceeds.
+          return permitsHanded <= 1
+              ? const ManifestResult(ManifestStatus.busyUploadLease)
+              : const ManifestResult(ManifestStatus.ok);
+        },
+        buildParticipating: (permit) async {
+          permits.add(permit);
+          if (permit != null) permitsHanded++;
+          return _Probe(() async {});
+        },
+      );
+      CommunityUploadHooks.wakeParticipatingUpload =
+          controller.wakeWithParticipation;
+    };
+    CommunityUploadHooks.wakeUpload = (_) =>
+        throw StateError('legacy fallback forbidden');
+
+    await SyncOperationAdmission.runPersonal(
+      () => SyncEngine.withCollectionUploadPump(() async {
+        // Let the pump's own startup attempt finish before the collection wake,
+        // so the permit is handed to a fresh attempt, not the running one.
+        await controller.idle();
+        await SyncEngine.finishCollectionUpload(isRebuild: true);
+        await controller.idle();
+        final participating = permits.where((permit) => permit != null).toList();
+        expect(
+          participating.map((permit) => permit!.diagnosticSequence).toList(),
+          hasLength(1),
+        );
+        final retry = timers.last;
+        expect(retry.isActive, isTrue);
+        expect(retry.delay, CommunityUploadController.busyRetryDelay);
+
+        // The retry runs while the collection still holds its permit.
+        retry.fire();
+        await controller.idle();
+        final afterRetry = permits
+            .where((permit) => permit != null)
+            .toList();
+        expect(afterRetry, hasLength(2));
+        expect(
+          afterRetry[1]!.diagnosticSequence,
+          afterRetry[0]!.diagnosticSequence,
+          reason: 'the retry must reuse the live collector permit',
+        );
+        expect(afterRetry[1]!.isLive, isTrue);
+      }, sharing: f.sharing),
+      null,
+      openStore: () async => f.store,
+    );
+  });
+
+  test(
+    'a non-participating wake during a participating run keeps the live permit',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      final permits = <SyncSqlParticipation?>[];
+      var independent = 0;
+      var woke = false;
+      CommunityUploadHooks.prepareCollectionUploadPump = () async {
+        if (controller.isStarted) return;
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: f.sharing,
+          buildParticipating: (permit) async {
+            permits.add(permit);
+            if (permit == null) independent++;
+            return _Probe(() async {
+              if (permit != null && !woke) {
+                woke = true;
+                controller.wake('recovery');
+              }
+            });
+          },
+        );
+        CommunityUploadHooks.wakeParticipatingUpload =
+            controller.wakeWithParticipation;
+      };
+      CommunityUploadHooks.wakeUpload = (_) =>
+          throw StateError('legacy fallback forbidden');
+
+      await SyncOperationAdmission.runPersonal(
+        () => SyncEngine.withCollectionUploadPump(() async {
+          // Let the pump's own startup attempt finish first so the collection
+          // permit is handed to a fresh attempt.
+          await controller.idle();
+          await SyncEngine.finishCollectionUpload(isRebuild: true);
+          await controller.idle();
+          final participating = permits
+              .where((permit) => permit != null)
+              .toList();
+          expect(
+            participating,
+            hasLength(2),
+            reason: 'the queued wake runs one more attempt',
+          );
+          expect(
+            participating[1]!.diagnosticSequence,
+            participating[0]!.diagnosticSequence,
+            reason: 'the running collection keeps its permit across the wake',
+          );
+          expect(independent, 1, reason: 'only the startup attempt is independent');
+          expect(permits, hasLength(3));
+        }, sharing: f.sharing),
+        null,
+        openStore: () async => f.store,
+      );
     },
   );
 }

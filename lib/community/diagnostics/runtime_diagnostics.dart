@@ -357,6 +357,31 @@ enum UploadStep {
   workerAuthority,
 }
 
+/// Where the live upload lease's owner lives. Closed names only: the owner's
+/// pid/uuid/text never enters a record.
+enum UploadLeaseScope {
+  sameProcess('same_process'),
+  otherProcess('other_process'),
+  unknown('unknown');
+
+  const UploadLeaseScope(this.code);
+  final String code;
+}
+
+/// What asked the app-isolate pump to run. Closed names only.
+enum UploadWakeSource {
+  timer('timer'),
+  workManager('work_manager'),
+  resume('resume'),
+  manual('manual'),
+  collection('collection'),
+  startup('startup'),
+  other('other');
+
+  const UploadWakeSource(this.code);
+  final String code;
+}
+
 enum UploadJoin { controller, uploader }
 
 enum UploadRunOutcome { succeeded, waiting, rejected, exception, interrupted }
@@ -1383,6 +1408,10 @@ class RuntimeDiagnostics {
     AdmissionWorkEntry? holderEntry,
     bool? holderShortSql,
     bool? holderDead,
+    int? leaseRemainingMs,
+    UploadLeaseScope? leaseScope,
+    UploadWakeSource? wakeSource,
+    int? freezeGapMs,
   }) {
     currentUploadProgress?._stallPhase = phase;
     if (!enabled) return;
@@ -1412,6 +1441,10 @@ class RuntimeDiagnostics {
       holderEntry: holderEntry,
       holderShortSql: holderShortSql,
       holderDead: holderDead,
+      leaseRemainingMs: leaseRemainingMs,
+      leaseScope: leaseScope,
+      wakeSource: wakeSource,
+      freezeGapMs: freezeGapMs,
     );
   }
 
@@ -1653,6 +1686,10 @@ class RuntimeDiagnostics {
     AdmissionWorkEntry? holderEntry,
     bool? holderShortSql,
     bool? holderDead,
+    int? leaseRemainingMs,
+    UploadLeaseScope? leaseScope,
+    UploadWakeSource? wakeSource,
+    int? freezeGapMs,
   }) {
     if (failureMask != null &&
         (event != RuntimeDiagEvent.bootstrap ||
@@ -1701,6 +1738,14 @@ class RuntimeDiagnostics {
       if (event == RuntimeDiagEvent.uploadStall) {
         // Detail fields keep the closed vocabulary and never create `_ref`
         // keys: an unknown value becomes 'other'.
+        if (leaseRemainingMs != null && leaseRemainingMs >= 0) {
+          record['lease_remaining_ms'] = leaseRemainingMs;
+        }
+        if (leaseScope != null) record['lease_scope'] = leaseScope.code;
+        if (wakeSource != null) record['wake_source'] = wakeSource.code;
+        if (freezeGapMs != null && freezeGapMs >= 0) {
+          record['freeze_gap_ms'] = freezeGapMs;
+        }
         if (originalCode != null) {
           record['original'] = _uploadDetailCodes.contains(originalCode)
               ? originalCode

@@ -332,12 +332,25 @@ Future<bool> _scheduleUploadContention(
   CommunityStore store, {
   DateTime? now,
   DateTime? until,
+  UploadLeaseScope? scope,
 }) async {
   final checkedAt = now ?? DateTime.now();
-  final liveUntil = until ?? await activeUploadLeaseUntil(store, checkedAt);
+  // Reading the lease here is observation only: a store hiccup must not change
+  // the retry delay computed below.
+  ActiveUploadLease? live;
+  try {
+    live = await activeUploadLeaseInfo(store, checkedAt);
+  } catch (_) {
+    live = null;
+  }
+  final liveUntil = until ?? live?.until;
+  final remaining = liveUntil?.difference(checkedAt).inMilliseconds;
   RuntimeDiagnostics.uploadStall(
     UploadStallPhase.preflight,
     code: 'busy_other_run',
+    leaseRemainingMs: remaining != null && remaining >= 0 ? remaining : null,
+    leaseScope: scope ?? live?.scope,
+    wakeSource: UploadWakeSource.workManager,
   );
   return scheduleCloudRecovery(
     checkedAt.add(uploadContentionDelay(checkedAt, liveUntil)),
@@ -384,8 +397,10 @@ Future<String> runCommunityStatusTask({
     }
     final HeadlessGate gate;
     try {
-      final until = await activeUploadLeaseUntil(store, DateTime.now());
-      if (until != null) throw HeadlessUploadBusy(until);
+      final busyLease = await activeUploadLeaseInfo(store, DateTime.now());
+      if (busyLease != null) {
+        throw HeadlessUploadBusy(busyLease.until, scope: busyLease.scope);
+      }
       gate = await (verifyGate?.call(store, prefs) ??
           refreshGateHeadless(
             store,
@@ -395,7 +410,11 @@ Future<String> runCommunityStatusTask({
                 SharingScope.service ?? backgroundPrecheckSharing(store: store),
           ));
     } on HeadlessUploadBusy catch (busy) {
-      return await _scheduleUploadContention(store, until: busy.until)
+      return await _scheduleUploadContention(
+            store,
+            until: busy.until,
+            scope: busy.scope,
+          )
           ? 'executed'
           : 'deferred';
     }
@@ -494,8 +513,10 @@ Future<bool> runCommunityUploadTask(
   final HeadlessGate gate;
   try {
     final checkedAt = now ?? DateTime.now();
-    final until = await activeUploadLeaseUntil(store, checkedAt);
-    if (until != null) throw HeadlessUploadBusy(until);
+    final busyLease = await activeUploadLeaseInfo(store, checkedAt);
+    if (busyLease != null) {
+      throw HeadlessUploadBusy(busyLease.until, scope: busyLease.scope);
+    }
     final evidence = AccessEvidence(store, prefs);
     final fresh = verifyGate == null && admission != null
         ? await evidence.readUploadStatus(checkedAt)
@@ -510,7 +531,12 @@ Future<bool> runCommunityUploadTask(
               sharing: SharingScope.service ?? backgroundPrecheckSharing(store: store),
             ));
   } on HeadlessUploadBusy catch (busy) {
-    return _scheduleUploadContention(store, now: now, until: busy.until);
+    return _scheduleUploadContention(
+      store,
+      now: now,
+      until: busy.until,
+      scope: busy.scope,
+    );
   }
   if (gate == HeadlessGate.ok &&
       !(admission == null
@@ -553,11 +579,20 @@ Future<bool> runCommunityUploadTask(
   bool? followupReserved;
   var authorityDeferred = false;
   var contention = false;
-  Future<void> reserveFollowup({bool busy = false, DateTime? until}) async {
+  Future<void> reserveFollowup({
+    bool busy = false,
+    DateTime? until,
+    UploadLeaseScope? scope,
+  }) async {
     if (followupReserved != null && (!busy || contention)) return;
     contention = busy;
     if (busy) {
-      followupReserved = await _scheduleUploadContention(store, now: now, until: until);
+      followupReserved = await _scheduleUploadContention(
+        store,
+        now: now,
+        until: until,
+        scope: scope,
+      );
       return;
     }
     followupReserved = await scheduleCloudRecovery(
@@ -593,7 +628,11 @@ Future<bool> runCommunityUploadTask(
         RuntimeDiagnostics.uploadStall(UploadStallPhase.nativeEntry, error: error);
       }
       if (retryAuthority(error)) {
-        await reserveFollowup(busy: busy, until: error is HeadlessUploadBusy ? error.until : null);
+        await reserveFollowup(
+          busy: busy,
+          until: error is HeadlessUploadBusy ? error.until : null,
+          scope: error is HeadlessUploadBusy ? error.scope : null,
+        );
       }
     } on DatabaseStorageBusy {
       authorityDeferred = true;
@@ -652,7 +691,11 @@ Future<bool> runCommunityUploadTask(
         retrySharingGate: !busy && retryAuthority(error),
       );
       if (busy) {
-        await reserveFollowup(busy: true, until: error is HeadlessUploadBusy ? error.until : null);
+        await reserveFollowup(
+          busy: true,
+          until: error is HeadlessUploadBusy ? error.until : null,
+          scope: error is HeadlessUploadBusy ? error.scope : null,
+        );
       }
     } on DatabaseStorageBusy {
       authorityDeferred = true;

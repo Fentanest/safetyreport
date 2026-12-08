@@ -14,6 +14,7 @@ import '../soft_reset.dart';
 import '../client_notice.dart';
 import '../client_server_consent.dart';
 import '../../services/local_db_service.dart';
+import '../lease_liveness.dart';
 // 백그라운드 isolate 용 업로드 조립 (background_login_check.dart 에서 호출).
 //
 // 포그라운드 T5 gate(위젯 바인딩·화면 상태)에 의존하지 않는다. 일반 업로드는 범위가 같은 실제 정상 확인의 24시간 증거를 검사하고,
@@ -151,22 +152,77 @@ class HeadlessObservation {
   final int? httpStatus;
 }
 
+/// A live `upload` lease row: when it ends and where its owner lives.
+/// Only the closed [UploadLeaseScope] leaves this object; the owner text does
+/// not.
+class ActiveUploadLease {
+  const ActiveUploadLease({required this.until, required this.scope});
+
+  final DateTime until;
+  final UploadLeaseScope scope;
+}
+
+/// Classify a lease owner's `p1:<pid>:<start>:<uuid>` form against this
+/// process. Any unreadable marker (`x`) stays [UploadLeaseScope.unknown]
+/// because "not mine" cannot be proven from it.
+UploadLeaseScope classifyUploadLeaseScope(
+  String owner, {
+  LeaseLiveness? liveness,
+}) {
+  final parts = owner.split(':');
+  if (parts.length != 4 || parts[0] != 'p1') {
+    return UploadLeaseScope.unknown;
+  }
+  final ownerPid = int.tryParse(parts[1]);
+  final ownerStart = parts[2];
+  if (ownerPid == null || ownerPid <= 0 || ownerStart.isEmpty) {
+    return UploadLeaseScope.unknown;
+  }
+  final live = liveness ?? LeaseLiveness.system;
+  final ownStart = live.ownStart;
+  if (ownerStart == 'x' || ownStart == 'x') {
+    return UploadLeaseScope.unknown;
+  }
+  if (ownerPid == live.ownPid && ownerStart == ownStart) {
+    return UploadLeaseScope.sameProcess;
+  }
+  return UploadLeaseScope.otherProcess;
+}
+
+/// The live `upload` lease row, if any. A proven-dead owner or an expired
+/// `until` reads as null, exactly like [activeUploadLeaseUntil].
+Future<ActiveUploadLease?> activeUploadLeaseInfo(
+  CommunityStore store,
+  DateTime now, {
+  DatabaseExecutor? executor,
+  LeaseLiveness? liveness,
+}) async {
+  final lease = await store.leaseRow('upload', executor);
+  if (lease == null) return null;
+  final owner = lease['owner'] as String;
+  if (store.isLeaseOwnerDead(owner)) return null;
+  final until = DateTime.tryParse(lease['until'] as String);
+  if (until == null || !until.isAfter(now)) return null;
+  return ActiveUploadLease(
+    until: until,
+    scope: classifyUploadLeaseScope(owner, liveness: liveness),
+  );
+}
+
 Future<DateTime?> activeUploadLeaseUntil(
   CommunityStore store,
   DateTime now, {
   DatabaseExecutor? executor,
-}) async {
-  final lease = await store.leaseRow('upload', executor);
-  if (lease == null || store.isLeaseOwnerDead(lease['owner'] as String)) {
-    return null;
-  }
-  final until = DateTime.tryParse(lease['until'] as String);
-  return until != null && until.isAfter(now) ? until : null;
-}
+}) async =>
+    (await activeUploadLeaseInfo(store, now, executor: executor))?.until;
 
 final class HeadlessUploadBusy extends AuthFenceWait {
-  const HeadlessUploadBusy(this.until) : super('busy_other_run');
+  const HeadlessUploadBusy(
+    this.until, {
+    this.scope = UploadLeaseScope.unknown,
+  }) : super('busy_other_run');
   final DateTime until;
+  final UploadLeaseScope scope;
 }
 
 /// 게이트 캐시가 오래됐을 때 백그라운드에서 중앙 상태를 한 번 다시 확인한다.
@@ -199,8 +255,10 @@ Future<HeadlessGate> refreshGateHeadless(
   final clock = now ?? DateTime.now;
   Future<void> requireUploadIdle([DatabaseExecutor? tx]) async {
     if (!avoidActiveUpload) return;
-    final until = await activeUploadLeaseUntil(store, clock(), executor: tx);
-    if (until != null) throw HeadlessUploadBusy(until);
+    final lease = await activeUploadLeaseInfo(store, clock(), executor: tx);
+    if (lease != null) {
+      throw HeadlessUploadBusy(lease.until, scope: lease.scope);
+    }
   }
   await requireUploadIdle();
   final p = prefs ?? await SharedPreferences.getInstance();
