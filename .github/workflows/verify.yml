@@ -74,6 +74,10 @@ jobs:
           python3 -B tool/test_check_b18_artifact.py -v
       - name: Verify the Play Integrity allow-list gate
         run: python3 -B tool/test_check_integrity_allowlist.py -v
+      - name: Verify V3 contract copy and version pin
+        run: |
+          python3 -B tool/check_v3_contract_drift.py
+          python3 -B test/tool/test_check_v3_contract_drift.py -v
       - name: Verify with pinned SDK and fixtures
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}

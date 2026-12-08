@@ -26,20 +26,77 @@ List<String> _jobLines(String workflow, String job) {
   return lines.sublist(start + 1, end);
 }
 
-String? _jobCondition(List<String> body) {
-  final index = body.indexWhere((line) => line.startsWith('    if:'));
-  if (index < 0) return null;
-  final value = body[index].substring('    if:'.length).trim();
-  final expression = value == '>-'
-      ? body.skip(index + 1)
-            .takeWhile((line) => line.startsWith('      '))
-            .map((line) => line.trim())
-            .join(' ')
-      : value;
-  return expression
-      .replaceFirst(r'${{', '')
-      .replaceFirst('}}', '')
-      .trim();
+/// Parse the workflow file as YAML so `needs:` is read as a structure, not text.
+/// Text scanning only saw the first line of a multi-line `needs:` list.
+Map<String, YamlMap> _jobs(String workflow) {
+  final jobs = (loadYaml(workflow) as YamlMap)['jobs'] as YamlMap;
+  return <String, YamlMap>{
+    for (final entry in jobs.entries) '${entry.key}': entry.value as YamlMap,
+  };
+}
+
+YamlMap _job(String workflow, String name) {
+  final job = _jobs(workflow)[name];
+  expect(job, isNotNull, reason: 'job $name not found');
+  return job!;
+}
+
+/// A job's dependencies in all three supported spellings:
+/// `needs: a`, `needs: [a, b]` and a multi-line `needs:\n  - a\n  - b` list.
+List<String> _needs(YamlMap job) {
+  final needs = job['needs'];
+  if (needs == null) return const <String>[];
+  if (needs is YamlList) return <String>[for (final value in needs) '$value'];
+  return <String>['$needs'];
+}
+
+String? _condition(YamlMap job) {
+  final value = job['if'];
+  if (value == null) return null;
+  final text = value.toString().trim();
+  final expression = text.startsWith(r'${{')
+      ? text.substring(3)
+      : text;
+  final unwrapped = expression.endsWith('}}')
+      ? expression.substring(0, expression.length - 2)
+      : expression;
+  // Folded/continued YAML scalars keep line breaks around more-indented lines;
+  // the GitHub expression ignores that whitespace.
+  return unwrapped.replaceAll(RegExp(r'\s+'), ' ').trim();
+}
+
+Map<String, List<String>> _dependencyGraph(String workflow) => <String, List<String>>{
+  for (final entry in _jobs(workflow).entries) entry.key: _needs(entry.value),
+};
+
+/// Jobs that follow a conditionally skipped ancestor but lack an explicit status
+/// function (always()/cancelled()/success()/failure()) in their own `if:`.
+List<String> _statusFunctionViolations(String workflow) {
+  final jobs = _jobs(workflow);
+  final conditions = <String, String>{};
+  for (final entry in jobs.entries) {
+    final condition = _condition(entry.value);
+    if (condition != null) conditions[entry.key] = condition;
+  }
+  Set<String> ancestors(String name) {
+    final seen = <String>{};
+    void walk(String n) {
+      for (final parent in _needs(jobs[n]!)) {
+        if (seen.add(parent)) walk(parent);
+      }
+    }
+
+    walk(name);
+    return seen;
+  }
+
+  final explicit = RegExp(r'always\(\)|cancelled\(\)|success\(\)|failure\(\)');
+  return <String>[
+    for (final name in jobs.keys)
+      if (ancestors(name).any(conditions.containsKey) &&
+          !explicit.hasMatch(conditions[name] ?? ''))
+        name,
+  ];
 }
 
 /// The step blocks of [job] in [workflow], in order: each block is the text from one `- ` step line to the next.
@@ -263,7 +320,7 @@ void main() {
 
   test('alpha-to-internal rejects preview and staging before build or artifact recovery', () {
     final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
-    String? condition(String job) => _jobCondition(_jobLines(workflow, job));
+    String? condition(String job) => _condition(_job(workflow, job));
     const invalid = "inputs.alpha_to_internal && inputs.profile != 'alpha'";
 
     expect(condition('reject-invalid-profile'), startsWith('($invalid) ||'));
@@ -310,7 +367,7 @@ void main() {
         'reject-invalid-profile', 'verify', 'validate-verify-reuse',
         'next-version-code', 'build-aab', 'play-upload', 'cleanup-artifacts',
         'recover-internal',
-      ]) job: _jobCondition(_jobLines(workflow, job))!,
+      ]) job: _condition(_job(workflow, job))!,
       'releaseName': name,
     };
     // These conditions use the JavaScript-compatible subset of Actions
@@ -373,7 +430,7 @@ for (const badInput of [
     final production = File('.github/workflows/production.yml').readAsStringSync();
     expect(production, isNot(contains('unverified_test_build')));
     expect(
-      _jobCondition(_jobLines(production, 'build-aab')),
+      _condition(_job(production, 'build-aab')),
       contains("(needs.verify.result == 'success' || needs.validate-verify-reuse.result == 'success')"),
     );
   });
@@ -382,23 +439,20 @@ for (const badInput of [
     (
       'play-upload',
       'build-aab',
-      r"${{ !cancelled() && !inputs.verify_reuse_only && needs.build-aab.result == 'success' }}",
+      r"!cancelled() && !inputs.verify_reuse_only && needs.build-aab.result == 'success'",
     ),
     (
       'cleanup-artifacts',
       'play-upload',
-      r"${{ !cancelled() && needs.play-upload.result == 'success' }}",
+      r"!cancelled() && needs.play-upload.result == 'success'",
     ),
   ]) {
     test('$job requires a successful direct dependency and no cancellation', () {
       final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
-      final lines = _jobLines(workflow, job);
+      final jobYaml = _job(workflow, job);
 
-      expect(lines, contains('    needs: $dependency'));
-      expect(
-        lines.where((line) => line.startsWith('    if: ')),
-        ['    if: $condition'],
-      );
+      expect(_needs(jobYaml), [dependency]);
+      expect(_condition(jobYaml), condition);
     });
   }
 
@@ -429,7 +483,7 @@ for (const badInput of [
     expect(job('verify'), contains('    uses: ./.github/workflows/verify.yml'));
     expect(job('verify'), contains('      staging_contracts: false'));
     expect(
-      _jobCondition(job('verify')),
+      _condition(_job(workflow, 'verify')),
       "!cancelled() && $main && $ready && inputs.verified_run_id == ''",
     );
     final validator = job('validate-verify-reuse');
@@ -442,15 +496,15 @@ for (const badInput of [
     expect(validator.join('\n'), contains('run: python3 tool/verify_run_reuse.py'));
     expect(validator.join('\n'), isNot(contains('continue-on-error')));
     expect(
-      _jobCondition(validator),
+      _condition(_job(workflow, 'validate-verify-reuse')),
       "!cancelled() && $main && $ready && inputs.verified_run_id != ''",
     );
 
     expect(job('next-version-code'), contains('    needs: [verify, validate-verify-reuse]'));
-    expect(_jobCondition(job('next-version-code')), '!cancelled() && $main && $approved');
+    expect(_condition(_job(workflow, 'next-version-code')), '!cancelled() && $main && $approved');
     expect(job('check-integrity-allowlist'), contains('    needs: next-version-code'));
     expect(
-      _jobCondition(job('check-integrity-allowlist')),
+      _condition(_job(workflow, 'check-integrity-allowlist')),
       "!cancelled() && $main && needs.next-version-code.result == 'success'",
     );
     expect(
@@ -458,15 +512,15 @@ for (const badInput of [
       contains('    needs: [verify, validate-verify-reuse, next-version-code, check-integrity-allowlist]'),
     );
     expect(
-      _jobCondition(job('build-aab')),
+      _condition(_job(workflow, 'build-aab')),
       "!cancelled() && $main && needs.next-version-code.result == 'success' && needs.check-integrity-allowlist.result == 'success' && $approved",
     );
     expect(job('play-production'), contains('    needs: build-aab'));
-    expect(_jobCondition(job('play-production')), '!cancelled() && $main && $build');
+    expect(_condition(_job(workflow, 'play-production')), '!cancelled() && $main && $build');
     expect(job('finalize'), contains('    needs: [prepare, build-aab, play-production]'));
-    expect(_jobCondition(job('finalize')), '!cancelled() && $main && $ready && $build && $uploaded');
+    expect(_condition(_job(workflow, 'finalize')), '!cancelled() && $main && $ready && $build && $uploaded');
     expect(job('cleanup-artifacts'), contains('    needs: play-production'));
-    expect(_jobCondition(job('cleanup-artifacts')), '!cancelled() && $main && $uploaded');
+    expect(_condition(_job(workflow, 'cleanup-artifacts')), '!cancelled() && $main && $uploaded');
   });
 
   test('production sends for review by default and forwards an explicit hold', () {
@@ -496,46 +550,86 @@ for (const badInput of [
   for (final file in ['build-apk.yml', 'production.yml']) {
     test('$file uses an explicit status function below conditionally skipped jobs', () {
       final workflow = File('.github/workflows/$file').readAsStringSync();
-      final lines = workflow.split('\n');
-      final jobsStart = lines.indexOf('jobs:');
-      expect(jobsStart, isNonNegative);
-      final names = <String>[
-        for (final l in lines.skip(jobsStart + 1))
-          if (RegExp(r'^  ([A-Za-z0-9_-]+):\s*$').firstMatch(l) case final m?) m.group(1)!,
-      ];
-      final needs = <String, List<String>>{};
-      final conditions = <String, String>{};
-      for (final name in names) {
-        final body = _jobLines(workflow, name);
-        final needLine = body.firstWhere((l) => l.startsWith('    needs:'), orElse: () => '');
-        needs[name] = RegExp(r'[A-Za-z0-9_-]+')
-            .allMatches(needLine.replaceFirst('    needs:', ''))
-            .map((m) => m.group(0)!)
-            .toList();
-        final condition = _jobCondition(body);
-        if (condition != null) conditions[name] = condition;
-      }
-      Set<String> ancestors(String name) {
-        final seen = <String>{};
-        void walk(String n) {
-          for (final parent in needs[n] ?? const <String>[]) {
-            if (seen.add(parent)) walk(parent);
-          }
-        }
-        walk(name);
-        return seen;
-      }
-
-      final explicit = RegExp(r'always\(\)|cancelled\(\)|success\(\)|failure\(\)');
-      for (final name in names) {
-        final skippable = ancestors(name).where(conditions.containsKey).toList();
-        if (skippable.isEmpty) continue;
-        expect(
-          explicit.hasMatch(conditions[name] ?? ''),
-          isTrue,
-          reason: '$name depends on conditional $skippable but its if: has no status function',
-        );
-      }
+      expect(_statusFunctionViolations(workflow), isEmpty);
     });
   }
+
+  test('single, inline and multi-line needs read the same dependency graph', () {
+    const single = '''
+jobs:
+  base:
+    runs-on: ubuntu-latest
+  mid:
+    runs-on: ubuntu-latest
+    needs: base
+''';
+    const inline = '''
+jobs:
+  base:
+    runs-on: ubuntu-latest
+  mid:
+    runs-on: ubuntu-latest
+    needs: [base]
+''';
+    const multiline = '''
+jobs:
+  base:
+    runs-on: ubuntu-latest
+  mid:
+    runs-on: ubuntu-latest
+    needs:
+      - base
+''';
+    const expected = <String, List<String>>{
+      'base': <String>[],
+      'mid': <String>['base'],
+    };
+    expect(_dependencyGraph(single), expected);
+    expect(_dependencyGraph(inline), expected);
+    expect(_dependencyGraph(multiline), expected);
+
+    const twoDeps = '''
+jobs:
+  base:
+    runs-on: ubuntu-latest
+  mid:
+    runs-on: ubuntu-latest
+    needs: base
+  leaf:
+    runs-on: ubuntu-latest
+    needs:
+      - base
+      - mid
+''';
+    expect(_dependencyGraph(twoDeps)['leaf'], ['base', 'mid']);
+  });
+
+  test('multi-line needs chains a conditional ancestor into the status-function rule', () {
+    const workflow = r'''
+jobs:
+  base:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+  mid:
+    runs-on: ubuntu-latest
+    needs: base
+    if: ${{ !cancelled() && needs.base.result == 'success' }}
+  leaf:
+    runs-on: ubuntu-latest
+    needs:
+      - base
+      - mid
+    if: needs.mid.result == 'success'
+''';
+    // leaf depends on `base` directly and on `mid` transitively; both are conditional,
+    // and its `if:` has no status function, so skipping base would silently skip leaf.
+    expect(_statusFunctionViolations(workflow), ['leaf']);
+
+    final fixed = workflow.replaceFirst(
+      "if: needs.mid.result == 'success'",
+      r"if: ${{ always() && needs.mid.result == 'success' }}",
+    );
+    expect(fixed, isNot(workflow));
+    expect(_statusFunctionViolations(fixed), isEmpty);
+  });
 }

@@ -1,0 +1,12 @@
+{
+  "manifest_sha256": "447df1dc89b510a2123ac1923488f6da1178e30c5ab057e238eaf8d9a48b582d",
+  "compat": {
+    "contract_id": "community-ingest-v3.1",
+    "canonical_id": "community-canonical-v3",
+    "schema_id": "community-v3-20261027051335",
+    "verifier_id": "play-integrity-v3.3",
+    "parser_compatibility_id": "community-v3-parser-1",
+    "ownership_block_version": 1,
+    "edge_function": "community-ingest-v3"
+  }
+}
