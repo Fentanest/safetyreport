@@ -36,7 +36,7 @@ import 'gate/community_gate.dart';
 import 'upload/community_ingest_client.dart';
 import 'upload/community_schedule.dart' as schedule;
 import 'upload/community_uploader.dart';
-import 'upload/upload_background.dart' show activeUploadLeaseUntil;
+import 'upload/upload_background.dart' show activeUploadLeaseInfo;
 import 'upload/upload_controller.dart';
 import 'upload/upload_defaults.dart';
 import 'upload_hooks.dart';
@@ -320,7 +320,7 @@ class CommunityWiring {
           participation: cap,
         ),
         prepareSharing: () => refreshManifest(store),
-        activeLeaseUntil: () => activeUploadLeaseUntil(store, DateTime.now()),
+        activeLease: () => activeUploadLeaseInfo(store, DateTime.now()),
         recoverSharingJobs: recoverJobs,
         nextSharingJobDue: () async {
           final uploads = jobs();

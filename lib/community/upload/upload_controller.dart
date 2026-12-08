@@ -18,6 +18,7 @@ import '../../services/sync_operation_admission.dart';
 import '../sharing/sharing_status.dart';
 
 import 'community_uploader.dart';
+import 'upload_background.dart' show ActiveUploadLease;
 
 class CommunityUploadController {
   CommunityUploadController({
@@ -41,11 +42,15 @@ class CommunityUploadController {
   Future<void> Function()? _recoverSharingJobs;
   Future<DateTime?> Function()? _nextSharingJobDue;
   Future<DateTime?> Function()? _activeLeaseUntil;
+  Future<ActiveUploadLease?> Function()? _activeLease;
   SyncSqlParticipation? _pendingParticipation;
+  SyncSqlParticipation? _armedParticipation;
   Timer? _timer;
   UploadProgress? _activeProgress;
   final _stateChanges = ValueNotifier<int>(0);
   String? _pending;
+  UploadWakeSource? _pendingWakeSource;
+  int? _pendingFreezeGapMs;
   int _stopGeneration = 0;
   Future<void>? _loop;
 
@@ -81,6 +86,7 @@ class CommunityUploadController {
     Future<void> Function()? recoverSharingJobs,
     Future<DateTime?> Function()? nextSharingJobDue,
     Future<DateTime?> Function()? activeLeaseUntil,
+    Future<ActiveUploadLease?> Function()? activeLease,
     Future<CommunityUploader> Function(SyncSqlParticipation?)?
     buildParticipating,
   }) {
@@ -95,8 +101,9 @@ class CommunityUploadController {
     _recoverSharingJobs = recoverSharingJobs;
     _nextSharingJobDue = nextSharingJobDue;
     _activeLeaseUntil = activeLeaseUntil;
+    _activeLease = activeLease;
     _buildParticipating = buildParticipating;
-    wake('recovery');
+    wakeWithParticipation('recovery', source: UploadWakeSource.startup);
   }
 
   void stop() {
@@ -110,6 +117,7 @@ class CommunityUploadController {
     _recoverSharingJobs = null;
     _nextSharingJobDue = null;
     _activeLeaseUntil = null;
+    _activeLease = null;
     _buildParticipating = null;
     final pendingParticipation = _pendingParticipation;
     if (pendingParticipation != null) {
@@ -120,8 +128,19 @@ class CommunityUploadController {
       );
     }
     _pendingParticipation = null;
+    final armedParticipation = _armedParticipation;
+    _armedParticipation = null;
+    if (armedParticipation != null) {
+      RuntimeDiagnostics.participation(
+        ParticipationStage.discarded,
+        permit: armedParticipation.diagnosticSequence,
+        reason: ParticipationEndReason.stopped,
+      );
+    }
     _clearTimer();
     _pending = null;
+    _pendingWakeSource = null;
+    _pendingFreezeGapMs = null;
     _pastDueStreak = 0;
     _stateChanges.value++;
   }
@@ -133,6 +152,8 @@ class CommunityUploadController {
   void wakeWithParticipation(
     String trigger, {
     SyncSqlParticipation? participation,
+    UploadWakeSource? source,
+    int? freezeGapMs,
   }) {
     if (_build == null) {
       if (participation != null) {
@@ -171,6 +192,18 @@ class CommunityUploadController {
     final current = _pending;
     if (current == null || (_rank[trigger] ?? 0) > (_rank[current] ?? 0)) {
       _pending = trigger;
+      _pendingWakeSource =
+          source ??
+          (participation != null
+              ? UploadWakeSource.collection
+              : (trigger == 'manual'
+                    ? UploadWakeSource.manual
+                    : UploadWakeSource.other));
+      _pendingFreezeGapMs = freezeGapMs;
+    } else if (freezeGapMs != null && _pendingFreezeGapMs == null) {
+      // A same-rank wake does not replace the trigger, but the first observed
+      // freeze gap still describes the wait that is about to run.
+      _pendingFreezeGapMs = freezeGapMs;
     }
     final active = _activeProgress;
     if (active != null) {
@@ -200,10 +233,18 @@ class CommunityUploadController {
         final trigger = _pending;
         if (trigger == null || _build == null) return;
         _pending = null; // 실행 중 새 wake는 다음 반복이 처리한다.
+        final wakeSource = _pendingWakeSource;
+        final freezeGapMs = _pendingFreezeGapMs;
+        _pendingWakeSource = null;
+        _pendingFreezeGapMs = null;
         await RuntimeDiagnostics.traceUploadRun(
           progress,
           trigger,
-          () => _runAttempt(trigger),
+          () => _runAttempt(
+            trigger,
+            wakeSource: wakeSource,
+            freezeGapMs: freezeGapMs,
+          ),
         );
         if (_pending != null && _build != null) {
           progress = UploadProgress(now: _now);
@@ -215,7 +256,11 @@ class CommunityUploadController {
     }
   }
 
-  Future<void> _runAttempt(String trigger) async {
+  Future<void> _runAttempt(
+    String trigger, {
+    UploadWakeSource? wakeSource,
+    int? freezeGapMs,
+  }) async {
     final step = RuntimeDiagnostics.uploadStep;
     UploadRunResult? result;
     CommunityUploader? uploader;
@@ -233,19 +278,26 @@ class CommunityUploadController {
       // schedule/gate decision, as it did before this lease check existed.
       // When no lease reader is wired (unit tests/older callers), keep the
       // original synchronous path with no extra await.
-      final leaseReader = _activeLeaseUntil;
-      if (leaseReader != null) {
+      final leaseReader = _activeLease;
+      final untilReader = _activeLeaseUntil;
+      if (leaseReader != null || untilReader != null) {
         final mayQuery = sharing != null && await sharing.mayQueryServer();
         if (mayQuery) {
           // A live upload lease means another isolate (WorkManager) or another
           // pending run owns the sender. Do not spend this wake on readiness,
           // manifest or HTTP: defer briefly and let the owner continue. The
           // lease reader returns null for an expired or proven-dead owner.
-          final leaseUntil = await leaseReader();
-          if (leaseUntil != null && leaseUntil.isAfter(_now())) {
+          final lease = leaseReader != null
+              ? await leaseReader()
+              : await _leaseUntilAsInfo(untilReader!);
+          if (lease != null && lease.until.isAfter(_now())) {
             RuntimeDiagnostics.uploadStall(
               UploadStallPhase.preflight,
               code: 'busy_other_run',
+              leaseRemainingMs: _nonNegativeMs(lease.until.difference(_now())),
+              leaseScope: lease.scope,
+              wakeSource: wakeSource,
+              freezeGapMs: freezeGapMs,
             );
             RuntimeDiagnostics.uploadRunResult(
               'busy_other_run',
@@ -272,7 +324,12 @@ class CommunityUploadController {
         final reason = sharing == null
             ? 'sharing_status_unavailable'
             : 'sharing_not_allowed';
-        RuntimeDiagnostics.uploadStall(phase, code: reason);
+        RuntimeDiagnostics.uploadStall(
+          phase,
+          code: reason,
+          wakeSource: wakeSource,
+          freezeGapMs: freezeGapMs,
+        );
         RuntimeDiagnostics.uploadRunResult(
           'blocked_gate',
           errorCode: reason,
@@ -355,6 +412,8 @@ class CommunityUploadController {
             code: prepared.jobError,
             manifestLeaseStage: leaseStage?.name,
             manifestPagesRead: leaseStage == null ? null : prepared.pagesRead,
+            wakeSource: wakeSource,
+            freezeGapMs: freezeGapMs,
           );
           // A busy upload lease means another sender already owns the work.
           // That is contention, not a cooldown: retry in busyRetryDelay, not
@@ -393,7 +452,12 @@ class CommunityUploadController {
       }
     } catch (error, stack) {
       if (phase != null) {
-        RuntimeDiagnostics.uploadStall(phase, error: error);
+        RuntimeDiagnostics.uploadStall(
+          phase,
+          error: error,
+          wakeSource: wakeSource,
+          freezeGapMs: freezeGapMs,
+        );
         RuntimeDiagnostics.failureLocation(
           RuntimeDiagFailureStage.uploadPreflight,
           error,
@@ -413,14 +477,37 @@ class CommunityUploadController {
       }
     }
     result?.recordDiagnostic();
-    if (stopGeneration == _stopGeneration &&
-        _pending == null &&
-        _build != null) {
-      await step(
-        UploadStep.controllerNextDue,
-        () => _schedule(uploader, result, participation),
-      );
+    if (stopGeneration == _stopGeneration && _build != null) {
+      if (_pending != null) {
+        // A different wake arrived while this attempt ran. If this attempt used
+        // a live collector permit, keep it for the next iteration instead of
+        // dropping to an independent admission. A refusal ending the run never
+        // carries a permit forward.
+        if (participation != null &&
+            participation.isLive &&
+            _pendingParticipation == null &&
+            !_rejectsRun(result)) {
+          _pendingParticipation = participation;
+        }
+      } else {
+        await step(
+          UploadStep.controllerNextDue,
+          () => _schedule(uploader, result, participation),
+        );
+      }
     }
+  }
+
+  /// Outcomes that end this run without a retry. Shared by the scheduler and
+  /// the in-run permit carry so both reject the same set.
+  bool _rejectsRun(UploadRunResult? result) {
+    final outcome = result?.result;
+    return _writerDecision?.call() == SharingServerDecision.denied ||
+        outcome == 'needs_auth' ||
+        outcome == 'needs_consent' ||
+        (outcome == 'blocked_gate' && result?.retrySharingGate != true) ||
+        outcome == 'writer_superseded' ||
+        outcome == 'ownership_blocked';
   }
 
   Future<SharingServerDecision> _checkReadiness() async {
@@ -448,12 +535,48 @@ class CommunityUploadController {
     }
   }
 
-  void _clearTimer() {
+  /// Cancel the single timer. A permit that was waiting on it is not lost:
+  /// by default a live permit becomes the next attempt's queued participation
+  /// (or is discarded as replaced when a newer permit is already queued). A
+  /// run-ending rejection passes [discardReason] so the permit is dropped
+  /// instead of being carried into work the gate refused.
+  void _clearTimer({ParticipationEndReason? discardReason}) {
+    final armed = _armedParticipation;
+    _armedParticipation = null;
     final wasScheduled = scheduledAt != null;
     _timer?.cancel();
     _timer = null;
     scheduledAt = null;
     if (wasScheduled) _stateChanges.value++;
+    if (armed == null) return;
+    if (!armed.isLive) {
+      RuntimeDiagnostics.participation(
+        ParticipationStage.ended,
+        permit: armed.diagnosticSequence,
+        reason: ParticipationEndReason.ownerEnded,
+      );
+      return;
+    }
+    if (discardReason != null) {
+      RuntimeDiagnostics.participation(
+        ParticipationStage.discarded,
+        permit: armed.diagnosticSequence,
+        reason: discardReason,
+      );
+      return;
+    }
+    final pending = _pendingParticipation;
+    if (pending != null) {
+      if (pending.diagnosticSequence != armed.diagnosticSequence) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.discarded,
+          permit: armed.diagnosticSequence,
+          reason: ParticipationEndReason.replaced,
+        );
+      }
+      return;
+    }
+    _pendingParticipation = armed;
   }
 
   /// Merge a durable job's due into the EXISTING single timer. A null job due
@@ -471,12 +594,44 @@ class CommunityUploadController {
     String trigger, {
     SyncSqlParticipation? participation,
   }) {
+    final previous = _armedParticipation;
     _timer?.cancel();
+    // A timer can only hold one permit. When this arm has no permit of its own
+    // (requestWakeAt moving the due earlier) a live previous permit stays with
+    // the new timer. When this arm brings a different permit, the previous one
+    // is dropped here and never queued alongside the new one.
+    var armed = participation;
+    if (previous != null &&
+        previous.diagnosticSequence != participation?.diagnosticSequence) {
+      if (!previous.isLive) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.ended,
+          permit: previous.diagnosticSequence,
+          reason: ParticipationEndReason.ownerEnded,
+        );
+      } else if (participation == null) {
+        armed = previous;
+      } else {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.discarded,
+          permit: previous.diagnosticSequence,
+          reason: ParticipationEndReason.replaced,
+        );
+      }
+    }
+    _armedParticipation = armed;
     scheduledAt = due;
     _timer = _makeTimer(delay, () {
       _timer = null;
       scheduledAt = null;
-      wakeWithParticipation(trigger, participation: participation);
+      _armedParticipation = null;
+      final gap = _now().difference(due).inMilliseconds;
+      wakeWithParticipation(
+        trigger,
+        participation: armed,
+        source: UploadWakeSource.timer,
+        freezeGapMs: gap < 0 ? 0 : gap,
+      );
       _stateChanges.value++;
     });
     _stateChanges.value++;
@@ -492,13 +647,8 @@ class CommunityUploadController {
     // Only repeated attempts without storage progress need D124 back-off.
     final advanced = result?.madeV3Progress == true;
     if (advanced) _pastDueStreak = 0;
-    if (_writerDecision?.call() == SharingServerDecision.denied ||
-        outcome == 'needs_auth' ||
-        outcome == 'needs_consent' ||
-        (outcome == 'blocked_gate' && result?.retrySharingGate != true) ||
-        outcome == 'writer_superseded' ||
-        outcome == 'ownership_blocked') {
-      _clearTimer();
+    if (_rejectsRun(result)) {
+      _clearTimer(discardReason: ParticipationEndReason.gateDenied);
       _pastDueStreak = 0;
       return;
     }
@@ -507,11 +657,19 @@ class CommunityUploadController {
       return;
     }
     // Another sender owns the upload lease. Do not run a readiness HTTP check
-    // just to re-confirm that: retry briefly and let the owner finish.
+    // just to re-confirm that: retry briefly and let the owner finish. The
+    // collector permit used by this attempt stays with the retry so a live
+    // collection does not drop to independent admission.
     if (outcome == 'busy_other_run') {
+      _pastDueStreak = 0;
       if (_pending == null && _build != null) {
         final now = _now();
-        _armWake(now.add(busyRetryDelay), busyRetryDelay, 'recovery');
+        _armWake(
+          now.add(busyRetryDelay),
+          busyRetryDelay,
+          'recovery',
+          participation: participation,
+        );
       }
       return;
     }
@@ -523,7 +681,7 @@ class CommunityUploadController {
         if (decision == SharingServerDecision.unknown) {
           _scheduleGateRetry(participation);
         } else {
-          _clearTimer();
+          _clearTimer(discardReason: ParticipationEndReason.gateDenied);
           _pastDueStreak = 0;
         }
         return;
@@ -601,9 +759,6 @@ class CommunityUploadController {
       delay = minRequestInterval;
       due = now.add(delay);
       _pastDueStreak = 0;
-    } else if (outcome == 'busy_other_run') {
-      // explicit short re-runs (5 s / the request interval): their own bound, not a stale "due".
-      _pastDueStreak = 0;
     } else if (delay <= Duration.zero) {
       // D124 (U2 S20, ~143 runs/min): the next-due time computed from state was ALREADY PAST after a run that
       // could not act on it (a receipt/retry row the lane cannot clear right now, e.g. partial / waiting). A zero
@@ -643,5 +798,23 @@ class CommunityUploadController {
     if (_pastDueStreak < 6) _pastDueStreak++;
     final seconds = 30 * (1 << (_pastDueStreak - 1));
     return Duration(seconds: seconds > 900 ? 900 : seconds);
+  }
+
+  /// Older callers wire only `activeLeaseUntil`; keep its scope unknown rather
+  /// than inventing an owner classification.
+  Future<ActiveUploadLease?> _leaseUntilAsInfo(
+    Future<DateTime?> Function() read,
+  ) async {
+    final until = await read();
+    if (until == null) return null;
+    return ActiveUploadLease(
+      until: until,
+      scope: UploadLeaseScope.unknown,
+    );
+  }
+
+  int _nonNegativeMs(Duration duration) {
+    final ms = duration.inMilliseconds;
+    return ms < 0 ? 0 : ms;
   }
 }

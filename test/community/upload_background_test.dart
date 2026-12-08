@@ -28,6 +28,7 @@ import 'package:safetyreport/community/gate/gate_state.dart'
     show datasetKeyForOfficialId;
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/lease_liveness.dart';
 import 'package:safetyreport/community/raw_backfill_unstick.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
@@ -1175,6 +1176,78 @@ void main() {
         ),
         hasLength(1),
       );
+    },
+  );
+
+  test(
+    'a live upload lease reports its work-manager wake, scope and remaining time',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: AppMode.standalone.name,
+        AppPrefsKeys.secureStorageV10Migrated: true,
+        AppPrefsKeys.sharingSelected: true,
+        'community_gate_cache_v1': jsonEncode({
+          'state': 'ok',
+          'verified_at': DateTime.now().millisecondsSinceEpoch,
+        }),
+      });
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(NativeWorkScheduler.channel, (
+        call,
+      ) async => {'registered': true});
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(
+          NativeWorkScheduler.channel,
+          null,
+        ),
+      );
+      final stalls = <Map<String, Object?>>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        final record = (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+            .cast<String, Object?>();
+        if (record['event'] == 'uploadStall') stalls.add(record);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      const duration = Duration(minutes: 5);
+      final owner = LeaseLiveness.system.mint();
+      expect(await store.acquireLease('upload', owner, duration), isTrue);
+      addTearDown(() => store.releaseLease('upload', owner));
+      final until = DateTime.parse(
+        (await store.leaseRow('upload'))!['until'] as String,
+      );
+      final now = until.subtract(duration);
+      expect(
+        await runCommunityUploadTask(
+          communityRecoveryTaskName,
+          now: now,
+          openStore: () async => store,
+          verifyGate: (s, p) async =>
+              fail('a live lease must defer before the gate'),
+          upload: (_) async => fail('a competing worker must not upload'),
+          recoveryCheck: (s, {now}) async => true,
+        ),
+        isTrue,
+      );
+
+      final busy = stalls
+          .where(
+            (r) => r['phase'] == 'preflight' && r['code'] == 'busy_other_run',
+          )
+          .toList();
+      expect(busy, hasLength(1));
+      expect(busy.single['wake_source'], 'work_manager');
+      expect(busy.single['lease_scope'], 'same_process');
+      expect(busy.single['lease_remaining_ms'], duration.inMilliseconds);
+
+      // The owner's pid/start/uuid text never enters a record.
+      final encoded = stalls.map(jsonEncode).join('\n');
+      expect(encoded, isNot(contains(owner)));
+      expect(encoded, isNot(contains(owner.split(':')[3])));
     },
   );
 

@@ -276,7 +276,7 @@
     "test": "v3 decided never falls back to the legacy v2 lane"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#8f2fd7c13caa",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-finally#0#f6d6fb2e7763",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -284,7 +284,7 @@
     "test": "production DB lease serializes concurrent runtimes and fresh runtime instances reuse"
   },
   {
-    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#8f2fd7c13caa",
+    "id": "lib/community/v3/app_runtime.dart#V3AppRuntime.prove#reach-catch#0#f6d6fb2e7763",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 attestation의 V3Failure/DB lease 정리. 공식 연결과 무관.",
     "owner": "V3AppRuntime.prove",
@@ -828,7 +828,7 @@
     "test2": "iOS photo job preserves support pending and current row"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#0#92ccdda41eeb",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#0#849502ae42dc",
     "disposition": "reviewed_owner",
     "reason": "AuthFenceWait만 권한 보류로 처리한다. 활성 upload 리스의 마감 시각이 있으면 후속 예약에 반영하며 공식 조회의 전송 오류는 이 타입에 속하지 않는다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
@@ -836,7 +836,7 @@
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#1#92ccdda41eeb",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#1#849502ae42dc",
     "disposition": "reviewed_owner",
     "reason": "공용 DB의 DatabaseStorageBusy만 보류하고 후속 worker를 예약한다. 공식 조회 전송 오류는 호출자에게 전파된다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
@@ -844,7 +844,7 @@
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#2#92ccdda41eeb",
+    "id": "lib/services/background_login_check.dart#<library>.runCommunityUploadTask.backfill#reach-catch#2#849502ae42dc",
     "disposition": "reviewed_owner",
     "reason": "PublicationJournalCorrupt를 네이티브 진입 진단에 기록한 뒤 다시 던진다. 공식 조회 전송 오류는 이 catch에 걸리지 않는다.",
     "owner": "<library>.runCommunityUploadTask.backfill",
