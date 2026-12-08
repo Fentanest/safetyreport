@@ -547,6 +547,11 @@ class V3AppRuntime {
     Map<String, Object?>? context,
     void Function(String attemptId)? onAttemptId,
     Map<String, Object?>? sessionBinding,
+    // Renews the caller's `upload` lease in the same write transaction that
+    // renews `v3-attestation`. Handshake gates then extend both leases to a
+    // full [uploadLeaseDuration] before the native token call, so a slow
+    // provider cannot silently expire the upload lease mid-attestation.
+    Future<bool> Function(Transaction tx)? renewUploadLease,
   }) async {
     Future<T> sql<T>(Future<T> Function(Transaction) action) async {
       try {
@@ -572,12 +577,12 @@ class V3AppRuntime {
       throw const V3Failure('context_mismatch', retryable: false);
     }
     final lease = LeaseLiveness.system.mint();
-    final waitUntil = DateTime.now().add(const Duration(minutes: 5));
+    final waitUntil = DateTime.now().add(uploadLeaseDuration);
     while (!await sql(
       (tx) => store.acquireLease(
         'v3-attestation',
         lease,
-        const Duration(minutes: 5),
+        uploadLeaseDuration,
         executor: tx,
       ),
     )) {
@@ -595,14 +600,20 @@ class V3AppRuntime {
       Future<bool> current() async =>
           await _proofIdentityCurrent(purpose) &&
           await scopeCurrent() &&
-          await sql(
-            (tx) => store.renewLease(
+          await sql((tx) async {
+            // The upload lease is renewed first, before `v3-attestation`, in the
+            // same transaction. If it already expired or another run took it,
+            // stop with context_mismatch instead of reviving a dead lease.
+            if (renewUploadLease != null && !await renewUploadLease(tx)) {
+              return false;
+            }
+            return await store.renewLease(
               'v3-attestation',
               lease,
-              const Duration(minutes: 5),
+              uploadLeaseDuration,
               tx,
-            ),
-          );
+            );
+          });
       Future<Map<String, Object?>> handshake() => WorkLog.track(
         WorkCategory.attestation,
         WorkStage.attestation,
@@ -1296,6 +1307,7 @@ class V3AppRuntime {
                   context: context,
                   sessionBinding: binding,
                   onAttemptId: onAttemptId,
+                  renewUploadLease: renewInTx,
                 ),
                 current: currentForSend,
                 runId: runId,
