@@ -31,6 +31,11 @@ Future<void> Function()? restoreRunOverride;
 @visibleForTesting
 ServerRestoreMode? restoreRunOverridePhase;
 
+/// 시험 전용: 설정 경로의 서버 복원 클라이언트를 바꿔 끼운다. 정하지 않으면
+/// 빌드 설정으로 만든 실제 클라이언트를 쓴다.
+@visibleForTesting
+ServerRestoreClient? Function()? restoreClientOverride;
+
 /// 첫 실행 빈 DB 복원 제안(D550 §5.2 문구 그대로).
 Future<bool> showServerRestoreOffer(BuildContext context) async {
   final accepted = await showDialog<bool>(
@@ -195,7 +200,7 @@ Future<void> _runRestoreWithErrorHandling(
     if (context.mounted) {
       showSrSnack(
         context,
-        restoreFailureMessage(error.kind),
+        restoreFailureMessage(error.kind, isFresh: false),
         kind: SrSnackKind.error,
       );
     }
@@ -285,11 +290,12 @@ Future<void> _runExistingPhoneRestoreBody(
   ReportProvider? provider,
   required void Function(ServerRestoreMode) onModeSelected,
 }) async {
-  final client = ServerRestoreClient.configured();
+  final client =
+      restoreClientOverride?.call() ?? ServerRestoreClient.configured();
   if (client == null) {
     showSrSnack(
       context,
-      restoreFailureMessage(ServerRestoreErrorKind.notConfigured),
+      restoreFailureMessage(ServerRestoreErrorKind.notConfigured, isFresh: false),
       kind: SrSnackKind.error,
     );
     return;
@@ -314,7 +320,7 @@ Future<void> _runExistingPhoneRestoreBody(
     nonce = await client.requestNonce();
   } on ServerRestoreFailure catch (error) {
     if (context.mounted) {
-      showSrSnack(context, restoreFailureMessage(error.kind), kind: SrSnackKind.error);
+      showSrSnack(context, restoreFailureMessage(error.kind, isFresh: false), kind: SrSnackKind.error);
     }
     return;
   }

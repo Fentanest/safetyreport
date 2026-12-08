@@ -464,6 +464,9 @@ void main() {
     await store.db.execute(
       'CREATE TABLE IF NOT EXISTS v3_client_state(key TEXT PRIMARY KEY, value TEXT NOT NULL)',
     );
+    // 이 휴대폰이 전에 공유를 쓴 적 있는 상태를 만든다(회전 기록 = 공유 이력).
+    // 공유 이력이 없는 중립 파일은 개인 전용 경로로 본다.
+    await store.rotateDataset('manual');
     final db = await LocalDbService.db;
     await db.insert('reports', {
       'ID': 'R-1',
@@ -502,6 +505,112 @@ void main() {
     final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
     expect(rows.map((r) => r['ID']), ['R-2']);
     expect(File(communityPath).existsSync(), isTrue);
+  });
+
+  test('overwrite on an unshared phone keeps its neutral community.db untouched',
+      () async {
+    // 로그인 전 `main()` 이 만든 중립(빈) community.db 만 있는 휴대폰.
+    await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: p.join(dir.path, 'creation-scope'),
+    );
+    await CommunityStore.closeForTest(communityPath);
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    final beforeHash =
+        sha256.convert(File(communityPath).readAsBytesSync()).toString();
+    final beforeMeta = await _communityMeta(communityPath);
+    final beforeCounts = await _communityNonMetaCounts(communityPath);
+    expect(jsonDecode(beforeMeta['dataset_history']!) as List, isEmpty);
+    expect(beforeCounts['context'] ?? 0, 0);
+
+    final db = await LocalDbService.db;
+    await db.insert('reports', {
+      'ID': 'LOCAL-1',
+      '신고번호': 'SPP-LOCAL-1',
+      '신고명': '휴대폰에 있던 신고',
+      '상태': '답변완료',
+      '종결여부': 'Y',
+      '감시목록': 'N',
+      'category': 'traffic',
+      'raw_content': '',
+      'synced_at': 1,
+    });
+
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await svc.commitOverwrite();
+
+    // 개인 DB 는 서버 백업으로 바뀌고, 직전 DB 사본이 되돌리기 칸에 남는다.
+    final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
+    expect(rows.map((r) => r['ID']), ['R-1']);
+    final backups = dir
+        .listSync()
+        .whereType<File>()
+        .where(
+          (f) => p.basename(f.path).startsWith('standalone_reports.db.before_import.'),
+        )
+        .toList();
+    expect(backups, hasLength(1));
+    expect(await LocalDbService.latestImportBackup(), backups.single.path);
+    final undo = await LocalDbService.openPersonalDatabaseAt(
+      backups.single.path,
+      readOnly: true,
+    );
+    try {
+      expect(
+        (await undo.query('reports')).map((r) => r['ID']),
+        ['LOCAL-1'],
+      );
+    } finally {
+      await undo.close();
+    }
+
+    // 공유 이력이 없는 중립 community.db 는 열지도 회전하지도 않는다.
+    expect(await hasCommunityStoreSharedHistory(communityPath), isFalse);
+    expect(
+      sha256.convert(File(communityPath).readAsBytesSync()).toString(),
+      beforeHash,
+    );
+    expect(await _communityMeta(communityPath), beforeMeta);
+    expect(await _communityNonMetaCounts(communityPath), beforeCounts);
+    final afterMeta = await _communityMeta(communityPath);
+    expect(afterMeta['local_dataset_id'], beforeMeta['local_dataset_id']);
+    expect(
+      (jsonDecode(afterMeta['dataset_history']!) as List)
+          .where((e) => (e as Map)['reason'] == 'server_restore'),
+      isEmpty,
+    );
+  });
+
+  test('overwrite on a phone with shared history rotates the shared dataset',
+      () async {
+    // 공유 이력이 있는 community.db(회전 기록)는 공유 경로로 열어 회전을 남긴다.
+    final scopeRoot = '${dir.path}/creation-scope';
+    final store = await CommunityStore.open(
+      path: communityPath,
+      scopeRoot: scopeRoot,
+    );
+    await store.rotateDataset('manual', newDatasetId: 'c' * 32);
+    await CommunityStore.closeForTest(communityPath);
+    expect(await hasCommunityStoreSharedHistory(communityPath), isTrue);
+    final before = (await _communityMeta(communityPath))['local_dataset_id'];
+
+    final svc = service((_) async => _pageResponse([_item('R-1')]));
+    await svc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    await svc.commitOverwrite();
+
+    final after = await _communityMeta(communityPath);
+    expect(after['local_dataset_id'], isNot(before));
+    final history = (jsonDecode(after['dataset_history']!) as List).cast<Map>();
+    expect(history.map((e) => e['reason']), contains('server_restore'));
   });
 
   test('a tampered body stops before the live personal DB changes', () async {

@@ -78,15 +78,23 @@ class ServerRestoreFailure implements Exception {
 }
 
 /// `DRAFT-B48-wording-neon.md` §5.2 오류 안내(승인 문구). 서버 코드를 그대로 쓰지 않는다.
-String restoreFailureMessage(ServerRestoreErrorKind kind) => switch (kind) {
+///
+/// [isFresh] 가 true(기본)면 첫 실행 빈 DB 복원 제안의 문구다. 설정의 기존 폰
+/// 복원 경로는 false 로 불러 「건너뛰고 안전신문고에서 다시 불러올 수 있어요.」
+/// 같은 첫 실행 안내를 쓰지 않는다.
+String restoreFailureMessage(
+  ServerRestoreErrorKind kind, {
+  bool isFresh = true,
+}) => switch (kind) {
   ServerRestoreErrorKind.purgeInProgress =>
     '이전 삭제 요청을 정리하는 중이에요. 잠시 뒤 다시 시도해 주세요.',
   ServerRestoreErrorKind.accountUnavailable =>
     '이용이 제한된 계정이라 서버 백업을 받아올 수 없어요.',
   ServerRestoreErrorKind.datasetMismatch =>
     '안전신문고 아이디와 연결된 카카오 계정이 맞지 않아 받아올 수 없어요.',
-  ServerRestoreErrorKind.serviceUnavailable =>
-    '지금은 서버에서 받아올 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+  ServerRestoreErrorKind.serviceUnavailable => isFresh
+      ? '지금은 서버에서 받아올 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.'
+      : '지금은 서버 백업을 받아올 수 없어요. 잠시 뒤 다시 시도해 주세요.',
   ServerRestoreErrorKind.authRequired || ServerRestoreErrorKind.kakaoRequired =>
     '카카오 계정을 다시 확인해야 서버 백업을 받아올 수 있어요.',
   ServerRestoreErrorKind.rateLimited =>
@@ -102,8 +110,9 @@ String restoreFailureMessage(ServerRestoreErrorKind kind) => switch (kind) {
   ServerRestoreErrorKind.originForbidden =>
     '서버 복원 요청을 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.',
   ServerRestoreErrorKind.cancelled => '서버 복원을 취소했어요.',
-  ServerRestoreErrorKind.notConfigured =>
-    '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.',
+  ServerRestoreErrorKind.notConfigured => isFresh
+      ? '지금은 서버 복원을 쓸 수 없어요. 건너뛰고 안전신문고에서 다시 불러올 수 있어요.'
+      : '지금은 서버 복원을 쓸 수 없어요.',
   ServerRestoreErrorKind.unsentCountUnavailable =>
     '아직 서버에 보내지 않은 신고 수를 확인할 수 없어 덮어쓰기를 멈췄어요. 지도 탭의 「지도에 자료 공유하기」 화면에서 카카오 계정을 확인한 뒤 다시 시도해 주세요.',
 };
