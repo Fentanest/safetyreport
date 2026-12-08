@@ -410,10 +410,15 @@ void main() {
     final gate = StubGate(enter: true);
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 300));
-      if (find.byType(MainNavigationScreen).evaluate().isNotEmpty) break;
-    }
+    // 완료 신호: 개인 DB 확인 실패를 알리는 안내가 화면에 나타난다.
+    await pumpUntil(
+      tester,
+      () => find
+          .textContaining('저장된 신고 자료를 확인하지 못했어요')
+          .evaluate()
+          .isNotEmpty,
+      reason: '개인 DB 확인 실패 안내',
+    );
     expect(find.byType(MainNavigationScreen), findsNothing);
     expect(find.textContaining('저장된 신고 자료를 확인하지 못했어요'), findsOneWidget);
     expect(find.text('재시도'), findsOneWidget);
@@ -491,12 +496,13 @@ void main() {
     },
   );
 
-  /// MainNavigationScreen 은 유지 애니메이션 때문에 고정 pump 로 진행한다.
+  /// 탭 막대(NavigationBar)가 그려질 때까지 기다린다 — 화면 준비의 완료 신호다.
   Future<void> pumpMain(WidgetTester tester) async {
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    await pumpUntil(
+      tester,
+      () => find.byType(NavigationBar).evaluate().isNotEmpty,
+      reason: 'MainNavigationScreen 탭 막대 표시',
+    );
   }
 
   // 2.0.3에서 추가된 '데모도 게이트 필수/하위 화면 닫기' 기대를 정정한다.

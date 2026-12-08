@@ -20,6 +20,8 @@ import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -86,12 +88,13 @@ void main() {
     NativeCallRouter.instance.resetForTest();
   });
 
-  Future<void> settle(WidgetTester tester, {int steps = 6}) async {
-    await tester.pump();
-    for (var i = 0; i < steps; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
-  }
+  /// 화면이 요청한 상태(상세 시트 표시·안내 표시 등)에 닿을 때까지 기다린다.
+  Future<void> waitUntil(
+    WidgetTester tester,
+    bool Function() ready, {
+    required String reason,
+    Duration timeout = const Duration(seconds: 10),
+  }) => pumpUntil(tester, ready, reason: reason, timeout: timeout);
 
   Future<NotificationHistoryProvider> pumpMain(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
@@ -120,7 +123,11 @@ void main() {
         ),
       ),
     );
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => find.byType(NavigationBar).evaluate().isNotEmpty,
+      reason: 'MainNavigationScreen 탭 막대 표시',
+    );
     return history;
   }
 
@@ -192,7 +199,11 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
         await tapPush(a);
       }
-      await settle(tester, steps: 8);
+      await waitUntil(
+        tester,
+        () => openedDetails(tester).isNotEmpty,
+        reason: '누른 푸시의 신고 상세가 열림',
+      );
 
       expect(openedDetails(tester), ['R-A'], reason: '누른 알림의 신고만 연다');
       expect(
@@ -215,7 +226,11 @@ void main() {
     await pumpMain(tester);
     await queueBackgroundChanges([_change('R-A'), _change('R-B')]);
     resume(tester);
-    await settle(tester, steps: 8);
+    await waitUntil(
+      tester,
+      () => find.textContaining('변경 결과 2건').evaluate().isNotEmpty,
+      reason: '변경 결과 시트 표시',
+    );
     expect(find.textContaining('변경 결과 2건'), findsOneWidget);
     expect(
       find.byType(SnackBar),
@@ -243,13 +258,22 @@ void main() {
 
     await writeEvent();
     resume(tester);
-    await settle(tester, steps: 3);
+    await waitUntil(
+      tester,
+      () => find.byType(SnackBar).evaluate().isNotEmpty,
+      reason: '처리 변경 하단 안내 표시',
+    );
     expect(find.byType(SnackBar), findsOneWidget);
 
     // 알림 기록(다른 경로)에서 읽으면 하단 알림도 닫히고 푸시도 지운다.
     permCalls.clear();
     await history.markReportRead('R-C');
-    await settle(tester, steps: 3);
+    // 완료 신호: 읽음 처리 동기화가 그 신고의 시스템 푸시 삭제를 요청한다.
+    await waitUntil(
+      tester,
+      () => cancelledReports().any((r) => r.contains('R-C')),
+      reason: '읽음 처리 뒤 시스템 푸시 정리',
+    );
     expect(find.byType(SnackBar), findsNothing);
     expect(cancelledReports().any((r) => r.contains('R-C')), isTrue);
 
@@ -266,13 +290,20 @@ void main() {
         }),
       );
       resume(tester);
-      await settle(tester, steps: 3);
+      await waitUntil(
+        tester,
+        () => find.byType(SnackBar).evaluate().isNotEmpty,
+        reason: '복귀 $i회째 하단 안내 표시',
+      );
     }
     expect(find.byType(SnackBar), findsOneWidget);
     expect(tester.widget<SnackBar>(find.byType(SnackBar)).persist, isFalse);
-    for (var i = 0; i < 24; i++) {
-      await tester.pump(const Duration(milliseconds: 250));
-    }
+    // 4초 뒤 스스로 닫히는 것을 기다린다(조건이 곧 자동 닫힘 신호다).
+    await waitUntil(
+      tester,
+      () => find.byType(SnackBar).evaluate().isEmpty,
+      reason: '하단 안내가 스스로 닫힘',
+    );
     expect(find.byType(SnackBar), findsNothing, reason: '자동으로 닫힌다');
     await tester.pump(const Duration(seconds: 6));
   });

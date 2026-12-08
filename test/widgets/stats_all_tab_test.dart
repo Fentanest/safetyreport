@@ -13,6 +13,7 @@ import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
 import '../support/selfhost_client_fixture.dart';
 
 class _Client extends ReportProvider {
@@ -53,9 +54,16 @@ void main() {
           value: provider,
           child: MaterialApp(theme: AppTheme.light(), home: const StatisticsScreen()),
         ));
-        for (var i = 0; i < 12; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
+        await pumpUntil(
+          tester,
+          () =>
+              statsRequests > 0 &&
+              find
+                  .byKey(const ValueKey('stats-category-traffic'))
+                  .evaluate()
+                  .isNotEmpty,
+          reason: 'statistics category chips rendered',
+        );
         expect(statsRequests, greaterThan(0));
         final all = find.byKey(const ValueKey('stats-category-all'));
         final traffic = find.byKey(const ValueKey('stats-category-traffic'));
@@ -67,10 +75,18 @@ void main() {
           expect(selected(all), isTrue);
           expect(selected(traffic), isFalse);
           await tester.tap(traffic);
-          await tester.pump(const Duration(milliseconds: 200));
+          await pumpUntil(
+            tester,
+            () => selected(traffic),
+            reason: 'traffic category selected',
+          );
           expect(selected(traffic), isTrue);
           await tester.tap(all);
-          await tester.pump(const Duration(milliseconds: 200));
+          await pumpUntil(
+            tester,
+            () => selected(all),
+            reason: 'all category selected',
+          );
           expect(selected(all), isTrue);
           await tester.tap(find.byKey(const ValueKey('stats-law-picker')));
           await tester.pumpAndSettle();

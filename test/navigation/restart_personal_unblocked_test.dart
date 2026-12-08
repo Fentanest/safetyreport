@@ -18,6 +18,8 @@ import 'package:safetyreport/community/sharing_restart_state.dart';
 import 'package:safetyreport/screens/crawl_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -73,12 +75,12 @@ void main() {
     StandaloneAuthService.stopKeepAlive();
   });
 
-  Future<void> settle(WidgetTester tester) async {
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
-  }
+  /// 화면이 요청한 상태(탭 선택·화면 표시)에 닿을 때까지 기다린다.
+  Future<void> waitUntil(
+    WidgetTester tester,
+    bool Function() ready, {
+    required String reason,
+  }) => pumpUntil(tester, ready, reason: reason);
 
   Future<ReportProvider> pumpMain(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
@@ -102,7 +104,11 @@ void main() {
         ),
       ),
     );
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => find.byType(NavigationBar).evaluate().isNotEmpty,
+      reason: 'MainNavigationScreen 탭 막대 표시',
+    );
     return provider;
   }
 
@@ -124,16 +130,32 @@ void main() {
       addTearDown(() => SharingRestartService.instance.state.value = previous);
       await pumpMain(tester);
       await tester.tap(find.text('신고내역').last);
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => selectedTab(tester) == 1,
+        reason: '신고내역 탭 선택',
+      );
       expect(selectedTab(tester), 1, reason: '신고 조회 탭으로 간다');
       await tester.tap(find.text('대시보드').last);
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => selectedTab(tester) == 0,
+        reason: '대시보드 탭 복귀',
+      );
       await tester.tap(find.byTooltip('동기화').first);
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => find.byType(CrawlScreen).evaluate().isNotEmpty,
+        reason: '동기화 화면 표시',
+      );
       expect(find.byType(CrawlScreen), findsOneWidget, reason: '동기화 화면이 열린다');
       // AppRoutes keeps the crawl route open state until the route completes: close it for the next case.
       Navigator.of(tester.element(find.byType(CrawlScreen))).pop();
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => find.byType(CrawlScreen).evaluate().isEmpty,
+        reason: '동기화 화면 닫힘',
+      );
       await drainTimers(tester);
     });
   }

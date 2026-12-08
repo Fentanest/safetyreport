@@ -33,6 +33,7 @@ import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/ui_harness.dart' show loadGoldenFonts;
+import '../support/pump_until.dart';
 import '../community/auth/auth_fence_fixture.dart';
 import '../community/fake_account.dart' show StubAuthService, testAuthConfig;
 
@@ -462,6 +463,8 @@ Future<void> _openModeSwitchSheet(
   _Harness h,
   String basis,
 ) async {
+  // 핀 기준 전환 뒤 화면 영역 재조회 debounce(300ms)와 두 번째 payload 반영을
+  // 기다리는 시계 전진이다(제품 상태로 대신할 신호가 없다 — payload는 지도 내부 상태).
   await tester.pump(const Duration(seconds: 2));
   expect(
     find.descendant(
@@ -525,9 +528,11 @@ Future<void> _checkModeSwitchList(
     basis == 'address' ? {'same', 'near', 'missing'} : {'same'},
   );
   final totalLabel = find.textContaining(RegExp('^전체 $count건 · '));
-  for (var i = 0; i < 30 && totalLabel.evaluate().isEmpty; i++) {
-    await tester.pump(const Duration(milliseconds: 50));
-  }
+  await pumpUntil(
+    tester,
+    () => totalLabel.evaluate().isNotEmpty,
+    reason: 'filtered list total count shown',
+  );
   expect(totalLabel, findsOneWidget);
   expect(h.provider.filter, const ReportFilter());
   await tester.pageBack();

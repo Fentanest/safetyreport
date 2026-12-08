@@ -17,7 +17,9 @@ import urllib.error
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tool"))
-from verify_run_reuse import VerificationError, api_get, main, validate
+from verify_run_reuse import (
+    PROOF_FILE, PROOF_LIMIT, ZIP_LIMIT, VerificationError, api_get, main, validate,
+)
 
 
 class VerifyRunReuseTest(unittest.TestCase):
@@ -70,13 +72,19 @@ gradle-attestation\tPASS\t0
 kakao-key-gate\tPASS\t0
 """
         self.requests = []
+        # None means the default single, valid verify-proof.tsv entry. Tests set a
+        # list of (name, contents) pairs to build a malformed proof ZIP.
+        self.zip_entries = None
+        self.zip_size = 0
 
     def fetch(self, stage, path, limit):
         self.requests.append((stage, path))
         if path == self.zip_path:
             body = io.BytesIO()
-            with zipfile.ZipFile(body, "w") as archive:
-                archive.writestr("verify-proof.tsv", self.proof)
+            with zipfile.ZipFile(body, "w", zipfile.ZIP_DEFLATED) as archive:
+                for name, data in self.zip_entries or [(PROOF_FILE, self.proof)]:
+                    archive.writestr(name, data)
+            self.zip_size = len(body.getvalue())
             return body.getvalue(), 200
         payload = {
             self.run_path: self.run,
@@ -333,6 +341,68 @@ kakao-key-gate\tPASS\t0
                 self.proof = proof
                 with self.assertRaisesRegex(VerificationError, "stage=proof.*does not match"):
                     self.validate()
+
+    def test_rejects_proof_zip_with_wrong_name_extra_file_or_directory(self):
+        for entries in (
+            [("other-proof.tsv", self.proof)],
+            [("subdir/verify-proof.tsv", self.proof)],
+            [("../verify-proof.tsv", self.proof)],
+            [(PROOF_FILE, self.proof), ("extra.txt", "extra")],
+        ):
+            with self.subTest(entries=[name for name, _ in entries]):
+                self.requests.clear()
+                self.zip_entries = entries
+                with self.assertRaisesRegex(
+                    VerificationError, "stage=proof.*Expected one small verify proof file"
+                ):
+                    self.validate()
+                self.assertIn(("artifact-download", self.zip_path), self.requests)
+
+    def test_rejects_a_proof_file_larger_than_the_proof_limit_after_decompression(self):
+        self.zip_entries = [(PROOF_FILE, "A" * (PROOF_LIMIT + 1))]
+        with self.assertRaisesRegex(
+            VerificationError, "stage=proof.*Expected one small verify proof file"
+        ):
+            self.validate()
+        # The rejection comes from the decompressed size, not the ZIP download cap.
+        self.assertLessEqual(self.zip_size, ZIP_LIMIT)
+
+    def test_rejects_invalid_artifact_size_metadata_without_downloading(self):
+        for size in (0, -1, ZIP_LIMIT + 1, True, "600"):
+            with self.subTest(size=size):
+                self.requests.clear()
+                with patch.dict(self.artifact, {"size_in_bytes": size}):
+                    with self.assertRaisesRegex(
+                        VerificationError, "stage=artifacts.*ID or size is invalid"
+                    ):
+                        self.validate()
+                self.assertEqual(
+                    [request for request in self.requests
+                     if request[0] == "artifact-download"],
+                    [],
+                )
+
+    def test_api_get_rejects_a_response_over_the_limit(self):
+        limit = 64
+        body = b"x" * (limit + 1)
+
+        class Response:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exception):
+                return False
+
+            def read(self, size=-1):
+                return body[:size]
+
+        with patch.dict(os.environ, {"GH_TOKEN": "token"}), patch(
+            "urllib.request.urlopen", return_value=Response(),
+        ):
+            with self.assertRaisesRegex(VerificationError, r"stage=run.*exceeds the size limit"):
+                api_get("run", "safe", limit)
 
     def test_rejects_incomplete_ledger(self):
         original = self.proof

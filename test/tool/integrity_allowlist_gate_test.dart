@@ -41,32 +41,20 @@ List<String> _steps(String workflow, String job) {
   return steps;
 }
 
-String _inputBlock(String workflow, String input) {
-  final lines = workflow.split('\n');
-  final start = lines.indexWhere((l) => l.trim() == '$input:');
-  expect(start, isNonNegative, reason: 'input $input not found');
-  final indent = RegExp(r'^(\s*)').firstMatch(lines[start])!.group(1)!;
-  final block = <String>[lines[start]];
-  for (final line in lines.skip(start + 1)) {
-    if (line.trim().isEmpty) continue;
-    final current = RegExp(r'^(\s*)').firstMatch(line)!.group(1)!;
-    if (current.length <= indent.length) break;
-    block.add(line);
-  }
-  return block.join('\n');
-}
-
 void main() {
-  test('production.yml requires the loaded list and gates build-aab on it', () {
+  test('production.yml reads the loaded list over forced-command SSH and gates build-aab on it', () {
     final workflow = File(
       '.github/workflows/production.yml',
     ).readAsStringSync();
-    final input = _inputBlock(workflow, 'integrity_loaded_version_codes');
-    expect(input, contains('required: true'));
-    expect(input, contains('printenv PLAY_INTEGRITY_VERSION_CODES'));
+    // A manual paste must not be able to bypass the 206 measurement.
+    expect(workflow, isNot(contains('integrity_loaded_version_codes')));
 
     final gateJob = _jobLines(workflow, 'check-integrity-allowlist');
-    expect(gateJob.join('\n'), contains('needs: next-version-code'));
+    final gateText = gateJob.join('\n');
+    expect(gateText, contains('needs: next-version-code'));
+    expect(gateText, contains('runs-on: [self-hosted, Linux, X64, "234"]'));
+    expect(gateText, isNot(contains('environment:')),
+        reason: 'the 206 SSH gate must not receive environment: play secrets');
     final gateSteps = _steps(workflow, 'check-integrity-allowlist');
     final gate = gateSteps.where((s) => s.contains(_script)).toList();
     expect(
@@ -75,7 +63,19 @@ void main() {
       reason: 'the allow-list gate step must exist once',
     );
     expect(gate.single, contains('--version-code'));
-    expect(gate.single, contains('--allowlist'));
+    expect(gate.single, contains('--from-ssh'));
+    expect(gate.single, isNot(contains('--allowlist')));
+    for (final name in [
+      'PLAY_INTEGRITY_206_SSH_KEY',
+      'PLAY_INTEGRITY_206_KNOWN_HOSTS',
+      'PLAY_INTEGRITY_206_SSH_TARGET',
+    ]) {
+      expect(gate.single, contains(name), reason: name);
+    }
+    final checkout = gateSteps.indexWhere((s) => s.contains('actions/checkout@'));
+    final gateIndex = gateSteps.indexWhere((s) => s.contains(_script));
+    expect(checkout, isNonNegative);
+    expect(checkout, lessThan(gateIndex));
 
     final build = _jobLines(workflow, 'build-aab').join('\n');
     expect(build, contains('check-integrity-allowlist'));
@@ -87,10 +87,10 @@ void main() {
 
   test('build-apk.yml gates only the production-server internal promotion', () {
     final workflow = File('.github/workflows/build-apk.yml').readAsStringSync();
-    expect(
-      _inputBlock(workflow, 'integrity_loaded_version_codes'),
-      contains('required: false'),
-    );
+    expect(workflow, isNot(contains('integrity_loaded_version_codes')));
+
+    final buildJob = _jobLines(workflow, 'build-aab').join('\n');
+    expect(buildJob, contains('runs-on: [self-hosted, Linux, X64, "234"]'));
 
     final steps = _steps(workflow, 'build-aab');
     final gate = steps.where((s) => s.contains(_script)).toList();
@@ -104,7 +104,15 @@ void main() {
       contains("if: inputs.profile == 'alpha' && inputs.alpha_to_internal"),
     );
     expect(gate.single, contains('--version-code'));
-    expect(gate.single, contains('--allowlist'));
+    expect(gate.single, contains('--from-ssh'));
+    expect(gate.single, isNot(contains('--allowlist')));
+    for (final name in [
+      'PLAY_INTEGRITY_206_SSH_KEY',
+      'PLAY_INTEGRITY_206_KNOWN_HOSTS',
+      'PLAY_INTEGRITY_206_SSH_TARGET',
+    ]) {
+      expect(gate.single, contains(name), reason: name);
+    }
 
     final gateIndex = steps.indexWhere((s) => s.contains(_script));
     final buildIndex = steps.indexWhere(

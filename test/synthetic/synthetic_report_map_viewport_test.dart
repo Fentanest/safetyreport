@@ -14,6 +14,8 @@ import 'package:safetyreport/screens/report_map_screen.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _TransparentTiles extends TileProvider {
   static final _bytes = base64Decode(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
@@ -88,10 +90,30 @@ bool _sameBounds(List<double>? a, List<double> b) =>
     a.length == b.length &&
     Iterable.generate(b.length).every((i) => (a[i] - b[i]).abs() < 1e-9);
 
-Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 10; i++) {
-    await tester.pump(const Duration(milliseconds: 50));
-  }
+/// 지도가 요청한 영역을 읽어 그린 뒤 조회 횟수가 더 늘지 않는 상태를 기다린다.
+/// 마지막 조회 뒤로 지도 디바운스(250ms)보다 긴 600ms 동안 조회가 없어야 끝난다 —
+/// 조회 횟수의 정지가 이 시험들이 보는 완료 신호다.
+Future<void> _settle(
+  WidgetTester tester,
+  _SyntheticMapData source, {
+  int quietSteps = 6,
+}) async {
+  var last = source.requests.length;
+  var quiet = 0;
+  await pumpUntil(
+    tester,
+    () {
+      final now = source.requests.length;
+      if (now != last) {
+        last = now;
+        quiet = 0;
+        return false;
+      }
+      quiet++;
+      return quiet >= quietSteps;
+    },
+    reason: '지도 영역 조회가 더 늘지 않는 상태',
+  );
 }
 
 Future<_SyntheticMapData> _pump(WidgetTester tester) async {
@@ -114,7 +136,7 @@ Future<_SyntheticMapData> _pump(WidgetTester tester) async {
       ),
     ),
   );
-  await _settle(tester);
+  await _settle(tester, source);
   return source;
 }
 
@@ -131,19 +153,19 @@ void main() {
       expect(source.requests.length, 2, reason: '첫 레이아웃은 전체 조회를 반복하지 않는다');
       final map = find.byType(FlutterMap);
       await tester.ensureVisible(find.byTooltip('현재 위치'));
-      await _settle(tester);
+      await _settle(tester, source);
       final controller = tester.widget<FlutterMap>(map).mapController!;
       controller.move(source.anchor, 15);
-      await _settle(tester);
+      await _settle(tester, source);
       await tester.drag(map, const Offset(50, 0));
-      await _settle(tester);
+      await _settle(tester, source);
       expect(source.requests.length, 3);
       final oldPoints = {
         for (final p in source.lastPayload!.points) (p.lat, p.lng),
       };
       final oldBounds = source.requests.last!;
       tester.view.physicalSize = const Size(800, 400);
-      await _settle(tester);
+      await _settle(tester, source);
       expect(source.requests.length, 4, reason: '회전된 지도 크기로 한 번 다시 조회한다');
       expect(
         _sameBounds(source.requests.last, _bounds(controller.camera)),
@@ -161,7 +183,7 @@ void main() {
       );
       final count = source.requests.length;
       await tester.pump(const Duration(seconds: 2));
-      await _settle(tester);
+      await _settle(tester, source);
       expect(source.requests.length, count, reason: '응답/마커 재빌드로 조회가 반복되지 않는다');
       // 여러 크기 변경이 연달아 와도 마지막 범위만 읽는다.
       tester.view.physicalSize = const Size(720, 400);
@@ -169,7 +191,7 @@ void main() {
       tester.view.physicalSize = const Size(740, 400);
       await tester.pump(const Duration(milliseconds: 80));
       tester.view.physicalSize = const Size(760, 400);
-      await _settle(tester);
+      await _settle(tester, source);
       expect(source.requests.length, count + 1);
       expect(
         _sameBounds(source.requests.last, _bounds(controller.camera)),

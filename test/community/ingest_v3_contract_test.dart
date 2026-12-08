@@ -31,6 +31,32 @@ void main() {
       names,
     );
   });
+  test('v3 contract pin matches the manifest digest and version fields', () {
+    final pin =
+        jsonDecode(
+              File('tool/config/v3_contract_pin.json').readAsStringSync(),
+            )
+            as Map;
+    expect(
+      sha256.convert(File('$root/MANIFEST.sha256').readAsBytesSync()).toString(),
+      pin['manifest_sha256'],
+      reason: 'MANIFEST.sha256 drifted; sync the server copy before updating the pin',
+    );
+    final compat =
+        jsonDecode(File('$root/compat.json').readAsStringSync()) as Map;
+    final pinned = pin['compat'] as Map;
+    for (final field in [
+      'contract_id',
+      'canonical_id',
+      'schema_id',
+      'verifier_id',
+      'parser_compatibility_id',
+      'ownership_block_version',
+      'edge_function',
+    ]) {
+      expect(compat[field], pinned[field], reason: field);
+    }
+  });
   for (final file in ['canonical', 'composed']) {
     for (final row
         in jsonDecode(File('$root/vectors/$file.json').readAsStringSync())

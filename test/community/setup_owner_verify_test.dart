@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/pump_until.dart';
 
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -84,11 +85,22 @@ class _FailingOwnerCredentialStorage extends FlutterSecureStorage {
   }
 }
 
+/// 공식 로그인·주인 확인 흐름이 다음 단계에 닿을 때까지 기다린다.
+/// 완료 신호: 로그인 버튼이 '로그인 중...'을 벗어나거나(흐름 종료),
+/// 카카오 확인 대화상자가 떠서(다음 입력 대기) 화면이 멈춘다.
+Future<void> _waitLoginStep(WidgetTester tester, {required String reason}) async {
+  await pumpUntil(
+    tester,
+    () =>
+        find.byType(AlertDialog).evaluate().isNotEmpty ||
+        find.text('로그인 중...').evaluate().isEmpty,
+    reason: reason,
+  );
+}
+
 Future<void> _settleLogin(WidgetTester tester) async {
   await tester.tap(find.text('로그인'));
-  for (var i = 0; i < 20; i++) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+  await _waitLoginStep(tester, reason: '로그인 뒤 주인 확인 단계');
 }
 
 Future<void> _enterLogin(WidgetTester tester) async {
@@ -103,9 +115,7 @@ Future<void> _enterLogin(WidgetTester tester) async {
 
 Future<void> _tapRetry(WidgetTester tester) async {
   await tester.tap(find.byKey(const Key('setupOwnerRetry')));
-  for (var i = 0; i < 20; i++) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+  await _waitLoginStep(tester, reason: '주인 확인 다시 시도 결과');
 }
 
 void main() {
@@ -250,9 +260,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('이 계정 연결하기'));
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _waitLoginStep(tester, reason: '복원 accept 뒤 주인 기록');
       // 빈 DB 신규 채택이므로 복원용 accept 가 타야 하고, 로그인 id_token 은
       // 메모리 홀더에 살아 있어야 한다. 수리를 빼면 accept 가 토큰을 지워 false.
       expect(SetupScreen.lastOwnerWasEmptyForTest, isTrue);
@@ -303,9 +311,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       await tester.tap(find.text('이 계정 연결하기'));
-      for (var i = 0; i < 20; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      await _waitLoginStep(tester, reason: '첫 화면의 모드 선택 전환');
       expect(selected, AppMode.standalone);
       expect(events.where((e) => e.startsWith('login:')), hasLength(1));
       expect(backend.attempts, hasLength(1));
@@ -325,9 +331,12 @@ void main() {
         ),
       );
       await tester.pump();
-      for (var i = 0; i < 40; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
+      // 완료 신호: 둘째 화면이 빈 DB 복원 제안을 띄운다.
+      await pumpUntil(
+        tester,
+        () => find.text('서버에 백업된 신고를 받아올까요?').evaluate().isNotEmpty,
+        reason: '빈 DB 복원 제안 대화상자',
+      );
       expect(
         find.text('서버에 백업된 신고를 받아올까요?'),
         findsOneWidget,

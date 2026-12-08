@@ -9,6 +9,7 @@ import 'package:safetyreport/screens/report_management_screen.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
+import 'support/pump_until.dart';
 
 Report _report({String category = 'traffic'}) {
   return Report(
@@ -204,10 +205,12 @@ void main() {
 
       // 탭 이동: 누른 탭이 선택 색으로 바뀐다.
       await tester.tap(find.text('중복 신고'));
-      // 탭 전환 애니메이션은 여러 프레임에 걸쳐 진행된다.
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      // 완료 신호: 탭 전환 애니메이션이 끝나 '중복 신고'가 선택 색이 된다.
+      await pumpUntil(
+        tester,
+        () => textColor('중복 신고') == selected,
+        reason: '중복 신고 탭 전환 애니메이션 완료',
+      );
       expect(textColor('중복 신고'), selected);
       expect(textColor('별점'), unselected);
     });

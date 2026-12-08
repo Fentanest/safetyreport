@@ -19,6 +19,7 @@ import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
 import '../support/selfhost_client_fixture.dart';
 
 class _OpenGate extends CommunityGate {
@@ -103,10 +104,22 @@ void main() {
       }
 
       Future<void> settle() async {
-        await tester.pump();
-        for (var i = 0; i < 6; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
+        // 목록·통계가 실제로 불러오기를 끝낼 때까지 기다린다.
+        await pumpUntil(
+          tester,
+          () =>
+              tester
+                  .widgetList<LinearProgressIndicator>(
+                    find.byType(LinearProgressIndicator),
+                  )
+                  .isEmpty &&
+              tester
+                  .widgetList<CircularProgressIndicator>(
+                    find.byType(CircularProgressIndicator),
+                  )
+                  .isEmpty,
+          reason: 'tab data load finished',
+        );
       }
 
       Future<void> tapTab(String label) async {
@@ -210,10 +223,22 @@ void main() {
       }
 
       Future<void> settle() async {
-        await tester.pump();
-        for (var i = 0; i < 6; i++) {
-          await tester.pump(const Duration(milliseconds: 100));
-        }
+        // 목록·통계가 실제로 불러오기를 끝낼 때까지 기다린다.
+        await pumpUntil(
+          tester,
+          () =>
+              tester
+                  .widgetList<LinearProgressIndicator>(
+                    find.byType(LinearProgressIndicator),
+                  )
+                  .isEmpty &&
+              tester
+                  .widgetList<CircularProgressIndicator>(
+                    find.byType(CircularProgressIndicator),
+                  )
+                  .isEmpty,
+          reason: 'tab data load finished',
+        );
       }
 
       Future<void> tapTab(String label) async {

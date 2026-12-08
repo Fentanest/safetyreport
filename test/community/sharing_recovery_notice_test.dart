@@ -19,6 +19,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'fake_account.dart';
+import '../support/pump_until.dart';
 
 class _FakeGate extends CommunityGate {
   _FakeGate()
@@ -73,10 +74,30 @@ class _FakeProvider extends ReportProvider {
   AppMode get appMode => AppMode.standalone;
 }
 
-Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 20; i++) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+/// 동의 이력 조회·판정이 끝나 카드가 화면에 나올 때까지 기다린다.
+Future<void> _settleCard(WidgetTester tester) async {
+  await pumpUntil(
+    tester,
+    () => find
+        .textContaining('이제 앱을 계속 사용할 수 있어요')
+        .evaluate()
+        .isNotEmpty,
+    reason: '동의 이력이 있는 복구 카드 표시',
+  );
+}
+
+/// 확인을 누른 뒤 공유 시작 판정이 끝나 화면이 멈출 때까지 기다린다.
+/// (결과마다 화면이 다르므로 특정 글자가 아니라 "더 그리지 않는 정지 상태"를 신호로 쓴다.)
+Future<void> _settleConfirm(WidgetTester tester) async {
+  var idle = 0;
+  await pumpUntil(
+    tester,
+    () {
+      idle = tester.binding.hasScheduledFrame ? 0 : idle + 1;
+      return idle >= 2;
+    },
+    reason: '공유 시작 확인 처리 완료',
+  );
 }
 
 void main() {
@@ -176,16 +197,16 @@ void main() {
 
   testWidgets('shows the notice with past consent', (tester) async {
     await tester.pumpWidget(cardWithEvidence());
-    await _settle(tester);
+    await _settleCard(tester);
     expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsOneWidget);
     expect(find.byKey(const Key('sharingRecoveryConfirm')), findsOneWidget);
   });
 
   testWidgets('confirm without sharing asks to open setup', (tester) async {
     await tester.pumpWidget(cardWithEvidence());
-    await _settle(tester);
+    await _settleCard(tester);
     await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
-    await _settle(tester);
+    await _settleConfirm(tester);
     expect(reasons, isEmpty);
     expect(find.byKey(const Key('sharingRecoveryOpenSetup')), findsOneWidget);
   });
@@ -194,9 +215,9 @@ void main() {
     gate.enter = true;
     gate.canned = CommunityAccountStatus.parse(statusJson());
     await tester.pumpWidget(cardWithEvidence());
-    await _settle(tester);
+    await _settleCard(tester);
     await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
-    await _settle(tester);
+    await _settleConfirm(tester);
     expect(reasons, [ShareUploadStartReason.existingConsentRecoveryConfirmed]);
     // 확인 뒤에는 안내가 사라진다.
     expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);    await tester.pumpWidget(Container());
@@ -205,9 +226,9 @@ void main() {
   // 막힌 이유마다 카드가 실제로 할 일을 보인다(검수 제안 승인, 결과를 하나로 합치지 않는다).
   Future<void> confirmCard(WidgetTester tester) async {
     await tester.pumpWidget(cardWithEvidence());
-    await _settle(tester);
+    await _settleCard(tester);
     await tester.tap(find.byKey(const Key('sharingRecoveryConfirm')));
-    await _settle(tester);
+    await _settleConfirm(tester);
   }
 
   testWidgets('no Safety Report login: says so and opens the re-login '
@@ -222,9 +243,9 @@ void main() {
     final login = find.widgetWithText(FilledButton, '안전신문고 로그인하기');
     expect(login, findsOneWidget);
     await tester.tap(login);
-    for (var i = 0; i < 6; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    // 완료 신호: 열린 설정 화면과 재로그인 창이 그려질 때까지 프레임을 넘긴다.
+    // (여기서 실시간 runAsync를 쓰면 시험에 없는 package_info 플러그인 호출이 드러난다.)
+    await tester.pumpAndSettle();
     expect(find.byType(SettingsScreen), findsOneWidget, reason: '앱의 재로그인 화면');
     expect(
       find.text('안전신문고 재로그인'),
