@@ -70,7 +70,7 @@ void main() {
           find.byType(LinearProgressIndicator),
           warnIfMissed: false,
         );
-        await tester.pump(const Duration(milliseconds: 50));
+        await tester.pump();
       }
       expect(provider.calls, 1, reason: 'duplicate submission while working');
       final prefs = await SharedPreferences.getInstance();
