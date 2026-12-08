@@ -310,6 +310,8 @@ class FromSsh(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("PASS", result.stdout)
         arguments = self._values("ARG")
+        self.assertIn("-T", arguments, "no PTY allocation")
+        self.assertIn("-n", arguments, "stdin is blocked")
         self.assertIn("BatchMode=yes", arguments)
         self.assertIn("IdentitiesOnly=yes", arguments)
         self.assertIn("StrictHostKeyChecking=yes", arguments)
@@ -334,6 +336,23 @@ class FromSsh(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("exit 255", result.stderr)
         self.assertNotIn(self.KEY, result.stdout + result.stderr)
+
+    def test_a_key_body_in_ssh_stderr_is_redacted(self):
+        key_body = "Zk9uZZLeReVIEwBODYLINE9x"
+        key = f"-----BEGIN OPENSSH PRIVATE KEY-----\n{key_body}\n-----END OPENSSH PRIVATE KEY-----"
+        result = self._run(
+            self._base_env(
+                PLAY_INTEGRITY_206_SSH_KEY=key,
+                SR_FAKE_SSH_EXIT="255",
+                SR_FAKE_SSH_STDERR=f"warning: {key_body}\nPermission denied (publickey).",
+            ),
+            "--version-code",
+            "315",
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertNotIn(key_body, result.stdout + result.stderr)
+        self.assertIn("[key redacted]", result.stderr)
+        self.assertIn("Permission denied", result.stderr)
 
     def test_empty_output_blocks(self):
         result = self._run(self._base_env(SR_FAKE_SSH_OUTPUT=""), "--version-code", "315")

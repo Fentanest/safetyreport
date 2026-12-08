@@ -155,8 +155,12 @@ def _safe_target(target: str) -> str:
     return target
 
 
-def _summarize_ssh_error(text: str) -> str:
+def _summarize_ssh_error(text: str, secret_key: str = "") -> str:
     line = " ".join(text.split())
+    if secret_key:
+        fragments = {secret_key.strip(), *(part.strip() for part in secret_key.splitlines())}
+        for fragment in sorted((f for f in fragments if len(f) >= 8), key=len, reverse=True):
+            line = line.replace(fragment, "[key redacted]")
     return line[:200] if line else "(메시지 없음)"
 
 
@@ -184,6 +188,8 @@ def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
         os.chmod(known_hosts_path, 0o600)
         command = [
             ssh_bin,
+            "-T",
+            "-n",
             "-i", key_path,
             "-o", "BatchMode=yes",
             "-o", "IdentitiesOnly=yes",
@@ -194,7 +200,8 @@ def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
         ]
         try:
             result = subprocess.run(
-                command, capture_output=True, text=True, timeout=timeout + 5, check=False
+                command, capture_output=True, text=True, timeout=timeout + 5, check=False,
+                stdin=subprocess.DEVNULL,
             )
         except subprocess.TimeoutExpired as error:
             raise AllowlistError(
@@ -204,7 +211,7 @@ def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
             raise AllowlistError(f"206 SSH를 실행하지 못했습니다: {type(error).__name__}") from error
         if result.returncode != 0:
             raise AllowlistError(
-                f"206 SSH가 실패했습니다(exit {result.returncode}): {_summarize_ssh_error(result.stderr)}"
+                f"206 SSH가 실패했습니다(exit {result.returncode}): {_summarize_ssh_error(result.stderr, key)}"
             )
         output = result.stdout
     if not output.strip():
