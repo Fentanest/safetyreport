@@ -15,6 +15,7 @@ import '../reconfirmation/reconfirmation_record.dart';
 import '../reconfirmation/post_bind_reapproval.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
 import '../upload/upload_controller.dart';
+import '../v3/normal_backlog.dart' show readNormalUploadBacklog;
 import '../reconfirmation/reconfirmation_execution.dart';
 import '../community_wiring.dart';
 import '../reconfirmation/official_account_reconfirmation.dart';
@@ -791,34 +792,52 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     if (store == null || account == null) return 0;
     // A cloud outage deactivates context but retains its last verified scope.
     // Read that scope only for display; it never authorizes an upload.
-    return store.transaction((tx) async {
-      final contexts = await tx.query(
-        'context',
-        where: 'id=1 AND contributor_fingerprint=?',
-        whereArgs: [account],
+    // 표시용 단순 조회라 배타 쓰기 잠금(transaction)을 잡지 않는다 — 쓰기 경합을
+    // 만들던 원인이다(이슈 157).
+    final contexts = await store.db.query(
+      'context',
+      where: 'id=1 AND contributor_fingerprint=?',
+      whereArgs: [account],
+    );
+    if (contexts.isEmpty) return 0;
+    final ctx = contexts.single;
+    if (ctx['dataset_key'] == null || ctx['consent_grant_id'] == null) {
+      return 0;
+    }
+    final owner = await _auth.sessionUserId();
+    final datasetKey = ctx['dataset_key'];
+    // V3가 활성화된 계정·자료 범위에서는 지도 공유 카드와 같은 V3 대기 건수를
+    // 센다. 구판 outbox(latestUploadFrom)만 세면 화면마다 건수가 달라진다(이슈 157).
+    if (owner != null &&
+        datasetKey is String &&
+        await store.meta('v3_activation:$owner/$datasetKey') != null) {
+      final backlog = await readNormalUploadBacklog(
+        db: store.db,
+        namespace:
+            _projectNamespaceOverride?.call() ??
+            projectNamespace(_config.supabaseUrl),
+        local: await store.localDatasetId(),
+        context: ctx,
+        owner: owner,
       );
-      if (contexts.isEmpty) return 0;
-      final ctx = contexts.single;
-      if (ctx['dataset_key'] == null || ctx['consent_grant_id'] == null) {
-        return 0;
-      }
-      final unsettled = await legacyTerminalOutboxExclusion(tx);
-      final rows = await tx.rawQuery(
-        'SELECT COUNT(*) AS n$latestUploadFrom'
-        ' AND j.ack_status IS NULL'
-        " AND o.state IN ('pending','retry_wait','in_flight','auth_required','blocked','dead_letter')"
-        '$unsettled',
-        [
-          await store.meta('local_dataset_id', tx),
-          _projectNamespaceOverride?.call() ??
-              projectNamespace(_config.supabaseUrl),
-          ctx['dataset_key'],
-          account,
-          ctx['consent_grant_id'],
-        ],
-      );
-      return (rows.single['n'] as num).toInt();
-    });
+      return backlog.pending;
+    }
+    final unsettled = await legacyTerminalOutboxExclusion(store.db);
+    final rows = await store.db.rawQuery(
+      'SELECT COUNT(*) AS n$latestUploadFrom'
+      ' AND j.ack_status IS NULL'
+      " AND o.state IN ('pending','retry_wait','in_flight','auth_required','blocked','dead_letter')"
+      '$unsettled',
+      [
+        await store.meta('local_dataset_id'),
+        _projectNamespaceOverride?.call() ??
+            projectNamespace(_config.supabaseUrl),
+        ctx['dataset_key'],
+        account,
+        ctx['consent_grant_id'],
+      ],
+    );
+    return (rows.single['n'] as num).toInt();
   }
 
   Future<bool> _prepareLocalUse({bool consentDenied = false}) async {
@@ -2228,6 +2247,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }) async {
     final currentStore = _storeSlot;
     _assertCurrent(generation, mode);
+    // 로컬 `cloud_cooldown` 합성 503(다른 isolate가 probe lease를 쥠)은 실제 네트워크
+    // 실패가 아니므로, 짧은 간격으로 다시 확인한다. 30초를 그대로 두면 업데이트 직후
+    // 동의 확인 띠가 쓸데없이 오래 남는다(이슈 157).
+    final retryDelay = fromSyntheticCooldown && !serverWaitActive
+        ? const Duration(seconds: 3)
+        : const Duration(seconds: 30);
     if (currentStore != null && isStandalone && statusAttempt != null) {
       final evidence = AccessEvidence(currentStore, await SharedPreferences.getInstance());
       final AccessAttempt? held;
@@ -2254,7 +2279,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _apply(const GateState(state: 'verification_required', canEnter: false));
         _notifyIfChanged();
         if (await hasPendingStatusVerification(currentStore.db)) {
-          _localCloudRetryAt ??= DateTime.now().add(const Duration(seconds: 30));
+          _localCloudRetryAt ??= DateTime.now().add(retryDelay);
           await _scheduleCloudRetry(generation, mode);
         }
         return;
@@ -2274,7 +2299,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     // Ordinary network/500 failures schedule only this gate's retry. The
     // shared deadline is reserved for an actual 429/503 server instruction.
-    _localCloudRetryAt = DateTime.now().add(const Duration(seconds: 30));
+    _localCloudRetryAt = DateTime.now().add(retryDelay);
     _assertCurrent(generation, mode);
     _invalidated = true;
     _notice = fromSyntheticCooldown && !serverWaitActive

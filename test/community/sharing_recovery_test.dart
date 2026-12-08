@@ -46,6 +46,12 @@ class _FakeGate extends CommunityGate {
   @override
   bool get canEnter => enter;
 
+  /// 게이트가 아직 확인 중인 상태(이슈 157).
+  @override
+  bool localCheckPending = false;
+  @override
+  bool isChecking = false;
+
   @override
   GateState get state =>
       GateState(state: enter ? 'ok' : blockedState, canEnter: enter);
@@ -216,6 +222,19 @@ void main() {
     test('past consent without sharing shows it', () async {
       await seedConsentHistory();
       expect(await show(), isTrue);
+    });
+
+    // 업데이트 직후 게이트가 아직 확인 중이면 과거 동의 이력만으로 띄우지 않는다(이슈 157).
+    test('a gate still checking hides it despite past consent', () async {
+      gate.localCheckPending = true;
+      await seedConsentHistory();
+      expect(await show(), isFalse);
+    });
+
+    test('a gate isChecking hides it despite past consent', () async {
+      gate.isChecking = true;
+      await seedConsentHistory();
+      expect(await show(), isFalse);
     });
 
     test('confirmed once hides it', () async {

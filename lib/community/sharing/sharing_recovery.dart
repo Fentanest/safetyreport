@@ -71,6 +71,11 @@ class SharingRecovery {
       sessionFingerprint: () async => fingerprint,
     );
     if (!hasEvidence) return false;
+    // 업데이트 직후 게이트가 아직 확인 중이면(localCheckPending/isChecking) 과거 동의
+    // 이력만으로 복구 카드를 띄우지 않는다. 확인이 끝나면 다음 평가에서 다시 본다(이슈 157).
+    if (!gate.canEnter && (gate.localCheckPending || gate.isChecking)) {
+      return false;
+    }
     if (!gate.canEnter) return true;
     // 공유 중이어도 첫 전체 확인이 끝났는지 전송 쪽에 묻는다. 모르면 숨긴다.
     final grantId = gate.lastStatus?.consentGrantId;

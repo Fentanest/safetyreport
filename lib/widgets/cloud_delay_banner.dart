@@ -16,24 +16,101 @@ class _CloudDelayBannerState extends State<CloudDelayBanner> {
   Timer? _tick;
   int _pending = 0;
   int _ticks = 0;
+
+  /// 이전 [CommunityGate.pendingUploads] 가 끝나기 전에 겹쳐 부르지 않는다.
+  /// `community.db` 잠금 대기를 쌓던 원인이라 주기 틱은 실행 중이면 건너뛴다.
+  bool _loadingPending = false;
+
+  /// 조회 중에 게이트 알림이 왔으면, 끝난 뒤 한 번만 이어서 읽는다(coalesce).
+  bool _pendingAgain = false;
+
+  /// 1초마다 다시 그려야 하는가(남은 시간 표시).
+  bool get _needsTicker =>
+      (widget.gate.writerConnectionDelayed && widget.gate.serverWaitActive) ||
+      (widget.gate.state.state == 'cloud_unavailable' &&
+          !widget.gate.rateLimited &&
+          !widget.gate.localCheckPending);
+
+  /// 미전송 건수를 읽어야 하는가.
+  bool get _needsPending =>
+      widget.gate.state.state == 'cloud_unavailable' &&
+      !widget.gate.writerConnectionDelayed &&
+      !widget.gate.rateLimited;
+
   @override
   void initState() {
     super.initState();
     widget.gate.addListener(_changed);
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
-      if (++_ticks % 5 == 0) _changed();
-    });
-    _changed();
+    _syncTicker();
+    if (_needsPending) unawaited(_refreshPending());
   }
 
   void _changed() {
-    widget.gate
-        .pendingUploads()
-        .then((n) {
-          if (mounted) setState(() => _pending = n);
-        })
-        .catchError((Object _) {});
+    if (!mounted) return;
+    _syncTicker();
+    if (_needsPending) unawaited(_refreshPending());
+    setState(() {});
+  }
+
+  void _syncTicker() {
+    if (_needsTicker || _needsPending) {
+      _tick ??= Timer.periodic(const Duration(seconds: 1), _onTick);
+    } else {
+      _tick?.cancel();
+      _tick = null;
+      _ticks = 0;
+    }
+  }
+
+  void _onTick(Timer timer) {
+    if (!mounted) return;
+    if (!_needsTicker && !_needsPending) {
+      // 배너가 숨겨졌으면 즉시 멈추고 미전송 건수도 더 묻지 않는다.
+      _syncTicker();
+      return;
+    }
+    if (_needsTicker) setState(() {});
+    if (++_ticks % 5 == 0 && _needsPending) {
+      // 주기 틱은 이전 조회가 실행 중이면 건너뛴다.
+      unawaited(_refreshPending(periodic: true));
+    }
+  }
+
+  Future<void> _refreshPending({bool periodic = false}) async {
+    if (_loadingPending) {
+      if (!periodic) _pendingAgain = true;
+      return;
+    }
+    _loadingPending = true;
+    final gate = widget.gate;
+    try {
+      final n = await gate.pendingUploads();
+      if (mounted && identical(gate, widget.gate)) {
+        setState(() => _pending = n);
+      }
+    } catch (_) {
+      // 오류가 나도 finally 가 풀어 다음 기회에 다시 읽는다.
+    } finally {
+      _loadingPending = false;
+      if (_pendingAgain) {
+        _pendingAgain = false;
+        if (mounted && _needsPending) unawaited(_refreshPending());
+      }
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant CloudDelayBanner oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.gate, widget.gate)) {
+      oldWidget.gate.removeListener(_changed);
+      widget.gate.addListener(_changed);
+      _tick?.cancel();
+      _tick = null;
+      _ticks = 0;
+      _syncTicker();
+      if (_needsPending) unawaited(_refreshPending());
+    }
   }
 
   @override

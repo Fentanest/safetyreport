@@ -5,11 +5,26 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/community/attestation/attestation_issue.dart';
+import 'package:safetyreport/community/community_wiring.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
+
+import '../community/fake_account.dart';
+import '../community/uploader_test.dart' as u;
+import '../community/v3/normal_source_fixture.dart';
+
+class _Gate extends CommunityGate {
+  _Gate() : super(config: testAuthConfig(), auth: StubAuthService());
+}
 
 String _isoFromNow(Duration offset) =>
     DateTime.now().toUtc().add(offset).toIso8601String();
@@ -18,12 +33,18 @@ Future<void> _pumpPanel(
   WidgetTester tester,
   CommunityPanelData data, {
   DateTime Function()? now,
+  VoidCallback? onOpenSync,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
-          child: CommunityUploadPanel(data: data, now: now, onUploadNow: () {}),
+          child: CommunityUploadPanel(
+            data: data,
+            now: now,
+            onUploadNow: () {},
+            onOpenSync: onOpenSync,
+          ),
         ),
       ),
     ),
@@ -598,5 +619,172 @@ void main() {
       await tester.pumpAndSettle();
       expect(calls, 1);
     });
+  });
+
+  group('157/165 gate install and first sync guidance', () {
+    testWidgets(
+      'a panel mounted before the gate installs reloads its attestation issue (이슈 165)',
+      (tester) async {
+        final previous = CommunityWiring.gate;
+        CommunityWiring.gate = null;
+        final gate = _Gate();
+        addTearDown(() {
+          CommunityWiring.gate = previous;
+          gate.dispose();
+        });
+        var calls = 0;
+        const issue = AttestationIssue(
+          code: 'device_integrity_failed',
+          reason: 'device_integrity_failed',
+        );
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CommunityUploadPanelHost(
+                sharing: const UploadPanelSharingUnavailable(),
+                showAttestationIssue: true,
+                loader: ({serverClient}) async {
+                  calls++;
+                  return CommunityPanelData(
+                    clientMode: false,
+                    pending: 1,
+                    attestationIssue: calls >= 2 ? issue : null,
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(calls, 1);
+        // 시작 때 게이트가 없었어도, 설치되는 순간 구독하고 다시 읽는다.
+        CommunityWiring.gate = gate;
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(calls, greaterThanOrEqualTo(2));
+        // 설치된 게이트에 리스너가 실제로 붙었는지 직접 알림으로 확인한다.
+        gate.notifyListeners();
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pumpAndSettle();
+        expect(calls, greaterThanOrEqualTo(3));
+        await _expand(tester);
+        expect(find.text(issue.message), findsOneWidget);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets(
+      'a real fresh install without report counts shows the first sync guidance '
+      '(이슈 35)',
+      (tester) async {
+        await _pumpPanel(
+          tester,
+          const CommunityPanelData(
+            clientMode: false,
+            countsAreReports: false,
+            hasSyncHistory: false,
+          ),
+          onOpenSync: () {},
+        );
+        expect(find.text('아직 동기화 기록이 없어요'), findsOneWidget);
+        // 동기화 전에는 보낼 신고 건수 안내가 앞서지 않는다.
+        expect(find.text('공유할 신고는 보낼 때 확인해요'), findsNothing);
+        await _expand(tester);
+        expect(
+          find.text('동기화 화면에서 신고를 먼저 불러오면 공유할 신고가 준비돼요.'),
+          findsOneWidget,
+        );
+        expect(find.text('동기화 화면으로 이동'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'a fresh install shows the first sync guidance without starting sync (이슈 35)',
+      (tester) async {
+        var opened = 0;
+        SyncEngine.setRunningForTest(false);
+        await _pumpPanel(
+          tester,
+          const CommunityPanelData(clientMode: false, hasSyncHistory: false),
+          onOpenSync: () => opened++,
+        );
+        expect(find.text('아직 동기화 기록이 없어요'), findsOneWidget);
+        // 렌더링만으로 동기화가 자동 시작되면 안 된다.
+        expect(SyncEngine.isRunning, isFalse);
+        await _expand(tester);
+        expect(
+          find.text('동기화 화면에서 신고를 먼저 불러오면 공유할 신고가 준비돼요.'),
+          findsOneWidget,
+        );
+        expect(find.text('동기화 화면으로 이동'), findsOneWidget);
+        await tester.tap(find.text('동기화 화면으로 이동'));
+        await tester.pumpAndSettle();
+        expect(opened, 1);
+        expect(SyncEngine.isRunning, isFalse);
+      },
+    );
+
+    testWidgets(
+      'sync history or pending work keeps the normal rendering (이슈 35)',
+      (tester) async {
+        await _pumpPanel(
+          tester,
+          const CommunityPanelData(clientMode: false, hasSyncHistory: true),
+        );
+        expect(find.text('아직 동기화 기록이 없어요'), findsNothing);
+        expect(find.text('보내기 대기 없음'), findsOneWidget);
+
+        await _pumpPanel(
+          tester,
+          const CommunityPanelData(
+            clientMode: false,
+            hasSyncHistory: false,
+            pending: 2,
+          ),
+        );
+        expect(find.text('아직 동기화 기록이 없어요'), findsNothing);
+        expect(find.text('보내기 대기 2건'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'loadCommunityPanelData reads hasSyncHistory from lastSyncTime (이슈 35)',
+      (tester) async {
+        final fixture = NormalSourceFixture();
+        await tester.runAsync(() async {
+          await fixture.open();
+          await fixture.store.setMeta('db_incarnation', 'test-db-incarnation');
+          await (await SharedPreferences.getInstance()).setString(
+            AppPrefsKeys.appMode,
+            AppMode.standalone.name,
+          );
+        });
+        addTearDown(() async {
+          await tester.runAsync(fixture.close);
+        });
+        final uploader = u.makeUploader(
+          store: fixture.store,
+          gate: u.FakeGate(),
+          tokens: u.FakeTokens(),
+          httpClient: MockClient((_) async => http.Response('{}', 200)),
+        );
+        final fresh = (await tester.runAsync(
+          () => loadCommunityPanelData(
+            uploaderForTest: uploader,
+            lastSyncTime: () async => null,
+          ),
+        ))!;
+        expect(fresh.hasSyncHistory, isFalse);
+        final used = (await tester.runAsync(
+          () => loadCommunityPanelData(
+            uploaderForTest: uploader,
+            lastSyncTime: () async => '2026-12-08T00:00:00Z',
+          ),
+        ))!;
+        expect(used.hasSyncHistory, isTrue);
+      },
+    );
   });
 }
