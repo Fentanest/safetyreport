@@ -86,6 +86,38 @@ Future<void> _settleCard(WidgetTester tester) async {
   );
 }
 
+/// 복구 안내 위젯의 `FutureBuilder<bool>`에 걸린 현재 판정 Future(`_visible`)가
+/// 실제로 완료되고 그 결과가 화면에 반영될 때까지 기다린다.
+/// (카드가 보이지 않아야 하는 경우에도 동의 이력 조회·판정이 끝난 뒤 단언하도록 보장한다.)
+Future<void> _settleVisibility(WidgetTester tester) async {
+  // 직전 notifyListeners() 등으로 예약된 setState가 새 Future를 FutureBuilder에
+  // 반영한 뒤 관찰한다.
+  await tester.pump();
+  Future<bool>? tracked;
+  var settled = false;
+  await pumpUntil(
+    tester,
+    () {
+      final builder = tester.widget<FutureBuilder<bool>>(
+        find.descendant(
+          of: find.byType(SharingRecoveryNotice),
+          matching: find.byType(FutureBuilder<bool>),
+        ),
+      );
+      final current = builder.future;
+      if (current == null) return false;
+      if (!identical(current, tracked)) {
+        tracked = current;
+        settled = false;
+        current.whenComplete(() => settled = true);
+        return false;
+      }
+      return settled && !tester.binding.hasScheduledFrame;
+    },
+    reason: '복구 안내 표시 여부 판정 완료',
+  );
+}
+
 /// 확인을 누른 뒤 공유 시작 판정이 끝나 화면이 멈출 때까지 기다린다.
 /// (결과마다 화면이 다르므로 특정 글자가 아니라 "더 그리지 않는 정지 상태"를 신호로 쓴다.)
 Future<void> _settleConfirm(WidgetTester tester) async {
@@ -163,7 +195,10 @@ void main() {
     } catch (_) {}
   });
 
-  Widget cardWithEvidence({bool complete = false}) {
+  Widget cardWithEvidence({
+    bool complete = false,
+    VoidCallback? onProgressRead,
+  }) {
     return MultiProvider(
       providers: [
         ChangeNotifierProvider<ReportProvider>.value(value: provider),
@@ -178,17 +213,20 @@ void main() {
             dbOwner: () async => '12345',
             localDatasetId: 'local-test',
             recordConsent: (_) async {},
-            progressReader: (scope) async => ShareUploadProgress(
-              scope: scope,
-              phase: complete
-                  ? ShareUploadPhase.complete
-                  : ShareUploadPhase.collecting,
-              checkedReports: 10,
-              completedReports: complete ? 10 : 4,
-              pendingReports: complete ? 0 : 6,
-              collectionComplete: complete,
-              updatedAt: DateTime.utc(2026, 11, 14),
-            ),
+            progressReader: (scope) async {
+              onProgressRead?.call();
+              return ShareUploadProgress(
+                scope: scope,
+                phase: complete
+                    ? ShareUploadPhase.complete
+                    : ShareUploadPhase.collecting,
+                checkedReports: 10,
+                completedReports: complete ? 10 : 4,
+                pendingReports: complete ? 0 : 6,
+                collectionComplete: complete,
+                updatedAt: DateTime.utc(2026, 11, 14),
+              );
+            },
           ),
         ),
       ),
@@ -311,19 +349,34 @@ void main() {
       } else {
         gate.isChecking = true;
       }
-      await tester.pumpWidget(cardWithEvidence(complete: true));
-      await _settle(tester);
+      var progressReads = 0;
+      await tester.pumpWidget(
+        cardWithEvidence(
+          complete: true,
+          onProgressRead: () => progressReads++,
+        ),
+      );
+      await _settleVisibility(tester);
       expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsNothing);
       expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
 
       // 확인이 끝나 정상 공유로 바뀌어도 카드는 나타나지 않는다.
+      // (progressReader 호출로 동의 이력 조회·판정이 끝까지 실행됐음을 확인한다.)
       gate.localCheckPending = false;
       gate.isChecking = false;
       gate.enter = true;
       gate.canned = CommunityAccountStatus.parse(statusJson());
       gate.notifyListeners();
-      await _settle(tester);
+      await _settleVisibility(tester);
+      expect(progressReads, greaterThan(0));
       expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsNothing);
+
+      // 대조군: 확인이 끝났고 공유 미진입 상태가 되면 같은 동의 이력으로 카드가 나타난다.
+      gate.enter = false;
+      gate.notifyListeners();
+      await _settleCard(tester);
+      expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsOneWidget);
+      expect(find.byKey(const Key('sharingRecoveryConfirm')), findsOneWidget);
     });
   }
 }
