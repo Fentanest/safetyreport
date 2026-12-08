@@ -87,9 +87,9 @@ class RestoreFixtureGate extends CommunityGate {
 class RestoreFixtureProvider extends ReportProvider {
   int refreshes = 0;
 
-  /// 제품 시작 완료 신호. `onGatePassed()` 가 처음부터 끝까지 실제로 끝난
-  /// 횟수다. 제품은 게이트 통과 뒤 시작을 1회만 하고 뒤 호출은 가드에서 즉시
-  /// 반환하므로, 신호도 0 → 1 에서 더 올라가지 않는다.
+  /// 제품 시작 완료 신호. `onGatePassed()` 가 호출되어 실제로 끝난 횟수다.
+  /// 복원 뒤 제품이 시작을 다시 실행하면 1 보다 커지므로, 호출부의 `== 1`
+  /// 단언이 재실행을 놓치지 않는다.
   int gatePassedCompletions = 0;
 
   @override
@@ -100,9 +100,8 @@ class RestoreFixtureProvider extends ReportProvider {
 
   @override
   Future<void> onGatePassed() async {
-    final before = gatePassedCompletions;
     await super.onGatePassed();
-    if (before == 0) gatePassedCompletions++;
+    gatePassedCompletions++;
   }
 }
 

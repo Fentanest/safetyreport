@@ -65,11 +65,10 @@ void main() {
     expect(provider.gatePassedCompletions, 1);
 
     await provider.onGatePassed();
-    await provider.onGatePassed();
     expect(
       provider.gatePassedCompletions,
-      1,
-      reason: '게이트 통과 시작은 제품 가드(_gatePassed)로 1회만 센다',
+      2,
+      reason: '재호출은 숨기지 않고 센다 — 복원 뒤 재실행을 단언이 검출한다',
     );
     provider.dispose();
   });
