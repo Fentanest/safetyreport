@@ -8,6 +8,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../../support/pump_until.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/attachment_cache.dart';
 import 'package:safetyreport/services/official_ios_transport.dart';
@@ -224,15 +226,18 @@ void main() {
             home: Scaffold(body: ReportDetailSheet(report: report)),
           ),
         );
-        for (var i = 0; i < 30 && reads == 0; i++) {
-          await tester.pump(const Duration(milliseconds: 10));
-        }
+        // 완료 신호: 사진 준비가 세션 비밀번호 읽기에 들어간다.
+        await pumpUntil(tester, () => reads > 0, reason: 'photo headers wait');
         expect(reads, greaterThan(0));
         await tester.pumpWidget(const SizedBox());
         gate.complete('synthetic');
-        for (var i = 0; i < 30; i++) {
-          await tester.pump(const Duration(milliseconds: 10));
-        }
+        // 부정 단언: 위젯을 닫은 뒤 게이트가 풀려도 늦은 네이티브 GET 이 없다.
+        // 마이크로태스크가 흐른 뒤 위젯이 더 그리지 않는 정지 상태에서 확인한다.
+        await pumpUntil(
+          tester,
+          () => !tester.binding.hasScheduledFrame,
+          reason: 'photo widget frames quiet after close',
+        );
         expect(starts, 0);
         expect(tester.takeException(), isNull);
       } finally {
@@ -281,9 +286,15 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 30; i++) {
-        await tester.pump(const Duration(milliseconds: 10));
-      }
+      // 완료 신호: 사진 준비가 끝나 지원하지 않는 형식 안내가 사진 자리에 나타난다.
+      await pumpUntil(
+        tester,
+        () => find
+            .text('이 파일은 아이폰에서 아직 불러올 수 없어요.')
+            .evaluate()
+            .isNotEmpty,
+        reason: 'unsupported photo notice',
+      );
       expect(starts, 0);
       expect(hasNetworkImage(tester), isFalse);
       expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsOneWidget);
@@ -311,15 +322,27 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 30; i++) {
-          await tester.pump(const Duration(milliseconds: 10));
-        }
         final button = find.text('다른 앱으로 열기');
+        // 완료 신호: 사진 준비가 끝나 '다른 앱으로 열기' 버튼이 그려진다.
+        await pumpUntil(
+          tester,
+          () => button.evaluate().isNotEmpty,
+          reason: 'open-in-other-app button',
+        );
         await tester.ensureVisible(button.first);
         await tester.tap(button.first);
-        for (var i = 0; i < 30; i++) {
-          await tester.pump(const Duration(milliseconds: 20));
-        }
+        // 완료 신호: 눌린 뒤 같은 안내가 스낵바로 올라온다.
+        await pumpUntil(
+          tester,
+          () => find
+              .descendant(
+                of: find.byType(SnackBar),
+                matching: find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'),
+              )
+              .evaluate()
+              .isNotEmpty,
+          reason: 'unsupported photo snackbar',
+        );
         expect(starts, 0);
         // 아이콘 아래 안내(인라인)와 별개로 눌린 뒤 스낵바에 같은 안내가 보인다.
         expect(find.byType(SnackBar), findsOneWidget);
@@ -353,9 +376,12 @@ void main() {
           ),
         ),
       );
-      for (var i = 0; i < 30; i++) {
-        await tester.pump(const Duration(milliseconds: 10));
-      }
+      // 완료 신호: 사진 준비(헤더)가 끝나 로딩 표시가 사라진다.
+      await pumpUntil(
+        tester,
+        () => find.byType(CircularProgressIndicator).evaluate().isEmpty,
+        reason: 'photo headers ready ($host)',
+      );
       expect(find.text('이 파일은 아이폰에서 아직 불러올 수 없어요.'), findsNothing);
       expect(hasNetworkImage(tester), isFalse, reason: host);
       await tester.pumpWidget(const SizedBox());

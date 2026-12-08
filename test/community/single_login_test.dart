@@ -18,6 +18,7 @@ import 'package:safetyreport/services/pending_standalone_credentials.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/pump_until.dart';
 
 class _Gate extends CommunityGate {
   _Gate() : super(configStatus: () => 'ok');
@@ -80,10 +81,17 @@ Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
 );
 
 
+/// 로그인·설정 적용·화면 전환이 끝나 더 그리지 않는 정지 상태를 기다린다.
 Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 10; i++) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+  var idle = 0;
+  await pumpUntil(
+    tester,
+    () {
+      idle = tester.binding.hasScheduledFrame ? 0 : idle + 1;
+      return idle >= 2;
+    },
+    reason: '로그인 흐름이 끝난 화면 정지 상태',
+  );
 }
 
 String _text(WidgetTester tester, String label) => tester

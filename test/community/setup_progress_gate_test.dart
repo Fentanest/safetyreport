@@ -15,6 +15,7 @@ import 'package:safetyreport/services/pending_standalone_credentials.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'report/report_test_support.dart';
+import '../support/pump_until.dart';
 
 class _Provider extends ReportProvider {
   final List<String> events = [];
@@ -87,9 +88,13 @@ void main() {
       '010-1234-5678',
     );
     await tester.tap(find.text('로그인'));
-    for (var i = 0; i < 20; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    // 완료 신호: 공식 로그인이 실제로 돌고 로그인 흐름이 끝난다.
+    await pumpUntil(
+      tester,
+      () =>
+          logins.isNotEmpty && find.text('로그인 중...').evaluate().isEmpty,
+      reason: '공식 로그인·주인 확인 완료',
+    );
     expect(logins, ['user'], reason: '공식 로그인이 실제로 돌았는지');
     expect(
       net.requests,

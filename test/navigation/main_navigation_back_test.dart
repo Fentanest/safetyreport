@@ -19,6 +19,8 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -77,12 +79,13 @@ void main() {
   bool exitedApp() =>
       platformCalls.any((c) => c.method == 'SystemNavigator.pop');
 
-  Future<void> settle(WidgetTester tester) async {
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
-  }
+  /// 화면이 요청한 상태(탭 선택·화면 표시·앱 종료)에 닿을 때까지 기다린다.
+  /// 고정 횟수 pump 대신 그 화면 전환의 완료 신호를 직접 본다.
+  Future<void> waitUntil(
+    WidgetTester tester,
+    bool Function() ready, {
+    required String reason,
+  }) => pumpUntil(tester, ready, reason: reason);
 
   Future<ReportProvider> pumpMain(WidgetTester tester) async {
     SharedPreferences.setMockInitialValues({
@@ -106,7 +109,11 @@ void main() {
         ),
       ),
     );
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => find.byType(NavigationBar).evaluate().isNotEmpty,
+      reason: 'MainNavigationScreen 탭 막대 표시',
+    );
     return provider;
   }
 
@@ -124,17 +131,26 @@ void main() {
       await pumpMain(tester);
       for (final label in ['알림', '통계', '신고관리', '신고내역']) {
         await tester.tap(find.text(label).last);
-        await settle(tester);
+        await waitUntil(
+          tester,
+          () => selectedTab(tester) != 0,
+          reason: '$label 탭 선택',
+        );
         expect(selectedTab(tester), isNot(0));
 
         await tester.binding.handlePopRoute();
-        await settle(tester);
+        await waitUntil(
+          tester,
+          () => selectedTab(tester) == 0,
+          reason: '$label 탭 뒤로가기 → 대시보드',
+        );
         expect(selectedTab(tester), 0, reason: '$label 탭 뒤로가기는 대시보드로');
         expect(exitedApp(), isFalse, reason: '$label 탭 뒤로가기로 앱이 닫히면 안 된다');
       }
 
       await tester.binding.handlePopRoute();
-      await settle(tester);
+      // 완료 신호: 대시보드 뒤로가기가 플랫폼에 앱 종료를 요청한다.
+      await waitUntil(tester, exitedApp, reason: '대시보드 뒤로가기로 앱 종료');
       expect(exitedApp(), isTrue, reason: '대시보드에서만 앱을 닫는다');
       await drainTimers(tester);
     },
@@ -145,17 +161,29 @@ void main() {
     (tester) async {
       await pumpMain(tester);
       await tester.tap(find.text('통계').last);
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => selectedTab(tester) == 3,
+        reason: '통계 탭 선택',
+      );
       Navigator.of(tester.element(find.byType(NavigationBar))).push(
         MaterialPageRoute<void>(
           builder: (_) => const Scaffold(body: Text('pushed')),
         ),
       );
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => find.text('pushed').evaluate().isNotEmpty,
+        reason: '쌓은 화면 표시',
+      );
       expect(find.text('pushed'), findsOneWidget);
 
       await tester.binding.handlePopRoute();
-      await settle(tester);
+      await waitUntil(
+        tester,
+        () => find.text('pushed').evaluate().isEmpty,
+        reason: '쌓은 화면이 닫힘',
+      );
       expect(find.text('pushed'), findsNothing);
       expect(selectedTab(tester), 3, reason: '위에 쌓인 화면만 닫고 탭은 그대로');
       expect(exitedApp(), isFalse);
@@ -181,7 +209,12 @@ void main() {
           )
           .first,
     );
-    await settle(tester);
+    // 스크롤이 끝나 관리 버튼이 실제로 그려진 상태를 완료 신호로 삼는다.
+    await waitUntil(
+      tester,
+      () => find.widgetWithText(TextButton, '관리').evaluate().isNotEmpty,
+      reason: '대시보드 감시 목록 관리 버튼 표시',
+    );
 
     final size = tester.getSize(manage);
     expect(size.height, greaterThanOrEqualTo(48), reason: '터치 영역 48dp 이상');
@@ -191,7 +224,11 @@ void main() {
     );
 
     await tester.tap(manage);
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => selectedTab(tester) == 2,
+      reason: '신고관리 탭 전환',
+    );
 
     expect(selectedTab(tester), 2);
     expect(
@@ -211,9 +248,17 @@ void main() {
     // 하위 탭을 바꾼 뒤 다시 "관리"로 오면 다시 감시 목록이다.
     tabBar.controller!.index = 3;
     await tester.tap(find.text('대시보드').last);
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => selectedTab(tester) == 0,
+      reason: '대시보드 탭 복귀',
+    );
     await tester.tap(manage);
-    await settle(tester);
+    await waitUntil(
+      tester,
+      () => selectedTab(tester) == 2,
+      reason: '관리로 신고관리 탭 재진입',
+    );
     expect(selectedTab(tester), 2);
     expect(tabBar.controller!.index, 1);
     await drainTimers(tester);
