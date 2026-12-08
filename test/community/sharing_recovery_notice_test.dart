@@ -30,6 +30,12 @@ class _FakeGate extends CommunityGate {
   String? writerBlock;
   bool readFails = false;
 
+  /// 게이트가 아직 확인 중인 상태(이슈 157).
+  @override
+  bool localCheckPending = false;
+  @override
+  bool isChecking = false;
+
   @override
   bool get canEnter => enter;
 
@@ -273,4 +279,30 @@ void main() {
     );
     expect(find.textContaining('지금은 공유를 시작할 수 없는 상태예요'), findsNothing);
   });
+
+  // 업데이트 직후 게이트가 확인 중이면 과거 동의 이력만으로 복구 카드를 띄우지 않는다(이슈 157).
+  for (final stillChecking in ['localCheckPending', 'isChecking']) {
+    testWidgets('$stillChecking hides the recovery card despite past consent', (
+      tester,
+    ) async {
+      if (stillChecking == 'localCheckPending') {
+        gate.localCheckPending = true;
+      } else {
+        gate.isChecking = true;
+      }
+      await tester.pumpWidget(cardWithEvidence(complete: true));
+      await _settle(tester);
+      expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsNothing);
+      expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
+
+      // 확인이 끝나 정상 공유로 바뀌어도 카드는 나타나지 않는다.
+      gate.localCheckPending = false;
+      gate.isChecking = false;
+      gate.enter = true;
+      gate.canned = CommunityAccountStatus.parse(statusJson());
+      gate.notifyListeners();
+      await _settle(tester);
+      expect(find.textContaining('이제 앱을 계속 사용할 수 있어요'), findsNothing);
+    });
+  }
 }

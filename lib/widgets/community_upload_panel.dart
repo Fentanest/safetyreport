@@ -35,6 +35,7 @@ import '../services/sync_engine.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../community/community_wiring.dart';
+import '../navigation/app_routes.dart';
 
 import '../../models/app_mode.dart';
 import '../../services/app_prefs_keys.dart';
@@ -90,6 +91,7 @@ class CommunityPanelData {
     this.receiptWaitingCount = 0,
     this.serverProcessing = 0,
     this.attestationIssue,
+    this.hasSyncHistory = true,
   });
 
   final bool clientMode;
@@ -142,6 +144,10 @@ class CommunityPanelData {
   /// 이미 보낸 신고 중 저장 확인을 기다리는 건수.
   final int receiptWaitingCount, serverProcessing;
   final AttestationIssue? attestationIssue;
+
+  /// 이 기기에서 동기화(신고 불러오기)를 한 번이라도 마쳤는지. 새 설치에서 지도
+  /// 공유 카드가 "먼저 동기화하라"고 안내할 때만 false 다(기본값은 기존 화면 호환).
+  final bool hasSyncHistory;
 }
 
 /// 화면 숨김·위젯 해제로 진행 중 조회를 끝내기 전에 멈췄다. 호스트가 조용히 무시한다.
@@ -204,6 +210,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
   bool Function()? isCancelled,
   bool includeAttestationIssue = false,
   CommunityUploader? uploaderForTest,
+  Future<String?> Function()? lastSyncTime,
 }) async {
   void checkCancelled() {
     if (isCancelled?.call() == true) throw const PanelLoadCancelled();
@@ -233,6 +240,21 @@ Future<CommunityPanelData> loadCommunityPanelData({
       checkCancelled();
       return CommunityPanelData(clientMode: true, serverState: serverState);
     }
+    // 첫 설치(동기화 기록 없음)에서만 지도 공유 카드가 동기화 선행 안내를 보인다.
+    // 읽기 실패는 오탐을 막기 위해 기록 있음(true)으로 둔다.
+    var hasSyncHistory = true;
+    try {
+      final syncTime = await read(
+        UploadStep.panelPreferences,
+        () => (lastSyncTime ?? SyncEngine.getLastSyncTime)(),
+      );
+      hasSyncHistory = syncTime != null && syncTime.isNotEmpty;
+    } on PanelLoadCancelled {
+      rethrow;
+    } catch (_) {
+      hasSyncHistory = true;
+    }
+    checkCancelled();
     final uploader = await read(
       UploadStep.panelBuildUploader,
       () async =>
@@ -286,6 +308,7 @@ Future<CommunityPanelData> loadCommunityPanelData({
       receiptWaitingCount: status.receiptWaitingCount,
       serverProcessing: status.serverProcessing,
       attestationIssue: status.attestationIssue,
+      hasSyncHistory: hasSyncHistory,
     );
   } on PanelLoadCancelled {
     rethrow;
@@ -475,7 +498,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   var _tickerEnabled = false;
   AppLifecycleState? _lifecycle;
   late final _attestationAuth = CommunityAuthService.instance.state;
-  late final _attestationGate = CommunityWiring.gate;
+  CommunityGate? _attestationGate;
   var _attestationRevision = 0;
   var _loadedAttestationRevision = -1;
 
@@ -492,7 +515,10 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     if (widget.showAttestationIssue) {
       AttestationIssueStore.addUploadViewListener(_onAttestationChanged);
       _attestationAuth.addListener(_onAttestationChanged);
-      _attestationGate?.addListener(_onAttestationChanged);
+      // 시작 때 위젯이 게이트 연결(wire)보다 먼저 그려져도, 게이트가 붙는 순간
+      // 그 게이트를 구독해 최신 상태를 다시 읽는다(이슈 165).
+      CommunityWiring.installedGate.addListener(_syncAttestationGate);
+      _syncAttestationGate(notify: false);
     }
     CommunityUploadController.instance.stateChanges.addListener(
       _onUploadStateChanged,
@@ -506,7 +532,9 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     if (widget.showAttestationIssue) {
       AttestationIssueStore.removeUploadViewListener(_onAttestationChanged);
       _attestationAuth.removeListener(_onAttestationChanged);
+      CommunityWiring.installedGate.removeListener(_syncAttestationGate);
       _attestationGate?.removeListener(_onAttestationChanged);
+      _attestationGate = null;
     }
     CommunityUploadController.instance.stateChanges.removeListener(
       _onUploadStateChanged,
@@ -571,6 +599,18 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     if (!mounted || !_visible) return;
     setState(() => _attestationRevision++);
     _noteExternalChange();
+  }
+
+  /// 설치된 게이트가 생기거나 바뀌면 그 게이트를 구독한다. 첫 실행에서 게이트가
+  /// null 인 채 마운트된 위젯도, 연결 뒤 상태 변경을 놓치지 않는다(이슈 165).
+  void _syncAttestationGate({bool notify = true}) {
+    final next = CommunityWiring.installedGate.value;
+    if (!identical(next, _attestationGate)) {
+      _attestationGate?.removeListener(_onAttestationChanged);
+      _attestationGate = next;
+      next?.addListener(_onAttestationChanged);
+    }
+    if (notify && next != null) _onAttestationChanged();
   }
 
   void _noteExternalChange() {
@@ -974,6 +1014,7 @@ class CommunityUploadPanel extends StatelessWidget {
     this.onUploadNow,
     this.onReshare,
     this.onRetryRaw,
+    this.onOpenSync,
     this.sharingEnabled = false,
     this.isBatteryIgnored,
     this.requestBatteryIgnore,
@@ -987,6 +1028,9 @@ class CommunityUploadPanel extends StatelessWidget {
   final VoidCallback? onUploadNow;
   final VoidCallback? onReshare;
   final VoidCallback? onRetryRaw;
+
+  /// 첫 동기화 안내의 '동기화 화면으로 이동'. 비우면 앱의 동기화 화면을 연다.
+  final VoidCallback? onOpenSync;
 
   /// 호스트가 전달하는 공유 판정 서비스의 설치 여부.
   final bool sharingEnabled;
@@ -1095,6 +1139,14 @@ class CommunityUploadPanel extends StatelessWidget {
                                   : (data.clientMode ? '서버에서 공유' : '지금 공유'),
                             ),
                           ),
+                        // 새 설치는 자동 동기화를 시작하지 않고 화면만 연다(이슈 35).
+                        if (_needsFirstSync && !syncing)
+                          FilledButton.tonal(
+                            onPressed: () =>
+                                (onOpenSync ??
+                                    () => AppRoutes.openCrawl(context))(),
+                            child: const Text('동기화 화면으로 이동'),
+                          ),
                         // D136: historical reshare candidates include saved reports.
                         // Hide the action until a server-backed target contract exists.
                       ],
@@ -1111,6 +1163,21 @@ class CommunityUploadPanel extends StatelessWidget {
 
   int get _needsCheck => data.blocked + data.deadLetter + data.quarantined;
 
+  /// 새 설치에서 보낼 것도 보관한 것도 없을 때만 '먼저 동기화' 안내를 보인다.
+  /// 이력이 있거나 대기·보관 건이 있으면 기존 화면을 그대로 둔다.
+  bool get _needsFirstSync =>
+      !data.clientMode &&
+      data.error == null &&
+      !data.hasSyncHistory &&
+      !_sending &&
+      data.pending == 0 &&
+      data.stored == 0 &&
+      data.serverProcessing == 0 &&
+      _needsCheck == 0 &&
+      data.unreadSources == 0 &&
+      data.authRequired == 0 &&
+      data.lastCentralAckAt == null;
+
   bool get _sending =>
       running ||
       (data.normalUploadRunning && (data.pending > 0 || data.serverProcessing == 0));
@@ -1121,6 +1188,7 @@ class CommunityUploadPanel extends StatelessWidget {
 
   String _summarySubtitle({required bool syncing}) {
     if (data.error != null) return '공유 상태를 불러오지 못했어요';
+    if (_needsFirstSync && !syncing) return '아직 동기화 기록이 없어요';
     if (!data.countsAreReports) {
       return _sending
           ? '신고를 보내고 있어요'
@@ -1173,6 +1241,9 @@ class CommunityUploadPanel extends StatelessWidget {
         if (data.serverState?.statusText != null)
           '서버: ${data.serverState!.statusText}',
       ];
+    }
+    if (_needsFirstSync && !syncing) {
+      return ['동기화 화면에서 신고를 먼저 불러오면 공유할 신고가 준비돼요.'];
     }
     if (!data.countsAreReports) {
       return [
