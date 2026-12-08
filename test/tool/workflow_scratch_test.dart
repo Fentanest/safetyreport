@@ -12,6 +12,7 @@ void main() {
       'build-apk.yml/build-aab': '234',
       'build-dev-apk.yml/build-dev-apk': '234',
       'production.yml/build-aab': '234',
+      'production.yml/check-integrity-allowlist': '234',
     };
     final checked = <String>{};
     for (final file in Directory(

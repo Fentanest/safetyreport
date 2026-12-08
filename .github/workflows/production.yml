@@ -11,7 +11,7 @@ name: Production Release (build + Play production + release notes)
 #   next-version-code  Play 에 이미 올라간 최대 versionCode + 1(build-apk.yml 의 같은 job 과 동일한 방식 — 의도적 중복,
 #                      재사용 워크플로로 묶지 않았다. 두 파일이 완전히 독립적으로 검증 가능하게 둔다).
 #   check-integrity-allowlist  올릴 versionCode 가 206 Edge 함수에 실제로 로드된 PLAY_INTEGRITY_VERSION_CODES 에
-#                      있는지 검사한다. 없거나 입력이 비면 빌드·업로드 전에 실패한다(이슈 155, 2026-12-05).
+#                      있는지 forced-command SSH로 읽어 검사한다. 없거나 비면 빌드·업로드 전에 실패한다(이슈 155, 2026-12-05).
 #   build-aab          self-hosted 러너에서 AAB 만 빌드(SKIP_APK_BUILD=1). versionName=입력 version,
 #                      versionCode=next-version-code 값을 ANDROID_VERSION_NAME/ANDROID_VERSION_CODE 로 전달한다.
 #                      VERSION 파일은 아직 건드리지 않는다(finalize 가 마지막에 갱신한다).
@@ -42,13 +42,6 @@ on:
         description: 'Play 업로드 후 바로 심사 제출. 끄면 Play Console 게시 개요에서 직접 제출한다.'
         type: boolean
         default: true
-      integrity_loaded_version_codes:
-        description: >-
-          206에 실제로 로드된 허용 목록. 먼저 206에서
-          `docker exec supabase-edge-functions printenv PLAY_INTEGRITY_VERSION_CODES`
-          를 실행해 출력을 그대로 붙여넣는다. 올릴 versionCode가 없으면 빌드·업로드 전에 실패한다.
-        type: string
-        required: true
 
 # build-apk.yml(alpha) 과 같은 group — 두 워크플로가 동시에 같은 '최대 versionCode' 를 읽고 같은 번호로
 # 올리지 않도록 직렬화한다(취소 없이 대기). group 은 브랜치와 무관한 고정값이다(2026-10-16): 예전
@@ -215,31 +208,46 @@ jobs:
         PY
 
   # ────────────────────────────────────────────────────────────────
-  # 출시 전 기기 확인 허용 버전 검사(이슈 155). 206 Edge 함수에 실제로 로드된 목록에 이번 versionCode가 없으면
-  # AAB 빌드 전에 멈춘다. 입력이 비었거나 형식이 틀려도 통과시키지 않는다. 206 변경은 출시 때 사용자 승인 뒤에 한다.
+  # 출시 전 기기 확인 허용 버전 검사(이슈 155). 206 Edge 함수에 실제로 로드된 목록을 forced-command SSH로
+  # 읽어 이번 versionCode가 없으면 AAB 빌드 전에 멈춘다. 206 변경은 출시 때 사용자 승인 뒤에 한다.
+  # PLAY_SERVICE_ACCOUNT_JSON(environment: play)을 셀프호스트 러너에 노출하지 않도록 이 job 은 환경을 쓰지 않고
+  # 206 SSH 키(repo Secret)·known_hosts/target(repo Variable)만 받는다.
   # ────────────────────────────────────────────────────────────────
   check-integrity-allowlist:
     needs: next-version-code
     if: >-
       ${{ !cancelled() && github.ref == 'refs/heads/main' &&
           needs.next-version-code.result == 'success' }}
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, "234"]
     permissions:
       contents: read
     steps:
+    - name: Fix workspace ownership (pre-checkout)
+      run: sudo chown -R $(id -u):$(id -g) "${{ github.workspace }}" 2>/dev/null || true
     - name: Checkout repository
       uses: actions/checkout@v6
       with:
         ref: ${{ github.sha }}
         persist-credentials: false
+    - name: Prepare mobile job scratch
+      id: mobile-scratch
+      run: python3 tool/ci_runner/workflow_scratch.py prepare
     - name: Check the loaded Play Integrity allow list
       env:
         VERSION_CODE: ${{ needs.next-version-code.outputs.version_code }}
-        LOADED_VERSION_CODES: ${{ inputs.integrity_loaded_version_codes }}
+        PLAY_INTEGRITY_206_SSH_KEY: ${{ secrets.PLAY_INTEGRITY_206_SSH_KEY }}
+        PLAY_INTEGRITY_206_KNOWN_HOSTS: ${{ vars.PLAY_INTEGRITY_206_KNOWN_HOSTS }}
+        PLAY_INTEGRITY_206_SSH_TARGET: ${{ vars.PLAY_INTEGRITY_206_SSH_TARGET }}
       run: |
         python3 tool/check_integrity_allowlist.py \
           --version-code "$VERSION_CODE" \
-          --allowlist "$LOADED_VERSION_CODES"
+          --from-ssh
+    - name: Clean mobile job scratch
+      if: ${{ always() }}
+      continue-on-error: true
+      env:
+        SCRATCH_DIRECTORY: ${{ steps.mobile-scratch.outputs.directory }}
+      run: exec python3 tool/ci_runner/workflow_scratch.py finish "$SCRATCH_DIRECTORY"
 
   # ────────────────────────────────────────────────────────────────
   # AAB 만 빌드한다(APK 없음, build-apk.yml 의 build-aab 와 같은 방식). versionName 은 VERSION 파일이 아니라

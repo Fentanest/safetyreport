@@ -33,7 +33,9 @@ from __future__ import annotations
 import argparse
 import os
 import re
+import subprocess
 import sys
+import tempfile
 from collections.abc import Iterable
 
 # `[0-9]` is ASCII-only in Python (unlike `\d`), and fullmatch rejects a
@@ -135,12 +137,91 @@ def _read_source(args: argparse.Namespace) -> str:
     return value
 
 
+SSH_KEY_ENV = "PLAY_INTEGRITY_206_SSH_KEY"
+SSH_KNOWN_HOSTS_ENV = "PLAY_INTEGRITY_206_KNOWN_HOSTS"
+SSH_TARGET_ENV = "PLAY_INTEGRITY_206_SSH_TARGET"
+
+
+def _required_env(name: str) -> str:
+    value = os.environ.get(name, "")
+    if not value.strip():
+        raise AllowlistError(f"{name} 값이 없습니다. 206 SSH 접속 설정을 확인하세요.")
+    return value
+
+
+def _safe_target(target: str) -> str:
+    if not target or target.startswith("-") or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in target):
+        raise AllowlistError("206 SSH 대상 값이 올바르지 않습니다(옵션 주입·공백·제어문자 금지).")
+    return target
+
+
+def _summarize_ssh_error(text: str) -> str:
+    line = " ".join(text.split())
+    return line[:200] if line else "(메시지 없음)"
+
+
+def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
+    """Read `printenv PLAY_INTEGRITY_VERSION_CODES` over a forced-command SSH connection.
+
+    The private key and known_hosts live only in a 0700 temporary directory (files 0600) and are
+    deleted before this function returns, on success and failure alike.  The key, the Authorization
+    value and the raw connection settings are never printed.
+    """
+    key = _required_env(SSH_KEY_ENV)
+    known_hosts = _required_env(SSH_KNOWN_HOSTS_ENV)
+    target = _safe_target(_required_env(SSH_TARGET_ENV))
+    if timeout < 1:
+        raise AllowlistError("--ssh-timeout 은 1 이상이어야 합니다.")
+    with tempfile.TemporaryDirectory() as directory:
+        os.chmod(directory, 0o700)
+        key_path = os.path.join(directory, "id_ed25519")
+        with open(key_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(key.rstrip("\r\n") + "\n")
+        os.chmod(key_path, 0o600)
+        known_hosts_path = os.path.join(directory, "known_hosts")
+        with open(known_hosts_path, "w", encoding="utf-8", newline="\n") as handle:
+            handle.write(known_hosts if known_hosts.endswith("\n") else known_hosts + "\n")
+        os.chmod(known_hosts_path, 0o600)
+        command = [
+            ssh_bin,
+            "-i", key_path,
+            "-o", "BatchMode=yes",
+            "-o", "IdentitiesOnly=yes",
+            "-o", f"ConnectTimeout={timeout}",
+            "-o", "StrictHostKeyChecking=yes",
+            "-o", f"UserKnownHostsFile={known_hosts_path}",
+            "--", target,
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=timeout + 5, check=False
+            )
+        except subprocess.TimeoutExpired as error:
+            raise AllowlistError(
+                f"206 SSH가 {timeout + 5}초 안에 끝나지 않았습니다(키 내용은 출력하지 않습니다)."
+            ) from error
+        except OSError as error:
+            raise AllowlistError(f"206 SSH를 실행하지 못했습니다: {type(error).__name__}") from error
+        if result.returncode != 0:
+            raise AllowlistError(
+                f"206 SSH가 실패했습니다(exit {result.returncode}): {_summarize_ssh_error(result.stderr)}"
+            )
+        output = result.stdout
+    if not output.strip():
+        raise AllowlistError("206 SSH 출력이 비어 있습니다(printenv 결과 없음).")
+    return output
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version-code", required=True, help="이번에 Play에 올릴 versionCode")
     parser.add_argument("--allowlist", help="206에서 읽은 쉼표 구분 목록(숫자만)")
     parser.add_argument("--allowlist-file", help="목록이 담긴 파일")
     parser.add_argument("--allowlist-env", help="목록이 담긴 환경변수 이름")
+    parser.add_argument("--from-ssh", action="store_true",
+                        help="206에 forced-command SSH로 접속해 printenv PLAY_INTEGRITY_VERSION_CODES 를 읽는다")
+    parser.add_argument("--ssh-bin", default="ssh", help="SSH 실행 파일(기본 ssh)")
+    parser.add_argument("--ssh-timeout", type=int, default=10, help="SSH ConnectTimeout 초(기본 10)")
     return parser
 
 
@@ -148,7 +229,14 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         version_code = require_version_code(args.version_code)
-        raw = _read_source(args)
+        if args.from_ssh:
+            if any(value is not None for value in (args.allowlist, args.allowlist_file, args.allowlist_env)):
+                raise AllowlistError(
+                    "--from-ssh 와 --allowlist/--allowlist-file/--allowlist-env 는 함께 쓸 수 없습니다."
+                )
+            raw = read_allowlist_from_ssh(args.ssh_bin, args.ssh_timeout)
+        else:
+            raw = _read_source(args)
         codes = parse_allowlist(raw)
     except AllowlistError as error:
         print(f"Play 업로드 중단: {error}", file=sys.stderr)

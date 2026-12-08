@@ -1,26 +1,44 @@
 name: Play track move (manual)
 
-# 이미 Play 에 올라가 있는 빌드(versionCode)를 다른 트랙에 배정한다. 다시 업로드하지 않는다.
+# 이미 Play 에 올라가 있는 빌드(versionCode)를 다른 트랙에 배정하거나, 트랙 상태를 확인한다. 다시 업로드하지 않는다.
 # 비밀값(PLAY_SERVICE_ACCOUNT_JSON)은 environment: play 에만 있고, 그 environment 는 main 에서만 쓸 수 있다.
-# mode=validate 는 edits:validate 까지만 하고 버린다(Play 쪽 오류 확인용). mode=commit 이 실제 반영이다.
+# - inspect: 모든 트랙·출시 수명주기·userFraction·번들 인증서를 요약한다(version_code 불필요).
+# - validate: edits:validate 까지만 하고 버린다(Play 쪽 오류 확인용).
+# - commit: 실제 반영. production 은 confirm_production=true 없이는 거부한다.
+# - clear: 다른 트랙의 출시를 비운다(production 은 항상 거부).
+# API 가 못 하는 일(게시 관리 ON/OFF, 「변경사항 게시」, 심사 거절 사유)은 웹 Play Console 에서 한다:
+# tool/play_track_boundary.md.
 on:
   workflow_dispatch:
     inputs:
       version_code:
-        description: 'versionCode (필수. VERSION의 +N을 기본값으로 쓰지 않는다)'
+        description: 'validate/commit 때 필수(양의 정수). inspect/clear에서는 비워 둔다'
+        required: false
+        default: ''
+      mode:
+        description: 'inspect(상태 확인) | validate(Play 오류만 확인) | commit(반영) | clear(트랙 비우기)'
+        type: choice
+        options: [inspect, validate, commit, clear]
+        default: inspect
         required: true
       to_track:
         description: '배정할 트랙 (alpha = 비공개 테스트)'
-        required: true
-        default: 'alpha'
-      clear_internal:
-        description: '내부 테스트(internal) 트랙의 출시를 비운다'
+        type: choice
+        options: [internal, alpha, production]
+        default: alpha
+        required: false
+      automatic_commit:
+        description: 'commit 시 자동 검토 전송 모드(기본 true=query 생략; Console 보류/거절 상태일 때만 false)'
+        type: boolean
+        default: true
+      confirm_production:
+        description: 'to_track=production commit 시 필수 명시 확인(기본 false)'
         type: boolean
         default: false
-      mode:
-        description: 'inspect | validate | commit | clear (to_track 의 출시를 비우고 반영)'
-        required: true
-        default: 'validate'
+      clear_internal:
+        description: 'to_track 이 internal 이 아닐 때 internal 트랙의 출시를 함께 비운다'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -35,100 +53,32 @@ jobs:
       with:
         ref: ${{ github.sha }}
 
+    # validate/commit 만 출시 노트 생성이 필요하다. inspect/clear 는 Play 상태만 읽고 쓰므로 건너뛴다.
     - uses: actions/setup-node@v6
+      if: inputs.mode == 'validate' || inputs.mode == 'commit'
       with:
         node-version: 22
 
     - name: Generate Play "what's new" (ko-KR) from release notes
+      if: inputs.mode == 'validate' || inputs.mode == 'commit'
       run: node scripts/generate_whatsnew.mjs
 
-    - name: Move release
+    - name: Inspect or move the release
       env:
         SA_JSON: ${{ secrets.PLAY_SERVICE_ACCOUNT_JSON }}
         VERSION_CODE: ${{ inputs.version_code }}
         TO_TRACK: ${{ inputs.to_track }}
         CLEAR_INTERNAL: ${{ inputs.clear_internal }}
         MODE: ${{ inputs.mode }}
+        AUTOMATIC_COMMIT: ${{ inputs.automatic_commit }}
+        CONFIRM_PRODUCTION: ${{ inputs.confirm_production }}
       run: |
         pip install --quiet google-auth requests
-        python3 - <<'PY'
-        import json, os, sys
-        import requests
-        from google.oauth2 import service_account
-        from google.auth.transport.requests import Request
-
-        pkg = "com.fentanest.mysafetyreport"
-        version = open("VERSION").read().strip()
-        name, _, build = version.partition("+")
-        code = os.environ["VERSION_CODE"].strip()
-        # VERSION의 +N은 참고용이다(2.7.0+197의 197은 2.6.4 production 번호). 트랙 이동은 명시 versionCode만 쓴다.
-        if not code:
-            sys.exit("::error::version_code 입력이 비어 있습니다. VERSION의 +N을 기본값으로 쓰지 않습니다.")
-        to_track = os.environ["TO_TRACK"].strip()
-        mode = os.environ["MODE"].strip()
-        if mode not in ("inspect", "validate", "commit", "clear"):
-            sys.exit(f"::error::mode 는 inspect, validate, commit, clear 중 하나: {mode}")
-        notes = open("whatsnew/whatsnew-ko-KR", encoding="utf-8").read().strip()
-
-        creds = service_account.Credentials.from_service_account_info(
-            json.loads(os.environ["SA_JSON"]),
-            scopes=["https://www.googleapis.com/auth/androidpublisher"])
-        creds.refresh(Request())
-        base = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{pkg}/edits"
-        h = {"Authorization": f"Bearer {creds.token}"}
-
-        def call(method, url, body=None):
-            r = requests.request(method, url, headers=h, json=body, timeout=60)
-            print(f"{method} {url.replace(base, '')} -> {r.status_code}")
-            if not r.ok:
-                print(r.text)
-                sys.exit(1)
-            return r.json() if r.text else {}
-
-        edit = call("POST", base)["id"]
-        for t in ("internal", "alpha"):
-            print(t, json.dumps(call("GET", f"{base}/{edit}/tracks/{t}"), ensure_ascii=False))
-
-        if mode == "inspect":
-            # 모든 트랙의 출시와, Play 가 배포용 APK 에 쓰는 서명 인증서(SHA-256)를 버전별로 보여 준다.
-            for t in call("GET", f"{base}/{edit}/tracks").get("tracks", []):
-                print("track", t["track"], json.dumps(t.get("releases", []), ensure_ascii=False)[:600])
-                if t["track"] == "production":
-                    for release in t.get("releases", []):
-                        print("production-summary", json.dumps({
-                            "versionCodes": release.get("versionCodes", []),
-                            "status": release.get("status"),
-                            "userFraction": release.get("userFraction"),
-                        }, ensure_ascii=False))
-            codes = sorted({int(b["versionCode"]) for b in call("GET", f"{base}/{edit}/bundles").get("bundles", [])})
-            print("bundles", codes)
-            root = f"https://androidpublisher.googleapis.com/androidpublisher/v3/applications/{pkg}/generatedApks"
-            for c in codes:
-                r = requests.get(f"{root}/{c}", headers=h, timeout=60)
-                certs = sorted({g.get("certificateSha256Hash") for g in r.json().get("generatedApks", [])}) if r.ok else r.text[:300]
-                print("generatedApks", c, r.status_code, certs)
-            call("DELETE", f"{base}/{edit}")
-            sys.exit(0)
-
-        if mode == "clear":
-            if to_track == "production":
-                sys.exit("::error::production 트랙은 이 워크플로로 비우지 않는다")
-            call("PUT", f"{base}/{edit}/tracks/{to_track}", {"track": to_track, "releases": []})
-            print(json.dumps(call("POST", f"{base}/{edit}:commit"), ensure_ascii=False))
-            print(f"{to_track} 트랙의 출시를 비웠습니다.")
-            sys.exit(0)
-
-        release = {"name": f"{name} ({code})", "versionCodes": [code], "status": "completed",
-                   "releaseNotes": [{"language": "ko-KR", "text": notes}]}
-        call("PUT", f"{base}/{edit}/tracks/{to_track}", {"track": to_track, "releases": [release]})
-        if os.environ["CLEAR_INTERNAL"] == "true" and to_track != "internal":
-            call("PUT", f"{base}/{edit}/tracks/internal", {"track": "internal", "releases": []})
-
-        if mode == "validate":
-            call("POST", f"{base}/{edit}:validate")
-            call("DELETE", f"{base}/{edit}")
-            print("검증만 하고 edit 를 버렸습니다.")
-        else:
-            print(json.dumps(call("POST", f"{base}/{edit}:commit"), ensure_ascii=False))
-            print(f"{code} 를 {to_track} 트랙에 반영했습니다.")
-        PY
+        ARGS=(--mode "$MODE" --to-track "$TO_TRACK" --summary-file "$GITHUB_STEP_SUMMARY")
+        if [[ "$MODE" == validate || "$MODE" == commit ]]; then
+          ARGS+=(--version-code "$VERSION_CODE")
+        fi
+        if [[ "$AUTOMATIC_COMMIT" == true ]]; then ARGS+=(--automatic-commit); else ARGS+=(--no-automatic-commit); fi
+        if [[ "$CONFIRM_PRODUCTION" == true ]]; then ARGS+=(--confirm-production); fi
+        if [[ "$CLEAR_INTERNAL" == true ]]; then ARGS+=(--clear-internal); fi
+        python3 tool/play_track_helper.py "${ARGS[@]}"
