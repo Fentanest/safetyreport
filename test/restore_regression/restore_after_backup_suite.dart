@@ -219,7 +219,20 @@ void main() {
       );
       await f.launch(backupVersion: 17);
       try {
+        // 공유 기동은 `_PostGateFlowState` 의 post-frame `_startVerifiedServices()`
+        // (persistForBackground → onGatePassed → drain·DB 최적화)를 비동기로 시작한다.
+        // 복원은 그 백그라운드 작업과 파일 잠금에서 경합하므로, 제품 시작이 실제로
+        // 끝났다는 신호를 기다린 뒤에 복원을 시작한다.
+        await waitForRestoreWidget(
+          tester,
+          () =>
+              f.gate.backgroundPersists == 1 &&
+              f.provider.gatePassedCompletions == 1 &&
+              !LocalDbService.hasBackgroundWork,
+          'shared startup completed before restore',
+        );
         expect(f.gate.backgroundPersists, 1);
+        expect(f.provider.gatePassedCompletions, 1);
         await f.openSettings();
         await f.openRestoreDialog();
         await f.finishRestore(success: true);
@@ -234,6 +247,7 @@ void main() {
           isNotNull,
         );
         expect(f.gate.backgroundPersists, 1);
+        expect(f.provider.gatePassedCompletions, 1);
         expect(f.gate.freshRequests, 0);
         f.noRequest();
       } finally {

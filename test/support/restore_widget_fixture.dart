@@ -87,10 +87,22 @@ class RestoreFixtureGate extends CommunityGate {
 class RestoreFixtureProvider extends ReportProvider {
   int refreshes = 0;
 
+  /// 제품 시작 완료 신호. `onGatePassed()` 가 처음부터 끝까지 실제로 끝난
+  /// 횟수다. 제품은 게이트 통과 뒤 시작을 1회만 하고 뒤 호출은 가드에서 즉시
+  /// 반환하므로, 신호도 0 → 1 에서 더 올라가지 않는다.
+  int gatePassedCompletions = 0;
+
   @override
   Future<void> refreshAll() async {
     await super.refreshAll();
     refreshes++;
+  }
+
+  @override
+  Future<void> onGatePassed() async {
+    final before = gatePassedCompletions;
+    await super.onGatePassed();
+    if (before == 0) gatePassedCompletions++;
   }
 }
 
@@ -311,9 +323,17 @@ Future<void> waitForRestoreWidget(
 }) async {
   for (var i = 0; i < loops; i++) {
     if (ready()) return;
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 10)),
-    );
+    // 복원은 FakeAsync zone 안에서 SQLite FFI isolate·파일 I/O 를 순차로 수백 번
+    // await 한다. 그 완료는 실 event loop 를 거쳐서만 오므로, 위젯 전체 재렌더와
+    // 가짜 시계 100ms 전진(pump)을 기다리지 말고 먼저 여러 홉을 배출한다.
+    // 한 홉은 runAsync(실 시간 1ms) + idle(가짜 microtask 배출)로 진행된다.
+    for (var hop = 0; hop < 20; hop++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 1)),
+      );
+      await tester.idle();
+      if (ready()) return;
+    }
     await tester.pump(const Duration(milliseconds: 100));
   }
   fail('Timed out at $stage');
