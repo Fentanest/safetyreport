@@ -415,12 +415,30 @@ class CloudAvailability extends ChangeNotifier {
     requireWriteScope(pass.requirement);
     if (pass.external) return sending();
     try {
-      final response = await sending().timeout(const Duration(seconds: 32));
-      // Read within the timeout too: headers arriving does not mean the body is healthy.
-      final body = await response.stream.toBytes().timeout(
-        const Duration(seconds: 32),
-      );
-      await _observeCompleted(pass, response, body);
+      final http.StreamedResponse response;
+      final List<int> body;
+      try {
+        response = await sending().timeout(const Duration(seconds: 32));
+        // Read within the timeout too: headers arriving does not mean the body is healthy.
+        body = await response.stream.toBytes().timeout(
+          const Duration(seconds: 32),
+        );
+      } catch (error) {
+        RuntimeDiagnostics.backgroundCheck(
+          error is TimeoutException ? 'timeout' : 'net',
+          actualHttp: true,
+        );
+        rethrow;
+      }
+      try {
+        await _observeCompleted(pass, response, body);
+      } catch (error) {
+        // The exchange already completed. Failing to record the result in the
+        // local community.db is a storage error, not a network one: do not
+        // start or extend a shared network cooldown for it.
+        RuntimeDiagnostics.localDb('cloud_availability_observe', error);
+        rethrow;
+      }
       return http.StreamedResponse(
         Stream.value(body),
         response.statusCode,
@@ -430,12 +448,6 @@ class CloudAvailability extends ChangeNotifier {
         isRedirect: response.isRedirect,
         persistentConnection: response.persistentConnection,
       );
-    } catch (error) {
-      RuntimeDiagnostics.backgroundCheck(
-        error is TimeoutException ? 'timeout' : 'net',
-        actualHttp: true,
-      );
-      rethrow;
     } finally {
       await abandon(pass);
     }

@@ -431,9 +431,10 @@ void cleanupFailureTests({
     );
 
     test('migration rollback close failure keeps the live database', () async {
+      final migrationError = const FormatException('injected migration failure');
       final closeError = StateError('injected rollback close failure');
       final factory = FaultyFactory(
-        migrationError: const FormatException('injected migration failure'),
+        migrationError: migrationError,
         firstCloseError: closeError,
       );
       Object? caught;
@@ -449,8 +450,21 @@ void cleanupFailureTests({
       expect(dir.existsSync(), isTrue, reason: 'rollback removed live DB');
       final diagnostic = caught as TempCleanupError;
       expect(diagnostic.kept, isTrue);
-      expect(diagnostic.cause?.error, same(closeError));
+      final failure = diagnostic.cause?.error;
+      expect(failure, isA<CommunityStoreOpenFailure>());
+      final openFailure = failure as CommunityStoreOpenFailure;
+      // The migration failure stays first; the rollback close failure follows.
+      expect(openFailure.error, same(migrationError));
+      expect(openFailure.closeError, same(closeError));
+      expect(openFailure.errors, [same(migrationError), same(closeError)]);
+      expect(
+        openFailure.stackTrace.toString(),
+        isNot(openFailure.closeStackTrace.toString()),
+      );
+      expect(openFailure.dbStillOpen, isTrue);
+      expect(db.isOpen, isTrue);
       expect(diagnostic.target, dir.path);
+      expect(dir.existsSync(), isTrue);
     });
 
     test('replacement close failure keeps the live database', () async {
