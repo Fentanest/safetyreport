@@ -198,6 +198,34 @@ void main() {
     expect(logs, isNot(contains(_approved)));
   });
 
+  test('ordinary sync page HTTP 503 keeps exact prestored time with zero detail calls', () async {
+    const before = 'before-503-page';
+    await LocalDbService.setMeta('last_sync', before);
+    final calls = <String>[];
+    var pageThrows = 0;
+    StandaloneApiService.listForTest = (start, end) async {
+      calls.add('$start-$end');
+      if (start == 1 && end == 1) return {'totalCnt': 52, 'result': []};
+      pageThrows++;
+      throw const OfficialApiException(
+        operation: OfficialApiOperation.list,
+        httpStatus: 503,
+      );
+    };
+    final r = await sync();
+    expect(r.failed, isTrue);
+    expect(r.httpStatuses, contains(503));
+    expect(logs, contains('신고 52건을 찾았어요.'));
+    expect(await LocalDbService.getMeta('last_sync'), before);
+    expect(detailCalls, isEmpty);
+    expect(calls.first, '1-1');
+    final pages = calls.skip(1).toList();
+    expect(pages, ['1-50', '51-52']);
+    expect(pages.toSet(), hasLength(pages.length));
+    expect(pageThrows, pages.length);
+    expect(logs.any((l) => l.contains('(503)')), isTrue);
+  });
+
   test('no detail errors: time saved and no notice, as before', () async {
     listed = {'A': 0, 'B': 10};
     final r = await sync();
