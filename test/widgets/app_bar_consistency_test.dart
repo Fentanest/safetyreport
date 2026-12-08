@@ -11,15 +11,20 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/dashboard_screen.dart';
+import 'package:safetyreport/screens/data_editor_screen.dart';
 import 'package:safetyreport/screens/notifications_screen.dart';
+import 'package:safetyreport/screens/rating_management_panel.dart';
 import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/screens/report_management_screen.dart';
 import 'package:safetyreport/screens/statistics_screen.dart';
+import 'package:safetyreport/screens/watchlist_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/sr_app_bar_actions.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import '../support/pump_until.dart';
 
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
@@ -86,10 +91,23 @@ void main() {
   });
 
   Future<void> settle(WidgetTester tester) async {
-    await tester.pump();
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    // 화면이 실제로 그려지고 목록·통계의 불러오기 표시가 사라질 때까지 기다린다.
+    // 프레임 수가 아니라 제품 상태(불러오기 끝)를 기다린다.
+    await pumpUntil(
+      tester,
+      () =>
+          tester
+              .widgetList<LinearProgressIndicator>(
+                find.byType(LinearProgressIndicator),
+              )
+              .isEmpty &&
+          tester
+              .widgetList<CircularProgressIndicator>(
+                find.byType(CircularProgressIndicator),
+              )
+              .isEmpty,
+      reason: 'tab screen data load finished',
+    );
   }
 
   AppBar appBarOf(WidgetTester tester, Type screen) => tester.widget<AppBar>(
@@ -196,9 +214,24 @@ void main() {
 
     Future<void> goTo(String label) async {
       await tester.tap(find.text(label));
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
+      // 탭 이동이 실제로 도착 패널을 그릴 때까지 기다린다(프레임 수가 아니라 제품 상태).
+      final panel = switch (label) {
+        '감시 목록' => find.byType(WatchlistPanel),
+        '데이터 수정' => find.byType(DataEditorPanel),
+        '별점' => find.byType(RatingManagementPanel),
+        _ => throw ArgumentError.value(label, 'label', '알 수 없는 하위 탭'),
+      };
+      await pumpUntil(
+        tester,
+        () {
+          final controller = tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller;
+          return panel.evaluate().isNotEmpty &&
+              (controller == null || !controller.indexIsChanging);
+        },
+        reason: '$label 하위 탭 이동 완료',
+      );
     }
 
     List<Widget> actions() => appBarOf(tester, ReportManagementScreen).actions!;

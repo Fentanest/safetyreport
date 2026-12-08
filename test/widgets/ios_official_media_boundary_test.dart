@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 
+import '../support/pump_until.dart';
+
 class _NoNetwork extends HttpOverrides {
   int attempted = 0;
   @override
@@ -98,10 +100,13 @@ void main() {
           await tester.pump(const Duration(milliseconds: 250));
         }
         if (play.evaluate().isNotEmpty) await tester.tap(play);
-        // Video autoload waits for scroll idle and a queued frame; advance both.
-        for (var i = 0; i < 20 && support.evaluate().isEmpty; i++) {
-          await tester.pump(const Duration(milliseconds: 250));
-        }
+        // Video autoload waits for scroll idle and a queued frame. Advance both
+        // until the unsupported-connection notice actually appears.
+        await pumpUntil(
+          tester,
+          () => support.evaluate().isNotEmpty,
+          reason: 'iOS official media unsupported notice shown',
+        );
         expect(deny.attempted, 0);
         expect(videoCreated, 0);
         expect(support, findsOneWidget);

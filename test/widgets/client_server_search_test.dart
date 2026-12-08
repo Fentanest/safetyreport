@@ -11,6 +11,7 @@ import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/services/performance_trace.dart';
 import 'package:safetyreport/widgets/local_paged_report_list.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../support/pump_until.dart';
 import '../support/selfhost_client_fixture.dart';
 
 http.Response config({bool supported = true}) => http.Response(
@@ -286,9 +287,11 @@ void main() {
       () async {
         await tester.pumpWidget(list(p, 'old'));
         await tester.pump();
-        for (var i = 0; i < 30 && !started; i++) {
-          await tester.pump(const Duration(milliseconds: 10));
-        }
+        await pumpUntil(
+          tester,
+          () => started,
+          reason: 'old search request started',
+        );
         expect(started, isTrue);
         await tester.pumpWidget(list(p, 'new'));
         await tester.pumpAndSettle();
