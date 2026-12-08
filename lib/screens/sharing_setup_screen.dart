@@ -270,6 +270,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   ShareUploadProgress? _progress;
   bool _starting = false;
   Timer? _progressTimer;
+
+  /// 5초 진행 조회가 겹치지 않게 하는 진행 중 가드. 이전 조회가 5초를 넘겨도
+  /// 다음 틱이 같은 DB를 동시에 읽지 않는다(잠금 경고·경합 누적 방지).
+  bool _pollingProgress = false;
   int _flowId = 0;
   CommunityCandidate? _checkedCandidate;
   bool _isLoginScreenMounted() => mounted;
@@ -1304,6 +1308,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
     }
     var stage = 'share_start_session';
+    CommunityAccountStatus? verifiedConsent;
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
       if (!mounted || flow != _flowId) return;
@@ -1461,9 +1466,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         await _readBindingAfterRegistrationConflict(flow);
         return;
       }
+      // 시작이 진행 중일 때는 화면을 기존 동의 복구로 뒤집지 않는다. 서버가
+      // 확인한 동의는 시작이 실패·취소·조기 종료되어 진행 화면으로 못 넘어간
+      // 경우에만 finally에서 반영한다(그때는 복구 재시도가 이어진다).
       final confirmedConsent = gate.lastStatus;
       if (confirmedConsent != null && _hasVerifiedConsent(confirmedConsent)) {
-        setState(() => _existingConsent = confirmedConsent);
+        verifiedConsent = confirmedConsent;
       }
       if (gate.writerConflict != null || needsTransfer) {
         // The refused ordinary registration grants no permission to move
@@ -1646,7 +1654,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         error: error,
       );
     } finally {
-      if (mounted && flow == _flowId) setState(() => _starting = false);
+      if (mounted && flow == _flowId) {
+        setState(() {
+          // 진행 화면으로 넘어가지 못했으면 서버가 확인한 기존 동의를 남긴다.
+          if (verifiedConsent != null && _progress == null) {
+            _existingConsent = verifiedConsent;
+          }
+          _starting = false;
+        });
+      }
     }
   }
 
@@ -1711,12 +1727,17 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final reader = widget.progressReader ?? SharingStarter.progressReader;
     if (scope == null || reader == null) return;
     _progressTimer = Timer.periodic(const Duration(seconds: 5), (_) async {
+      if (_pollingProgress) return;
+      _pollingProgress = true;
       try {
         final progress = await reader(scope);
-        if (!mounted) return;
+        // 화면이 닫혔거나 범위가 바뀌었으면 늦게 온 값을 반영하지 않는다.
+        if (!mounted || _scope != scope) return;
         setState(() => _progress = progress);
       } catch (_) {
         // 다음 기회에 다시 읽는다. 실패를 성공·종료로 바꾸지 않는다.
+      } finally {
+        _pollingProgress = false;
       }
     });
   }

@@ -263,6 +263,8 @@ void main() {
     bool nullStarter = false,
     Object? starterError,
     GateState? decisionAtStarter,
+    ShareUploadStarter? starter,
+    ShareProgressReader? progressReader,
     ShareUploadProgress Function(ShareUploadScope)? progressFor,
     Future<String?> Function()? dbOwner,
     String? officialUsername,
@@ -286,7 +288,7 @@ void main() {
           store: store,
           proofBuilder: proofBuilder ?? (_) async => 'test-proof',
           recordConsent: (_) async {},
-          starter: nullStarter
+          starter: starter ?? (nullStarter
               ? (scope, {required reason}) async => null
               : useStarter
               ? (scope, {required reason}) async {
@@ -297,13 +299,13 @@ void main() {
                   starts.add((scope, reason));
                   return _progress(scope);
                 }
-              : null,
-          progressReader: useProgressReader
+              : null),
+          progressReader: progressReader ?? (useProgressReader
               ? (scope) async {
                   progressReads++;
                   return progressFor?.call(scope) ?? _progress(scope);
                 }
-              : null,
+              : null),
           openSettings: openSettings,
           dbOwner: dbOwner ?? () async => '12345',
           officialUsername: officialUsername ?? 'user1',
@@ -1109,6 +1111,119 @@ void main() {
       );
       expect(find.text('최종 동의하고 공유 시작'), findsNothing);
       expect(find.text('공유 설정 계속하기'), findsNothing);
+      await tester.pumpWidget(Container());
+    },
+  );
+
+  testWidgets(
+    'a pending start never flips to the existing-consent recovery screen',
+    (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      final hold = Completer<ShareUploadProgress?>();
+      await tester.pumpWidget(
+        app(
+          starter: (scope, {required reason}) {
+            starts.add((scope, reason));
+            return hold.future;
+          },
+        ),
+      );
+      await _settle(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await _settle(tester);
+      await tester.tap(find.text('최종 동의하고 공유 시작'));
+      await _settle(tester);
+
+      // 서버가 동의를 확인했어도 시작이 끝나기 전에는 복구 화면으로 뒤집지 않는다.
+      expect(starts, hasLength(1));
+      expect(
+        find.textContaining('전에 동의한 자료 공유를 시작하려고'),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
+      // 진행 화면도 아직 아니다(가짜 성공 금지).
+      expect(find.textContaining('신고 확인 10건'), findsNothing);
+
+      hold.complete(_progress(starts.single.$1));
+      await _settle(tester);
+      expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+      expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
+      await tester.pumpWidget(Container());
+    },
+  );
+
+  testWidgets(
+    'a failed start keeps the verified consent for the recovery retry',
+    (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      var attempts = 0;
+      final hold = Completer<ShareUploadProgress?>();
+      await tester.pumpWidget(
+        app(
+          starter: (scope, {required reason}) {
+            attempts++;
+            starts.add((scope, reason));
+            return attempts == 1 ? hold.future : Future.value(_progress(scope));
+          },
+        ),
+      );
+      await _settle(tester);
+      await tester.tap(find.byType(CheckboxListTile));
+      await _settle(tester);
+      await tester.tap(find.text('최종 동의하고 공유 시작'));
+      await _settle(tester);
+      expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);
+
+      hold.complete(null);
+      await _settle(tester);
+      expect(find.textContaining('공유 시작을 마치지 못했어요.'), findsOneWidget);
+      final recovery = find.byKey(const Key('sharingRecoveryConfirm'));
+      expect(recovery, findsOneWidget);
+      expect(tester.widget<FilledButton>(recovery).onPressed, isNotNull);
+
+      await tester.tap(recovery);
+      await _settle(tester);
+      expect(starts, hasLength(2));
+      expect(
+        starts.last.$2,
+        ShareUploadStartReason.existingConsentRecoveryConfirmed,
+      );
+      expect(find.textContaining('신고 확인 10건'), findsOneWidget);
+      await tester.pumpWidget(Container());
+    },
+  );
+
+  testWidgets(
+    'the 5s progress poll never overlaps a slow read and recovers after it',
+    (tester) async {
+      auth.setPhase(CommunityAccountPhase.connected);
+      gate.enter = true;
+      gate.cannedStatus = CommunityAccountStatus.parse(statusJson());
+      var reads = 0;
+      late ShareUploadScope scope;
+      final held = Completer<ShareUploadProgress?>();
+      await tester.pumpWidget(
+        app(
+          progressReader: (value) {
+            reads++;
+            scope = value;
+            // 첫 읽기(진입)는 끝나고, 다음 5초 틱부터 오래 걸리는 읽기다.
+            return reads == 2 ? held.future : Future.value(_progress(value));
+          },
+        ),
+      );
+      await _settle(tester);
+      expect(reads, 1);
+
+      await tester.pump(const Duration(seconds: 15));
+      // 5·10·15초 틱이 모두 와도 이전 읽기가 끝나기 전에는 겹쳐 부르지 않는다.
+      expect(reads, 2);
+
+      held.complete(_progress(scope));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 5));
+      expect(reads, 3);
+      expect(find.textContaining('신고 확인 10건'), findsOneWidget);
       await tester.pumpWidget(Container());
     },
   );
