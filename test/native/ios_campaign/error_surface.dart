@@ -18,6 +18,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../support/pump_until.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -456,9 +458,12 @@ void main() {
               ),
             ),
           );
-          for (var i = 0; i < 30; i++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
+          // 완료 신호: 실패 안내가 사진 자리에 나타난다.
+          await pumpUntil(
+            tester,
+            () => find.text(noticeOf(entry.value())).evaluate().isNotEmpty,
+            reason: 'photo failure notice (${entry.key})',
+          );
           expect(
             retries,
             1,
@@ -517,14 +522,12 @@ void main() {
               ),
             ),
           );
-          // 실제 파일 입출력이 끝나도록 실시간으로 기다리며 프레임을 돌린다.
-          for (var i = 0; i < 80; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 25)),
-            );
-            await tester.pump(const Duration(milliseconds: 25));
-            if (find.text(noticeOf(entry.value())).evaluate().isNotEmpty) break;
-          }
+          // 완료 신호: 실제 파일 입출력이 끝나 실패 안내가 화면에 나타난다.
+          await pumpUntil(
+            tester,
+            () => find.text(noticeOf(entry.value())).evaluate().isNotEmpty,
+            reason: 'video failure notice (${entry.key})',
+          );
           final notice = noticeOf(entry.value());
           expect(
             find.text(notice),
@@ -793,12 +796,12 @@ void main() {
             ),
           ),
         );
-        for (var i = 0; i < 100 && active == null; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 25)),
-          );
-          await tester.pump(const Duration(milliseconds: 1));
-        }
+        // 완료 신호: 네이티브 전송이 시작되어 작업 id 가 잡힌다.
+        await pumpUntil(
+          tester,
+          () => active != null,
+          reason: 'native transport start',
+        );
         expect(active, isNotNull);
         await tester.pump();
         await tester.pump(const Duration(seconds: 21));
@@ -974,12 +977,8 @@ void main() {
               ),
             ),
           );
-          for (var i = 0; i < 100 && file == null; i++) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 25)),
-            );
-            await tester.pump(const Duration(milliseconds: 25));
-          }
+          // 완료 신호: 내려받은 동영상 파일이 준비된다.
+          await pumpUntil(tester, () => file != null, reason: 'video file ready');
           expect(file, isNotNull);
           if (event == 'dispose') {
             await tester.pumpWidget(const SizedBox());
@@ -992,25 +991,30 @@ void main() {
             expect(find.text('취소').hitTestable(), findsOneWidget);
             await tester.tap(find.text('취소'));
           } else {
-            for (var i = 0; i < 20 && !controller.listening; i++) {
-              await tester.runAsync(
-                () => Future<void>.delayed(const Duration(milliseconds: 25)),
-              );
-              await tester.pump(const Duration(milliseconds: 25));
-            }
+            // 완료 신호: 재생기가 실제로 듣기 시작한다.
+            await pumpUntil(
+              tester,
+              () => controller.listening,
+              reason: 'video controller listening',
+            );
             controller.value = controller.value.copyWith(isCompleted: true);
             await tester.pump();
           }
-          for (
-            var i = 0;
-            i < 80 && await tester.runAsync(file!.exists) == true;
-            i++
-          ) {
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 25)),
+          if (event == 'cancel') {
+            // 완료 신호: 취소가 실제로 처리되어 안내가 화면에 나타난다.
+            await pumpUntil(
+              tester,
+              () =>
+                  find.text('동영상 받기를 취소했어요.').evaluate().isNotEmpty,
+              reason: 'video cancel notice',
             );
-            await tester.pump(const Duration(milliseconds: 25));
           }
+          // 완료 신호: 받던 파일이 지워져 더 이상 남아 있지 않다.
+          await pumpUntil(
+            tester,
+            () async => !(await file!.exists()),
+            reason: 'video temp file removed',
+          );
           expect(await tester.runAsync(file!.exists), isFalse);
           expect(owner!.cancellationRequestedForTest, isTrue);
           expect(controller.disposals, 1);

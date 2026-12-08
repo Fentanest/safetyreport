@@ -32,6 +32,7 @@ import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 
 import '../support/kakao_owner.dart';
+import '../support/pump_until.dart';
 import 'auth/auth_fence_fixture.dart';
 import 'fake_account.dart';
 
@@ -196,10 +197,23 @@ ShareUploadProgress _progress(ShareUploadScope scope) => ShareUploadProgress(
   updatedAt: DateTime.utc(2026, 11, 14),
 );
 
+/// 공유 설정 화면의 비동기 조회·판정이 끝나 더 그리지 않는 정지 상태를 기다린다.
+/// (결과마다 화면이 달라 특정 글자를 완료 신호로 쓸 수 없다. 진행 표시나 예약된
+/// 프레임이 남아 있으면 아직 도는 중으로 본다.)
 Future<void> _settle(WidgetTester tester) async {
-  for (var i = 0; i < 20; i++) {
-    await tester.pump(const Duration(milliseconds: 100));
-  }
+  var idle = 0;
+  await pumpUntil(
+    tester,
+    () {
+      final busy =
+          tester.binding.hasScheduledFrame ||
+          find.byType(CircularProgressIndicator).evaluate().isNotEmpty ||
+          find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
+      idle = busy ? 0 : idle + 1;
+      return idle >= 2;
+    },
+    reason: '공유 설정 화면의 비동기 작업 완료',
+  );
 }
 
 void main() {
@@ -599,7 +613,9 @@ void main() {
             expect(transferDialog, findsOneWidget);
             expect(starts, isEmpty);
             await tester.tap(find.text('취소'));
-            await _settle(tester);
+            // 이 시험 본문은 이미 runAsync 안이다(중첩 runAsync 금지). 전송 취소
+            // 대화상자가 닫히는 것은 프레임 정지로 확인한다.
+            await tester.pumpAndSettle();
           } else {
             expect(proofs, 1);
             expect(starts, hasLength(1));

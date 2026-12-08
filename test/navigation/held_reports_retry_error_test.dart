@@ -16,6 +16,8 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../support/pump_until.dart';
+
 class _OpenGate extends CommunityGate {
   _OpenGate() : super(configStatus: () => 'ok');
 
@@ -90,9 +92,12 @@ void main() {
         ),
       ),
     );
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 200));
-    }
+    // 완료 신호: 메인 화면이 탭 막대를 그려 냈다.
+    await pumpUntil(
+      tester,
+      () => find.byType(NavigationBar).evaluate().isNotEmpty,
+      reason: 'MainNavigationScreen 탭 막대 표시',
+    );
     // 올리지 못한 신고 안내(다시 시도). 공유 판정 서비스는 설치되지 않은 상태.
     UserActionNotifier.items.value = const [
       UserActionItem(UserActionNotifier.reasonStaleHolds, count: 2),
@@ -100,9 +105,12 @@ void main() {
     await tester.pump();
     expect(find.text('다시 시도'), findsOneWidget);
     await tester.tap(find.text('다시 시도'));
-    for (var i = 0; i < 5; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    // 완료 신호: 다시 시도가 실패하면 그 사실을 화면에 알린다.
+    await pumpUntil(
+      tester,
+      () => find.textContaining('다시 시도하지 못했어요').evaluate().isNotEmpty,
+      reason: '다시 시도 실패 안내',
+    );
     expect(find.textContaining('다시 시도하지 못했어요'), findsOneWidget);
     expect(find.text('다시 시도'), findsOneWidget, reason: '안내는 남아 다시 누를 수 있다');
     await tester.pump(const Duration(seconds: 6));
