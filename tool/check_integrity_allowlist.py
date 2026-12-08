@@ -164,8 +164,14 @@ def _summarize_ssh_error(text: str, secret_key: str = "") -> str:
     return line[:200] if line else "(메시지 없음)"
 
 
-def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
+def read_allowlist_from_ssh(
+    ssh_bin: str = "ssh", timeout: int = 10, remote_command: str | None = None
+) -> str:
     """Read `printenv PLAY_INTEGRITY_VERSION_CODES` over a forced-command SSH connection.
+
+    When `remote_command` is given it is appended as one more argument after the target.  The 206
+    account uses a `command=` forced command, so the extra argument must not change the output; a
+    differing output means the forced command is not in force (issue 155 probe).
 
     The private key and known_hosts live only in a 0700 temporary directory (files 0600) and are
     deleted before this function returns, on success and failure alike.  The key, the Authorization
@@ -198,6 +204,8 @@ def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
             "-o", f"UserKnownHostsFile={known_hosts_path}",
             "--", target,
         ]
+        if remote_command is not None:
+            command.append(remote_command)
         try:
             result = subprocess.run(
                 command, capture_output=True, text=True, timeout=timeout + 5, check=False,
@@ -219,14 +227,41 @@ def read_allowlist_from_ssh(ssh_bin: str = "ssh", timeout: int = 10) -> str:
     return output
 
 
+def _probe_forced_command(args: argparse.Namespace) -> str:
+    """Read the allow list twice and prove the 206 forced command ignores extra arguments.
+
+    The plain call must match the call with `ls` byte for byte; anything else means the account can
+    run arbitrary commands (the forced command is not in force), so the probe fails.
+    """
+    primary = read_allowlist_from_ssh(args.ssh_bin, args.ssh_timeout)
+    codes = parse_allowlist(primary)
+    unique = sorted(set(codes), key=int)
+    probed = read_allowlist_from_ssh(args.ssh_bin, args.ssh_timeout, remote_command="ls")
+    if probed != primary:
+        raise AllowlistError(
+            "206 SSH forced-command 검증 실패: 'ls' 명령이 forced-command와 다른 출력을 반환했습니다. "
+            f"(기본 출력 {len(primary)}바이트, 'ls' 출력 {len(probed)}바이트 — 원문은 출력하지 않습니다.)"
+        )
+    parse_allowlist(probed)
+    numbers = [int(code) for code in unique]
+    contiguous = numbers == list(range(numbers[0], numbers[-1] + 1))
+    return (
+        "PASS: 206 forced-command SSH probe ok "
+        f"(count={len(unique)}, range={numbers[0]}..{numbers[-1]}, ls_ignored=true, "
+        f"contiguous={'true' if contiguous else 'false'})"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version-code", required=True, help="이번에 Play에 올릴 versionCode")
+    parser.add_argument("--version-code", help="이번에 Play에 올릴 versionCode")
     parser.add_argument("--allowlist", help="206에서 읽은 쉼표 구분 목록(숫자만)")
     parser.add_argument("--allowlist-file", help="목록이 담긴 파일")
     parser.add_argument("--allowlist-env", help="목록이 담긴 환경변수 이름")
     parser.add_argument("--from-ssh", action="store_true",
                         help="206에 forced-command SSH로 접속해 printenv PLAY_INTEGRITY_VERSION_CODES 를 읽는다")
+    parser.add_argument("--probe-forced-command", action="store_true",
+                        help="--from-ssh 와 함께만: 'ls' 인자를 붙여도 출력이 같아야 통과한다(forced-command 확인)")
     parser.add_argument("--ssh-bin", default="ssh", help="SSH 실행 파일(기본 ssh)")
     parser.add_argument("--ssh-timeout", type=int, default=10, help="SSH ConnectTimeout 초(기본 10)")
     return parser
@@ -235,6 +270,15 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.probe_forced_command:
+            if not args.from_ssh:
+                raise AllowlistError("--probe-forced-command 는 --from-ssh 와 함께만 쓸 수 있습니다.")
+            if any(value is not None for value in (args.allowlist, args.allowlist_file, args.allowlist_env)):
+                raise AllowlistError(
+                    "--probe-forced-command(--from-ssh 포함) 와 --allowlist/--allowlist-file/--allowlist-env 는 함께 쓸 수 없습니다."
+                )
+            print(_probe_forced_command(args))
+            return 0
         version_code = require_version_code(args.version_code)
         if args.from_ssh:
             if any(value is not None for value in (args.allowlist, args.allowlist_file, args.allowlist_env)):

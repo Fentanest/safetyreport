@@ -259,14 +259,20 @@ if [ -n "$key" ]; then
   printf 'KEYMODE %s\n' "$(stat -c '%a' "$key")" >> "$record"
   printf 'KEYDIR %s\n' "$key" >> "$record"
 fi
-printf '%s' "${SR_FAKE_SSH_OUTPUT-}"
+last=''
+for a in "$@"; do last="$a"; done
+if [ "$last" = 'ls' ]; then
+  printf '%s' "${SR_FAKE_SSH_OUTPUT_LS-${SR_FAKE_SSH_OUTPUT-}}"
+else
+  printf '%s' "${SR_FAKE_SSH_OUTPUT-}"
+fi
 printf '%s' "${SR_FAKE_SSH_STDERR-}" >&2
 exit "${SR_FAKE_SSH_EXIT:-0}"
 """
 
 
-class FromSsh(unittest.TestCase):
-    """forced-command SSH path: key/host handling and the same strict parser (issue 155)."""
+class SshFixture(unittest.TestCase):
+    """Shared fake-ssh fixture; subclasses add the actual cases."""
 
     KEY = "SECRET_KEY_MATERIAL"
 
@@ -304,6 +310,10 @@ class FromSsh(unittest.TestCase):
     def _values(self, marker):
         return [line.split(" ", 1)[1] for line in Path(self.record).read_text().splitlines()
                 if line.startswith(marker + " ")]
+
+
+class FromSsh(SshFixture):
+    """forced-command SSH path: key/host handling and the same strict parser (issue 155)."""
 
     def test_success_reads_forced_command_and_deletes_the_key(self):
         result = self._run(self._base_env(), "--version-code", "315")
@@ -383,6 +393,55 @@ class FromSsh(unittest.TestCase):
         result = self._run(self._base_env(), "--version-code", "315", "--allowlist", "206,315")
         self.assertEqual(result.returncode, 1)
         self.assertIn("함께", result.stderr)
+
+
+class ProbeForcedCommand(SshFixture):
+    """--probe-forced-command: `ls` must not change the 206 output (issue 155 runner probe)."""
+
+    def test_probe_passes_when_ls_is_ignored(self):
+        env = self._base_env(SR_FAKE_SSH_OUTPUT="206,315,350\n")
+        result = self._run(env, "--probe-forced-command")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("PASS: 206 forced-command SSH probe ok", result.stdout)
+        self.assertIn("count=3", result.stdout)
+        self.assertIn("range=206..350", result.stdout)
+        self.assertIn("ls_ignored=true", result.stdout)
+        self.assertIn("contiguous=false", result.stdout)
+        arguments = self._values("ARG")
+        self.assertEqual(arguments[-1], "ls", "the second call must send `ls` as one argument")
+        self.assertNotIn(self.KEY, result.stdout + result.stderr)
+
+    def test_probe_reports_contiguous_range(self):
+        env = self._base_env(SR_FAKE_SSH_OUTPUT="206,207,208\n")
+        result = self._run(env, "--probe-forced-command")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("contiguous=true", result.stdout)
+
+    def test_probe_fails_when_ls_runs_a_different_command(self):
+        env = self._base_env(
+            SR_FAKE_SSH_OUTPUT="206,315\n",
+            SR_FAKE_SSH_OUTPUT_LS="README.md\nbin\n",
+        )
+        result = self._run(env, "--probe-forced-command")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("forced-command 검증 실패", result.stderr)
+        self.assertNotIn("README.md", result.stdout + result.stderr)
+        self.assertNotIn(self.KEY, result.stdout + result.stderr)
+
+    def test_probe_requires_from_ssh(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--ssh-bin", str(self.ssh), "--probe-forced-command"],
+            capture_output=True, text=True, check=False, env=self._base_env(),
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--from-ssh", result.stderr)
+
+    def test_version_code_is_still_required_without_the_probe(self):
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--allowlist", "206"],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
 
 
 if __name__ == "__main__":

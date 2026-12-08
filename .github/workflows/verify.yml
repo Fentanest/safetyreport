@@ -74,6 +74,13 @@ jobs:
           python3 -B tool/test_check_b18_artifact.py -v
       - name: Verify the Play Integrity allow-list gate
         run: python3 -B tool/test_check_integrity_allowlist.py -v
+      - name: Probe 206 forced-command SSH allow-list from runner 234
+        if: env.PUBLISH_REUSE_PROOF == 'true'
+        env:
+          PLAY_INTEGRITY_206_SSH_KEY: ${{ secrets.PLAY_INTEGRITY_206_SSH_KEY }}
+          PLAY_INTEGRITY_206_KNOWN_HOSTS: ${{ vars.PLAY_INTEGRITY_206_KNOWN_HOSTS }}
+          PLAY_INTEGRITY_206_SSH_TARGET: ${{ vars.PLAY_INTEGRITY_206_SSH_TARGET }}
+        run: python3 -B tool/check_integrity_allowlist.py --from-ssh --probe-forced-command
       - name: Verify V3 contract copy and version pin
         run: |
           python3 -B tool/check_v3_contract_drift.py
