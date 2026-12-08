@@ -30,15 +30,28 @@ Future<int> unconfirmedHistoricalSources(
   final legacy = hasQueue
       ? "SELECT source_id FROM v3_source_queue WHERE scope=? AND delivery IN ('pending','delivered')"
       : 'SELECT NULL source_id WHERE 0';
+  // Materialize the raw proofs once and aggregate them per source exactly once.
+  // Reusing an inlined proof CTE inside four correlated EXISTS made every
+  // historical row rescan and JSON-parse v3_client_state (O(N²), ~58s for
+  // 3,268 rows). The aggregate keeps the same row-level contract while the
+  // main scan is a single O(N) LEFT JOIN over the materialized sets.
   final rows = await db.rawQuery(
-    '''WITH proofs AS ($proof), historical AS (
-      $legacy UNION SELECT source_id FROM proofs WHERE grant_id=? AND purpose='upload'
-    ) SELECT COUNT(*) n FROM historical h WHERE typeof(h.source_id)='text' AND h.source_id<>''
+    '''WITH proofs_raw AS MATERIALIZED ($proof),
+    proofs AS MATERIALIZED (
+      SELECT source_id,
+        MAX(grant_id IS NOT NULL AND grant_id<>?) has_other_grant,
+        MAX(grant_id=? AND purpose='upload') has_current_upload,
+        MAX(purpose='campaign') has_campaign,
+        MAX(purpose='upload') has_any_upload
+      FROM proofs_raw WHERE source_id IS NOT NULL GROUP BY source_id
+    ), historical AS (
+      $legacy UNION SELECT source_id FROM proofs_raw WHERE grant_id=? AND purpose='upload'
+    ) SELECT COUNT(*) n FROM historical h
+      LEFT JOIN proofs p ON p.source_id=h.source_id
+      WHERE typeof(h.source_id)='text' AND h.source_id<>''
       AND NOT EXISTS(SELECT 1 FROM source_journal j WHERE $normalJournalScope AND j.source_report_id=h.source_id)
-      AND NOT (EXISTS(SELECT 1 FROM proofs p WHERE p.source_id=h.source_id AND p.grant_id IS NOT NULL AND p.grant_id<>?)
-        AND NOT EXISTS(SELECT 1 FROM proofs p WHERE p.source_id=h.source_id AND p.grant_id=? AND p.purpose='upload'))
-      AND NOT (EXISTS(SELECT 1 FROM proofs p WHERE p.source_id=h.source_id AND p.purpose='campaign')
-        AND NOT EXISTS(SELECT 1 FROM proofs p WHERE p.source_id=h.source_id AND p.purpose='upload'))''',
+      AND NOT (COALESCE(p.has_other_grant,0) AND NOT COALESCE(p.has_current_upload,0))
+      AND NOT (COALESCE(p.has_campaign,0) AND NOT COALESCE(p.has_any_upload,0))''',
     [
       if (hasState) ...[
         v3StateScope(
@@ -56,12 +69,12 @@ Future<int> unconfirmedHistoricalSources(
         scope.ownerId,
         scope.datasetKey,
       ],
+      scope.consentGrantId,
+      scope.consentGrantId,
       if (hasQueue)
         '${scope.ownerId}/${scope.datasetKey}/${scope.localDatasetId}',
       scope.consentGrantId,
       ...normalJournalArgs(scope),
-      scope.consentGrantId,
-      scope.consentGrantId,
     ],
   );
   return rows.single['n'] as int;
