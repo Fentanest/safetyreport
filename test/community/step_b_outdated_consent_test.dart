@@ -199,6 +199,15 @@ void main() {
     // 재시작 시뮬레이션: 같은 저장소로 새 게이트.
     final restarted = makeGate();
     expect(await restarted.mayQuerySharing(), isTrue);
+    // Step B 시작 경로: 증거 서비스가 서버 확인을 허용하고 준비 단계를 통과한다.
+    final restartedService = assembleEvidence();
+    expect(await restartedService.mayQueryServer(), isTrue);
+    AuthControlSharing.bind(
+      service: restartedService,
+      mayQueryServer: restartedService.mayQueryServer,
+      isSharingActive: restartedService.isSharingActive,
+    );
+    await AuthControlSharing.requirePreparation();
     final again = await restarted.refreshNow();
     expect(again.state, 'consent_required');
     expect(deviceSharingChecking(await restarted.deviceSharingVerdict), isFalse);
@@ -208,7 +217,8 @@ void main() {
 
   test('결함 A: revoked(사전 이력)도 D216 정리로 세션·표시를 지우지 않는다',
       () async {
-    // G1 없이 명시 동의 이력만 둔다 → soft_reset이 아니라 consent_required로 끝난다.
+    // G1 없이, 과거 ok 전환을 거쳐 accepted_explicitly == false인 기존 기여자.
+    // (명시 동의 플래그가 남아 있으면 수리 전 기존 가드에도 걸리므로 전제를 고정한다.)
     final history = ConsentHistory(store);
     await history.event(
       _fingerprint,
@@ -221,6 +231,19 @@ void main() {
       grant: 'grant-1',
     );
     await history.acceptedExplicitly(_fingerprint);
+    await history.event(
+      _fingerprint,
+      'ok',
+      'server-status',
+      status: {
+        'consent': {'state': 'active'},
+        'contributor': {'status': 'active'},
+      },
+      grant: 'grant-2',
+    );
+    final before = await history.latest(_fingerprint);
+    expect(before?['accepted_explicitly'], isFalse);
+    expect(before?['last_g1'], isNull);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.sharingSelected, true);
 
@@ -231,6 +254,7 @@ void main() {
     final state = await gate.refreshNow();
     expect(state.state, 'consent_required');
     // revoked는 consentState != none이므로 미동의 세션 정리를 부르지 않는다.
+    // (G1이 없어 soft_reset이 아니라 consent_required로 끝난다.)
     expect(auth.state.value.phase, CommunityAccountPhase.connected);
     expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
   });
@@ -373,6 +397,13 @@ void main() {
       sessionFingerprint: () async => null,
     );
 
+    Future<void> seedContext(String fingerprint) => store.setContext({
+      'contributor_fingerprint': fingerprint,
+      'dataset_key': 'dataset-key',
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+    });
+
     // 문맥 없음.
     expect(await evidence(), isFalse);
 
@@ -380,17 +411,10 @@ void main() {
     await store.deactivateContext('gate:kakao_required');
     expect(await evidence(), isFalse);
 
-    Future<void> seedContext() => store.setContext({
-      'contributor_fingerprint': _fingerprint,
-      'dataset_key': 'dataset-key',
-      'source_app': 'safetyreport-mobile',
-      'source_mode': 'standalone',
-    });
-
-    // 로컬 철회.
-    await seedContext();
+    // 로컬 철회: 서로 다른 지문으로 앞단 조건이 섞이지 않게 한다.
+    await seedContext('fp-revoked');
     await ConsentHistory(store).event(
-      _fingerprint,
+      'fp-revoked',
       'consent_required',
       'local-revoke',
       localRevoke: true,
@@ -398,15 +422,33 @@ void main() {
     expect(await evidence(), isFalse);
 
     // 서버 정지.
-    await seedContext();
-    await ConsentHistory(store).event(_fingerprint, 'suspended', 'server-status');
+    await seedContext('fp-suspended');
+    await ConsentHistory(store).event(
+      'fp-suspended',
+      'suspended',
+      'server-status',
+    );
     expect(await evidence(), isFalse);
 
-    // 다른 주인의 G1.
-    await seedContext();
+    // 다른 주인의 G1: active grant가 있어도 타 주인 G1이면 근거가 아니다.
+    await seedContext('fp-other-owner');
+    await ConsentHistory(store).event(
+      'fp-other-owner',
+      'ok',
+      'server-status',
+      status: {
+        'consent': {'state': 'active'},
+        'contributor': {'status': 'active'},
+      },
+      grant: 'grant-other',
+    );
     await ConsentHistory(
       store,
-    ).markG1(_fingerprint, 'other-member', 'dataset-key');
+    ).markG1('fp-other-owner', 'other-member', 'dataset-key');
+    final other = await ConsentHistory(store).latest('fp-other-owner');
+    expect(other?['consent_state'], 'active');
+    expect(other?['grant_id'], 'grant-other');
+    expect((other?['last_g1'] as Map?)?['member'], 'other-member');
     expect(await evidence(), isFalse);
   });
 }
