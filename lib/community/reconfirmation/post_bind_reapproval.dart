@@ -1392,13 +1392,26 @@ final class _ReapprovalSql {
             original['consent_grant_id'] is! String)) {
       return false;
     }
-    final triple = '''
+    // A plain maintenance candidate must not appear while an earlier writer
+    // still has unsent queue work. Cloud recovery / official save keep those
+    // rows on purpose, but in plain maintenance an earlier writer's
+    // pending/retry/in-flight row has to be dead-lettered or superseded first
+    // (d370 host test). Blocked rows are the design-retained leftovers that
+    // issue 176 tolerates.
+    final plainMaintenance = !officialSave && !recoveringCloud;
+    const currentWriter =
+        '(j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)';
+    const earlierWriters = '''
       (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-      OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
       OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
         AND typeof(j.writer_epoch)='integer'
         AND j.writer_epoch>? AND j.writer_epoch<?
         AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))''';
+    final earlier = plainMaintenance
+        ? '''(o.state NOT IN ${legacyUploadStatesIn(legacyUploadLiveStates)}
+            AND ($earlierWriters))'''
+        : '($earlierWriters)';
+    final triple = '($currentWriter OR $earlier)';
     final tripleArgs = <Object?>[
       context['connection_id'],
       context['writer_epoch'],
@@ -1502,6 +1515,10 @@ final class _ReapprovalSql {
     // pending row kept in a rotated-away dataset's scope can never be sent.
     // Those scopes are excluded from the mismatch, using the two writers the
     // maintenance check knows (live and original context).
+    // Plain maintenance leaves out the capture-link witness: a foreign-scope
+    // pending v3 row from an intermediate writer is unsent work and has to be
+    // superseded before maintenance (d370 host test). Cloud recovery / official
+    // save keep the witness because they are recovering those retained queues.
     final scopes = <String>[expected, originalScope];
     for (final retired in retiredLocalDatasets) {
       for (final scope in [
@@ -1514,6 +1531,7 @@ final class _ReapprovalSql {
     final hasLinks = (await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
     )).isNotEmpty;
+    final useWitness = hasLinks && !plainMaintenance;
     final grant = context['consent_grant_id'] as String;
     final dataset = context['dataset_key'] as String;
     // A previous takeover is eligible only for its original durable queue item.
@@ -1534,7 +1552,7 @@ final class _ReapprovalSql {
       )''';
     final args = [
       ...scopes,
-      if (hasLinks) ...[
+      if (useWitness) ...[
         v3StateScope(owner: owner, dataset: dataset, local: local),
         namespace,
         local,
@@ -1553,7 +1571,7 @@ final class _ReapprovalSql {
     return (await tx.rawQuery(
       "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
       "AND q.scope NOT IN (${List.filled(scopes.length, '?').join(',')}) "
-      "${hasLinks ? witness : ''} LIMIT 1",
+      "${useWitness ? witness : ''} LIMIT 1",
       args,
     )).isEmpty;
   }

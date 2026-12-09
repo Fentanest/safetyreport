@@ -1891,6 +1891,34 @@ void main() {
         );
         await expectMaintenanceMatch('probe-original-writer');
 
+        // A pending row from an earlier writer is unsent work: plain
+        // maintenance has to stay closed until it is dead-lettered or
+        // superseded (d370 host test). The same rows blocked pass above.
+        for (final state in legacyUploadLiveStates) {
+          await insertProbe(
+            eventId: 'probe-original-writer-$state',
+            connectionId: _oldConnection,
+            epoch: 5,
+            grantId: _oldGrant,
+            state: state,
+          );
+          await expectForeignOutbox('probe-original-writer-$state');
+        }
+        await insertProbe(
+          eventId: 'probe-between-writer-pending',
+          connectionId: thirdConnection,
+          epoch: 6,
+          state: 'pending',
+        );
+        await expectForeignOutbox('probe-between-writer-pending');
+        // The live writer's own pending row is its queue, not an earlier
+        // writer's work, so it does not close maintenance.
+        await insertProbe(
+          eventId: 'probe-current-writer-pending',
+          state: 'pending',
+        );
+        await expectMaintenanceMatch('probe-current-writer-pending');
+
         // (ii) If AccessEvidence loses upload_verified (needs maintenance
         // recovery), PostBindReapproval.read returns a valid maintenance candidate.
         final prefs = await SharedPreferences.getInstance();
