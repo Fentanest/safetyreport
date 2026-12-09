@@ -7,6 +7,8 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_background.dart'
+    show ActiveUploadLease;
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/sync_engine.dart';
@@ -757,5 +759,170 @@ void main() {
     );
     expect(stall['stage'], 'error');
     expect(stall['code'], 'unexpected');
+  });
+
+  test(
+    'realtime wakes inside a busy retry window join one five-second wait',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      var now = DateTime.utc(2026, 12, 9, 12);
+      var leaseActive = true;
+      final leaseUntil = now.add(const Duration(minutes: 1));
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        now: () => now,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+      var leaseReads = 0, uploads = 0;
+      final permits = <SyncSqlParticipation?>[];
+
+      await SyncOperationAdmission.runPersonal(
+        () async {
+          controller.start(
+            () async => _Probe(() async {}),
+            sharing: f.sharing,
+            prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+            activeLease: () async {
+              leaseReads++;
+              return leaseActive
+                  ? ActiveUploadLease(
+                      until: leaseUntil,
+                      scope: UploadLeaseScope.sameProcess,
+                    )
+                  : null;
+            },
+            buildParticipating: (permit) async {
+              permits.add(permit);
+              return _Probe(() async {
+                uploads++;
+              });
+            },
+            nextSharingJobDue: () async => null,
+          );
+          await controller.idle();
+
+          // The first attempt saw the other run's upload lease once and armed
+          // the single five-second retry.
+          expect(leaseReads, 1);
+          expect(timers, hasLength(1));
+          expect(timers.single.delay, CommunityUploadController.busyRetryDelay);
+          expect(
+            _records(
+              lines,
+            ).where((row) => row['event'] == 'uploadRun' && row['stage'] == 'ended' && row['reason'] == 'busy_other_run'),
+            hasLength(1),
+          );
+
+          // Five realtime wakes, one second apart, each handing a live permit.
+          // They must not cancel the busy timer or read the lease again.
+          SyncSqlParticipation? lastPermit;
+          for (var i = 0; i < 5; i++) {
+            now = now.add(const Duration(seconds: 1));
+            final permit = SyncOperationAdmission.issueSqlParticipation();
+            expect(permit, isNotNull);
+            lastPermit = permit;
+            controller.wakeWithParticipation('realtime', participation: permit);
+            await controller.idle();
+          }
+          expect(leaseReads, 1, reason: 'no extra lease read while waiting');
+          expect(timers, hasLength(1), reason: 'the five-second timer survived');
+          expect(
+            _records(
+              lines,
+            ).where((row) => row['event'] == 'uploadRun' && row['stage'] == 'ended' && row['reason'] == 'busy_other_run'),
+            hasLength(1),
+            reason: 'only the first attempt recorded busy_other_run',
+          );
+
+          // The busy window expires and the lease is gone: the newest live
+          // permit is the one that uploads.
+          leaseActive = false;
+          now = now.add(const Duration(seconds: 1));
+          timers.single.fire();
+          await controller.idle();
+          expect(leaseReads, 2);
+          expect(uploads, 1);
+          expect(permits.where((p) => p != null), hasLength(1));
+          expect(
+            permits.singleWhere((p) => p != null)!.diagnosticSequence,
+            lastPermit!.diagnosticSequence,
+          );
+        },
+        null,
+        openStore: () async => f.store,
+      );
+    },
+  );
+
+  test('a manual wake bypasses a live busy retry window', () async {
+    final f = await _openCollectionFixture();
+    addTearDown(f.close);
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    var now = DateTime.utc(2026, 12, 9, 13);
+    var leaseActive = true;
+    final leaseUntil = now.add(const Duration(minutes: 1));
+    final timers = <_ManualTimer>[];
+    final controller = CommunityUploadController(
+      now: () => now,
+      makeTimer: (delay, callback) {
+        final timer = _ManualTimer(delay, callback);
+        timers.add(timer);
+        return timer;
+      },
+    );
+    addTearDown(controller.stop);
+    var leaseReads = 0, uploads = 0;
+
+    await SyncOperationAdmission.runPersonal(
+      () async {
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: f.sharing,
+          prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+          activeLease: () async {
+            leaseReads++;
+            return leaseActive
+                ? ActiveUploadLease(
+                    until: leaseUntil,
+                    scope: UploadLeaseScope.sameProcess,
+                  )
+                : null;
+          },
+          buildParticipating: (permit) async =>
+              _Probe(() async => uploads++),
+          nextSharingJobDue: () async => null,
+        );
+        await controller.idle();
+        expect(leaseReads, 1);
+        expect(timers, hasLength(1));
+
+        // The user presses the manual retry: it must re-check now, not wait
+        // for the busy timer.
+        leaseActive = false;
+        controller.wakeWithParticipation('manual');
+        await controller.idle();
+        expect(leaseReads, 2, reason: 'manual re-checks immediately');
+        expect(uploads, 1);
+        expect(timers.single.isActive, isFalse);
+      },
+      null,
+      openStore: () async => f.store,
+    );
   });
 }

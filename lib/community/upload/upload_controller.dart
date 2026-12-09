@@ -54,6 +54,11 @@ class CommunityUploadController {
   int _stopGeneration = 0;
   Future<void>? _loop;
 
+  /// While a `busy_other_run` retry timer is armed, this holds the time it
+  /// expires. New realtime/recovery wakes must join that single wait instead of
+  /// cancelling it and immediately re-reading the lease (the 1.1 s storm).
+  DateTime? _busyRetryUntil;
+
   /// Consecutive reschedules whose computed due time was already past (D124 back-off input).
   int _pastDueStreak = 0;
 
@@ -103,6 +108,7 @@ class CommunityUploadController {
     _activeLeaseUntil = activeLeaseUntil;
     _activeLease = activeLease;
     _buildParticipating = buildParticipating;
+    _busyRetryUntil = null;
     wakeWithParticipation('recovery', source: UploadWakeSource.startup);
   }
 
@@ -141,6 +147,7 @@ class CommunityUploadController {
     _pending = null;
     _pendingWakeSource = null;
     _pendingFreezeGapMs = null;
+    _busyRetryUntil = null;
     _pastDueStreak = 0;
     _stateChanges.value++;
   }
@@ -210,9 +217,51 @@ class CommunityUploadController {
       RuntimeDiagnostics.uploadJoined(UploadJoin.controller, active);
       return;
     }
+    // A live busy_other_run wait owns the next wake. A realtime/recovery request
+    // must not cancel that timer and start another lease read loop; it joins the
+    // one wait (keeping the newest live permit). A manual press stays immediate.
+    if (trigger != 'manual' && _busyRetryActive) {
+      _holdForBusyRetry();
+      return;
+    }
     final progress = UploadProgress(now: _now);
     _activeProgress = progress;
     _loop = SyncOperationAdmission.runDetached(() => _drainLoop(progress));
+  }
+
+  bool get _busyRetryActive {
+    final until = _busyRetryUntil;
+    // At the due instant the timer itself will run; a wake must not race it.
+    return until != null && scheduledAt != null && !_now().isAfter(until);
+  }
+
+  /// Move the just-handed permit onto the armed busy timer and keep it there.
+  /// The single timer is never cancelled here, so the next lease check happens
+  /// when the busy window expires, not on every saved report.
+  void _holdForBusyRetry() {
+    final pending = _pendingParticipation;
+    if (pending == null) return;
+    _pendingParticipation = null;
+    final armed = _armedParticipation;
+    if (armed == null ||
+        armed.diagnosticSequence == pending.diagnosticSequence) {
+      _armedParticipation = armed ?? pending;
+    } else {
+      if (armed.isLive) {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.discarded,
+          permit: armed.diagnosticSequence,
+          reason: ParticipationEndReason.replaced,
+        );
+      } else {
+        RuntimeDiagnostics.participation(
+          ParticipationStage.ended,
+          permit: armed.diagnosticSequence,
+          reason: ParticipationEndReason.ownerEnded,
+        );
+      }
+      _armedParticipation = pending;
+    }
   }
 
   /// 테스트용: 진행 중 루프가 끝날 때까지 기다린다.
@@ -308,7 +357,17 @@ class CommunityUploadController {
                 _pending == null &&
                 _build != null) {
               final due = _now().add(busyRetryDelay);
-              _armWake(due, busyRetryDelay, 'recovery');
+              // Keep a permit that this attempt was handed: it waits on the
+              // same busy timer instead of dropping to independent admission.
+              final held = _pendingParticipation;
+              _pendingParticipation = null;
+              _armWake(
+                due,
+                busyRetryDelay,
+                'recovery',
+                participation: held,
+                busyRetry: true,
+              );
             }
             return;
           }
@@ -574,6 +633,7 @@ class CommunityUploadController {
   void _clearTimer({ParticipationEndReason? discardReason}) {
     final armed = _armedParticipation;
     _armedParticipation = null;
+    _busyRetryUntil = null;
     final wasScheduled = scheduledAt != null;
     _timer?.cancel();
     _timer = null;
@@ -616,7 +676,12 @@ class CommunityUploadController {
     if (due == null || _build == null) return;
     if (scheduledAt != null && !due.isBefore(scheduledAt!)) return;
     final delay = due.difference(_now());
-    _armWake(due, delay.isNegative ? Duration.zero : delay, 'recovery');
+    _armWake(
+      due,
+      delay.isNegative ? Duration.zero : delay,
+      'recovery',
+      busyRetry: _busyRetryUntil != null,
+    );
   }
 
   void _armWake(
@@ -624,6 +689,7 @@ class CommunityUploadController {
     Duration delay,
     String trigger, {
     SyncSqlParticipation? participation,
+    bool busyRetry = false,
   }) {
     final previous = _armedParticipation;
     _timer?.cancel();
@@ -652,14 +718,19 @@ class CommunityUploadController {
     }
     _armedParticipation = armed;
     scheduledAt = due;
+    _busyRetryUntil = busyRetry ? due : null;
     _timer = _makeTimer(delay, () {
+      // A later realtime wake may have replaced the permit while this busy
+      // timer waited; fire with the newest one, never a stale capture.
+      final fired = _armedParticipation ?? armed;
       _timer = null;
       scheduledAt = null;
       _armedParticipation = null;
+      _busyRetryUntil = null;
       final gap = _now().difference(due).inMilliseconds;
       wakeWithParticipation(
         trigger,
-        participation: armed,
+        participation: fired,
         source: UploadWakeSource.timer,
         freezeGapMs: gap < 0 ? 0 : gap,
       );
