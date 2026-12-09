@@ -47,7 +47,6 @@ class ControlRecoveryPersonalWorkTest {
     )
     // Fixed catalogs of installations that can already have a stored pin and plan.
     private val oldCatalogs = listOf(
-        "1d9a6bec2d32754d37759b2a2a8e2175a540af50eac445c69dad9026e6005859",
         "07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb",
         "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
         "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
@@ -55,6 +54,7 @@ class ControlRecoveryPersonalWorkTest {
         "755eb70da3901c2feef6d1dc4b066901bbcbf4f4fdd535be3ad6cbd3efb66539",
         "1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed",
         "366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd",
+        "6a4af4b4e7f1befafbce4f4bef7b7a4342e130f8bb709e57e6042d7e3ab1e37e",
     )
     private val workDbName = "androidx.work.workdb"
     private val journalName = "campaign_control_recovery_v1.json"
@@ -78,6 +78,7 @@ class ControlRecoveryPersonalWorkTest {
         val db = Room.databaseBuilder(w.app, WorkDatabase::class.java, workDbName)
             .allowMainThreadQueries().setJournalMode(RoomDatabase.JournalMode.TRUNCATE).build()
         try {
+            db.openHelper.writableDatabase
             rows.forEach { row ->
                 val id = uuid()
                 db.workSpecDao().insertWorkSpec(WorkSpec(id, row.worker).apply { input = row.input })
@@ -399,10 +400,48 @@ class ControlRecoveryPersonalWorkTest {
             assertThrows(Exception::class.java) { NativeRecoveryAudit(canonical(audit)).intake() }
         }
         refuse(base.json().put("catalogSha256", "a".repeat(64)))
+        // Unreleased B23 1st-candidate catalog must never be accepted.
+        refuse(
+            base.json().put(
+                "catalogSha256",
+                "1d9a6bec2d32754d37759b2a2a8e2175a540af50eac445c69dad9026e6005859",
+            ),
+        )
         val old = base.json().put("catalogSha256", oldCatalogs.last())
         old.getJSONObject("sources").put("native.shared_work", "unsupported")
         refuse(old)
         old.getJSONObject("sources").remove("native.shared_work")
         refuse(old)
+    }
+
+    @Test fun issue151InvariantsEmptyWorkDbAbsentAndSharedWriterBlockedBeforeOpen() = world().use { w ->
+        // Before foreground T2 opens shared work (releaseCommunityFence), shared
+        // schedule mutations are fenced off, so a transferred install cannot seed
+        // a shared WorkSpec before T2 runs.
+        val engine = Any()
+        com.fentanest.app_file_storage.TransferQuarantine.call(
+            w.app, "transferFenceCommunity", emptyMap<String, Any?>(), engine = engine,
+        )
+        try {
+            assertNull(com.fentanest.app_file_storage.TransferQuarantine.tryAdmitSharedWriter(w.app))
+        } finally {
+            com.fentanest.app_file_storage.TransferQuarantine.call(
+                w.app, "transferReleaseCommunityFence", mapOf("allowSharedWork" to false), engine = engine,
+            )
+        }
+        assertNull(com.fentanest.app_file_storage.TransferQuarantine.tryAdmitSharedWriter(w.app))
+        // An empty WorkDB (e.g. created by WorkManager initialization on package
+        // replace before any WorkSpec is enqueued) reports ABSENT, not PRESENT.
+        seedWork(w, emptyList())
+        assertTrue(workDb(w).exists())
+        val (audit, producer) = capture(w)
+        assertEquals("absent", audit.json().getJSONObject("sources").getString("native.shared_work"))
+        assertEquals(NativeHistoryRead.ABSENT, producer)
+        assertFalse(
+            readWorkSnapshots(
+                com.fentanest.app_file_storage.RecoveryReadStorage(w.app),
+                listOf(com.fentanest.app_file_storage.RecoveryReadStorage.Root.NO_BACKUP),
+            ),
+        )
     }
 }

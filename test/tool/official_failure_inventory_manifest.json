@@ -244,7 +244,7 @@
     "test": "경로·헤더(버전 헤더 포함)·본문"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#e5f4d0acda8a",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-finally#0#41e07b8daf23",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",
@@ -252,7 +252,7 @@
     "test": "structure: every direct send/post/client-construction site is classified"
   },
   {
-    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#e5f4d0acda8a",
+    "id": "lib/community/soft_reset.dart#CommunityReset.attempt#reach-catch#0#41e07b8daf23",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 탈퇴 재시도. 이름이 겹친 prepare/current이며 정부 요청 없음.",
     "owner": "CommunityReset.attempt",

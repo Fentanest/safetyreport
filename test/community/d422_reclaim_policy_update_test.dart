@@ -14,19 +14,27 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -40,6 +48,7 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/control_v2_test_native.dart';
 import '../support/d422_host_fixture.dart';
 import 'fake_account.dart' show takeoverFixtureTarget;
 
@@ -104,6 +113,9 @@ final class _FixtureAuthService extends CommunityAuthService {
 /// installation with real SQLite databases, sealed MAC, CreationScopeRecord
 /// slot, AuthCommitFence stable row, and programmable server status/takeover.
 final class _D422PolicyFixture {
+  static int _seq = 0;
+  final String dbUuid =
+      '490accca-4ebd-40ff-a16b-${(++_seq).toString().padLeft(12, '0')}';
   late Directory dir;
   late String scopeRoot;
   late String personalPath;
@@ -308,6 +320,9 @@ final class _D422PolicyFixture {
               call.method == 'ensureInstallationForAdoption') {
             return {'status': 'present', 'installId': _install};
           }
+          if (call.method == 'readReconfirmationOriginPin') {
+            return _pinHash;
+          }
           final digest = call.arguments['digest'] as String;
           final mac = Hmac(
             sha256,
@@ -481,7 +496,10 @@ final class _D422PolicyFixture {
         'receipt': sha256.convert(utf8.encode(rawReceipt)).toString(),
         'scope': reconfirmationDigest('scope', [
           (jsonDecode(rawFence)['remote_scopes'] as List).single,
-          oldContext,
+          {
+            ...inactiveAfterChange,
+            'inactive_reason': reconfirmationInactiveReason('kakao_required'),
+          },
         ]),
       },
       'subject': {
@@ -493,7 +511,7 @@ final class _D422PolicyFixture {
         'target': sha256.convert(utf8.encode(_user)).toString(),
         'dataset': _dataset,
         'local_dataset': _local,
-        'db_incarnation': _dbUuid,
+        'db_incarnation': dbUuid,
         'work_generation': '0',
         'source_generation': '0',
         'journal': _oldPolicyHash,
@@ -554,8 +572,8 @@ final class _D422PolicyFixture {
     final intake = {
       'format': d370AliasIntakeFormat,
       'operationId': _creationOp,
-      'dbUuid': _dbUuid,
-      'owner': {'digest': record.ownerDigest, 'incarnation': _dbUuid},
+      'dbUuid': dbUuid,
+      'owner': {'digest': record.ownerDigest, 'incarnation': dbUuid},
       'transfer': {
         'judgment': 'notTransferred',
         'quarantine': {'kind': 'none'},
@@ -576,7 +594,7 @@ final class _D422PolicyFixture {
         'kind': 'never_bound_ledger',
         'ledgerEpoch': _ledgerEpoch,
         'creationOperationId': _creationOp,
-        'dbUuid': _dbUuid,
+        'dbUuid': dbUuid,
       }).toRecordValue(),
     );
     decodeD370OwnerEnvelope(jsonDecode(envelope));
@@ -584,7 +602,7 @@ final class _D422PolicyFixture {
       creationOperationId: _creationOp,
       logicalStore: canonicalShared,
       stage: 'runtime',
-      dbUuid: _dbUuid,
+      dbUuid: dbUuid,
       creator: 'legacy-adoption',
       operation: 'legacy_never_bound_row_D244',
       installationId: _install,
@@ -609,7 +627,7 @@ final class _D422PolicyFixture {
       'created_at': _at,
       'creationOperationId': _creationOp,
       'installationId': _install,
-      'dbUuid': _dbUuid,
+      'dbUuid': dbUuid,
       'logicalStore': canonicalShared,
       'phase': 'activated',
       'revision': 1,
@@ -622,7 +640,7 @@ final class _D422PolicyFixture {
       'state': 'inactive',
       'inactive_reason': inactiveReason,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await store.setMeta('db_incarnation', _dbUuid);
+    await store.setMeta('db_incarnation', dbUuid);
     await store.setMeta('local_dataset_id', _local);
     await store.setMeta('work_generation', '0');
     await store.setMeta('source_generation', '0');
@@ -641,7 +659,7 @@ final class _D422PolicyFixture {
           'owner_id': _owner,
           'dataset_key': _dataset,
           'local_dataset_id': _local,
-          'db_incarnation': _dbUuid,
+          'db_incarnation': dbUuid,
           'revocation_revision': 0,
           'recorded_at': _at,
           'contributor_fingerprint': _fp,
@@ -654,7 +672,7 @@ final class _D422PolicyFixture {
     await store.db.insert('auth_authority', {
       'id': 1,
       'format_version': 1,
-      'db_incarnation': _dbUuid,
+      'db_incarnation': dbUuid,
       'auth_generation': 1,
       'phase': 'stable',
       'owner_id': _owner,
@@ -702,10 +720,10 @@ final class _D422PolicyFixture {
       scopeRoot: scopeRoot,
     );
     expect(phase.activated, isTrue);
-    expect(phase.database, _dbUuid);
+    expect(phase.database, dbUuid);
     phase.checkCreationSql({
       'creation_receipt': creationReceipt,
-      'db_incarnation': _dbUuid,
+      'db_incarnation': dbUuid,
     });
     expect(
       record.matchesOriginal(rawFence, receiptKey, rawReceipt),
@@ -713,7 +731,7 @@ final class _D422PolicyFixture {
     );
     final authority = await AuthCommitFence(
       store: store,
-      dbUuid: _dbUuid,
+      dbUuid: dbUuid,
     ).readAuthority();
     expect(authority?.phase, AuthPhase.stable);
     expect(authority?.generation, 1);
@@ -1517,6 +1535,252 @@ void main() {
         expect(updated['revocation_revision'], 1);
         expect(updated['connection_id'], _newConnection);
         expect(updated['writer_epoch'], 7);
+      },
+    );
+
+    test(
+      'Issue 176: reclaimed D422 writer with retained original outbox/queue passes maintenanceAccess and recovers missing upload_verified while still blocking foreign queues',
+      () async {
+        final fx = _D422PolicyFixture();
+        await fx.setUp(
+          inactiveReason: 'gate:writer_superseded',
+          explicitDenial: 'writer_superseded',
+          prefsSuperseded: true,
+        );
+        addTearDown(fx.tearDown);
+        await fx.store.setMeta('access_denial_revision_v1', '1');
+        final initPrefs = await SharedPreferences.getInstance();
+        await initPrefs.setString(accessRevisionKey, '1');
+        // Seed retained outbox (state='blocked') and pending v3_source_queue row
+        // from the original D422 connection/grant before reclaim.
+        const origEvent = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+        await fx.store.raiseRevisionFloor(2);
+        await fx.store.db.insert('source_journal', {
+          'event_id': origEvent,
+          'project_namespace': _namespace,
+          'local_dataset_id': _local,
+          'contributor_fingerprint': _fp,
+          'dataset_key': _dataset,
+          'consent_grant_id': _oldGrant,
+          'connection_id': _oldConnection,
+          'writer_epoch': 5,
+          'source_report_id': 'r-orig-1',
+          'source_revision': 1,
+          'event_type': 'status_correction',
+          'captured_at': _at,
+          'capture_trigger': 'fixture',
+          'schema_version': 1,
+          'parser_version': 'mobile-parser-13',
+          'payload_json': '{}',
+          'payload_sha256': 'a' * 64,
+          'eligible': 1,
+          'personal_save_state': 'saved',
+        });
+        await fx.store.db.insert('outbox', {
+          'event_id': origEvent,
+          'state': 'blocked',
+          'enqueued_at': _at,
+          'enqueued_trigger': 'fixture',
+        });
+        final oldContext = {
+          'contributor_fingerprint': _fp,
+          'dataset_key': _dataset,
+          'consent_grant_id': _oldGrant,
+          'connection_id': _oldConnection,
+          'writer_epoch': 5,
+          'policy_version': _oldPolicy,
+          'consent_text_sha256': _oldPolicyHash,
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        };
+        final origQueueScope = v3NormalQueueScope(
+          namespace: _namespace,
+          owner: _owner,
+          local: _local,
+          context: oldContext,
+        );
+        await V3SourceQueue(
+          fx.store.db,
+          origQueueScope,
+          current: (_) async => true,
+        ).initialize();
+        await fx.store.db.insert('v3_source_queue', {
+          'scope': origQueueScope,
+          'item_id': 'orig-item-1',
+          'source_id': 'r-orig-1',
+          'identity': 'a' * 64,
+          'source_state': 'present',
+          'delivery': 'pending',
+        });
+
+        // Reclaim sharing on the new connection (_newConnection, epoch 7, _newGrant).
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+        final target = await gate.prepareTakeoverTarget();
+        expect(target, isNotNull);
+        expect(
+          await gate.requestTakeoverOutcome(expected: target!),
+          TakeoverOutcome.succeeded,
+        );
+        expect(gate.canEnter, isTrue);
+
+        // Configure MainProcessTransferEvidence + native ControlV2 status for PostBindReapproval.read.
+        final canonicalPersonal = await CreationScopeRecord.canonicalizeOwnerDb(
+          fx.personalPath,
+        );
+        MainProcessTransferEvidence.record(
+          TransferIntakeOutcome(
+            const NotTransferred('decisive_present'),
+            evidence: TransferEvidence(
+              sharedFiles: const {
+                'databases/community.db': TransferRead.present,
+              },
+              sharedPrefsKeys: TransferRead.absent,
+              nativeControlFamily: TransferRead.present,
+              ownerCreationRecord: TransferRead.present,
+              attestationSequence: TransferRead.absent,
+              nativeWorkState: TransferRead.absent,
+              ledger: TransferLedger.bound,
+              cRowMismatch: TransferRead.absent,
+              personalAccountChange: TransferRead.absent,
+              quarantine: TransferQuarantineState.none,
+              sharedDbIncarnation: TransferIncarnation(
+                TransferRead.present,
+                fx.dbUuid,
+                'read',
+              ),
+            ),
+          ),
+        );
+        OwnershipBroker.resetEngineForTest();
+        final controlNative = ControlV2TestNative()..boundDbUuid = fx.dbUuid;
+        OwnershipBroker.engine.controlTransport(invoke: controlNative.invoke);
+        final diagLines = <String>[];
+        final prevSink = RuntimeDiagnostics.sink;
+        RuntimeDiagnostics.sink = diagLines.add;
+        addTearDown(() {
+          RuntimeDiagnostics.sink = prevSink;
+          MainProcessTransferEvidence.resetForTest();
+          OwnershipBroker.resetEngineForTest();
+        });
+
+        Future<PostBindReapproval?> readMaintenance() => PostBindReapproval.read(
+          store: fx.store,
+          auth: fx.auth,
+          record: fx.record,
+          username: _user,
+          personal: canonicalPersonal,
+          reader: OwnerLegacyIntakeReader(
+            personalDbPath: canonicalPersonal,
+            authConfig: fx.config,
+            documentsDir: fx.dir.path,
+            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+          ),
+        );
+
+        // (i) With valid AccessEvidence proof after reclaim: NO outbox_scope
+        // mismatch; reaches maintenanceCurrentAccess=maintenance_match -> null.
+        diagLines.clear();
+        expect(await readMaintenance(), isNull);
+        expect(
+          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+          isEmpty,
+        );
+        expect(
+          diagLines.where(
+            (l) =>
+                l.contains('"phase":"maintenanceCurrentAccess"') &&
+                l.contains('"code":"maintenance_match"'),
+          ),
+          hasLength(1),
+          reason: 'diagLines:\n${diagLines.join('\n')}',
+        );
+
+        // (ii) If AccessEvidence loses upload_verified (needs maintenance
+        // recovery), PostBindReapproval.read returns a valid maintenance candidate.
+        final prefs = await SharedPreferences.getInstance();
+        final proofRaw = prefs.getString(processingIdentityKey)!;
+        final unverifiedProof = Map<String, Object?>.from(
+          jsonDecode(proofRaw) as Map,
+        )..['upload_verified'] = false;
+        await prefs.setString(
+          processingIdentityKey,
+          jsonEncode(unverifiedProof),
+        );
+        diagLines.clear();
+        final candidate = await readMaintenance();
+        expect(candidate, isNotNull);
+        expect(candidate!.kind, PostBindReapprovalKind.maintenance);
+        expect(
+          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+          isEmpty,
+        );
+
+        // (iii) Negative security guard: a foreign v3_source_queue row MUST
+        // still be rejected with outbox_scope.
+        await fx.store.db.insert('v3_source_queue', {
+          'scope': 'v2:${'f' * 64}',
+          'item_id': 'foreign-item-1',
+          'source_id': 'r-foreign-1',
+          'identity': 'f' * 64,
+          'source_state': 'present',
+          'delivery': 'pending',
+        });
+        diagLines.clear();
+        expect(await readMaintenance(), isNull);
+        expect(
+          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+          hasLength(1),
+        );
+      },
+    );
+
+    test(
+      'Issue 171 remainder: SoftReset status 200 applies UpdateRequirement lock without blocking withdrawal',
+      () async {
+        final fx = _D422PolicyFixture();
+        await fx.setUp(
+          inactiveReason: 'gate:writer_superseded',
+          explicitDenial: 'writer_superseded',
+          prefsSuperseded: true,
+        );
+        addTearDown(fx.tearDown);
+        UpdateRequirement.versionForTest = '2.7.20';
+        CommunityAccountClient.versionForTest = '2.7.20';
+        fx.minMobileVersion = '2.7.24';
+        fx.consentState = 'revoked';
+
+        // Seed revoke_pending with grant_id == null so CommunityReset.attempt
+        // must query /status (200) before completing local withdrawal.
+        await fx.store.setMeta(
+          'revoke_pending',
+          jsonEncode({
+            'account': _fp,
+            'grant_id': null,
+            'requested_at': _at,
+            'session_connected_at': '2026-11-01T00:00:00.000Z',
+            'keep_session': true,
+          }),
+        );
+        final client = CommunityAccountClient(
+          supabaseUrl: _origin,
+          publishableKey: 'fixture',
+          client: fx.httpClient,
+        );
+        expect(UpdateRequirement.isLocked, isFalse);
+        final completed = await CommunityReset.attempt(
+          fx.store,
+          auth: fx.auth,
+          client: client,
+          force: true,
+        );
+        // UpdateRequirement lock MUST be applied from the 200 status response,
+        // AND withdrawal MUST still finish cleanly.
+        expect(UpdateRequirement.isLocked, isTrue);
+        expect(UpdateRequirement.current.value.minVersion, '2.7.24');
+        expect(completed, isTrue);
+        expect(await fx.store.meta('revoke_pending'), isNull);
       },
     );
   });

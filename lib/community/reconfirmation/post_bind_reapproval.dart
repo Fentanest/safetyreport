@@ -1325,16 +1325,16 @@ final class _ReapprovalSql {
     final namespace = remote['namespace'] as String;
     final original = (remote['context'] as Map).cast<String, Object?>();
     final originalEpoch = original['writer_epoch'];
-    final recovered =
-        (officialSave || recoveringCloud) &&
-        original['connection_id'] != context['connection_id'];
+    // Maintenance (including officialSave and cloudRecovery) can run on a
+    // reclaimed/later writer whose older takeover queues are retained verbatim.
+    final recovered = original['connection_id'] != context['connection_id'];
     if (recovered &&
         (remote['owner'] != owner ||
             original['contributor_fingerprint'] != fingerprint ||
             original['dataset_key'] != context['dataset_key'] ||
             original['connection_id'] is! String ||
             originalEpoch is! int ||
-            (recoveringCloud && originalEpoch >= epoch) ||
+            (!officialSave && originalEpoch >= epoch) ||
             original['consent_grant_id'] is! String)) {
       return false;
     }

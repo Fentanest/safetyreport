@@ -621,7 +621,6 @@ internal data class NativeRecoveryAudit(val encoded:String) {
     }
     companion object {
         private val previousOwnerCatalogHashes = setOf(
-            "1d9a6bec2d32754d37759b2a2a8e2175a540af50eac445c69dad9026e6005859", // Initial B23 candidate.
             "07d074639b4284068b1daf44bbc3841b25c406449ec7c910168c9bf1129dffcb", // D519 retains the source vector and its aggregation.
             "1d15cdbb45429cec5a69fdd267947c8df52ccfc9f1d1ed64ede7883516cb45ed",
             "366646808e8055b0e8dd0cba572aea905d752633be853edb9bee9021136b6abd",

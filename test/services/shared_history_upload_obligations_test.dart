@@ -3,7 +3,12 @@ import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'package:safetyreport/community/upload/share_job_progress.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/shared_history_upload_obligations.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -100,7 +105,7 @@ void main() {
 
   for (final state in ['blocked', 'dead_letter']) {
     test('$state requires the original terminal evidence', () async {
-      await store.raiseRevisionFloor(1);
+      await store.raiseRevisionFloor(2);
       await store.db.insert('source_journal', {
         'event_id': _event,
         'project_namespace': 'fixture',
@@ -257,6 +262,187 @@ void main() {
         await readSharedUploadObligations(null, _secure),
         SharedUploadObligations.unknown,
       );
+    },
+  );
+
+  // Issue #56: rebuild_shared_pending_v1 with personal_v2 origin has no shared
+  // rebuild_jobs row (it completed in personal DB) and is still an obligation.
+  test('rebuild_shared_pending_v1 personal_v2 marker is an obligation', () async {
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const localId = '22222222-2222-4222-8222-222222222222';
+    await store.setMeta('local_dataset_id', localId);
+    await store.setMeta(
+      'rebuild_shared_pending_v1:$runId',
+      jsonEncode({
+        'run_id': runId,
+        'local_dataset_id': localId,
+        'state': 'pending',
+        'origin': 'personal_v2',
+        'updated_at': _time,
+      }),
+    );
+    expect(await read(), SharedUploadObligations.outstanding);
+  });
+
+  // Issue #56 (Neon review dual-path contract):
+  // - Path 1: share_full_sync job present with collection_complete=true and a
+  //   permanent cannotSend row -> readShareJobProgress returns ShareUploadPhase.blocked
+  //   -> shared_history_upload_obligations marks outstanding (conservative D507 hide).
+  // - Phase whitelist: persisting phase='blocked' on disk is rejected as unknown.
+  test(
+    'cannotSend under a completed full-sync job is outstanding, and persisted phase=blocked is unknown',
+    () async {
+      const owner = '33333333-3333-4333-8333-333333333333';
+      const grant = '44444444-4444-4444-8444-444444444444';
+      const localId = '55555555-5555-4555-8555-555555555555';
+      const namespace = 'fixture';
+      final dataset = 'd' * 64;
+      final scope = ShareUploadScope(
+        projectNamespace: namespace,
+        ownerId: owner,
+        datasetKey: dataset,
+        localDatasetId: localId,
+        consentGrantId: grant,
+      );
+      final ref = normalObligationScope(scope);
+      final jobKey = shareFullSyncKey(scope);
+      final contributor = normalContributor(owner);
+      await store.raiseRevisionFloor(3);
+      await store.setMeta('local_dataset_id', localId);
+      final dbIncarnation = (await store.meta('db_incarnation'))!;
+      await store.db.execute(AuthCommitFence.schema);
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': owner,
+        'login_instance': _event,
+        'last_completed_op_id': _event,
+        'last_completed_descriptor': AuthTransitionTarget.login(
+          owner,
+          _event,
+        ).descriptor,
+        'last_completed_generation': 1,
+        'last_completed_phase': 'stable',
+      });
+      await store.setContext({
+        'contributor_fingerprint': contributor,
+        'dataset_key': dataset,
+        'consent_grant_id': grant,
+        'connection_id': _event,
+        'writer_epoch': 1,
+        'policy_version': '2026-12-08.1',
+        'consent_text_sha256': 'b' * 64,
+        'source_app': 'safetyreport-mobile',
+        'source_mode': 'standalone',
+      });
+      // Collect 1 ineligible saved report (n=1) so checkpoint validation passes
+      // while 1 eligible report with personal_save_state='failed' gives owed=1,
+      // cannotSend=1, k=0 -> ShareUploadPhase.blocked -> outstanding.
+      await store.db.insert('source_journal', {
+        'event_id': _event,
+        'project_namespace': namespace,
+        'local_dataset_id': localId,
+        'contributor_fingerprint': contributor,
+        'dataset_key': dataset,
+        'consent_grant_id': grant,
+        'connection_id': _event,
+        'writer_epoch': 1,
+        'source_report_id': 'r-saved',
+        'source_revision': 1,
+        'event_type': 'report',
+        'captured_at': _time,
+        'capture_trigger': 'fixture',
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-13',
+        'payload_json': '{}',
+        'payload_sha256': 'c' * 64,
+        'eligible': 0,
+        'personal_save_state': 'saved',
+        'ack_status': 'stored',
+        'receipt_id': _event,
+        'acked_at': _time,
+        'projection_status': 'published',
+        'raw_event_json': jsonEncode({
+          'raw': {'sha256': 'c' * 64},
+          'supplement_sha256': 'c' * 64,
+        }),
+      });
+      const failedEvent = '66666666-6666-4666-8666-666666666666';
+      await store.db.insert('source_journal', {
+        'event_id': failedEvent,
+        'project_namespace': namespace,
+        'local_dataset_id': localId,
+        'contributor_fingerprint': contributor,
+        'dataset_key': dataset,
+        'consent_grant_id': grant,
+        'connection_id': _event,
+        'writer_epoch': 1,
+        'source_report_id': 'r-saved',
+        'source_revision': 2,
+        'event_type': 'report',
+        'captured_at': _time,
+        'capture_trigger': 'fixture',
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-13',
+        'payload_json': '{}',
+        'payload_sha256': 'e' * 64,
+        'eligible': 1,
+        'personal_save_state': 'failed',
+      });
+      final job = {
+        'scope': ref,
+        'generation': 0,
+        'paused': false,
+        'collection_complete': true,
+        'phase': 'confirming',
+        'updated_at': _time,
+      };
+      await store.setMeta(jobKey, jsonEncode(job));
+      await store.setMeta(
+        '$jobKey:collected:r-saved',
+        jsonEncode({
+          'source_id': 'r-saved',
+          'journal_event_id': _event,
+          'journal_revision': 1,
+          'eligible': false,
+          'raw_ready': true,
+          'raw_sha256': 'c' * 64,
+          'supplement_sha256': 'c' * 64,
+          'saved_at': _time,
+        }),
+      );
+      await store.setMeta(
+        'sharing_capture_origin_v1',
+        jsonEncode({
+          'grant_id': grant,
+          'owner_id': owner,
+          'dataset_key': dataset,
+          'local_dataset_id': localId,
+          'db_incarnation': (await store.meta('db_incarnation'))!,
+          'revocation_revision': 0,
+          'recorded_at': _time,
+          'contributor_fingerprint': contributor,
+          'connection_id': _event,
+          'writer_epoch': 1,
+        }),
+      );
+      final progress = await readShareJobProgress(
+        db: store.db,
+        scope: scope,
+        job: job,
+      );
+      expect(progress.phase, ShareUploadPhase.blocked);
+      expect(progress.cannotSendReports, 1);
+      expect(progress.pendingReports, 0);
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // Persisting phase='blocked' in meta violates the disk phase whitelist
+      // (only queued/collecting/waiting/paused/confirming/complete are valid).
+      await store.setMeta(jobKey, jsonEncode({...job, 'phase': 'blocked'}));
+      expect(await read(), SharedUploadObligations.unknown);
     },
   );
 }

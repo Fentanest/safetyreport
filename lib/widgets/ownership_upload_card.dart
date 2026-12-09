@@ -12,6 +12,7 @@ import '../community/v3/persistence.dart';
 import '../community/v3/metadata.dart';
 import '../community/community_store.dart';
 import '../community/gate/community_account_client.dart';
+import '../community/update_requirement.dart';
 import '../services/community_auth_service.dart';
 import '../services/community_auth_config.dart';
 import '../services/app_version.dart';
@@ -128,7 +129,17 @@ class OwnershipUploadCard extends StatelessWidget {
 /// login/map gate or treats UploadPause resume as an unblock. D83 official
 /// sync uses the same cached control through SyncOperationAdmission.
 class OwnershipUploadCardHost extends StatefulWidget {
-  const OwnershipUploadCardHost({super.key});
+  const OwnershipUploadCardHost({
+    super.key,
+    this.auth,
+    this.store,
+    this.accountClient,
+  });
+
+  final CommunityAuthService? auth;
+  final CommunityStore? store;
+  final CommunityAccountClient? accountClient;
+
   @override
   State<OwnershipUploadCardHost> createState() =>
       _OwnershipUploadCardHostState();
@@ -139,7 +150,8 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   String? _receiptNote;
   OwnershipSnapshot? _snapshot;
   int _loadSerial = 0;
-  final _auth = CommunityAuthService.instance;
+  CommunityAuthService get _auth =>
+      widget.auth ?? CommunityAuthService.instance;
   bool _busy = false;
   String? _notice;
   final _export = OwnershipSupportExport();
@@ -171,9 +183,13 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
     unawaited(_load());
   }
 
-  Future<OwnershipUploadGate?> _gate() =>
-      CommunityStore.open().then((s) => OwnershipUploadGate.forStore(s));
+  Future<OwnershipUploadGate?> _gate() async {
+    final store = widget.store ?? await CommunityStore.open();
+    return OwnershipUploadGate.forStore(store);
+  }
+
   CommunityAccountClient _client() {
+    if (widget.accountClient != null) return widget.accountClient!;
     final config = CommunityAuthConfig.fromEnvironment;
     return CommunityAccountClient(
       statusReads: StatusReadCache.shared,
@@ -185,7 +201,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   Future<void> _load() async {
     final serial = ++_loadSerial;
     try {
-      final store = await CommunityStore.open();
+      final store = widget.store ?? await CommunityStore.open();
       final gate = await OwnershipUploadGate.forStore(store);
       final control = await gate?.read();
       final snapshot = await gate?.readSnapshot();
@@ -239,11 +255,12 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
   Future<void> _refresh() async {
     await _action(() async {
       final gate = await _gate();
-      final token = await CommunityAuthService.instance.getAccessToken();
+      final token = await _auth.getAccessToken();
       if (gate == null || token == null) throw StateError('not_verified');
       // One entrance: release needs the complete own snapshot (acceptStatus).
       final client = _client();
       final response = await client.status(accessToken: token);
+      await UpdateRequirement.applyStatus(response.raw);
       await gate.acceptStatus(
         response.raw,
         () => client.ownershipSnapshot(accessToken: token),
@@ -279,7 +296,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
       return null;
     }
     if (!evidence) return OwnershipSupportSummary.minimum(control!, version);
-    final token = await CommunityAuthService.instance.getAccessToken();
+    final token = await _auth.getAccessToken();
     if (token == null) return null;
     final result = await _client().ownershipSupportSummary(
       accessToken: token,
@@ -293,6 +310,7 @@ class _OwnershipUploadCardHostState extends State<OwnershipUploadCardHost> {
     if (result.summary == null) {
       final client = _client();
       final status = await client.status(accessToken: token);
+      await UpdateRequirement.applyStatus(status.raw);
       await gate.acceptStatus(
         status.raw,
         () => client.ownershipSnapshot(accessToken: token),

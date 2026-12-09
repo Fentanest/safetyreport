@@ -22,6 +22,7 @@ import 'consent_history.dart';
 import 'diagnostics/runtime_diagnostics.dart';
 import 'gate/community_account_client.dart';
 import 'raw_backfill_runtime.dart';
+import 'update_requirement.dart';
 import 'upload/upload_controller.dart';
 import 'upload_hooks.dart';
 
@@ -218,6 +219,7 @@ class CommunityReset {
       var grant = item['grant_id'] as String?;
       if (grant == null) {
         final status = await accountClient.status(accessToken: token);
+        await UpdateRequirement.applyStatus(status.raw);
         if (!await stillPending()) {
           return false;
         }

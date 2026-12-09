@@ -647,6 +647,42 @@ class ConsentHistory {
           .skip(count)
           .any((entry) => entry is Map && entry['source'] == 'local-revoke');
 
+  Future<void> _discardSupersededSlot(
+    ConsentResetCleanup cleanup,
+    Map<String, Object?> row, {
+    bool clearRevokePending = true,
+  }) async {
+    final key = _resetSqlReceiptKey(cleanup);
+    final receipt = await store.meta(key);
+    if (receipt != null && _readSqlReceipt(receipt).id == cleanup.id) {
+      await store.db.delete(
+        'meta',
+        where: 'key = ? AND value = ?',
+        whereArgs: [key, receipt],
+      );
+    }
+    final count = cleanup.transitionCount;
+    if (clearRevokePending &&
+        row['local_revoke'] == false &&
+        count != null &&
+        !_hasLaterLocalRevoke(row, count)) {
+      final raw = await store.meta('revoke_pending');
+      if (raw != null &&
+          (jsonDecode(raw) as Map)['account'] == cleanup.account) {
+        await store.db.delete(
+          'meta',
+          where: 'key = ? AND value = ?',
+          whereArgs: ['revoke_pending', raw],
+        );
+      }
+    }
+    // Later consent supersedes the old cleanup, but provides no completion
+    // proof for a withdrawal at a different transition count.
+    row.remove(
+      cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup,
+    );
+  }
+
   Future<bool> discardSupersededResetCleanup(
     ConsentResetCleanup cleanup,
   ) async {
@@ -662,34 +698,7 @@ class ConsentHistory {
           cleanup.database != await store.meta('db_incarnation')) {
         return;
       }
-      final key = _resetSqlReceiptKey(cleanup);
-      final receipt = await store.meta(key);
-      if (receipt != null && _readSqlReceipt(receipt).id == cleanup.id) {
-        await store.db.delete(
-          'meta',
-          where: 'key = ? AND value = ?',
-          whereArgs: [key, receipt],
-        );
-      }
-      final count = cleanup.transitionCount;
-      if (row['local_revoke'] == false &&
-          count != null &&
-          !_hasLaterLocalRevoke(row, count)) {
-        final raw = await store.meta('revoke_pending');
-        if (raw != null &&
-            (jsonDecode(raw) as Map)['account'] == cleanup.account) {
-          await store.db.delete(
-            'meta',
-            where: 'key = ? AND value = ?',
-            whereArgs: ['revoke_pending', raw],
-          );
-        }
-      }
-      // Later consent supersedes the old cleanup, but provides no completion
-      // proof for a withdrawal at a different transition count.
-      row.remove(
-        cleanup.keepSession ? _keepSessionCleanup : _endSessionCleanup,
-      );
+      await _discardSupersededSlot(cleanup, row);
       await storage.write(
         key: ConsentHistory.key(cleanup.account),
         value: jsonEncode(row),
@@ -843,11 +852,48 @@ class ConsentHistory {
       if (keepSession != null) {
         final slot = keepSession ? _keepSessionCleanup : _endSessionCleanup;
         final database = await store.meta('db_incarnation');
-        final prior = previous.containsKey(slot)
+        var prior = previous.containsKey(slot)
             ? _readCleanup(previous[slot], transitions)
             : null;
         if (prior != null && prior.database != database) {
           throw StateError('consent_reset_database_changed');
+        }
+        if (prior != null && database != null) {
+          final priorCleanup = (
+            account: account,
+            id: prior.id,
+            keepSession: keepSession,
+            transitionCount: prior.count,
+            database: prior.database,
+          );
+          if (resetWasSupersededByConsent(priorCleanup, previous)) {
+            await _discardSupersededSlot(
+              priorCleanup,
+              previous,
+              clearRevokePending: false,
+            );
+            prior = null;
+          }
+        }
+        final otherSlot = keepSession ? _endSessionCleanup : _keepSessionCleanup;
+        if (database != null && previous.containsKey(otherSlot)) {
+          final other = _readCleanup(previous[otherSlot], transitions);
+          if (other.database == database) {
+            final otherCleanup = (
+              account: account,
+              id: other.id,
+              keepSession: !keepSession,
+              transitionCount: other.count,
+              database: other.database,
+            );
+            if (resetWasSupersededByConsent(otherCleanup, previous)) {
+              await _discardSupersededSlot(
+                otherCleanup,
+                previous,
+                clearRevokePending: false,
+              );
+            }
+          }
         }
         // A retry cannot use a newer consent event to settle an older reset.
         final boundCount = prior == null ? count : prior.count;

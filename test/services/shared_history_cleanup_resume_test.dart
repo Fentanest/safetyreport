@@ -1144,4 +1144,131 @@ void main() {
     expect(calls, 0);
     expect(opens, 0);
   });
+
+  // Issue #56 / D509 §5-1 ②: first cleanup fails in-process -> re-consent
+  // without restart -> second local revoke completes cleanly without inheriting
+  // the stale transition count from the superseded cleanup slot.
+  const otherGrant = '22222222-2222-4222-8222-222222222222';
+  test(
+    'same-process failed cleanup superseded by re-consent does not poison a later withdrawal',
+    () async {
+      // Cut right after SQL commit, before secure sql_done is written, so both
+      // the secure cleanup slot and the SQL receipt exist when re-consent occurs.
+      storage.beforeWrite = (key, value) {
+        if (key == ConsentHistory.key(account) &&
+            value.contains('"sql_done"')) {
+          throw StateError('cut_sql_progress');
+        }
+      };
+      await expectLater(
+        writer.softReset('account_removed', keepSession: true),
+        throwsA(
+          predicate((e) => e.toString().contains('cut_sql_progress')),
+        ),
+      );
+      storage.beforeWrite = null;
+      final stale = saved(await row(), keep: true)!;
+      final staleReceiptKey = '${ConsentHistory.resetSqlReceiptPrefix}$account:keep';
+      expect(await store.meta(staleReceiptKey), isNotNull);
+      expect(await v4(), SharedUploadObligations.outstanding);
+
+      // Re-consent in the same process (no restart / no resumeCleanupAtStartup).
+      await writer.recordConsentAccepted();
+      await history.event(
+        account,
+        'ok',
+        'server-status',
+        status: {
+          'consent': {'state': 'active'},
+        },
+        grant: otherGrant,
+      );
+
+      // Second local revoke and cleanup in the same process.
+      await history.event(
+        account,
+        'consent_required',
+        'local-revoke',
+        grant: otherGrant,
+        localRevoke: true,
+      );
+      await writer.softReset('account_removed', keepSession: true);
+
+      final finished = await row();
+      final transitions = finished['transitions'] as List;
+      expect(saved(finished, keep: true), isNull);
+      expect(finished['reset_completed_transition_count'], transitions.length);
+      expect(
+        finished['reset_completed_transition_count'],
+        greaterThan(stale['count'] as int),
+      );
+      expect(await store.meta(staleReceiptKey), isNull);
+      expect(await v4(), SharedUploadObligations.idle);
+    },
+  );
+
+  test(
+    'cross-policy superseded cleanup slot is discarded on a later withdrawal',
+    () async {
+      await cut(_Cut.connection, keep: false);
+      expect(saved(await row(), keep: false), isNotNull);
+      await writer.recordConsentAccepted();
+      await history.event(
+        account,
+        'ok',
+        'server-status',
+        status: {
+          'consent': {'state': 'active'},
+        },
+        grant: otherGrant,
+      );
+      await history.event(
+        account,
+        'consent_required',
+        'local-revoke',
+        grant: otherGrant,
+        localRevoke: true,
+      );
+      await writer.softReset('account_removed', keepSession: true);
+      final finished = await row();
+      expect(saved(finished, keep: false), isNull);
+      expect(saved(finished, keep: true), isNull);
+      expect(await v4(), SharedUploadObligations.idle);
+    },
+  );
+
+  test(
+    'retry without re-consent preserves prior cleanup id and transition count',
+    () async {
+      await cut(_Cut.connection, keep: true);
+      final original = saved(await row(), keep: true)!;
+      final retry = await history.beginResetCleanup(account, keepSession: true);
+      expect(retry, isNotNull);
+      expect(retry!.id, original['id']);
+      expect(retry.transitionCount, original['count']);
+      expect(saved(await row(), keep: true), original);
+    },
+  );
+
+  // Opus plan review item 9: acceptedExplicitly alone (without a server-confirmed
+  // transition row) followed by a second local revoke remains fail-closed
+  // (resetWasSupersededByConsent returns false -> V4 stays outstanding).
+  test(
+    'acceptedExplicitly without an active transition stays conservatively outstanding after a second revoke',
+    () async {
+      await cut(_Cut.connection, keep: true);
+      await history.acceptedExplicitly(account);
+      await history.event(
+        account,
+        'consent_required',
+        'local-revoke',
+        grant: otherGrant,
+        localRevoke: true,
+      );
+      await writer.softReset('account_removed', keepSession: true);
+      expect(saved(await row(), keep: true), isNull);
+      expect((await row())['reset_completed_transition_count'], isNull);
+      expect(await v4(), SharedUploadObligations.outstanding);
+    },
+  );
 }
