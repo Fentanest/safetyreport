@@ -721,31 +721,39 @@ void main() {
   // lease renewal (at most one per 15 s by design); its writes are subtracted
   // with their own measured count and bounded separately.
   //
-  // Bounds = the measured slopes on this branch (d0b7727d; three runs gave the
-  // same values, renewals 0) plus a small margin:
+  // writeTx/permits are the measured slopes on this branch after Q4 (issue 128
+  // read-first 4 sites + 20-row receipt batch, S4 NOT applied yet) — see the
+  // [SITES] table this test prints: participating 7.00/8.00, independent
+  // 23.00/8.00. Q4 removed the empty write transactions at `_accept`,
+  // `beginStatusProbe` and the receipts answer; in independent mode each empty
+  // `atomic` also paid personal_sync acquire+release, so those sites drop 2
+  // write transactions each. No margin: one more per report is one more fenced
+  // write, verify() or check — the regression this guards. S4 (issue 63) will
+  // lower the independent values further; keep them at the S4-before value
+  // until then.
+  //
   // - transactions, native permits, sharing checks and identity reads: no
   //   margin. They are whole counts and do not vary; one more per report is
   //   one more fenced write, verify() or check — the regression this guards.
   // - statements: + 9. That is less than one more fence window per report
   //   (about 9.4 distinct fence reads per window) and far less than one more
   //   verify() per report (3 windows, 30+ statements).
-  // To be re-set to the measured values on the integration head.
   const budget = {
     'participating': {
-      'writeTx': 8,
+      'writeTx': 7,
       'readTx': 33,
       // 1,531 measured (runSql keeps its own scope pre-check, its contract —
       // sync_sql_participation_test).
       'sql': 1531 + 9,
-      'permits': 11,
+      'permits': 8,
       'sharing': 41,
       'identity': 37,
     },
     'independent': {
-      'writeTx': 30,
+      'writeTx': 23,
       'readTx': 33,
       'sql': 1451 + 9,
-      'permits': 11,
+      'permits': 8,
       'sharing': 41,
       'identity': 37,
     },
