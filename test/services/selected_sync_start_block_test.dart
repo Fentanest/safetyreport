@@ -79,10 +79,49 @@ const _redMessage =
     '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.';
 const _handedOverMessage =
     '다른 확인이 진행 중이에요. 그 확인이 끝나면 고른 신고를 먼저 확인하고 결과를 알려 드릴게요.';
-const _localAccessMessage =
-    '지금은 확인을 시작할 수 없어요. 앱 화면의 안내를 확인한 뒤 다시 눌러 주세요. 대기 목록에 남아 있어요.';
+// 이유(localAccessBlock) → (안내, WorkLog 닫힌 코드). 모두 "대기 목록에 올려 두었다"와
+// "그 이유가 풀린 뒤 앱 복귀/게이트 복구로 다시 확인한다"를 담는다.
+const _localAccessCases = <(LocalAccessBlock, String, String)>[
+  (
+    LocalAccessBlock.updateRequired,
+    '앱을 새 버전으로 업데이트해 주세요. 고른 신고는 대기 목록에 올려 두었고, 업데이트한 뒤 앱을 다시 열면 자동으로 이어서 확인해요.',
+    'deferred',
+  ),
+  (
+    LocalAccessBlock.noticeRequired,
+    '먼저 확인해야 하는 안내가 있어요. 고른 신고는 대기 목록에 올려 두었고, 안내를 확인한 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.',
+    'waiting_consent',
+  ),
+  (
+    LocalAccessBlock.noOfficialAccount,
+    '안전신문고에 다시 로그인해 주세요. 고른 신고는 대기 목록에 올려 두었고, 로그인을 마친 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.',
+    'waiting_auth',
+  ),
+  (
+    LocalAccessBlock.accountChangePending,
+    '계정 변경을 마칠 때까지 기다려 주세요. 고른 신고는 대기 목록에 올려 두었고, 계정 변경이 끝난 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.',
+    'waiting_auth',
+  ),
+  (
+    LocalAccessBlock.ownerEmpty,
+    '카카오 계정을 확인해 주세요. 고른 신고는 대기 목록에 올려 두었고, 확인을 마친 뒤 앱을 다시 열면 자동으로 이어서 확인해요.',
+    'request_failed',
+  ),
+  (
+    LocalAccessBlock.ownerQuarantined,
+    '예전 자료에 연결된 카카오 계정을 확인하지 못했어요. 고른 신고는 대기 목록에 올려 두었고, 백업에서 복원하거나 문의하기로 알려 주신 뒤 앱을 다시 열면 이어서 확인해요.',
+    'request_failed',
+  ),
+  (
+    LocalAccessBlock.unknown,
+    '지금은 확인을 시작할 수 없어요. 고른 신고는 대기 목록에 올려 두었고, 화면의 안내를 해결한 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.',
+    'waiting_connection',
+  ),
+];
 const _genericStartFailureMessage =
     '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.';
+const _optimizeTimedOutMessage =
+    '휴대폰 자료 정리가 오래 걸리고 있어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -148,6 +187,10 @@ void main() {
     SyncEngine.retryFileForTest = null;
     SyncEngine.backfillForTest = null;
     WorkLog.enabledForTest = null;
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(minutes: 5);
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 500,
+    );
     DbOptimize.resetForTest();
     messenger.setMockMethodCallHandler(WorkLog.channel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -329,25 +372,120 @@ void main() {
     expect(finishedResults(), ['deferred']);
   });
 
-  test('로컬 접근이 막혀 있으면 실제 이유를 알리고 작업 로그에 남긴다', () async {
+  test('정리가 오래 걸려 기다림을 포기해도 대기 목록에 두고, 정리가 끝나면 자동으로 이어서 확인한다', () async {
     await seed();
     await StandalonePendingQueueStore.append([_mine.number]);
-    SyncEngine.localAccessAllowed = () async => false;
+    answerWithDetail();
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    DbOptimizeState.update(state: 'running', stage: 'running');
 
     final drain = StandaloneAutoSyncService.drainIfPending(
       sharing: personalOnlyInTest,
       prefer: {_mine.number},
     );
-    final summary = await StandaloneAutoSyncService.waitForOutcomes([
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
       _mine.number,
     ], drain);
     await drain;
-    expect(summary.message, _localAccessMessage);
-    expect(summary.problem, isTrue);
-    expect(summary.handedOver, isFalse);
+    expect(first.handedOver, isTrue);
+
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.message, _optimizeTimedOutMessage);
+    expect(timedOut.problem, isFalse);
+    expect(finishedResults(), ['deferred']);
+    // The pick stays in the durable queue, and the existing optimize-exit drain is armed with it.
     expect(await queue(), [_mine.number]);
-    expect(finishedResults(), ['waiting_connection']);
+    expect(await DbOptimize.isDrainDeferred(), isTrue);
+    final starter = DbOptimize.drainStarter;
+    expect(starter, isNotNull);
+
+    // Optimize finishes: drainStarter checks the picked report first, with no second tap.
+    DbOptimizeState.update(state: 'idle', stage: 'idle');
+    expect(await starter!(), isTrue);
+    await StandaloneAutoSyncService.idle;
+    expect(await queue(), isEmpty);
+    expect(finishedResults(), ['deferred']);
   });
+
+  test('다른 작업 기다림이 상한을 넘겨도 대기 목록에 남고 다음 drain이 확인한다', () async {
+    await seed();
+    await StandalonePendingQueueStore.append([_mine.number]);
+    answerWithDetail();
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    final owner = LeaseLiveness.system.mint();
+    expect(
+      await store.acquireLease(
+        'personal_sync',
+        owner,
+        SyncOperationAdmission.leaseDuration,
+      ),
+      isTrue,
+    );
+    addTearDown(() => store.releaseLease('personal_sync', owner));
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(first.handedOver, isTrue);
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.problem, isTrue);
+    expect(timedOut.message, contains('다른 동기화가 진행 중'));
+    // The picked report is still in the durable pending list.
+    expect(await queue(), [_mine.number]);
+
+    // The next automatic drain (app resume / notification) checks it without a new pick.
+    await store.releaseLease('personal_sync', owner);
+    await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
+    await StandaloneAutoSyncService.idle;
+    expect(await queue(), isEmpty);
+  });
+
+  for (final (block, message, code) in _localAccessCases) {
+    test('로컬 접근이 막힌 이유(${block.name})를 안내하고 작업 로그에 남긴다', () async {
+      await seed();
+      await StandalonePendingQueueStore.append([_mine.number]);
+      SyncEngine.localAccessAllowed = () async => false;
+
+      final drain = StandaloneAutoSyncService.drainIfPending(
+        sharing: personalOnlyInTest,
+        prefer: {_mine.number},
+        localAccessBlock: block,
+      );
+      final summary = await StandaloneAutoSyncService.waitForOutcomes([
+        _mine.number,
+      ], drain);
+      await drain;
+      expect(summary.message, message);
+      expect(summary.problem, isTrue);
+      expect(summary.handedOver, isFalse);
+      // The picked report stays in the durable pending list for the next gate pass / resume.
+      expect(await queue(), [_mine.number]);
+      expect(finishedResults(), [code]);
+    });
+  }
 
   test('시작 중 알 수 없는 오류가 나도 이유를 알리고 작업 로그에 남긴다', () async {
     await seed();

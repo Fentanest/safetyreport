@@ -68,6 +68,7 @@ enum WorkResult {
   notEligible('not_eligible'),
   failed('request_failed'),
   waitingAuth('waiting_auth'),
+  waitingConsent('waiting_consent'),
   waitingConnection('waiting_connection'),
   bootstrapFailed('bootstrap_failed');
 

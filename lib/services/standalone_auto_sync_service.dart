@@ -1,5 +1,6 @@
 import 'official_ios_failure.dart';
-import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueListenable, ValueNotifier, visibleForTesting;
 import '../community/sharing/sharing_status.dart';
 import '../community/auth/auth_commit_fence.dart' show AuthFenceWait;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -224,33 +225,74 @@ class SingleSyncSummary {
 /// 드레인이 시작하지 못한 이유. 사용자가 고른 동기화를 이어서 넘길지, 실제 이유를 보일지 가른다.
 enum _DrainBlock { none, optimize, otherWork, localAccess, failure }
 
+/// 개인 접근이 막힌 이유. 화면 문구와 WorkLog 코드를 가른다.
+/// 값은 `CommunityGate.personalStatus`(개인 접근 판정)와 필수 업데이트·필수 안내에서 온다.
+enum LocalAccessBlock {
+  updateRequired,
+  noticeRequired,
+  noOfficialAccount,
+  accountChangePending,
+  ownerEmpty,
+  ownerQuarantined,
+  unknown,
+}
+
 /// 한 번의 드레인 시도 결과. [started]가 아니면 [block]이 이유다.
 class _DrainAttempt {
   const _DrainAttempt.started()
     : started = true,
       block = _DrainBlock.none,
       error = null,
-      notice = null;
-  const _DrainAttempt.blocked(this.block, {this.error, this.notice})
-    : started = false;
+      notice = null,
+      localAccess = null;
+  const _DrainAttempt.blocked(
+    this.block, {
+    this.error,
+    this.notice,
+    this.localAccess,
+  }) : started = false;
   final bool started;
   final _DrainBlock block;
   final Object? error;
 
   /// 이미 쉬운 말로 정해진 안내(예: 공유 준비 차단). 있으면 다른 문구 대신 이것을 보인다.
   final String? notice;
+
+  /// [block]이 localAccess 일 때 막힌 이유. 모르면 null(일반 문구).
+  final LocalAccessBlock? localAccess;
 }
 
 enum _WaitResult { free, stopped, timedOut }
 
 /// 시작하지 못한 이유를 사용자에게 보일 때 쓰는 문장. 승인 전에는 이 상수만 고치면 된다.
 class _StartBlockText {
-  static const localAccess =
-      '지금은 확인을 시작할 수 없어요. 앱 화면의 안내를 확인한 뒤 다시 눌러 주세요. 대기 목록에 남아 있어요.';
+  // localAccessAllowed 가 false 인 이유별 문구. 모두 "대기 목록에 올려 두었다"와
+  // "그 이유가 풀린 뒤 어느 경로로 다시 확인하는지"를 담는다.
+  // 이어서 확인 경로: 앱 복귀(main.dart:1694-1702) → ReportProvider.checkAutoSyncOnResume
+  // (report_provider.dart:1293-1309) → _drainAndRefresh → drainIfPending(:1325),
+  // 게이트가 잠겨 있었다면 복구 알림(main.dart:322-339) → onPersonalGatePassed/onGatePassed
+  // → _drainAndRefresh(report_provider.dart:1196·1217).
+  static const localAccessUpdate =
+      '앱을 새 버전으로 업데이트해 주세요. 고른 신고는 대기 목록에 올려 두었고, 업데이트한 뒤 앱을 다시 열면 자동으로 이어서 확인해요.';
+  static const localAccessNotice =
+      '먼저 확인해야 하는 안내가 있어요. 고른 신고는 대기 목록에 올려 두었고, 안내를 확인한 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
+  static const localAccessNoOfficialAccount =
+      '안전신문고에 다시 로그인해 주세요. 고른 신고는 대기 목록에 올려 두었고, 로그인을 마친 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
+  static const localAccessAccountChange =
+      '계정 변경을 마칠 때까지 기다려 주세요. 고른 신고는 대기 목록에 올려 두었고, 계정 변경이 끝난 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
+  static const localAccessOwnerEmpty =
+      '카카오 계정을 확인해 주세요. 고른 신고는 대기 목록에 올려 두었고, 확인을 마친 뒤 앱을 다시 열면 자동으로 이어서 확인해요.';
+  static const localAccessOwnerQuarantined =
+      '예전 자료에 연결된 카카오 계정을 확인하지 못했어요. 고른 신고는 대기 목록에 올려 두었고, 백업에서 복원하거나 문의하기로 알려 주신 뒤 앱을 다시 열면 이어서 확인해요.';
+  static const localAccessUnknown =
+      '지금은 확인을 시작할 수 없어요. 고른 신고는 대기 목록에 올려 두었고, 화면의 안내를 해결한 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
+
+  // DB 최적화가 실제 처리 중일 때. 끝나면 DbOptimize.drainStarter 로 자동 이어간다.
   static const optimize =
-      '휴대폰 자료를 정리하는 중이라 동기화를 잠시 미뤘어요. 정리가 끝나면 고른 신고를 이어서 확인해요.';
+      '휴대폰 자료를 정리하는 중이라 동기화를 잠시 미뤘어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
+  // 5분을 기다려도 정리가 끝나지 않았을 때. 같은 drainStarter 로 정리가 끝나면 자동 이어간다.
   static const optimizeTimedOut =
-      '휴대폰 자료 정리가 아직 끝나지 않아 이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요.';
+      '휴대폰 자료 정리가 오래 걸리고 있어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
 }
 
 /// Standalone 모드 자동 동기화 드레인.
@@ -283,8 +325,13 @@ class StandaloneAutoSyncService {
 
   /// 다른 작업이 personal_sync 자리를 쥐고 있을 때 이어서 확인하기로 넘기고 기다리는 최대 시간.
   /// 넘기기로 한 선택은 영속 대기열에도 들어 있어, 기다리는 중 앱(엔진)이 끝나도 다음 실행이 확인한다.
-  static const _handoverLimit = Duration(minutes: 5);
-  static const _handoverPoll = Duration(milliseconds: 500);
+  /// 시험에서 짧게 줄일 수 있게 값은 [handoverLimitForTest]·[handoverPollForTest]로 둔다.
+  @visibleForTesting
+  static Duration handoverLimitForTest = const Duration(minutes: 5);
+  @visibleForTesting
+  static Duration handoverPollForTest = const Duration(milliseconds: 500);
+  static Duration get _handoverLimit => handoverLimitForTest;
+  static Duration get _handoverPoll => handoverPollForTest;
 
   static final _running = ValueNotifier(false);
   static bool get isRunning => _running.value;
@@ -388,6 +435,7 @@ class StandaloneAutoSyncService {
     required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
     Set<String> prefer = const {},
+    LocalAccessBlock? localAccessBlock,
   }) async {
     // The foreground startup supplies this guard. Leave the durable queue for
     // the first admission that can verify the sharing database.
@@ -410,12 +458,14 @@ class StandaloneAutoSyncService {
           backgroundWorker: backgroundWorker,
           sharing: sharing,
           validateScope: validateScope,
+          localAccessBlock: localAccessBlock,
         );
       } else {
         attempt = await _admittedDrain(
           backgroundWorker: backgroundWorker,
           sharing: sharing,
           validateScope: validateScope,
+          localAccessBlock: localAccessBlock,
         );
         started = attempt.started;
         // Requests that arrived while this drain was busy and did not get their turn: check them now, once.
@@ -429,6 +479,7 @@ class StandaloneAutoSyncService {
             backgroundWorker: backgroundWorker,
             sharing: sharing,
             validateScope: validateScope,
+            localAccessBlock: localAccessBlock,
           );
           started = attempt.started || started;
         }
@@ -445,6 +496,7 @@ class StandaloneAutoSyncService {
               backgroundWorker: backgroundWorker,
               sharing: sharing,
               validateScope: validateScope,
+              localAccessBlock: localAccessBlock,
             );
             if (!handedOver) _blockRequests(attempt);
           } else {
@@ -478,6 +530,7 @@ class StandaloneAutoSyncService {
     required bool backgroundWorker,
     required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
+    LocalAccessBlock? localAccessBlock,
   }) async {
     SyncEngine.wireOfficialApiHooks();
     // DB 최적화가 실제로 신고를 처리하는 동안만 알림 동기화를 뒤로 미루고 표시만 영속한다(명세 7-3).
@@ -501,6 +554,7 @@ class StandaloneAutoSyncService {
             () => _drainIfPending(
               backgroundWorker: backgroundWorker,
               sharing: sharing,
+              localAccessBlock: localAccessBlock,
             ),
             sharing: sharing,
           ),
@@ -603,13 +657,27 @@ class StandaloneAutoSyncService {
     return switch (attempt.block) {
       _DrainBlock.optimize => _StartBlockText.optimize,
       _DrainBlock.otherWork => SyncOperationAdmission.busyMessage(null),
-      _DrainBlock.localAccess => _StartBlockText.localAccess,
+      _DrainBlock.localAccess => _localAccessMessage(attempt.localAccess),
       _DrainBlock.failure => attempt.error == null
           ? _genericStartFailureMessage
           : _startFailureMessage(attempt.error!),
       _DrainBlock.none => _genericStartFailureMessage,
     };
   }
+
+  static String _localAccessMessage(LocalAccessBlock? block) =>
+      switch (block) {
+        LocalAccessBlock.updateRequired => _StartBlockText.localAccessUpdate,
+        LocalAccessBlock.noticeRequired => _StartBlockText.localAccessNotice,
+        LocalAccessBlock.noOfficialAccount =>
+          _StartBlockText.localAccessNoOfficialAccount,
+        LocalAccessBlock.accountChangePending =>
+          _StartBlockText.localAccessAccountChange,
+        LocalAccessBlock.ownerEmpty => _StartBlockText.localAccessOwnerEmpty,
+        LocalAccessBlock.ownerQuarantined =>
+          _StartBlockText.localAccessOwnerQuarantined,
+        LocalAccessBlock.unknown || null => _StartBlockText.localAccessUnknown,
+      };
 
   /// 시작하지 못한 이유를 사용자가 고른 신고마다 남긴다(대기 목록에는 그대로 남아 있다).
   static void _blockRequests(_DrainAttempt attempt) {
@@ -629,10 +697,12 @@ class StandaloneAutoSyncService {
     required bool backgroundWorker,
     required LocalCaptureJudge sharing,
     Future<void> Function()? validateScope,
+    LocalAccessBlock? localAccessBlock,
   }) {
     final active = _active;
     if (active == null || _requested.isEmpty) return false;
     final waiting = _requested.length;
+    final picked = _requested.toSet();
     unawaited(() async {
       var attempt = _DrainAttempt.blocked(block);
       var stoppedWithoutRun = false;
@@ -650,7 +720,7 @@ class StandaloneAutoSyncService {
           }
         } else if (wait == _WaitResult.timedOut) {
           attempt = _DrainAttempt.blocked(
-            _DrainBlock.failure,
+            block,
             notice: block == _DrainBlock.optimize
                 ? _StartBlockText.optimizeTimedOut
                 : SyncOperationAdmission.busyMessage(
@@ -664,6 +734,7 @@ class StandaloneAutoSyncService {
             backgroundWorker: backgroundWorker,
             sharing: sharing,
             validateScope: validateScope,
+            localAccessBlock: localAccessBlock,
           );
           if (attempt.started &&
               !_lastRunStopped &&
@@ -673,6 +744,7 @@ class StandaloneAutoSyncService {
               backgroundWorker: backgroundWorker,
               sharing: sharing,
               validateScope: validateScope,
+              localAccessBlock: localAccessBlock,
             );
           }
         }
@@ -694,6 +766,13 @@ class StandaloneAutoSyncService {
         }
         _requested.clear();
         _active = null;
+        // 정리가 끝나기 전에 기다림을 포기했어도, 고른 신고는 영속 대기열에 있다. 정리가 끝날 때
+        // 부르는 기존 drainStarter(runDeferredDrain)를 지금 걸어 두어 자동으로 이어서 확인한다.
+        if (!stoppedWithoutRun &&
+            !attempt.started &&
+            attempt.block == _DrainBlock.optimize) {
+          await _armDeferredSync(sharing: sharing, prefer: picked);
+        }
         await _logStartBlocked(
           attempt,
           waiting: waiting,
@@ -705,9 +784,37 @@ class StandaloneAutoSyncService {
     return true;
   }
 
+  /// 정리가 오래 걸려 기다림을 포기했을 때도, 정리가 끝나면 고른 신고를 먼저 확인하도록
+  /// 기존 지연 drain 경로(DbOptimize.drainStarter → runDeferredDrain)를 걸어 둔다.
+  /// 정리가 이미 끝났으면(포기와 신호 사이) 바로 한 번 시작한다.
+  static Future<void> _armDeferredSync({
+    required LocalCaptureJudge sharing,
+    required Set<String> prefer,
+  }) async {
+    DbOptimize.drainStarter = () =>
+        runDeferredDrain(sharing: sharing, prefer: prefer);
+    try {
+      await DbOptimize.markDrainDeferred();
+    } catch (_) {}
+    if (!await _optimizeBusy()) {
+      final started = await runDeferredDrain(sharing: sharing, prefer: prefer);
+      if (started) {
+        try {
+          await DbOptimize.clearDrainDeferred();
+        } catch (_) {}
+      }
+    }
+  }
+
   /// 이 엔진의 목록 동기화나 다른 엔진의 personal_sync 임대, DB 최적화 처리가 끝날 때까지 기다린다.
   static Future<_WaitResult> _waitForSlot(_DrainBlock block) async {
     final deadline = DateTime.now().add(_handoverLimit);
+    // 같은 엔진은 끝나는 신호가 있다: 목록 동기화·FGS 변화는 SyncEngine.runStateChanges,
+    // 최적화 상태 변화는 DbOptimizeState.revision. 신호가 오면 바로 깨어나고, 다른 엔진의
+    // personal_sync 임대는 프로세스 밖 신호가 없어 같은 주기의 짧은 대기로 다시 확인한다.
+    final signal = block == _DrainBlock.optimize
+        ? DbOptimizeState.revision
+        : SyncEngine.runStateChanges;
     while (DateTime.now().isBefore(deadline)) {
       if (LocalDbService.closeRequested) return _WaitResult.stopped;
       if (SyncEngine.sharingStartupBlock != null) {
@@ -722,9 +829,27 @@ class StandaloneAutoSyncService {
         );
         if (remaining == null) return _WaitResult.free;
       }
-      await Future<void>.delayed(_handoverPoll);
+      await _wakeOrDelay(signal);
     }
     return _WaitResult.timedOut;
+  }
+
+  /// [signal]이 울리면 바로, 울리지 않으면 [_handoverPoll] 뒤에 돌아온다.
+  static Future<void> _wakeOrDelay(Listenable signal) async {
+    final wake = Completer<void>();
+    void notify() {
+      if (!wake.isCompleted) wake.complete();
+    }
+
+    signal.addListener(notify);
+    try {
+      await Future.any([
+        wake.future,
+        Future<void>.delayed(_handoverPoll),
+      ]);
+    } finally {
+      signal.removeListener(notify);
+    }
   }
 
   static Future<bool> _optimizeBusy() async =>
@@ -760,7 +885,15 @@ class StandaloneAutoSyncService {
       case _DrainBlock.none:
         return WorkResult.deferred;
       case _DrainBlock.localAccess:
-        return WorkResult.waitingConnection;
+        return switch (attempt.localAccess) {
+          LocalAccessBlock.updateRequired => WorkResult.deferred,
+          LocalAccessBlock.noticeRequired => WorkResult.waitingConsent,
+          LocalAccessBlock.noOfficialAccount ||
+          LocalAccessBlock.accountChangePending => WorkResult.waitingAuth,
+          LocalAccessBlock.ownerEmpty ||
+          LocalAccessBlock.ownerQuarantined => WorkResult.failed,
+          LocalAccessBlock.unknown || null => WorkResult.waitingConnection,
+        };
       case _DrainBlock.failure:
         final error = attempt.error;
         if (error is AuthFenceWait &&
@@ -776,16 +909,19 @@ class StandaloneAutoSyncService {
   }
 
   /// 최적화가 끝난·오류 난 뒤 보류한 drain 을 한 번 시작한다. 실제로 시작했을 때만 true.
+  /// [prefer]는 정리가 오래 걸려 기다림을 포기한 사용자의 고른 신고다 — 정리가 끝난 뒤 먼저 확인한다.
   static Future<bool> runDeferredDrain({
     required LocalCaptureJudge sharing,
+    Set<String> prefer = const {},
   }) async {
     if (!await DbOptimize.isDrainDeferred()) return true;
-    return drainIfPending(sharing: sharing);
+    return drainIfPending(sharing: sharing, prefer: prefer);
   }
 
   static Future<_DrainAttempt> _drainIfPending({
     bool backgroundWorker = false,
     required LocalCaptureJudge sharing,
+    LocalAccessBlock? localAccessBlock,
   }) async {
     final deadline = DateTime.now().add(const Duration(minutes: 6));
     if (isRunning || SyncEngine.isRunning) {
@@ -804,7 +940,10 @@ class StandaloneAutoSyncService {
     }
     if (SyncEngine.localAccessAllowed != null &&
         !await SyncEngine.localAccessAllowed!()) {
-      return const _DrainAttempt.blocked(_DrainBlock.localAccess);
+      return _DrainAttempt.blocked(
+        _DrainBlock.localAccess,
+        localAccess: localAccessBlock,
+      );
     }
     SyncEngine.beginOperation();
     _running.value = true;

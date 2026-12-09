@@ -1,3 +1,7 @@
+import '../community/gate/community_gate.dart';
+import '../community/gate/personal_access.dart';
+import '../community/update_requirement.dart';
+import '../community/client_notice.dart';
 import '../community/sharing/sharing_assembly.dart' show collectionCaptureJudge;
 import 'rating_dialog.dart';
 import 'dart:async';
@@ -50,6 +54,34 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
     _snack('신고번호 $count건 복사됨', icon: Icons.copy);
   }
 
+  /// 개인 접근이 막힌 이유(시작 못 함 안내용). 게이트가 없는 시험 화면은 일반 이유로 둔다.
+  Future<LocalAccessBlock> _localAccessBlock() async {
+    if (UpdateRequirement.isLocked) return LocalAccessBlock.updateRequired;
+    if (ClientNotice.current.value?['level'] == 'required') {
+      return LocalAccessBlock.noticeRequired;
+    }
+    CommunityGate? gate;
+    try {
+      gate = context.read<CommunityGate>();
+    } catch (_) {}
+    // canEnter 면 requireLocalAccess 가 개인 판정 없이 통과하므로 이유를 새로 확인하지 않는다.
+    if (gate != null && !gate.canEnter) {
+      try {
+        await gate.refreshPersonal();
+      } catch (_) {}
+    }
+    return switch (gate?.personalStatus) {
+      PersonalAccessStatus.noOfficialAccount =>
+        LocalAccessBlock.noOfficialAccount,
+      PersonalAccessStatus.accountChangePending =>
+        LocalAccessBlock.accountChangePending,
+      PersonalAccessStatus.ownerEmpty => LocalAccessBlock.ownerEmpty,
+      PersonalAccessStatus.ownerQuarantined =>
+        LocalAccessBlock.ownerQuarantined,
+      _ => LocalAccessBlock.unknown,
+    };
+  }
+
   Future<void> _sync() async {
     if (_busy) return;
     final startupBlock = SyncEngine.sharingStartupBlock;
@@ -57,9 +89,12 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
       _snack(startupBlock.message, icon: Icons.sync);
       return;
     }
+    // 개인 접근이 막혀 있으면 그 이유를 drain 에 넘겨, 화면 안내와 작업 로그가 이유별로 남게 한다.
     setState(() => _busy = true);
     final provider = context.read<ReportProvider>();
     try {
+      final localAccessBlock = await _localAccessBlock();
+      if (!mounted) return;
       final reportNumbers = reports.map((r) => r.reportNumber).toList();
       final messenger = ScaffoldMessenger.of(context);
       // 선택된 신고번호를 pending 큐에 추가 후 drain. 고른 신고를 대기 목록의 앞선 항목보다 먼저 확인한다.
@@ -74,6 +109,7 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
             (judge) => StandaloneAutoSyncService.drainIfPending(
               prefer: reportNumbers.toSet(),
               sharing: judge,
+              localAccessBlock: localAccessBlock,
             ),
           )
           .then((_) => provider.refreshAll());

@@ -1704,7 +1704,7 @@
     "test2": "login outer cleanup preserves body timeout"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._admittedDrain#catch#0#e4b46e3046c8",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._admittedDrain#catch#0#f91845250189",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._admittedDrain",
@@ -1714,7 +1714,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#finally#0#924aee4c2c9d",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#finally#0#4862c0dcb068",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
@@ -1724,7 +1724,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#0#d31e6410cec2",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#0#1ee72e157a48",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
@@ -1734,7 +1734,7 @@
     "test2": "iOS queue pending preserves notice and leaves the current report"
   },
   {
-    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#1#924aee4c2c9d",
+    "id": "lib/services/standalone_auto_sync_service.dart#StandaloneAutoSyncService._drainIfPending#catch#1#4862c0dcb068",
     "disposition": "reviewed_owner",
     "reason": "반복 owner가 kind/notice를 outcome에 보존. run은 큐 유지/중단, item은 그 신고를 큐에 남기고 다음 신고. 마무리 보강 실패도 완료로 표시하지 않고 외곽 terminal에 원래 종류 전달.",
     "owner": "StandaloneAutoSyncService._drainIfPending",
