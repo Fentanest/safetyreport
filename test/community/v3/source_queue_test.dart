@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:safetyreport/community/v3/upload.dart';
@@ -62,6 +63,53 @@ void main() {
             'SELECT COUNT(*) n FROM v3_source_queue',
           )).single['n']
           as int;
+
+  test(
+    'requeueForReupload writes its provenance in the same transaction',
+    () async {
+      expect(
+        await queue.requeueForReupload(
+          '0001',
+          'reupload:req-1:3',
+          (tx) async {},
+        ),
+        isTrue,
+      );
+      final row = (await queue.pending()).single;
+      final itemId = row['item_id'] as String;
+      final stored = await queueDb.query(
+        'meta',
+        where: 'key=?',
+        whereArgs: [v3ReuploadSourceKey(queue.scope, itemId)],
+      );
+      expect(stored, hasLength(1));
+      expect(jsonDecode(stored.single['value'] as String), {
+        'source_id': '0001',
+        'identity': 'reupload:req-1:3',
+      });
+    },
+  );
+
+  test(
+    'a failing requeue bookkeeping callback rolls back the row and provenance',
+    () async {
+      await expectLater(
+        queue.requeueForReupload('0001', 'reupload:req-2:4', (tx) async {
+          throw StateError('bookkeeping failed');
+        }),
+        throwsStateError,
+      );
+      expect(await count(), 0);
+      expect(
+        await queueDb.query(
+          'meta',
+          where: 'key LIKE ?',
+          whereArgs: ['$v3ReuploadSourcePrefix%'],
+        ),
+        isEmpty,
+      );
+    },
+  );
 
   test(
     'all 45 sources are captured in bounded pages across DB reopen; no fabricated ACK',

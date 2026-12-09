@@ -176,6 +176,7 @@ const _knownCommunityMetaPrefixes = [
   'progress_report.',
   'pc_import_current:',
   'reset_sql_committed_v1:',
+  'reupload_source:',
 ];
 
 /// secure community_* 키(Dart/OWNER 쪽, 정확한 키).

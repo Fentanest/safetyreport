@@ -47,6 +47,15 @@ String v3SourceIdentity({
   'supplement_sha256': supplementSha256,
 });
 
+/// Durable provenance for a queue row that [V3SourceQueue.requeueForReupload]
+/// enqueued. The maintenance queue judgement uses this key to explain a pending
+/// item left in an earlier writer scope (issue 176). Written in the same
+/// transaction as the queue row.
+String v3ReuploadSourceKey(String queueScope, String itemId) =>
+    'reupload_source:$queueScope:$itemId';
+
+const String v3ReuploadSourcePrefix = 'reupload_source:';
+
 /// Ready snapshot → upload input. Discovery와 전송 시점이 같은 모양을 쓴다.
 Map<String, Object?> v3ReadyInput(
   String id,
@@ -273,6 +282,11 @@ class V3SourceQueue {
       return _atomic((tx) => initialize(executor: tx));
     }
     final ex = executor ?? db;
+    // Issue 176: provenance for `requeueForReupload` lives in `meta`. A queue
+    // DB used alone (tests/tools) may not have the community `meta` table yet.
+    await ex.execute(
+      'CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)',
+    );
     await ex.execute(
       'CREATE TABLE IF NOT EXISTS v3_source_cursor(scope TEXT PRIMARY KEY, after_id TEXT NOT NULL, upper_id TEXT NOT NULL, complete INTEGER NOT NULL)',
     );
@@ -308,6 +322,10 @@ class V3SourceQueue {
     return rows.isEmpty ? null : rows.single;
   }
 
+  /// Stored discovery only. Production normal capture uses `discoverStored:
+  /// false` and never calls this (see `app_runtime.dart:1248`). Issue 176: this
+  /// path writes no `capture_link`/handoff, so if it becomes a production
+  /// enqueue path it must also write provenance in the same transaction.
   Future<int> captureNext(V3StoredSource source, {int limit = 20}) async {
     final before = await cursor(db);
     if (before?['complete'] == 1) return 0;
@@ -593,6 +611,8 @@ class V3SourceQueue {
 
   /// M1d consumes the durable handoff explicitly, even after queue pruning.
   /// The old event remains quarantined. A new item is reloaded before sending.
+  /// Issue 176: no lib caller today; this path writes no `capture_link`. If it
+  /// is called, it must also write provenance in the same transaction.
   Future<int> reawakenRepair(SqlV3State state, String eventId) => _atomic((
     tx,
   ) async {
@@ -624,6 +644,10 @@ class V3SourceQueue {
   /// settles its identity before sending. [also] runs in the same transaction
   /// (idempotency bookkeeping). Returns false when a live pending row of this
   /// source already exists (it will be re-read anyway; nothing duplicated).
+  ///
+  /// Issue 176: a queue row that is left behind after the writer changes must
+  /// be explainable. The durable `reupload_source:` provenance is written in
+  /// this same transaction. If this path expands, keep that invariant.
   Future<bool> requeueForReupload(
     String sourceId,
     String marker,
@@ -645,14 +669,19 @@ class V3SourceQueue {
       orderBy: 'position DESC',
       limit: 1,
     );
+    final itemId = newUuidV4();
     await tx.insert('v3_source_queue', {
       'scope': scope,
-      'item_id': newUuidV4(),
+      'item_id': itemId,
       'source_id': sourceId,
       'identity': marker,
       'source_state': 'unavailable',
       'supersedes_id': last.isEmpty ? null : last.single['item_id'],
     });
+    await tx.insert('meta', {
+      'key': v3ReuploadSourceKey(scope, itemId),
+      'value': jsonEncode({'source_id': sourceId, 'identity': marker}),
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
     return true;
   });
 
