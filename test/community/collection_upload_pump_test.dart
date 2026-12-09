@@ -925,4 +925,130 @@ void main() {
       openStore: () async => f.store,
     );
   });
+
+  test(
+    'S20U 2.7.24 18:02 boundary: first cross-isolate lease contention still logs one busy_other_run while intra-window wakes join it',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      RecentFailureBuffer.resetForTest();
+      addTearDown(RecentFailureBuffer.resetForTest);
+      var now = DateTime.utc(2026, 12, 9, 9, 2, 16);
+      final leaseUntil = now.add(const Duration(seconds: 112));
+      final timers = <_ManualTimer>[];
+      final lines = <String>[];
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final controller = CommunityUploadController(
+        now: () => now,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+
+      controller.start(
+        () async => _Probe(() async {}),
+        sharing: f.sharing,
+        prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+        activeLease: () async => ActiveUploadLease(
+          until: leaseUntil,
+          scope: UploadLeaseScope.sameProcess,
+        ),
+        nextSharingJobDue: () async => null,
+      );
+      await controller.idle();
+      // Repeated realtime/recovery wakes inside the 5s busy window must not add
+      // extra busy_other_run stalls, while the initial contention stays visible.
+      now = now.add(const Duration(seconds: 1));
+      controller.wakeWithParticipation('realtime');
+      now = now.add(const Duration(seconds: 1));
+      controller.wakeWithParticipation('recovery');
+      await controller.idle();
+
+      final stalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where((m) => m['event'] == 'uploadStall' && m['code'] == 'busy_other_run')
+          .toList();
+      expect(stalls, hasLength(1));
+      expect(RecentFailureBuffer.summary(), contains('uploadStall/preflight | code=busy_other_run (1건)'));
+      expect(timers, hasLength(1));
+    },
+  );
+
+  test(
+    'S20U 2.7.24 18:22 boundary: superseded device (mayQuery=true, writerDecision=denied) keeps uploadStall error while unselected (!mayQuery) stays observed and out of RecentFailureBuffer',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      RecentFailureBuffer.resetForTest();
+      addTearDown(RecentFailureBuffer.resetForTest);
+      final lines = <String>[];
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      // Case 1: unselected device (!mayQuery) — expected local choice, no error
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': false});
+      final unselected = CommunityUploadController(
+        makeTimer: (delay, cb) => _ManualTimer(delay, cb),
+      );
+      addTearDown(unselected.stop);
+      unselected.start(
+        () async => _Probe(() async {}),
+        sharing: f.sharing,
+        writerDecision: () => SharingServerDecision.denied,
+        nextSharingJobDue: () async => null,
+      );
+      await unselected.idle();
+      final unselectedStalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where((m) => m['event'] == 'uploadStall')
+          .toList();
+      expect(unselectedStalls, hasLength(1));
+      expect(unselectedStalls.single['stage'], 'observed');
+      expect(unselectedStalls.single['code'], 'sharing_not_allowed');
+      expect(RecentFailureBuffer.summary(), isEmpty);
+
+      // Case 2: selected device superseded by another phone (mayQuery=true,
+      // writerDecision=denied) — real server refusal, not covered up by #39.
+      lines.clear();
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      final f2 = await _openCollectionFixture();
+      addTearDown(f2.close);
+      final superseded = CommunityUploadController(
+        makeTimer: (delay, cb) => _ManualTimer(delay, cb),
+      );
+      addTearDown(superseded.stop);
+      superseded.start(
+        () async => _Probe(() async {}),
+        sharing: f2.sharing,
+        writerDecision: () => SharingServerDecision.denied,
+        nextSharingJobDue: () async => null,
+      );
+      await superseded.idle();
+      final stalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where(
+            (m) =>
+                m['event'] == 'uploadStall' &&
+                m['stage'] == 'error' &&
+                m['phase'] == 'sharingActive' &&
+                m['code'] == 'sharing_not_allowed',
+          )
+          .toList();
+      expect(stalls, hasLength(1));
+      expect(
+        RecentFailureBuffer.summary(),
+        contains('uploadStall/sharingActive | code=sharing_not_allowed (1건)'),
+      );
+    },
+  );
 }
