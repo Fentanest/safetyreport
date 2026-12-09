@@ -84,6 +84,10 @@ enum AdmissionRefusalSource {
   /// The shared SQLite `personal_sync` lease is live in this or another process.
   personalSyncLease,
 
+  /// The shared SQLite `personal_sync` lease was live when an S4 independent
+  /// write entered its exclusive transaction (after pre-check passed).
+  personalSyncLeaseInTx,
+
   /// Another SQL request of the same writer is already in flight.
   concurrentSql,
 

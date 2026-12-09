@@ -50,14 +50,17 @@ class SyncAdmissionBusyFacts {
 class _SyncOwner {
   // The suffix stays in the UUID segment, preserving the liveness format.
   _SyncOwner({this.shortSql = false})
-    : leaseId = '${LeaseLiveness.system.mint()}${shortSql ? '-sql' : ''}';
+    : leaseId = '${LeaseLiveness.system.mint()}${shortSql ? '-sql' : ''}',
+      accountChange = false;
 
   _SyncOwner.accountChange()
     : leaseId = newUuidV4(),
-      shortSql = false;
+      shortSql = false,
+      accountChange = true;
 
   final String leaseId;
   final bool shortSql;
+  final bool accountChange;
   final done = Completer<void>();
   final completionWaiters = <SendPort>[];
   bool lost = false;
@@ -877,7 +880,7 @@ class SyncOperationAdmission {
         reportBusy(
           inTxBusyFacts ??
               const SyncAdmissionBusyFacts(
-                refusal: AdmissionRefusalSource.personalSyncLease,
+                refusal: AdmissionRefusalSource.personalSyncLeaseInTx,
                 entry: AdmissionWorkEntry.unknown,
               ),
         );
@@ -948,7 +951,7 @@ class SyncOperationAdmission {
     AdmissionRefusalSource source,
   ) => SyncAdmissionBusyFacts(
     refusal: source,
-    entry: !owner.collectionZone
+    entry: owner.accountChange
         ? AdmissionWorkEntry.accountChange
         : owner.personalOnly
         ? AdmissionWorkEntry.collection
@@ -959,9 +962,10 @@ class SyncOperationAdmission {
   /// 진단 전용. 공용 SQLite 임대 행의 기존 값으로 상대를 설명한다.
   static SyncAdmissionBusyFacts leaseBusyFacts(
     CommunityStore store,
-    String leaseOwner,
-  ) => SyncAdmissionBusyFacts(
-    refusal: AdmissionRefusalSource.personalSyncLease,
+    String leaseOwner, {
+    AdmissionRefusalSource refusal = AdmissionRefusalSource.personalSyncLease,
+  }) => SyncAdmissionBusyFacts(
+    refusal: refusal,
     entry: AdmissionWorkEntry.unknown,
     shortSql: leaseOwner.endsWith('-sql'),
     dead: store.isLeaseOwnerDead(leaseOwner),
@@ -997,14 +1001,18 @@ class SyncOperationAdmission {
       final holder = (await store.leaseRow('personal_sync', tx))?['owner'];
       if (holder is! String) {
         return const SyncAdmissionBusyFacts(
-          refusal: AdmissionRefusalSource.personalSyncLease,
+          refusal: AdmissionRefusalSource.personalSyncLeaseInTx,
           entry: AdmissionWorkEntry.unknown,
         );
       }
-      return leaseBusyFacts(store, holder);
+      return leaseBusyFacts(
+        store,
+        holder,
+        refusal: AdmissionRefusalSource.personalSyncLeaseInTx,
+      );
     } catch (_) {
       return const SyncAdmissionBusyFacts(
-        refusal: AdmissionRefusalSource.personalSyncLease,
+        refusal: AdmissionRefusalSource.personalSyncLeaseInTx,
         entry: AdmissionWorkEntry.unknown,
       );
     }

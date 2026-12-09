@@ -39,6 +39,23 @@ void main() {
     expect(row['holder_dead'], isFalse);
   });
 
+  test('in-tx S4 lease contention uses distinct personalSyncLeaseInTx refusal', () {
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.v3Admission,
+      code: 'normal_admission_busy',
+      refusal: AdmissionRefusalSource.personalSyncLeaseInTx,
+      holderEntry: AdmissionWorkEntry.unknown,
+      holderShortSql: false,
+      holderDead: false,
+    );
+
+    final row = record(lines.single);
+    expect(row['event'], 'uploadStall');
+    expect(row['code'], 'normal_admission_busy');
+    expect(row['refusal'], 'personalSyncLeaseInTx');
+    expect(row['holder_dead'], isFalse);
+  });
+
   test('an owner-change refusal uses the closed admission event', () {
     RuntimeDiagnostics.admission(
       AdmissionRefusalSource.activeOwner,

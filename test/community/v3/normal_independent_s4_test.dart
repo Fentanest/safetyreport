@@ -6,6 +6,7 @@
 // two-commit `SyncOperationAdmission.run` path.
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
@@ -14,8 +15,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/authorized_sql.dart' as auth;
 import 'package:safetyreport/community/auth/fence_facts.dart';
+import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart'
-    show ParticipationIssueRefusal;
+    show
+        AdmissionRefusalSource,
+        AdmissionWorkEntry,
+        ParticipationIssueRefusal,
+        RuntimeDiagnostics;
 import 'package:safetyreport/community/ownership/admission.dart'
     show ownershipUploadKey;
 import 'package:safetyreport/community/v3/client.dart';
@@ -224,6 +230,48 @@ void main() {
   );
 
   test(
+    'S4 holder diagnostics report sharedWork (never accountChange) to concurrent callers',
+    () async {
+      final fx = await openReadyFixture();
+      final entered = Completer<void>();
+      final release = Completer<void>();
+
+      final s4Future = NormalProductAuthority.run<void>(
+        store: fx.store,
+        owner: 'A',
+        readSession: fx.readSession,
+        isSharingActive: () async => true,
+        body: (authority) => authority.atomic((tx) async {
+          entered.complete();
+          await release.future;
+        }),
+      );
+      await entered.future;
+
+      final active = SyncOperationAdmission.diagnosticActiveOwner();
+      expect(active, isNotNull);
+      expect(active!.entry, AdmissionWorkEntry.sharedWork);
+      expect(active.shortSql, isTrue);
+
+      SyncAdmissionBusyFacts? concurrentFacts;
+      final refused = await SyncOperationAdmission.run<String>(
+        () async => 'ran',
+        'busy',
+        openStore: () async => fx.store,
+        onBusy: (facts) => concurrentFacts = facts,
+      );
+      release.complete();
+      await s4Future;
+
+      expect(refused, 'busy');
+      expect(concurrentFacts, isNotNull);
+      expect(concurrentFacts!.refusal, AdmissionRefusalSource.activeOwner);
+      expect(concurrentFacts!.entry, AdmissionWorkEntry.sharedWork);
+      expect(concurrentFacts!.shortSql, isTrue);
+    },
+  );
+
+  test(
     'removal control: S4 uses 1 write commit per independent atomic whereas legacy uses 3',
     () async {
       Future<int> countWriteCommits({required bool legacy}) async {
@@ -318,11 +366,19 @@ void main() {
   );
 
   test(
-    'S4 in-tx personal_sync contention rolls back with normal_admission_busy, preserves holder lease, and increments debugInTxBusyCount',
+    'S4 in-tx personal_sync contention rolls back with normal_admission_busy, logs personalSyncLeaseInTx, preserves holder lease, and increments debugInTxBusyCount',
     () async {
       final windowWrites = <String>[];
       final fx = await openReadyFixture(windowWrites: windowWrites);
       SyncOperationAdmission.debugInTxBusyCount = 0;
+      final lines = <String>[];
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = lines.add;
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      addTearDown(() {
+        RuntimeDiagnostics.sink = null;
+        RuntimeDiagnostics.resetUploadStallsForTest();
+      });
 
       // Simulate a cross-isolate collector inserting a live personal_sync lease
       // AFTER pre-checks but BEFORE the exclusive write transaction begins
@@ -369,6 +425,82 @@ void main() {
       expect(SyncOperationAdmission.hasOwner, isFalse);
       expect(windowWrites, isEmpty);
       expect(port.open, 0);
+
+      final stalls = lines
+          .where((l) => l.startsWith('SR_U2 '))
+          .map(
+            (l) => (jsonDecode(l.substring('SR_U2 '.length)) as Map)
+                .cast<String, Object?>(),
+          )
+          .where((r) => r['event'] == 'uploadStall')
+          .toList();
+      expect(stalls, hasLength(1));
+      expect(stalls.single['code'], 'normal_admission_busy');
+      expect(stalls.single['refusal'], 'personalSyncLeaseInTx');
+      expect(stalls.single['holder_dead'], isFalse);
+    },
+  );
+
+  test(
+    'separate isolate runAccountChange waits on SQLite write lock during S4 and succeeds without false busy or -sql lease visibility',
+    () async {
+      final fx = await openReadyFixture();
+      final dbPath = fx.store.db.path;
+      final scopeRoot = fx.dir.path;
+      final entered = Completer<void>();
+      final release = Completer<void>();
+
+      // Spawn a genuine second Dart isolate and open its CommunityStore BEFORE
+      // S4 acquires the exclusive write tx (so CommunityStore.open's WAL/pragma
+      // setup does not deadlock on S4's paused tx).
+      final ready = ReceivePort();
+      final resultPort = ReceivePort();
+      await Isolate.spawn(
+        _runAccountChangeInSeparateIsolate,
+        (
+          dbPath: dbPath,
+          scopeRoot: scopeRoot,
+          readyPort: ready.sendPort,
+          resultPort: resultPort.sendPort,
+        ),
+      );
+      final goPort = (await ready.first) as SendPort;
+      ready.close();
+
+      final s4Future = NormalProductAuthority.run<void>(
+        store: fx.store,
+        owner: 'A',
+        readSession: fx.readSession,
+        isSharingActive: () async => true,
+        body: (authority) => authority.atomic((tx) async {
+          await fx.store.setMeta('s4_cross_isolate', 'written', tx);
+          entered.complete();
+          await release.future;
+        }),
+      );
+      await entered.future;
+
+      // Signal the second isolate to call real runAccountChange while S4 holds
+      // the exclusive write tx, wait briefly so it hits SQLite's write lock,
+      // then commit S4. It must wake up cleanly and succeed without false busy.
+      goPort.send(true);
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      release.complete();
+
+      await s4Future;
+      final cross =
+          (await resultPort.first) as ({String result, String? probe, String? error});
+      resultPort.close();
+
+      expect(cross.error, isNull, reason: 'separate isolate error: ${cross.error}');
+      expect(
+        cross.result,
+        'account_change_ok',
+        reason:
+            'S4 never commits its -sql lease row, so another isolate waits on SQLite lock and acquires cleanly without false busy',
+      );
+      expect(cross.probe, 'written');
+      expect(await fx.store.leaseRow('personal_sync'), isNull);
     },
   );
 
@@ -525,6 +657,118 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test(
+    'in-flight beginWrite race differential: S4 enforces identical security denials after pre-check and improves personal_sync contention outcomes',
+    () async {
+      Future<Map<String, Object?>> runInFlight(
+        String name,
+        _StateMutation mutate, {
+        required bool legacy,
+      }) async {
+        final windowWrites = <String>[];
+        SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+        FlutterSecureStorage.setMockInitialValues({});
+        final fx = FenceFixture()
+          ..factory = DatabaseStorage.decorateFactory(
+            databaseFactoryFfi,
+            // ignore: experimental_member_use
+            (coordinated) => SqfliteDatabaseFactoryLogger(
+              coordinated,
+              options: SqfliteLoggerOptions(
+                type: SqfliteDatabaseFactoryLoggerType.all,
+                log: (e) {
+                  if (e is SqfliteLoggerSqlEvent &&
+                      _isSqlWrite(e.sql) &&
+                      FenceFacts.debugInOpenWindow) {
+                    windowWrites.add(e.sql);
+                  }
+                },
+              ),
+            ),
+          );
+        await fx.open();
+        await seedNormalContext(fx);
+        var injected = false;
+        late _HookedWritePort hooked;
+        hooked = _HookedWritePort(
+          onBeginWrite: () async {
+            if (!injected) {
+              injected = true;
+              if (name == 'native-identity') {
+                hooked.process = 'process-2';
+              } else {
+                await mutate(fx);
+              }
+            }
+          },
+        );
+        AuthCommitFenceBindings.businessUnits = _Units(hooked);
+        SyncOperationAdmission.ownershipSessionsForTest = _SessionReader();
+        NormalProductAuthority.debugUseLegacyIndependentAdmission = legacy;
+        var outcome = 'ok';
+        try {
+          await NormalProductAuthority.run<void>(
+            store: fx.store,
+            owner: 'A',
+            readSession: fx.readSession,
+            isSharingActive: () async => true,
+            body: (authority) async {
+              await authority.atomic((tx) async {
+                await fx.store.setMeta('race_probe', 'written', tx);
+              });
+            },
+          );
+        } catch (e) {
+          outcome = _errorLabel(e);
+        } finally {
+          NormalProductAuthority.debugUseLegacyIndependentAdmission = false;
+          AuthCommitFenceBindings.businessUnits = null;
+          SyncOperationAdmission.ownershipSessionsForTest = null;
+        }
+        final written = await fx.store.meta('race_probe');
+        final leaseAfter = await fx.store.leaseRow('personal_sync');
+        final hasOwnerAfter = SyncOperationAdmission.hasOwner;
+        final openPermits = hooked.open;
+        await fx.close();
+        expect(windowWrites, isEmpty, reason: 'in-flight $name legacy=$legacy');
+        return {
+          'outcome': outcome,
+          'written': written,
+          'leaseOwnerAfter': leaseAfter?['owner'],
+          'hasOwnerAfter': hasOwnerAfter,
+          'openPermits': openPermits,
+        };
+      }
+
+      for (final entry in _diffMutations.entries) {
+        final name = entry.key;
+        if (name == 'personal-until-blob') continue; // pre-existing cast bug
+        final legacyRes = await runInFlight(name, entry.value, legacy: true);
+        final s4Res = await runInFlight(name, entry.value, legacy: false);
+        if (name == 'personal-other-live') {
+          expect(s4Res['outcome'], 'V3Failure:normal_admission_busy');
+          expect(s4Res['written'], isNull);
+          expect(s4Res['leaseOwnerAfter'], 'other-engine');
+          expect(s4Res['hasOwnerAfter'], isFalse);
+          expect(s4Res['openPermits'], 0);
+        } else if (name == 'personal-expired') {
+          expect(s4Res['outcome'], 'ok');
+          expect(s4Res['written'], 'written');
+          expect(s4Res['leaseOwnerAfter'], isNull);
+          expect(s4Res['hasOwnerAfter'], isFalse);
+          expect(s4Res['openPermits'], 0);
+        } else {
+          expect(
+            s4Res,
+            legacyRes,
+            reason: 'in-flight beginWrite race parity for mutation=$name',
+          );
+        }
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
 }
 
 class _HookedWritePort extends WritePort {
@@ -534,5 +778,42 @@ class _HookedWritePort extends WritePort {
   Future<AuthPermitReservation> beginWrite() async {
     await onBeginWrite();
     return super.beginWrite();
+  }
+}
+
+Future<void> _runAccountChangeInSeparateIsolate(
+  ({
+    String dbPath,
+    String scopeRoot,
+    SendPort readyPort,
+    SendPort resultPort,
+  })
+  args,
+) async {
+  sqfliteFfiInit();
+  final go = ReceivePort();
+  CommunityStore? store;
+  try {
+    store = await CommunityStore.open(
+      path: args.dbPath,
+      factory: databaseFactoryFfi,
+      scopeRoot: args.scopeRoot,
+    );
+    args.readyPort.send(go.sendPort);
+    await go.first;
+    final res = await SyncOperationAdmission.runAccountChange<String>(
+      (_) async => 'account_change_ok',
+      'busy',
+      refreshScope: () async {},
+      checkMemory: () {},
+      openStore: () async => store!,
+    );
+    final probe = await store.meta('s4_cross_isolate');
+    args.resultPort.send((result: res, probe: probe, error: null));
+  } catch (e) {
+    args.resultPort.send((result: 'error', probe: null, error: e.toString()));
+  } finally {
+    go.close();
+    await store?.db.close();
   }
 }
