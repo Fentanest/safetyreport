@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'capture/canonical_json.dart';
 import 'community_store.dart';
+import 'upload/sendable_queue.dart';
 
 /// Central update notice (`client_notice`) and the 426 `client_upgrade_required` flag.
 ///
@@ -149,11 +150,14 @@ class ClientNotice {
   static Future<void> _releaseRows(CommunityStore store) async {
     await store.transaction((tx) async {
       await tx.rawUpdate(
-        "UPDATE source_journal SET blocked_reason=NULL WHERE blocked_reason='blocked:client_upgrade_required'",
+        'UPDATE source_journal SET blocked_reason=NULL WHERE blocked_reason=?',
+        [clientUpgradeJournalBlockedReason],
       );
       await tx.rawUpdate(
         "UPDATE outbox SET state='pending', last_error_code=NULL, next_retry_at=NULL, lease_owner=NULL, lease_until=NULL "
-        "WHERE state IN ('blocked','retry_wait') AND last_error_code='client_upgrade_required'",
+        'WHERE state IN $clientUpgradeRevivableOutboxStatesIn'
+        ' AND last_error_code=?',
+        [clientUpgradeOutboxErrorCode],
       );
     });
   }
