@@ -194,14 +194,16 @@ void main() {
       expectSectionOrder(tester);
       expectInSection(tester, find.text('서버 연결'), 'connection');
       expectInSection(tester, find.text('백그라운드 서버 연결'), 'connection');
-      expectInSection(tester, find.text('DB 백업 (다운로드)'), 'data');
+      // #156 3-a: 개인 DB 파일 백업 버튼·안내는 없어지고 복원만 남는다.
+      expect(find.text('DB 백업 (다운로드)'), findsNothing);
       expect(find.text('공유 기록 저장'), findsNothing);
       expect(
-        find.textContaining('Documents/mysafetyreport/에 저장해요.'),
-        findsOneWidget,
+        find.textContaining('이 휴대폰의 데이터를 파일로 백업해요.'),
+        findsNothing,
       );
+      expectInSection(tester, find.text('DB 복원 (업로드)'), 'data');
       expect(
-        find.textContaining('Android 7~9에서는 파일 저장 권한이 필요해요.'),
+        find.text('예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.'),
         findsOneWidget,
       );
       expect(
@@ -248,6 +250,11 @@ void main() {
     expectInSection(tester, find.text('파일 관리 (내보낸 파일 · Excel)'), 'data');
     expectInSection(tester, find.text('공유 기록 저장'), 'data');
     expect(find.textContaining('DB 복원에는 쓰지 않아요.'), findsOneWidget);
+    expect(find.text('DB 백업 (다운로드)'), findsNothing);
+    expect(
+      find.text('예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.'),
+      findsOneWidget,
+    );
   });
 
   // F8-6: 데모(합성 자료)에서는 「서버 백업에서 복원」을 숨긴다. 데모 DB 에 주인을

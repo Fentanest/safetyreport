@@ -83,6 +83,10 @@ class SettingsScreen extends StatefulWidget {
   @visibleForTesting
   static Future<String> Function(String memberId)? ownerCheckOverride;
 
+  /// 공유 기록 저장이 실제 CommunityStore 대신 시험용 함수를 쓸 수 있게 한다.
+  @visibleForTesting
+  static Future<void> Function(String target)? sharingRecordsExportOverride;
+
   const SettingsScreen({
     super.key,
     this.openReloginOnStart = false,
@@ -848,13 +852,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
-  Future<void> _backupDb({bool sharingRecords = false}) async {
+  /// 공유 기록 저장(설정 > 데이터 관리). 개인 DB 파일 내보내기 화면 버튼은
+  /// 없앴다(#156 3-a) — 예전 파일(.db)은 아래 복원으로만 다룬다.
+  Future<void> _saveSharingRecords() async {
     if (_isBackingUpDb) return;
     if (context.read<ReportProvider>().appMode != AppMode.standalone) {
       showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.');
       return;
     }
-    if (_blockedByRebuild('DB 백업을')) return;
+    if (_blockedByRebuild('공유 기록 저장을')) return;
     setState(() => _isBackingUpDb = true);
 
     File? staged;
@@ -863,14 +869,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return;
       }
       final fileName =
-          '${sharingRecords ? 'sharing_records' : 'backup_data'}_${DateTime.now().millisecondsSinceEpoch}.db';
+          'sharing_records_${DateTime.now().millisecondsSinceEpoch}.db';
       final targetFile = await DbExportLocation.stage(fileName);
       staged = targetFile;
 
-      if (sharingRecords) {
-        await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
+      final export = SettingsScreen.sharingRecordsExportOverride;
+      if (export != null) {
+        await export(targetFile.path);
       } else {
-        await LocalDbService.exportBackup(targetFile.path);
+        await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
       }
 
       final saved = await DbExportLocation.publish(
@@ -1324,7 +1331,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    await _backupDb(sharingRecords: true);
+    await _saveSharingRecords();
   }
 
   Future<void> _openOfficialSource() async {
@@ -1935,34 +1942,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ],
                     const SizedBox(height: 14),
-                    Text(
-                      '이 휴대폰의 데이터를 파일로 백업해요.\n${DbExportLocation.backupLocationHint}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: mutedColor,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      width: double.infinity,
-                      child: _isBackingUpDb
-                          ? const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(8),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            )
-                          : OutlinedButton.icon(
-                              icon: const Icon(Icons.download, size: 18),
-                              label: const Text('DB 백업 (다운로드)'),
-                              onPressed: _backupDb,
-                            ),
-                    ),
                     if (provider.appMode == AppMode.standalone) ...[
-                      const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,
                         child: OutlinedButton.icon(
@@ -1977,7 +1957,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요. DB 복원에는 쓰지 않아요.',
                         style: TextStyle(fontSize: 12, height: 1.5),
                       ),
+                      const SizedBox(height: 14),
                     ],
+                    Text(
+                      '예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: mutedColor,
+                        height: 1.5,
+                      ),
+                    ),
                     const SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,
