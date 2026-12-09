@@ -637,38 +637,41 @@ void main() {
     );
     expect(guard.blocked, rejects.length);
 
-    // A redirect response is refused rather than followed.
-    final innerSends = <Uri>[];
-    final redirecting = MockClient((request) async {
-      innerSends.add(request.url);
-      return http.Response(
-        'moved',
-        307,
-        headers: {'location': 'https://evil.example/collect'},
+    // Every redirect class is refused rather than followed.
+    for (final status in [301, 302, 307, 308]) {
+      final innerSends = <Uri>[];
+      final redirecting = MockClient((request) async {
+        innerSends.add(request.url);
+        return http.Response(
+          'moved',
+          status,
+          headers: {'location': 'https://evil.example/collect'},
+        );
+      });
+      final redirectGuard = AllowlistedHttpClient(
+        redirecting,
+        allowedOrigin: 'https://example.supabase.co',
       );
-    });
-    final redirectGuard = AllowlistedHttpClient(
-      redirecting,
-      allowedOrigin: 'https://example.supabase.co',
-    );
-    await expectLater(
-      redirectGuard.send(
-        http.Request(
-          'POST',
-          Uri.parse(
-            'https://example.supabase.co/functions/v1/community-ingest-v3',
+      await expectLater(
+        redirectGuard.send(
+          http.Request(
+            'POST',
+            Uri.parse(
+              'https://example.supabase.co/functions/v1/community-ingest-v3',
+            ),
           ),
         ),
-      ),
-      throwsA(anything),
-    );
-    expect(innerSends, hasLength(1));
-    expect(
-      redirectGuard.forwarded,
-      0,
-      reason: 'a redirect is a blocked result, not a forwarded one',
-    );
-    expect(redirectGuard.blocked, 1);
+        throwsA(anything),
+        reason: '$status',
+      );
+      expect(innerSends, hasLength(1));
+      expect(
+        redirectGuard.forwarded,
+        0,
+        reason: 'a redirect is a blocked result, not a forwarded one',
+      );
+      expect(redirectGuard.blocked, 1, reason: '$status');
+    }
 
     // The exact allowed origin passes and is forwarded once.
     final allowed = MockClient((request) async => http.Response('{}', 200));
