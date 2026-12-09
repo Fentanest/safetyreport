@@ -112,6 +112,29 @@ void main() {
         store: store,
       ).check()).server;
 
+  /// AccessEvidence.changed의 변환은 게이트의 비동기 리스너에서 끝나고, 그 결과가
+  /// 게이트 상태 변경 알림으로 드러난다. 그 알림을 완료 신호로 기다린다.
+  /// (5초 상한은 멈춤을 실패로 바꾸는 안전장치이고, 대기 조건이 아니다.)
+  Future<void> waitGateState(CommunityGate gate, String state) async {
+    if (gate.state.state == state) return;
+    final reached = Completer<void>();
+    void check() {
+      if (gate.state.state == state && !reached.isCompleted) reached.complete();
+    }
+
+    gate.addListener(check);
+    try {
+      check();
+      await reached.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () =>
+            fail('gate stayed ${gate.state.state}, expected $state'),
+      );
+    } finally {
+      gate.removeListener(check);
+    }
+  }
+
   Future<void> waitForStatus(FakeAccountServer server) async {
     while (server.statusCalls == 0) {
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -127,8 +150,9 @@ void main() {
         );
         final gate = gateFor(server);
         await gate.refreshNow();
-        // 다른 isolate용 신호(AccessEvidence.changed)를 받는 리스너가 끝날 때까지.
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // 다른 isolate용 신호(AccessEvidence.changed)를 받는 리스너의 변환이
+        // 게이트 상태 알림으로 끝난다.
+        await waitGateState(gate, code);
         // 저장 원문은 출처 접두사를 가진 그대로다(다른 엔진이 읽는 계약).
         expect(await AccessEvidence(store, prefs).rejection(), 'writer:$code');
         expect(gate.state.state, code);
@@ -158,7 +182,8 @@ void main() {
             prefs,
           ).reject('writer:official_account_taken');
         }
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await waitGateState(gate, 'official_account_taken');
+        await gate.persistForBackground();
         expect(gate.state.state, 'official_account_taken');
         expect(gate.canEnter, isFalse);
         expect(server.count('/connections'), 0);
@@ -187,10 +212,12 @@ void main() {
     () async {
       final gate = gateFor(FakeAccountServer());
       expect((await gate.refreshNow()).canEnter, isTrue);
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // 통과 결과의 캐시 기록(비동기)이 끝난 뒤에 거절 기록을 넣는다.
+      await gate.persistForBackground();
       await AccessEvidence(store, prefs).reject('logout');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitGateState(gate, 'kakao_required');
       expect(gate.state.state, 'kakao_required');
+      await gate.persistForBackground();
       await prefs.reload();
       expect(
         AccessEvidence.decode(
@@ -208,16 +235,17 @@ void main() {
       // 통과 상태에서 시작해야 거절 신호가 상태를 바꾸고 캐시를 다시 쓴다.
       expect((await gate.refreshNow()).canEnter, isTrue);
       // 통과 결과의 캐시 기록(비동기)이 끝난 뒤에 다른 엔진의 거절 기록을 넣는다.
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await gate.persistForBackground();
       await prefs.setString(
         CommunityGate.gateCacheKey,
         jsonEncode({'state': 'invalidated:needs_foreground'}),
       );
       AccessEvidence.notifyChanged();
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitGateState(gate, 'verification_required');
       expect(gate.state.state, 'verification_required');
       // 화면 이름(verification_required)은 접근 거절이 아니다. 캐시가 그 이름으로 덮이면
       // 저장 거절이 사라져 다른 엔진이 다시 열 수 있다.
+      await gate.persistForBackground();
       await prefs.reload();
       expect(
         AccessEvidence.decode(
@@ -246,7 +274,7 @@ void main() {
       final result = await refresh;
       expect(result.state, 'official_account_mismatch');
       expect(result.accessRejectionSource, 'writer:official_account_mismatch');
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      await waitGateState(gate, 'official_account_mismatch');
       expect(gate.state.state, 'official_account_mismatch');
       expect(gate.canEnter, isFalse);
       expect(server.count('/connections'), 0);

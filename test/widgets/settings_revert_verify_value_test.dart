@@ -74,13 +74,8 @@ bool _sawText(String part) => _seen.any((d) => d.contains(part));
 /// 파일 잠금을 쥐므로, 화면을 그리지 않고 곧바로 DB를 열면 서로 기다려 시험이 멈춘다.
 /// (확인 결과를 무시하는 변이가 실제 교체를 시작해도 멈추지 않고 값으로 떨어지게 한다.)
 Future<String> _reportName(WidgetTester tester) async {
-  for (var i = 0; i < 100; i++) {
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
-    await tester.pump(const Duration(milliseconds: 100));
-    _collectTexts(tester);
-  }
+  await tester.pumpAndSettle();
+  _collectTexts(tester);
   return (await tester.runAsync(
     () async => (await (await LocalDbService.db).query(
       'reports',
@@ -184,7 +179,6 @@ void main() {
       await _makeMobileBackup(a, 'A');
       await _makeMobileBackup(b, 'B');
       await restoreFreshDb(a);
-      await Future<void>.delayed(const Duration(milliseconds: 5));
       await restoreFreshDb(b);
     });
     final provider = _Provider();
@@ -253,7 +247,7 @@ void main() {
     for (var i = 0; i < 1000 && provider.refreshes == 0; i++) {
       loops++;
       await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        () => Future<void>.delayed(Duration.zero),
       );
       // 화면이 띄운 작업의 타이머는 가짜 시간에서 돈다 — 실제 I/O와 함께 가짜 시간도
       // 보낸다(보내지 않으면 DB 닫기가 그 작업을 영원히 기다려 시험이 멈춘다).

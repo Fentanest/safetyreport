@@ -406,19 +406,20 @@ void main() {
       addTearDown(() => dir.deleteSync(recursive: true));
       debugRawShareTempDir = () async => dir;
       final gate = Completer<void>();
+      final started = Completer<void>();
       final sharedPaths = <String>[];
       var calls = 0;
       debugRawShareHook = (params) async {
         calls++;
         // 첫 공유를 준비 중에 붙잡아 두고 두 번째 공유를 겹쳐 시작한다.
         sharedPaths.add(params.files!.single.path);
+        if (!started.isCompleted) started.complete();
         if (calls == 1) await gate.future;
         return const ShareResult('', ShareResultStatus.success);
       };
       final first = sharePrettyRawJson('90000001', '{"a":1}');
-      for (var i = 0; i < 500 && sharedPaths.isEmpty; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
+      // The hook signals entry itself; no fixed-duration poll.
+      await started.future;
       expect(sharedPaths.length, 1);
       await sharePrettyRawJson('90000001', '{"a":2}');
       expect(calls, 2);

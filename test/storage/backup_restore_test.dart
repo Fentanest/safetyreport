@@ -271,7 +271,6 @@ void main() {
       final a = await ownedBackup('A');
       final b = await ownedBackup('B');
       await restoreFreshDb(a);
-      await Future<void>.delayed(const Duration(milliseconds: 5));
       await restoreFreshDb(b);
       expect(await _ids(), allOf(contains('B'), isNot(contains('A'))));
       final before = await LocalDbService.latestImportBackup();
@@ -291,7 +290,6 @@ void main() {
         isTrue,
       );
       expect(await _ids(), allOf(contains('A'), isNot(contains('B'))));
-      await Future<void>.delayed(const Duration(milliseconds: 5));
       final latest = await LocalDbService.latestImportBackup();
       expect(latest, isNotNull);
       final revertAgain = await freshTicketForTest(

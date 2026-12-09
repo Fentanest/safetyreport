@@ -230,6 +230,18 @@ void main() {
   });
   tearDown(() async => h.close());
 
+  // 실제 시간을 쓰지 않고, 시험이 세운 제품 상태(응답 진입·합류 등록)가 드러날 때까지
+  // 이벤트 루프만 양보한다. 5초 상한은 멈춤을 실패로 바꾸는 안전장치다.
+  Future<void> waitFor(bool Function() done, String what) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!done()) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('timed out waiting for $what');
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
   // ── 수집 사본 ────────────────────────────────────────────────────────────
 
   test('retry sends the same captured copy and event id', () async {
@@ -496,15 +508,21 @@ void main() {
   test('two runners drain once', () async {
     await h.capture('R1');
     final release = Completer<void>();
+    final entered = Completer<void>();
     h.responder = (env, _) async {
+      if (!entered.isCompleted) entered.complete();
       await release.future;
       return ackBody(env['events'] as List);
     };
     final runs = [h.upload('realtime'), h.upload('manual')];
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    await entered.future; // a run holds the lease and is in the responder
+    await waitFor(
+      () => (CommunityUploader.waitingEnqueueForTest['manual'] ?? 0) == 1,
+      'the manual call to arrive and join',
+    );
     release.complete();
+    // Both futures finish only after the joined/manual re-run finishes.
     await Future.wait(runs);
-    await Future<void>.delayed(const Duration(milliseconds: 300)); // 합류한 manual 의 재실행까지
     expect(h.requests.length, 1);
   });
 
@@ -599,14 +617,20 @@ void main() {
   test('many joined manual calls share one run started after they arrived', () async {
     await h.capture('R1');
     final release = Completer<void>();
+    final entered = Completer<void>();
     h.responder = (env, _) async {
+      if (!entered.isCompleted) entered.complete();
       await release.future;
       return ackBody(env['events'] as List);
     };
     final realtime = h.uploader().requestCommunityUpload('realtime');
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await entered.future;
     final manuals = [for (var i = 0; i < 4; i++) h.uploader().requestCommunityUpload('manual')];
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await waitFor(
+      () => (CommunityUploader.waitingEnqueueForTest['manual'] ?? 0) ==
+          manuals.length,
+      'all manual calls to arrive and join',
+    );
     release.complete();
     final r = await realtime;
     final ms = await Future.wait(manuals);
@@ -628,14 +652,19 @@ void main() {
     await h.store.db.execute('DELETE FROM outbox'); // outbox 밖 미ACK journal — 자정 enqueue 로만 보낼 수 있다
     await h.capture('R2');
     final release = Completer<void>();
+    final entered = Completer<void>();
     h.responder = (env, _) async {
+      if (!entered.isCompleted) entered.complete();
       await release.future;
       return ackBody(env['events'] as List);
     };
     final realtime = h.uploader().requestCommunityUpload('realtime');
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await entered.future;
     final midnight = h.uploader().requestCommunityUpload('midnight');
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await waitFor(
+      () => (CommunityUploader.waitingEnqueueForTest['midnight'] ?? 0) == 1,
+      'the midnight call to arrive and join',
+    );
     release.complete();
     final r = await realtime;
     final m = await midnight;
@@ -647,12 +676,14 @@ void main() {
   test('two midnight catch-ups at once: one claims the key, the other defers', () async {
     await h.capture('R1');
     final release = Completer<void>();
+    final entered = Completer<void>();
     h.responder = (env, _) async {
+      if (!entered.isCompleted) entered.complete();
       await release.future;
       return ackBody(env['events'] as List);
     };
     final a = h.midnight();
-    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await entered.future; // the first run holds the upload lease
     final b = await catchUp('os', store: h.store, runUpload: h.uploader().requestCommunityUpload, now: h.now, namespace: kNs);
     release.complete();
     expect(b, 'deferred', reason: '앞 실행이 lease 를 잡고 있다(같은 이유여도 owner 가 다르다)');

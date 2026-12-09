@@ -1,5 +1,6 @@
 // A disconnect webhook removes the session along with the consent. The user logs in again with
 // the same Kakao account: that NEW session must not be cut by the remote reset (no second login).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -81,23 +82,37 @@ void main() {
 
   /// The webhook removed the session; the user logs in again with the same Kakao account (new
   /// session). The login itself triggers the gate check, as in the app.
-  Future<void> relogin(CommunityGate gate) async {
+  ///
+  /// The gate is a ChangeNotifier: after the disconnect it settles on kakao_required, and after
+  /// the login the asynchronous reset finishes with the post-reset state. Those notifications are
+  /// the completion signals (a 5s cap only turns a hang into a failure).
+  Future<void> waitGateState(CommunityGate gate, String state) async {
+    if (gate.state.state == state) return;
+    final reached = Completer<void>();
+    void check() {
+      if (gate.state.state == state && !reached.isCompleted) reached.complete();
+    }
+
+    gate.addListener(check);
+    try {
+      check();
+      await reached.future.timeout(
+        const Duration(seconds: 5),
+        onTimeout: () =>
+            fail('gate stayed ${gate.state.state}, expected $state'),
+      );
+    } finally {
+      gate.removeListener(check);
+    }
+  }
+
+  Future<void> relogin(CommunityGate gate, String settlesTo) async {
     auth.setPhase(CommunityAccountPhase.disconnected);
-    await Future<void>.delayed(
-      const Duration(milliseconds: 400),
-    ); // the gate settles on kakao_required
+    await waitGateState(gate, 'kakao_required'); // the gate settles on kakao_required
     auth.connectedAt = s2;
     auth.setPhase(CommunityAccountPhase.connected);
-    // Wait until the reset consumed the G1 evidence (the check after a login is asynchronous).
-    for (var i = 0; i < 100; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      if ((await history())?['reset_completed_at'] != null) break;
-    }
-    for (var i = 0; i < 100; i++) {
-      if (gate.state.state != 'verification_required') break;
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The reset after a login is asynchronous; it is done when the gate settles.
+    await waitGateState(gate, settlesTo);
   }
 
   test(
@@ -109,7 +124,7 @@ void main() {
       expect(((await history())!['last_g1'] as Map)['session'], s1);
 
       current = status(consent: 'revoked');
-      await relogin(gate);
+      await relogin(gate, 'consent_required');
       expect(gate.state.state, 'consent_required');
       expect(auth.state.value.phase, CommunityAccountPhase.connected);
       expect((await history())!['last_g1'], isNull, reason: '근거는 소모된다');
@@ -143,7 +158,7 @@ void main() {
       store,
     ).storage.write(key: ConsentHistory.key('fp-32hex'), value: jsonEncode(h));
     current = status(consent: 'revoked');
-    await relogin(gate);
+    await relogin(gate, 'kakao_required');
     expect(gate.state.state, 'kakao_required');
     expect(auth.state.value.phase, CommunityAccountPhase.disconnected);
   });
@@ -162,7 +177,12 @@ void main() {
         final gate = makeGate(FakeAccountServer(status: () => current));
         await gate.refreshNow();
         current = bad;
-        await relogin(gate);
+        await relogin(
+          gate,
+          bad['gate'] is Map && (bad['gate'] as Map)['kakao'] == true
+              ? 'consent_required'
+              : 'kakao_required',
+        );
         // G7: the server itself still says kakao=false, so the gate stays kakao_required afterwards;
         // the point is that the reset did not cut the new session.
         if (bad['gate'] is Map && (bad['gate'] as Map)['kakao'] == true) {
