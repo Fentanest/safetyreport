@@ -34,6 +34,11 @@ import '../ownership/admission.dart';
 import '../sharing/sharing_status.dart';
 import '../update_requirement.dart';
 import '../upload/share_upload_service.dart' show ShareUploadScope;
+import '../upload/community_uploader.dart'
+    show
+        legacyUploadLiveStates,
+        legacyUploadScopeFilter,
+        legacyUploadStatesIn;
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart' show v3StateScope;
 import '../v3/source_queue.dart';
@@ -1292,6 +1297,10 @@ final class _ReapprovalSql {
               owner,
               context,
               meta[reconfirmationFenceKey]!,
+              retiredLocalDatasets: _retiredLocalDatasets(
+                await store.meta('dataset_history', tx),
+                meta['local_dataset_id'],
+              ),
               officialSave: officialSave,
               recoveringCloud: recoveringCloud,
             ),
@@ -1301,12 +1310,57 @@ final class _ReapprovalSql {
     return transaction == null ? store.transaction(read) : read(transaction);
   }
 
+  /// `meta.dataset_history` 에 기록된, 지금은 쓰지 않는 local_dataset_id.
+  /// 회전(`CommunityStore.rotateDataset`)이 이전 id 를 여기에 남긴다.
+  /// 읽을 수 없거나 형식이 틀리면 빈 집합을 돌려준다 — 물러난 행을 넓게
+  /// 받아 주지 않고 지금처럼 거절하는 쪽(fail-closed)으로 둔다.
+  static Set<String> _retiredLocalDatasets(String? raw, String? current) {
+    if (raw == null) return const <String>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const <String>{};
+      final ids = <String>{};
+      for (final row in decoded) {
+        if (row is! Map) return const <String>{};
+        final id = row['dataset_id'];
+        if (id == null) continue;
+        if (id is! String) return const <String>{};
+        if (id.isNotEmpty && id != current) ids.add(id);
+      }
+      return ids;
+    } catch (_) {
+      return const <String>{};
+    }
+  }
+
+  /// 회전으로 물러난 local_dataset_id 의 v3 대기 scope. v3 sender 는 자기
+  /// scope(`scope=?`)만 drain 하므로 이 scope 의 pending 행은 보낼 수 없다.
+  /// 계산이 실패하면 그 scope 는 빼지 않는다(fail-closed).
+  static String? _retiredQueueScope(
+    String namespace,
+    String owner,
+    String local,
+    Map<String, Object?> context,
+  ) {
+    try {
+      return v3NormalQueueScope(
+        namespace: namespace,
+        owner: owner,
+        local: local,
+        context: context,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> _samePendingQueue(
     Transaction tx,
     String? local,
     String owner,
     Map<String, Object?> context,
     String rawFence, {
+    required Set<String> retiredLocalDatasets,
     required bool officialSave,
     required bool recoveringCloud,
   }) async {
@@ -1338,35 +1392,61 @@ final class _ReapprovalSql {
             original['consent_grant_id'] is! String)) {
       return false;
     }
+    final triple = '''
+      (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+      OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+      OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
+        AND typeof(j.writer_epoch)='integer'
+        AND j.writer_epoch>? AND j.writer_epoch<?
+        AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))''';
+    final tripleArgs = <Object?>[
+      context['connection_id'],
+      context['writer_epoch'],
+      context['consent_grant_id'],
+      original['connection_id'],
+      original['writer_epoch'],
+      original['consent_grant_id'],
+      original['writer_epoch'],
+      context['writer_epoch'],
+      context['consent_grant_id'],
+      original['consent_grant_id'],
+    ];
     final foreign = recovered
         ? await tx.rawQuery(
             '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
                WHERE o.state!='dead_letter' AND
-               (j.event_id IS NULL OR NOT (j.local_dataset_id IS ?
-                 AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
-                 AND j.dataset_key IS ? AND (
-                   (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-                   OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-                   OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
-                     AND typeof(j.writer_epoch)='integer'
-                     AND j.writer_epoch>? AND j.writer_epoch<?
-                     AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))
-                 ))) LIMIT 1''',
+               (j.event_id IS NULL OR NOT (
+                 (j.local_dataset_id IS ?
+                   AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
+                   AND j.dataset_key IS ? AND ($triple))
+                 ${retiredLocalDatasets.isEmpty ? '' : '''OR (
+                   j.local_dataset_id IS NOT NULL
+                   AND j.local_dataset_id IN (${List.filled(retiredLocalDatasets.length, '?').join(',')})
+                   AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
+                   AND j.dataset_key IS ?
+                   AND (
+                     NOT (o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$legacyUploadScopeFilter)
+                     OR ($triple)
+                   )
+                 )'''}
+               )) LIMIT 1''',
             [
               local,
               namespace,
               fingerprint,
               context['dataset_key'],
-              context['connection_id'],
-              context['writer_epoch'],
-              context['consent_grant_id'],
-              original['connection_id'],
-              original['writer_epoch'],
-              original['consent_grant_id'],
-              original['writer_epoch'],
-              context['writer_epoch'],
-              context['consent_grant_id'],
-              original['consent_grant_id'],
+              ...tripleArgs,
+              if (retiredLocalDatasets.isNotEmpty) ...[
+                ...retiredLocalDatasets,
+                namespace,
+                fingerprint,
+                context['dataset_key'],
+                namespace,
+                fingerprint,
+                context['connection_id'],
+                context['consent_grant_id'],
+                ...tripleArgs,
+              ],
             ],
           )
         : await tx.rawQuery(
@@ -1409,7 +1489,20 @@ final class _ReapprovalSql {
       local: local,
       context: original,
     );
-    final scopes = [expected, originalScope];
+    // The v3 sender drains only its own scope (`scope=?`), and the legacy→v3
+    // handoff copies only rows whose local_dataset_id is the live one, so a
+    // pending row kept in a rotated-away dataset's scope can never be sent.
+    // Those scopes are excluded from the mismatch, using the two writers the
+    // maintenance check knows (live and original context).
+    final scopes = <String>[expected, originalScope];
+    for (final retired in retiredLocalDatasets) {
+      for (final scope in [
+        _retiredQueueScope(namespace, owner, retired, context),
+        _retiredQueueScope(namespace, owner, retired, original),
+      ]) {
+        if (scope != null && !scopes.contains(scope)) scopes.add(scope);
+      }
+    }
     final hasLinks = (await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
     )).isNotEmpty;
@@ -1451,7 +1544,7 @@ final class _ReapprovalSql {
     ];
     return (await tx.rawQuery(
       "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
-      "AND q.scope NOT IN (?, ?) "
+      "AND q.scope NOT IN (${List.filled(scopes.length, '?').join(',')}) "
       "${hasLinks ? witness : ''} LIMIT 1",
       args,
     )).isEmpty;
