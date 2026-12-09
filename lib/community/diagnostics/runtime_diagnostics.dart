@@ -70,6 +70,7 @@ enum RuntimeDiagEvent {
   rebuildDetail,
   admission,
   participation,
+  admissionTicket,
 }
 
 /// Who refused an independent admission and what the holder was doing.
@@ -130,6 +131,55 @@ enum ParticipationEndReason {
   replaced,
   gateDenied,
   notStarted,
+}
+
+/// Which shared V3 admission lease an [RuntimeDiagEvent.admissionTicket] record
+/// belongs to. Closed names only: no lease owner text ever enters a record.
+enum AdmissionLeaseKind {
+  personalSync('personal_sync'),
+  upload('upload');
+
+  const AdmissionLeaseKind(this.code);
+  final String code;
+}
+
+/// Which work holder took an admission ticket. Closed names only.
+enum AdmissionHolderKind {
+  collector,
+  sharedWork,
+  accountChange,
+  shortIndependent,
+  uploader,
+}
+
+/// One stage in an admission ticket's life. A ticket is opened by [takeover]
+/// (only when an existing dead/expired row was replaced) and [acquired], then
+/// closed by [released] or [expired]; [handed] and [refused] are observations
+/// that never open a second active ticket.
+enum AdmissionTicketStage {
+  acquired,
+  handed,
+  released,
+  expired,
+  takeover,
+  refused,
+}
+
+/// Closed reason for an admission ticket stage. Never free text.
+enum AdmissionTicketReason {
+  normal,
+  exception,
+  cancelled,
+  deadOwner,
+  expiredRow,
+  renewLost,
+  busyActiveOwner,
+  busySameZone,
+  busyLease,
+  busyLeaseInTx,
+  communityBlocked,
+  ownershipBlocked,
+  sealed,
 }
 
 enum SharingStatusCheck { startSharingWork, notificationWork, serverCheck }
@@ -1554,6 +1604,46 @@ class RuntimeDiagnostics {
   static void resetParticipationForTest() {
     for (final seen in _participationSeen.values) {
       seen.clear();
+    }
+  }
+
+  /// Monotonic process-local ticket number for [admissionTicket]. It joins the
+  /// acquisition of one admission lease with its `released`/`expired` record.
+  /// It is never an owner, lease, account or request identifier.
+  static int _admissionTicketSequence = 0;
+
+  static int nextAdmissionTicket() => ++_admissionTicketSequence;
+
+  @visibleForTesting
+  static void resetAdmissionTicketsForTest() => _admissionTicketSequence = 0;
+
+  /// One admission ticket lifecycle record (issue 100). Closed enums only: the
+  /// lease owner, pid/uuid, account and any free text never enter the record.
+  /// A sink failure is isolated from the acquisition/release control flow.
+  static void admissionTicket(
+    AdmissionTicketStage stage, {
+    required AdmissionLeaseKind leaseKind,
+    required AdmissionHolderKind holderKind,
+    int? ticket,
+    AdmissionTicketReason reason = AdmissionTicketReason.normal,
+  }) {
+    if (!enabled) return;
+    try {
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.admissionTicket.name,
+        'stage': stage.name,
+        'lease_kind': leaseKind.name,
+        'holder_kind': holderKind.name,
+        if (ticket != null && ticket >= 0) 'ticket': ticket,
+        'reason': reason.name,
+      };
+      _write(record);
+    } catch (_) {
+      // A diagnostic sink cannot change an admission ticket's lifetime.
     }
   }
 

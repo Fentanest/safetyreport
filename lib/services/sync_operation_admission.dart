@@ -297,15 +297,33 @@ class SyncOperationAdmission {
         .timeout(remaining, onTimeout: () => false);
   }
 
-  static Future<bool> _acquire(
+  static Future<({bool acquired, int? ticket})> _acquire(
     CommunityStore store,
     _SyncOwner owner, {
     required Stopwatch? handoff,
     required Future<void> Function(Transaction) pin,
+    required AdmissionHolderKind holderKind,
   }) async {
     String? missingPort;
     while (true) {
       final result = await store.transaction((tx) async {
+        // The previous row is read inside the same transaction that acquires
+        // the lease, so a dead/expired takeover is observed atomically with
+        // the acquisition and never needs another write transaction.
+        AdmissionTicketReason? takeover;
+        final prev = await store.leaseRow('personal_sync', tx);
+        if (prev != null) {
+          final prevOwner = prev['owner'];
+          if (prevOwner is String && prevOwner != owner.leaseId) {
+            final prevUntil = prev['until'];
+            if (store.isLeaseOwnerDead(prevOwner)) {
+              takeover = AdmissionTicketReason.deadOwner;
+            } else if (prevUntil is String &&
+                prevUntil.compareTo(isoUtc(DateTime.now())) <= 0) {
+              takeover = AdmissionTicketReason.expiredRow;
+            }
+          }
+        }
         if (await store.acquireLease(
           'personal_sync',
           owner.leaseId,
@@ -313,40 +331,124 @@ class SyncOperationAdmission {
           executor: tx,
         )) {
           await pin(tx);
-          return (acquired: true, shortOwner: null);
+          return (acquired: true, shortOwner: null, takeover: takeover);
         }
-        if (handoff == null) return (acquired: false, shortOwner: null);
+        if (handoff == null) {
+          return (acquired: false, shortOwner: null, takeover: null);
+        }
         final lease = (await store.leaseRow('personal_sync', tx))!;
         final blockedBy = lease['owner'] as String;
         return (
           acquired: false,
           shortOwner: blockedBy.endsWith('-sql') ? blockedBy : null,
+          takeover: null,
         );
       });
-      if (result.acquired) return true;
+      if (result.acquired) {
+        final ticket = RuntimeDiagnostics.nextAdmissionTicket();
+        if (result.takeover != null) {
+          RuntimeDiagnostics.admissionTicket(
+            AdmissionTicketStage.takeover,
+            leaseKind: AdmissionLeaseKind.personalSync,
+            holderKind: holderKind,
+            ticket: ticket,
+            reason: result.takeover!,
+          );
+        }
+        RuntimeDiagnostics.admissionTicket(
+          AdmissionTicketStage.acquired,
+          leaseKind: AdmissionLeaseKind.personalSync,
+          holderKind: holderKind,
+          ticket: ticket,
+        );
+        return (acquired: true, ticket: ticket);
+      }
       final shortOwner = result.shortOwner;
-      if (handoff == null || shortOwner == null) return false;
+      if (handoff == null || shortOwner == null) {
+        return (acquired: false, ticket: null);
+      }
       handoff.start();
       final remaining = _sqlHandoffLimit - handoff.elapsed;
-      if (remaining <= Duration.zero) return false;
+      if (remaining <= Duration.zero) return (acquired: false, ticket: null);
       final port = IsolateNameServer.lookupPortByName(
         _completionPort(shortOwner),
       );
       if (port == null) {
         // Release can commit between the SQL snapshot and the port lookup.
-        if (missingPort == shortOwner) return false;
+        if (missingPort == shortOwner) return (acquired: false, ticket: null);
         missingPort = shortOwner;
         continue;
       }
       final reply = ReceivePort();
-      final completed = await Future<void>.sync(
-        () => port.send((shortOwner, reply.sendPort)),
-      )
-          .then((_) => reply.first.timeout(remaining, onTimeout: () => false))
-          .whenComplete(reply.close);
-      if (completed != true) return false;
+      final completed =
+          await Future<void>.sync(() => port.send((shortOwner, reply.sendPort)))
+              .then(
+                (_) => reply.first.timeout(remaining, onTimeout: () => false),
+              )
+              .whenComplete(reply.close);
+      if (completed != true) return (acquired: false, ticket: null);
     }
   }
+
+  /// Release reason from the body's failure and the existing cancellation
+  /// flags. Observation only; the guard below never throws into the caller.
+  static AdmissionTicketReason _releaseReason(
+    Object? failure,
+    _SyncOwner owner,
+  ) {
+    var stopped = false;
+    try {
+      stopped = owner.stopRequested?.call() == true;
+    } catch (_) {
+      stopped = false;
+    }
+    if (failure != null) {
+      return stopped || owner.lost
+          ? AdmissionTicketReason.cancelled
+          : AdmissionTicketReason.exception;
+    }
+    return stopped
+        ? AdmissionTicketReason.cancelled
+        : AdmissionTicketReason.normal;
+  }
+
+  static void _recordRelease(
+    AdmissionHolderKind holderKind,
+    int? ticket, {
+    required bool renewLost,
+    required Object? failure,
+    required _SyncOwner owner,
+  }) {
+    if (ticket == null) return;
+    if (renewLost) {
+      RuntimeDiagnostics.admissionTicket(
+        AdmissionTicketStage.expired,
+        leaseKind: AdmissionLeaseKind.personalSync,
+        holderKind: holderKind,
+        ticket: ticket,
+        reason: AdmissionTicketReason.renewLost,
+      );
+      return;
+    }
+    RuntimeDiagnostics.admissionTicket(
+      AdmissionTicketStage.released,
+      leaseKind: AdmissionLeaseKind.personalSync,
+      holderKind: holderKind,
+      ticket: ticket,
+      reason: _releaseReason(failure, owner),
+    );
+  }
+
+  static void _refuse(
+    AdmissionLeaseKind leaseKind,
+    AdmissionHolderKind holderKind,
+    AdmissionTicketReason reason,
+  ) => RuntimeDiagnostics.admissionTicket(
+    AdmissionTicketStage.refused,
+    leaseKind: leaseKind,
+    holderKind: holderKind,
+    reason: reason,
+  );
 
   static Future<void> _release(CommunityStore store, _SyncOwner owner) =>
       store.releaseLease('personal_sync', owner.leaseId);
@@ -547,6 +649,13 @@ class SyncOperationAdmission {
         } catch (_) {
           // Diagnosis cannot change the refusal or its result.
         }
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          AdmissionHolderKind.accountChange,
+          sameZone
+              ? AdmissionTicketReason.busySameZone
+              : AdmissionTicketReason.busyActiveOwner,
+        );
         return busy;
       }
     }
@@ -557,6 +666,8 @@ class SyncOperationAdmission {
     AccountChangeGuard? guard;
     Object? failure;
     var acquired = false;
+    int? ticket;
+    var renewLost = false;
     try {
       await refreshScope();
       checkMemory();
@@ -566,10 +677,11 @@ class SyncOperationAdmission {
       // Acquire the token and pin its generation/context in one transaction.
       // Otherwise a cancellation between acquire and snapshot could be adopted.
       final opened = store;
-      acquired = await _acquire(
+      final acquisition = await _acquire(
         opened,
         owner,
         handoff: handoff,
+        holderKind: AdmissionHolderKind.accountChange,
         pin: (tx) async {
           checkMemory();
           owner.generation = await opened.meta('work_generation', tx) ?? '0';
@@ -579,7 +691,16 @@ class SyncOperationAdmission {
           checkMemory();
         },
       );
-      if (!acquired) return busy;
+      acquired = acquisition.acquired;
+      ticket = acquisition.ticket;
+      if (!acquired) {
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          AdmissionHolderKind.accountChange,
+          AdmissionTicketReason.busyLease,
+        );
+        return busy;
+      }
       var renewing = false;
       final ownedStore = store;
       heartbeat = Timer.periodic(heartbeatInterval, (_) async {
@@ -592,6 +713,7 @@ class SyncOperationAdmission {
             leaseDuration,
           )) {
             owner.lost = true;
+            renewLost = true;
           }
         } catch (_) {
           owner.lost = true;
@@ -618,6 +740,13 @@ class SyncOperationAdmission {
         if (failure == null) rethrow;
       } finally {
         if (identical(_owner, owner)) _owner = null;
+        _recordRelease(
+          AdmissionHolderKind.accountChange,
+          ticket,
+          renewLost: renewLost,
+          failure: failure,
+          owner: owner,
+        );
       }
     }
   }
@@ -688,6 +817,9 @@ class SyncOperationAdmission {
     }
 
     final handoff = personalOnly ? Stopwatch() : null;
+    final holderKind = personalOnly
+        ? AdmissionHolderKind.collector
+        : AdmissionHolderKind.sharedWork;
     while (_owner != null) {
       final holder = _owner!;
       if (identical(Zone.current[_ownerKey], holder)) {
@@ -695,8 +827,11 @@ class SyncOperationAdmission {
         return body();
       }
       if (handoff == null || !await _awaitLocalSql(holder, handoff)) {
-        reportBusy(
-          _ownerBusyFacts(holder, AdmissionRefusalSource.activeOwner),
+        reportBusy(_ownerBusyFacts(holder, AdmissionRefusalSource.activeOwner));
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          holderKind,
+          AdmissionTicketReason.busyActiveOwner,
         );
         return busy;
       }
@@ -713,17 +848,30 @@ class SyncOperationAdmission {
     Timer? heartbeat;
     var completionRegistered = false;
     var acquired = false;
+    int? ticket;
+    var renewLost = false;
+    Object? failure;
     try {
       store = await (openStore?.call() ?? CommunityStore.open());
       owner.store = store;
       if (!personalOnly &&
           await store.meta('access_explicit_denial_v1') != null) {
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          holderKind,
+          AdmissionTicketReason.communityBlocked,
+        );
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
       // D220: 소유권 보류는 공유 입장(run)만 거절한다. 개인 입장(runPersonal)은
       // 통과한다(수동·자동·전체 다시 불러오기 허용). 원 queue·ACK·receipt·로컬
       // 삭제/이관 없음, 운영자 해제 뒤 공유 재개는 그대로.
       if (!personalOnly && await _ownershipBlocked(store)) {
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          holderKind,
+          AdmissionTicketReason.ownershipBlocked,
+        );
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
       if (shortSql) {
@@ -736,19 +884,28 @@ class SyncOperationAdmission {
         }
       }
       final ownedStore = store;
-      acquired = await _acquire(
+      final acquisition = await _acquire(
         ownedStore,
         owner,
         handoff: handoff,
+        holderKind: holderKind,
         pin: (tx) async {
-          owner.generation = await ownedStore.meta('work_generation', tx) ?? '0';
+          owner.generation =
+              await ownedStore.meta('work_generation', tx) ?? '0';
           owner.accessRevision =
               await ownedStore.meta('access_denial_revision_v1', tx) ?? '0';
           owner.context = await ownedStore.activeContext(tx);
         },
       );
+      acquired = acquisition.acquired;
+      ticket = acquisition.ticket;
       if (!acquired) {
         reportBusy(await _leaseBusyFacts(ownedStore));
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          holderKind,
+          AdmissionTicketReason.busyLease,
+        );
         return busy;
       }
       heartbeat = Timer.periodic(const Duration(minutes: 1), (_) async {
@@ -759,12 +916,16 @@ class SyncOperationAdmission {
             leaseDuration,
           )) {
             owner.lost = true;
+            renewLost = true;
           }
         } catch (_) {
           owner.lost = true;
         }
       });
       return await runZoned(body, zoneValues: {_ownerKey: owner});
+    } catch (e) {
+      failure = e;
+      rethrow;
     } finally {
       heartbeat?.cancel();
       // 신규 SQL 참가를 먼저 봉쇄하고, 이미 등록된 짧은 SQL만 join한다.
@@ -783,11 +944,20 @@ class SyncOperationAdmission {
         if (identical(_owner, owner)) _owner = null;
         owner.done.complete();
         if (completionRegistered) {
-          IsolateNameServer.removePortNameMapping(_completionPort(owner.leaseId));
+          IsolateNameServer.removePortNameMapping(
+            _completionPort(owner.leaseId),
+          );
           for (final waiter in owner.completionWaiters) {
             waiter.send(true);
           }
         }
+        _recordRelease(
+          holderKind,
+          ticket,
+          renewLost: renewLost,
+          failure: failure,
+          owner: owner,
+        );
       }
     }
   }
@@ -834,6 +1004,15 @@ class SyncOperationAdmission {
               : AdmissionRefusalSource.activeOwner,
         ),
       );
+      // S4 normal writes stay silent (issue 100 E2): only refusals are logged
+      // so per-write log volume does not grow on production devices.
+      _refuse(
+        AdmissionLeaseKind.personalSync,
+        AdmissionHolderKind.shortIndependent,
+        sameZone
+            ? AdmissionTicketReason.busySameZone
+            : AdmissionTicketReason.busyActiveOwner,
+      );
       return busy;
     }
 
@@ -846,9 +1025,19 @@ class SyncOperationAdmission {
     SyncAdmissionBusyFacts? inTxBusyFacts;
     try {
       if (await store.meta('access_explicit_denial_v1') != null) {
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          AdmissionHolderKind.shortIndependent,
+          AdmissionTicketReason.communityBlocked,
+        );
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
       if (await _ownershipBlocked(store)) {
+        _refuse(
+          AdmissionLeaseKind.personalSync,
+          AdmissionHolderKind.shortIndependent,
+          AdmissionTicketReason.ownershipBlocked,
+        );
         throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
       }
       Future<void> onTxEnter(Transaction tx) async {
@@ -860,6 +1049,11 @@ class SyncOperationAdmission {
         )) {
           inTxBusyFacts = await _leaseBusyFactsInTx(store, tx);
           debugInTxBusyCount++;
+          _refuse(
+            AdmissionLeaseKind.personalSync,
+            AdmissionHolderKind.shortIndependent,
+            AdmissionTicketReason.busyLeaseInTx,
+          );
           throw const _ShortIndependentWriteBusy();
         }
         owner.generation = await store.meta('work_generation', tx) ?? '0';
