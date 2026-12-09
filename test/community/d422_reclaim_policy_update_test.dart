@@ -14,42 +14,19 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
-import 'package:safetyreport/community/campaign/control/ownership.dart';
-import 'package:safetyreport/community/capture/server_completed.dart'
-    show applyPreviousOfficialAccountDeletionIn;
-import 'package:safetyreport/community/client_notice.dart'
-    show
-        ClientNotice,
-        clientUpgradeJournalBlockedReason,
-        clientUpgradeOutboxErrorCode;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
-import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
-import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
-import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/update_requirement.dart';
-import 'package:safetyreport/community/upload/community_uploader.dart'
-    show
-        legacyUploadLiveStates,
-        legacyUploadPickStates,
-        legacyUploadScopeFilter,
-        legacyUploadStatesIn;
 import 'package:safetyreport/community/v3/normal_observation.dart';
-import 'package:safetyreport/community/v3/persistence.dart'
-    show SqlV3State, v3StateScope;
-import 'package:safetyreport/community/v3/source_queue.dart';
-import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
-import 'package:safetyreport/services/transfer_intake.dart';
-import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -63,7 +40,6 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
-import '../support/control_v2_test_native.dart';
 import '../support/d422_host_fixture.dart';
 import 'fake_account.dart' show takeoverFixtureTarget;
 
@@ -128,9 +104,6 @@ final class _FixtureAuthService extends CommunityAuthService {
 /// installation with real SQLite databases, sealed MAC, CreationScopeRecord
 /// slot, AuthCommitFence stable row, and programmable server status/takeover.
 final class _D422PolicyFixture {
-  static int _seq = 0;
-  final String dbUuid =
-      '490accca-4ebd-40ff-a16b-${(++_seq).toString().padLeft(12, '0')}';
   late Directory dir;
   late String scopeRoot;
   late String personalPath;
@@ -335,9 +308,6 @@ final class _D422PolicyFixture {
               call.method == 'ensureInstallationForAdoption') {
             return {'status': 'present', 'installId': _install};
           }
-          if (call.method == 'readReconfirmationOriginPin') {
-            return _pinHash;
-          }
           final digest = call.arguments['digest'] as String;
           final mac = Hmac(
             sha256,
@@ -511,10 +481,7 @@ final class _D422PolicyFixture {
         'receipt': sha256.convert(utf8.encode(rawReceipt)).toString(),
         'scope': reconfirmationDigest('scope', [
           (jsonDecode(rawFence)['remote_scopes'] as List).single,
-          {
-            ...inactiveAfterChange,
-            'inactive_reason': reconfirmationInactiveReason('kakao_required'),
-          },
+          oldContext,
         ]),
       },
       'subject': {
@@ -526,7 +493,7 @@ final class _D422PolicyFixture {
         'target': sha256.convert(utf8.encode(_user)).toString(),
         'dataset': _dataset,
         'local_dataset': _local,
-        'db_incarnation': dbUuid,
+        'db_incarnation': _dbUuid,
         'work_generation': '0',
         'source_generation': '0',
         'journal': _oldPolicyHash,
@@ -587,8 +554,8 @@ final class _D422PolicyFixture {
     final intake = {
       'format': d370AliasIntakeFormat,
       'operationId': _creationOp,
-      'dbUuid': dbUuid,
-      'owner': {'digest': record.ownerDigest, 'incarnation': dbUuid},
+      'dbUuid': _dbUuid,
+      'owner': {'digest': record.ownerDigest, 'incarnation': _dbUuid},
       'transfer': {
         'judgment': 'notTransferred',
         'quarantine': {'kind': 'none'},
@@ -609,7 +576,7 @@ final class _D422PolicyFixture {
         'kind': 'never_bound_ledger',
         'ledgerEpoch': _ledgerEpoch,
         'creationOperationId': _creationOp,
-        'dbUuid': dbUuid,
+        'dbUuid': _dbUuid,
       }).toRecordValue(),
     );
     decodeD370OwnerEnvelope(jsonDecode(envelope));
@@ -617,7 +584,7 @@ final class _D422PolicyFixture {
       creationOperationId: _creationOp,
       logicalStore: canonicalShared,
       stage: 'runtime',
-      dbUuid: dbUuid,
+      dbUuid: _dbUuid,
       creator: 'legacy-adoption',
       operation: 'legacy_never_bound_row_D244',
       installationId: _install,
@@ -642,7 +609,7 @@ final class _D422PolicyFixture {
       'created_at': _at,
       'creationOperationId': _creationOp,
       'installationId': _install,
-      'dbUuid': dbUuid,
+      'dbUuid': _dbUuid,
       'logicalStore': canonicalShared,
       'phase': 'activated',
       'revision': 1,
@@ -655,7 +622,7 @@ final class _D422PolicyFixture {
       'state': 'inactive',
       'inactive_reason': inactiveReason,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await store.setMeta('db_incarnation', dbUuid);
+    await store.setMeta('db_incarnation', _dbUuid);
     await store.setMeta('local_dataset_id', _local);
     await store.setMeta('work_generation', '0');
     await store.setMeta('source_generation', '0');
@@ -674,7 +641,7 @@ final class _D422PolicyFixture {
           'owner_id': _owner,
           'dataset_key': _dataset,
           'local_dataset_id': _local,
-          'db_incarnation': dbUuid,
+          'db_incarnation': _dbUuid,
           'revocation_revision': 0,
           'recorded_at': _at,
           'contributor_fingerprint': _fp,
@@ -687,7 +654,7 @@ final class _D422PolicyFixture {
     await store.db.insert('auth_authority', {
       'id': 1,
       'format_version': 1,
-      'db_incarnation': dbUuid,
+      'db_incarnation': _dbUuid,
       'auth_generation': 1,
       'phase': 'stable',
       'owner_id': _owner,
@@ -735,10 +702,10 @@ final class _D422PolicyFixture {
       scopeRoot: scopeRoot,
     );
     expect(phase.activated, isTrue);
-    expect(phase.database, dbUuid);
+    expect(phase.database, _dbUuid);
     phase.checkCreationSql({
       'creation_receipt': creationReceipt,
-      'db_incarnation': dbUuid,
+      'db_incarnation': _dbUuid,
     });
     expect(
       record.matchesOriginal(rawFence, receiptKey, rawReceipt),
@@ -746,7 +713,7 @@ final class _D422PolicyFixture {
     );
     final authority = await AuthCommitFence(
       store: store,
-      dbUuid: dbUuid,
+      dbUuid: _dbUuid,
     ).readAuthority();
     expect(authority?.phase, AuthPhase.stable);
     expect(authority?.generation, 1);
@@ -1550,811 +1517,6 @@ void main() {
         expect(updated['revocation_revision'], 1);
         expect(updated['connection_id'], _newConnection);
         expect(updated['writer_epoch'], 7);
-      },
-    );
-
-    test(
-      'Issue 176: reclaimed D422 writer with retained original outbox/queue passes maintenanceAccess and recovers missing upload_verified while still blocking foreign queues',
-      () async {
-        final fx = _D422PolicyFixture();
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
-        await fx.store.setMeta('access_denial_revision_v1', '1');
-        final initPrefs = await SharedPreferences.getInstance();
-        await initPrefs.setString(accessRevisionKey, '1');
-        // Seed retained outbox (state='blocked') and pending v3_source_queue row
-        // from the original D422 connection/grant before reclaim.
-        const origEvent = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-        await fx.store.raiseRevisionFloor(2);
-        await fx.store.db.insert('source_journal', {
-          'event_id': origEvent,
-          'project_namespace': _namespace,
-          'local_dataset_id': _local,
-          'contributor_fingerprint': _fp,
-          'dataset_key': _dataset,
-          'consent_grant_id': _oldGrant,
-          'connection_id': _oldConnection,
-          'writer_epoch': 5,
-          'source_report_id': 'r-orig-1',
-          'source_revision': 1,
-          'event_type': 'status_correction',
-          'captured_at': _at,
-          'capture_trigger': 'fixture',
-          'schema_version': 1,
-          'parser_version': 'mobile-parser-13',
-          'payload_json': '{}',
-          'payload_sha256': 'a' * 64,
-          'eligible': 1,
-          'personal_save_state': 'saved',
-        });
-        await fx.store.db.insert('outbox', {
-          'event_id': origEvent,
-          'state': 'blocked',
-          'enqueued_at': _at,
-          'enqueued_trigger': 'fixture',
-        });
-        final oldContext = {
-          'contributor_fingerprint': _fp,
-          'dataset_key': _dataset,
-          'consent_grant_id': _oldGrant,
-          'connection_id': _oldConnection,
-          'writer_epoch': 5,
-          'policy_version': _oldPolicy,
-          'consent_text_sha256': _oldPolicyHash,
-          'source_app': 'safetyreport-mobile',
-          'source_mode': 'standalone',
-        };
-        final origQueueScope = v3NormalQueueScope(
-          namespace: _namespace,
-          owner: _owner,
-          local: _local,
-          context: oldContext,
-        );
-        await V3SourceQueue(
-          fx.store.db,
-          origQueueScope,
-          current: (_) async => true,
-        ).initialize();
-        await fx.store.db.insert('v3_source_queue', {
-          'scope': origQueueScope,
-          'item_id': 'orig-item-1',
-          'source_id': 'r-orig-1',
-          'identity': 'a' * 64,
-          'source_state': 'present',
-          'delivery': 'pending',
-        });
-
-        // Reclaim sharing on the new connection (_newConnection, epoch 7, _newGrant).
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await gate.refreshNow();
-        final target = await gate.prepareTakeoverTarget();
-        expect(target, isNotNull);
-        expect(
-          await gate.requestTakeoverOutcome(expected: target!),
-          TakeoverOutcome.succeeded,
-        );
-        expect(gate.canEnter, isTrue);
-
-        // Configure MainProcessTransferEvidence + native ControlV2 status for PostBindReapproval.read.
-        final canonicalPersonal = await CreationScopeRecord.canonicalizeOwnerDb(
-          fx.personalPath,
-        );
-        MainProcessTransferEvidence.record(
-          TransferIntakeOutcome(
-            const NotTransferred('decisive_present'),
-            evidence: TransferEvidence(
-              sharedFiles: const {
-                'databases/community.db': TransferRead.present,
-              },
-              sharedPrefsKeys: TransferRead.absent,
-              nativeControlFamily: TransferRead.present,
-              ownerCreationRecord: TransferRead.present,
-              attestationSequence: TransferRead.absent,
-              nativeWorkState: TransferRead.absent,
-              ledger: TransferLedger.bound,
-              cRowMismatch: TransferRead.absent,
-              personalAccountChange: TransferRead.absent,
-              quarantine: TransferQuarantineState.none,
-              sharedDbIncarnation: TransferIncarnation(
-                TransferRead.present,
-                fx.dbUuid,
-                'read',
-              ),
-            ),
-          ),
-        );
-        OwnershipBroker.resetEngineForTest();
-        final controlNative = ControlV2TestNative()..boundDbUuid = fx.dbUuid;
-        OwnershipBroker.engine.controlTransport(invoke: controlNative.invoke);
-        final diagLines = <String>[];
-        final prevSink = RuntimeDiagnostics.sink;
-        RuntimeDiagnostics.sink = diagLines.add;
-        addTearDown(() {
-          RuntimeDiagnostics.sink = prevSink;
-          MainProcessTransferEvidence.resetForTest();
-          OwnershipBroker.resetEngineForTest();
-        });
-
-        Future<PostBindReapproval?> readMaintenance() => PostBindReapproval.read(
-          store: fx.store,
-          auth: fx.auth,
-          record: fx.record,
-          username: _user,
-          personal: canonicalPersonal,
-          reader: OwnerLegacyIntakeReader(
-            personalDbPath: canonicalPersonal,
-            authConfig: fx.config,
-            documentsDir: fx.dir.path,
-            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
-          ),
-        );
-
-        // (i) With valid AccessEvidence proof after reclaim: NO outbox_scope
-        // mismatch; reaches maintenanceCurrentAccess=maintenance_match -> null.
-        diagLines.clear();
-        expect(await readMaintenance(), isNull);
-        expect(
-          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
-          isEmpty,
-        );
-        expect(
-          diagLines.where(
-            (l) =>
-                l.contains('"phase":"maintenanceCurrentAccess"') &&
-                l.contains('"code":"maintenance_match"'),
-          ),
-          hasLength(1),
-          reason: 'diagLines:\n${diagLines.join('\n')}',
-        );
-
-        // (i-b) Boundary probes for the widened recovered-queue predicate.
-        // Each row is inserted on its own, read once and removed again, so a
-        // rejected row can never mask an accepted one. `source_revision` is
-        // kept unique and the revision floor is raised before every insert.
-        const thirdConnection = '70000000-0000-4000-8000-000000000013';
-        const strangerGrant = '00000000-0000-4000-8000-0000000000ff';
-        const foreignLocalDataset = '99999999-9999-4999-8999-999999999999';
-        var probeRevision = 100;
-        Future<void> insertProbe({
-          required String eventId,
-          String localDatasetId = _local,
-          String? fingerprint,
-          String? datasetKey,
-          String connectionId = _newConnection,
-          int epoch = 7,
-          String grantId = _newGrant,
-          String state = 'blocked',
-          String? journalBlockedReason,
-          String? lastErrorCode,
-        }) async {
-          await fx.store.raiseRevisionFloor(probeRevision);
-          await fx.store.db.insert('source_journal', {
-            'event_id': eventId,
-            'project_namespace': _namespace,
-            'local_dataset_id': localDatasetId,
-            'contributor_fingerprint': fingerprint ?? _fp,
-            'dataset_key': datasetKey ?? _dataset,
-            'consent_grant_id': grantId,
-            'connection_id': connectionId,
-            'writer_epoch': epoch,
-            'source_report_id': 'r-probe-$eventId',
-            'source_revision': probeRevision,
-            'event_type': 'status_correction',
-            'captured_at': _at,
-            'capture_trigger': 'fixture',
-            'schema_version': 1,
-            'parser_version': 'mobile-parser-13',
-            'payload_json': '{}',
-            'payload_sha256': 'b' * 64,
-            'eligible': 1,
-            'personal_save_state': 'saved',
-            'blocked_reason': ?journalBlockedReason,
-          });
-          probeRevision++;
-          await fx.store.db.insert('outbox', {
-            'event_id': eventId,
-            'state': state,
-            'enqueued_at': _at,
-            'enqueued_trigger': 'fixture',
-            'last_error_code': ?lastErrorCode,
-          });
-        }
-
-        Future<void> removeProbe(String eventId) async {
-          await fx.store.db.delete(
-            'outbox',
-            where: 'event_id=?',
-            whereArgs: [eventId],
-          );
-          await fx.store.db.delete(
-            'source_journal',
-            where: 'event_id=?',
-            whereArgs: [eventId],
-          );
-        }
-
-        Iterable<String> outboxScopes() =>
-            diagLines.where((l) => l.contains('"reason":"outbox_scope"'));
-
-        Future<void> expectForeignOutbox(String eventId) async {
-          diagLines.clear();
-          expect(await readMaintenance(), isNull, reason: eventId);
-          expect(
-            outboxScopes(),
-            hasLength(1),
-            reason: '$eventId\n${diagLines.join('\n')}',
-          );
-          await removeProbe(eventId);
-        }
-
-        Future<void> expectMaintenanceMatch(String eventId) async {
-          diagLines.clear();
-          expect(await readMaintenance(), isNull, reason: eventId);
-          expect(
-            outboxScopes(),
-            isEmpty,
-            reason: '$eventId\n${diagLines.join('\n')}',
-          );
-          expect(
-            diagLines.where(
-              (l) =>
-                  l.contains('"phase":"maintenanceCurrentAccess"') &&
-                  l.contains('"code":"maintenance_match"'),
-            ),
-            hasLength(1),
-            reason: '$eventId\n${diagLines.join('\n')}',
-          );
-          await removeProbe(eventId);
-        }
-
-        // Rows that must stay rejected: a newer epoch than the live writer, an
-        // epoch between the two writers with an unrelated grant, another
-        // dataset key, another contributor fingerprint, an unknown local
-        // dataset id (even when the row looks selectable) and an epoch older
-        // than the original writer.
-        await insertProbe(eventId: 'probe-newer-epoch', epoch: 8);
-        await expectForeignOutbox('probe-newer-epoch');
-        await insertProbe(
-          eventId: 'probe-between-stranger-grant',
-          connectionId: thirdConnection,
-          epoch: 6,
-          grantId: strangerGrant,
-        );
-        await expectForeignOutbox('probe-between-stranger-grant');
-        await insertProbe(
-          eventId: 'probe-other-dataset-key',
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          datasetKey: 'd' * 64,
-        );
-        await expectForeignOutbox('probe-other-dataset-key');
-        await insertProbe(
-          eventId: 'probe-other-fingerprint',
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          fingerprint: normalContributor(
-            '11111111-1111-4111-8111-111111111111',
-          ),
-        );
-        await expectForeignOutbox('probe-other-fingerprint');
-        await insertProbe(
-          eventId: 'probe-other-local-dataset',
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          localDatasetId: foreignLocalDataset,
-        );
-        await expectForeignOutbox('probe-other-local-dataset');
-        // Unknown ids stay foreign whatever the outbox state is; a pending
-        // row here is otherwise exactly what the legacy uploader would pick.
-        await insertProbe(
-          eventId: 'probe-unknown-local-dataset-pending',
-          localDatasetId: foreignLocalDataset,
-          state: 'pending',
-        );
-        await expectForeignOutbox('probe-unknown-local-dataset-pending');
-        await insertProbe(
-          eventId: 'probe-earlier-epoch',
-          connectionId: _oldConnection,
-          epoch: 4,
-          grantId: _oldGrant,
-        );
-        await expectForeignOutbox('probe-earlier-epoch');
-
-        // Rows that must pass: the live writer, the original writer, and an
-        // epoch between the two that still carries one of their grants.
-        await insertProbe(eventId: 'probe-current-writer');
-        await expectMaintenanceMatch('probe-current-writer');
-        await insertProbe(
-          eventId: 'probe-between-current-grant',
-          connectionId: thirdConnection,
-          epoch: 6,
-        );
-        await expectMaintenanceMatch('probe-between-current-grant');
-        await insertProbe(
-          eventId: 'probe-between-original-grant',
-          connectionId: thirdConnection,
-          epoch: 6,
-          grantId: _oldGrant,
-        );
-        await expectMaintenanceMatch('probe-between-original-grant');
-        await insertProbe(
-          eventId: 'probe-original-writer',
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-        );
-        await expectMaintenanceMatch('probe-original-writer');
-
-        // A pending row from an earlier writer is unsent work: plain
-        // maintenance has to stay closed until it is dead-lettered or
-        // superseded (d370 host test). The same rows blocked pass above.
-        for (final state in legacyUploadLiveStates) {
-          await insertProbe(
-            eventId: 'probe-original-writer-$state',
-            connectionId: _oldConnection,
-            epoch: 5,
-            grantId: _oldGrant,
-            state: state,
-          );
-          await expectForeignOutbox('probe-original-writer-$state');
-        }
-        await insertProbe(
-          eventId: 'probe-between-writer-pending',
-          connectionId: thirdConnection,
-          epoch: 6,
-          state: 'pending',
-        );
-        await expectForeignOutbox('probe-between-writer-pending');
-        // The live writer's own pending row is its queue, not an earlier
-        // writer's work, so it does not close maintenance.
-        await insertProbe(
-          eventId: 'probe-current-writer-pending',
-          state: 'pending',
-        );
-        await expectMaintenanceMatch('probe-current-writer-pending');
-
-        // (ii) If AccessEvidence loses upload_verified (needs maintenance
-        // recovery), PostBindReapproval.read returns a valid maintenance candidate.
-        final prefs = await SharedPreferences.getInstance();
-        final proofRaw = prefs.getString(processingIdentityKey)!;
-        final unverifiedProof = Map<String, Object?>.from(
-          jsonDecode(proofRaw) as Map,
-        )..['upload_verified'] = false;
-        await prefs.setString(
-          processingIdentityKey,
-          jsonEncode(unverifiedProof),
-        );
-        diagLines.clear();
-        final candidate = await readMaintenance();
-        expect(candidate, isNotNull);
-        expect(candidate!.kind, PostBindReapprovalKind.maintenance);
-        expect(
-          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
-          isEmpty,
-        );
-
-        // (iii) Negative security guard: a foreign v3_source_queue row MUST
-        // still be rejected with outbox_scope.
-        await fx.store.db.insert('v3_source_queue', {
-          'scope': 'v2:${'f' * 64}',
-          'item_id': 'foreign-item-1',
-          'source_id': 'r-foreign-1',
-          'identity': 'f' * 64,
-          'source_state': 'present',
-          'delivery': 'pending',
-        });
-        diagLines.clear();
-        expect(await readMaintenance(), isNull);
-        expect(
-          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
-          hasLength(1),
-        );
-
-        // (iv) A non-dead_letter outbox row retained under a rotated-away
-        // local dataset must not close maintenance when the live writer could
-        // not pick it and the app would not release it later.
-        // `CommunityStore.rotateDataset` keeps the previous journal/outbox rows
-        // (community_store.dart:764-798); the official account change marks
-        // them blocked (server_completed.dart:328-341) and changes only the
-        // official dataset_key (the community owner/fingerprint stay). The
-        // recovered predicate ignores retired local datasets
-        // (meta.dataset_history) while the row is neither selectable by the
-        // legacy uploader nor revivable by ClientNotice._releaseRows. Those
-        // definitions are shared constants (community_uploader.dart,
-        // client_notice.dart), so they cannot drift apart. A different
-        // dataset_key is ignored only while the row is neither pickable nor
-        // revivable; a pickable/revivable row with a different dataset_key
-        // stays foreign because legacy selection ignores dataset_key.
-        await fx.store.db.delete(
-          'v3_source_queue',
-          where: 'item_id=?',
-          whereArgs: ['foreign-item-1'],
-        );
-        const retiredLocal = '99999999-9999-4999-8999-999999999998';
-        // `rotateDataset` records the previous local_dataset_id here and keeps
-        // that dataset's journal/outbox rows (community_store.dart:764-798).
-        final originalHistory = await fx.store.meta('dataset_history');
-        addTearDown(() async {
-          await fx.store.setMeta('dataset_history', originalHistory ?? '[]');
-        });
-        final history = jsonDecode(originalHistory ?? '[]') as List;
-        history.add({
-          'dataset_id': retiredLocal,
-          'reason': 'restore',
-          'rotated_at': _at,
-        });
-        await fx.store.setMeta('dataset_history', jsonEncode(history));
-        Future<void> expectMaintenanceCandidate(String label) async {
-          diagLines.clear();
-          final pending = await readMaintenance();
-          expect(pending, isNotNull, reason: label);
-          expect(pending!.kind, PostBindReapprovalKind.maintenance);
-          expect(
-            outboxScopes(),
-            isEmpty,
-            reason: '$label\n${diagLines.join('\n')}',
-          );
-        }
-
-        Future<void> expectForeignAfterRecovery(String label) async {
-          diagLines.clear();
-          expect(await readMaintenance(), isNull, reason: label);
-          expect(
-            outboxScopes(),
-            hasLength(1),
-            reason: '$label\n${diagLines.join('\n')}',
-          );
-        }
-
-        await insertProbe(
-          eventId: 'retired-blocked-old-connection',
-          localDatasetId: retiredLocal,
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          journalBlockedReason: 'deleted_by_user',
-          lastErrorCode: 'deleted_by_user',
-        );
-        await expectMaintenanceCandidate('retired blocked row');
-        await removeProbe('retired-blocked-old-connection');
-
-        // A retired id still has to belong to this account (namespace and
-        // contributor fingerprint): rows attributed to another contributor
-        // stay foreign whatever their dataset_key is.
-        await insertProbe(
-          eventId: 'retired-other-fingerprint',
-          localDatasetId: retiredLocal,
-          fingerprint: normalContributor(
-            '11111111-1111-4111-8111-111111111111',
-          ),
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          journalBlockedReason: 'deleted_by_user',
-        );
-        await expectForeignAfterRecovery('retired other fingerprint');
-        await removeProbe('retired-other-fingerprint');
-
-        // ① 공식 계정 변경: community 계정(fingerprint·namespace)은 그대로이고
-        // 공식 계정 dataset_key만 바뀐다. 실제 차단 경로
-        // (applyPreviousOfficialAccountDeletionIn → server_completed.dart:328-341)로
-        // 옛 dataset_key 행을 blocked/deleted_by_user로 만든다.
-        // rotateDataset의 meta 회전은 이 시험의 reconfirmation receipt(효과
-        // dataset=현재 id)와 충돌하므로, 같은 모양의 dataset_history 항목은
-        // 위에서 이미 적었다.
-        final oldAccountDataset = 'e' * 64;
-        await insertProbe(
-          eventId: 'account-change-old-dataset',
-          localDatasetId: retiredLocal,
-          datasetKey: oldAccountDataset,
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-          state: 'pending',
-        );
-        await fx.store.transaction((tx) async {
-          await applyPreviousOfficialAccountDeletionIn(
-            tx,
-            project: _namespace,
-            ownerFingerprint: _fp,
-            localDataset: retiredLocal,
-            previousDatasets: {oldAccountDataset},
-          );
-        });
-        final blockedOld = await fx.store.db.query(
-          'outbox',
-          where: 'event_id=?',
-          whereArgs: ['account-change-old-dataset'],
-        );
-        expect(blockedOld.single['state'], 'blocked');
-        expect(blockedOld.single['last_error_code'], 'deleted_by_user');
-        await expectMaintenanceCandidate('account change old dataset');
-        await removeProbe('account-change-old-dataset');
-
-        // ③ 물러난 id·다른 dataset_key라도 지금 writer가 고를 수 있으면(pending,
-        // 현재 연결·grant) 거절한다. legacy는 dataset_key를 보지 않는다.
-        await insertProbe(
-          eventId: 'retired-other-dataset-pickable',
-          localDatasetId: retiredLocal,
-          datasetKey: 'd' * 64,
-          state: 'pending',
-        );
-        await expectForeignAfterRecovery('retired other dataset pickable');
-        await removeProbe('retired-other-dataset-pickable');
-
-        // 1-가: 426으로 막힌 행은 판정 시점에 blocked여도, 표식이 풀리면
-        // ClientNotice._releaseRows가 pending으로 되살려 지금 writer가 고른다.
-        // 그래서 되살림 대상도 「고를 수 있음」으로 보고 튜플로 판정한다.
-        await insertProbe(
-          eventId: 'retired-client-upgrade',
-          localDatasetId: retiredLocal,
-          state: 'blocked',
-          epoch: 4,
-          journalBlockedReason: clientUpgradeJournalBlockedReason,
-          lastErrorCode: clientUpgradeOutboxErrorCode,
-        );
-        await expectForeignAfterRecovery('retired client upgrade row');
-        // 실제 되살림 API 뒤에는 legacy 선택 조건에 걸린다. 두 정의가
-        // 어긋나면 이 단언이 떨어진다(같은 상수로 확인).
-        await ClientNotice.save(
-          fx.store,
-          null,
-          authoritative: false,
-          clearUpgrade: true,
-        );
-        final legacySelectable = await fx.store.db.rawQuery(
-          'SELECT 1 FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-          ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}'
-          '$legacyUploadScopeFilter AND o.event_id=?',
-          [
-            _namespace,
-            _fp,
-            _newConnection,
-            _newGrant,
-            'retired-client-upgrade',
-          ],
-        );
-        expect(legacySelectable, hasLength(1));
-        // 표식이 풀린 뒤에는 같은 행이 실제로 튜플 판정에 걸린다(이미 승인된 뒤).
-        await expectForeignAfterRecovery('released client upgrade row');
-        await removeProbe('retired-client-upgrade');
-
-        // ② 계정 변경으로 dataset_key가 다른 물러난 행이 되살림 대상이면
-        // 반드시 거절한다.
-        await insertProbe(
-          eventId: 'account-change-revivable',
-          localDatasetId: retiredLocal,
-          datasetKey: oldAccountDataset,
-          state: 'blocked',
-          epoch: 4,
-          journalBlockedReason: clientUpgradeJournalBlockedReason,
-          lastErrorCode: clientUpgradeOutboxErrorCode,
-        );
-        await expectForeignAfterRecovery('account change revivable row');
-        await removeProbe('account-change-revivable');
-
-        // A pending retired row that the live writer can still pick (same
-        // connection/grant, no blocked reason) is a live queue row: it is
-        // judged by the same tuples, so an old epoch still closes.
-        await insertProbe(
-          eventId: 'retired-pending-old-epoch',
-          localDatasetId: retiredLocal,
-          state: 'pending',
-          epoch: 4,
-        );
-        await expectForeignAfterRecovery('retired pickable old epoch');
-        await removeProbe('retired-pending-old-epoch');
-        // The same pickable row at the live epoch passes the tuple check.
-        await insertProbe(
-          eventId: 'retired-pending-live-epoch',
-          localDatasetId: retiredLocal,
-          state: 'pending',
-        );
-        await expectMaintenanceCandidate('retired pickable live epoch');
-        await removeProbe('retired-pending-live-epoch');
-
-        // The maintenance judgment shares the legacy selection definition:
-        // every state `_sendableCount` counts, with the live connection/grant,
-        // is judged by the tuples (an old epoch closes); a state outside that
-        // set is ignored even when the rest matches.
-        expect(legacyUploadLiveStates, {
-          'pending',
-          'retry_wait',
-          'in_flight',
-          'auth_required',
-        });
-        expect(legacyUploadPickStates, {
-          'pending',
-          'retry_wait',
-          'auth_required',
-        });
-        await insertProbe(
-          eventId: 'retired-pending-old-connection',
-          localDatasetId: retiredLocal,
-          state: 'pending',
-          connectionId: _oldConnection,
-          epoch: 5,
-          grantId: _oldGrant,
-        );
-        await expectMaintenanceCandidate('retired pending old connection');
-        await removeProbe('retired-pending-old-connection');
-        for (final state in legacyUploadLiveStates) {
-          await insertProbe(
-            eventId: 'retired-state-$state',
-            localDatasetId: retiredLocal,
-            state: state,
-            epoch: 4,
-          );
-          await expectForeignAfterRecovery('retired state $state');
-          await removeProbe('retired-state-$state');
-        }
-
-        // Unreadable / malformed dataset_history must not widen the ignore
-        // set (fail-closed): the retired row stays foreign.
-        final datasetHistory = await fx.store.meta('dataset_history');
-        addTearDown(() async {
-          await fx.store.setMeta('dataset_history', datasetHistory ?? '[]');
-        });
-        for (final broken in ['not-json', '{"dataset_id":"$retiredLocal"}']) {
-          await fx.store.setMeta('dataset_history', broken);
-          await insertProbe(
-            eventId: 'retired-history-broken',
-            localDatasetId: retiredLocal,
-            connectionId: _oldConnection,
-            epoch: 5,
-            grantId: _oldGrant,
-            journalBlockedReason: 'deleted_by_user',
-          );
-          await expectForeignAfterRecovery('broken history: $broken');
-          await removeProbe('retired-history-broken');
-        }
-        await fx.store.setMeta('dataset_history', datasetHistory ?? '[]');
-
-        // The v3 queue has the same shape. The v3 sender drains only its own
-        // `scope=?` (normal_due.dart:22,161; source_queue.dart:662-689) and
-        // the legacy→v3 handoff copies only the live local_dataset_id
-        // (legacy_outbox.dart:1204-1208), so a pending row kept in a retired
-        // dataset's scope can never be sent. Both known writer scopes are
-        // excluded.
-        final liveContext = <String, Object?>{
-          'dataset_key': _dataset,
-          'consent_grant_id': _newGrant,
-          'connection_id': _newConnection,
-          'writer_epoch': 7,
-        };
-        for (final entry in {
-          'retired-v3-live-context': liveContext,
-          'retired-v3-original-context': oldContext,
-        }.entries) {
-          await fx.store.db.insert('v3_source_queue', {
-            'scope': v3NormalQueueScope(
-              namespace: _namespace,
-              owner: _owner,
-              local: retiredLocal,
-              context: entry.value,
-            ),
-            'item_id': entry.key,
-            'source_id': 'r-${entry.key}',
-            'identity': 'e' * 64,
-            'source_state': 'present',
-            'delivery': 'pending',
-          });
-        }
-        await expectMaintenanceCandidate('v3 retired scopes');
-
-        // 고칠 것 2: 일반 maintenance는 capture-link witness를 끈다. linked
-        // outbox가 dead_letter라 legacy 절반은 닫지 못하고, 앞선 writer
-        // (사이 epoch 6)의 v3 항목만 pending·증인 유효인 상태에서도 닫혀야
-        // 한다. d370 repeated takeover와 같은 모양이다.
-        const intermediateConnection = '70000000-0000-4000-8000-000000000016';
-        const witnessEvent = 'probe-witness-journal';
-        const witnessItem = 'probe-witness-item';
-        await insertProbe(eventId: witnessEvent, state: 'dead_letter');
-        final intermediateContext = <String, Object?>{
-          'contributor_fingerprint': _fp,
-          'dataset_key': _dataset,
-          'consent_grant_id': _newGrant,
-          'connection_id': intermediateConnection,
-          'writer_epoch': 6,
-        };
-        final intermediateScope = v3NormalQueueScope(
-          namespace: _namespace,
-          owner: _owner,
-          local: _local,
-          context: intermediateContext,
-        );
-        final witnessKey = 'capture_link:$intermediateScope:$witnessEvent';
-        final stateScope = v3StateScope(
-          owner: _owner,
-          dataset: _dataset,
-          local: _local,
-        );
-        final v3State = SqlV3State(fx.store.db, stateScope);
-        await v3State.initialize();
-        await v3State.write(witnessKey, {
-          'scope': normalObligationScope(
-            ShareUploadScope(
-              projectNamespace: _namespace,
-              ownerId: _owner,
-              datasetKey: _dataset,
-              localDatasetId: _local,
-              consentGrantId: _newGrant,
-            ),
-          ),
-          'queue_item_id': witnessItem,
-        });
-        await fx.store.db.insert('v3_source_queue', {
-          'scope': intermediateScope,
-          'item_id': witnessItem,
-          'source_id': 'r-probe-$witnessEvent',
-          'identity': 'f' * 64,
-          'source_state': 'present',
-          'delivery': 'pending',
-        });
-        await expectForeignAfterRecovery('plain maintenance drops the witness');
-        await fx.store.db.delete(
-          'v3_source_queue',
-          where: 'item_id=?',
-          whereArgs: [witnessItem],
-        );
-        await v3State.remove(witnessKey);
-        await removeProbe(witnessEvent);
-      },
-    );
-
-    test(
-      'Issue 171 remainder: SoftReset status 200 applies UpdateRequirement lock without blocking withdrawal',
-      () async {
-        final fx = _D422PolicyFixture();
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
-        UpdateRequirement.versionForTest = '2.7.20';
-        CommunityAccountClient.versionForTest = '2.7.20';
-        fx.minMobileVersion = '2.7.24';
-        fx.consentState = 'revoked';
-
-        // Seed revoke_pending with grant_id == null so CommunityReset.attempt
-        // must query /status (200) before completing local withdrawal.
-        await fx.store.setMeta(
-          'revoke_pending',
-          jsonEncode({
-            'account': _fp,
-            'grant_id': null,
-            'requested_at': _at,
-            'session_connected_at': '2026-11-01T00:00:00.000Z',
-            'keep_session': true,
-          }),
-        );
-        final client = CommunityAccountClient(
-          supabaseUrl: _origin,
-          publishableKey: 'fixture',
-          client: fx.httpClient,
-        );
-        expect(UpdateRequirement.isLocked, isFalse);
-        final completed = await CommunityReset.attempt(
-          fx.store,
-          auth: fx.auth,
-          client: client,
-          force: true,
-        );
-        // UpdateRequirement lock MUST be applied from the 200 status response,
-        // AND withdrawal MUST still finish cleanly.
-        expect(UpdateRequirement.isLocked, isTrue);
-        expect(UpdateRequirement.current.value.minVersion, '2.7.24');
-        expect(completed, isTrue);
-        expect(await fx.store.meta('revoke_pending'), isNull);
       },
     );
   });

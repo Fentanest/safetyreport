@@ -34,11 +34,6 @@ import '../ownership/admission.dart';
 import '../sharing/sharing_status.dart';
 import '../update_requirement.dart';
 import '../upload/share_upload_service.dart' show ShareUploadScope;
-import '../upload/community_uploader.dart'
-    show
-        legacyUploadLiveStates,
-        legacyUploadScopePredicate,
-        legacyUploadStatesIn;
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart' show v3StateScope;
 import '../v3/source_queue.dart';
@@ -1297,10 +1292,6 @@ final class _ReapprovalSql {
               owner,
               context,
               meta[reconfirmationFenceKey]!,
-              retiredLocalDatasets: _retiredLocalDatasets(
-                await store.meta('dataset_history', tx),
-                meta['local_dataset_id'],
-              ),
               officialSave: officialSave,
               recoveringCloud: recoveringCloud,
             ),
@@ -1310,57 +1301,12 @@ final class _ReapprovalSql {
     return transaction == null ? store.transaction(read) : read(transaction);
   }
 
-  /// `meta.dataset_history` 에 기록된, 지금은 쓰지 않는 local_dataset_id.
-  /// 회전(`CommunityStore.rotateDataset`)이 이전 id 를 여기에 남긴다.
-  /// 읽을 수 없거나 형식이 틀리면 빈 집합을 돌려준다 — 물러난 행을 넓게
-  /// 받아 주지 않고 지금처럼 거절하는 쪽(fail-closed)으로 둔다.
-  static Set<String> _retiredLocalDatasets(String? raw, String? current) {
-    if (raw == null) return const <String>{};
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! List) return const <String>{};
-      final ids = <String>{};
-      for (final row in decoded) {
-        if (row is! Map) return const <String>{};
-        final id = row['dataset_id'];
-        if (id == null) continue;
-        if (id is! String) return const <String>{};
-        if (id.isNotEmpty && id != current) ids.add(id);
-      }
-      return ids;
-    } catch (_) {
-      return const <String>{};
-    }
-  }
-
-  /// 회전으로 물러난 local_dataset_id 의 v3 대기 scope. v3 sender 는 자기
-  /// scope(`scope=?`)만 drain 하므로 이 scope 의 pending 행은 보낼 수 없다.
-  /// 계산이 실패하면 그 scope 는 빼지 않는다(fail-closed).
-  static String? _retiredQueueScope(
-    String namespace,
-    String owner,
-    String local,
-    Map<String, Object?> context,
-  ) {
-    try {
-      return v3NormalQueueScope(
-        namespace: namespace,
-        owner: owner,
-        local: local,
-        context: context,
-      );
-    } catch (_) {
-      return null;
-    }
-  }
-
   static Future<bool> _samePendingQueue(
     Transaction tx,
     String? local,
     String owner,
     Map<String, Object?> context,
     String rawFence, {
-    required Set<String> retiredLocalDatasets,
     required bool officialSave,
     required bool recoveringCloud,
   }) async {
@@ -1379,95 +1325,48 @@ final class _ReapprovalSql {
     final namespace = remote['namespace'] as String;
     final original = (remote['context'] as Map).cast<String, Object?>();
     final originalEpoch = original['writer_epoch'];
-    // Maintenance (including officialSave and cloudRecovery) can run on a
-    // reclaimed/later writer whose older takeover queues are retained verbatim.
-    final recovered = original['connection_id'] != context['connection_id'];
+    final recovered =
+        (officialSave || recoveringCloud) &&
+        original['connection_id'] != context['connection_id'];
     if (recovered &&
         (remote['owner'] != owner ||
             original['contributor_fingerprint'] != fingerprint ||
             original['dataset_key'] != context['dataset_key'] ||
             original['connection_id'] is! String ||
             originalEpoch is! int ||
-            (!officialSave && originalEpoch >= epoch) ||
+            (recoveringCloud && originalEpoch >= epoch) ||
             original['consent_grant_id'] is! String)) {
       return false;
     }
-    // A plain maintenance candidate must not appear while an earlier writer
-    // still has unsent queue work. Cloud recovery / official save keep those
-    // rows on purpose, but in plain maintenance an earlier writer's
-    // pending/retry/in-flight row has to be dead-lettered or superseded first
-    // (d370 host test). Blocked rows are the design-retained leftovers that
-    // issue 176 tolerates.
-    final plainMaintenance = !officialSave && !recoveringCloud;
-    const currentWriter =
-        '(j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)';
-    const earlierWriters = '''
-      (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-      OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
-        AND typeof(j.writer_epoch)='integer'
-        AND j.writer_epoch>? AND j.writer_epoch<?
-        AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))''';
-    final earlier = plainMaintenance
-        ? '''(o.state NOT IN ${legacyUploadStatesIn(legacyUploadLiveStates)}
-            AND ($earlierWriters))'''
-        : '($earlierWriters)';
-    final triple = '($currentWriter OR $earlier)';
-    final tripleArgs = <Object?>[
-      context['connection_id'],
-      context['writer_epoch'],
-      context['consent_grant_id'],
-      original['connection_id'],
-      original['writer_epoch'],
-      original['consent_grant_id'],
-      original['writer_epoch'],
-      context['writer_epoch'],
-      context['consent_grant_id'],
-      original['consent_grant_id'],
-    ];
     final foreign = recovered
         ? await tx.rawQuery(
             '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
                WHERE o.state!='dead_letter' AND
-               (j.event_id IS NULL OR NOT (
-                 (j.local_dataset_id IS ?
-                   AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
-                   AND j.dataset_key IS ? AND ($triple))
-                 ${retiredLocalDatasets.isEmpty ? '' : '''OR (
-                   j.local_dataset_id IS NOT NULL
-                   AND j.local_dataset_id IN (${List.filled(retiredLocalDatasets.length, '?').join(',')})
-                   AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
-                   AND (
-                     NOT (
-                       (o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}
-                         OR (o.state IN $clientUpgradeRevivableOutboxStatesIn
-                           AND o.last_error_code IS ?))
-                       AND $legacyUploadScopePredicate
-                       AND (j.blocked_reason IS NULL OR j.blocked_reason=''
-                         OR j.blocked_reason IS ?)
-                     )
-                     OR (j.dataset_key IS ? AND ($triple))
-                   )
-                 )'''}
-               )) LIMIT 1''',
+               (j.event_id IS NULL OR NOT (j.local_dataset_id IS ?
+                 AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
+                 AND j.dataset_key IS ? AND (
+                   (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+                   OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
+                   OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
+                     AND typeof(j.writer_epoch)='integer'
+                     AND j.writer_epoch>? AND j.writer_epoch<?
+                     AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))
+                 ))) LIMIT 1''',
             [
               local,
               namespace,
               fingerprint,
               context['dataset_key'],
-              ...tripleArgs,
-              if (retiredLocalDatasets.isNotEmpty) ...[
-                ...retiredLocalDatasets,
-                namespace,
-                fingerprint,
-                clientUpgradeOutboxErrorCode,
-                namespace,
-                fingerprint,
-                context['connection_id'],
-                context['consent_grant_id'],
-                clientUpgradeJournalBlockedReason,
-                context['dataset_key'],
-                ...tripleArgs,
-              ],
+              context['connection_id'],
+              context['writer_epoch'],
+              context['consent_grant_id'],
+              original['connection_id'],
+              original['writer_epoch'],
+              original['consent_grant_id'],
+              original['writer_epoch'],
+              context['writer_epoch'],
+              context['consent_grant_id'],
+              original['consent_grant_id'],
             ],
           )
         : await tx.rawQuery(
@@ -1510,28 +1409,10 @@ final class _ReapprovalSql {
       local: local,
       context: original,
     );
-    // The v3 sender drains only its own scope (`scope=?`), and the legacy→v3
-    // handoff copies only rows whose local_dataset_id is the live one, so a
-    // pending row kept in a rotated-away dataset's scope can never be sent.
-    // Those scopes are excluded from the mismatch, using the two writers the
-    // maintenance check knows (live and original context).
-    // Plain maintenance leaves out the capture-link witness: a foreign-scope
-    // pending v3 row from an intermediate writer is unsent work and has to be
-    // superseded before maintenance (d370 host test). Cloud recovery / official
-    // save keep the witness because they are recovering those retained queues.
-    final scopes = <String>[expected, originalScope];
-    for (final retired in retiredLocalDatasets) {
-      for (final scope in [
-        _retiredQueueScope(namespace, owner, retired, context),
-        _retiredQueueScope(namespace, owner, retired, original),
-      ]) {
-        if (scope != null && !scopes.contains(scope)) scopes.add(scope);
-      }
-    }
+    final scopes = [expected, originalScope];
     final hasLinks = (await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
     )).isNotEmpty;
-    final useWitness = hasLinks && !plainMaintenance;
     final grant = context['consent_grant_id'] as String;
     final dataset = context['dataset_key'] as String;
     // A previous takeover is eligible only for its original durable queue item.
@@ -1552,7 +1433,7 @@ final class _ReapprovalSql {
       )''';
     final args = [
       ...scopes,
-      if (useWitness) ...[
+      if (hasLinks) ...[
         v3StateScope(owner: owner, dataset: dataset, local: local),
         namespace,
         local,
@@ -1570,8 +1451,8 @@ final class _ReapprovalSql {
     ];
     return (await tx.rawQuery(
       "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
-      "AND q.scope NOT IN (${List.filled(scopes.length, '?').join(',')}) "
-      "${useWitness ? witness : ''} LIMIT 1",
+      "AND q.scope NOT IN (?, ?) "
+      "${hasLinks ? witness : ''} LIMIT 1",
       args,
     )).isEmpty;
   }

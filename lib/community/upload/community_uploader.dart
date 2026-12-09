@@ -153,44 +153,9 @@ final String receiptGlob = [
   4,
   12,
 ].map((n) => '[0-9a-f]' * n).join('-');
-
-/// legacy 업로더가 지금 writer 의 대기 행을 고를 때 보는 귀속 조건.
-/// `_frontRows`·`_sendableCount` 와 유지보수 대기열 판정이 이 조각을 함께 쓴다.
-/// local_dataset_id 는 일부러 보지 않는다(P2-B option (a)): 회전해도 같은
-/// dataset 이면 계속 전송 대상이다. 그래서 회전으로 물러난 local_dataset_id
-/// 행이라도 이 조건을 만족하면 아직 보낼 수 있는 행이다.
-const String legacyUploadScopePredicate =
-    'j.project_namespace IS ? AND j.contributor_fingerprint IS ?'
-    ' AND j.connection_id IS ? AND j.consent_grant_id IS ?';
-
-/// 귀속 조건 위에, 지금 고르려면 막힌 이유가 없어야 한다.
-const String legacyUploadBlockedReasonClear =
-    " AND (j.blocked_reason IS NULL OR j.blocked_reason='')";
-
-const String legacyUploadScopeFilter =
-    ' AND $legacyUploadScopePredicate$legacyUploadBlockedReasonClear';
-
-/// `_frontRows` 가 이번 실행에서 고르는 outbox state.
-const Set<String> legacyUploadPickStates = {
-  'pending',
-  'retry_wait',
-  'auth_required',
-};
-
-/// `_sendableCount`·`_frontRows` 하위 질의가 대기·전송 중으로 세는 outbox state.
-/// 전송 중인 `in_flight`(죽은 실행이면 다음 실행이 `retry_wait`로 되돌린다)까지 포함한다.
-const Set<String> legacyUploadLiveStates = {
-  'pending',
-  'retry_wait',
-  'in_flight',
-  'auth_required',
-};
-
-/// [states] 를 SQLite `IN (...)` 목록으로 만든다.
-String legacyUploadStatesIn(Set<String> states) =>
-    '(${states.map((s) => "'$s'").join(',')})';
-
-const String _ctxFilter = legacyUploadScopeFilter;
+const String _ctxFilter =
+    ' AND j.project_namespace IS ? AND j.contributor_fingerprint IS ? AND j.connection_id IS ?'
+    " AND j.consent_grant_id IS ? AND (j.blocked_reason IS NULL OR j.blocked_reason='')";
 
 /// 실행 결과. [result] 는 UC-1 결과 코드(sent·partial·no_pending·not_due·cooldown·busy_other_run·needs_auth·
 /// needs_consent·blocked_gate·writer_superseded·ownership_blocked·failed·more_pending).
@@ -3147,10 +3112,10 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
       'SELECT o.event_id, o.attempt_count, o.state, o.enqueued_trigger, j.source_report_id, j.source_revision, j.event_type, j.captured_at,'
       ' j.payload_sha256, j.eligible, j.writer_epoch, j.report_number FROM source_journal j JOIN outbox o ON o.event_id=j.event_id'
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
-      " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$skipParked"
+      " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ('pending','retry_wait','in_flight','auth_required')$skipParked"
       '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
-      " WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)} AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)"
+      " WHERE o.state IN ('pending','retry_wait','auth_required') AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)"
       '$_ctxFilter$sealedOuterSql ORDER BY j.source_revision ASC LIMIT ?',
       [
         ..._ctxArgs(ctx),
@@ -3178,7 +3143,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final sealedSql = _sealedExclusion(sealed, sealedArgs, 'j');
     final rows = await store.db.rawQuery(
       'SELECT COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-      " WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$_ctxFilter$sealedSql",
+      " WHERE o.state IN ('pending','retry_wait','in_flight','auth_required')$_ctxFilter$sealedSql",
       [..._ctxArgs(ctx), ...sealedArgs],
     );
     return (rows.first['n'] as int?) ?? 0;
