@@ -44,6 +44,8 @@ import 'package:safetyreport/community/upload/community_uploader.dart'
         legacyUploadScopeFilter,
         legacyUploadStatesIn;
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart'
+    show SqlV3State, v3StateScope;
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/transfer_intake.dart';
@@ -2247,6 +2249,64 @@ void main() {
           });
         }
         await expectMaintenanceCandidate('v3 retired scopes');
+
+        // 고칠 것 2: 일반 maintenance는 capture-link witness를 끈다. linked
+        // outbox가 dead_letter라 legacy 절반은 닫지 못하고, 앞선 writer
+        // (사이 epoch 6)의 v3 항목만 pending·증인 유효인 상태에서도 닫혀야
+        // 한다. d370 repeated takeover와 같은 모양이다.
+        const intermediateConnection = '70000000-0000-4000-8000-000000000016';
+        const witnessEvent = 'probe-witness-journal';
+        const witnessItem = 'probe-witness-item';
+        await insertProbe(eventId: witnessEvent, state: 'dead_letter');
+        final intermediateContext = <String, Object?>{
+          'contributor_fingerprint': _fp,
+          'dataset_key': _dataset,
+          'consent_grant_id': _newGrant,
+          'connection_id': intermediateConnection,
+          'writer_epoch': 6,
+        };
+        final intermediateScope = v3NormalQueueScope(
+          namespace: _namespace,
+          owner: _owner,
+          local: _local,
+          context: intermediateContext,
+        );
+        final witnessKey = 'capture_link:$intermediateScope:$witnessEvent';
+        final stateScope = v3StateScope(
+          owner: _owner,
+          dataset: _dataset,
+          local: _local,
+        );
+        final v3State = SqlV3State(fx.store.db, stateScope);
+        await v3State.initialize();
+        await v3State.write(witnessKey, {
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _local,
+              consentGrantId: _newGrant,
+            ),
+          ),
+          'queue_item_id': witnessItem,
+        });
+        await fx.store.db.insert('v3_source_queue', {
+          'scope': intermediateScope,
+          'item_id': witnessItem,
+          'source_id': 'r-probe-$witnessEvent',
+          'identity': 'f' * 64,
+          'source_state': 'present',
+          'delivery': 'pending',
+        });
+        await expectForeignAfterRecovery('plain maintenance drops the witness');
+        await fx.store.db.delete(
+          'v3_source_queue',
+          where: 'item_id=?',
+          whereArgs: [witnessItem],
+        );
+        await v3State.remove(witnessKey);
+        await removeProbe(witnessEvent);
       },
     );
 
