@@ -51,9 +51,20 @@ import 'fake_account.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+/// `mayQuery`가 끝나기 전에 다른 조립이 범위를 가져가는 상황을 만든다.
+class _DelayedSharing extends SharingStatusService {
+  _DelayedSharing(this.query);
+  final Future<bool> query;
+
+  @override
+  Future<bool> mayQueryServer() => query;
+
+  @override
+  Future<bool> isSharingActive() async => false;
+}
+
 /// 실제 게이트(저장소 없이 시작), 서버 확인만 대신한다.
-class _Gate extends CommunityGate {
-  _Gate({super.store}) : super(configStatus: () => 'ok');
+class _Gate extends CommunityGate {  _Gate({super.store}) : super(configStatus: () => 'ok');
   int refreshes = 0;
 
   /// 다음 확인을 한 번 실패시킨다(붙인 뒤 확인이 던지는 경우).
@@ -849,6 +860,42 @@ void main() {
     );
     expect(CommunityUploadHooks.resendFineEstimate, isNotNull);
     expect(works, 1);
+  });
+
+  // 이슈 181: wire가 띄운 확인이 mayQuery await 중일 때 새 조립이 범위를
+  // 가져가면 옛 확인은 AuthFenceWait('sharing_scope_changed')를 만난다.
+  // 그 실패는 unawaited Future 밖으로 새지 않아야 한다(다른 오류는 그대로).
+  test('a probe that loses the sharing scope during mayQuery is not an '
+      'unhandled error', () async {
+    final store = await CommunityStore.open();
+    final gate = _Gate();
+    addTearDown(gate.dispose);
+    final delayed = Completer<bool>();
+    final unhandled = <Object>[];
+    await runZonedGuarded(() async {
+      final first = _DelayedSharing(delayed.future);
+      CommunityWiring.wire(
+        communityGate: gate,
+        store: store,
+        assembledSharingStatus: first,
+        deferStartupDiagnostics: true,
+      );
+      // 첫 확인이 mayQuery에서 기다리는 동안 새 조립이 범위를 가져간다.
+      await pumpEventQueue();
+      final second = _DelayedSharing(Future<bool>.value(false));
+      CommunityWiring.wire(
+        communityGate: gate,
+        store: store,
+        assembledSharingStatus: second,
+        deferStartupDiagnostics: true,
+      );
+      delayed.complete(false);
+      await pumpEventQueue();
+      await pumpEventQueue();
+    }, (error, stack) {
+      unhandled.add(error);
+    });
+    expect(unhandled, isEmpty, reason: '$unhandled');
   });
 
   // 5회차 P3②: 서버 대기 기록을 읽지 못하면(준비 단계 실패) 예외가 호출자에게 가고, 다음 회복이

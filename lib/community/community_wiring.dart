@@ -364,12 +364,18 @@ class CommunityWiring {
     gate = communityGate;
     unawaited(
       Future<void>(() async {
-        if (sharingStatus == null) return;
-        if (!await AuthControlSharing.mayPrepare()) return;
-        final pending = await CommunityReset.pending(store);
-        if (pending != null) {
-          CommunityReset.resumePending(store);
-          unawaited(CommunityReset.attempt(store));
+        try {
+          if (sharingStatus == null) return;
+          if (!await AuthControlSharing.mayPrepare()) return;
+          final pending = await CommunityReset.pending(store);
+          if (pending != null) {
+            CommunityReset.resumePending(store);
+            unawaited(CommunityReset.attempt(store));
+          }
+        } on AuthFenceWait catch (wait) {
+          // A newer assembly took the sharing scope while mayQuery was in
+          // flight; this stale confirmation has nothing left to do.
+          if (wait.code != 'sharing_scope_changed') rethrow;
         }
       }),
     );

@@ -1,3 +1,7 @@
+## 2026-12-10 — 공유 확인이 범위를 잃을 때 처리되지 않은 오류(이슈 181)
+
+- 원인: `community_wiring.dart`의 `wire`가 띄운 unawaited 확인이 `mayQuery`를 기다리는 사이 새 조립이 공유 범위를 가져가면 `AuthFenceWait('sharing_scope_changed')`가 처리되지 않아 `community_assembly_recovery_test.dart`가 무작위로 실패했다(dev 4/10, 수리 전 no176 1/10). 수리: 그 확인에서 `sharing_scope_changed`만 받아 끝내고 다른 `AuthFenceWait`·예외는 그대로 드러낸다. `CommunityReset.attempt`는 `AuthControlSharing`을 쓰지 않아 해당 없음. 시험: `mayQuery` 중 재조립을 `runZonedGuarded`로 재현하는 단언을 더했고 파일 전체 `--concurrency=1` 10/10 통과(수리 전 그 단언은 실패).
+
 ## 2026-12-09 — 동의 정리 상속·남은 상태 적용·미출시 catalog 정리(이슈 56·이슈 171 잔여·이슈 151 부수)
 
 - 이슈 56(동의 정리 상속): 원격 철회가 중단된 뒤 다시 동의하면, 다음 로컬 철회가 재동의로 대체된 옛 정리 슬롯의 전이 수를 물려받아 `reset_completed_transition_count`가 적히지 않고 V4 미완료로 고정됐다. 새 정리 슬롯을 만들기 전에 재동의로 대체된 옛 슬롯(같은 쪽과 같은 database의 다른 쪽)을 `_discardSupersededSlot`로 버리고 `prior = null`로 시작한다. 재동의 없는 재시도는 지금처럼 id와 전이 수를 보존한다.
