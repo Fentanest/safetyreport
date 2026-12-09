@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -6,11 +7,22 @@ import 'package:safetyreport/community/auth/auth_control_adapters.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/auth_control_sharing.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import '../../support/auth_product_host_fixture.dart';
 import 'auth_fence_fixture.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+
+Map<String, Object?> _lastAuthInstall(List<String> lines) =>
+    lines
+            .map(
+              (line) =>
+                  (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+                      .cast<String, Object?>(),
+            )
+            .where((row) => row['event'] == 'authInstall')
+            .last;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -73,6 +85,80 @@ void main() {
     expect(
       File('${control.host.directory.path}/android-control.db').existsSync(),
       isFalse,
+    );
+  });
+  test(
+    'initial-bind wait is observed only inside the foreground start scope',
+    () async {
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      // A background isolate or any call outside the foreground start never
+      // sets the initial-bind scope: the missing binding stays an error.
+      await expectLater(
+        AuthProductLifecycle.ensureInstalled(),
+        throwsA(waitCode('sharing_status_unavailable')),
+      );
+      final outside = _lastAuthInstall(lines);
+      expect(outside['stage'], 'error');
+      expect(outside['code'], 'sharing_status_unavailable');
+      expect(outside['error'], 'other');
+
+      // The real foreground start (the only caller of start) is an expected
+      // wait, not an error.
+      await expectLater(
+        AuthProductLifecycle.start(readSession: () async => null),
+        throwsA(waitCode('sharing_status_unavailable')),
+      );
+      final foreground = _lastAuthInstall(lines);
+      expect(foreground['stage'], 'observed');
+      expect(foreground['code'], 'sharing_status_unavailable');
+      expect(foreground.containsKey('error'), isFalse);
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+      expect(opens, 0);
+      expect(calls, isEmpty);
+    },
+  );
+  test(
+    'a real mayQuery exception inside the start scope stays an install error',
+    () async {
+      AuthControlSharing.bind(
+        service: Object(),
+        mayQueryServer: () async => throw StateError('may_query_failed'),
+        isSharingActive: () async => true,
+      );
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      await expectLater(
+        AuthProductLifecycle.start(readSession: () async => null),
+        throwsA(isA<AuthStorageWait>()),
+      );
+      final row = _lastAuthInstall(lines);
+      expect(row['stage'], 'error');
+      expect(row['error'], 'state');
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+    },
+  );
+  test('an active-sharing exception is never converted to a denial', () async {
+    AuthControlSharing.bind(
+      service: Object(),
+      mayQueryServer: () async => true,
+      isSharingActive: () async => throw StateError('active_failed'),
+    );
+    await expectLater(
+      AuthControlSharing.requireBusiness(),
+      throwsA(isA<StateError>()),
     );
   });
   test('unselected auth preparation performs native0 and DB open0', () async {

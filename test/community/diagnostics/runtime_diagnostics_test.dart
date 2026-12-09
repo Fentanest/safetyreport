@@ -72,6 +72,29 @@ void main() {
     expect(record(lines.last), containsPair('error', 'auth_fence_wait'));
   });
 
+  test('an expected gate wait is observed; a broken pump is an error', () {
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    RuntimeDiagnostics.uploadGateWait(
+      UploadStallPhase.sharingActive,
+      code: 'sharing_not_allowed',
+    );
+    final wait = record(lines.single);
+    expect(wait['event'], 'uploadStall');
+    expect(wait['stage'], 'observed');
+    expect(wait['code'], 'sharing_not_allowed');
+    expect(wait.containsKey('error'), isFalse);
+
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    RuntimeDiagnostics.uploadStall(
+      UploadStallPhase.sharingActive,
+      code: 'upload_sharing_unbound',
+    );
+    final broken = record(lines.last);
+    expect(broken['event'], 'uploadStall');
+    expect(broken['stage'], 'error');
+    expect(broken['code'], 'upload_sharing_unbound');
+  });
+
   test(
     'failure locations keep only the first app frame and share the upload run',
     () async {

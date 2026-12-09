@@ -582,9 +582,16 @@ class RuntimeDiagnostics {
   // happens once per app start (each start re-validates), and needs a bug report or the D274 path.
   static const _recoveryInstallWaits = {'control_recovery_waiting'};
 
+  // A confirmed "sharing not selected" is the user's own state, not a wiring
+  // defect: installation waits for the choice without making it an error.
+  // `sharing_status_unavailable` is different — only the foreground start's
+  // explicit initial-bind scope treats it as a wait (the lifecycle checks it).
+  static const _sharingInstallWaits = {'sharing_not_allowed'};
+
   static bool isExpectedInstallWait(String code) =>
       _nativeInstallWaits.contains(code) ||
       _recoveryInstallWaits.contains(code) ||
+      _sharingInstallWaits.contains(code) ||
       (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
@@ -1045,6 +1052,10 @@ class RuntimeDiagnostics {
     'needs_auth',
     'needs_consent',
     'busy_other_run',
+    // The app-isolate pump was started without the assembled sharing service.
+    // This is a wiring defect, not the expected "not assembled yet" wait (the
+    // pump is installed only after the service exists).
+    'upload_sharing_unbound',
     'deletion_cleanup_pending',
     'gate_not_fresh',
     'gate_retry_scheduled',
@@ -1443,6 +1454,35 @@ class RuntimeDiagnostics {
       holderDead: holderDead,
       leaseRemainingMs: leaseRemainingMs,
       leaseScope: leaseScope,
+      wakeSource: wakeSource,
+      freezeGapMs: freezeGapMs,
+    );
+  }
+
+  /// An expected upload gate wait: the sharing service is assembled but the
+  /// user has not selected sharing, so the readiness check refuses without a
+  /// server read. Observation only ([RuntimeDiagStage.observed]); the caller
+  /// must not reserve a retry timer for it. A real denial or an exception keeps
+  /// [uploadStall]'s error record.
+  static void uploadGateWait(
+    UploadStallPhase phase, {
+    required String code,
+    UploadWakeSource? wakeSource,
+    int? freezeGapMs,
+  }) {
+    currentUploadProgress?._stallPhase = phase;
+    if (!enabled) return;
+    final reason = _stallCodes.contains(code) ? code : 'blocked';
+    final key = (phase, reason);
+    final now = _stallClock.elapsedMilliseconds;
+    final last = _lastStall[key];
+    if (last != null && now - last < _uploadLogIntervalMs) return;
+    _lastStall[key] = now;
+    emit(
+      RuntimeDiagEvent.uploadStall,
+      RuntimeDiagStage.observed,
+      phase: phase.name,
+      code: reason,
       wakeSource: wakeSource,
       freezeGapMs: freezeGapMs,
     );

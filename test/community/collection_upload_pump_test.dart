@@ -28,6 +28,33 @@ class _Probe implements CommunityUploader {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _ThrowingCheckSharing extends SharingStatusService {
+  _ThrowingCheckSharing(this.error);
+
+  final Object error;
+
+  @override
+  Future<SharingStatus> check() async => throw error;
+
+  @override
+  Future<bool> mayQueryServer() async => true;
+}
+
+List<Map<String, Object?>> _records(List<String> lines) => lines
+    .map(
+      (line) =>
+          (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+              .cast<String, Object?>(),
+    )
+    .toList();
+
+Map<String, Object?>? _lastStall(List<String> lines, String code) {
+  final stalls = _records(
+    lines,
+  ).where((row) => row['event'] == 'uploadStall' && row['code'] == code);
+  return stalls.isEmpty ? null : stalls.last;
+}
+
 /// A timer that only fires when the test says so.
 class _ManualTimer implements Timer {
   _ManualTimer(this.delay, this.callback);
@@ -635,4 +662,100 @@ void main() {
       );
     },
   );
+
+  test(
+    'an unselected sharing wait is observed, not an error, with no retry',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      var builds = 0, serverChecks = 0;
+      controller.start(
+        () async {
+          builds++;
+          return _Probe(() async {});
+        },
+        sharing: SharingStatusService(
+          serverCheck: () async {
+            serverChecks++;
+            return SharingServerDecision.allowed;
+          },
+        ),
+      );
+      await controller.idle();
+      expect(builds, 0);
+      expect(serverChecks, 0, reason: 'an unselected phone performs no server read');
+      expect(controller.scheduledAt, isNull);
+      final stall = _lastStall(lines, 'sharing_not_allowed')!;
+      expect(stall['stage'], 'observed');
+      expect(stall.containsKey('error'), isFalse);
+    },
+  );
+
+  test('a pump started without the assembled service is a wiring error', () async {
+    SharedPreferences.setMockInitialValues({});
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = (line) {
+      previousSink?.call(line);
+      lines.add(line);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    final controller = CommunityUploadController();
+    addTearDown(controller.stop);
+    var builds = 0;
+    controller.start(() async {
+      builds++;
+      return _Probe(() async {});
+    });
+    await controller.idle();
+    expect(builds, 0);
+    expect(controller.scheduledAt, isNull);
+    final stall = _lastStall(lines, 'upload_sharing_unbound')!;
+    expect(stall['stage'], 'error');
+  });
+
+  test('a sharing.check exception is an upload stall error, not a wait', () async {
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = (line) {
+      previousSink?.call(line);
+      lines.add(line);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    final controller = CommunityUploadController();
+    addTearDown(controller.stop);
+    final failure = StateError('check_failed');
+    var builds = 0;
+    controller.start(
+      () async {
+        builds++;
+        return _Probe(() async {});
+      },
+      sharing: _ThrowingCheckSharing(failure),
+    );
+    await controller.idle();
+    expect(builds, 0);
+    final stall = _records(
+      lines,
+    ).lastWhere(
+      (row) =>
+          row['event'] == 'uploadStall' &&
+          row['phase'] == 'sharingActive' &&
+          row['error'] == 'state',
+    );
+    expect(stall['stage'], 'error');
+    expect(stall['code'], 'unexpected');
+  });
 }

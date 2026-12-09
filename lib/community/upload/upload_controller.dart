@@ -314,22 +314,44 @@ class CommunityUploadController {
           }
         }
       }
-      final decision = await _checkReadiness();
+      final readiness = await _readiness();
+      final decision = readiness.decision;
       if (stopGeneration != _stopGeneration) return;
       if (!identical(sharing, _sharing)) {
         wake(trigger);
         return;
       }
       if (decision != SharingServerDecision.allowed) {
+        if (sharing == null) {
+          // The app-isolate pump was started without the assembled service.
+          // That is a wiring defect (the pump is installed only after the
+          // service exists), not the foreground start's expected initial wait.
+          RuntimeDiagnostics.uploadStall(
+            phase,
+            code: 'upload_sharing_unbound',
+            wakeSource: wakeSource,
+            freezeGapMs: freezeGapMs,
+          );
+        } else if (!readiness.mayQuery) {
+          // Confirmed "sharing not selected": a local choice, no server read
+          // or retry of its own. Observation, not an error.
+          RuntimeDiagnostics.uploadGateWait(
+            phase,
+            code: 'sharing_not_allowed',
+            wakeSource: wakeSource,
+            freezeGapMs: freezeGapMs,
+          );
+        } else {
+          RuntimeDiagnostics.uploadStall(
+            phase,
+            code: 'sharing_not_allowed',
+            wakeSource: wakeSource,
+            freezeGapMs: freezeGapMs,
+          );
+        }
         final reason = sharing == null
-            ? 'sharing_status_unavailable'
+            ? 'upload_sharing_unbound'
             : 'sharing_not_allowed';
-        RuntimeDiagnostics.uploadStall(
-          phase,
-          code: reason,
-          wakeSource: wakeSource,
-          freezeGapMs: freezeGapMs,
-        );
         RuntimeDiagnostics.uploadRunResult(
           'blocked_gate',
           errorCode: reason,
@@ -510,21 +532,30 @@ class CommunityUploadController {
         outcome == 'ownership_blocked';
   }
 
-  Future<SharingServerDecision> _checkReadiness() async {
+  Future<({SharingServerDecision decision, bool mayQuery})> _readiness() async {
     final sharing = _sharing;
-    final status = sharing == null
-        ? null
-        : await RuntimeDiagnostics.uploadStep(
-            UploadStep.sharingCheck,
-            sharing.check,
-          );
-    if (status == null || !status.mayQueryServer) {
-      return SharingServerDecision.denied;
+    if (sharing == null) {
+      return (decision: SharingServerDecision.denied, mayQuery: false);
+    }
+    final status = await RuntimeDiagnostics.uploadStep(
+      UploadStep.sharingCheck,
+      sharing.check,
+    );
+    if (!status.mayQueryServer) {
+      return (decision: SharingServerDecision.denied, mayQuery: false);
     }
     final writer = _writerDecision?.call() ?? SharingServerDecision.allowed;
-    if (writer == SharingServerDecision.denied) return writer;
-    return status.isSharingActive ? writer : status.server;
+    if (writer == SharingServerDecision.denied) {
+      return (decision: writer, mayQuery: true);
+    }
+    return (
+      decision: status.isSharingActive ? writer : status.server,
+      mayQuery: true,
+    );
   }
+
+  Future<SharingServerDecision> _checkReadiness() async =>
+      (await _readiness()).decision;
 
   void _reportFailure(Object error, StackTrace stack) {
     final report = onFailure;
