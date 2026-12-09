@@ -535,9 +535,8 @@ void main() {
       // 화면을 떠나면 dispose 정리가 돌지만 진행 중인 공유 파일은 남는다.
       await tester.pumpWidget(Container());
       await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 200)),
-      );
+      // dispose가 부른 것과 같은 정리 경로를 기다린다(진행 중 공유 폴더는 건드리지 않는다).
+      await tester.runAsync(() => cleanupRawShareTempFile('90000001'));
       await tester.pump();
       expect(File(sharedPath!).existsSync(), isTrue);
       // 공유가 끝나면 자기 파일이 정리된다.

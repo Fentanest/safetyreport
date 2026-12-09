@@ -1,3 +1,10 @@
+## 2026-12-09 — 시험의 고정 시간 폴링을 제품 완료 신호로 바꿈(이슈 110, 3단계)
+
+- 원인: 부하가 높을 때 `tester.pump(const Duration(...))`·`Future.delayed`·`sleep`으로 「이만큼 기다리면 끝났겠지」 하고 기다리는 시험이 실패하거나 멈췄다. 완료 Future·Completer·스트림 이벤트·게이트 상태·fd/실행 상태 같은 제품 신호 대신 실제 시간을 예산처럼 썼다.
+- 수리(시험만, 6덩어리 22파일): storage raw worker 시작은 300ms 대신 프로세스 fd 관측으로, iOS 전송 시작·raw 공유 진입·느린 probe·공유 새로 시작 콜백·401 토큰 대기는 Completer로, AccessEvidence 변환과 로그인 뒤 초기화는 CommunityGate 상태 알림 + `persistForBackground`, 업로드 합류는 응답 진입 Completer + `waitingEnqueueForTest`, optlink 깨우기는 verify·공유 게이트 확인 콜백과 lease 해제, 설정 복원은 마지막 `refreshAll`과 저장소 값, DB 다운로드는 본문 스트림 `hasListener`, 사진 훑기는 `MaintenanceService.isRunning`·`photoJob`, 공지 표시는 요청·팝업·종료 상태로 기다린다. 시간 한도와 단언은 그대로다.
+- 남긴 것: 순수 실제시간 대기 61자리. ▸무동작·정착 창(잠금·배제·abort가 실제로 막는지 확인) ▸시간 경과 자체(게이트 신선도·세션 만기·P9 grace·유휴 유지·ms 정밀도) ▸가짜 지연 모사(가짜 HTTP·스트림) ▸isolate 경계 타이밍 ▸완료 Future가 없어 다음 회차로 넘긴 4곳(announcement 2·report_provider_wp8·raw_detail_sol_p4)과 오탐 1(`cloud_delay_banner` 생성자 파라미터). 파일:줄 목록과 사유는 `.team/status/deepseek-w3-110-inventory.md`에 있다.
+- 시험: 바뀐 파일별 시험·`flutter analyze` 0건. 3~6차 10파일 `--concurrency=1` 94개, 같은 10파일 `--concurrency=3` + 무거운 storage 시험 동시 실행에서도 94개 통과. 1~2차는 별도 커밋(a0be0d0d3, d1a12f496)으로 검수됐다. 사용자에게 보이는 문구 변화는 없다.
+
 ## 2026-12-09 — 앱에서 닿지 않는 예전 PC 연동(Client) 화면·모듈 정리(이슈 108, D588)
 
 - 정리: 모바일 일원화로 앱이 더 이상 Client(PC 서버) 모드로 들어가지 않으므로, 설정의 연결 방식·서버 연결·백그라운드 서버 연결·동기화 후 자동 저장 카드와 연결 테스트·저장·모드 전환 코드를 지웠다. `main.dart`의 서버 버전 잠금 화면·서버 분기·재연결·호환성 구독, 다른 화면의 크롤링·서버 파일·Client 원본 보기·Client 페이지/검색 분기도 함께 지웠다. 공용 Client 모듈(`client_compatibility.dart`·`client_media_access.dart`·`client_report_scan.dart`)은 삭제했다.

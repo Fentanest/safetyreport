@@ -14,6 +14,7 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/background_login_check.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/server_contract.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -223,8 +224,15 @@ void main() {
       await provider.refreshAll();
       final first = provider.dataRevision;
       expect(first, greaterThan(0), reason: '처음 본 DB 상태는 변경으로 본다');
-      // 백그라운드 사진 훑기가 끝날 시간을 준다(대상이 없으면 쓰지 않는다).
-      await Future<void>.delayed(const Duration(milliseconds: 200));
+      // 백그라운드 사진 훑기가 끝났는지는 제품 상태(작업 실행 여부·photoJob)로 본다.
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (MaintenanceService.isRunning ||
+          MaintenanceService.photoJob.value != null) {
+        if (DateTime.now().isAfter(deadline)) {
+          fail('photo backfill did not finish');
+        }
+        await Future<void>.delayed(Duration.zero);
+      }
       await provider.refreshAll();
       final settled = provider.dataRevision;
       await provider.refreshAll();

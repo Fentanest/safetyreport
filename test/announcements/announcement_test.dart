@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -216,18 +217,27 @@ void main() {
       BuildContext ctx, {
       String mode = 'client',
     }) async {
-      _pending.add(
-        AnnouncementPresenter.maybeShow(
-          ctx,
-          mode: mode,
-          openModeSwitch: () async => switched++,
-        ),
+      final future = AnnouncementPresenter.maybeShow(
+        ctx,
+        mode: mode,
+        openModeSwitch: () async => switched++,
       );
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      var finished = false;
+      unawaited(future.whenComplete(() => finished = true));
+      _pending.add(future);
+      // Fetch issued, popup shown, or presenter finished: the observable outcome of
+      // maybeShow. No fixed wall-clock wait.
+      final deadline = DateTime.now().add(const Duration(seconds: 10));
+      while (!finished &&
+          net.requests.isEmpty &&
+          find.byKey(const Key('announcement_popup')).evaluate().isEmpty &&
+          DateTime.now().isBefore(deadline)) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      await tester.pumpAndSettle();
     }
 
     testWidgets('요청: 쿼리 4개와 apikey 헤더만(토큰 없음)', (tester) async {
