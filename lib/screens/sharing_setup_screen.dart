@@ -1046,7 +1046,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
       if (!await _bindingCurrent()) return;
       final status = await client.status(accessToken: token);
+      await UpdateRequirement.applyStatus(status.raw);
       if (!await _bindingCurrent()) return;
+      if (UpdateRequirement.isLocked) return;
       if (_hasVerifiedConsent(status)) {
         setState(() => _existingConsent = status);
         return;
@@ -1426,7 +1428,16 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         setState(() => _localRecordFailed = !recordOk);
       }
       stage = 'share_start_gate';
-      final pending = widget.openNormalSharing || _keptSameAccount || _finishedOfficialChange
+      final retainedRecovery =
+          !widget.openNormalSharing &&
+          !_keptSameAccount &&
+          !_finishedOfficialChange &&
+          await gate.prepareRetainedWriterRecovery();
+      final pending =
+          widget.openNormalSharing ||
+              _keptSameAccount ||
+              _finishedOfficialChange ||
+              retainedRecovery
           ? null
           : await gate.continuePendingReconfirmation();
       if (pending != null && pending.outcome != ReconfirmationOutcome.saved) {
