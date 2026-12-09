@@ -244,6 +244,12 @@ class SyncOperationAdmission {
   static const leaseDuration = Duration(minutes: 5);
   static const _sqlHandoffLimit = Duration(milliseconds: 250);
 
+  /// Test/diagnostics counter: independent S4 writes that lost the
+  /// `personal_sync` lease race inside the exclusive transaction (after native
+  /// write permits were reserved).
+  @visibleForTesting
+  static int debugInTxBusyCount = 0;
+
   /// 이 실행부에서 진행 중이거나 유효한 잠금이 없으면 null이다.
   static Future<Duration?> busyRemaining({
     Future<CommunityStore> Function()? openStore,
@@ -783,6 +789,107 @@ class SyncOperationAdmission {
     }
   }
 
+  /// Independent V3 short write admission (issue 63, S4): holds memory
+  /// mutual exclusion in this isolate and acquires/releases the `personal_sync`
+  /// SQLite lease strictly inside the caller's single exclusive write
+  /// transaction via [onTxEnter]/[onTxExit], eliminating the two extra
+  /// lease-commit transactions, heartbeat timer and completion port per write.
+  ///
+  /// Pre-transaction denials (`access_explicit_denial_v1`, `_ownershipBlocked`)
+  /// remain outside SQLite because `_ownershipBlocked` reads secure storage.
+  /// Inside the transaction, `onTxEnter` pins generation/revision/context for
+  /// `AccountOpFence.requireInTx`; actual drift protection across the attempt
+  /// continues to be enforced by `_NormalOperation.requireCurrent` before/after.
+  /// `collectionZone` stays false so a short independent write never issues a
+  /// collector SQL participation permit.
+  static Future<T> runShortIndependentWrite<T>(
+    Future<T> Function({
+      required Future<void> Function(Transaction tx) onTxEnter,
+      required Future<void> Function(Transaction tx) onTxExit,
+    })
+    body,
+    T busy, {
+    required CommunityStore store,
+    void Function(SyncAdmissionBusyFacts)? onBusy,
+  }) async {
+    void reportBusy(SyncAdmissionBusyFacts facts) {
+      try {
+        onBusy?.call(facts);
+      } catch (_) {
+        // Diagnosis cannot change the refusal or its result.
+      }
+    }
+
+    final existing = _owner;
+    if (existing != null) {
+      final sameZone = identical(Zone.current[_ownerKey], existing);
+      reportBusy(
+        _ownerBusyFacts(
+          existing,
+          sameZone
+              ? AdmissionRefusalSource.sameZoneOwner
+              : AdmissionRefusalSource.activeOwner,
+        ),
+      );
+      return busy;
+    }
+
+    final owner = _SyncOwner(shortSql: true)
+      ..personalOnly = false
+      ..collectionZone = false
+      ..store = store;
+    owner.stopRequested = () => owner.ownershipStopRequested;
+    _owner = owner;
+    SyncAdmissionBusyFacts? inTxBusyFacts;
+    try {
+      if (await store.meta('access_explicit_denial_v1') != null) {
+        throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
+      }
+      if (await _ownershipBlocked(store)) {
+        throw const SyncAdmissionDenied(SyncAdmissionReason.ownershipBlocked);
+      }
+      Future<void> onTxEnter(Transaction tx) async {
+        if (!await store.acquireLease(
+          'personal_sync',
+          owner.leaseId,
+          leaseDuration,
+          executor: tx,
+        )) {
+          inTxBusyFacts = await _leaseBusyFactsInTx(store, tx);
+          debugInTxBusyCount++;
+          throw const _ShortIndependentWriteBusy();
+        }
+        owner.generation = await store.meta('work_generation', tx) ?? '0';
+        owner.accessRevision =
+            await store.meta('access_denial_revision_v1', tx) ?? '0';
+        owner.context = await store.activeContext(tx);
+      }
+
+      Future<void> onTxExit(Transaction tx) =>
+          store.releaseLease('personal_sync', owner.leaseId, tx);
+
+      try {
+        return await runZoned(
+          () => body(onTxEnter: onTxEnter, onTxExit: onTxExit),
+          zoneValues: {_ownerKey: owner},
+        );
+      } on _ShortIndependentWriteBusy {
+        reportBusy(
+          inTxBusyFacts ??
+              const SyncAdmissionBusyFacts(
+                refusal: AdmissionRefusalSource.personalSyncLease,
+                entry: AdmissionWorkEntry.unknown,
+              ),
+        );
+        return busy;
+      }
+    } finally {
+      owner.sealed = true;
+      if (identical(_owner, owner)) _owner = null;
+      owner.done.complete();
+    }
+  }
+
   /// 현재 normal 수집 owner만 SQL 참가권을 발급한다. 계정 변경 가드·다른
   /// isolate·소멸한 owner·봉쇄된 owner에게는 발급하지 않는다.
   /// lease 읽기만으로 합류권을 추정하지 않는다.
@@ -881,6 +988,28 @@ class SyncOperationAdmission {
     }
   }
 
+  /// 진단 전용. 트랜잭션 안 임대 획득 실패 뒤의 상대를 같은 트랜잭션에서 읽는다.
+  static Future<SyncAdmissionBusyFacts> _leaseBusyFactsInTx(
+    CommunityStore store,
+    Transaction tx,
+  ) async {
+    try {
+      final holder = (await store.leaseRow('personal_sync', tx))?['owner'];
+      if (holder is! String) {
+        return const SyncAdmissionBusyFacts(
+          refusal: AdmissionRefusalSource.personalSyncLease,
+          entry: AdmissionWorkEntry.unknown,
+        );
+      }
+      return leaseBusyFacts(store, holder);
+    } catch (_) {
+      return const SyncAdmissionBusyFacts(
+        refusal: AdmissionRefusalSource.personalSyncLease,
+        entry: AdmissionWorkEntry.unknown,
+      );
+    }
+  }
+
   /// 참가권의 원 scope가 현재와 같은지 확인한다(공유 쓰기이므로 엄격 — 공유 전용
   /// 사유라도 revision이 바뀌면 참가하지 않는다).
   static Future<void> _requireParticipationScope(
@@ -928,6 +1057,10 @@ class SyncOperationAdmission {
     if (Zone.current[_ownerKey] == null) return body();
     return runZoned(body, zoneValues: {_ownerKey: null});
   }
+}
+
+class _ShortIndependentWriteBusy implements Exception {
+  const _ShortIndependentWriteBusy();
 }
 
 /// Tracks admission ownership without introducing another auth generation.

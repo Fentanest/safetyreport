@@ -722,15 +722,17 @@ void main() {
   // with their own measured count and bounded separately.
   //
   // writeTx/permits are the measured slopes on this branch after Q4 (issue 128
-  // read-first 4 sites + 20-row receipt batch, S4 NOT applied yet) — see the
-  // [SITES] table this test prints: participating 7.00/8.00, independent
-  // 23.00/8.00. Q4 removed the empty write transactions at `_accept`,
-  // `beginStatusProbe` and the receipts answer; in independent mode each empty
-  // `atomic` also paid personal_sync acquire+release, so those sites drop 2
-  // write transactions each. No margin: one more per report is one more fenced
-  // write, verify() or check — the regression this guards. S4 (issue 63) will
-  // lower the independent values further; keep them at the S4-before value
-  // until then.
+  // read-first 4 sites + 20-row receipt batch) AND S4 (issue 63 in-tx
+  // personal_sync lease for independent writes) — see the [SITES] table this
+  // test prints: participating 7.00/8.00, independent 8.00/8.00 (in tests
+  // `fixedRunId == null` so `runId` adds 1 writeTx; in production
+  // `fixedRunId != null` so 0). Q4 removed the empty write transactions at
+  // `_accept`, `beginStatusProbe` and the receipts answer; S4 folded the
+  // independent `personal_sync` acquire+release into the single exclusive write
+  // transaction, dropping independent `writeTx` from 23 to 8 (baseline 30 → 8,
+  // -73.3%) and `sql` from 1,451 to 1,339. No margin on transaction/permit
+  // counts: one more per report is one more fenced write, verify() or check —
+  // the regression this guards.
   //
   // - transactions, native permits, sharing checks and identity reads: no
   //   margin. They are whole counts and do not vary; one more per report is
@@ -750,19 +752,20 @@ void main() {
       'identity': 37,
     },
     'independent': {
-      'writeTx': 23,
-      'readTx': 33,
-      'sql': 1451 + 9,
+      'writeTx': 8,
+      'readTx': 31,
+      'sql': 1339 + 9,
       'permits': 8,
       'sharing': 41,
       'identity': 37,
     },
   };
   // Extra cost of ONE time-driven renewal (an atomic): write transactions
-  // (independent: + personal_sync acquire and release), statements, permits.
+  // (S4 folds independent personal_sync acquire+release into the same tx),
+  // statements, permits.
   const perRenewal = {
     'participating': {'writeTx': 1, 'sql': 60, 'permits': 1, 'sharing': 1},
-    'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
+    'independent': {'writeTx': 1, 'sql': 60, 'permits': 1, 'sharing': 1},
   };
   final measured = <String, Map<int, Map<String, num>>>{};
   Future<

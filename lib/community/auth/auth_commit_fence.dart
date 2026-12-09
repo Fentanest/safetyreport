@@ -327,8 +327,18 @@ class AuthWriteContext {
 }
 
 class AuthWriteRules {
-  const AuthWriteRules({this.before, this.after});
+  const AuthWriteRules({
+    this.before,
+    this.after,
+    this.onTxEnter,
+    this.onTxExit,
+  });
   final Future<void> Function(Transaction, AuthWriteContext)? before, after;
+
+  /// Optional transaction-scoped hooks invoked strictly outside both
+  /// [FenceFacts.window] blocks (S4: ephemeral lease acquire on entry, release
+  /// before commit). Must never be used for business writes.
+  final Future<void> Function(Transaction)? onTxEnter, onTxExit;
 }
 
 /// Snapshot for request CAS/diagnostics, never a business ticket.
@@ -785,6 +795,9 @@ class AuthCommitFence {
           );
           try {
             return await runZoned(() async {
+              // S4 ephemeral lease acquire runs strictly before the first
+              // FenceFacts window so no open read window ever sees a write.
+              await rules.onTxEnter?.call(tx);
               // Same-instant windows (S1): nothing writes between the start
               // check and before, nor between after and the end check. The
               // action runs outside both, so after reads afresh.
@@ -798,6 +811,10 @@ class AuthCommitFence {
                 await rules.after?.call(tx, context);
                 await requireAuthInTx(tx, ticket, context);
               });
+              // S4 ephemeral lease release runs strictly after the second
+              // FenceFacts window and immediately before commit. On rollback
+              // SQLite discards the entry insert automatically.
+              await rules.onTxExit?.call(tx);
               return value;
             }, zoneValues: {AuthWriteContext._zone: context, _sqlZone: true});
           } finally {
