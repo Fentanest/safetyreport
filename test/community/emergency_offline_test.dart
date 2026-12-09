@@ -81,15 +81,18 @@ void main() {
         expect(await CloudAvailability.shared!.deadline(), at);
         time = time.add(const Duration(seconds: 601));
         final blocker = Completer<void>();
+        final probeStarted = Completer<void>();
         final probe = CloudHttpClient(
           MockClient((r) async {
             calls++;
+            if (!probeStarted.isCompleted) probeStarted.complete();
             await blocker.future;
             return http.Response('{}', 200);
           }),
         );
         final first = probe.get(Uri.parse('${u.url}/auth/v1/user'));
-        await Future<void>.delayed(const Duration(milliseconds: 30));
+        // The first probe is in flight (its client handler entered) before the rest.
+        await probeStarted.future;
         final rest = await Future.wait(
           List.generate(
             5,

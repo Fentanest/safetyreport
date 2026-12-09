@@ -129,9 +129,6 @@ void main() {
       () => PaintingBinding.instance.imageCache.pendingImageCount == 0,
       reason: 'supplement images loaded',
     );
-    await tester.runAsync(() async {
-      await Future<void>.delayed(const Duration(milliseconds: 50));
-    });
     await tester.pump();
   }
 
