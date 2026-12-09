@@ -1697,6 +1697,169 @@ void main() {
           reason: 'diagLines:\n${diagLines.join('\n')}',
         );
 
+        // (i-b) Boundary probes for the widened recovered-queue predicate.
+        // Each row is inserted on its own, read once and removed again, so a
+        // rejected row can never mask an accepted one. `source_revision` is
+        // kept unique and the revision floor is raised before every insert.
+        const thirdConnection = '70000000-0000-4000-8000-000000000013';
+        const strangerGrant = '00000000-0000-4000-8000-0000000000ff';
+        const foreignLocalDataset = '99999999-9999-4999-8999-999999999999';
+        var probeRevision = 100;
+        Future<void> probeOutbox({
+          required String eventId,
+          required bool rejected,
+          String localDatasetId = _local,
+          String? fingerprint,
+          String? datasetKey,
+          String connectionId = _newConnection,
+          int epoch = 7,
+          String grantId = _newGrant,
+        }) async {
+          await fx.store.raiseRevisionFloor(probeRevision);
+          await fx.store.db.insert('source_journal', {
+            'event_id': eventId,
+            'project_namespace': _namespace,
+            'local_dataset_id': localDatasetId,
+            'contributor_fingerprint': fingerprint ?? _fp,
+            'dataset_key': datasetKey ?? _dataset,
+            'consent_grant_id': grantId,
+            'connection_id': connectionId,
+            'writer_epoch': epoch,
+            'source_report_id': 'r-probe-$eventId',
+            'source_revision': probeRevision,
+            'event_type': 'status_correction',
+            'captured_at': _at,
+            'capture_trigger': 'fixture',
+            'schema_version': 1,
+            'parser_version': 'mobile-parser-13',
+            'payload_json': '{}',
+            'payload_sha256': 'b' * 64,
+            'eligible': 1,
+            'personal_save_state': 'saved',
+          });
+          probeRevision++;
+          await fx.store.db.insert('outbox', {
+            'event_id': eventId,
+            'state': 'blocked',
+            'enqueued_at': _at,
+            'enqueued_trigger': 'fixture',
+          });
+          diagLines.clear();
+          expect(await readMaintenance(), isNull, reason: eventId);
+          final outboxScope = diagLines.where(
+            (l) => l.contains('"reason":"outbox_scope"'),
+          );
+          if (rejected) {
+            expect(
+              outboxScope,
+              hasLength(1),
+              reason: '$eventId\n${diagLines.join('\n')}',
+            );
+          } else {
+            expect(
+              outboxScope,
+              isEmpty,
+              reason: '$eventId\n${diagLines.join('\n')}',
+            );
+            expect(
+              diagLines.where(
+                (l) =>
+                    l.contains('"phase":"maintenanceCurrentAccess"') &&
+                    l.contains('"code":"maintenance_match"'),
+              ),
+              hasLength(1),
+              reason: '$eventId\n${diagLines.join('\n')}',
+            );
+          }
+          await fx.store.db.delete(
+            'outbox',
+            where: 'event_id=?',
+            whereArgs: [eventId],
+          );
+          await fx.store.db.delete(
+            'source_journal',
+            where: 'event_id=?',
+            whereArgs: [eventId],
+          );
+        }
+
+        // Rows that must stay rejected: a newer epoch than the live writer, an
+        // epoch between the two writers with an unrelated grant, another
+        // dataset key, another contributor fingerprint, another local dataset
+        // and an epoch older than the original writer.
+        await probeOutbox(
+          eventId: 'probe-newer-epoch',
+          epoch: 8,
+          rejected: true,
+        );
+        await probeOutbox(
+          eventId: 'probe-between-stranger-grant',
+          connectionId: thirdConnection,
+          epoch: 6,
+          grantId: strangerGrant,
+          rejected: true,
+        );
+        await probeOutbox(
+          eventId: 'probe-other-dataset-key',
+          connectionId: _oldConnection,
+          epoch: 5,
+          grantId: _oldGrant,
+          datasetKey: 'd' * 64,
+          rejected: true,
+        );
+        await probeOutbox(
+          eventId: 'probe-other-fingerprint',
+          connectionId: _oldConnection,
+          epoch: 5,
+          grantId: _oldGrant,
+          fingerprint: normalContributor(
+            '11111111-1111-4111-8111-111111111111',
+          ),
+          rejected: true,
+        );
+        await probeOutbox(
+          eventId: 'probe-other-local-dataset',
+          connectionId: _oldConnection,
+          epoch: 5,
+          grantId: _oldGrant,
+          localDatasetId: foreignLocalDataset,
+          rejected: true,
+        );
+        await probeOutbox(
+          eventId: 'probe-earlier-epoch',
+          connectionId: _oldConnection,
+          epoch: 4,
+          grantId: _oldGrant,
+          rejected: true,
+        );
+
+        // Rows that must pass: the live writer, the original writer, and an
+        // epoch between the two that still carries one of their grants.
+        await probeOutbox(
+          eventId: 'probe-current-writer',
+          rejected: false,
+        );
+        await probeOutbox(
+          eventId: 'probe-between-current-grant',
+          connectionId: thirdConnection,
+          epoch: 6,
+          rejected: false,
+        );
+        await probeOutbox(
+          eventId: 'probe-between-original-grant',
+          connectionId: thirdConnection,
+          epoch: 6,
+          grantId: _oldGrant,
+          rejected: false,
+        );
+        await probeOutbox(
+          eventId: 'probe-original-writer',
+          connectionId: _oldConnection,
+          epoch: 5,
+          grantId: _oldGrant,
+          rejected: false,
+        );
+
         // (ii) If AccessEvidence loses upload_verified (needs maintenance
         // recovery), PostBindReapproval.read returns a valid maintenance candidate.
         final prefs = await SharedPreferences.getInstance();
@@ -1732,6 +1895,98 @@ void main() {
         expect(
           diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
           hasLength(1),
+        );
+
+        // (iv) Follow-up reproduction (검수 권고 2): a non-dead_letter outbox
+        // row left under a rotated-away local dataset is still treated as a
+        // foreign queue. `CommunityStore.rotateDataset` keeps the previous
+        // journal/outbox rows (community_store.dart:764-766) and the official
+        // account change only marks them blocked (server_completed.dart:
+        // 328-341), so such a row can survive to a later maintenance read.
+        // The recovered predicate filters on the current local_dataset_id
+        // only (post_bind_reapproval.dart:1341-1371), so this row closes
+        // maintenance with outbox_scope even though its connection, epoch,
+        // grant, dataset key and fingerprint are otherwise eligible. This
+        // asserts today's fail-closed behaviour and must flip to `isNull`
+        // when the product stops treating this install's retired datasets
+        // (meta.dataset_history) as foreign. Product fix is not applied here.
+        await fx.store.db.delete(
+          'v3_source_queue',
+          where: 'item_id=?',
+          whereArgs: ['foreign-item-1'],
+        );
+        const retiredLocal = '99999999-9999-4999-8999-999999999998';
+        await fx.store.raiseRevisionFloor(200);
+        await fx.store.db.insert('source_journal', {
+          'event_id': 'retired-local-dataset-row',
+          'project_namespace': _namespace,
+          'local_dataset_id': retiredLocal,
+          'contributor_fingerprint': _fp,
+          'dataset_key': _dataset,
+          'consent_grant_id': _oldGrant,
+          'connection_id': _oldConnection,
+          'writer_epoch': 5,
+          'source_report_id': 'r-retired-local',
+          'source_revision': 200,
+          'event_type': 'status_correction',
+          'captured_at': _at,
+          'capture_trigger': 'fixture',
+          'schema_version': 1,
+          'parser_version': 'mobile-parser-13',
+          'payload_json': '{}',
+          'payload_sha256': 'b' * 64,
+          'eligible': 1,
+          'personal_save_state': 'saved',
+          'blocked_reason': 'deleted_by_user',
+        });
+        await fx.store.db.insert('outbox', {
+          'event_id': 'retired-local-dataset-row',
+          'state': 'blocked',
+          'last_error_code': 'deleted_by_user',
+          'enqueued_at': _at,
+          'enqueued_trigger': 'fixture',
+        });
+        diagLines.clear();
+        expect(await readMaintenance(), isNull);
+        expect(
+          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+          hasLength(1),
+          reason: 'diagLines:\n${diagLines.join('\n')}',
+        );
+
+        // The v3 pending queue has the same shape: a pending row kept in a
+        // retired dataset's scope is neither the current nor the original
+        // scope, so it closes maintenance the same way. The same follow-up fix
+        // must cover this branch too.
+        await fx.store.db.delete(
+          'outbox',
+          where: 'event_id=?',
+          whereArgs: ['retired-local-dataset-row'],
+        );
+        await fx.store.db.delete(
+          'source_journal',
+          where: 'event_id=?',
+          whereArgs: ['retired-local-dataset-row'],
+        );
+        await fx.store.db.insert('v3_source_queue', {
+          'scope': v3NormalQueueScope(
+            namespace: _namespace,
+            owner: _owner,
+            local: retiredLocal,
+            context: oldContext,
+          ),
+          'item_id': 'retired-local-v3-item',
+          'source_id': 'r-retired-v3',
+          'identity': 'e' * 64,
+          'source_state': 'present',
+          'delivery': 'pending',
+        });
+        diagLines.clear();
+        expect(await readMaintenance(), isNull);
+        expect(
+          diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+          hasLength(1),
+          reason: 'diagLines:\n${diagLines.join('\n')}',
         );
       },
     );

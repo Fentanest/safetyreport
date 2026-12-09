@@ -1,3 +1,12 @@
+## 2026-12-09 — 동의 정리 상속·다시 연결 뒤 대기열 범위·남은 상태 적용·미출시 catalog 정리(이슈 56·이슈 176·이슈 171 잔여·이슈 151 부수)
+
+- 이슈 56(동의 정리 상속): 원격 철회가 중단된 뒤 다시 동의하면, 다음 로컬 철회가 재동의로 대체된 옛 정리 슬롯의 전이 수를 물려받아 `reset_completed_transition_count`가 적히지 않고 V4 미완료로 고정됐다. 새 정리 슬롯을 만들기 전에 재동의로 대체된 옛 슬롯(같은 쪽과 같은 database의 다른 쪽)을 `_discardSupersededSlot`로 버리고 `prior = null`로 시작한다. 재동의 없는 재시도는 지금처럼 id와 전이 수를 보존한다.
+- 이슈 176(다시 연결 뒤 maintenanceAccess `outbox_scope`): `post_bind_reapproval.dart`의 `_ReapprovalSql`이 일반 maintenance에서 「지금 연결과 다른 연결의 행」을 대기열 불일치로 봤다. 그런데 옛 연결의 blocked 행은 설계상 남는다(`community_uploader.dart:2949-2968`). connection_id가 다르면 officialSave·cloudRecovery뿐 아니라 일반 maintenance에서도 recovered 질의를 써서 owner·fingerprint·dataset_key·epoch를 확인하고, 현재·원래 연결/epoch/grant 행과 두 epoch 사이에서 현재나 원래 grant를 가진 행만 통과시킨다. 더 새 epoch·낯선 grant·다른 dataset_key/fingerprint/로컬 데이터셋 행은 계속 거절한다.
+- 이슈 171 잔여: 상태 200 응답을 받는 다른 경로처럼 `soft_reset.dart`와 `ownership_upload_card.dart`(2곳)에서도 `UpdateRequirement.applyStatus`를 적용한다. 잠금이 걸린 채 철회·재확인이 끝나고 `revoke_pending`이 지워진다.
+- 이슈 151 부수: 어느 출시 태그에도 없던 미출시 B23 1차 후보 catalog `1d9a6bec…`를 이전 허용 목록에서 빼고, 그 catalog를 고정한 설치가 없다는 근거를 거절 시험으로 남겼다. `ControlRecoveryInventory`의 예전 catalog 되살림도 제거했다.
+- 진단: `CommunityReset.attempt` 본문에 상태 적용 한 줄이 늘어 `official_failure_inventory` id 해시만 `e5f4d0acda8a`→`41e07b8daf23`로 바뀌었다(정부 전송 없음, `no_official_transport` 그대로).
+- 시험: `shared_history_cleanup_resume_test.dart`·`shared_history_upload_obligations_test.dart`·`ownership_upload_card_test.dart`·`d422_reclaim_policy_update_test.dart`와 Kotlin `ControlRecoveryPersonalWorkTest`·`SharedHistoryRestartCandidateTest`를 더했다. 이슈 176 시험에는 경계 outbox 행(더 새 epoch·사이 epoch의 낯선 grant·다른 dataset_key/fingerprint/로컬 데이터셋·더 이른 epoch)의 거절과 현재·원래·사이 epoch 행의 통과를 넣었다. 또 회전으로 물러난 로컬 데이터셋의 blocked outbox 행(과 그 scope의 v3 대기 행)이 아직 maintenance를 `outbox_scope`로 닫는 현재 동작을 재현해 두었다(제품 수리는 총괄 판단 뒤).
+
 ## 2026-12-09 — 앱에서 닿지 않는 예전 PC 연동(Client) 화면·모듈 정리(이슈 108, D588)
 
 - 정리: 모바일 일원화로 앱이 더 이상 Client(PC 서버) 모드로 들어가지 않으므로, 설정의 연결 방식·서버 연결·백그라운드 서버 연결·동기화 후 자동 저장 카드와 연결 테스트·저장·모드 전환 코드를 지웠다. `main.dart`의 서버 버전 잠금 화면·서버 분기·재연결·호환성 구독, 다른 화면의 크롤링·서버 파일·Client 원본 보기·Client 페이지/검색 분기도 함께 지웠다. 공용 Client 모듈(`client_compatibility.dart`·`client_media_access.dart`·`client_report_scan.dart`)은 삭제했다.
