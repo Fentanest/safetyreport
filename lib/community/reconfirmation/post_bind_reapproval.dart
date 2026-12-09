@@ -37,7 +37,7 @@ import '../upload/share_upload_service.dart' show ShareUploadScope;
 import '../upload/community_uploader.dart'
     show
         legacyUploadLiveStates,
-        legacyUploadScopeFilter,
+        legacyUploadScopePredicate,
         legacyUploadStatesIn;
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart' show v3StateScope;
@@ -1423,10 +1423,16 @@ final class _ReapprovalSql {
                    j.local_dataset_id IS NOT NULL
                    AND j.local_dataset_id IN (${List.filled(retiredLocalDatasets.length, '?').join(',')})
                    AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
-                   AND j.dataset_key IS ?
                    AND (
-                     NOT (o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$legacyUploadScopeFilter)
-                     OR ($triple)
+                     NOT (
+                       (o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}
+                         OR (o.state IN $clientUpgradeRevivableOutboxStatesIn
+                           AND o.last_error_code IS ?))
+                       AND $legacyUploadScopePredicate
+                       AND (j.blocked_reason IS NULL OR j.blocked_reason=''
+                         OR j.blocked_reason IS ?)
+                     )
+                     OR (j.dataset_key IS ? AND ($triple))
                    )
                  )'''}
                )) LIMIT 1''',
@@ -1440,11 +1446,13 @@ final class _ReapprovalSql {
                 ...retiredLocalDatasets,
                 namespace,
                 fingerprint,
-                context['dataset_key'],
+                clientUpgradeOutboxErrorCode,
                 namespace,
                 fingerprint,
                 context['connection_id'],
                 context['consent_grant_id'],
+                clientUpgradeJournalBlockedReason,
+                context['dataset_key'],
                 ...tripleArgs,
               ],
             ],

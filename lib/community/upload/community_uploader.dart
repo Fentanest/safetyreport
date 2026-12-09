@@ -159,10 +159,16 @@ final String receiptGlob = [
 /// local_dataset_id 는 일부러 보지 않는다(P2-B option (a)): 회전해도 같은
 /// dataset 이면 계속 전송 대상이다. 그래서 회전으로 물러난 local_dataset_id
 /// 행이라도 이 조건을 만족하면 아직 보낼 수 있는 행이다.
-const String legacyUploadScopeFilter =
-    ' AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?'
-    ' AND j.connection_id IS ? AND j.consent_grant_id IS ?'
+const String legacyUploadScopePredicate =
+    'j.project_namespace IS ? AND j.contributor_fingerprint IS ?'
+    ' AND j.connection_id IS ? AND j.consent_grant_id IS ?';
+
+/// 귀속 조건 위에, 지금 고르려면 막힌 이유가 없어야 한다.
+const String legacyUploadBlockedReasonClear =
     " AND (j.blocked_reason IS NULL OR j.blocked_reason='')";
+
+const String legacyUploadScopeFilter =
+    ' AND $legacyUploadScopePredicate$legacyUploadBlockedReasonClear';
 
 /// `_frontRows` 가 이번 실행에서 고르는 outbox state.
 const Set<String> legacyUploadPickStates = {

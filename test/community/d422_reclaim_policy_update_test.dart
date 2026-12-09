@@ -15,6 +15,13 @@ import 'package:safetyreport/community/campaign/control/creation_activation.dart
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/capture/server_completed.dart'
+    show applyPreviousOfficialAccountDeletionIn;
+import 'package:safetyreport/community/client_notice.dart'
+    show
+        ClientNotice,
+        clientUpgradeJournalBlockedReason,
+        clientUpgradeOutboxErrorCode;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
@@ -31,7 +38,11 @@ import 'package:safetyreport/community/sharing/sharing_assembly.dart';
 import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart'
-    show legacyUploadLiveStates, legacyUploadPickStates;
+    show
+        legacyUploadLiveStates,
+        legacyUploadPickStates,
+        legacyUploadScopeFilter,
+        legacyUploadStatesIn;
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
@@ -1918,16 +1929,20 @@ void main() {
         );
 
         // (iv) A non-dead_letter outbox row retained under a rotated-away
-        // local dataset must not close maintenance when it cannot be sent by
-        // the legacy uploader under the live writer. `CommunityStore
-        // .rotateDataset` keeps the previous journal/outbox rows
-        // (community_store.dart:764-798) and the official account change only
-        // marks them blocked (server_completed.dart:328-341). The recovered
-        // predicate ignores retired local datasets (meta.dataset_history) only
-        // while the row is not selectable by the legacy uploader. That
-        // selection uses the shared `legacyUploadScopeFilter` /
-        // `legacyUploadLiveStates` (community_uploader.dart), so the two
-        // definitions cannot drift apart.
+        // local dataset must not close maintenance when the live writer could
+        // not pick it and the app would not release it later.
+        // `CommunityStore.rotateDataset` keeps the previous journal/outbox rows
+        // (community_store.dart:764-798); the official account change marks
+        // them blocked (server_completed.dart:328-341) and changes only the
+        // official dataset_key (the community owner/fingerprint stay). The
+        // recovered predicate ignores retired local datasets
+        // (meta.dataset_history) while the row is neither selectable by the
+        // legacy uploader nor revivable by ClientNotice._releaseRows. Those
+        // definitions are shared constants (community_uploader.dart,
+        // client_notice.dart), so they cannot drift apart. A different
+        // dataset_key is ignored only while the row is neither pickable nor
+        // revivable; a pickable/revivable row with a different dataset_key
+        // stays foreign because legacy selection ignores dataset_key.
         await fx.store.db.delete(
           'v3_source_queue',
           where: 'item_id=?',
@@ -1981,8 +1996,9 @@ void main() {
         await expectMaintenanceCandidate('retired blocked row');
         await removeProbe('retired-blocked-old-connection');
 
-        // A retired id still has to belong to this account and dataset: rows
-        // attributed to another contributor or dataset key stay foreign.
+        // A retired id still has to belong to this account (namespace and
+        // contributor fingerprint): rows attributed to another contributor
+        // stay foreign whatever their dataset_key is.
         await insertProbe(
           eventId: 'retired-other-fingerprint',
           localDatasetId: retiredLocal,
@@ -1996,17 +2012,104 @@ void main() {
         );
         await expectForeignAfterRecovery('retired other fingerprint');
         await removeProbe('retired-other-fingerprint');
+
+        // ① 공식 계정 변경: community 계정(fingerprint·namespace)은 그대로이고
+        // 공식 계정 dataset_key만 바뀐다. 실제 차단 경로
+        // (applyPreviousOfficialAccountDeletionIn → server_completed.dart:328-341)로
+        // 옛 dataset_key 행을 blocked/deleted_by_user로 만든다.
+        // rotateDataset의 meta 회전은 이 시험의 reconfirmation receipt(효과
+        // dataset=현재 id)와 충돌하므로, 같은 모양의 dataset_history 항목은
+        // 위에서 이미 적었다.
+        final oldAccountDataset = 'e' * 64;
         await insertProbe(
-          eventId: 'retired-other-dataset-key',
+          eventId: 'account-change-old-dataset',
           localDatasetId: retiredLocal,
-          datasetKey: 'd' * 64,
+          datasetKey: oldAccountDataset,
           connectionId: _oldConnection,
           epoch: 5,
           grantId: _oldGrant,
-          journalBlockedReason: 'deleted_by_user',
+          state: 'pending',
         );
-        await expectForeignAfterRecovery('retired other dataset key');
-        await removeProbe('retired-other-dataset-key');
+        await fx.store.transaction((tx) async {
+          await applyPreviousOfficialAccountDeletionIn(
+            tx,
+            project: _namespace,
+            ownerFingerprint: _fp,
+            localDataset: retiredLocal,
+            previousDatasets: {oldAccountDataset},
+          );
+        });
+        final blockedOld = await fx.store.db.query(
+          'outbox',
+          where: 'event_id=?',
+          whereArgs: ['account-change-old-dataset'],
+        );
+        expect(blockedOld.single['state'], 'blocked');
+        expect(blockedOld.single['last_error_code'], 'deleted_by_user');
+        await expectMaintenanceCandidate('account change old dataset');
+        await removeProbe('account-change-old-dataset');
+
+        // ③ 물러난 id·다른 dataset_key라도 지금 writer가 고를 수 있으면(pending,
+        // 현재 연결·grant) 거절한다. legacy는 dataset_key를 보지 않는다.
+        await insertProbe(
+          eventId: 'retired-other-dataset-pickable',
+          localDatasetId: retiredLocal,
+          datasetKey: 'd' * 64,
+          state: 'pending',
+        );
+        await expectForeignAfterRecovery('retired other dataset pickable');
+        await removeProbe('retired-other-dataset-pickable');
+
+        // 1-가: 426으로 막힌 행은 판정 시점에 blocked여도, 표식이 풀리면
+        // ClientNotice._releaseRows가 pending으로 되살려 지금 writer가 고른다.
+        // 그래서 되살림 대상도 「고를 수 있음」으로 보고 튜플로 판정한다.
+        await insertProbe(
+          eventId: 'retired-client-upgrade',
+          localDatasetId: retiredLocal,
+          state: 'blocked',
+          epoch: 4,
+          journalBlockedReason: clientUpgradeJournalBlockedReason,
+          lastErrorCode: clientUpgradeOutboxErrorCode,
+        );
+        await expectForeignAfterRecovery('retired client upgrade row');
+        // 실제 되살림 API 뒤에는 legacy 선택 조건에 걸린다. 두 정의가
+        // 어긋나면 이 단언이 떨어진다(같은 상수로 확인).
+        await ClientNotice.save(
+          fx.store,
+          null,
+          authoritative: false,
+          clearUpgrade: true,
+        );
+        final legacySelectable = await fx.store.db.rawQuery(
+          'SELECT 1 FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
+          ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}'
+          '$legacyUploadScopeFilter AND o.event_id=?',
+          [
+            _namespace,
+            _fp,
+            _newConnection,
+            _newGrant,
+            'retired-client-upgrade',
+          ],
+        );
+        expect(legacySelectable, hasLength(1));
+        // 표식이 풀린 뒤에는 같은 행이 실제로 튜플 판정에 걸린다(이미 승인된 뒤).
+        await expectForeignAfterRecovery('released client upgrade row');
+        await removeProbe('retired-client-upgrade');
+
+        // ② 계정 변경으로 dataset_key가 다른 물러난 행이 되살림 대상이면
+        // 반드시 거절한다.
+        await insertProbe(
+          eventId: 'account-change-revivable',
+          localDatasetId: retiredLocal,
+          datasetKey: oldAccountDataset,
+          state: 'blocked',
+          epoch: 4,
+          journalBlockedReason: clientUpgradeJournalBlockedReason,
+          lastErrorCode: clientUpgradeOutboxErrorCode,
+        );
+        await expectForeignAfterRecovery('account change revivable row');
+        await removeProbe('account-change-revivable');
 
         // A pending retired row that the live writer can still pick (same
         // connection/grant, no blocked reason) is a live queue row: it is
