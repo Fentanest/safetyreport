@@ -48,17 +48,35 @@ void main() {
       ReconfirmationReason.maintenanceMismatch,
       ReconfirmationReason.maintenanceUnreadable,
     ]) {
-      RuntimeDiagnostics.reconfirmation(ReconfirmationStage.maintenanceSecure, reason);
+      RuntimeDiagnostics.reconfirmation(
+        ReconfirmationStage.maintenanceSecure,
+        reason,
+      );
     }
-    final records = lines.map((line) =>
-      jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map);
-    expect(records.map((record) => record['code']),
-        ['maintenance_match', 'maintenance_mismatch', 'maintenance_unreadable']);
+    final records = lines.map(
+      (line) =>
+          jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map,
+    );
+    expect(records.map((record) => record['code']), [
+      'maintenance_match',
+      'maintenance_mismatch',
+      'maintenance_unreadable',
+    ]);
     for (final record in records) {
       expect(record['phase'], 'maintenanceSecure');
-      expect(record.keys, unorderedEquals([
-        'v', 'pid', 'source', 'seq', 'event', 'stage', 'code', 'phase',
-      ]));
+      expect(
+        record.keys,
+        unorderedEquals([
+          'v',
+          'pid',
+          'source',
+          'seq',
+          'event',
+          'stage',
+          'code',
+          'phase',
+        ]),
+      );
     }
   });
 
@@ -125,6 +143,49 @@ void main() {
       );
     }
     expect(lines.join(), isNot(contains(fixtureValue)));
+  });
+
+  test('a queue rejection names the closed condition without row values', () {
+    final lines = <String>[];
+    final sink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = lines.add;
+    addTearDown(() => RuntimeDiagnostics.sink = sink);
+    for (final reason in ReconfirmationQueueReason.values) {
+      RuntimeDiagnostics.reconfirmation(
+        ReconfirmationStage.maintenanceAccess,
+        ReconfirmationReason.maintenanceMismatch,
+        accessMismatch: ReconfirmationAccessMismatch.outboxScope,
+        queueReason: reason,
+      );
+    }
+    final records = lines.map(
+      (line) =>
+          jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1)) as Map,
+    );
+    expect(
+      records.map((record) => record['reason']),
+      everyElement('outbox_scope'),
+    );
+    expect(records.map((record) => record['queue']), [
+      for (final reason in ReconfirmationQueueReason.values) reason.code,
+    ]);
+    for (final record in records) {
+      expect(
+        record.keys,
+        unorderedEquals([
+          'v',
+          'pid',
+          'source',
+          'seq',
+          'event',
+          'stage',
+          'phase',
+          'code',
+          'reason',
+          'queue',
+        ]),
+      );
+    }
   });
 
   test('floats cannot enter a diagnostics digest', () {

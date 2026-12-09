@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -50,7 +51,6 @@ enum PostBindReapprovalKind {
   cloudRecovery,
   officialSave,
 }
-
 
 /// Observes only an already completed D422 installation. It does not validate
 /// the old approval as current access.
@@ -175,6 +175,7 @@ final class PostBindReapproval {
     var group = ReconfirmationStage.maintenanceFiles;
     var outcome = ReconfirmationReason.maintenanceMismatch;
     ReconfirmationAccessMismatch? accessMismatch;
+    ReconfirmationQueueReason? queueReason;
     void advance(ReconfirmationStage next) {
       if (diagnose) {
         RuntimeDiagnostics.reconfirmation(
@@ -614,6 +615,7 @@ final class PostBindReapproval {
         }
         if (!sql.queueMatches) {
           accessMismatch = ReconfirmationAccessMismatch.outboxScope;
+          queueReason = sql.queueReason;
           return null;
         }
         if (!_cacheAllows(prefs, fingerprint, cloudRecovery: cloudRecovery)) {
@@ -786,6 +788,7 @@ final class PostBindReapproval {
           group,
           outcome,
           accessMismatch: accessMismatch,
+          queueReason: queueReason,
         );
       }
     }
@@ -1163,6 +1166,32 @@ final class PostBindReapproval {
     }
     return (tx) => _checkSql(store, tx, active);
   }
+
+  /// Test-only entry to the queue verdict. Production reads run inside
+  /// [_ReapprovalSql.read]'s transaction; this wrapper keeps that shape.
+  @visibleForTesting
+  static Future<(bool, ReconfirmationQueueReason?)> pendingQueueVerdictForTest({
+    required CommunityStore store,
+    required String? local,
+    required String owner,
+    required Map<String, Object?> context,
+    required String rawFence,
+    bool officialSave = false,
+    bool recoveringCloud = false,
+  }) async {
+    final verdict = await store.transaction(
+      (tx) => _ReapprovalSql._samePendingQueue(
+        tx,
+        local,
+        owner,
+        context,
+        rawFence,
+        officialSave: officialSave,
+        recoveringCloud: recoveringCloud,
+      ),
+    );
+    return (verdict.matches, verdict.reason);
+  }
 }
 
 final class _ReapprovalSql {
@@ -1172,12 +1201,14 @@ final class _ReapprovalSql {
     this.authority,
     this.receipts,
     this.queueMatches,
+    this.queueReason,
   );
   final Map<String, String?> meta;
   final Map<String, Object?> context;
   final AuthAuthoritySnapshot? authority;
   final List<String> receipts;
   final bool queueMatches;
+  final ReconfirmationQueueReason? queueReason;
 
   String get stamp => controlV2Canonical([
     meta,
@@ -1280,13 +1311,9 @@ final class _ReapprovalSql {
           cloudRecovery &&
           context['state'] == 'inactive' &&
           context['inactive_reason'] == 'cloud_unavailable';
-      return _ReapprovalSql(
-        meta,
-        context,
-        authority,
-        receipts,
-        !maintenance ||
-            await _samePendingQueue(
+      final queue = !maintenance
+          ? _QueueVerdict.match
+          : await _samePendingQueue(
               tx,
               meta['local_dataset_id'],
               owner,
@@ -1294,14 +1321,21 @@ final class _ReapprovalSql {
               meta[reconfirmationFenceKey]!,
               officialSave: officialSave,
               recoveringCloud: recoveringCloud,
-            ),
+            );
+      return _ReapprovalSql(
+        meta,
+        context,
+        authority,
+        receipts,
+        !maintenance ? true : queue.matches,
+        queue.reason,
       );
     }
 
     return transaction == null ? store.transaction(read) : read(transaction);
   }
 
-  static Future<bool> _samePendingQueue(
+  static Future<_QueueVerdict> _samePendingQueue(
     Transaction tx,
     String? local,
     String owner,
@@ -1318,7 +1352,9 @@ final class _ReapprovalSql {
         epoch is! int ||
         context['dataset_key'] is! String ||
         context['consent_grant_id'] is! String) {
-      return false;
+      return const _QueueVerdict.reject(
+        ReconfirmationQueueReason.contextInvalid,
+      );
     }
     final fence = jsonDecode(rawFence) as Map;
     final remote = (fence['remote_scopes'] as List).single as Map;
@@ -1336,12 +1372,14 @@ final class _ReapprovalSql {
             originalEpoch is! int ||
             (recoveringCloud && originalEpoch >= epoch) ||
             original['consent_grant_id'] is! String)) {
-      return false;
+      return const _QueueVerdict.reject(
+        ReconfirmationQueueReason.contextInvalid,
+      );
     }
-    final foreign = recovered
-        ? await tx.rawQuery(
-            '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
-               WHERE o.state!='dead_letter' AND
+    // The decision queries below are unchanged from 2.7.24. The closed reason
+    // is computed only after a rejection, so the judgement itself cannot move.
+    final foreignWhere = recovered
+        ? '''WHERE o.state!='dead_letter' AND
                (j.event_id IS NULL OR NOT (j.local_dataset_id IS ?
                  AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
                  AND j.dataset_key IS ? AND (
@@ -1351,46 +1389,59 @@ final class _ReapprovalSql {
                      AND typeof(j.writer_epoch)='integer'
                      AND j.writer_epoch>? AND j.writer_epoch<?
                      AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))
-                 ))) LIMIT 1''',
-            [
-              local,
-              namespace,
-              fingerprint,
-              context['dataset_key'],
-              context['connection_id'],
-              context['writer_epoch'],
-              context['consent_grant_id'],
-              original['connection_id'],
-              original['writer_epoch'],
-              original['consent_grant_id'],
-              original['writer_epoch'],
-              context['writer_epoch'],
-              context['consent_grant_id'],
-              original['consent_grant_id'],
-            ],
-          )
-        : await tx.rawQuery(
-            '''SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
-        WHERE o.state!='dead_letter' AND
+                 )))'''
+        : '''WHERE o.state!='dead_letter' AND
         (j.event_id IS NULL OR (j.local_dataset_id=? AND NOT
           (j.project_namespace IS ? AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
-          AND j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)))
-        LIMIT 1''',
-      [
-        local,
-        namespace,
-        fingerprint,
-        context['dataset_key'],
-        context['connection_id'],
-        context['writer_epoch'],
-        context['consent_grant_id'],
-      ],
+          AND j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)))''';
+    final foreignArgs = recovered
+        ? <Object?>[
+            local,
+            namespace,
+            fingerprint,
+            context['dataset_key'],
+            context['connection_id'],
+            context['writer_epoch'],
+            context['consent_grant_id'],
+            original['connection_id'],
+            original['writer_epoch'],
+            original['consent_grant_id'],
+            original['writer_epoch'],
+            context['writer_epoch'],
+            context['consent_grant_id'],
+            original['consent_grant_id'],
+          ]
+        : <Object?>[
+            local,
+            namespace,
+            fingerprint,
+            context['dataset_key'],
+            context['connection_id'],
+            context['writer_epoch'],
+            context['consent_grant_id'],
+          ];
+    final foreign = await tx.rawQuery(
+      'SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id '
+      '$foreignWhere LIMIT 1',
+      foreignArgs,
     );
-    if (foreign.isNotEmpty) return false;
+    if (foreign.isNotEmpty) {
+      return _QueueVerdict.reject(
+        await _foreignReason(
+          tx,
+          local,
+          namespace: namespace,
+          fingerprint: fingerprint,
+          context: context,
+          foreignWhere: foreignWhere,
+          foreignArgs: foreignArgs,
+        ),
+      );
+    }
     final tables = await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_source_queue'",
     );
-    if (tables.isEmpty) return true;
+    if (tables.isEmpty) return _QueueVerdict.match;
     final expected = v3NormalQueueScope(
       namespace: namespace,
       owner: owner,
@@ -1398,10 +1449,13 @@ final class _ReapprovalSql {
       context: context,
     );
     if (!recovered) {
-      return (await tx.rawQuery(
+      final unexplained = await tx.rawQuery(
         "SELECT 1 FROM v3_source_queue WHERE delivery='pending' AND scope!=? LIMIT 1",
         [expected],
-      )).isEmpty;
+      );
+      return unexplained.isEmpty
+          ? _QueueVerdict.match
+          : const _QueueVerdict.reject(ReconfirmationQueueReason.v3Unexplained);
     }
     final originalScope = v3NormalQueueScope(
       namespace: namespace,
@@ -1440,22 +1494,116 @@ final class _ReapprovalSql {
         fingerprint,
         dataset,
         grant,
-        normalObligationScope(ShareUploadScope(
-          projectNamespace: namespace,
-          ownerId: owner,
-          datasetKey: dataset,
-          localDatasetId: local,
-          consentGrantId: grant,
-        )),
+        normalObligationScope(
+          ShareUploadScope(
+            projectNamespace: namespace,
+            ownerId: owner,
+            datasetKey: dataset,
+            localDatasetId: local,
+            consentGrantId: grant,
+          ),
+        ),
       ],
     ];
-    return (await tx.rawQuery(
+    final unexplained = await tx.rawQuery(
       "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
       "AND q.scope NOT IN (?, ?) "
       "${hasLinks ? witness : ''} LIMIT 1",
       args,
-    )).isEmpty;
+    );
+    return unexplained.isEmpty
+        ? _QueueVerdict.match
+        : const _QueueVerdict.reject(ReconfirmationQueueReason.v3Unexplained);
   }
+
+  /// Names the closed condition behind a rejected outbox row. It re-runs the
+  /// same predicate as the decision query and only reads, so it cannot change
+  /// the verdict. A row it cannot classify stays [outboxUnattributed].
+  static Future<ReconfirmationQueueReason> _foreignReason(
+    Transaction tx,
+    String local, {
+    required String namespace,
+    required String fingerprint,
+    required Map<String, Object?> context,
+    required String foreignWhere,
+    required List<Object?> foreignArgs,
+  }) async {
+    final rows = await tx.rawQuery(
+      '''SELECT o.state AS state, j.event_id AS journal_event,
+           j.local_dataset_id AS local_dataset_id,
+           j.project_namespace AS project_namespace,
+           j.contributor_fingerprint AS contributor_fingerprint,
+           j.connection_id AS connection_id,
+           j.consent_grant_id AS consent_grant_id,
+           j.blocked_reason AS blocked_reason
+         FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
+         $foreignWhere ORDER BY o.rowid LIMIT 1''',
+      foreignArgs,
+    );
+    if (rows.isEmpty) return ReconfirmationQueueReason.outboxUnattributed;
+    final row = rows.first;
+    if (row['journal_event'] == null) return ReconfirmationQueueReason.orphan;
+    final journalLocal = row['local_dataset_id'];
+    if (journalLocal != local) {
+      final retired = await _retiredLocals(tx, local);
+      return retired.contains(journalLocal)
+          ? ReconfirmationQueueReason.outboxUnattributed
+          : ReconfirmationQueueReason.retiredUnknown;
+    }
+    final sendable =
+        const {
+          'pending',
+          'retry_wait',
+          'in_flight',
+          'auth_required',
+        }.contains(row['state']) &&
+        row['blocked_reason'] == null &&
+        row['project_namespace'] == namespace &&
+        row['contributor_fingerprint'] == fingerprint &&
+        row['connection_id'] == context['connection_id'] &&
+        row['consent_grant_id'] == context['consent_grant_id'];
+    return sendable
+        ? ReconfirmationQueueReason.sendableForeign
+        : ReconfirmationQueueReason.outboxUnattributed;
+  }
+
+  static Future<Set<String>> _retiredLocals(
+    Transaction tx,
+    String local,
+  ) async {
+    final out = <String>{};
+    final rows = await tx.query(
+      'meta',
+      columns: ['value'],
+      where: 'key=?',
+      whereArgs: ['dataset_history'],
+      limit: 1,
+    );
+    if (rows.isEmpty) return out;
+    try {
+      final decoded = jsonDecode(rows.first['value'] as String);
+      if (decoded is! List) return out;
+      for (final entry in decoded) {
+        if (entry is Map) {
+          final id = entry['dataset_id'];
+          if (id is String && id.isNotEmpty && id != local) out.add(id);
+        }
+      }
+    } on FormatException {
+      // Only a diagnosis path: a damaged history just leaves the row unknown.
+      return out;
+    }
+    return out;
+  }
+}
+
+final class _QueueVerdict {
+  const _QueueVerdict._(this.matches, this.reason);
+  static const match = _QueueVerdict._(true, null);
+  const _QueueVerdict.reject(ReconfirmationQueueReason reason)
+    : this._(false, reason);
+  final bool matches;
+  final ReconfirmationQueueReason? reason;
 }
 
 /// Retains the original proof across the prefs/SQL publication boundary.
