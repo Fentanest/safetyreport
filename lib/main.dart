@@ -564,6 +564,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
                 : ClientNoticeHost(
                     store: noticeStore,
                     openStoreWhenMissing: legacyStartup,
+                    suppressNotice: UpdateRequirement.isLocked,
                     child: CommunityAuthPrompt(
                       child: child ?? const SizedBox.shrink(),
                     ),
