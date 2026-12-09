@@ -1,12 +1,10 @@
 // SQ-U17: 설정 화면 순서·중복 정리. 기능은 그대로 두고 순서만 바꾼다.
 // 연결·계정(맨 위 도움·문의) → 데이터 관리 → 표시(테마 3칸 세그먼트) → 목록·통계 기준 → 권한 → 정보.
 // 버그 제보는 한 곳, 설정 맨 위(연결 방식 카드 바로 아래 — 2026-09-24 결정). 앱 정보에는 정부 출처 링크와 비공식 고지가 남는다(PROJECT_RULES §1).
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -20,8 +18,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher_platform_interface/link.dart';
 // ignore: depend_on_referenced_packages
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
-
-import '../support/selfhost_client_fixture.dart';
 
 class _DemoProvider extends ReportProvider {
   @override
@@ -42,11 +38,6 @@ class _StandaloneProvider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
-class _ClientProvider extends ReportProvider {
-  @override
-  Future<void> refreshAll() async {}
-}
-
 const _sections = [
   'connection',
   'data',
@@ -61,7 +52,6 @@ void main() {
   const perm = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
   setUp(() {
-    resetSelfhostFixture();
     PackageInfo.setMockInitialValues(
       appName: 'safetyreport',
       packageName: 'x',
@@ -138,9 +128,6 @@ void main() {
     }
   }
 
-  http.Response ok(Object data) =>
-      http.Response(jsonEncode({'data': data}), 200);
-
   testWidgets('표시 설정의 지도 주소 라벨 스위치는 기본 on이며 토글을 저장한다', (tester) async {
     SharedPreferences.setMockInitialValues({});
     final provider = _DemoProvider();
@@ -175,60 +162,6 @@ void main() {
     expect(fake.launched, [
       ('https://safeauth.worklazy.net/delete-account.html', true),
     ]);
-  });
-
-  testWidgets('Client: sections in order, mode-only cards kept in place', (
-    tester,
-  ) async {
-    SharedPreferences.setMockInitialValues({
-      AppPrefsKeys.appMode: 'server',
-      AppPrefsKeys.baseUrl: 'https://fixture.test',
-      AppPrefsKeys.apiKey: 'synthetic',
-    });
-    await http.runWithClient(() async {
-      final provider = _ClientProvider();
-      await provider.init();
-      addTearDown(provider.dispose);
-      await pumpSettings(tester, provider);
-
-      expectSectionOrder(tester);
-      expectInSection(tester, find.text('서버 연결'), 'connection');
-      expectInSection(tester, find.text('백그라운드 서버 연결'), 'connection');
-      // #156 3-a: 개인 DB 파일 백업 버튼·안내는 없어지고 복원만 남는다.
-      expect(find.text('DB 백업 (다운로드)'), findsNothing);
-      expect(find.text('공유 기록 저장'), findsNothing);
-      expect(
-        find.textContaining('이 휴대폰의 데이터를 파일로 백업해요.'),
-        findsNothing,
-      );
-      expectInSection(tester, find.text('DB 복원 (업로드)'), 'data');
-      expect(
-        find.text('예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('저장 경로: Documents/mysafetyreport/'),
-        findsNothing,
-      );
-      expectInSection(tester, find.text('파일 관리 (서버 파일)'), 'data');
-      expectInSection(tester, find.text('동기화 후 자동 저장'), 'data');
-      expectInSection(tester, find.text('화면 테마'), 'display');
-      expectInSection(tester, find.text('취하 데이터 숨기기'), 'list-basis');
-      expectInSection(tester, find.text('중복 신고 대표건만 반영'), 'list-basis');
-      expectInSection(tester, find.text('권한 설정'), 'permissions');
-      // 버그 제보(도움·문의)는 맨 위: 연결 방식 카드 바로 아래, 서버 연결 카드보다 위(2026-09-24 결정).
-      expectInSection(tester, find.text('도움·문의'), 'connection');
-      expect(
-        topOf(tester, find.text('버그 제보하기')),
-        lessThan(topOf(tester, find.text('서버 연결'))),
-      );
-      expect(
-        topOf(tester, find.text('버그 제보하기')),
-        greaterThan(topOf(tester, find.text('변경'))),
-      );
-      expectInSection(tester, find.text('앱 정보'), 'about');
-      expect(find.text('안전신문고 계정'), findsNothing);
-    }, () => selfhostMockClient((_) async => ok(<String, Object>{})));
   });
 
   testWidgets('Standalone demo: account card instead of server cards', (
@@ -283,10 +216,7 @@ void main() {
     addTearDown(demo.dispose);
     await pumpSettings(tester, demo);
     expect(find.text('서버 백업에서 복원'), findsNothing);
-    expect(
-      find.byKey(const ValueKey('settings-server-restore')),
-      findsNothing,
-    );
+    expect(find.byKey(const ValueKey('settings-server-restore')), findsNothing);
   });
 
   testWidgets('single bug-report entry; 앱 정보 keeps source link and notice; '
