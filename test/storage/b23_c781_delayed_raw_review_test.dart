@@ -132,6 +132,7 @@ Future<void> _deadEngine(List<Object> a) async {
   );
   final reg = await helper.handle(const FfiMethodCall('srRawRegister')) as Map;
   if (start) {
+    final openBefore = _fds(path).length;
     // The root dies while its worker runs: the reply is never received here.
     unawaited(
       helper
@@ -145,7 +146,11 @@ Future<void> _deadEngine(List<Object> a) async {
           )
           .catchError((_) => null),
     );
-    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The helper's 'running' count is set before the worker opens the file, so
+    // wait for the worker's own open file in this process instead of sleeping.
+    while (_fds(path).length <= openBefore) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
   }
   ready.send([reg['hostId'], reg['workerId'], writerId]);
   Isolate.exit();

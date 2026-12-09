@@ -216,7 +216,6 @@ void main() {
     await restoreFreshDb(a, testKakaoId, '$a.scope');
     final afterA = await PersonalRebuildState.generation(await LocalDbService.db);
     expect(afterA, allOf(isNotNull, isNot(aFile)));
-    await Future<void>.delayed(const Duration(milliseconds: 5));
     final b = await makeCurrentBackup('gen-b');
     await restoreFreshDb(b, testKakaoId, '$b.scope');
     final afterB = await PersonalRebuildState.generation(await LocalDbService.db);

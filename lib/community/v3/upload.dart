@@ -3421,6 +3421,12 @@ class V3Upload {
   /// One receipts query batch (≤20 ids). Returns per-id buckets.
   /// Re-polled rows land in `repolled_<bucket>` keys so fresh-run counts
   /// (`acked`/`waiting`/`published`) are never inflated by catch-up polls.
+  ///
+  /// Q4: the whole 20-row answer is stored in ONE write transaction instead of
+  /// one per row. A row the server contradicts still only stops the rows after
+  /// it: everything validated before it is committed in that same transaction
+  /// and the same error is raised (C3 — a bad row must never hold back the
+  /// rows that were fine).
   Future<void> _pollReceipts(
     Map<String, int> result,
     String datasetKey,
@@ -3444,30 +3450,27 @@ class V3Upload {
         for (final row in (response['results'] as List))
           if (row is Map) row['event_id']: row,
       };
+      // Validate in server order first. Only the prefix before the first
+      // contradiction is written; that prefix (and only it) commits, then the
+      // original error is rethrown exactly as the per-row loop did.
+      final pending = <_ReceiptBatchRow>[];
+      FormatException? failure;
       for (final q in chunk) {
         final rawRow = byId[q.id];
-        validateV3ReceiptEvidence(
-          rawRow,
-          eventId: q.id,
-          event: q.event,
-          receiptId: q.receiptId,
-        );
+        try {
+          validateV3ReceiptEvidence(
+            rawRow,
+            eventId: q.id,
+            event: q.event,
+            receiptId: q.receiptId,
+          );
+        } on FormatException catch (error) {
+          failure = error;
+          break;
+        }
         final row = rawRow as Map;
         final status = row['state'];
-        await fence();
-        if (await v3IsInactive(state, q.id)) {
-          await _fenced(
-            () => state.write(
-              'late_receipt:${q.id}:${v3Hash(row)}',
-              row.cast<String, Object?>(),
-            ),
-          );
-          continue;
-        }
-        final validated = {
-          ...compactV3Receipt(row),
-          '_validated': true,
-        };
+        final validated = {...compactV3Receipt(row), '_validated': true};
         final published = _terminalPublished(validated);
         final notPublic = status == 'not_public' && row['attested'] == true;
         final pollingFinished =
@@ -3481,37 +3484,72 @@ class V3Upload {
                         : const Duration(hours: 24),
                   )
                   .millisecondsSinceEpoch;
-        await v3Atomic(state, (tx) async {
-          if (await v3IsInactive(tx, q.id)) return;
-          final tracking = await tx.read('tracking:${q.id}');
-          final observation = tracking?['observation'];
-          await writeV3Metadata(tx, 'receipt:${q.id}', {
-            ...validated,
-            '_source_report_id': q.event['source_report_id'],
-            '_ack_bound': true,
-            '_observation_created_ms': observation is Map
-                ? observation['created_at_ms']
-                : null,
-            '_binding': v3Hash(tracking?['binding']),
-            '_next_poll_ms': ?nextMs,
-            // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
-            // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
-            // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
-            // due 재조회는 저장된 값에서 가져온다.
-            '_head_namespace': q.headNamespace,
-          });
-          if (nextMs == null) {
-            await tx.remove('receipt_due:${q.id}');
-          } else {
-            await tx.write('receipt_due:${q.id}', {'ms': nextMs});
-          }
-        });
-        final bucket = published
-            ? 'published'
-            : (notPublic ? 'not_public' : 'waiting');
-        final key = q.repolled ? 'repolled_$bucket' : bucket;
-        result[key] = (result[key] ?? 0) + 1;
+        pending.add(
+          _ReceiptBatchRow(
+            query: q,
+            row: row,
+            validated: validated,
+            published: published,
+            notPublic: notPublic,
+            nextMs: nextMs,
+          ),
+        );
       }
+      if (pending.isNotEmpty) {
+        await fence();
+        final inactive = <String>{};
+        await _fenced(
+          () => v3Atomic(state, (tx) async {
+            // The whole batch shares this one upload-lease renewal (C4).
+            for (final p in pending) {
+              final q = p.query;
+              // The inactive decision is made in THIS transaction, so
+              // receipt:/late_receipt: routing matches the state being written.
+              if (await v3IsInactive(tx, q.id)) {
+                inactive.add(q.id);
+                await tx.write(
+                  'late_receipt:${q.id}:${v3Hash(p.row)}',
+                  p.row.cast<String, Object?>(),
+                );
+                continue;
+              }
+              final tracking = await tx.read('tracking:${q.id}');
+              final observation = tracking?['observation'];
+              await writeV3Metadata(tx, 'receipt:${q.id}', {
+                ...p.validated,
+                '_source_report_id': q.event['source_report_id'],
+                '_ack_bound': true,
+                '_observation_created_ms': observation is Map
+                    ? observation['created_at_ms']
+                    : null,
+                '_binding': v3Hash(tracking?['binding']),
+                '_next_poll_ms': ?p.nextMs,
+                // 인계 정보 (P2-A handoff): 소유 lane·generation namespace를
+                // _ReceiptQuery가 들고 오므로 처리 worker와 무관하게 정확하다.
+                // 복구 batch는 원본 batch에서, 신규 event는 생성 worker에서,
+                // due 재조회는 저장된 값에서 가져온다.
+                '_head_namespace': q.headNamespace,
+              });
+              if (p.nextMs == null) {
+                await tx.remove('receipt_due:${q.id}');
+              } else {
+                await tx.write('receipt_due:${q.id}', {'ms': p.nextMs});
+              }
+            }
+          }),
+        );
+        // Count only rows the committed transaction stored as active receipts;
+        // inactive rows keep their old "stored, not counted" behaviour.
+        for (final p in pending) {
+          if (inactive.contains(p.query.id)) continue;
+          final bucket = p.published
+              ? 'published'
+              : (p.notPublic ? 'not_public' : 'waiting');
+          final key = p.query.repolled ? 'repolled_$bucket' : bucket;
+          result[key] = (result[key] ?? 0) + 1;
+        }
+      }
+      if (failure != null) throw failure;
     }
   }
 
@@ -3647,6 +3685,26 @@ class _ReceiptQuery {
   /// fresh 조회는 소유 batch·worker에서, due 조회는 저장된 인계 정보에서
   /// 가져온다.
   final String headNamespace;
+}
+
+/// One validated row of a receipts answer, ready to be written in the batch
+/// transaction (Q4). Keeping the derived values here makes the transaction
+/// body a pure sequence of state writes.
+class _ReceiptBatchRow {
+  const _ReceiptBatchRow({
+    required this.query,
+    required this.row,
+    required this.validated,
+    required this.published,
+    required this.notPublic,
+    required this.nextMs,
+  });
+  final _ReceiptQuery query;
+  final Map row;
+  final Map<String, Object?> validated;
+  final bool published;
+  final bool notPublic;
+  final int? nextMs;
 }
 
 class _ResumeDecision {

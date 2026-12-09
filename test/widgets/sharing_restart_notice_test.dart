@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/sharing_restart_state.dart';
@@ -165,6 +167,7 @@ void main() {
     tester,
   ) async {
     final order = <String>[];
+    final finished = Completer<void>();
     await pumpNotice(
       tester,
       state: const CommunityRestartOffered(
@@ -174,13 +177,15 @@ void main() {
         order.add('start');
         await Future<void>.delayed(const Duration(milliseconds: 10));
         order.add('end');
+        if (!finished.isCompleted) finished.complete();
       },
     );
     await tester.tap(find.text('공유 새로 시작'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('새로 시작'));
     await tester.pumpAndSettle();
-    await tester.pump(const Duration(milliseconds: 20));
+    // The callback finishes on its own real delay; wait for its completion.
+    await tester.runAsync(() => finished.future);
     expect(order, ['start', 'end']);
   });
 

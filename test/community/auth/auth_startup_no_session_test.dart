@@ -20,6 +20,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/auth/auth_control_bootstrap.dart';
 import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -33,6 +34,15 @@ import '../../support/auth_product_host_fixture.dart';
 import '../../support/sharing_fixture.dart';
 import '../fake_account.dart';
 import 'auth_fence_fixture.dart';
+
+List<Map<String, Object?>> _records(List<String> lines, String event) => lines
+    .map(
+      (line) =>
+          (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+              .cast<String, Object?>(),
+    )
+    .where((row) => row['event'] == event)
+    .toList();
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -111,7 +121,9 @@ void main() {
     await fixture.close();
   });
 
-  CommunityGate gateFor(CommunityAuthService auth) {
+  ({CommunityGate gate, FakeAccountServer server}) gateFor(
+    CommunityAuthService auth,
+  ) {
     final server = FakeAccountServer();
     final gate = CommunityGate(
       config: config,
@@ -123,7 +135,7 @@ void main() {
       officialAccountId: () async => 'user1',
     );
     addTearDown(gate.dispose);
-    return gate;
+    return (gate: gate, server: server);
   }
 
   void bindUnselected() => AuthControlSharing.bind(
@@ -139,16 +151,30 @@ void main() {
       'no Kakao session + install wait ($waitCode): signed out, sharing unselected, no cloud retry',
       () async {
         if (waitCode == 'sharing_not_allowed') bindUnselected();
+        final lines = <String>[];
+        final previousSink = RuntimeDiagnostics.sink;
+        RuntimeDiagnostics.sink = (line) {
+          previousSink?.call(line);
+          lines.add(line);
+        };
+        addTearDown(() => RuntimeDiagnostics.sink = previousSink);
         final auth = CommunityAuthService(config: config);
         addTearDown(auth.state.dispose);
         CommunityAuthService.instance = auth;
         await auth.load();
         expect(AuthCommitFenceBindings.sessionTransitions, isNull,
             reason: 'installation really waited ($waitCode)');
-        final gate = gateFor(auth);
+        final install = _records(lines, 'authInstall');
+        expect(install, isNotEmpty);
+        expect(install.last['stage'], 'observed');
+        expect(install.last['code'], waitCode);
+        expect(install.last.containsKey('error'), isFalse,
+            reason: 'the expected startup wait is not an install error');
+        final (:gate, :server) = gateFor(auth);
         await gate.refreshNow();
         expect(gate.nextCloudAttempt, isNull,
             reason: 'the gate keeps no 30-second retry of its own');
+        expect(server.requests, isEmpty, reason: 'no HTTP for the wait');
         expect(scheduled, isNot(contains(communityRecoveryUniqueName)));
         expect(gate.sessionStatus(), 'none');
         expect(await gate.mayQuerySharingResult(), MayQueryResult.no);
@@ -159,6 +185,43 @@ void main() {
       },
     );
   }
+
+  test(
+    'a foreground initial-bind wait installs on the next trigger after bind',
+    () async {
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final auth = CommunityAuthService(config: config);
+      addTearDown(auth.state.dispose);
+      CommunityAuthService.instance = auth;
+      await auth.load();
+      expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+      expect(_records(lines, 'authInstall').last['stage'], 'observed');
+
+      // FLOW now binds the assembled selected-sharing service.
+      AuthControlSharing.bind(
+        service: Object(),
+        mayQueryServer: () async => true,
+        isSharingActive: () async => true,
+      );
+      await AuthProductLifecycle.ensureInstalled();
+      expect(
+        AuthCommitFenceBindings.sessionTransitions,
+        isA<ControllerSessionTransitions>(),
+        reason: 'the wait must not stop installation forever',
+      );
+      expect(
+        _records(lines, 'authInstall')
+            .where((row) => row['code'] == 'installed'),
+        hasLength(1),
+      );
+    },
+  );
 
   test(
     'stored Kakao session + install wait stays preparing (credential is kept)',

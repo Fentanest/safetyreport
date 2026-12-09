@@ -353,8 +353,10 @@ void main() {
 
       // "WorkManager 복구"가 먼저 probe lease 를 잡고 느린 네트워크 요청을 보내는 중이라고 한다.
       final releaseProbe = Completer<void>();
+      final probeStarted = Completer<void>();
       final probeClient = CloudHttpClient(
         MockClient((r) async {
+          if (!probeStarted.isCompleted) probeStarted.complete();
           await releaseProbe.future;
           return http.Response('{}', 200);
         }),
@@ -362,7 +364,8 @@ void main() {
       final probeFuture = probeClient.get(
         Uri.parse('${cfg.supabaseUrl}/auth/v1/user'),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 30));
+      // The probe request has actually entered the client; no fixed sleep.
+      await probeStarted.future;
 
       // 거의 같은 순간 포그라운드 게이트가 깨어나 상태를 다시 확인한다 — lease 를 못 잡아
       // 실제 서버에는 묻지도 못하고 로컬에서 합성한 cloud_cooldown(503) 을 받는다.

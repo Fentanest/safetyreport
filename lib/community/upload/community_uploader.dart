@@ -459,6 +459,41 @@ String _sealedCondition(SealedScopes sealed, List<Object?> args,
   return '($datasetCol IS NOT NULL AND (${parts.join(' OR ')}))';
 }
 
+/// One `upload` admission ticket for a single uploader run (issue 100).
+/// The early lease acquire and the idempotent re-acquire inside `_runUpload`
+/// share this object, so `released` is recorded exactly once even though the
+/// lease may be released from more than one unwind path. All values are closed
+/// enums; the lease owner never enters a record.
+class _UploadLeaseTicket {
+  _UploadLeaseTicket(this.ticket);
+  final int ticket;
+  bool _closed = false;
+
+  void released(AdmissionTicketReason reason) {
+    if (_closed) return;
+    _closed = true;
+    RuntimeDiagnostics.admissionTicket(
+      AdmissionTicketStage.released,
+      leaseKind: AdmissionLeaseKind.upload,
+      holderKind: AdmissionHolderKind.uploader,
+      ticket: ticket,
+      reason: reason,
+    );
+  }
+
+  void renewLost() {
+    if (_closed) return;
+    _closed = true;
+    RuntimeDiagnostics.admissionTicket(
+      AdmissionTicketStage.expired,
+      leaseKind: AdmissionLeaseKind.upload,
+      holderKind: AdmissionHolderKind.uploader,
+      ticket: ticket,
+      reason: AdmissionTicketReason.renewLost,
+    );
+  }
+}
+
 class CommunityUploader {
   /// 테스트 전용: v3 활성화 강제. null이면 컴파일 flavor와 서버 광고를 따른다.
   /// DB fixture로 v3 분기를 실제 호출하기 위해서만 쓴다.
@@ -1099,17 +1134,67 @@ class CommunityUploader {
     // The early lease is released here as well as inside _runUpload: whichever
     // path finishes first wins, double release is harmless.
     CommunityStore? leasedStore;
+    _UploadLeaseTicket? leaseTicket;
+    var releaseReason = AdmissionTicketReason.normal;
     try {
       final earlyStore = await step(UploadStep.uploaderLease, _openStore);
       final acquired = await step(
         UploadStep.uploaderLease,
-        () => earlyStore.acquireLease(
-          'upload',
-          leaseOwner,
-          uploadLeaseDuration,
-        ),
+        () async {
+          // Read the previous `upload` row inside the same transaction that
+          // acquires it: a dead/expired takeover is observed atomically with
+          // the acquisition and adds no extra write transaction (issue 100).
+          AdmissionTicketReason? takeover;
+          final ok = await earlyStore.transaction((tx) async {
+            final prev = await earlyStore.leaseRow('upload', tx);
+            if (prev != null) {
+              final prevOwner = prev['owner'];
+              if (prevOwner is String && prevOwner != leaseOwner) {
+                final prevUntil = prev['until'];
+                if (earlyStore.isLeaseOwnerDead(prevOwner)) {
+                  takeover = AdmissionTicketReason.deadOwner;
+                } else if (prevUntil is String &&
+                    prevUntil.compareTo(isoUtc(_now())) <= 0) {
+                  takeover = AdmissionTicketReason.expiredRow;
+                }
+              }
+            }
+            return earlyStore.acquireLease(
+              'upload',
+              leaseOwner,
+              uploadLeaseDuration,
+              executor: tx,
+            );
+          });
+          if (ok) {
+            final ticket = RuntimeDiagnostics.nextAdmissionTicket();
+            if (takeover != null) {
+              RuntimeDiagnostics.admissionTicket(
+                AdmissionTicketStage.takeover,
+                leaseKind: AdmissionLeaseKind.upload,
+                holderKind: AdmissionHolderKind.uploader,
+                ticket: ticket,
+                reason: takeover!,
+              );
+            }
+            RuntimeDiagnostics.admissionTicket(
+              AdmissionTicketStage.acquired,
+              leaseKind: AdmissionLeaseKind.upload,
+              holderKind: AdmissionHolderKind.uploader,
+              ticket: ticket,
+            );
+            leaseTicket = _UploadLeaseTicket(ticket);
+          }
+          return ok;
+        },
       );
       if (!acquired) {
+        RuntimeDiagnostics.admissionTicket(
+          AdmissionTicketStage.refused,
+          leaseKind: AdmissionLeaseKind.upload,
+          holderKind: AdmissionHolderKind.uploader,
+          reason: AdmissionTicketReason.busyLease,
+        );
         RuntimeDiagnostics.uploadStall(
           UploadStallPhase.preflight,
           code: 'busy_other_run',
@@ -1133,6 +1218,7 @@ class CommunityUploader {
             leaseOwner,
             workLog: workLog,
             slice: slice,
+            leaseTicket: leaseTicket,
             onResolved: (id, keyed) {
               resolvedRunId = id;
               resolvedKeyed = keyed;
@@ -1174,7 +1260,10 @@ class CommunityUploader {
           );
         } catch (e, trace) {
           final coalesced = e is AuthFenceWait && e.code == 'driver_Coalesced';
-          if (!coalesced) RuntimeDiagnostics.uploadRunException(e, trace);
+          if (!coalesced) {
+            releaseReason = AdmissionTicketReason.exception;
+            RuntimeDiagnostics.uploadRunException(e, trace);
+          }
           RuntimeDiagnostics.failureLocation(
             RuntimeDiagFailureStage.upload,
             e,
@@ -1197,6 +1286,7 @@ class CommunityUploader {
         }
       }
     } catch (error, trace) {
+      releaseReason = AdmissionTicketReason.exception;
       RuntimeDiagnostics.uploadRunException(error, trace);
       RuntimeDiagnostics.failureLocation(
         RuntimeDiagFailureStage.uploadPreflight,
@@ -1229,6 +1319,9 @@ class CommunityUploader {
           );
         }
       }
+      // Exactly one close per ticket: the early release here or a renew loss
+      // from inside _runUpload, whichever happens first.
+      leaseTicket?.released(releaseReason);
     }
     return result;
   }
@@ -1639,6 +1732,7 @@ ORDER BY rl.source_report_id
     void Function(String runId, bool keyed)? onResolved,
     UploadWorkLog? workLog,
     UploadSlice? slice,
+    _UploadLeaseTicket? leaseTicket,
   }) async {
     final store = await _openStore();
     final started = isoUtc(_now());
@@ -1896,11 +1990,13 @@ ORDER BY rl.source_report_id
                   owner: liveOwner, context: liveCtx, local: liveLocal)) {
                 return false;
               }
-              return await store.renewLease(
+              final renewed = await store.renewLease(
                 'upload',
                 owner,
                 uploadLeaseDuration,
               );
+              if (!renewed) leaseTicket?.renewLost();
+              return renewed;
             } catch (_) {
               return false;
             }
@@ -1944,8 +2040,15 @@ ORDER BY rl.source_report_id
             ctx,
             clientVersion,
             trigger,
-            ownsLease: () =>
-                store.renewLease('upload', owner, uploadLeaseDuration),
+            ownsLease: () async {
+              final renewed = await store.renewLease(
+                'upload',
+                owner,
+                uploadLeaseDuration,
+              );
+              if (!renewed) leaseTicket?.renewLost();
+              return renewed;
+            },
             leaseOwner: owner,
             fixedRunId: runId,
             fixedRunScope: runSnapshot,
@@ -2140,6 +2243,7 @@ ORDER BY rl.source_report_id
         state,
         finish,
         sealed,
+        leaseTicket,
       );
     } finally {
       client.close();
@@ -2163,6 +2267,7 @@ ORDER BY rl.source_report_id
     Future<UploadRunResult> Function(String) finish,
     // P2-A: 봉인 scope의 legacy outbox 제외 집합(호출자가 lease 안에서 확정).
     SealedScopes sealed,
+    _UploadLeaseTicket? leaseTicket,
   ) async {
     final started = _monotonicFn();
     final run = _Drain(owner);
@@ -2227,6 +2332,7 @@ ORDER BY rl.source_report_id
         if (wait > 0) await _sleepFn(Duration(milliseconds: wait));
       }
       if (!await store.renewLease('upload', owner, uploadLeaseDuration)) {
+        leaseTicket?.renewLost();
         state.errorCode = 'lease_lost'; // 요청 직전 heartbeat — 소유권을 잃었으면 보내지 않는다
         await _holdSuspects(store, run, state);
         return finish('busy_other_run');
@@ -2261,6 +2367,7 @@ ORDER BY rl.source_report_id
               (_monotonicFn() - lastRequestAt);
           if (wait > 0) await _sleepFn(Duration(milliseconds: wait));
           if (!await store.renewLease('upload', owner, uploadLeaseDuration)) {
+            leaseTicket?.renewLost();
             // 아직 내 것인 행만 되돌린다
             await store.transaction(
               (tx) =>

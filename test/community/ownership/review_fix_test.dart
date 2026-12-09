@@ -728,10 +728,12 @@ void main() {
   group(
     'R2-P2-B the exclusion is checked again right before every send attempt',
     () {
-      Future<(V3Http, List<String>, Completer<String>)> slowTransport({
+      Future<(V3Http, List<String>, Completer<String>, Completer<void>)>
+      slowTransport({
         required bool first401,
       }) async {
         final tokenGate = Completer<String>();
+        final tokenRequested = Completer<void>();
         final seen = <String>[];
         var ingest = 0;
         final api = V3Http(
@@ -755,12 +757,15 @@ void main() {
                   )
                 : http.Response(jsonEncode({'ok': true}), 200);
           }),
-          token: ({rejected}) async => rejected == null && !first401
-              ? await tokenGate.future
-              : (rejected == null ? 'a' : await tokenGate.future),
+          token: ({rejected}) async {
+            if (!tokenRequested.isCompleted) tokenRequested.complete();
+            return rejected == null && !first401
+                ? await tokenGate.future
+                : (rejected == null ? 'a' : await tokenGate.future);
+          },
           current: () async => true,
         )..ownershipGate = gate;
-        return (api, seen, tokenGate);
+        return (api, seen, tokenGate, tokenRequested);
       }
 
       final body = {
@@ -780,9 +785,12 @@ void main() {
         await gate.acceptSnapshot(
           OwnershipSnapshot('1', c.allowedCtl('9'), const [], const []),
         );
-        final (api, seen, token) = await slowTransport(first401: false);
+        final (api, seen, token, tokenRequested) = await slowTransport(
+          first401: false,
+        );
         final send = api.post('community-ingest-v3', body, compressed: true);
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        // The send has reached its token await: the exclusion now races the send window.
+        await tokenRequested.future;
         expect(await gate.acceptSnapshot(withExclusion()), isTrue);
         token.complete('fresh');
         await expectLater(
@@ -800,7 +808,7 @@ void main() {
           await gate.acceptSnapshot(
             OwnershipSnapshot('1', c.allowedCtl('9'), const [], const []),
           );
-          final (api, seen, token) = await slowTransport(first401: true);
+          final (api, seen, token, _) = await slowTransport(first401: true);
           final send = api.post('community-ingest-v3', body, compressed: true);
           while (!seen.any((p) => p.endsWith('/community-ingest-v3'))) {
             await Future<void>.delayed(const Duration(milliseconds: 5));

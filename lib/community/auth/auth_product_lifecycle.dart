@@ -119,7 +119,13 @@ class AuthProductLifecycle {
     } catch (e) {
       final expectedWait =
           e is AuthFenceWait &&
-          RuntimeDiagnostics.isExpectedInstallWait(e.code);
+          (RuntimeDiagnostics.isExpectedInstallWait(e.code) ||
+              // The foreground start asks before FLOW binds its service. That
+              // missing binding is a startup wait only inside [start]'s scope;
+              // every other caller (background isolate, worker zone) keeps the
+              // uninitialized error.
+              (e.code == 'sharing_status_unavailable' &&
+                  AuthCommitFenceBindings.initialBindWaiting));
       RuntimeDiagnostics.emit(
         RuntimeDiagEvent.authInstall,
         expectedWait ? RuntimeDiagStage.observed : RuntimeDiagStage.error,
@@ -148,7 +154,10 @@ class AuthProductLifecycle {
       prepareReconfirmedLogin,
   }) async {
     try {
-      await runZoned(ensureInstalled, zoneValues: {_startupSessionKey: readSession});
+      await runZoned(
+        () => AuthCommitFenceBindings.withInitialBindWait(ensureInstalled),
+        zoneValues: {_startupSessionKey: readSession},
+      );
     } on AuthFenceWait {
       rethrow;
     } catch (_) {

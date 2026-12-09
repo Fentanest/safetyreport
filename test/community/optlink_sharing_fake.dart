@@ -11,11 +11,15 @@ class FakeBackfillSharing extends SharingStatusService {
     this.active = false,
     this.mayQuery = false,
     this.origin = const LocalCaptureOrigin.none(),
+    this.onSharingActiveCheck,
   });
 
   bool active;
   bool mayQuery;
   LocalCaptureOrigin origin;
+
+  /// 시험이 «run이 공유 게이트까지 왔다»를 완료 신호로 받기 위한 콜백(제품 동작 없음).
+  final void Function()? onSharingActiveCheck;
 
   @override
   Future<SharingStatus> check() async => SharingStatus(
@@ -26,7 +30,10 @@ class FakeBackfillSharing extends SharingStatusService {
   );
 
   @override
-  Future<bool> isSharingActive() async => active;
+  Future<bool> isSharingActive() async {
+    onSharingActiveCheck?.call();
+    return active;
+  }
 
   @override
   Future<bool> mayQueryServer() async => mayQuery;

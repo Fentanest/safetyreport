@@ -53,6 +53,22 @@ void main() {
         ),
       );
       final allowed = ValueNotifier(true);
+      Future<void> waitPopup({required bool present}) async {
+        final deadline = DateTime.now().add(const Duration(seconds: 10));
+        while ((find
+                    .byKey(const Key('announcement_popup'))
+                    .evaluate()
+                    .isNotEmpty) !=
+                present &&
+            DateTime.now().isBefore(deadline)) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+        await tester.pumpAndSettle();
+      }
+
       Future<void> show() => AnnouncementPresenter.maybeShow(
         ctx,
         mode: 'standalone',
@@ -61,11 +77,7 @@ void main() {
         watch: allowed,
       );
       final first = show();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await waitPopup(present: true);
       expect(find.byKey(const Key('announcement_popup')), findsOneWidget);
 
       allowed.value = false; // 게이트가 막힘(온보딩 화면으로 바뀜)
@@ -81,11 +93,7 @@ void main() {
       // 다시 열리면 같은 공지가 다시 보인다(닫기로 치지 않았다).
       allowed.value = true;
       final again = show();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 50)),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 300));
+      await waitPopup(present: true);
       expect(find.byKey(const Key('announcement_popup')), findsOneWidget);
       await tester.tap(find.byKey(const Key('announcement_close')));
       await tester.pumpAndSettle();

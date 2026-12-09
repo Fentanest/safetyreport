@@ -70,6 +70,7 @@ enum RuntimeDiagEvent {
   rebuildDetail,
   admission,
   participation,
+  admissionTicket,
 }
 
 /// Who refused an independent admission and what the holder was doing.
@@ -83,6 +84,10 @@ enum AdmissionRefusalSource {
 
   /// The shared SQLite `personal_sync` lease is live in this or another process.
   personalSyncLease,
+
+  /// The shared SQLite `personal_sync` lease was live when an S4 independent
+  /// write entered its exclusive transaction (after pre-check passed).
+  personalSyncLeaseInTx,
 
   /// Another SQL request of the same writer is already in flight.
   concurrentSql,
@@ -126,6 +131,55 @@ enum ParticipationEndReason {
   replaced,
   gateDenied,
   notStarted,
+}
+
+/// Which shared V3 admission lease an [RuntimeDiagEvent.admissionTicket] record
+/// belongs to. Closed names only: no lease owner text ever enters a record.
+enum AdmissionLeaseKind {
+  personalSync('personal_sync'),
+  upload('upload');
+
+  const AdmissionLeaseKind(this.code);
+  final String code;
+}
+
+/// Which work holder took an admission ticket. Closed names only.
+enum AdmissionHolderKind {
+  collector,
+  sharedWork,
+  accountChange,
+  shortIndependent,
+  uploader,
+}
+
+/// One stage in an admission ticket's life. A ticket is opened by [takeover]
+/// (only when an existing dead/expired row was replaced) and [acquired], then
+/// closed by [released] or [expired]; [handed] and [refused] are observations
+/// that never open a second active ticket.
+enum AdmissionTicketStage {
+  acquired,
+  handed,
+  released,
+  expired,
+  takeover,
+  refused,
+}
+
+/// Closed reason for an admission ticket stage. Never free text.
+enum AdmissionTicketReason {
+  normal,
+  exception,
+  cancelled,
+  deadOwner,
+  expiredRow,
+  renewLost,
+  busyActiveOwner,
+  busySameZone,
+  busyLease,
+  busyLeaseInTx,
+  communityBlocked,
+  ownershipBlocked,
+  sealed,
 }
 
 enum SharingStatusCheck { startSharingWork, notificationWork, serverCheck }
@@ -583,9 +637,16 @@ class RuntimeDiagnostics {
   // happens once per app start (each start re-validates), and needs a bug report or the D274 path.
   static const _recoveryInstallWaits = {'control_recovery_waiting'};
 
+  // A confirmed "sharing not selected" is the user's own state, not a wiring
+  // defect: installation waits for the choice without making it an error.
+  // `sharing_status_unavailable` is different — only the foreground start's
+  // explicit initial-bind scope treats it as a wait (the lifecycle checks it).
+  static const _sharingInstallWaits = {'sharing_not_allowed'};
+
   static bool isExpectedInstallWait(String code) =>
       _nativeInstallWaits.contains(code) ||
       _recoveryInstallWaits.contains(code) ||
+      _sharingInstallWaits.contains(code) ||
       (isIosApp && code == 'native_Unsupported');
 
   static const _codes = {
@@ -1046,6 +1107,10 @@ class RuntimeDiagnostics {
     'needs_auth',
     'needs_consent',
     'busy_other_run',
+    // The app-isolate pump was started without the assembled sharing service.
+    // This is a wiring defect, not the expected "not assembled yet" wait (the
+    // pump is installed only after the service exists).
+    'upload_sharing_unbound',
     'deletion_cleanup_pending',
     'gate_not_fresh',
     'gate_retry_scheduled',
@@ -1449,6 +1514,35 @@ class RuntimeDiagnostics {
     );
   }
 
+  /// An expected upload gate wait: the sharing service is assembled but the
+  /// user has not selected sharing, so the readiness check refuses without a
+  /// server read. Observation only ([RuntimeDiagStage.observed]); the caller
+  /// must not reserve a retry timer for it. A real denial or an exception keeps
+  /// [uploadStall]'s error record.
+  static void uploadGateWait(
+    UploadStallPhase phase, {
+    required String code,
+    UploadWakeSource? wakeSource,
+    int? freezeGapMs,
+  }) {
+    currentUploadProgress?._stallPhase = phase;
+    if (!enabled) return;
+    final reason = _stallCodes.contains(code) ? code : 'blocked';
+    final key = (phase, reason);
+    final now = _stallClock.elapsedMilliseconds;
+    final last = _lastStall[key];
+    if (last != null && now - last < _uploadLogIntervalMs) return;
+    _lastStall[key] = now;
+    emit(
+      RuntimeDiagEvent.uploadStall,
+      RuntimeDiagStage.observed,
+      phase: phase.name,
+      code: reason,
+      wakeSource: wakeSource,
+      freezeGapMs: freezeGapMs,
+    );
+  }
+
   /// A same-family admission refusal outside an upload attempt (owner change).
   /// [code] stays in the existing closed vocabulary.
   static void admission(
@@ -1510,6 +1604,46 @@ class RuntimeDiagnostics {
   static void resetParticipationForTest() {
     for (final seen in _participationSeen.values) {
       seen.clear();
+    }
+  }
+
+  /// Monotonic process-local ticket number for [admissionTicket]. It joins the
+  /// acquisition of one admission lease with its `released`/`expired` record.
+  /// It is never an owner, lease, account or request identifier.
+  static int _admissionTicketSequence = 0;
+
+  static int nextAdmissionTicket() => ++_admissionTicketSequence;
+
+  @visibleForTesting
+  static void resetAdmissionTicketsForTest() => _admissionTicketSequence = 0;
+
+  /// One admission ticket lifecycle record (issue 100). Closed enums only: the
+  /// lease owner, pid/uuid, account and any free text never enter the record.
+  /// A sink failure is isolated from the acquisition/release control flow.
+  static void admissionTicket(
+    AdmissionTicketStage stage, {
+    required AdmissionLeaseKind leaseKind,
+    required AdmissionHolderKind holderKind,
+    int? ticket,
+    AdmissionTicketReason reason = AdmissionTicketReason.normal,
+  }) {
+    if (!enabled) return;
+    try {
+      final record = <String, Object>{
+        'v': 1,
+        'pid': pid,
+        'source': _source,
+        'seq': ++_sequence,
+        'event': RuntimeDiagEvent.admissionTicket.name,
+        'stage': stage.name,
+        'lease_kind': leaseKind.name,
+        'holder_kind': holderKind.name,
+        if (ticket != null && ticket >= 0) 'ticket': ticket,
+        'reason': reason.name,
+      };
+      _write(record);
+    } catch (_) {
+      // A diagnostic sink cannot change an admission ticket's lifetime.
     }
   }
 

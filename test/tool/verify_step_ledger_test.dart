@@ -42,6 +42,13 @@ if [[ $mode == sigterm-exit-0 ]]; then
   sleep 1
   exit 0
 fi
+if [[ $mode == done-false* ]]; then
+  # Every test passes but the run's final `done` says the run failed (issue 168's verdict).
+  echo '{"type":"testDone","testID":1,"result":"success","skipped":false,"hidden":false}' >> "$json"
+  echo '{"type":"done","success":false}' >> "$json"
+  [[ $mode == done-false-exit-7 ]] && exit 7
+  exit 0
+fi
 [[ -n "$json" ]] && {
   echo '{"type":"testDone","testID":1,"result":"success","skipped":false,"hidden":false}' >> "$json"
   echo '{"type":"done","success":true}' >> "$json"
@@ -186,6 +193,65 @@ void main() {
     );
     expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
     expect(r.stdout, contains('== verify: PASS (all 3 steps ran and passed)'));
+  });
+
+  // Issue 168: a tester died with SIGBUS (-7) after every reported test passed, and nothing
+  // was kept to tell a truncated mmap from an I/O or memory problem. On failure the step now
+  // saves the JSON and host facts, and this must never change the step's own exit code.
+  test('a failed flutter test saves evidence and keeps its own exit code', () async {
+    final evidence = Directory('${_tmp.path}/evidence');
+    final r = await _run(
+      'run_step first true\n'
+      'run_step middle flutter_test_checked "${_tmp.path}/r.json" --no-pub\n'
+      'run_step last true',
+      env: {
+        'FAKE_FLUTTER_MODE': 'done-false-exit-7',
+        'VERIFY_EVIDENCE_DIR': evidence.path,
+      },
+    );
+    expect(r.exitCode, 7, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), contains('FAIL'));
+    expect(r.stderr, contains('final "done" event reports success=false'));
+    expect(r.stdout, contains('test failure evidence: '));
+    final folders = evidence
+        .listSync(recursive: true)
+        .whereType<Directory>()
+        .where((d) => File('${d.path}/README.txt').existsSync())
+        .toList();
+    expect(folders, isNotEmpty, reason: 'no evidence folder under ${evidence.path}');
+    final folder = folders.first;
+    for (final name in [
+      'README.txt',
+      'r.json',
+      'dmesg.txt',
+      'df-h.txt',
+      'df-i.txt',
+      'meminfo.txt',
+      'dev-shm.txt',
+      'ps.txt',
+      'ulimit.txt',
+    ]) {
+      expect(File('${folder.path}/$name').existsSync(), isTrue, reason: name);
+    }
+    final readme = File('${folder.path}/README.txt').readAsStringSync();
+    expect(readme, contains('exit code: 7'));
+    expect(readme, contains('flutter test --no-pub'));
+  });
+
+  test('evidence collection that cannot write does not replace the test failure', () async {
+    final blocker = File('${_tmp.path}/not-a-directory')..writeAsStringSync('x');
+    final r = await _run(
+      'run_step first true\n'
+      'run_step middle flutter_test_checked "${_tmp.path}/r.json" --no-pub\n'
+      'run_step last true',
+      env: {
+        'FAKE_FLUTTER_MODE': 'done-false',
+        'VERIFY_EVIDENCE_DIR': '${blocker.path}/evidence',
+      },
+    );
+    expect(r.exitCode, 1, reason: '${r.stdout}${r.stderr}');
+    expect(_row(r.stdout as String, 'middle'), contains('FAIL'));
+    expect(r.stderr, contains('test failure evidence: could not collect'));
   });
 
   test('parallel steps join before the serial step and write one proof in declaration order', () async {

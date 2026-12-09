@@ -154,12 +154,16 @@ Future<void> _deadEngine(List<Object> a) async {
       final helper = SqfliteIsolate(
         sendPort: OrphanDbRecovery.lookupHelper(owner)!,
       );
+      final openBefore = _fds(path).length;
       unawaited(
         helper
             .handle(FfiMethodCall('openDatabase', open))
             .catchError((_) => null),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Wait for the helper's own open rather than sleeping a fixed 300 ms.
+      while (_fds(path).length <= openBefore) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
     case 'borrowed_txn':
       id =
           (await port.invokeMethod<dynamic>('openDatabase', open) as Map)['id']

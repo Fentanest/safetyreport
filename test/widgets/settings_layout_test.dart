@@ -51,6 +51,18 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   const perm = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
+  /// 화면이 저장한 값이 실제 저장소에 반영될 때까지 기다린다(고정 시간 대신 제품 상태).
+  Future<void> waitPrefsValue(String key, String value) async {
+    final prefs = await SharedPreferences.getInstance();
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (prefs.getString(key) != value) {
+      if (DateTime.now().isAfter(deadline)) {
+        fail('prefs $key did not become $value');
+      }
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
   setUp(() {
     PackageInfo.setMockInitialValues(
       appName: 'safetyreport',
@@ -272,17 +284,13 @@ void main() {
     expect(provider.themeMode, AppThemeMode.system);
 
     await tester.tap(find.descendant(of: control, matching: find.text('다크')));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
     await tester.pump();
+    await waitPrefsValue(AppPrefsKeys.themeMode, 'dark');
     expect(provider.themeMode, AppThemeMode.dark);
 
     await tester.tap(find.descendant(of: control, matching: find.text('라이트')));
-    await tester.runAsync(
-      () => Future<void>.delayed(const Duration(milliseconds: 20)),
-    );
     await tester.pump();
+    await waitPrefsValue(AppPrefsKeys.themeMode, 'light');
     expect(provider.themeMode, AppThemeMode.light);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(AppPrefsKeys.themeMode), 'light');

@@ -865,19 +865,22 @@ void main() {
       () async {
         SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
         var verified = 0;
+        final verifiedOnce = Completer<void>();
         await RawBackfillRuntime.start(store, () async {
           verified++;
+          if (!verifiedOnce.isCompleted) verifiedOnce.complete();
           return false;
         }, sharing: FakeBackfillSharing(active: true, mayQuery: true));
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        // verify() runs only after the stored entry passes its gate check.
+        await verifiedOnce.future;
         final afterStart = verified;
         RawBackfillRuntime.stop();
         Object? caught;
         WakeResult? result;
         await runZonedGuarded(
           () async {
+            // stop() cleared the held entry: wake() is a synchronous noEntry and launches nothing.
             result = RawBackfillRuntime.wake();
-            await Future<void>.delayed(const Duration(milliseconds: 100));
           },
           (e, _) {
             caught = e;
@@ -894,13 +897,29 @@ void main() {
       () async {
         SharedPreferences.setMockInitialValues({'appMode': 'standalone'});
         var verified = 0;
-        await RawBackfillRuntime.start(store, () async {
-          verified++;
-          return false;
-        }, sharing: FakeBackfillSharing());
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        var checks = 0;
+        final firstCheck = Completer<void>();
+        final secondCheck = Completer<void>();
+        await RawBackfillRuntime.start(
+          store,
+          () async {
+            verified++;
+            return false;
+          },
+          sharing: FakeBackfillSharing(
+            onSharingActiveCheck: () {
+              checks++;
+              if (checks == 1 && !firstCheck.isCompleted) firstCheck.complete();
+              if (checks == 2 && !secondCheck.isCompleted) secondCheck.complete();
+            },
+          ),
+        );
+        // The stored inactive entry makes the run stop at the gate check.
+        await firstCheck.future;
+        // Let that run clear its in-flight flag before waking it again.
+        await Future<void>.delayed(Duration.zero);
         expect(RawBackfillRuntime.wake(), WakeResult.scheduled);
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await secondCheck.future;
         expect(verified, 0, reason: '보관된 비활성 판정이 그대로 쓰여 게이트를 묻지 않는다');
         RawBackfillRuntime.stop();
       },
@@ -1517,6 +1536,7 @@ void main() {
       expect(issued.single['consent_grant_id'], _kGrant);
       expect(gateChecks, greaterThan(0));
       // 앞 run이 lease를 놓을 때까지 기다린다(돌고 있는 run과 겹치지 않게).
+      // acquireLease 성공 = 앞 run이 finally에서 lease를 놓아 끝났다는 완료 신호다.
       for (var i = 0; i < 200; i++) {
         if (await store.acquireLease(
           'raw_backfill',
@@ -1528,7 +1548,6 @@ void main() {
         }
         await Future<void>.delayed(const Duration(milliseconds: 50));
       }
-      await Future<void>.delayed(const Duration(milliseconds: 100));
       // '다시 시도'는 이 진입이 등록한 게이트 확인으로 돈다(표시만 남지 않는다).
       final before = gateChecks;
       await RawBackfillRuntime.retry(sharing: sharing);
