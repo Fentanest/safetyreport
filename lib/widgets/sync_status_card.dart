@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
-import '../models/app_mode.dart';
 import '../navigation/app_routes.dart';
 import '../providers/report_provider.dart';
 import '../services/sync_engine.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
-/// 하단 탭에서 빠진 동기화(Standalone)/크롤링(Client) 화면으로 가는 대시보드 진입점 (D-06).
-/// 실제 실행·설정은 기존 CrawlScreen 이 그대로 담당한다(모드 혼합 없음).
+/// 하단 탭에서 빠진 동기화 화면으로 가는 대시보드 진입점 (D-06).
+/// 실제 실행·설정은 기존 CrawlScreen 이 그대로 담당한다.
 class SyncStatusCard extends StatefulWidget {
   const SyncStatusCard({super.key});
 
@@ -20,21 +19,11 @@ class SyncStatusCard extends StatefulWidget {
 class _SyncStatusCardState extends State<SyncStatusCard> {
   Future<String?>? _lastSync;
   bool? _lastSyncing;
-  AppMode? _lastMode;
 
-  void _refreshIfNeeded(
-    ({AppMode appMode, bool isSyncing, bool isStandaloneDemo}) p,
-  ) {
-    if (_lastSync != null &&
-        _lastSyncing == p.isSyncing &&
-        _lastMode == p.appMode) {
-      return;
-    }
+  void _refreshIfNeeded(({bool isSyncing, bool isStandaloneDemo}) p) {
+    if (_lastSync != null && _lastSyncing == p.isSyncing) return;
     _lastSyncing = p.isSyncing;
-    _lastMode = p.appMode;
-    _lastSync = p.appMode == AppMode.standalone
-        ? SyncEngine.getLastSyncTime().catchError((_) => null)
-        : Future.value(null);
+    _lastSync = SyncEngine.getLastSyncTime().catchError((_) => null);
   }
 
   static String _format(String? iso) {
@@ -46,23 +35,15 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
 
   @override
   Widget build(BuildContext context) {
-    // 모드·동기화 중·데모 여부만 구독한다(SQ-P07).
+    // 동기화 중·데모 여부만 구독한다(SQ-P07).
     final p = context
-        .select<
-          ReportProvider,
-          ({AppMode appMode, bool isSyncing, bool isStandaloneDemo})
-        >(
-          (p) => (
-            appMode: p.appMode,
-            isSyncing: p.isSyncing,
-            isStandaloneDemo: p.isStandaloneDemo,
-          ),
+        .select<ReportProvider, ({bool isSyncing, bool isStandaloneDemo})>(
+          (p) => (isSyncing: p.isSyncing, isStandaloneDemo: p.isStandaloneDemo),
         );
     _refreshIfNeeded(p);
     final sr = context.sr;
     final scheme = Theme.of(context).colorScheme;
-    final isStandalone = p.appMode == AppMode.standalone;
-    final title = isStandalone ? '동기화' : '크롤링';
+    const title = '동기화';
     // 글꼴 1.5배 이상이면 이동 버튼을 설명 아래로 내린다(제목·버튼이 한 줄에 들어가지 않는다).
     final large = MediaQuery.textScalerOf(context).scale(1) >= 1.5;
     final action = Row(
@@ -144,13 +125,6 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
                         '$title 진행 중…',
                         style: TextStyle(fontSize: 12, color: sr.textSecondary),
                       )
-                    else if (!isStandalone)
-                      Text(
-                        '서버 크롤링 상태와 기록은 크롤링 화면에서 확인해요',
-                        maxLines: large ? 4 : 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: sr.textSecondary),
-                      )
                     else if (p.isStandaloneDemo)
                       Text(
                         '데모 모드에서는 동기화할 수 없어요',
@@ -181,7 +155,7 @@ class _SyncStatusCardState extends State<SyncStatusCard> {
   }
 }
 
-/// 대시보드 앱바의 동기화/크롤링 버튼. 진행 중이면 아이콘이 돈다(이전 하단 탭 아이콘 동작 이관).
+/// 대시보드 앱바의 동기화 버튼. 진행 중이면 아이콘이 돈다(이전 하단 탭 아이콘 동작 이관).
 class SyncActionButton extends StatefulWidget {
   const SyncActionButton({super.key});
 
@@ -204,18 +178,14 @@ class _SyncActionButtonState extends State<SyncActionButton>
 
   @override
   Widget build(BuildContext context) {
-    final p = context
-        .select<ReportProvider, ({AppMode appMode, bool isSyncing})>(
-          (p) => (appMode: p.appMode, isSyncing: p.isSyncing),
-        );
-    if (p.isSyncing) {
+    final p = context.select<ReportProvider, bool>((p) => p.isSyncing);
+    if (p) {
       if (!_controller.isAnimating) _controller.repeat();
     } else if (_controller.isAnimating) {
       _controller.stop();
     }
-    final label = p.appMode == AppMode.standalone ? '동기화' : '크롤링';
     return IconButton(
-      tooltip: label,
+      tooltip: '동기화',
       onPressed: () => AppRoutes.openCrawl(context),
       icon: RotationTransition(
         turns: Tween<double>(begin: 0, end: -1).animate(_controller),

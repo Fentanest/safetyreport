@@ -1,18 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
-import '../models/app_mode.dart';
 import '../models/duplicate_group.dart';
 import '../models/notification_item.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import '../providers/notification_history_provider.dart';
-import '../providers/report_provider.dart';
 import '../server_palette.dart';
-import '../services/api_service.dart';
 import '../widgets/duplicate_group_detail_sheet.dart';
 import '../widgets/report_detail_sheet.dart';
 import '../widgets/sr_app_bar_actions.dart';
@@ -21,9 +17,6 @@ import '../widgets/sr_tab_bar.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/status_badge.dart';
 import '../theme/sr_tokens.dart';
-import '../widgets/sr_snack_bar.dart';
-
-const _permChannel = MethodChannel('com.fentanest.mysafetyreport/permissions');
 
 class NotificationsScreen extends StatefulWidget {
   const NotificationsScreen({super.key});
@@ -56,7 +49,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
     });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       context.read<NotificationHistoryProvider>().load();
-      _fetchServerResults();
     });
   }
 
@@ -71,49 +63,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       context.read<NotificationHistoryProvider>().load();
-      _fetchServerResults();
     }
-  }
-
-  ApiService? _getApi() {
-    final p = context.read<ReportProvider>();
-    if (p.baseUrl.isEmpty) return null;
-    return ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
-  }
-
-  bool get _isStandalone =>
-      context.read<ReportProvider>().appMode == AppMode.standalone;
-
-  /// Client 모드 서버 결과 확인. 결과를 먼저 기록에 영속 저장한 뒤에 완료 신호를 소비한다(SQ-B04) —
-  /// 일은 provider 가 끝까지 하므로 화면이 닫혀도 결과가 남는다. 반환: 실패 없이 끝났는지(실패는 provider 가 로그를 남김).
-  Future<bool> _fetchServerResults() async {
-    if (_isStandalone) return true;
-    final api = _getApi();
-    if (api == null) return true;
-    final poll = await context
-        .read<NotificationHistoryProvider>()
-        .pollServerCrawlResults(
-          fetchResults: api.fetchCrawlResults,
-          consumeDone: api.getCrawlDone,
-        );
-    final changedCount = poll.doneChangedCount;
-    if (changedCount != null) unawaited(_showPushNotif(changedCount));
-    return poll.ok;
-  }
-
-  Future<void> _showPushNotif(int changedCount) async {
-    try {
-      final body = changedCount > 0
-          ? '크롤링이 완료되었습니다. $changedCount건의 변경사항이 있습니다.'
-          : '크롤링이 완료되었습니다. 변경사항이 없습니다.';
-      await _permChannel.invokeMethod('showNotification', {
-        'title': '✅ 크롤링 완료',
-        'body': body,
-        'nav_tab': 4,
-        'nav_subtab': 1,
-        'event_type': 'crawl_result',
-      });
-    } catch (_) {}
   }
 
   Future<bool> _confirmClear(BuildContext context) async {
@@ -281,10 +231,7 @@ class _NotificationsScreenState extends State<NotificationsScreen>
             _detailRow('목표 별점', '${result.score}점'),
             _detailRow('선택 건수', '${result.requestedCount}건'),
             _detailRow('실행 건수', '${result.eligibleCount}건'),
-            _detailRow(
-              '실행 모드',
-              result.mode == 'standalone' ? '이 휴대폰에서' : '서버에 요청',
-            ),
+            _detailRow('실행 모드', '이 휴대폰에서'),
             _detailRow('완료 시각', result.timestamp),
             if (result.failedReportNumbers.isNotEmpty) ...[
               const SizedBox(height: 12),
@@ -379,9 +326,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
   Widget build(BuildContext context) {
     final provider = context.watch<NotificationHistoryProvider>();
     final allItems = provider.items;
-    final isStandalone = context.select<ReportProvider, bool>(
-      (p) => p.appMode == AppMode.standalone,
-    );
 
     if (provider.preferredTabIndex != _tabController.index &&
         !_tabController.indexIsChanging) {
@@ -447,16 +391,14 @@ class _NotificationsScreenState extends State<NotificationsScreen>
           // Standalone 동기화는 이 탭에 시작/완료 기록을 남기지 않고, 바뀐 신고만 "신고 결과" 탭에 남긴다.
           _buildGenericList(
             items: crawlItems,
-            emptyMessage: isStandalone ? '동기화 알림이 없습니다.' : '크롤링 알림이 없습니다.',
-            emptySubMessage: isStandalone
-                ? '동기화로 바뀐 신고는 "신고 결과" 탭에 기록됩니다.'
-                : '크롤링 시작/완료 알림이 여기에 기록됩니다.',
+            emptyMessage: '동기화 알림이 없습니다.',
+            emptySubMessage: '동기화로 바뀐 신고는 "신고 결과" 탭에 기록됩니다.',
           ),
           _buildGenericList(
             items: reportItems,
             emptyMessage: '신고 결과가 없습니다.',
             emptySubMessage:
-                '${isStandalone ? '동기화' : '크롤링'} 후 변경된 신고건과 중복 신고 변경이 여기에 기록됩니다.\n각 항목을 눌러 상세 정보를 확인하세요.',
+                '동기화 후 변경된 신고건과 중복 신고 변경이 여기에 기록됩니다.\n각 항목을 눌러 상세 정보를 확인하세요.',
           ),
           _buildRatingList(ratingItems),
         ],
@@ -466,14 +408,6 @@ class _NotificationsScreenState extends State<NotificationsScreen>
 
   Future<void> _refresh() async {
     context.read<NotificationHistoryProvider>().load();
-    final ok = await _fetchServerResults();
-    if (!ok && mounted) {
-      showSrSnack(
-        context,
-        '서버 변경 결과를 가져오지 못했습니다. 아래로 당겨 다시 시도하세요.',
-        kind: SrSnackKind.error,
-      );
-    }
   }
 
   Widget _buildGenericList({

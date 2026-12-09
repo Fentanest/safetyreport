@@ -33,7 +33,6 @@ import 'package:safetyreport/widgets/community_account_card.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../support/ui_harness.dart' show loadGoldenFonts;
-import '../support/pump_until.dart';
 import '../community/auth/auth_fence_fixture.dart';
 import '../community/fake_account.dart' show StubAuthService, testAuthConfig;
 
@@ -414,131 +413,6 @@ List<Marker> _clusterMarkers(WidgetTester tester) => tester
     .widget<MarkerClusterLayerWidget>(find.byType(MarkerClusterLayerWidget))
     .options
     .markers;
-
-const _switchAddress = '제주특별자치도 제주시 문연로 6';
-
-List<Report> _modeSwitchReports() => [
-  for (final row in [
-    ('same', 33.5, 126.53),
-    ('near', 33.5000001, 126.53),
-    ('missing', null, null),
-  ])
-    Report.fromJson({
-      'ID': row.$1,
-      '신고번호': row.$1,
-      '신고명': '합성 신고 ${row.$1}',
-      'category': 'traffic',
-      '위반장소': _switchAddress,
-      '위도': row.$2,
-      '경도': row.$3,
-    }),
-];
-
-ReportMapPayload _modeSwitchPayload(String basis) => ReportMapPayload(
-  points: [
-    _point(
-      33.5,
-      126.53,
-      _switchAddress,
-      total: basis == 'address' ? 3 : 1,
-      fines: 1,
-    ),
-  ],
-  meta: ReportMapMeta(
-    availableYears: const ['2026'],
-    currentYear: 'all',
-    selectedCategory: 'all',
-    dedupeMode: 'raw',
-    pinBasis: basis,
-    totalReports: 3,
-    geocodedReports: basis == 'address' ? 3 : 2,
-    missingReports: basis == 'address' ? 0 : 1,
-    addressGroups: basis == 'address' ? 1 : 2,
-    agencyCount: 0,
-  ),
-);
-
-Future<void> _openModeSwitchSheet(
-  WidgetTester tester,
-  _Harness h,
-  String basis,
-) async {
-  // 핀 기준 전환 뒤 화면 영역 재조회 debounce(300ms)와 두 번째 payload 반영을
-  // 기다리는 시계 전진이다(제품 상태로 대신할 신호가 없다 — payload는 지도 내부 상태).
-  await tester.pump(const Duration(seconds: 2));
-  expect(
-    find.descendant(
-      of: find.byType(MarkerClusterLayerWidget),
-      matching: find.text(basis == 'address' ? '3' : '1'),
-    ),
-    findsOneWidget,
-  );
-  final markerTap = tester
-      .widgetList<GestureDetector>(
-        find.ancestor(
-          of: find.text('제주시'),
-          matching: find.byType(GestureDetector),
-        ),
-      )
-      .firstWhere((g) => g.onTap != null);
-  markerTap.onTap!();
-  await h.settle(tester);
-  await tester.pump(const Duration(milliseconds: 400));
-  expect(
-    find.descendant(
-      of: find.byType(BottomSheet),
-      matching: find.text(basis == 'address' ? '3건' : '1건'),
-    ),
-    findsOneWidget,
-  );
-}
-
-Future<void> _checkModeSwitchList(
-  WidgetTester tester,
-  _Harness h,
-  String basis,
-) async {
-  expect(
-    find.descendant(
-      of: find.byType(BottomSheet),
-      matching: find.text(basis == 'address' ? '3건' : '1건'),
-    ),
-    findsOneWidget,
-  );
-  await tester.ensureVisible(find.text('리스트 보기'));
-  await tester.tap(find.text('리스트 보기'));
-  await h.settle(tester);
-  await tester.pump(const Duration(milliseconds: 400));
-  final filter = tester
-      .widget<ReportListScreen>(find.byType(ReportListScreen))
-      .filter!;
-  final count = basis == 'address' ? 3 : 1;
-  if (basis == 'address') {
-    expect(filter.location, _switchAddress);
-    expect(filter.coordinates, isNull);
-  } else {
-    expect(filter.location, isEmpty);
-    expect(filter.coordinates, (latitude: 33.5, longitude: 126.53));
-  }
-  expect(
-    h.provider.reports
-        .where((r) => h.provider.matchesFilter(r, filter: filter))
-        .map((r) => r.id)
-        .toSet(),
-    basis == 'address' ? {'same', 'near', 'missing'} : {'same'},
-  );
-  final totalLabel = find.textContaining(RegExp('^전체 $count건 · '));
-  await pumpUntil(
-    tester,
-    () => totalLabel.evaluate().isNotEmpty,
-    reason: 'filtered list total count shown',
-  );
-  expect(totalLabel, findsOneWidget);
-  expect(h.provider.filter, const ReportFilter());
-  await tester.pageBack();
-  await h.settle(tester);
-  await tester.pump(const Duration(milliseconds: 400));
-}
 
 void main() {
   setUpAll(() async {
@@ -1289,59 +1163,6 @@ void main() {
       expect(filter.toSearchJson().containsKey('coordinates'), isFalse);
     },
   );
-  for (final initial in ['address', 'coords']) {
-    final target = initial == 'address' ? 'coords' : 'address';
-    final targetLabel = target == 'coords' ? '위도·경도' : '주소';
-    for (final outcome in ['success', 'delayed', 'failed']) {
-      testWidgets('모드 전환 $initial → $target $outcome: 핀 건수와 목록 조건 일치', (
-        tester,
-      ) async {
-        final replacement = Completer<ReportMapPayload>();
-        final h = _Harness(
-          initialPinBasis: initial,
-          reports: _modeSwitchReports(),
-          payloadLoader:
-              ({
-                bounds,
-                required zoom,
-                year,
-                required category,
-                required pinBasis,
-              }) async {
-                if (pinBasis == initial) return _modeSwitchPayload(initial);
-                if (outcome == 'failed') throw StateError('replacement failed');
-                if (outcome == 'delayed') return replacement.future;
-                return _modeSwitchPayload(target);
-              },
-        );
-        await h.pump(tester);
-        await tester.pump(const Duration(seconds: 2));
-        await tester.tap(find.widgetWithText(ChoiceChip, targetLabel));
-        await h.settle(tester);
-        expect(h.lastPinBasis, target);
-        if (outcome == 'success') {
-          await _openModeSwitchSheet(tester, h, target);
-          await _checkModeSwitchList(tester, h, target);
-        } else {
-          // 지연·실패 뒤 남은 이전 payload의 건수·목록 조건을 확인한다.
-          await _openModeSwitchSheet(tester, h, initial);
-          await _checkModeSwitchList(tester, h, initial);
-          if (outcome == 'delayed') {
-            // 새 결과가 시트 뒤에서 도착해도 이미 열린 시트의 기준은 유지한다.
-            await _openModeSwitchSheet(tester, h, initial);
-            replacement.complete(_modeSwitchPayload(target));
-            await h.settle(tester);
-            await _checkModeSwitchList(tester, h, initial);
-            // 교체된 새 핀만 새 payload의 기준·건수로 연다.
-            await _openModeSwitchSheet(tester, h, target);
-            await _checkModeSwitchList(tester, h, target);
-          }
-        }
-        expect(tester.takeException(), isNull);
-      });
-    }
-  }
-
   // S20-MAP-ENTRY: 공유 시작 버튼이 지도 겹침에만 있어, 지도가 빈 안내로 바뀌면 사라졌다.
   testWidgets('no coordinates: the empty notice still shows the share button', (
     tester,

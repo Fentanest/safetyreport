@@ -52,13 +52,4 @@ void main() {
     expect(find.text('크롤링 알림이 없습니다.'), findsNothing);
     expect(find.textContaining('크롤링 시작/완료'), findsNothing);
   });
-
-  testWidgets('Client empty crawl-status tab keeps 크롤링 wording', (
-    tester,
-  ) async {
-    await _pump(tester, AppMode.server);
-    expect(find.text('동기화 현황'), findsOneWidget);
-    expect(find.text('크롤링 알림이 없습니다.'), findsOneWidget);
-    expect(find.text('크롤링 시작/완료 알림이 여기에 기록됩니다.'), findsOneWidget);
-  });
 }
