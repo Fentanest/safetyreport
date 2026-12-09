@@ -26,7 +26,6 @@ class SupportLinks {
     final m = modeLabel.trim();
     if (m.contains('데모')) return '데모';
     if (m.startsWith('Standalone')) return 'Standalone 모드';
-    if (m.startsWith('Client')) return 'Client 모드';
     return null;
   }
 

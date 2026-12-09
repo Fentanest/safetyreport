@@ -35,7 +35,7 @@ void main() {
   });
 
   test('모드 표기는 양식 드롭다운 보기 글자로 바뀐다', () {
-    expect(SupportLinks.formMode('Client'), 'Client 모드');
+    expect(SupportLinks.formMode('Client'), isNull);
     expect(SupportLinks.formMode('Standalone'), 'Standalone 모드');
     expect(SupportLinks.formMode('Standalone (데모)'), '데모');
     expect(SupportLinks.formMode('뭔가 다른 값'), isNull);
@@ -59,18 +59,18 @@ void main() {
     final q = SupportLinks.bugReport(
       appVersion: '2.5.1',
       buildNumber: '',
-      modeLabel: 'Client',
+      modeLabel: 'Standalone',
       osLabel: 'Android 15',
     ).queryParameters;
     expect(q['app-version'], '2.5.1');
-    expect(q['mode'], 'Client 모드');
+    expect(q['mode'], 'Standalone 모드');
   });
 
   test('기능 제안 링크는 feature_request.yml 양식과 앱 버전 칸만 채운다', () {
     final uri = SupportLinks.featureRequest(
       appVersion: '2.5.1',
       buildNumber: '180',
-      modeLabel: 'Client',
+      modeLabel: 'Standalone',
       osLabel: 'Android 14',
     );
     expect(uri.host, 'github.com');
@@ -154,14 +154,14 @@ void main() {
       SupportLinks.bugReport(
         appVersion: '2.5.1',
         buildNumber: '1',
-        modeLabel: 'Client',
+        modeLabel: 'Standalone',
         osLabel: 'Android 15',
         deviceModel: 'Pixel',
       ),
       SupportLinks.featureRequest(
         appVersion: '2.5.1',
         buildNumber: '1',
-        modeLabel: 'Client',
+        modeLabel: 'Standalone',
         osLabel: 'Android 15',
       ),
     ];
