@@ -253,6 +253,16 @@ class AuthCommitFenceBindings {
     Future<T> Function() body,
   ) => runZoned(body, zoneValues: {_workerUnits: provider});
   static Future<AuthProductResources> Function()? productBootstrap;
+
+  /// The foreground start runs before FLOW binds its assembled sharing
+  /// service. Only that explicit scope marks a missing binding as an expected
+  /// startup wait. The static default stays "uninitialized": a background
+  /// isolate or a worker-zone call outside the foreground start must keep the
+  /// error so a wiring defect is never hidden by the startup allowance.
+  static final _initialBindWait = Object();
+  static bool get initialBindWaiting => Zone.current[_initialBindWait] == true;
+  static Future<T> withInitialBindWait<T>(Future<T> Function() body) =>
+      runZoned(body, zoneValues: {_initialBindWait: true});
 }
 
 class AuthTransitionController {

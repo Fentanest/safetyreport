@@ -1242,6 +1242,18 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 철회 요청 실패 시 토큰과 `revoke_pending`을 남겨 잠근 채 재시도한다. 원본 일괄 전송·캡처 전환 규칙은
 `community-upload.md`의 원본 일괄 전송·철회 후속 규칙을 따른다. 실제 앱·소켓 검수는 별도다.
 
+### 보충 해시 판정과 대체 wire 해시 캐시 (b36, 2026-12-09)
+
+서버가 보충(supplement)을 정규화한 JSON으로 해시할 때와 앱이 저장한 원문 바이트를 그대로 해시할 때는
+줄바꿈·탭·CR·U+0001 같은 제어문자가 든 보충에서 값이 갈린다. b36은 이 판정을 보충 하위 한정(B-0)으로
+좁혀, raw 본문에 이스케이프가 있어도 보충 자체에 제어문자 후보(`\`+`[btnfru]`)가 없으면 보충을 읽거나
+해시하지 않는다(`normalJournalMayNeedWireHash`). 후보일 때만 원문에서 보충을 꺼내 대체 wire 해시를
+계산하고, 그 계산은 같은 (텍스트, digest) 입력에서 반복되지 않도록 프로세스 안 순수 함수 LRU 캐시
+(최대 16,384개, `NormalObservation._wireHashCache`)에 담는다. 캐시는 계산 결과만 기억하며 schema·wire
+형식·해시 계약은 바꾸지 않는다. 계약 벡터 `contracts/community-ingest-v2/vectors/wire.json`의
+`supplement_hash_cases`(newline·tab·crlf·0001)는 서버형 해시와 literal 저장 해시가 다른 모든 입력에서
+위 판정이 1이 됨을 고정한다.
+
 
 ## 동일 isolate DB 연결과 초기 열기 수명 (2026-11-02)
 

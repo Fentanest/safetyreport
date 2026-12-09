@@ -7,6 +7,8 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
+import 'package:safetyreport/community/upload/upload_background.dart'
+    show ActiveUploadLease;
 import 'package:safetyreport/community/upload/upload_controller.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/services/sync_engine.dart';
@@ -26,6 +28,33 @@ class _Probe implements CommunityUploader {
   Future<DateTime?> nextDueAt() async => null;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _ThrowingCheckSharing extends SharingStatusService {
+  _ThrowingCheckSharing(this.error);
+
+  final Object error;
+
+  @override
+  Future<SharingStatus> check() async => throw error;
+
+  @override
+  Future<bool> mayQueryServer() async => true;
+}
+
+List<Map<String, Object?>> _records(List<String> lines) => lines
+    .map(
+      (line) =>
+          (jsonDecode(line.substring('SR_U2 '.length)) as Map)
+              .cast<String, Object?>(),
+    )
+    .toList();
+
+Map<String, Object?>? _lastStall(List<String> lines, String code) {
+  final stalls = _records(
+    lines,
+  ).where((row) => row['event'] == 'uploadStall' && row['code'] == code);
+  return stalls.isEmpty ? null : stalls.last;
 }
 
 /// A timer that only fires when the test says so.
@@ -632,6 +661,393 @@ void main() {
         }, sharing: f.sharing),
         null,
         openStore: () async => f.store,
+      );
+    },
+  );
+
+  test(
+    'an unselected sharing wait is observed, not an error, with no retry',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final controller = CommunityUploadController();
+      addTearDown(controller.stop);
+      var builds = 0, serverChecks = 0;
+      controller.start(
+        () async {
+          builds++;
+          return _Probe(() async {});
+        },
+        sharing: SharingStatusService(
+          serverCheck: () async {
+            serverChecks++;
+            return SharingServerDecision.allowed;
+          },
+        ),
+      );
+      await controller.idle();
+      expect(builds, 0);
+      expect(serverChecks, 0, reason: 'an unselected phone performs no server read');
+      expect(controller.scheduledAt, isNull);
+      final stall = _lastStall(lines, 'sharing_not_allowed')!;
+      expect(stall['stage'], 'observed');
+      expect(stall.containsKey('error'), isFalse);
+    },
+  );
+
+  test('a pump started without the assembled service is a wiring error', () async {
+    SharedPreferences.setMockInitialValues({});
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = (line) {
+      previousSink?.call(line);
+      lines.add(line);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    final controller = CommunityUploadController();
+    addTearDown(controller.stop);
+    var builds = 0;
+    controller.start(() async {
+      builds++;
+      return _Probe(() async {});
+    });
+    await controller.idle();
+    expect(builds, 0);
+    expect(controller.scheduledAt, isNull);
+    final stall = _lastStall(lines, 'upload_sharing_unbound')!;
+    expect(stall['stage'], 'error');
+  });
+
+  test('a sharing.check exception is an upload stall error, not a wait', () async {
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    RuntimeDiagnostics.resetUploadStallsForTest();
+    final lines = <String>[];
+    final previousSink = RuntimeDiagnostics.sink;
+    RuntimeDiagnostics.sink = (line) {
+      previousSink?.call(line);
+      lines.add(line);
+    };
+    addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+    final controller = CommunityUploadController();
+    addTearDown(controller.stop);
+    final failure = StateError('check_failed');
+    var builds = 0;
+    controller.start(
+      () async {
+        builds++;
+        return _Probe(() async {});
+      },
+      sharing: _ThrowingCheckSharing(failure),
+    );
+    await controller.idle();
+    expect(builds, 0);
+    final stall = _records(
+      lines,
+    ).lastWhere(
+      (row) =>
+          row['event'] == 'uploadStall' &&
+          row['phase'] == 'sharingActive' &&
+          row['error'] == 'state',
+    );
+    expect(stall['stage'], 'error');
+    expect(stall['code'], 'unexpected');
+  });
+
+  test(
+    'realtime wakes inside a busy retry window join one five-second wait',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final lines = <String>[];
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = (line) {
+        previousSink?.call(line);
+        lines.add(line);
+      };
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      var now = DateTime.utc(2026, 12, 9, 12);
+      var leaseActive = true;
+      final leaseUntil = now.add(const Duration(minutes: 1));
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        now: () => now,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+      var leaseReads = 0, uploads = 0;
+      final permits = <SyncSqlParticipation?>[];
+
+      await SyncOperationAdmission.runPersonal(
+        () async {
+          controller.start(
+            () async => _Probe(() async {}),
+            sharing: f.sharing,
+            prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+            activeLease: () async {
+              leaseReads++;
+              return leaseActive
+                  ? ActiveUploadLease(
+                      until: leaseUntil,
+                      scope: UploadLeaseScope.sameProcess,
+                    )
+                  : null;
+            },
+            buildParticipating: (permit) async {
+              permits.add(permit);
+              return _Probe(() async {
+                uploads++;
+              });
+            },
+            nextSharingJobDue: () async => null,
+          );
+          await controller.idle();
+
+          // The first attempt saw the other run's upload lease once and armed
+          // the single five-second retry.
+          expect(leaseReads, 1);
+          expect(timers, hasLength(1));
+          expect(timers.single.delay, CommunityUploadController.busyRetryDelay);
+          expect(
+            _records(
+              lines,
+            ).where((row) => row['event'] == 'uploadRun' && row['stage'] == 'ended' && row['reason'] == 'busy_other_run'),
+            hasLength(1),
+          );
+
+          // Five realtime wakes, one second apart, each handing a live permit.
+          // They must not cancel the busy timer or read the lease again.
+          SyncSqlParticipation? lastPermit;
+          for (var i = 0; i < 5; i++) {
+            now = now.add(const Duration(seconds: 1));
+            final permit = SyncOperationAdmission.issueSqlParticipation();
+            expect(permit, isNotNull);
+            lastPermit = permit;
+            controller.wakeWithParticipation('realtime', participation: permit);
+            await controller.idle();
+          }
+          expect(leaseReads, 1, reason: 'no extra lease read while waiting');
+          expect(timers, hasLength(1), reason: 'the five-second timer survived');
+          expect(
+            _records(
+              lines,
+            ).where((row) => row['event'] == 'uploadRun' && row['stage'] == 'ended' && row['reason'] == 'busy_other_run'),
+            hasLength(1),
+            reason: 'only the first attempt recorded busy_other_run',
+          );
+
+          // The busy window expires and the lease is gone: the newest live
+          // permit is the one that uploads.
+          leaseActive = false;
+          now = now.add(const Duration(seconds: 1));
+          timers.single.fire();
+          await controller.idle();
+          expect(leaseReads, 2);
+          expect(uploads, 1);
+          expect(permits.where((p) => p != null), hasLength(1));
+          expect(
+            permits.singleWhere((p) => p != null)!.diagnosticSequence,
+            lastPermit!.diagnosticSequence,
+          );
+        },
+        null,
+        openStore: () async => f.store,
+      );
+    },
+  );
+
+  test('a manual wake bypasses a live busy retry window', () async {
+    final f = await _openCollectionFixture();
+    addTearDown(f.close);
+    SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+    var now = DateTime.utc(2026, 12, 9, 13);
+    var leaseActive = true;
+    final leaseUntil = now.add(const Duration(minutes: 1));
+    final timers = <_ManualTimer>[];
+    final controller = CommunityUploadController(
+      now: () => now,
+      makeTimer: (delay, callback) {
+        final timer = _ManualTimer(delay, callback);
+        timers.add(timer);
+        return timer;
+      },
+    );
+    addTearDown(controller.stop);
+    var leaseReads = 0, uploads = 0;
+
+    await SyncOperationAdmission.runPersonal(
+      () async {
+        controller.start(
+          () async => _Probe(() async {}),
+          sharing: f.sharing,
+          prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+          activeLease: () async {
+            leaseReads++;
+            return leaseActive
+                ? ActiveUploadLease(
+                    until: leaseUntil,
+                    scope: UploadLeaseScope.sameProcess,
+                  )
+                : null;
+          },
+          buildParticipating: (permit) async =>
+              _Probe(() async => uploads++),
+          nextSharingJobDue: () async => null,
+        );
+        await controller.idle();
+        expect(leaseReads, 1);
+        expect(timers, hasLength(1));
+
+        // The user presses the manual retry: it must re-check now, not wait
+        // for the busy timer.
+        leaseActive = false;
+        controller.wakeWithParticipation('manual');
+        await controller.idle();
+        expect(leaseReads, 2, reason: 'manual re-checks immediately');
+        expect(uploads, 1);
+        expect(timers.single.isActive, isFalse);
+      },
+      null,
+      openStore: () async => f.store,
+    );
+  });
+
+  test(
+    'S20U 2.7.24 18:02 boundary: first cross-isolate lease contention still logs one busy_other_run while intra-window wakes join it',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      RecentFailureBuffer.resetForTest();
+      addTearDown(RecentFailureBuffer.resetForTest);
+      var now = DateTime.utc(2026, 12, 9, 9, 2, 16);
+      final leaseUntil = now.add(const Duration(seconds: 112));
+      final timers = <_ManualTimer>[];
+      final lines = <String>[];
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+      final controller = CommunityUploadController(
+        now: () => now,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+
+      controller.start(
+        () async => _Probe(() async {}),
+        sharing: f.sharing,
+        prepareSharing: () async => const ManifestResult(ManifestStatus.ok),
+        activeLease: () async => ActiveUploadLease(
+          until: leaseUntil,
+          scope: UploadLeaseScope.sameProcess,
+        ),
+        nextSharingJobDue: () async => null,
+      );
+      await controller.idle();
+      // Repeated realtime/recovery wakes inside the 5s busy window must not add
+      // extra busy_other_run stalls, while the initial contention stays visible.
+      now = now.add(const Duration(seconds: 1));
+      controller.wakeWithParticipation('realtime');
+      now = now.add(const Duration(seconds: 1));
+      controller.wakeWithParticipation('recovery');
+      await controller.idle();
+
+      final stalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where((m) => m['event'] == 'uploadStall' && m['code'] == 'busy_other_run')
+          .toList();
+      expect(stalls, hasLength(1));
+      expect(RecentFailureBuffer.summary(), contains('uploadStall/preflight | code=busy_other_run (1건)'));
+      expect(timers, hasLength(1));
+    },
+  );
+
+  test(
+    'S20U 2.7.24 18:22 boundary: superseded device (mayQuery=true, writerDecision=denied) keeps uploadStall error while unselected (!mayQuery) stays observed and out of RecentFailureBuffer',
+    () async {
+      final f = await _openCollectionFixture();
+      addTearDown(f.close);
+      RecentFailureBuffer.resetForTest();
+      addTearDown(RecentFailureBuffer.resetForTest);
+      final lines = <String>[];
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = lines.add;
+      addTearDown(() => RuntimeDiagnostics.sink = previousSink);
+
+      // Case 1: unselected device (!mayQuery) — expected local choice, no error
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': false});
+      final unselected = CommunityUploadController(
+        makeTimer: (delay, cb) => _ManualTimer(delay, cb),
+      );
+      addTearDown(unselected.stop);
+      unselected.start(
+        () async => _Probe(() async {}),
+        sharing: f.sharing,
+        writerDecision: () => SharingServerDecision.denied,
+        nextSharingJobDue: () async => null,
+      );
+      await unselected.idle();
+      final unselectedStalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where((m) => m['event'] == 'uploadStall')
+          .toList();
+      expect(unselectedStalls, hasLength(1));
+      expect(unselectedStalls.single['stage'], 'observed');
+      expect(unselectedStalls.single['code'], 'sharing_not_allowed');
+      expect(RecentFailureBuffer.summary(), isEmpty);
+
+      // Case 2: selected device superseded by another phone (mayQuery=true,
+      // writerDecision=denied) — real server refusal, not covered up by #39.
+      lines.clear();
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      SharedPreferences.setMockInitialValues({'sharing_selected_v1': true});
+      final f2 = await _openCollectionFixture();
+      addTearDown(f2.close);
+      final superseded = CommunityUploadController(
+        makeTimer: (delay, cb) => _ManualTimer(delay, cb),
+      );
+      addTearDown(superseded.stop);
+      superseded.start(
+        () async => _Probe(() async {}),
+        sharing: f2.sharing,
+        writerDecision: () => SharingServerDecision.denied,
+        nextSharingJobDue: () async => null,
+      );
+      await superseded.idle();
+      final stalls = lines
+          .map((l) => jsonDecode(l.substring('SR_U2 '.length)) as Map)
+          .where(
+            (m) =>
+                m['event'] == 'uploadStall' &&
+                m['stage'] == 'error' &&
+                m['phase'] == 'sharingActive' &&
+                m['code'] == 'sharing_not_allowed',
+          )
+          .toList();
+      expect(stalls, hasLength(1));
+      expect(
+        RecentFailureBuffer.summary(),
+        contains('uploadStall/sharingActive | code=sharing_not_allowed (1건)'),
       );
     },
   );

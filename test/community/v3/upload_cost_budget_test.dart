@@ -164,6 +164,141 @@ class CountingSharing extends SharingStatusService {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+/// Counts one kind of SQL/native cost for one originating call site.
+class _SiteCount {
+  int permits = 0, writeTx = 0, readTx = 0;
+  Map<String, int> get asMap => {
+    'permits': permits,
+    'writeTx': writeTx,
+    'readTx': readTx,
+  };
+}
+
+/// Frames that only forward a call, so the next frame names the originating
+/// upload step instead.
+const _transparentFrames = {
+  'v3Atomic',
+  'V3Upload.fence',
+  'V3Upload._fenced',
+  'V3AppRuntime._uploadNormal.<anonymous closure>.currentWithPermit',
+  'V3AppRuntime._uploadNormal.<anonymous closure>.currentForSend',
+};
+
+final _framePattern = RegExp(r'#\d+\s+(.*?)\s+\((.*?)\)');
+
+String _sanitizeSite(String method) {
+  final dot = method.lastIndexOf('.');
+  final tail = dot < 0 ? method : method.substring(dot + 1);
+  return tail.replaceAll('<anonymous closure>', 'closure');
+}
+
+/// Names the upload step that owns a native permit or a transaction, from the
+/// async-aware stack captured when it starts. The innermost frame that is not
+/// pure plumbing is the call site; shared helpers are named by their location.
+String classifyUploadSite(StackTrace stack) {
+  for (final line in stack.toString().split('\n')) {
+    final match = _framePattern.firstMatch(line);
+    if (match == null) continue;
+    final method = match.group(1)!.trim();
+    final location = match.group(2)!;
+    if (_isInfraFrame(method, location)) continue;
+    if (_transparentFrames.contains(method)) continue;
+    return _mapSite(method, location);
+  }
+  return 'other';
+}
+
+bool _isInfraFrame(String method, String location) {
+  if (location.contains('upload_cost_budget_test.dart')) return true;
+  if (location.contains('/community/auth/auth_commit_fence.dart')) return true;
+  if (location.contains('/community/v3/product_authority.dart')) return true;
+  if (location.contains('/services/sync_operation_admission.dart')) return true;
+  if (location.contains('/community/diagnostics/runtime_diagnostics.dart')) {
+    return true;
+  }
+  if (location.contains('/community/v3/persistence.dart') &&
+      method.contains('v3Atomic')) {
+    return true;
+  }
+  if (location.contains('/community/ownership/send_coordinator.dart') &&
+      method.contains('PublicationFence.exclusive')) {
+    return true;
+  }
+  if (location.contains('/community/v3/client.dart') &&
+      (method.contains('_post.<anonymous closure>') ||
+          method.contains('_post.rawStart'))) {
+    return true;
+  }
+  if (location.contains('/community/v3/normal_source_fixture.dart')) {
+    return true;
+  }
+  if (location.contains('/community/community_store.dart') &&
+      (method.contains('CommunityStore.transaction') ||
+          method.contains('CommunityStore._migrate'))) {
+    return true;
+  }
+  if (location.startsWith('dart:') ||
+      location.startsWith('package:test_api') ||
+      location.startsWith('package:stack_trace') ||
+      location.startsWith('package:sqflite') ||
+      location.startsWith('package:synchronized')) {
+    return true;
+  }
+  return false;
+}
+
+String _mapSite(String method, String location) {
+  if (method.contains('_selectAndLink')) return '_selectAndLink';
+  if (method.contains('_fenceWithPermit') ||
+      method.contains('currentWithPermit')) {
+    return '_fenceWithPermit';
+  }
+  if (method.contains('_installBatch') ||
+      location.contains('upload.dart:1802:')) {
+    return '_installBatch';
+  }
+  if (method.contains('_recordWriteAttempt')) return '_recordWriteAttempt';
+  if (method.contains('_finalize')) return '_finalize';
+  if (method.contains('_pollReceipts') || method.contains('_pollDueReceipts')) {
+    return '_pollReceipts';
+  }
+  if (method.contains('acknowledge')) return 'acknowledgeSettlements';
+  if (method.contains('beginStatusProbe') ||
+      location.contains('client.dart:306:')) {
+    return 'beginStatusProbe';
+  }
+  if (method.contains('_acceptSnapshot')) return '_acceptSnapshot';
+  if (method.contains('OwnershipUploadGate._accept')) return '_accept';
+  if (method.contains('_recordFloor')) return '_recordFloor';
+  if (method.contains('pendingReuploads')) return 'pendingReuploads';
+  if (method.contains('sendReadiness') ||
+      method.contains('OwnershipEgress.submit.body') ||
+      method.contains('currentForSend')) {
+    return 'sendReadiness';
+  }
+  if (method.contains('LegacyOutbox.')) return 'legacy_outbox';
+  if (method.contains('NormalCaptureBridge.initialize')) {
+    return 'capture_bridge.initialize';
+  }
+  if (method.contains('NormalCaptureBridge.link')) return 'capture_bridge.link';
+  if (method.contains('runId')) return 'runId';
+  if (method.contains('OwnershipUploadGate.read') ||
+      method.contains('OwnershipUploadGate._outside')) {
+    return 'ownership.read';
+  }
+  if (location.contains('app_runtime.dart:929:')) return 'state.initialize';
+  if (location.contains('app_runtime.dart:1065:')) return 'queue.initialize';
+  if (location.contains('app_runtime.dart:1073:')) {
+    return 'acknowledgeSettlements';
+  }
+  if (method.contains('acceptStatus') ||
+      method.contains('OwnershipUploadGate.apply')) {
+    return 'ownership.acceptStatus';
+  }
+  if (method.contains('_transition')) return '_transition';
+  return _sanitizeSite(method);
+}
+
 /// Statement counter over the community store connection.
 class Tally {
   int statements = 0, writeTx = 0, readTx = 0, autocommitWrites = 0;
@@ -171,10 +306,21 @@ class Tally {
   int recaptureCandidateReads = 0;
   void Function(SqfliteLoggerSqlEvent)? onPanelRead;
   final _openWrites = <int, bool>{};
+  final _beginSites = <String>[];
+  final sites = <String, _SiteCount>{};
+  _SiteCount _siteOf(String name) =>
+      sites.putIfAbsent(name, () => _SiteCount());
+
+  /// Every native write grant, attributed to the step that requested it.
+  void recordPermit(StackTrace stack) =>
+      _siteOf(classifyUploadSite(stack)).permits++;
+
   void reset() {
     statements = writeTx = readTx = autocommitWrites = panelReads = 0;
     recaptureCandidateReads = 0;
     _openWrites.clear();
+    _beginSites.clear();
+    sites.clear();
   }
 
   static bool _isWrite(String sql) => RegExp(
@@ -188,7 +334,10 @@ class Tally {
       final tx = e.transactionId;
       final writes = e.operations.any((o) => _isWrite(o.sql));
       if (tx == null) {
-        if (writes) autocommitWrites++;
+        if (writes) {
+          autocommitWrites++;
+          _siteOf(classifyUploadSite(StackTrace.current)).writeTx++;
+        }
       } else if (writes) {
         _openWrites[tx] = true;
       }
@@ -196,13 +345,19 @@ class Tally {
     }
     if (e is! SqfliteLoggerSqlEvent) return;
     final sql = e.sql.trim().toUpperCase();
-    if (sql.startsWith('BEGIN')) return;
+    if (sql.startsWith('BEGIN')) {
+      _beginSites.add(classifyUploadSite(StackTrace.current));
+      return;
+    }
     if (sql.startsWith('COMMIT') || sql.startsWith('ROLLBACK')) {
       final tx = e.transactionId;
+      final site = _beginSites.isEmpty ? 'other' : _beginSites.removeLast();
       if (tx != null && (_openWrites.remove(tx) ?? false)) {
         writeTx++;
+        _siteOf(site).writeTx++;
       } else {
         readTx++;
+        _siteOf(site).readTx++;
       }
       return;
     }
@@ -216,6 +371,7 @@ class Tally {
     if (_isWrite(sql)) {
       if (tx == null) {
         autocommitWrites++;
+        _siteOf(classifyUploadSite(StackTrace.current)).writeTx++;
       } else {
         _openWrites[tx] = true;
       }
@@ -294,6 +450,7 @@ void Function(String route)? onRoute;
 class _RecordingPort extends WritePort {
   @override
   Future<AuthPermitReservation> beginWrite() async {
+    tally.recordPermit(StackTrace.current);
     final r = await super.beginWrite();
     events.add(r.granted ? 'grant' : 'deny');
     return r;
@@ -488,6 +645,9 @@ void main() {
   int sentEvents() =>
       f.server.sent.fold<int>(0, (a, r) => a + (r['events'] as List).length);
 
+  // Call-site decomposition of the same slice: per-report slope of native
+  // permits, write transactions and read transactions per originating step.
+  final siteMeasured = <String, Map<int, Map<String, Map<String, int>>>>{};
   Future<Map<String, num>> measure(String mode, int n) async {
     await f.seed(n);
     for (var i = 1; i <= n; i++) {
@@ -535,6 +695,9 @@ void main() {
       expectedCollector = null;
     }
     expect(sentEvents(), n);
+    (siteMeasured[mode] ??= {})[n] = {
+      for (final entry in tally.sites.entries) entry.key: entry.value.asMap,
+    };
     return {
       'writeTx': tally.writeTx + tally.autocommitWrites,
       'readTx': tally.readTx,
@@ -558,40 +721,51 @@ void main() {
   // lease renewal (at most one per 15 s by design); its writes are subtracted
   // with their own measured count and bounded separately.
   //
-  // Bounds = the measured slopes on this branch (d0b7727d; three runs gave the
-  // same values, renewals 0) plus a small margin:
+  // writeTx/permits are the measured slopes on this branch after Q4 (issue 128
+  // read-first 4 sites + 20-row receipt batch) AND S4 (issue 63 in-tx
+  // personal_sync lease for independent writes) — see the [SITES] table this
+  // test prints: participating 7.00/8.00, independent 8.00/8.00 (in tests
+  // `fixedRunId == null` so `runId` adds 1 writeTx; in production
+  // `fixedRunId != null` so 0). Q4 removed the empty write transactions at
+  // `_accept`, `beginStatusProbe` and the receipts answer; S4 folded the
+  // independent `personal_sync` acquire+release into the single exclusive write
+  // transaction, dropping independent `writeTx` from 23 to 8 (baseline 30 → 8,
+  // -73.3%) and `sql` from 1,451 to 1,339. No margin on transaction/permit
+  // counts: one more per report is one more fenced write, verify() or check —
+  // the regression this guards.
+  //
   // - transactions, native permits, sharing checks and identity reads: no
   //   margin. They are whole counts and do not vary; one more per report is
   //   one more fenced write, verify() or check — the regression this guards.
   // - statements: + 9. That is less than one more fence window per report
   //   (about 9.4 distinct fence reads per window) and far less than one more
   //   verify() per report (3 windows, 30+ statements).
-  // To be re-set to the measured values on the integration head.
   const budget = {
     'participating': {
-      'writeTx': 8,
+      'writeTx': 7,
       'readTx': 33,
       // 1,531 measured (runSql keeps its own scope pre-check, its contract —
       // sync_sql_participation_test).
       'sql': 1531 + 9,
-      'permits': 11,
+      'permits': 8,
       'sharing': 41,
       'identity': 37,
     },
     'independent': {
-      'writeTx': 30,
-      'readTx': 33,
-      'sql': 1451 + 9,
-      'permits': 11,
+      'writeTx': 8,
+      'readTx': 31,
+      'sql': 1339 + 9,
+      'permits': 8,
       'sharing': 41,
       'identity': 37,
     },
   };
   // Extra cost of ONE time-driven renewal (an atomic): write transactions
-  // (independent: + personal_sync acquire and release), statements, permits.
+  // (S4 folds independent personal_sync acquire+release into the same tx),
+  // statements, permits.
   const perRenewal = {
     'participating': {'writeTx': 1, 'sql': 60, 'permits': 1, 'sharing': 1},
-    'independent': {'writeTx': 3, 'sql': 80, 'permits': 1, 'sharing': 1},
+    'independent': {'writeTx': 1, 'sql': 60, 'permits': 1, 'sharing': 1},
   };
   final measured = <String, Map<int, Map<String, num>>>{};
   Future<
@@ -605,8 +779,10 @@ void main() {
   >
   measureMountedPanel(WidgetTester tester) async {
     late Zone real;
+    var sequence = 0;
     Future<({Duration elapsed, int statements, int panelReads})>
-    firstSubmission(int index, {Future<void> Function()? startPanel}) async {
+    firstSubmission({Future<void> Function()? startPanel}) async {
+      final index = ++sequence;
       await f.observe(index, 'panel benchmark $index');
       final watch = Stopwatch()..start();
       final before = tally.statements;
@@ -636,110 +812,160 @@ void main() {
       }
     }
 
-    late ({Duration elapsed, int statements, int panelReads}) control;
-    await tester.runAsync(() async {
-      real = Zone.current;
-      await f.seed(4);
-      await seedPanelBacklog(f, 3000, includeAwaiting: false);
-      await firstSubmission(
-        1,
-      ); // Warm the same real uploader and SQLite connection.
-      control = await firstSubmission(2);
-    });
-    final admitted = Completer<void>.sync(), startRead = Completer<void>.sync();
-    final sqlStarted = Completer<void>.sync();
-    final panelWatch = Stopwatch();
-    final queryMicros = <String, int>{};
-    tally.onPanelRead = (event) {
-      final kind = event.sql.contains('w.origin')
-          ? 'lineage'
-          : event.sql.contains('WITH wanted(key, payload)')
-          ? 'state'
-          : event.sql.contains('source_journal')
-          ? 'journal'
-          : 'schema';
-      queryMicros.update(
-        kind,
-        (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
-        ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0,
-      );
-      if (!sqlStarted.isCompleted) sqlStarted.complete();
-    };
-    late Future<CommunityPanelData> panelRead;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CommunityUploadPanelHost(
-            sharing: UploadPanelSharingReady(f.sharing),
-            loader: ({CommunityServerUploadClient? serverClient}) {
-              panelRead = real.run(
-                () => runZoned(() async {
-                  if (!admitted.isCompleted) admitted.complete();
-                  await startRead.future;
-                  panelWatch.start();
-                  final data = await readNormalUploadBacklog(
-                    db: f.store.db,
-                    namespace: f.scope.projectNamespace,
-                    local: f.scope.localDatasetId,
-                    context: f.context,
-                    owner: f.scope.ownerId,
+    // A control sample: one submission with no panel mounted. It runs after
+    // the previous mounted host was unmounted, so no panel read overlaps it.
+    Future<({Duration elapsed, int statements, int panelReads})> controlRun() =>
+        firstSubmission();
+
+    final panelReadMicros = <String, int>{};
+    var panelReadMs = 0;
+    // One mounted sample: mount the panel host, let it start the 3,000-row
+    // read, and run one submission while that read is in flight (the same
+    // product path as the app: panel mounted, first V3 submission goes out).
+    Future<({Duration elapsed, int statements, int panelReads})>
+    mountedSubmission() async {
+      final admitted = Completer<void>.sync();
+      final startRead = Completer<void>.sync();
+      final sqlStarted = Completer<void>.sync();
+      final panelWatch = Stopwatch();
+      var loaderCalled = false;
+      late Future<CommunityPanelData> panelRead;
+      tally.onPanelRead = (event) {
+        final kind = event.sql.contains('w.origin')
+            ? 'lineage'
+            : event.sql.contains('WITH wanted(key, payload)')
+            ? 'state'
+            : event.sql.contains('source_journal')
+            ? 'journal'
+            : 'schema';
+        panelReadMicros.update(
+          kind,
+          (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
+          ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0,
+        );
+        if (!sqlStarted.isCompleted) sqlStarted.complete();
+      };
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CommunityUploadPanelHost(
+                sharing: UploadPanelSharingReady(f.sharing),
+                loader: ({CommunityServerUploadClient? serverClient}) {
+                  loaderCalled = true;
+                  panelRead = real.run(
+                    () => runZoned(() async {
+                      if (!admitted.isCompleted) admitted.complete();
+                      await startRead.future;
+                      panelWatch.start();
+                      final data = await readNormalUploadBacklog(
+                        db: f.store.db,
+                        namespace: f.scope.projectNamespace,
+                        local: f.scope.localDatasetId,
+                        context: f.context,
+                        owner: f.scope.ownerId,
+                      );
+                      panelWatch.stop();
+                      return CommunityPanelData(
+                        clientMode: false,
+                        pending: data.pending,
+                      );
+                    }, zoneValues: {_panelSql: true}),
                   );
-                  panelWatch.stop();
-                  return CommunityPanelData(
-                    clientMode: false,
-                    pending: data.pending,
-                  );
-                }, zoneValues: {_panelSql: true}),
-              );
-              return panelRead;
+                  return panelRead;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => admitted.future);
+        final sample = (await tester.runAsync(
+          () => firstSubmission(
+            startPanel: () async {
+              startRead.complete();
+              await sqlStarted.future;
             },
           ),
-        ),
-      ),
-    );
-    late ({Duration elapsed, int statements, int panelReads}) withPanel;
-    try {
-      await tester.runAsync(() => admitted.future);
-      withPanel = (await tester.runAsync(
-        () => firstSubmission(
-          3,
-          startPanel: () async {
-            startRead.complete();
-            await sqlStarted.future;
-          },
-        ),
-      ))!;
-      final data = (await tester.runAsync(() => panelRead))!;
-      expect(data.pending, greaterThanOrEqualTo(500));
-    } finally {
-      if (!startRead.isCompleted) real.run(startRead.complete);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(() => panelRead);
-      await tester.pump();
-      tally.onPanelRead = null;
+        ))!;
+        final data = (await tester.runAsync(() => panelRead))!;
+        expect(data.pending, greaterThanOrEqualTo(500));
+        return sample;
+      } finally {
+        if (!startRead.isCompleted) real.run(startRead.complete);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (loaderCalled) await tester.runAsync(() => panelRead);
+        await tester.pump();
+        panelReadMs += panelWatch.elapsedMilliseconds;
+        tally.onPanelRead = null;
+      }
     }
-    final after = (await tester.runAsync(() => firstSubmission(4)))!;
-    final controlMs = [
-      control.elapsed.inMilliseconds,
-      after.elapsed.inMilliseconds,
-    ].reduce((a, b) => a > b ? a : b);
-    final controlSql = control.statements > after.statements
-        ? control.statements
-        : after.statements;
+
+    // Three alternating pairs (issue 169). One sample cannot tell a product
+    // regression from a host load spike that lands on that sample alone, and
+    // the old shape compared one mounted sample against two controls. Now a
+    // spike can hit at most one sample of one side, and alternating the order
+    // keeps slow drift over the run from loading one side only. The 1.35x +
+    // 100 ms band itself is unchanged; only the statistic is (median of three
+    // per side, so one outlier per side cannot decide the result).
+    const pairs = 3;
+    final controls = <({Duration elapsed, int statements, int panelReads})>[];
+    final mounted = <({Duration elapsed, int statements, int panelReads})>[];
+    await tester.runAsync(() async {
+      real = Zone.current;
+      await f.seed(1 + pairs * 2);
+      await seedPanelBacklog(f, 3000, includeAwaiting: false);
+      await firstSubmission(); // Warm the same real uploader and SQLite connection.
+    });
+    for (var pair = 0; pair < pairs; pair++) {
+      if (pair.isEven) {
+        controls.add((await tester.runAsync(controlRun))!);
+        mounted.add(await mountedSubmission());
+      } else {
+        mounted.add(await mountedSubmission());
+        controls.add((await tester.runAsync(controlRun))!);
+      }
+    }
+
+    int medianOf(List<int> values) {
+      final sorted = [...values]..sort();
+      return sorted[sorted.length ~/ 2];
+    }
+
+    final controlMs = medianOf([
+      for (final sample in controls) sample.elapsed.inMilliseconds,
+    ]);
+    final mountedMs = medianOf([
+      for (final sample in mounted) sample.elapsed.inMilliseconds,
+    ]);
+    // Counts are exact, not timed, so keep the strictest sample on each side
+    // (the SQL budget test's `mountedSql <= controlSql + 96` stays as strict).
+    int highest(List<int> values) => values.reduce((a, b) => a > b ? a : b);
+    final controlSql = highest([
+      for (final sample in controls) sample.statements,
+    ]);
+    final mountedSql = highest([
+      for (final sample in mounted) sample.statements,
+    ]);
+    final panelReads = highest([
+      for (final sample in mounted) sample.panelReads,
+    ]);
     // ignore: avoid_print
     print(
-      '[PANEL] control=${control.elapsed.inMilliseconds}/${after.elapsed.inMilliseconds}ms '
-      'mounted=${withPanel.elapsed.inMilliseconds}ms; '
-      'statements=${control.statements}/${after.statements}/${withPanel.statements}; '
-      'panel before first post=${withPanel.panelReads}; '
-      'panel read=${panelWatch.elapsedMilliseconds}ms; db us=$queryMicros',
+      '[PANEL] control=${controls.map((s) => s.elapsed.inMilliseconds).join('/')}ms '
+      '(median $controlMs) '
+      'mounted=${mounted.map((s) => s.elapsed.inMilliseconds).join('/')}ms '
+      '(median $mountedMs); '
+      'statements=${controls.map((s) => s.statements).join('/')} vs '
+      '${mounted.map((s) => s.statements).join('/')}; '
+      'panel before first post=${mounted.map((s) => s.panelReads).join('/')}; '
+      'panel read=${panelReadMs}ms; db us=$panelReadMicros',
     );
     return (
       controlMs: controlMs,
-      mountedMs: withPanel.elapsed.inMilliseconds,
+      mountedMs: mountedMs,
       controlSql: controlSql,
-      mountedSql: withPanel.statements,
-      panelReads: withPanel.panelReads,
+      mountedSql: mountedSql,
+      panelReads: panelReads,
     );
   }
 
@@ -826,140 +1052,137 @@ void main() {
     timeout: const Timeout(Duration(minutes: 2)),
   );
 
-  test(
-    'twenty recapture failures share one owner write',
-    () async {
-      const n = 20;
-      await f.seed(n);
-      for (var index = 1; index <= n; index++) {
-        final row = await observeEligible(f, index);
-        // A missing report row makes every recapture fail before writing any
-        // new revision, so the whole pass produces failure verdicts.
-        await f.personal.delete(
-          'reports',
-          where: 'ID=?',
-          whereArgs: [f.id(index)],
-        );
-        await f.state.write('${f.bridge.retryPrefix}${row['event_id']}', {
-          'source_id': f.id(index),
-          'journal_event_id': row['event_id'],
-          'retries': 1,
-          'reason': 'personal_snapshot_changed',
-          'next_retry_ms': 0,
-        });
-      }
-      // The counting executor is the same boundary as the production
-      // `writer.atomic` owner write permit: one call == one native grant.
-      var ownerWrites = 0;
-      final queue = V3SourceQueue(
-        f.store.db,
-        f.queue.scope,
-        current: f.queue.current,
-        writeExecutor: <T>(action) {
-          ownerWrites++;
-          return f.store.transaction(action);
-        },
+  test('twenty recapture failures share one owner write', () async {
+    const n = 20;
+    await f.seed(n);
+    for (var index = 1; index <= n; index++) {
+      final row = await observeEligible(f, index);
+      // A missing report row makes every recapture fail before writing any
+      // new revision, so the whole pass produces failure verdicts.
+      await f.personal.delete(
+        'reports',
+        where: 'ID=?',
+        whereArgs: [f.id(index)],
       );
-      final bridge = NormalCaptureBridge(
-        queue: queue,
-        source: f.source,
-        state: f.state,
-        stateIn: f.state.inExecutor,
-        scope: f.scope,
-        context: f.context,
-        sharing: f.sharing,
+      await f.state.write('${f.bridge.retryPrefix}${row['event_id']}', {
+        'source_id': f.id(index),
+        'journal_event_id': row['event_id'],
+        'retries': 1,
+        'reason': 'personal_snapshot_changed',
+        'next_retry_ms': 0,
+      });
+    }
+    // The counting executor is the same boundary as the production
+    // `writer.atomic` owner write permit: one call == one native grant.
+    var ownerWrites = 0;
+    final queue = V3SourceQueue(
+      f.store.db,
+      f.queue.scope,
+      current: f.queue.current,
+      writeExecutor: <T>(action) {
+        ownerWrites++;
+        return f.store.transaction(action);
+      },
+    );
+    final bridge = NormalCaptureBridge(
+      queue: queue,
+      source: f.source,
+      state: f.state,
+      stateIn: f.state.inExecutor,
+      scope: f.scope,
+      context: f.context,
+      sharing: f.sharing,
+    );
+    final issued = await resyncRawObservationMismatches(
+      store: f.store,
+      scope: f.scope,
+      context: f.context,
+      isRebuildBlocked: () async => false,
+      recordOutcome: bridge.recordRecaptureOutcome,
+      recordOutcomes: bridge.recordRecaptureOutcomes,
+      now: f.now,
+    );
+    expect(issued, 0);
+    // b43 budget: twenty failure verdicts must not cost twenty owner writes.
+    expect(ownerWrites, lessThanOrEqualTo(10));
+    expect(ownerWrites, 1, reason: 'the batch writer is one transaction');
+    for (var index = 1; index <= n; index++) {
+      final row = (await f.store.db.query(
+        'source_journal',
+        where: 'source_report_id=?',
+        whereArgs: [f.id(index)],
+      )).single;
+      final retry = await f.state.read(
+        '${f.bridge.retryPrefix}${row['event_id']}',
       );
-      final issued = await resyncRawObservationMismatches(
-        store: f.store,
-        scope: f.scope,
-        context: f.context,
-        isRebuildBlocked: () async => false,
-        recordOutcome: bridge.recordRecaptureOutcome,
-        recordOutcomes: bridge.recordRecaptureOutcomes,
-        now: f.now,
-      );
-      expect(issued, 0);
-      // b43 budget: twenty failure verdicts must not cost twenty owner writes.
-      expect(ownerWrites, lessThanOrEqualTo(10));
-      expect(ownerWrites, 1, reason: 'the batch writer is one transaction');
-      for (var index = 1; index <= n; index++) {
-        final row = (await f.store.db.query(
-          'source_journal',
-          where: 'source_report_id=?',
-          whereArgs: [f.id(index)],
-        )).single;
-        final retry = await f.state.read(
-          '${f.bridge.retryPrefix}${row['event_id']}',
-        );
-        expect(retry, isNotNull);
-        expect(retry!['recapture_attempts'], 1);
-      }
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-  );
+      expect(retry, isNotNull);
+      expect(retry!['recapture_attempts'], 1);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test(
-    'twenty closed unlinked holds share one owner write',
-    () async {
-      const n = 20;
-      await f.seed(n);
-      for (var index = 1; index <= n; index++) {
-        // A control character makes the compact wire hash differ from the
-        // stored journal digest, so the nine-fold evidence cannot complete.
-        await f.personal.update(
-          'reports',
-          {'별점사유': '첫줄\n둘째줄', '별점': 4},
-          where: 'ID=?',
-          whereArgs: [f.id(index)],
-        );
-        await f.observe(index, 'body-$index', rawResult: {'C_NOW': 10});
-      }
-      final drain = await f.collect();
-      expect(drain.inputs, hasLength(n));
-      await f.send(drain, journalEvidence: (_) async => null);
-      for (final row in await f.store.db.query('source_journal')) {
-        final compact = compactRawEvent(row['raw_event_json'] as String)!;
-        await f.store.db.update('source_journal', {
+  test('twenty closed unlinked holds share one owner write', () async {
+    const n = 20;
+    await f.seed(n);
+    for (var index = 1; index <= n; index++) {
+      // A control character makes the compact wire hash differ from the
+      // stored journal digest, so the nine-fold evidence cannot complete.
+      await f.personal.update(
+        'reports',
+        {'별점사유': '첫줄\n둘째줄', '별점': 4},
+        where: 'ID=?',
+        whereArgs: [f.id(index)],
+      );
+      await f.observe(index, 'body-$index', rawResult: {'C_NOW': 10});
+    }
+    final drain = await f.collect();
+    expect(drain.inputs, hasLength(n));
+    await f.send(drain, journalEvidence: (_) async => null);
+    for (final row in await f.store.db.query('source_journal')) {
+      final compact = compactRawEvent(row['raw_event_json'] as String)!;
+      await f.store.db.update(
+        'source_journal',
+        {
           'raw_event_json': compact,
           'ack_status': 'stored',
           'receipt_id': 'legacy-${row['event_id']}',
           'acked_at': f.now.toIso8601String(),
-        }, where: 'event_id=?', whereArgs: [row['event_id']]);
-      }
-
-      var ownerWrites = 0;
-      final queue = V3SourceQueue(
-        f.store.db,
-        f.queue.scope,
-        current: f.queue.current,
-        writeExecutor: <T>(action) {
-          ownerWrites++;
-          return f.store.transaction(action);
         },
+        where: 'event_id=?',
+        whereArgs: [row['event_id']],
       );
-      final bridge = NormalCaptureBridge(
-        queue: queue,
-        source: f.source,
-        state: f.state,
-        stateIn: f.state.inExecutor,
-        scope: f.scope,
-        context: f.context,
-        sharing: f.sharing,
-      );
-      await bridge.link(now: f.now);
+    }
 
-      // b43 budget: twenty closed-link holds must not cost twenty owner writes.
-      expect(ownerWrites, lessThanOrEqualTo(10));
-      expect(ownerWrites, 1, reason: 'the closed-link page is one transaction');
-      for (final row in await f.store.db.query('source_journal')) {
-        final retry = await f.state.read(
-          '${f.bridge.retryPrefix}${row['event_id']}',
-        );
-        expect(retry?['reason'], 'personal_snapshot_changed');
-      }
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-  );
+    var ownerWrites = 0;
+    final queue = V3SourceQueue(
+      f.store.db,
+      f.queue.scope,
+      current: f.queue.current,
+      writeExecutor: <T>(action) {
+        ownerWrites++;
+        return f.store.transaction(action);
+      },
+    );
+    final bridge = NormalCaptureBridge(
+      queue: queue,
+      source: f.source,
+      state: f.state,
+      stateIn: f.state.inExecutor,
+      scope: f.scope,
+      context: f.context,
+      sharing: f.sharing,
+    );
+    await bridge.link(now: f.now);
+
+    // b43 budget: twenty closed-link holds must not cost twenty owner writes.
+    expect(ownerWrites, lessThanOrEqualTo(10));
+    expect(ownerWrites, 1, reason: 'the closed-link page is one transaction');
+    for (final row in await f.store.db.query('source_journal')) {
+      final retry = await f.state.read(
+        '${f.bridge.retryPrefix}${row['event_id']}',
+      );
+      expect(retry?['reason'], 'personal_snapshot_changed');
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 
   for (final (rows, completed, queryLimit, bodyPages, unique) in [
     (300, 80, 9, 1, false),
@@ -1375,6 +1598,41 @@ void main() {
           reason: '$mode ${entry.key} per report (renewals/report $renewals)',
         );
       }
+
+      // The call-site table is an exact decomposition, not a sample: the sum
+      // of every site's count must equal the measured whole at both N.
+      for (final n in [1, 5]) {
+        final sites = siteMeasured[mode]![n]!;
+        final whole = measured[mode]![n]!;
+        for (final kind in ['permits', 'writeTx', 'readTx']) {
+          final sum = sites.values.fold<int>(0, (v, s) => v + (s[kind] ?? 0));
+          expect(
+            sum,
+            whole[kind],
+            reason:
+                '$mode n=$n $kind: every call site is attributed exactly once '
+                '($sites)',
+          );
+        }
+      }
+      final sa = siteMeasured[mode]![1]!, sb = siteMeasured[mode]![5]!;
+      final labels = <String>{...sa.keys, ...sb.keys}.toList()..sort();
+      int at(Map<String, Map<String, int>> s, String site, String kind) =>
+          s[site]?[kind] ?? 0;
+      String perReport(num value) => value.toStringAsFixed(2);
+      final rows = <String>[
+        '[SITES] $mode per-report slope = (N=5 - N=1)/4',
+        '  ${'call site'.padRight(28)} permits  writeTx  readTx',
+        for (final site in labels)
+          '  ${site.padRight(28)} '
+              '${perReport((at(sb, site, 'permits') - at(sa, site, 'permits')) / 4)}'
+              '     '
+              '${perReport((at(sb, site, 'writeTx') - at(sa, site, 'writeTx')) / 4)}'
+              '     '
+              '${perReport((at(sb, site, 'readTx') - at(sa, site, 'readTx')) / 4)}',
+      ];
+      // ignore: avoid_print
+      print(rows.join('\n'));
     });
   }
 }

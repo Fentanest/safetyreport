@@ -262,6 +262,18 @@ class OwnershipUploadGate {
       return false;
     }
     if (!await _outside()) return false;
+    // Q4 read-first: a stored revision only moves forward, so a control at or
+    // below it can never be applied. Decide in a read transaction and open a
+    // write only for a control that can actually change the stored value; the
+    // same check runs again inside the write (TOCTOU).
+    final seen = await sqlRead<({bool inside, AccountUploadControl? before})>(
+      (tx) async => (inside: await _inside(tx), before: await _read(tx)),
+    );
+    if (!seen.inside) return false;
+    final seenBefore = seen.before;
+    if (seenBefore != null && control.revision <= seenBefore.revision) {
+      return false;
+    }
     final applied = await sql<bool>((tx) async {
       if (!await _inside(tx)) return false;
       final before = await _read(tx);
@@ -616,6 +628,13 @@ class OwnershipUploadGate {
   /// readiness; it is never used as a revision to sign.
   Future<void> _recordFloor(BigInt revision) async {
     if (!await _outside()) return;
+    // Q4 read-first: receipts/submit allowed bodies always land here and only
+    // an OBSERVED floor below them writes. Most responses repeat the stored
+    // floor, so read it first and skip the write transaction entirely.
+    final seen = await sqlRead<({bool inside, BigInt floor})>(
+      (tx) async => (inside: await _inside(tx), floor: await _floorIn(tx)),
+    );
+    if (!seen.inside || revision <= seen.floor) return;
     await sql<void>((tx) async {
       if (!await _inside(tx)) return;
       if (revision > await _floorIn(tx)) {
@@ -811,22 +830,69 @@ class OwnershipUploadGate {
   /// (re-accepted), so a later NEW requirement is queued again.
   Future<List<OwnershipReupload>> pendingReuploads() async {
     if (!await _outside()) return const [];
+    // Q4 read-first: only forgetting bookkeeping for requirements the server
+    // no longer lists is a write; when nothing is pruned the pending list is a
+    // pure read. The write path re-reads and re-checks inside its transaction.
+    final seen = await sqlRead(_pendingIn);
+    if (!seen.inside || seen.snap == null) return const [];
+    if (seen.pruned.length == seen.done.length) return seen.pending;
     return sql((tx) async {
-      if (!await _inside(tx)) return const <OwnershipReupload>[];
-      final snap = await _snapshotIn(tx);
-      if (snap == null) return const <OwnershipReupload>[];
-      final done = await _doneIn(tx);
-      final listed = {for (final r in snap.reuploads) r.id};
-      final pruned = {
-        for (final e in done.entries)
-          if (listed.contains(e.key)) e.key: e.value,
-      };
-      if (pruned.length != done.length) await _writeDone(tx, pruned);
-      return [
+      final current = await _pendingIn(tx);
+      if (!current.inside || current.snap == null) {
+        return const <OwnershipReupload>[];
+      }
+      if (current.pruned.length != current.done.length) {
+        await _writeDone(tx, current.pruned);
+      }
+      return current.pending;
+    });
+  }
+
+  Future<
+    ({
+      bool inside,
+      OwnershipSnapshot? snap,
+      Map<String, String> done,
+      Map<String, String> pruned,
+      List<OwnershipReupload> pending,
+    })
+  >
+  _pendingIn(DatabaseExecutor tx) async {
+    if (!await _inside(tx)) {
+      return (
+        inside: false,
+        snap: null,
+        done: const <String, String>{},
+        pruned: const <String, String>{},
+        pending: const <OwnershipReupload>[],
+      );
+    }
+    final snap = await _snapshotIn(tx);
+    if (snap == null) {
+      return (
+        inside: true,
+        snap: null,
+        done: const <String, String>{},
+        pruned: const <String, String>{},
+        pending: const <OwnershipReupload>[],
+      );
+    }
+    final done = await _doneIn(tx);
+    final listed = {for (final r in snap.reuploads) r.id};
+    final pruned = {
+      for (final e in done.entries)
+        if (listed.contains(e.key)) e.key: e.value,
+    };
+    return (
+      inside: true,
+      snap: snap,
+      done: done,
+      pruned: pruned,
+      pending: [
         for (final r in snap.reuploads)
           if (pruned[r.id] != r.revision) r,
-      ];
-    });
+      ],
+    );
   }
 
   /// Record that [r] was queued at its revision, in the caller's transaction
@@ -883,6 +949,35 @@ class OwnershipUploadGate {
       throw const auth.AuthStale('ownership_scope_changed');
     }
     final at = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    // Q4 read-first: an allowed account (or one outside this DB scope) writes
+    // nothing here; only a blocked probe that is due updates the timestamp.
+    final seen = await sqlRead<({bool inside, bool blocked, int? last})>(
+      (tx) async {
+        if (!await _inside(tx)) {
+          return (inside: false, blocked: false, last: null);
+        }
+        if ((await _read(tx))?.blocked != true) {
+          return (inside: true, blocked: false, last: null);
+        }
+        final rows = await tx.query(
+          'meta',
+          columns: ['value'],
+          where: 'key=?',
+          whereArgs: ['$key:probe'],
+        );
+        return (
+          inside: true,
+          blocked: true,
+          last: rows.isEmpty
+              ? null
+              : int.tryParse(rows.single['value'] as String),
+        );
+      },
+    );
+    if (!seen.inside) return false;
+    if (!seen.blocked) return true;
+    final seenLast = seen.last;
+    if (seenLast != null && at - seenLast < 60000) return false;
     return sql<bool>((tx) async {
       if (!await _inside(tx)) return false;
       if ((await _read(tx))?.blocked != true) return true;

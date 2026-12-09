@@ -50,6 +50,11 @@ class NormalProductAuthority {
   @visibleForTesting
   static int debugAtomics = 0, debugVerifies = 0;
 
+  /// Test only (S4 differential test): force independent [atomic] writes back
+  /// through the pre-S4 `SyncOperationAdmission.run` two-commit lease path.
+  @visibleForTesting
+  static bool debugUseLegacyIndependentAdmission = false;
+
   /// Runs [write] so that every [atomic] it starts first renews the upload
   /// lease with [renew] inside the same write transaction; 0 rows refuses the
   /// write with `context_mismatch` (what `fence()` threw before S2′).
@@ -297,7 +302,10 @@ class NormalProductAuthority {
       )) {
         throw const V3Failure('sharing_not_allowed', retryable: false);
       }
-      Future<_Result<T>> write() async {
+      Future<_Result<T>> write({
+        Future<void> Function(Transaction tx)? onTxEnter,
+        Future<void> Function(Transaction tx)? onTxExit,
+      }) async {
         // Fresh live-zone fence for EACH DB segment; the original operation and
         // ticket remain immutable across all HTTP and SQL segments.
         final admission = SyncOperationAdmission.accountFence(
@@ -332,7 +340,12 @@ class NormalProductAuthority {
 
         final result = await fence.withAuthWrite<_Result<T>>(
           ticket: ticket,
-          rules: AuthWriteRules(before: before, after: after),
+          rules: AuthWriteRules(
+            before: before,
+            after: after,
+            onTxEnter: onTxEnter,
+            onTxExit: onTxExit,
+          ),
           action: (tx, _) async {
             if (renewal != null &&
                 !renewal.closed &&
@@ -350,12 +363,22 @@ class NormalProductAuthority {
 
       SyncAdmissionBusyFacts? busyFacts;
       final result = _participation == null
-          ? await SyncOperationAdmission.run<_Result<T>?>(
-              write,
-              null,
-              openStore: () async => store,
-              onBusy: (facts) => busyFacts = facts,
-            )
+          ? (debugUseLegacyIndependentAdmission
+                ? await SyncOperationAdmission.run<_Result<T>?>(
+                    write,
+                    null,
+                    openStore: () async => store,
+                    onBusy: (facts) => busyFacts = facts,
+                  )
+                : await SyncOperationAdmission.runShortIndependentWrite<
+                    _Result<T>?
+                  >(
+                    ({required onTxEnter, required onTxExit}) =>
+                        write(onTxEnter: onTxEnter, onTxExit: onTxExit),
+                    null,
+                    store: store,
+                    onBusy: (facts) => busyFacts = facts,
+                  ))
           : await _participatingSql(_participation, write);
       if (result == null) {
         throw _busyFromFacts(busyFacts);
