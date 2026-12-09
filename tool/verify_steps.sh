@@ -326,7 +326,21 @@ flutter_test_checked() {
   "$flutter_cli" test "$@" --file-reporter "json:$json" || code=$?
   # Judge the JSON even when the exit code is 0: a SIGTERM'd flutter tool exits 0 without finishing.
   python3 tool/check_flutter_test_result.py "$json" "flutter test $*" "${result_args[@]}" || { (( code != 0 )) || code=1; }
+  # Issue 168: a tester died with SIGBUS (-7) while every reported test passed and no core or
+  # kernel record was kept. Save the JSON and the host facts next time, without changing the verdict.
+  if (( code != 0 )); then
+    verify_collect_flutter_failure "$json" "flutter test $*" "$code"
+  fi
   return "$code"
+}
+
+# Best effort: the collector always exits 0 and this call is ignored, so a collection
+# failure never replaces the step's own exit code. Off unless the workflow sets the directory.
+verify_collect_flutter_failure() {
+  local json=$1 label=$2 code=$3
+  [[ -n "${VERIFY_EVIDENCE_DIR:-}" ]] || return 0
+  python3 tool/ci_runner/collect_test_failure.py \
+    --json "$json" --label "$label" --exit-code "$code" --output "$VERIFY_EVIDENCE_DIR" || true
 }
 
 verify_steps_on_signal() {

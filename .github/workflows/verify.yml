@@ -89,12 +89,24 @@ jobs:
         env:
           FLUTTER_BIN: ${{ vars.FLUTTER_BIN }}
           VERIFY_STAGING_CONTRACTS: ${{ inputs.staging_contracts && 'true' || 'false' }}
+          # Issue 168: a tester can die with SIGBUS (-7) while the JSON reports no test
+          # failure. On any flutter-test failure the step writes its JSON and the host
+          # facts here; the upload step below keeps them for one day.
+          VERIFY_EVIDENCE_DIR: ${{ runner.temp }}/verify-evidence
         run: |
           printf '== verify staging_contracts: %s\n' "$VERIFY_STAGING_CONTRACTS"
           if [[ "$PUBLISH_REUSE_PROOF" == true ]]; then
             export VERIFY_REUSE_PROOF="$RUNNER_TEMP/verify-proof.tsv"
           fi
           python3 tool/ci_runner/measure_verify.py python3 tool/verify_shards.py run
+      - name: Upload failed test evidence
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: verify-test-failure-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/verify-evidence
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Publish verify reuse proof
         if: env.PUBLISH_REUSE_PROOF == 'true'
         uses: actions/upload-artifact@v7
