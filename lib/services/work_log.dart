@@ -67,6 +67,8 @@ enum WorkResult {
   deferred('deferred'),
   notEligible('not_eligible'),
   failed('request_failed'),
+  waitingAuth('waiting_auth'),
+  waitingConnection('waiting_connection'),
   bootstrapFailed('bootstrap_failed');
 
   const WorkResult(this.code);

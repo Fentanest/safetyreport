@@ -1,3 +1,7 @@
+## 2026-12-10 — 꾹 눌러 고른 동기화가 이유 없이 「잠시 뒤 다시 눌러 주세요」로 끝남(이슈 180)
+
+- 이슈 180: 고른 동기화가 다른 엔진·같은 엔진의 동기화·업로드(`personal_sync` 임대)·`SyncEngine.isRunning`·DB 최적화 때문에 시작하지 못하면 결과 없이 「이번에는 고른 신고를 확인하지 못했어요…잠시 뒤 다시 눌러 주세요.」만 보이고 이유가 화면·기록에 남지 않았다. 수리: 시작 못 한 갈래를 `_DrainAttempt`로 구분해, 다른 작업이 자리를 쥔 경우 그 작업이 끝난 뒤 이어서 확인하도록 넘기고(handedOver, 기존 안내) 실제 결과를 한 번 더 알리며, 넘길 수 없는 갈래는 실제 이유를 보이고 WorkLog에 닫힌 이유 코드(`deferred`·`waiting_connection`·`waiting_auth`·`request_failed`)로 남긴다. 시험: `selected_sync_start_block_test.dart`(갈래별 안내·기록·handedOver 뒤 결과, 수리 전 빨간 안내 대조)와 `fold209_review_test.dart`의 다른 owner 경계 갱신, `flutter analyze` 0건, `official_failure_inventory` id 4개만 갱신(처리 방식 동일)·`community_meta_inventory` 통과.
+
 ## 2026-12-10 — 공유 확인이 범위를 잃을 때 처리되지 않은 오류(이슈 181)
 
 - 원인: `community_wiring.dart`의 `wire`가 띄운 unawaited 확인이 `mayQuery`를 기다리는 사이 새 조립이 공유 범위를 가져가면 `AuthFenceWait('sharing_scope_changed')`가 처리되지 않아 `community_assembly_recovery_test.dart`가 무작위로 실패했다(dev 4/10, 수리 전 no176 1/10). 수리: 그 확인에서 `sharing_scope_changed`만 받아 끝내고 다른 `AuthFenceWait`·예외는 그대로 드러낸다. `CommunityReset.attempt`는 `AuthControlSharing`을 쓰지 않아 해당 없음. 시험: `mayQuery` 중 재조립을 `runZonedGuarded`로 재현하는 단언을 더했고 파일 전체 `--concurrency=1` 10/10 통과(수리 전 그 단언은 실패).
