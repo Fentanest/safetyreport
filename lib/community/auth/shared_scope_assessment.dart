@@ -183,13 +183,19 @@ bool hasPendingSharedAccountChange(String? raw) {
 /// cannot distinguish a blocked device from an approved writer.
 final class SharingWorkAdmission {
   const SharingWorkAdmission._(
-    this._stamp, this._requiresReconfirmedAccess, this._sameAccount, this._completed, this.retainedWriter,
+    this._stamp,
+    this._requiresReconfirmedAccess,
+    this._sameAccount,
+    this._completed,
+    this.retainedWriter,
+    this.retainedConsentRenewal,
   );
   final Map<String, Object?> _stamp;
   final bool _requiresReconfirmedAccess;
   final SameAccountResolution? _sameAccount;
   final OfficialAccountChangeCompletion? _completed;
   final RetainedWriterReconnect? retainedWriter;
+  final RetainedWriterReconnect? retainedConsentRenewal;
   bool get closesAccountChangeHold => _sameAccount != null || _completed != null;
 
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
@@ -263,6 +269,7 @@ final class SharingWorkAdmission {
     SameAccountResolution? sameAccount;
     OfficialAccountChangeCompletion? completed;
     RetainedWriterReconnect? retainedWriter;
+    RetainedWriterReconnect? retainedConsentRenewal;
     if (raw != null) {
       try {
         final change = _readSharedChangeRecord(raw)!;
@@ -286,7 +293,14 @@ final class SharingWorkAdmission {
               retainedWriter = await readRetainedWriterReconnect(
                 store, record, auth: auth,
               );
-              if (retainedWriter == null) return null;
+              if (retainedWriter == null) {
+                retainedConsentRenewal = await readRetainedConsentRenewal(
+                  store, record, auth: auth,
+                );
+              }
+              if (retainedWriter == null && retainedConsentRenewal == null) {
+                return null;
+              }
             }
           }
         }
@@ -298,7 +312,14 @@ final class SharingWorkAdmission {
         return null;
       }
     }
-    return SharingWorkAdmission._(stamp, requiresReconfirmedAccess, sameAccount, completed, retainedWriter);
+    return SharingWorkAdmission._(
+      stamp,
+      requiresReconfirmedAccess,
+      sameAccount,
+      completed,
+      retainedWriter,
+      retainedConsentRenewal,
+    );
   }
 }
 

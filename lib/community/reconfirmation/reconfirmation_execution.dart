@@ -347,6 +347,7 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
   SharedPreferences prefs,
   CommunityAuthService auth, {
   bool allowWriterSupersededDenial = false,
+  bool allowConsentRenewalDenial = false,
 }) async {
   if (prefs.getString(AppPrefsKeys.appMode) != 'standalone' ||
       prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
@@ -355,12 +356,15 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
   }
   final official = prefs.getString(AppPrefsKeys.standaloneUsername)?.trim();
   final denial = await store.meta('access_explicit_denial_v1');
+  final allowedDenial =
+      (allowWriterSupersededDenial && denial == 'writer_superseded') ||
+      (allowConsentRenewalDenial &&
+          (denial == 'consent_required' || denial == 'consent_outdated'));
   if (official == null ||
       official.isEmpty ||
       datasetKeyForOfficialId(official) != record.subject['dataset'] ||
       await store.meta(reapprovalProgressKey) != null ||
-      (denial != null &&
-          !(allowWriterSupersededDenial && denial == 'writer_superseded')) ||
+      (denial != null && !allowedDenial) ||
       await store.meta('revoke_pending') != null) {
     return null;
   }
@@ -454,6 +458,7 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
 typedef RetainedWriterReconnect = ({
   String grant,
   String dataset,
+  String fingerprint,
   String confirmationId,
 });
 
@@ -493,19 +498,87 @@ Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
       return null;
     }
     final dataset = record.subject['dataset'] as String;
+    final fingerprint = identity.oldContext['contributor_fingerprint'];
     final currentGrant = context?['consent_grant_id'];
     final grant =
         context?['dataset_key'] == dataset &&
-            context?['contributor_fingerprint'] ==
-                identity.oldContext['contributor_fingerprint'] &&
+            context?['contributor_fingerprint'] == fingerprint &&
             currentGrant is String &&
             currentGrant.trim().isNotEmpty
         ? currentGrant
         : identity.oldContext['consent_grant_id'];
-    return grant is String && grant.trim().isNotEmpty
+    return grant is String &&
+            grant.trim().isNotEmpty &&
+            fingerprint is String &&
+            fingerprint.trim().isNotEmpty
         ? (
             grant: grant,
             dataset: dataset,
+            fingerprint: fingerprint,
+            confirmationId: record.confirmationId,
+          )
+        : null;
+  } on ReconfirmationLocalRejected {
+    return null;
+  } on AuthFenceWait {
+    return null;
+  } on FormatException {
+    return null;
+  }
+}
+
+/// Completed D422 writer whose active sharing was paused only by an outdated
+/// consent policy (never revocation, logout, suspension, or takeover).
+Future<RetainedWriterReconnect?> readRetainedConsentRenewal(
+  CommunityStore store,
+  ReconfirmationRecord record, {
+  required CommunityAuthService auth,
+}) async {
+  final context = await store.context();
+  final denial = await store.meta('access_explicit_denial_v1');
+  final reason = context?['inactive_reason'];
+  final consentOutdated =
+      (reason == 'gate:consent_required' && denial == 'consent_required') ||
+      (reason == 'gate:consent_outdated' && denial == 'consent_outdated');
+  if (context?['state'] != 'inactive' || !consentOutdated) {
+    return null;
+  }
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  if (prefs.getBool(UserActionNotifier.prefsWriterSuperseded) == true) {
+    return null;
+  }
+  try {
+    final identity = await _readCompletedReconfirmation(
+      store,
+      record,
+      prefs,
+      auth,
+      allowConsentRenewalDenial: true,
+    );
+    if (identity == null ||
+        await store.meta('access_explicit_denial_v1') != denial ||
+        jsonEncode(await store.context()) != jsonEncode(context)) {
+      return null;
+    }
+    final dataset = record.subject['dataset'] as String;
+    final fingerprint = identity.oldContext['contributor_fingerprint'];
+    final currentGrant = context?['consent_grant_id'];
+    final grant =
+        context?['dataset_key'] == dataset &&
+            context?['contributor_fingerprint'] == fingerprint &&
+            currentGrant is String &&
+            currentGrant.trim().isNotEmpty
+        ? currentGrant
+        : identity.oldContext['consent_grant_id'];
+    return grant is String &&
+            grant.trim().isNotEmpty &&
+            fingerprint is String &&
+            fingerprint.trim().isNotEmpty
+        ? (
+            grant: grant,
+            dataset: dataset,
+            fingerprint: fingerprint,
             confirmationId: record.confirmationId,
           )
         : null;
@@ -563,7 +636,6 @@ Future<bool> hasReconfirmedAccess(
   }
   final originalWriter =
       _sameWriter(context, identity.oldContext) &&
-      context['consent_grant_id'] == identity.oldContext['consent_grant_id'] &&
       (record.fields['server'] as Map)['connection'] ==
           reconfirmationDigest('connection', context['connection_id']);
   if (originalWriter) {

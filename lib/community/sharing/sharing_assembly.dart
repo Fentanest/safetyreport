@@ -613,6 +613,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
   required String grantId,
   bool legacyOnly = false,
   bool replaceUnboundOrigin = false,
+  bool allowGrantAdvance = false,
   CaptureConsentAttempt? consent,
   FirstShareConfirmation? firstShare,
   bool Function()? flowCurrent,
@@ -776,8 +777,10 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
     } else if (previous != null &&
         !(replaceUnboundOrigin && previous.kind == LocalCaptureOriginKind.none) &&
         (!known ||
-            previous.consentGrantId != grantId ||
+            (!allowGrantAdvance && previous.consentGrantId != grantId) ||
             previous.contributorFingerprint != fingerprint)) {
+      return CaptureOriginRecordResult.refused;
+    } else if (allowGrantAdvance && !known) {
       return CaptureOriginRecordResult.refused;
     }
     // Bind only after origin replacement and revocation checks passed.
