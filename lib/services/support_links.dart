@@ -46,6 +46,9 @@ class SupportLinks {
   /// 새 이슈 양식을 연다(`template=` + 양식 칸 id 쿼리). 빈 값은 쿼리에 넣지 않는다.
   /// 공개 게시판이므로 아이디·서버 주소·차량번호·기기 식별자는 절대 넣지 않는다.
   /// `platform`·`mode` 는 드롭다운이라 보기 글자와 정확히 같을 때만 GitHub 이 채운다(다르면 GitHub 이 무시).
+  ///
+  /// [symptom]은 `symptom` 칸의 본문이다. 호출자가 만든 오류 요약처럼 이미
+  /// 정제된 글만 넣는다(원문 예외·식별자 금지). `Uri`가 URL 인코딩한다.
   static Uri bugReport({
     required String appVersion,
     required String buildNumber,
@@ -55,12 +58,14 @@ class SupportLinks {
     /// 기기 모델명(예: `Build.MODEL`). 모르면 빈 값 — 양식에서 직접 적는다.
     String deviceModel = '',
     String? platformLabel,
+    String? symptom,
   }) {
     final platform = formPlatform(platformLabel ?? osLabel);
     final mode = formMode(modeLabel);
     final os = osLabel.trim();
     final model = deviceModel.trim();
     final version = _versionField(appVersion, buildNumber);
+    final summary = symptom?.trim();
     return Uri.parse('$_repo/issues/new').replace(
       queryParameters: {
         'template': _bugTemplate,
@@ -71,6 +76,10 @@ class SupportLinks {
         if (model.isNotEmpty) 'device-model': model,
         if (version.isNotEmpty) 'app-version': version,
         'mode': ?mode,
+        if (summary != null && summary.isNotEmpty)
+          'symptom':
+              '(여기에 겪은 증상을 적어 주세요)\n\n'
+              '---\n[자동 첨부 오류 요약]\n$summary',
       },
     );
   }

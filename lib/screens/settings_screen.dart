@@ -3,6 +3,7 @@ import '../services/local_owner/local_owner_identity.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../services/local_owner/owner_failure_report.dart';
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
 
@@ -1291,15 +1292,70 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _openBugReport() async {
     final device = await _deviceInfo;
     if (!mounted) return;
-    await _openSupportLink(
-      SupportLinks.bugReport(
-        appVersion: _appVersion,
-        buildNumber: _appBuildNumber,
-        modeLabel: '',
-        platformLabel: device.platform,
-        osLabel: device.osLabel,
-        deviceModel: device.model,
+    Uri bugReport({String? symptom}) => SupportLinks.bugReport(
+      appVersion: _appVersion,
+      buildNumber: _appBuildNumber,
+      modeLabel: '',
+      platformLabel: device.platform,
+      osLabel: device.osLabel,
+      deviceModel: device.model,
+      symptom: symptom,
+    );
+
+    final summary = RecentFailureBuffer.summary();
+    if (summary.isEmpty) {
+      await _openSupportLink(bugReport());
+      return;
+    }
+
+    final includeSummary = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('오류 요약을 함께 보낼까요?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '최근 발생한 오류의 단계와 코드 요약이에요. 아이디·차량번호·신고 내용은 들어 있지 않아요. 확인한 뒤 제보 양식을 열어 주세요.',
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 180),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  summary,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('취소'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('요약 없이 열기'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('요약 포함해서 열기'),
+          ),
+        ],
       ),
+    );
+    if (!mounted || includeSummary == null) return;
+    await _openSupportLink(
+      bugReport(symptom: includeSummary ? summary : null),
     );
   }
 
@@ -2554,12 +2610,12 @@ class _SupportCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '앱이 이상하게 동작하면 알려 주세요. 앱 버전과 기기 정보가 미리 적힌 제보 양식이 열려요.',
+              '앱이 이상하게 동작하면 알려 주세요. 앱 버전, 기기 정보와 최근 오류 요약이 미리 적힌 제보 양식이 열려요.',
               style: TextStyle(fontSize: 13, height: 1.45, color: cs.onSurface),
             ),
             const SizedBox(height: 4),
             Text(
-              'GitHub 계정이 필요하고, 제보는 공개됩니다. 아이디·API 키·차량번호 같은 개인정보는 적지 마세요.',
+              'GitHub 계정이 필요하고, 제보는 공개됩니다. 아이디·차량번호 같은 개인정보는 적지 마세요.',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.45,
