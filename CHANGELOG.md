@@ -1,3 +1,9 @@
+## 2026-12-09 — 앱에서 닿지 않는 예전 PC 연동(Client) 화면·모듈 정리(이슈 108, D588)
+
+- 정리: 모바일 일원화로 앱이 더 이상 Client(PC 서버) 모드로 들어가지 않으므로, 설정의 연결 방식·서버 연결·백그라운드 서버 연결·동기화 후 자동 저장 카드와 연결 테스트·저장·모드 전환 코드를 지웠다. `main.dart`의 서버 버전 잠금 화면·서버 분기·재연결·호환성 구독, 다른 화면의 크롤링·서버 파일·Client 원본 보기·Client 페이지/검색 분기도 함께 지웠다. 공용 Client 모듈(`client_compatibility.dart`·`client_media_access.dart`·`client_report_scan.dart`)은 삭제했다.
+- 유지(동작 호환): 업데이트 직후 옛 Client 사용자를 Standalone 전환 화면으로 보내는 경로, 옛 prefs(`pc_restore_hint_pending`) 청소, 딥링크·바로가기의 옛 탭 5(파일)·6(동기화)과 `quick_crawl` 처리, 이미 옮긴 DB의 `pc_import_current` 면제 reader, `AppMode` enum 값은 그대로 두었다.
+- 시험: 지운 Client 전용 시험을 함께 지우고, 남는 호환 경로(전환 화면·prefs 청소·딥링크 탭 5/6·`quick_crawl`·`pc_import_current`)는 값으로 단언하는 기존·추가 시험으로 확인한다. `flutter analyze` 0건, `official_failure_inventory`·`community_meta_inventory` 통과.
+
 ## 2026-12-06 — 폴드 업로드 정체: 바뀌지 않는 격리 재처리를 읽기로 먼저 거름(b43)
 
 - 원인: V3 업로드 회차가 `ack_batch_mismatch` 격리 항목마다 재분류·정리·재격리 쓰기 트랜잭션을 다시 열었다. 폴드 128건은 본문 binding이 옛 연결(작은 writer_epoch)이고 `head:`가 더 새 이벤트를 가리켜 재분류가 영영 성공하지 못하는데도, 회차마다 항목당 3 tx(약 384 tx·40초)를 써 45초 공유 신선도 창을 전송 전에 다 썼다.

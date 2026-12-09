@@ -4,12 +4,9 @@ import 'package:flutter/foundation.dart' show debugPrint, listEquals, setEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/models/report_filter.dart';
-import 'package:safetyreport/models/report_sort.dart';
-import 'package:safetyreport/services/client_report_scan.dart';
 import 'package:safetyreport/services/performance_trace.dart';
 import 'package:safetyreport/services/report_display_search.dart';
 import 'package:safetyreport/services/report_filter_spec.dart';
-import 'package:safetyreport/services/report_sort_store.dart';
 import 'package:safetyreport/utils/report_display_text.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -52,7 +49,8 @@ void main() {
           final raw = row[field]?.toString() ?? '';
           for (final line in raw.split(RegExp(r'\r\n|\r|\n'))) {
             final shown = reportDisplayText(line);
-            if (shown == line || !ReportDisplaySearch.needsDisplayMatch(shown)) {
+            if (shown == line ||
+                !ReportDisplaySearch.needsDisplayMatch(shown)) {
               continue;
             }
             final search = ReportDisplaySearch(_filter(field, shown));
@@ -166,79 +164,6 @@ void main() {
         isTrue,
       );
 
-      Future<ReportPage> read(
-        String category, {
-        int offset = 0,
-        int limit = 200,
-        bool Function()? isCancelled,
-      }) async {
-        final page = await db.rawQuery(
-          'SELECT * FROM "${source.$2}" WHERE category=? '
-          'ORDER BY 신고번호 DESC,ID DESC LIMIT ? OFFSET ?',
-          [category, limit, offset],
-        );
-        final count = await db.rawQuery(
-          'SELECT COUNT(*) AS n FROM "${source.$2}" WHERE category=?',
-          [category],
-        );
-        return (
-          reports: page
-              .map((r) => Report.fromJson(Map<String, dynamic>.from(r)))
-              .toList(),
-          total: count.single['n'] as int,
-        );
-      }
-
-      final categories = (await db.rawQuery(
-        'SELECT DISTINCT category FROM "${source.$2}" WHERE category IS NOT NULL',
-      )).map((r) => r['category'] as String).toList();
-      final scan = await scanClientReports(
-        read: read,
-        categories: categories,
-        matches: search.matchesReport,
-        isCancelled: () => false,
-        offset: 0,
-      );
-      expect(scan.total, expected.length);
-      expect(
-        listEquals(
-          scan.reports.map((r) => r.id).toList(),
-          expected.take(400).map((r) => r['ID']).toList(),
-        ),
-        isTrue,
-      );
-      final snapshot = await ClientSortedReports.build(
-        read: read,
-        categories: categories,
-        matches: search.matchesReport,
-        isCancelled: () => false,
-      );
-      try {
-        const sort = ReportSort(
-          field: ReportSortField.reportDate,
-          ascending: true,
-        );
-        final first = await snapshot.page(sort, 0);
-        final expectedSorted = [...expected]
-          ..sort((a, b) {
-            final date = (a['신고일'] as String).compareTo(b['신고일'] as String);
-            if (date != 0) return date;
-            final number = (b['신고번호'] as String).compareTo(a['신고번호'] as String);
-            return number != 0
-                ? number
-                : (b['ID'] as String).compareTo(a['ID'] as String);
-          });
-        expect(first.total, expected.length);
-        expect(
-          listEquals(
-            first.reports.map((r) => r.id).toList(),
-            expectedSorted.take(200).map((r) => r['ID']).toList(),
-          ),
-          isTrue,
-        );
-      } finally {
-        await snapshot.close();
-      }
       // 값/ID 없이 건수·페이지 상한·소요 시간만 남긴다.
       debugPrint(
         'REAL_DISPLAY_SEARCH ${source.$2} rows=${rows.length} checkedLines=$checkedLines matches=$total maxPage=$maxPage scanMs=${watch.elapsedMilliseconds}',

@@ -416,23 +416,7 @@
     "test": "a final shared auth error opens the sharing recovery screen"
   },
   {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._testConnection#reach-finally#0#8f991500bfde",
-    "disposition": "reviewed_owner",
-    "reason": "로그인 terminal은 describeLoginFailure 안내. 서버 연결 시험은 Client API이며 공식 typed 오류 경로와 별개.",
-    "owner": "_SettingsScreenState._testConnection",
-    "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
-  },
-  {
-    "id": "lib/screens/settings_screen.dart#_SettingsScreenState._testConnection#reach-catch#0#8f991500bfde",
-    "disposition": "reviewed_owner",
-    "reason": "로그인 terminal은 describeLoginFailure 안내. 서버 연결 시험은 Client API이며 공식 typed 오류 경로와 별개.",
-    "owner": "_SettingsScreenState._testConnection",
-    "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal login preserves P raised after the guard (inside the try)"
-  },
-  {
-    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#0#30caab91ee63",
+    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#0#a524dc3f4856",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService._sendMultipartWithRetry",
@@ -440,7 +424,7 @@
     "test": "cancel closes the request right away and removes the partial file"
   },
   {
-    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#1#30caab91ee63",
+    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#1#a524dc3f4856",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService._sendMultipartWithRetry",
@@ -448,7 +432,7 @@
     "test": "cancel closes the request right away and removes the partial file"
   },
   {
-    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#2#30caab91ee63",
+    "id": "lib/services/api_service.dart#ApiService._sendMultipartWithRetry#reach-catch#2#a524dc3f4856",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService._sendMultipartWithRetry",
@@ -464,7 +448,7 @@
     "test": "cancel closes the request right away and removes the partial file"
   },
   {
-    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-finally#0#0fd9fe462748",
+    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-finally#0#8722fb8379e0",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService.downloadDbToFile",
@@ -472,7 +456,7 @@
     "test": "cancel closes the request right away and removes the partial file"
   },
   {
-    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-catch#0#0fd9fe462748",
+    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-catch#0#8722fb8379e0",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService.downloadDbToFile",
@@ -480,7 +464,7 @@
     "test": "cancel closes the request right away and removes the partial file"
   },
   {
-    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-catch#1#0fd9fe462748",
+    "id": "lib/services/api_service.dart#ApiService.downloadDbToFile#reach-catch#1#8722fb8379e0",
     "disposition": "no_official_transport",
     "reason": "남아 있는 Client 서버 API. 공식 정부 host/client와 분리되고 제품 Client 진입 닫힘.",
     "owner": "ApiService.downloadDbToFile",
@@ -560,7 +544,7 @@
     "test": "cleanup failure does not mask first failure and next run recovers"
   },
   {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._callGate#reach-finally#0#78db2e9eec5b",
+    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._callGate#reach-finally#0#a505b43e25fc",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
     "owner": "CommunityServerLinkService._callGate",
@@ -568,7 +552,7 @@
     "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
   },
   {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._callGate#reach-catch#0#78db2e9eec5b",
+    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._callGate#reach-catch#0#a505b43e25fc",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
     "owner": "CommunityServerLinkService._callGate",
@@ -576,15 +560,7 @@
     "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
   },
   {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._callGate#reach-catch#1#78db2e9eec5b",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
-    "owner": "CommunityServerLinkService._callGate",
-    "testFile": "test/services/community_server_link_service_test.dart",
-    "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
-  },
-  {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._call#reach-finally#0#c77421f0a640",
+    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._call#reach-finally#0#97b189181db6",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
     "owner": "CommunityServerLinkService._call",
@@ -592,15 +568,7 @@
     "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
   },
   {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._call#reach-catch#0#c77421f0a640",
-    "disposition": "no_official_transport",
-    "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
-    "owner": "CommunityServerLinkService._call",
-    "testFile": "test/services/community_server_link_service_test.dart",
-    "test": "서버 오프라인 → 오류만, Supabase 주소는 부르지 않고 폰에 아무것도 저장하지 않음 (M06·M07)"
-  },
-  {
-    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._call#reach-catch#1#c77421f0a640",
+    "id": "lib/services/community_server_link_service.dart#CommunityServerLinkService._call#reach-catch#0#97b189181db6",
     "disposition": "no_official_transport",
     "reason": "커뮤니티 bootstrap/status API. 공식 전송이 아닌 서버 연결 owner.",
     "owner": "CommunityServerLinkService._call",
@@ -852,7 +820,7 @@
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#3b76cb23f01e",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#cadf3fd97239",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -860,7 +828,7 @@
     "test": "scope change prevents POST"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#3b76cb23f01e",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#cadf3fd97239",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
@@ -2068,7 +2036,7 @@
     "test": "iOS item backfill failure keeps kind and allows following reports"
   },
   {
-    "id": "lib/widgets/report_detail_sheet.dart#_ReportDetailSheetState._openExternal#catch#0#49d6b19aba72",
+    "id": "lib/widgets/report_detail_sheet.dart#_ReportDetailSheetState._openExternal#catch#0#21ab2c825b2f",
     "disposition": "reviewed_owner",
     "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_ReportDetailSheetState._openExternal",
@@ -2128,7 +2096,7 @@
     "test2": "photo cleanup preserves body timeout notice"
   },
   {
-    "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._onError#catch#0#86a372628448",
+    "id": "lib/widgets/report_detail_sheet.dart#_RetryableImageState._onError#catch#0#d25d539827c2",
     "disposition": "reviewed_owner",
     "reason": "사진 초기/인증 재조회는 _setFailure terminal 안내. 영상 load/cleanup은 _iosCleanup owner와 별도 FlutterError. _VideoLoadQueue는 iOS 실제 owner 종료/ACK 뒤 다음 작업으로 진행하고 catchError owner가 관찰; Android 30초 slot 유지. 외부 열기는 모든 typed 안내 통일. 이미 폐기된 화면도 정리 Future owner 유지.",
     "owner": "_RetryableImageState._onError",

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:safetyreport/services/client_compatibility.dart';
 import 'package:safetyreport/services/server_contract.dart';
 
 const compatibleVersion = {
@@ -15,7 +14,6 @@ const compatibleVersion = {
 };
 void resetSelfhostFixture() {
   ServerContract.productVersion = '2.0.0+31';
-  ClientCompatibility.invalidate();
 }
 
 MockClient selfhostMockClient(

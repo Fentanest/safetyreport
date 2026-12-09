@@ -1,12 +1,10 @@
 import 'server_error_message.dart';
-import 'client_compatibility.dart';
 import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
 import 'server_contract.dart';
-import 'server_connection_service.dart';
 
 /// Client 모드: 연결된 safetyreport 서버의 커뮤니티 계정 관리.
 ///
@@ -173,7 +171,6 @@ class CommunityServerLinkService {
     final uri = ServerContract.apiUri(baseUrl, path);
     final owned = client ?? http.Client();
     try {
-      await ClientCompatibility.ensure(baseUrl, apiKey, client: owned);
       final http.Response res;
       if (body == null) {
         res = await owned
@@ -188,20 +185,9 @@ class CommunityServerLinkService {
             .post(uri, headers: headers, body: jsonEncode(body))
             .timeout(const Duration(seconds: 10));
       }
-      if (res.statusCode == 409) {
-        final message = ServerConnectionService.upgradeMessage(res.body);
-        if (message != null) {
-          ClientCompatibility.reject(baseUrl, apiKey, message);
-        }
-      }
       return CommunityGateLinkResult.parse(
         res.statusCode,
         utf8.decode(res.bodyBytes, allowMalformed: true),
-      );
-    } on ClientCompatibilityException catch (e) {
-      return CommunityGateLinkResult.failure(
-        code: 'server_incompatible',
-        message: e.toString(),
       );
     } catch (_) {
       return CommunityGateLinkResult.failure(
@@ -235,7 +221,6 @@ class CommunityServerLinkService {
     final owned = client ?? http.Client();
     http.Response res;
     try {
-      await ClientCompatibility.ensure(baseUrl, apiKey, client: owned);
       if (body == null) {
         res = await owned
             .get(
@@ -255,19 +240,6 @@ class CommunityServerLinkService {
             )
             .timeout(_timeout);
       }
-      if (res.statusCode == 409) {
-        final message = ServerConnectionService.upgradeMessage(res.body);
-        if (message != null) {
-          ClientCompatibility.reject(baseUrl, apiKey, message);
-        }
-      }
-    } on ClientCompatibilityException catch (e) {
-      return CommunityServerResult.failure(
-        CommunityServerError(
-          CommunityServerErrorKind.offline,
-          message: e.toString(),
-        ),
-      );
     } catch (_) {
       return CommunityServerResult.failure(
         CommunityServerError(
@@ -527,7 +499,10 @@ class CommunityServerError {
     CommunityServerError err(CommunityServerErrorKind k, String m) =>
         CommunityServerError(k, httpStatus: status, code: code, message: m);
     if (status == 401) {
-      return err(CommunityServerErrorKind.unauthorized, '연결 정보를 확인해 주세요. (401)');
+      return err(
+        CommunityServerErrorKind.unauthorized,
+        '연결 정보를 확인해 주세요. (401)',
+      );
     }
     if (status == 403 || code == 'permission_required') {
       return err(
@@ -655,8 +630,7 @@ class CommunityGateLinkResult {
   bool get needsRebuild => code == 'COMMUNITY_REBUILD_REQUIRED';
   bool get needsPermission => code == 'permission_required';
 
-  static const permissionMessage =
-      '계정 연결 권한이 없어요. 연결 설정을 확인해 주세요.';
+  static const permissionMessage = '계정 연결 권한이 없어요. 연결 설정을 확인해 주세요.';
 
   static CommunityGateLinkResult parse(int statusCode, String body) {
     Object? json;

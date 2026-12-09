@@ -1,18 +1,13 @@
 import '../models/report_sort.dart';
-import '../services/report_sort_store.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/report.dart';
-import '../models/app_mode.dart';
-import '../services/rating_service.dart';
-import '../services/client_report_scan.dart';
 import '../services/performance_trace.dart';
 import '../providers/report_provider.dart';
 import '../services/local_db_service.dart';
-import '../services/report_display_search.dart';
 import 'report_detail_sheet.dart';
 import 'report_list_card.dart';
 import 'selection_action_bar.dart';
@@ -25,6 +20,8 @@ import '../utils/format.dart';
 /// 페이지 목록이 받은 전체 모집단 건수. [exact] 가 false 면 로컬 legacy predicate로
 /// 현재 페이지를 추가 필터링해 조건에 맞는 전체 건수를 알 수 없다는 뜻이다.
 typedef PagedReportTotal = ({int total, bool exact});
+
+typedef ReportPage = ({List<Report> reports, int total});
 
 /// Keeps at most three pages, including a prefetched next page. Duplicate pages
 /// contain whole vehicle groups (20 per page), so a large group is never split.
@@ -68,14 +65,10 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
   int _page = 0, _total = 0, _seq = 0;
   final _scrollController = ScrollController();
   int get _pageSize => widget.groupPage ? 20 : 200;
-  ClientSortedReports? _clientSnapshot;
-  Future<ClientSortedReports>? _buildingSnapshot;
   @override
   void dispose() {
     _generation++;
     _scrollController.dispose();
-    final snapshot = _clientSnapshot;
-    if (snapshot != null) unawaited(snapshot.close());
     super.dispose();
   }
 
@@ -123,13 +116,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
   final _pages = <int, ReportPage>{};
   final _pending = <int, Future<ReportPage>>{};
 
-  void _invalidate({bool preserveSnapshot = false}) {
-    if (!preserveSnapshot) {
-      final snapshot = _clientSnapshot;
-      _clientSnapshot = null;
-      if (snapshot != null) unawaited(snapshot.close());
-    }
-    _buildingSnapshot = null;
+  void _invalidate() {
     _generation++;
     _pages.clear();
     _pending.clear();
@@ -208,15 +195,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
         oldWidget.missingAddress != widget.missingAddress ||
         oldWidget.metric != widget.metric ||
         oldWidget.predicate != widget.predicate) {
-      _invalidate(
-        preserveSnapshot:
-            oldWidget.filter == widget.filter &&
-            oldWidget.category == widget.category &&
-            oldWidget.scope == widget.scope &&
-            oldWidget.predicate == widget.predicate &&
-            oldWidget.metric == widget.metric &&
-            oldWidget.answerYear == widget.answerYear,
-      );
+      _invalidate();
       _seq++;
       _resetPosition();
       _page = 0;
@@ -276,8 +255,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
         }
         anchor = latest;
       }
-      _candidateCount =
-          p.appMode == AppMode.standalone && widget.predicate != null;
+      _candidateCount = widget.predicate != null;
       if (!mounted || seq != _seq) return;
       if (epoch != p.datasetEpoch || revision != p.dataRevision) {
         // 스캔 중 자료 세대가 바뀌어 결과를 버릴 때도 표시는 정상으로 돌린다.
@@ -286,8 +264,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
         _stale = true;
         return;
       }
-      final nextReports =
-          widget.predicate == null || p.appMode == AppMode.server
+      final nextReports = widget.predicate == null
           ? result.reports
           : result.reports.where(widget.predicate!).toList();
       anchor = preservePosition ? _visibleAnchor() : null;
@@ -358,99 +335,23 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
         generation != _generation ||
         epoch != p.datasetEpoch ||
         revision != p.dataRevision;
-    final displaySearch = ReportDisplaySearch(query.filter);
-    bool matches(Report report) =>
-        p.matchesFilter(report, filter: displaySearch.rawFilter) &&
-        displaySearch.matchesReport(report);
     try {
-      final ReportPage result;
-      if (p.appMode == AppMode.standalone) {
-        result = await LocalDbService.getReportPage(
-          compact: true,
-          sort: query.sort,
-          groupPage: query.groupPage,
-          pageSize: _pageSize,
-          category: query.category,
-          scope: query.scope,
-          metric: query.metric,
-          missingAddress: query.missingAddress,
-          answerYear: query.answerYear,
-          filter: query.filter,
-          page: page,
-          isCancelled: cancelled,
-          excludeWithdraw: p.excludeWithdraw,
-          useRepresentativeRecords: p.useRepresentativeRecords,
-        );
-      } else if (query.sort != ReportSort.defaults) {
-        final snapshot =
-            _clientSnapshot ??
-            await (_buildingSnapshot ??= ClientSortedReports.build(
-              read: p.readServerPage,
-              categories: query.category == 'all'
-                  ? const ['traffic', 'parking', 'safety', 'living', 'other']
-                  : [query.category],
-              matches: (r) => matches(r) && (query.predicate?.call(r) ?? true),
-              isCancelled: cancelled,
-            ));
-        if (cancelled()) {
-          if (!identical(snapshot, _clientSnapshot)) await snapshot.close();
-          throw const QueryCancelled();
-        }
-        _clientSnapshot = snapshot;
-        result = await snapshot.page(query.sort, page);
-      } else if (query.category != 'all' &&
-          query.filter.isEmpty &&
-          query.predicate == null &&
-          query.scope.isEmpty) {
-        result = await p.readServerPage(
-          query.category,
-          offset: page * 200,
-          limit: 200,
-          isCancelled: cancelled,
-        );
-      } else if (query.predicate == null &&
-          !displaySearch.isActive &&
-          query.scope.isEmpty &&
-          query.metric == null &&
-          query.answerYear == null &&
-          query.missingAddress == null &&
-          await p.supportsServerSearch(isCancelled: cancelled)) {
-        result = await p.readServerSearchPage(
-          query.category,
-          offset: page * 200,
-          limit: 200,
-          filter: query.filter,
-          isCancelled: cancelled,
-        );
-      } else {
-        // Arbitrary Dart predicates (FilteredListScreen dashboard drilldowns)
-        // and rating scope retain the exact, cancellable legacy scan.
-        final window = await scanClientReports(
-          read: p.readServerPage,
-          // 2026-10-11 5분류('기타'→안전신고·생활불편·기타). Client 서버가 아직 구버전이면
-          // readServerPage 가 던지는 오류를 이 위젯 _error 로만 보인다(앱 전체는 깨지지 않는다).
-          categories: query.category == 'all'
-              ? const ['traffic', 'parking', 'safety', 'living', 'other']
-              : [query.category],
-          matches: (r) =>
-              matches(r) &&
-              (query.scope != 'rating' || RatingService.isListEligible(r)) &&
-              (query.predicate?.call(r) ?? true),
-          isCancelled: cancelled,
-          offset: page * 200,
-        );
-        if (cancelled()) throw const QueryCancelled();
-        if (window.reports.length > 200) {
-          _remember(page + 1, (
-            reports: window.reports.skip(200).toList(),
-            total: window.total,
-          ));
-        }
-        result = (
-          reports: window.reports.take(200).toList(),
-          total: window.total,
-        );
-      }
+      final result = await LocalDbService.getReportPage(
+        compact: true,
+        sort: query.sort,
+        groupPage: query.groupPage,
+        pageSize: _pageSize,
+        category: query.category,
+        scope: query.scope,
+        metric: query.metric,
+        missingAddress: query.missingAddress,
+        answerYear: query.answerYear,
+        filter: query.filter,
+        page: page,
+        isCancelled: cancelled,
+        excludeWithdraw: p.excludeWithdraw,
+        useRepresentativeRecords: p.useRepresentativeRecords,
+      );
       if (cancelled()) throw const QueryCancelled();
       _remember(page, result);
       return result;

@@ -2,7 +2,6 @@ import '../services/law_values.dart';
 export '../models/report_filter.dart';
 import '../models/report_filter.dart';
 import '../models/report_coordinates.dart';
-import '../services/client_compatibility.dart';
 import '../services/performance_trace.dart';
 
 import 'dart:async';
@@ -1375,7 +1374,9 @@ class ReportProvider with ChangeNotifier {
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
     DbOptimize.manualStarter ??= () async {
       if (SyncEngine.sharingStartupBlock != null) return false;
-      return SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
+      return SyncEngine.runDeferredManual(
+        sharing: await collectionCaptureJudge(),
+      );
     };
     DbOptimize.drainStarter ??= () async {
       if (SyncEngine.sharingStartupBlock != null) return false;
@@ -1395,7 +1396,9 @@ class ReportProvider with ChangeNotifier {
     unawaited(() async {
       await stopping;
       if (identical(_stoppingDbOptimize, stopping)) _stoppingDbOptimize = null;
-      if (epoch != _datasetEpoch || SyncEngine.sharingStartupBlock != null) return;
+      if (epoch != _datasetEpoch || SyncEngine.sharingStartupBlock != null) {
+        return;
+      }
       final sharing = await collectionCaptureJudge();
       if (epoch != _datasetEpoch) return;
       await DbOptimize.maybeStart(
@@ -1428,7 +1431,6 @@ class ReportProvider with ChangeNotifier {
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.server;
     _isStandaloneDemo = false;
     _baseUrl = cleanUrl;
@@ -1474,7 +1476,10 @@ class ReportProvider with ChangeNotifier {
   Future<void> prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
-  }) => _prepareStandaloneAccount(username, confirmAccountReset: confirmAccountReset);
+  }) => _prepareStandaloneAccount(
+    username,
+    confirmAccountReset: confirmAccountReset,
+  );
 
   Future<void> _prepareStandaloneAccount(
     String username, {
@@ -1489,7 +1494,8 @@ class ReportProvider with ChangeNotifier {
   }) async {
     SyncEngine.stop();
     _stoppingDbOptimize = DbOptimize.requestStop()?.then(
-      (_) {}, onError: (Object _, StackTrace _) {},
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
     RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
@@ -1525,27 +1531,37 @@ class ReportProvider with ChangeNotifier {
           saved?.trim().toLowerCase() == configured &&
           prefs.getString(AppPrefsKeys.appMode) == AppMode.standalone.name &&
           prefs.getBool(AppPrefsKeys.standaloneDemoMode) != true;
-      if (!wasDemo && _appMode == AppMode.standalone &&
-          configured.isNotEmpty && previous == candidate && !sameExistingAccount) {
+      if (!wasDemo &&
+          _appMode == AppMode.standalone &&
+          configured.isNotEmpty &&
+          previous == candidate &&
+          !sameExistingAccount) {
         throw const AccountChangeFailure('configuration_changed');
       }
       final expectedRevision = prefs.getInt('native_config_generation') ?? 0;
       final expectedSession = sameExistingAccount
           ? await StandaloneAuthService.readReauthenticationSession(candidate)
           : null;
-      final verifyReauthentication = sameExistingAccount &&
+      final verifyReauthentication =
+          sameExistingAccount &&
               (expectedSession?.ready == true || saveReauthentication != null)
           ? () async {
               checkScope();
               await prefs.reload();
-              final current = await StandaloneAuthService.readReauthenticationSession(candidate);
+              final current =
+                  await StandaloneAuthService.readReauthenticationSession(
+                    candidate,
+                  );
               checkScope();
               if (StandaloneAuthService.credentialGeneration != credentials ||
-                  (prefs.getInt('native_config_generation') ?? 0) != expectedRevision ||
-                  prefs.getString(AppPrefsKeys.appMode) != AppMode.standalone.name ||
+                  (prefs.getInt('native_config_generation') ?? 0) !=
+                      expectedRevision ||
+                  prefs.getString(AppPrefsKeys.appMode) !=
+                      AppMode.standalone.name ||
                   prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
                   prefs.getString(AppPrefsKeys.standaloneUsername) != saved ||
-                  _appMode != AppMode.standalone || _isStandaloneDemo ||
+                  _appMode != AppMode.standalone ||
+                  _isStandaloneDemo ||
                   _standaloneUsername.trim().toLowerCase() != candidate ||
                   (_preparedOfficialId ?? configured) != previous ||
                   expectedSession?.ready != true ||
@@ -1561,7 +1577,8 @@ class ReportProvider with ChangeNotifier {
         diagnosticAttempt: attempt,
         resetRequired: localReset,
         existingAccountRevision: sameExistingAccount ? expectedRevision : null,
-        unknownPreviousAccount: !wasDemo && _appMode == AppMode.standalone && previous.isEmpty,
+        unknownPreviousAccount:
+            !wasDemo && _appMode == AppMode.standalone && previous.isEmpty,
         verifyReauthentication: verifyReauthentication,
         saveReauthentication: saveReauthentication == null
             ? null
@@ -1575,7 +1592,9 @@ class ReportProvider with ChangeNotifier {
             ? null
             : () => readOfficialAccountNeedsReset!(username),
         targetUsername: candidate,
-        previousUsername: !wasDemo && _appMode == AppMode.standalone &&
+        previousUsername:
+            !wasDemo &&
+                _appMode == AppMode.standalone &&
                 configured == previous &&
                 saved?.trim().toLowerCase() == previous
             ? saved
@@ -1649,7 +1668,10 @@ class ReportProvider with ChangeNotifier {
 
   Future<bool> _hasStoredOfficialSession(String username) async {
     try {
-      return await StandaloneAuthService.readReauthenticationSession(username) != null;
+      return await StandaloneAuthService.readReauthenticationSession(
+            username,
+          ) !=
+          null;
     } catch (_) {
       // Unreadable credentials cannot be proved to belong to this account.
       return false;
@@ -1731,7 +1753,6 @@ class ReportProvider with ChangeNotifier {
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.standalone;
     _standaloneUsername = username;
     _standalonePhoneNumber = isDemoMode
@@ -1803,7 +1824,6 @@ class ReportProvider with ChangeNotifier {
     _datasetEpoch++;
     _resetDatasetView();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.server;
     _baseUrl = '';
     _apiKey = '';
