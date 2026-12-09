@@ -629,7 +629,12 @@ void main() {
           SyncOperationAdmission.ownershipSessionsForTest = null;
         }
         final written = await fx.store.meta('diff_probe');
-        final leaseAfter = await fx.store.leaseRow('personal_sync');
+        // Read the raw row: this probe reports the stored state even when the
+        // row is malformed (leaseRow now fails closed on such a row).
+        final leaseRows = await fx.store.db.rawQuery(
+          "SELECT owner FROM leases WHERE name='personal_sync'",
+        );
+        final leaseAfter = leaseRows.isEmpty ? null : leaseRows.single;
         final hasOwnerAfter = SyncOperationAdmission.hasOwner;
         final mismatchReported = fx.native.dbObservations.length;
         final openPermits = fx.native.open;
@@ -727,7 +732,10 @@ void main() {
           SyncOperationAdmission.ownershipSessionsForTest = null;
         }
         final written = await fx.store.meta('race_probe');
-        final leaseAfter = await fx.store.leaseRow('personal_sync');
+        final leaseRows = await fx.store.db.rawQuery(
+          "SELECT owner FROM leases WHERE name='personal_sync'",
+        );
+        final leaseAfter = leaseRows.isEmpty ? null : leaseRows.single;
         final hasOwnerAfter = SyncOperationAdmission.hasOwner;
         final openPermits = hooked.open;
         await fx.close();
@@ -743,7 +751,6 @@ void main() {
 
       for (final entry in _diffMutations.entries) {
         final name = entry.key;
-        if (name == 'personal-until-blob') continue; // pre-existing cast bug
         final legacyRes = await runInFlight(name, entry.value, legacy: true);
         final s4Res = await runInFlight(name, entry.value, legacy: false);
         if (name == 'personal-other-live') {
@@ -758,6 +765,19 @@ void main() {
           expect(s4Res['leaseOwnerAfter'], isNull);
           expect(s4Res['hasOwnerAfter'], isFalse);
           expect(s4Res['openPermits'], 0);
+        } else if (name == 'personal-until-blob') {
+          // Unknown lease row shapes are refused, never read as held or as no
+          // lease. S4's typed read names the malformed row; the legacy
+          // two-commit admission first judges ownership with the SQLite text
+          // comparison and reports the row as not owned.
+          expect(s4Res['outcome'], 'StateError:lease_row_malformed');
+          expect(legacyRes['outcome'], 'StateError:sync_ownership_lost');
+          for (final refused in [s4Res, legacyRes]) {
+            expect(refused['written'], isNull);
+            expect(refused['leaseOwnerAfter'], 'other-engine');
+            expect(refused['hasOwnerAfter'], isFalse);
+            expect(refused['openPermits'], 0);
+          }
         } else {
           expect(
             s4Res,

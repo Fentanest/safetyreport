@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -259,6 +260,39 @@ void main() {
       }
     });
     expect(f.native.begin, 0);
+  });
+
+  test('malformed personal_sync row fails closed before any permit', () async {
+    await run((writer) async {
+      await f.store.db.rawInsert(
+        "INSERT OR REPLACE INTO leases(name,owner,until) "
+        "VALUES('personal_sync','other-engine',?)",
+        [Uint8List.fromList([0])],
+      );
+      final malformed = throwsA(
+        isA<StateError>().having(
+          (e) => e.message,
+          'message',
+          'lease_row_malformed',
+        ),
+      );
+      await expectLater(
+        writer.atomic((tx) => f.put(tx, 'late')),
+        malformed,
+      );
+      await expectLater(
+        writer.verifyRead((tx) async => writer.currentInTx(tx)),
+        malformed,
+      );
+    });
+    expect(await f.keys, isEmpty);
+    expect(f.native.begin, 0);
+    expect(units.ended, 1);
+    final row = (await f.store.db.rawQuery(
+      "SELECT owner, until FROM leases WHERE name='personal_sync'",
+    )).single;
+    expect(row['owner'], 'other-engine');
+    expect(row['until'], isA<Uint8List>());
   });
 
   test('sharing denial before entry starts no native unit', () async {

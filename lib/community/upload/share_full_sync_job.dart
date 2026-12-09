@@ -1,6 +1,6 @@
 import 'dart:convert';
 import 'package:sqflite/sqflite.dart';
-import '../community_store.dart' show newUuidV4, isoUtc;
+import '../community_store.dart' show newUuidV4, isoUtc, leaseRowText;
 import '../v3/normal_observation.dart';
 import '../v3/persistence.dart' show V3WriteExecutor;
 import 'share_upload_service.dart';
@@ -137,7 +137,7 @@ class ShareFullSyncJobs {
           whereArgs: [shareFullSyncKey(scope)],
         );
         if (lease.isNotEmpty &&
-            (lease.single['until'] as String).compareTo(isoUtc(at)) > 0) {
+            leaseRowText(lease.single).until.compareTo(isoUtc(at)) > 0) {
           return null;
         }
         final token = newUuidV4(), generation = (job['generation'] as int) + 1;
@@ -376,7 +376,7 @@ class ShareFullSyncJobs {
     );
     final due = job['next_retry_ms'] as int?;
     if (lease.isNotEmpty) {
-      final until = DateTime.parse(lease.single['until'] as String);
+      final until = DateTime.parse(leaseRowText(lease.single).until);
       if (until.isAfter(now())) return until;
     }
     return due == null

@@ -278,15 +278,14 @@ class NormalProductAuthority {
           throw _busyFromActiveOwner();
         }
         final lease = await store.leaseRow('personal_sync');
-        if (lease != null &&
-            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
-            !store.isLeaseOwnerDead(lease['owner'] as String)) {
-          throw _busyFromFacts(
-            SyncOperationAdmission.leaseBusyFacts(
-              store,
-              lease['owner'] as String,
-            ),
-          );
+        if (lease != null) {
+          final facts = leaseRowText(lease);
+          if (facts.until.compareTo(isoUtc(DateTime.now())) > 0 &&
+              !store.isLeaseOwnerDead(facts.owner)) {
+            throw _busyFromFacts(
+              SyncOperationAdmission.leaseBusyFacts(store, facts.owner),
+            );
+          }
         }
       }
       await RuntimeDiagnostics.uploadStep(
@@ -418,15 +417,14 @@ class NormalProductAuthority {
           throw _busyFromActiveOwner();
         }
         final lease = await store.leaseRow('personal_sync');
-        if (lease != null &&
-            (lease['until'] as String).compareTo(isoUtc(DateTime.now())) > 0 &&
-            !store.isLeaseOwnerDead(lease['owner'] as String)) {
-          throw _busyFromFacts(
-            SyncOperationAdmission.leaseBusyFacts(
-              store,
-              lease['owner'] as String,
-            ),
-          );
+        if (lease != null) {
+          final facts = leaseRowText(lease);
+          if (facts.until.compareTo(isoUtc(DateTime.now())) > 0 &&
+              !store.isLeaseOwnerDead(facts.owner)) {
+            throw _busyFromFacts(
+              SyncOperationAdmission.leaseBusyFacts(store, facts.owner),
+            );
+          }
         }
       }
       await RuntimeDiagnostics.uploadStep(

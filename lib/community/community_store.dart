@@ -157,6 +157,22 @@ String isoUtc(DateTime t) {
   return '${u.year.toString().padLeft(4, '0')}-${two(u.month)}-${two(u.day)}T${two(u.hour)}:${two(u.minute)}:${two(u.second)}.${three(u.millisecond)}Z';
 }
 
+/// `leases.owner`·`leases.until` as the text this store writes.
+///
+/// Both columns are `TEXT NOT NULL`. SQLite applies TEXT affinity, so an
+/// inserted number is stored as its decimal text and null is refused; only a
+/// BLOB (a copied, restored or tampered database) stays non-text. Such a row
+/// is not a lease this store can judge, so name it and fail closed instead of
+/// letting a bare `as String` throw an untyped cast error.
+({String owner, String until}) leaseRowText(Map<String, Object?> row) {
+  final owner = row['owner'];
+  final until = row['until'];
+  if (owner is! String || until is! String) {
+    throw StateError('lease_row_malformed');
+  }
+  return (owner: owner, until: until);
+}
+
 /// 공개 설정의 Supabase URL 로 만든 네임스페이스(PC `project_namespace` 와 같은 규칙).
 String projectNamespace(String? supabaseUrl) {
   var s = (supabaseUrl ?? '').trim().toLowerCase();
@@ -913,12 +929,13 @@ class CommunityStore {
       'SELECT owner, until FROM leases WHERE name=?',
       [name],
     );
-    if (rows.isNotEmpty &&
-        rows.first['owner'] != owner &&
-        (rows.first['until'] as String).compareTo(isoUtc(now)) > 0 &&
-        !(recoverDeadOwner &&
-            isLeaseOwnerDead(rows.first['owner'] as String))) {
-      return false;
+    if (rows.isNotEmpty) {
+      final lease = leaseRowText(rows.first);
+      if (lease.owner != owner &&
+          lease.until.compareTo(isoUtc(now)) > 0 &&
+          !(recoverDeadOwner && isLeaseOwnerDead(lease.owner))) {
+        return false;
+      }
     }
     await tx.insert('leases', {
       'name': name,
@@ -964,7 +981,10 @@ class CommunityStore {
         [name],
       ),
     );
-    return rows.isEmpty ? null : Map<String, Object?>.from(rows.single);
+    if (rows.isEmpty) return null;
+    final row = Map<String, Object?>.from(rows.single);
+    leaseRowText(row);
+    return row;
   }
 
   Future<void> releaseLease(
