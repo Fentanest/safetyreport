@@ -10,17 +10,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../models/app_mode.dart';
-import '../models/file_item.dart';
 import '../providers/report_provider.dart';
-import '../services/api_service.dart';
 import '../services/app_storage_paths.dart';
 import '../services/excel_export_service.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/sr_page_padding.dart';
-import '../server_palette.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 
@@ -183,15 +179,7 @@ class FileBrowserScreen extends StatefulWidget {
 }
 
 class _FileBrowserScreenState extends State<FileBrowserScreen> {
-  // server mode state
-  List<FileItem>? _rootItems;
   String? _error;
-  late ApiService _api;
-  String _baseUrl = '';
-  String _apiKey = '';
-  String _currentPath = '';
-
-  // standalone mode state
   List<LocalFileEntry> _localFiles = const [];
   String _localRootPath = '';
   String _currentLocalPath = '';
@@ -199,10 +187,8 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   ExcelExportProgress? _exportProgress;
   bool get _exporting => _exportCancel != null;
   final Map<String, LocalFileEntry> _selectedLocalFiles = {};
-  final Map<String, FileItem> _selectedServerFiles = {};
 
   bool _loading = true;
-  late final bool _isStandalone;
 
   /// 생성자 [FileBrowserScreen.initialSubdir] — 첫 목록 읽기 때 한 번만 쓴다.
   String? _pendingInitialSubdir;
@@ -233,12 +219,9 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     return parent;
   }
 
-  bool get _selectionMode => _isStandalone
-      ? _selectedLocalFiles.isNotEmpty
-      : _selectedServerFiles.isNotEmpty;
+  bool get _selectionMode => _selectedLocalFiles.isNotEmpty;
 
-  int get _selectedCount =>
-      _isStandalone ? _selectedLocalFiles.length : _selectedServerFiles.length;
+  int get _selectedCount => _selectedLocalFiles.length;
 
   Future<bool> _ensureStoragePermission() =>
       ExportStorageAccess.ensure(context: context);
@@ -247,7 +230,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     if (!_selectionMode) return;
     setState(() {
       _selectedLocalFiles.clear();
-      _selectedServerFiles.clear();
     });
   }
 
@@ -263,35 +245,11 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     });
   }
 
-  void _toggleServerSelection(FileItem item) {
-    if (item.isDir) return;
-    setState(() {
-      if (_selectedServerFiles.containsKey(item.path)) {
-        _selectedServerFiles.remove(item.path);
-      } else {
-        _selectedServerFiles[item.path] = item;
-      }
-    });
-  }
-
   @override
   void initState() {
     super.initState();
-    _isStandalone =
-        Provider.of<ReportProvider>(context, listen: false).appMode ==
-        AppMode.standalone;
     _pendingInitialSubdir = widget.initialSubdir;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_isStandalone) {
-        _loadLocalFiles();
-      } else {
-        final p = context.read<ReportProvider>();
-        _baseUrl = p.baseUrl;
-        _apiKey = p.apiKey;
-        _api = ApiService(baseUrl: _baseUrl, apiKey: _apiKey);
-        _loadServer('');
-      }
-    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _loadLocalFiles());
   }
 
   /// 탭 전환 시 ReportProvider.bumpFilesRefresh() 로 nonce 변경되면 재로드.
@@ -304,12 +262,7 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
       _lastRefreshNonce = nonce;
       if (nonce != 0) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          if (_isStandalone) {
-            _loadLocalFiles(_currentLocalPath);
-          } else {
-            _loadServer(_currentPath);
-          }
+          if (mounted) _loadLocalFiles(_currentLocalPath);
         });
       }
     }
@@ -502,77 +455,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     }
   }
 
-  Future<SavedPublicFile?> _saveDownloadedFile(
-    DownloadedFilePayload payload, {
-    String subdir = 'downloads',
-  }) async {
-    if (!await _ensureStoragePermission() || !mounted) return null;
-    final stage = await PrivateFiles.createTemp(
-      await getTemporaryDirectory(),
-      'download-',
-    );
-    try {
-      final name = payload.filename.trim().isEmpty
-          ? 'download_${DateTime.now().millisecondsSinceEpoch}'
-          : payload.filename.trim();
-      if (name.contains('/') ||
-          name.contains('\\') ||
-          name == '.' ||
-          name == '..') {
-        throw const FormatException('파일 이름을 확인해 주세요.');
-      }
-      final source = await PrivateFiles.writeBytes(
-        File('${stage.path}/$name'),
-        payload.bytes,
-      );
-      return await PublicFileStorage.publish(
-        source,
-        context: mounted ? context : null,
-        subdirectory: subdir,
-      );
-    } finally {
-      await PrivateFiles.remove(stage, recursive: true);
-    }
-  }
-
-  Future<bool> _downloadServerItems(List<FileItem> items) async {
-    if (items.isEmpty) return false;
-    showSrSnack(
-      context,
-      items.length == 1 ? '받는 중...' : '${items.length}개 파일 묶음을 받는 중...',
-      duration: const Duration(seconds: 30),
-    );
-
-    try {
-      final payload = items.length == 1
-          ? await _api.downloadFile(items.first.path)
-          : await _api.downloadFilesArchive(
-              items.map((item) => item.path).toList(),
-            );
-      final saved = await _saveDownloadedFile(payload);
-      if (!mounted || saved == null) return false;
-      hideSrSnackInfo(context);
-      showSrSnack(
-        context,
-        '저장됨: ${saved.filename}',
-        action: DbExportLocation.openAction(context, saved),
-      );
-      return true;
-    } catch (e) {
-      if (!mounted) return false;
-      hideSrSnackInfo(context);
-      showSrSnack(context, '파일을 받지 못했어요: $e', kind: SrSnackKind.error);
-      return false;
-    }
-  }
-
-  Future<void> _downloadSelectedServerFiles() async {
-    final items = _selectedServerFiles.values.toList()
-      ..sort((a, b) => _compareNamesDesc(a.name, b.name));
-    final success = await _downloadServerItems(items);
-    if (mounted && success) _clearSelection();
-  }
-
   /// 사용자가 명시적으로 '다른 앱으로 열기' 원할 때 (long-press) 또는
   /// OpenFilex 실패 시 fallback 으로 호출. share_plus 가 FileProvider 자동 설정.
   Future<void> _shareLocalFile(LocalFileEntry f) async {
@@ -717,132 +599,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
         : '$deletedCount개 삭제했고, ${errors.length}개는 삭제하지 못했어요';
     showSrSnackOn(messenger, baseMessage);
   }
-
-  Future<void> _deleteSelectedServerFiles() async {
-    final items = _selectedServerFiles.values.toList();
-    if (items.isEmpty) return;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('파일 삭제'),
-        content: Text('${items.length}개 서버 파일을 삭제할까요?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('취소'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(context).colorScheme.error,
-            ),
-            child: const Text('삭제'),
-          ),
-        ],
-      ),
-    );
-    if (ok != true) return;
-
-    try {
-      final result = await _api.deleteFiles(
-        items.map((item) => item.path).toList(),
-      );
-      if (!mounted) return;
-      final messenger = ScaffoldMessenger.of(context);
-      _clearSelection();
-      await _loadServer(_currentPath);
-      final hasErrors = result.errors.isNotEmpty;
-      final message = hasErrors
-          ? '${result.deletedCount}개 삭제했고, ${result.errors.length}개는 삭제하지 않았어요'
-          : '${result.deletedCount}개 파일을 삭제했어요.';
-      showSrSnackOn(messenger, message);
-    } catch (e) {
-      if (!mounted) return;
-      showSrSnack(context, '삭제하지 못했어요: $e', kind: SrSnackKind.error);
-    }
-  }
-
-  void _handleServerFileTap(FileItem item) {
-    if (_selectionMode) {
-      _toggleServerSelection(item);
-      return;
-    }
-    _showServerFileDetails(item);
-  }
-
-  void _handleServerFileLongPress(FileItem item) {
-    _toggleServerSelection(item);
-  }
-
-  void _showServerFileDetails(FileItem item) {
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(SrRadius.xl)),
-      ),
-      builder: (ctx) => Padding(
-        padding: const EdgeInsets.fromLTRB(20, 16, 20, 32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(
-                  fileIconForName(item.name),
-                  color: context.sr.textDisabled,
-                  size: 24,
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    item.name,
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
-                  ),
-                ),
-              ],
-            ),
-            const Divider(height: 24),
-            _detailRow('경로', item.path),
-            _detailRow(
-              '크기',
-              item.size != null ? formatFileSize(item.size!) : '-',
-            ),
-            _detailRow('수정일', item.modified),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                icon: Icon(Icons.download),
-                label: const Text('다운로드'),
-                onPressed: () {
-                  Navigator.pop(ctx);
-                  _downloadServerItems([item]);
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _detailRow(String label, String value) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 4),
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 56,
-          child: Text(
-            label,
-            style: TextStyle(color: context.sr.textSecondary, fontSize: 13),
-          ),
-        ),
-        Expanded(child: Text(value, style: TextStyle(fontSize: 13))),
-      ],
-    ),
-  );
 
   Widget _buildStandaloneBody() {
     final hasParent = _parentLocalPath != null;
@@ -1061,35 +817,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
     );
   }
 
-  // ── 서버 모드 ────────────────────────────────────────────────────────────────
-
-  Future<void> _loadServer(String path) async {
-    _currentPath = path;
-    setState(() {
-      _loading = true;
-      _error = null;
-      _rootItems = null;
-      _selectedServerFiles.clear();
-    });
-    try {
-      final items = await _api.getFiles(path);
-      items.sort((a, b) => _compareNamesDesc(a.name, b.name));
-      if (mounted) {
-        setState(() {
-          _rootItems = items;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _error = e.toString();
-          _loading = false;
-        });
-      }
-    }
-  }
-
   Widget _errorView(VoidCallback onRetry) => Center(
     child: Padding(
       padding: const EdgeInsets.all(24),
@@ -1121,240 +848,6 @@ class _FileBrowserScreenState extends State<FileBrowserScreen> {
   @override
   Widget build(BuildContext context) {
     _watchRefreshNonce(context);
-    if (_isStandalone) return _buildStandalone();
-
-    return Scaffold(
-      appBar: _selectionMode
-          ? AppBar(
-              leading: IconButton(
-                onPressed: _clearSelection,
-                icon: Icon(Icons.close),
-                tooltip: '선택 해제',
-              ),
-              title: Text('$_selectedCount개 선택됨'),
-              actions: [
-                IconButton(
-                  onPressed: _downloadSelectedServerFiles,
-                  tooltip: '다운로드',
-                  icon: Icon(Icons.download_outlined),
-                ),
-                IconButton(
-                  onPressed: _deleteSelectedServerFiles,
-                  tooltip: '삭제',
-                  icon: Icon(Icons.delete_outline),
-                ),
-              ],
-            )
-          : AppBar(title: const Text('파일 브라우저')),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : _error != null
-          ? _errorView(() => _loadServer(''))
-          : RefreshIndicator(
-              onRefresh: () => _loadServer(''),
-              child: ListView.builder(
-                padding: srPagePadding(context), // SQ-U26
-                itemCount: _rootItems?.length ?? 0,
-                itemBuilder: (context, i) => _TreeNode(
-                  item: _rootItems![i],
-                  api: _api,
-                  depth: 0,
-                  selectionMode: _selectionMode,
-                  isSelectedPath: _selectedServerFiles.containsKey,
-                  onFileTap: _handleServerFileTap,
-                  onFileLongPress: _handleServerFileLongPress,
-                ),
-              ),
-            ),
-    );
-  }
-}
-
-// ──────────────────────────────────────────────
-class _TreeNode extends StatefulWidget {
-  final FileItem item;
-  final ApiService api;
-  final int depth;
-  final bool selectionMode;
-  final bool Function(String path) isSelectedPath;
-  final ValueChanged<FileItem> onFileTap;
-  final ValueChanged<FileItem> onFileLongPress;
-
-  const _TreeNode({
-    required this.item,
-    required this.api,
-    required this.depth,
-    required this.selectionMode,
-    required this.isSelectedPath,
-    required this.onFileTap,
-    required this.onFileLongPress,
-  });
-
-  @override
-  State<_TreeNode> createState() => _TreeNodeState();
-}
-
-class _TreeNodeState extends State<_TreeNode> {
-  bool _expanded = false;
-  bool _loading = false;
-  List<FileItem>? _children;
-
-  Future<void> _toggle() async {
-    if (!widget.item.isDir) {
-      widget.onFileTap(widget.item);
-      return;
-    }
-    if (_expanded) {
-      setState(() => _expanded = false);
-      return;
-    }
-    if (_children != null) {
-      setState(() => _expanded = true);
-      return;
-    }
-
-    setState(() => _loading = true);
-    try {
-      final items = await widget.api.getFiles(widget.item.path);
-      items.sort(
-        (a, b) => b.name.toLowerCase().compareTo(a.name.toLowerCase()),
-      );
-      if (mounted) {
-        setState(() {
-          _children = items;
-          _expanded = true;
-          _loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _loading = false);
-        showSrSnack(context, '오류: $e', kind: SrSnackKind.error);
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final item = widget.item;
-    final indent = widget.depth * 20.0;
-    final isSelected = widget.isSelectedPath(item.path);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        InkWell(
-          onTap: item.isDir ? _toggle : () => widget.onFileTap(item),
-          onLongPress: item.isDir ? null : () => widget.onFileLongPress(item),
-          child: Padding(
-            padding: EdgeInsets.only(
-              left: 16 + indent,
-              right: 12,
-              top: 10,
-              bottom: 10,
-            ),
-            child: Row(
-              children: [
-                // 트리 라인 표시
-                if (widget.depth > 0) ...[
-                  SizedBox(width: 4),
-                  Icon(
-                    Icons.subdirectory_arrow_right,
-                    size: 14,
-                    color: context.sr.textDisabled,
-                  ),
-                  const SizedBox(width: 4),
-                ],
-                // 아이콘
-                _loading
-                    ? const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2),
-                      )
-                    : Icon(
-                        item.isDir
-                            ? (_expanded ? Icons.folder_open : Icons.folder)
-                            : widget.selectionMode && isSelected
-                            ? Icons.check_circle
-                            : fileIconForName(item.name),
-                        color: item.isDir
-                            ? context
-                                  .toneOf(serverPartialAcceptColor)
-                                  .foreground
-                            : widget.selectionMode && isSelected
-                            ? Theme.of(context).colorScheme.primary
-                            : context.sr.textDisabled,
-                        size: 20,
-                      ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    item.name,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: item.isDir
-                          ? FontWeight.w600
-                          : FontWeight.normal,
-                    ),
-                  ),
-                ),
-                if (!item.isDir && item.size != null)
-                  Text(
-                    formatFileSize(item.size!),
-                    style: TextStyle(
-                      fontSize: SrFontSize.caption,
-                      color: context.sr.textSecondary,
-                    ),
-                  ),
-                if (!item.isDir)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Text(
-                      item.modified,
-                      style: TextStyle(
-                        fontSize: SrFontSize.caption,
-                        color: context.sr.textSecondary,
-                      ),
-                    ),
-                  ),
-                if (!item.isDir && widget.selectionMode)
-                  Padding(
-                    padding: const EdgeInsets.only(left: 8),
-                    child: Icon(
-                      isSelected
-                          ? Icons.check_circle
-                          : Icons.radio_button_unchecked,
-                      size: 18,
-                      color: isSelected
-                          ? Theme.of(context).colorScheme.primary
-                          : context.sr.textDisabled,
-                    ),
-                  ),
-                if (item.isDir)
-                  Icon(
-                    _expanded ? Icons.expand_less : Icons.expand_more,
-                    size: 18,
-                    color: context.sr.textSecondary,
-                  ),
-              ],
-            ),
-          ),
-        ),
-        if (_expanded && _children != null)
-          ..._children!.map(
-            (child) => _TreeNode(
-              item: child,
-              api: widget.api,
-              depth: widget.depth + 1,
-              selectionMode: widget.selectionMode,
-              isSelectedPath: widget.isSelectedPath,
-              onFileTap: widget.onFileTap,
-              onFileLongPress: widget.onFileLongPress,
-            ),
-          ),
-        Divider(height: 1, indent: 16 + indent, color: context.sr.border),
-      ],
-    );
+    return _buildStandalone();
   }
 }

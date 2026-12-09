@@ -320,8 +320,7 @@ void main() {
         status = error;
         await show(
           tester,
-          ready: () =>
-              find.text('동영상을 불러오지 못했습니다').evaluate().length == 2,
+          ready: () => find.text('동영상을 불러오지 못했습니다').evaluate().length == 2,
         );
         expect(details, 1);
         expect(created, isEmpty);
@@ -369,16 +368,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(created, isEmpty);
     expect(details, 1);
-  });
-
-  testWidgets('Client mode never calls official video token API', (
-    tester,
-  ) async {
-    await show(tester, mode: AppMode.server);
-    expect(details, 0);
-    expect(created, hasLength(2));
-    expect(created.every((uri) => !uri.hasQuery), isTrue);
-    await close(tester);
   });
 
   testWidgets(

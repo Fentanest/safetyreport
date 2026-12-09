@@ -35,7 +35,7 @@ void main() {
   });
 
   test('모드 표기는 양식 드롭다운 보기 글자로 바뀐다', () {
-    expect(SupportLinks.formMode('Client'), 'Client 모드');
+    expect(SupportLinks.formMode('Client'), isNull);
     expect(SupportLinks.formMode('Standalone'), 'Standalone 모드');
     expect(SupportLinks.formMode('Standalone (데모)'), '데모');
     expect(SupportLinks.formMode('뭔가 다른 값'), isNull);
@@ -59,18 +59,18 @@ void main() {
     final q = SupportLinks.bugReport(
       appVersion: '2.5.1',
       buildNumber: '',
-      modeLabel: 'Client',
+      modeLabel: 'Standalone',
       osLabel: 'Android 15',
     ).queryParameters;
     expect(q['app-version'], '2.5.1');
-    expect(q['mode'], 'Client 모드');
+    expect(q['mode'], 'Standalone 모드');
   });
 
   test('기능 제안 링크는 feature_request.yml 양식과 앱 버전 칸만 채운다', () {
     final uri = SupportLinks.featureRequest(
       appVersion: '2.5.1',
       buildNumber: '180',
-      modeLabel: 'Client',
+      modeLabel: 'Standalone',
       osLabel: 'Android 14',
     );
     expect(uri.host, 'github.com');
@@ -109,6 +109,36 @@ void main() {
     );
   });
 
+  test('symptom 요약을 한 본문으로 URL 인코딩해 넣는다', () {
+    final uri = SupportLinks.bugReport(
+      appVersion: '2.7.9',
+      buildNumber: '272',
+      modeLabel: 'Standalone',
+      osLabel: 'Android 15',
+      symptom: '- 2026-12-09 10:30 | uploadStall/preflight | code=timeout (2건)',
+    );
+    expect(
+      uri.queryParameters['symptom'],
+      '(여기에 겪은 증상을 적어 주세요)\n\n'
+      '---\n[자동 첨부 오류 요약]\n'
+      '- 2026-12-09 10:30 | uploadStall/preflight | code=timeout (2건)',
+    );
+    // 줄바꿈·파이프는 인코딩되고 원문 줄바꿈은 URL에 남지 않는다.
+    expect(uri.toString(), isNot(contains('\n')));
+    expect(uri.toString(), contains('%0A'));
+  });
+
+  test('symptom 이 비면 URL에 넣지 않는다', () {
+    final uri = SupportLinks.bugReport(
+      appVersion: '2.7.9',
+      buildNumber: '272',
+      modeLabel: 'Standalone',
+      osLabel: 'Android 15',
+      symptom: '   ',
+    );
+    expect(uri.queryParameters.containsKey('symptom'), isFalse);
+  });
+
   test('공개 게시판 링크에 민감한 값이 들어가지 않는다: 허용된 칸 id 외에는 쿼리가 없다', () {
     const allowed = {
       'template',
@@ -118,19 +148,20 @@ void main() {
       'device-model',
       'app-version',
       'mode',
+      'symptom',
     };
     final uris = [
       SupportLinks.bugReport(
         appVersion: '2.5.1',
         buildNumber: '1',
-        modeLabel: 'Client',
+        modeLabel: 'Standalone',
         osLabel: 'Android 15',
         deviceModel: 'Pixel',
       ),
       SupportLinks.featureRequest(
         appVersion: '2.5.1',
         buildNumber: '1',
-        modeLabel: 'Client',
+        modeLabel: 'Standalone',
         osLabel: 'Android 15',
       ),
     ];

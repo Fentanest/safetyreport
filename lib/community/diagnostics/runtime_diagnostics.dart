@@ -2,6 +2,7 @@ import 'control_capacity_snapshot.dart';
 
 // U2 observation only. No authority, persistence, retry or platform call.
 import 'dart:async';
+import 'dart:collection' show ListQueue;
 
 import '../../services/app_platform_capabilities.dart';
 
@@ -1884,6 +1885,7 @@ class RuntimeDiagnostics {
   }
 
   static void _write(Map<String, Object> record) {
+    RecentFailureBuffer.record(record);
     final line = '$tag ${jsonEncode(record)}';
     final output = sink;
     if (output != null) {
@@ -2013,6 +2015,7 @@ class RuntimeDiagnostics {
           }
         }
       }
+      RecentFailureBuffer.record(record);
       final line = '$tag ${jsonEncode(record)}';
       final output = sink;
       if (output != null) {
@@ -2227,4 +2230,128 @@ class RuntimeDiagnostics {
   /// Correlates concurrent channel invocations within pid/source. No request or
   /// capability is minted and turning diagnostics off does not affect callers.
   static int nextCall() => ++_calls;
+}
+
+/// Bug-report attachment: a small in-memory ring of recent sanitized failures.
+///
+/// Independent of the SR_U2 log path and never persisted. Only fields already
+/// accepted by the diagnostic writer are copied here; exception messages,
+/// 신고번호·차량번호·아이디·토큰·경로·해시 ref never enter it.
+class RecentFailureBuffer {
+  RecentFailureBuffer._();
+
+  /// Bounded so a long session cannot grow the app's memory.
+  static const int capacity = 40;
+
+  static final ListQueue<_RecentFailure> _items = ListQueue<_RecentFailure>();
+
+  /// Failure diagnostics useful in a bug report. `failureLocation` carries the
+  /// app frame; the others must be error-stage records.
+  static const _capturedEvents = {
+    'uploadStall',
+    'admission',
+    'channel',
+    'localDb',
+    'failureLocation',
+  };
+
+  @visibleForTesting
+  static DateTime Function() clock = DateTime.now;
+
+  static void record(Map<String, Object> record) {
+    try {
+      final event = record['event'];
+      if (event is! String || !_capturedEvents.contains(event)) return;
+      if (event != 'failureLocation' && record['stage'] != 'error') return;
+      final phase = record['phase'] ?? record['step'] ?? record['stage'];
+      final step = phase is String && phase.isNotEmpty
+          ? '$event/$phase'
+          : event;
+      final rawCode = record['code'] ?? record['error'];
+      final code = rawCode is String && rawCode.isNotEmpty ? rawCode : 'other';
+      String? location;
+      if (event == 'failureLocation') {
+        final file = record['file'];
+        final line = record['line'];
+        if (file is String && file.isNotEmpty && line is int) {
+          location = '$file:$line';
+        }
+      }
+      _items.addLast(_RecentFailure(clock(), step, code, location));
+      while (_items.length > capacity) {
+        _items.removeFirst();
+      }
+    } catch (_) {
+      // Observation must never change the caller's failure path.
+    }
+  }
+
+  /// Up to five distinct recent failures, newest first, with identical entries
+  /// merged into one line like:
+  /// `- 2026-12-09 10:30 | uploadStall/preflight | code=timeout (2건)`.
+  /// Empty when nothing was captured.
+  static String summary() {
+    try {
+      if (_items.isEmpty) return '';
+      final groups = <String, _RecentFailureGroup>{};
+      for (final item in _items) {
+        final group = groups[item.key];
+        if (group == null) {
+          groups[item.key] = _RecentFailureGroup(item);
+        } else {
+          group.count++;
+          if (item.at.isAfter(group.at)) group.at = item.at;
+        }
+      }
+      final ordered = groups.values.toList()
+        ..sort((a, b) => b.at.compareTo(a.at));
+      return ordered.take(5).map((group) => group.line).join('\n');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _items.clear();
+    clock = DateTime.now;
+  }
+}
+
+class _RecentFailure {
+  _RecentFailure(this.at, this.step, this.code, this.location);
+
+  final DateTime at;
+  final String step;
+  final String code;
+  final String? location;
+
+  String get key => '$step\u0000$code\u0000${location ?? ''}';
+}
+
+class _RecentFailureGroup {
+  _RecentFailureGroup(_RecentFailure item)
+    : at = item.at,
+      step = item.step,
+      code = item.code,
+      location = item.location;
+
+  DateTime at;
+  final String step;
+  final String code;
+  final String? location;
+  int count = 1;
+
+  String get line {
+    final where = location == null ? '' : ' | $location';
+    return '- ${_minute(at)} | $step | code=$code$where ($count건)';
+  }
+
+  static String _minute(DateTime at) {
+    final local = at.toLocal();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return '${local.year.toString().padLeft(4, '0')}-'
+        '${two(local.month)}-${two(local.day)} '
+        '${two(local.hour)}:${two(local.minute)}';
+  }
 }

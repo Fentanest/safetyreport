@@ -1,8 +1,6 @@
 import 'server_error_message.dart';
 import '../community/client_server_consent.dart';
-import 'client_compatibility.dart';
 import 'performance_trace.dart';
-import 'server_connection_service.dart';
 import 'app_prefs_keys.dart';
 
 import 'package:shared_preferences/shared_preferences.dart';
@@ -146,8 +144,6 @@ class ApiService {
     }
 
     checkCancelled();
-    await ClientCompatibility.ensure(baseUrl, apiKey);
-    checkCancelled();
     Object? lastError;
     final attempts = retry ? mobileMaxRetryAttempts : 1;
     for (var attempt = 1; attempt <= attempts; attempt++) {
@@ -180,16 +176,6 @@ class ApiService {
             }
           } catch (_) {}
         }
-        if (response.statusCode == 409) {
-          final message = ServerConnectionService.upgradeMessage(response.body);
-          if (message != null) {
-            ClientCompatibility.reject(
-              baseUrl,
-              apiKey,
-              httpStatusMessage(message, response.statusCode),
-            );
-          }
-        }
         return response;
       } on SocketException catch (e) {
         lastError = e;
@@ -216,7 +202,6 @@ class ApiService {
     Uri uri,
     String filePath,
   ) async {
-    await ClientCompatibility.ensure(baseUrl, apiKey);
     Object? lastError;
     for (var attempt = 1; attempt <= mobileMaxRetryAttempts; attempt++) {
       try {
@@ -226,22 +211,6 @@ class ApiService {
         );
         req.files.add(await http.MultipartFile.fromPath('file', filePath));
         final response = await req.send().timeout(const Duration(minutes: 5));
-        if (response.statusCode == 409) {
-          final body = await http.Response.fromStream(response);
-          final message = ServerConnectionService.upgradeMessage(body.body);
-          if (message != null) {
-            ClientCompatibility.reject(
-              baseUrl,
-              apiKey,
-              httpStatusMessage(message, response.statusCode),
-            );
-          }
-          return http.StreamedResponse(
-            Stream.value(body.bodyBytes),
-            body.statusCode,
-            headers: body.headers,
-          );
-        }
         return response;
       } on SocketException catch (e) {
         lastError = e;
@@ -1131,7 +1100,6 @@ class ApiService {
       var received = 0;
       try {
         if (cancel?.isCancelled ?? false) throw const DownloadCancelled();
-        await ClientCompatibility.ensure(baseUrl, apiKey, client: c);
         final request = http.Request(
           'GET',
           ServerContract.apiUri(baseUrl, ServerContract.settingsDbPath),
@@ -1144,20 +1112,10 @@ class ApiService {
               idleTimeout,
             );
             final j = jsonDecode(body);
-            final message = ServerConnectionService.upgradeMessage(body);
-            if (response.statusCode == 409 && message != null) {
-              ClientCompatibility.reject(
-                baseUrl,
-                apiKey,
-                httpStatusMessage(message, response.statusCode),
-              );
-            }
             if (j is Map) {
               detail =
                   ' ${serverResponseMessage(j, fallback: '잠시 뒤 다시 시도해 주세요.')}';
             }
-          } on ClientCompatibilityException {
-            rethrow;
           } catch (_) {}
           throw Exception(
             httpStatusMessage('DB를 받지 못했어요.$detail', response.statusCode),

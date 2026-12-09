@@ -9,7 +9,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/navigation/main_tabs.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
@@ -40,8 +42,11 @@ class _OpenGate extends CommunityGate {
   void startPolling() {}
 }
 
-/// 네트워크·DB 없이 빈 목록만 돌려준다.
+/// DB 없이 빈 목록만 돌려준다.
 class _QuietProvider extends ReportProvider {
+  @override
+  AppMode get appMode => AppMode.standalone;
+
   @override
   Future<void> fetchSummary() async {}
 
@@ -62,15 +67,25 @@ class _QuietProvider extends ReportProvider {
       false;
 
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: const <Report>[], total: 0);
 }
 
-/// 자료 세대를 시험에서 올릴 수 있는 Client 스캔용 프로바이더.
+/// 자료 세대를 시험에서 올릴 수 있는 페이지 스캔용 프로바이더.
 class _EpochScanProvider extends _QuietProvider {
   int testEpoch = 0;
   int reads = 0;
@@ -85,11 +100,21 @@ class _EpochScanProvider extends _QuietProvider {
   }
 
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async {
     reads++;
     final hang = hangFirstRead;
@@ -286,9 +311,7 @@ void main() {
       await tester.pumpWidget(const SizedBox());
     });
 
-    testWidgets('데이터 수정→별점: 애니메이션 도중에 비워 중복 스캔을 시작하지 않는다', (
-      tester,
-    ) async {
+    testWidgets('데이터 수정→별점: 애니메이션 도중에 비워 중복 스캔을 시작하지 않는다', (tester) async {
       final provider = _QuietProvider();
       addTearDown(provider.dispose);
       provider.setFilter(const ReportFilter(manager: '담당자 가'));

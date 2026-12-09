@@ -37,18 +37,6 @@ class _StandaloneProvider extends ReportProvider {
   Future<void> refreshAll() async {}
 }
 
-class _ServerProvider extends ReportProvider {
-  @override
-  String get baseUrl => 'https://client-fake.example';
-
-  @override
-  String get apiKey => 'fake-key';
-
-  @override
-  Future<void> refreshAll() async {}
-}
-
-/// capability 가 늦게 생기는 Client (설정 응답 전 시트를 연 상황).
 class _FlippableClientProvider extends ReportProvider {
   bool rawDetail = false;
 
@@ -68,9 +56,6 @@ class _FakeSource implements RawDetailSource {
   Future<RawDetailData> Function(String id)? loadBehavior;
 
   _FakeSource({this.loadBehavior});
-
-  @override
-  bool get isStandalone => true;
 
   @override
   Future<RawDetailData> load(String reportId) {
@@ -140,55 +125,33 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     RawDetailViewScreen.copyOverride = null;
     RawDetailSource.debugSourceOverride = null;
-    ClientRawDetailSource.debugLoadOverride = null;
     debugRawShareTempDir = null;
     debugRawShareHook = null;
   });
 
   tearDown(() {
     RawDetailSource.debugSourceOverride = null;
-    ClientRawDetailSource.debugLoadOverride = null;
     debugRawShareTempDir = null;
     debugRawShareHook = null;
   });
 
   group('RawDetailSource.of', () {
-    testWidgets('standalone이면 로컬 DB 원본, client면 서버 API 원본', (tester) async {
-      RawDetailSource? fromStandalone;
+    testWidgets('항상 로컬 DB 원본을 쓴다', (tester) async {
+      RawDetailSource? source;
       await tester.pumpWidget(
         ChangeNotifierProvider<ReportProvider>.value(
           value: _StandaloneProvider(),
           child: MaterialApp(
             home: Builder(
               builder: (context) {
-                fromStandalone = RawDetailSource.of(context);
+                source = RawDetailSource.of(context);
                 return const SizedBox();
               },
             ),
           ),
         ),
       );
-      RawDetailSource? fromClient;
-      final server = _ServerProvider();
-      addTearDown(server.dispose);
-      await tester.pumpWidget(
-        ChangeNotifierProvider<ReportProvider>.value(
-          value: server,
-          child: MaterialApp(
-            home: Builder(
-              builder: (context) {
-                fromClient = RawDetailSource.of(context);
-                return const SizedBox();
-              },
-            ),
-          ),
-        ),
-      );
-      expect(fromStandalone, isA<StandaloneRawDetailSource>());
-      final client = fromClient;
-      expect(client, isA<ClientRawDetailSource>());
-      expect((client as ClientRawDetailSource).baseUrl, server.baseUrl);
-      expect(client.apiKey, server.apiKey);
+      expect(source, isA<StandaloneRawDetailSource>());
     });
   });
 
@@ -240,37 +203,6 @@ void main() {
       await _waitFor(tester, find.textContaining('note_a'));
       expect(find.textContaining('note_a'), findsWidgets);
       expect(find.textContaining('원본을 불러오지 못했습니다'), findsNothing);
-    });
-
-    testWidgets('client 가짜 API 원본으로 JSON 표시', (tester) async {
-      final provider = _ServerProvider();
-      addTearDown(provider.dispose);
-      var seenBaseUrl = '';
-      var seenApiKey = '';
-      ClientRawDetailSource.debugLoadOverride =
-          (baseUrl, apiKey, reportId) async {
-            seenBaseUrl = baseUrl;
-            seenApiKey = apiKey;
-            expect(reportId, '90000001');
-            return _smallData();
-          };
-      tester.view.physicalSize = const Size(400, 800);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-      await tester.pumpWidget(
-        ChangeNotifierProvider<ReportProvider>.value(
-          value: provider,
-          // 실제 진입 경로: source 를 주입하지 않는다.
-          child: MaterialApp(
-            theme: AppTheme.light(),
-            home: const RawDetailViewScreen(reportId: '90000001'),
-          ),
-        ),
-      );
-      await _waitFor(tester, find.textContaining('note_a'));
-      expect(find.textContaining('note_a'), findsWidgets);
-      expect(seenBaseUrl, provider.baseUrl);
-      expect(seenApiKey, provider.apiKey);
     });
   });
 
@@ -650,10 +582,7 @@ void main() {
       await tester.pump();
       // Documents 아래가 아니라 실제 쓰기 경로(Download 대체)의 raw_details.
       expect(source.listed, '/fake/Download/mysafetyreport/raw_details');
-      expect(
-        find.textContaining('mysafetyreport/raw_details'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('mysafetyreport/raw_details'), findsOneWidget);
       expect(find.text('90000001.json'), findsOneWidget);
     });
   });

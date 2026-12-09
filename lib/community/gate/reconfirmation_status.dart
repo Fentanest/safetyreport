@@ -212,8 +212,13 @@ final class ReconfirmationStatusReader {
                 }.contains(batch['code']))) {
       reject(unavailable);
     }
-    final version = await CommunityAccountClient._appVersion();
+    final version =
+        await CommunityAccountClient._appVersion() ??
+        await UpdateRequirement.appVersion();
     final upgrade = UpdateRequirement.decide(raw, version ?? '');
+    if (upgrade?.locked == true) {
+      await UpdateRequirement.applyStatus(raw);
+    }
     final notice = raw['client_notice'];
     if (upgrade?.locked == true ||
         (raw.containsKey('client_requirement') && upgrade == null) ||

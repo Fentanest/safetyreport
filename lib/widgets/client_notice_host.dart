@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../community/client_notice.dart';
+import '../community/update_requirement.dart';
 import '../services/file_storage.dart';
 import '../community/community_store.dart';
 import 'community_account_card.dart' show communityAuthNavigatorKey;
@@ -14,6 +15,7 @@ class ClientNoticeHost extends StatefulWidget {
     required this.child,
     this.store,
     this.openStoreWhenMissing = true,
+    this.suppressNotice = false,
   });
   final Widget child;
 
@@ -22,6 +24,10 @@ class ClientNoticeHost extends StatefulWidget {
 
   /// The root with staged sharing supplies its store only after F6.
   final bool openStoreWhenMissing;
+
+  /// The root sets this while the mandatory update lock screen is up, so a
+  /// banner or dialog never covers that full-screen notice.
+  final bool suppressNotice;
   @override
   State<ClientNoticeHost> createState() => _ClientNoticeHostState();
 }
@@ -36,12 +42,16 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   bool _bannerHidden = false;
   Map<String, Object?>? _banner;
 
+  /// No notice is shown or recorded while the mandatory update lock screen is up.
+  bool get _suppressed => widget.suppressNotice || UpdateRequirement.isLocked;
+
   @override
   void initState() {
     super.initState();
     ExportStorageAccess.accountInteractionContext = () =>
         communityAuthNavigatorKey.currentContext;
     ClientNotice.current.addListener(_show);
+    UpdateRequirement.current.addListener(_onUpdateRequirementChanged);
     WidgetsBinding.instance.addObserver(this);
     ExportStorageAccess.noticeEpoch.addListener(_showStorageNotice);
     _showStorageNotice();
@@ -55,6 +65,28 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
         oldWidget.openStoreWhenMissing != widget.openStoreWhenMissing) {
       unawaited(_load());
     }
+    if (oldWidget.suppressNotice != widget.suppressNotice) {
+      _syncSuppression();
+    }
+  }
+
+  /// Follows both the lock notifier and [ClientNoticeHost.suppressNotice]:
+  /// hide a live banner while suppressed, and re-evaluate the notice on release.
+  void _onUpdateRequirementChanged() {
+    if (!mounted) return;
+    _syncSuppression();
+  }
+
+  void _syncSuppression() {
+    final suppressed = _suppressed;
+    setState(() {
+      if (suppressed) {
+        _banner = null;
+        // A notice the user has not dismissed yet may show again once the lock lifts.
+        if (!_bannerHidden) _handled = null;
+      }
+    });
+    if (!suppressed) unawaited(_show());
   }
 
   void _showStorageNotice() {
@@ -91,6 +123,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   }
 
   Future<void> _show() async {
+    if (_suppressed) return;
     final notice = ClientNotice.current.value;
     if (notice == null) {
       if (_banner != null && mounted) setState(() => _banner = null);
@@ -109,7 +142,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
     } finally {
       _resolving = null;
     }
-    if (!mounted || ClientNotice.current.value != notice) return;
+    if (!mounted || _suppressed || ClientNotice.current.value != notice) return;
     _handled = identity;
     if (notice['level'] != 'required') {
       setState(() {
@@ -120,7 +153,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = communityAuthNavigatorKey.currentContext;
-      if (!mounted || ctx == null) {
+      if (!mounted || _suppressed || ctx == null) {
         _handled = null;
         return;
       }
@@ -167,6 +200,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   @override
   void dispose() {
     ClientNotice.current.removeListener(_show);
+    UpdateRequirement.current.removeListener(_onUpdateRequirementChanged);
     WidgetsBinding.instance.removeObserver(this);
     ExportStorageAccess.noticeEpoch.removeListener(_showStorageNotice);
     super.dispose();
@@ -174,7 +208,7 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
 
   @override
   Widget build(BuildContext context) {
-    final banner = _bannerHidden ? null : _banner;
+    final banner = (_suppressed || _bannerHidden) ? null : _banner;
     final scheme = Theme.of(context).colorScheme;
     // The tree shape never changes, so the app below keeps its state when the banner appears.
     return Column(

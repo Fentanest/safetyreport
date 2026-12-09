@@ -6,7 +6,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/report_sort_store.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -96,7 +95,7 @@ void main() {
   for (final field in orders.keys) {
     for (final asc in [true, false]) {
       test(
-        'SQLite ${field.name} ascending=$asc, nulls last, stable ties across pages; Client parity',
+        'SQLite ${field.name} ascending=$asc, nulls last, stable ties across pages',
         () async {
           await seed(rows);
           final sort = ReportSort(field: field, ascending: asc);
@@ -112,36 +111,6 @@ void main() {
           }
           final expected = orders[field]![asc ? 0 : 1];
           expect(ids.join(), expected);
-          var reads = 0;
-          final snapshot = await ClientSortedReports.build(
-            read: (category, {offset = 0, limit = 200, isCancelled}) async {
-              reads++;
-              return (
-                reports: rows
-                    .skip(offset)
-                    .take(2)
-                    .map((r) => Report.fromJson(r))
-                    .toList(),
-                total: rows.length,
-              );
-            },
-            categories: ['traffic'],
-            matches: (_) => true,
-            isCancelled: () => false,
-          );
-          try {
-            expect(
-              (await snapshot.page(
-                sort,
-                0,
-                size: 5,
-              )).reports.map((r) => r.id).join(),
-              expected,
-            );
-            expect(reads, 3, reason: '정렬 전에 마지막 서버 페이지까지 읽어야 한다');
-          } finally {
-            await snapshot.close();
-          }
         },
       );
     }

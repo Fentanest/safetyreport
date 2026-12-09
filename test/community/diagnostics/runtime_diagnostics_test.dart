@@ -34,10 +34,12 @@ void main() {
     lines.clear();
     RuntimeDiagnostics.enabled = true;
     RuntimeDiagnostics.sink = lines.add;
+    RecentFailureBuffer.resetForTest();
   });
   tearDown(() {
     RuntimeDiagnostics.enabled = true;
     RuntimeDiagnostics.sink = null;
+    RecentFailureBuffer.resetForTest();
   });
   Map<String, Object?> record(String line) =>
       (jsonDecode(line.substring('SR_U2 '.length)) as Map)
@@ -680,6 +682,93 @@ void main() {
       expect(end['reason'], 'storage_wait');
       expect(end['reason'], isNot('other'));
       expect(end['reason'], isNot('attestation_exchange'));
+    });
+  });
+
+  group('RecentFailureBuffer', () {
+    test('time/step/code 한 줄로 합치고 같은 항목은 건수를 센다', () {
+      RecentFailureBuffer.clock = () => DateTime(2026, 12, 9, 10, 30, 45);
+      final item = {
+        'event': 'uploadStall',
+        'stage': 'error',
+        'phase': 'preflight',
+        'code': 'timeout',
+      };
+      RecentFailureBuffer.record(item);
+      RecentFailureBuffer.record(item);
+      expect(
+        RecentFailureBuffer.summary(),
+        '- 2026-12-09 10:30 | uploadStall/preflight | code=timeout (2건)',
+      );
+    });
+
+    test('최근 5종만 최신순으로 남긴다', () {
+      var minute = 0;
+      RecentFailureBuffer.clock = () => DateTime(2026, 12, 9, 10, minute++);
+      for (var i = 0; i < 7; i++) {
+        RecentFailureBuffer.record({
+          'event': 'uploadStall',
+          'stage': 'error',
+          'phase': 'preflight',
+          'code': 'code$i',
+        });
+      }
+      final summary = RecentFailureBuffer.summary().split('\n');
+      expect(summary, hasLength(5));
+      expect(summary.first, contains('code=code6'));
+      expect(summary.last, contains('code=code2'));
+    });
+
+    test('failureLocation 은 file:line 만 덧붙인다', () {
+      RecentFailureBuffer.clock = () => DateTime(2026, 12, 9, 10, 30);
+      RecentFailureBuffer.record({
+        'event': 'failureLocation',
+        'stage': 'upload',
+        'error': 'other',
+        'file': 'upload_run.dart',
+        'line': 58,
+      });
+      expect(
+        RecentFailureBuffer.summary(),
+        '- 2026-12-09 10:30 | failureLocation/upload | code=other | upload_run.dart:58 (1건)',
+      );
+    });
+
+    test('예외 메시지·신고번호·차량번호·아이디·토큰은 요약에 들어가지 않는다', () {
+      final error = PlatformException(
+        code: 'secret-code',
+        message: '신고번호 1234567 차량 12가3456 아이디 owner@example.invalid',
+        details: {'token': 'secret-token'},
+      );
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.preflight,
+        code: 'timeout',
+        error: error,
+      );
+      final summary = RecentFailureBuffer.summary();
+      expect(summary, contains('uploadStall/preflight'));
+      expect(summary, contains('code=timeout'));
+      for (final forbidden in [
+        '신고번호',
+        '1234567',
+        '12가3456',
+        'owner@example.invalid',
+        'secret-token',
+        'secret-code',
+      ]) {
+        expect(summary, isNot(contains(forbidden)));
+      }
+    });
+
+    test('허용 목록에 없는 코드는 closed 기본값으로 낮춘다', () {
+      RuntimeDiagnostics.resetUploadStallsForTest();
+      RuntimeDiagnostics.uploadStall(
+        UploadStallPhase.preflight,
+        code: 'raw-user-text',
+      );
+      expect(RecentFailureBuffer.summary(), contains('code=blocked'));
+      expect(lines.single, isNot(contains('raw-user-text')));
     });
   });
 }

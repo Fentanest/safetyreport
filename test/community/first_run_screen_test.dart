@@ -55,7 +55,6 @@ import 'package:safetyreport/services/permission_service.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/sync_engine.dart';
@@ -317,8 +316,6 @@ void main() {
           ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
         ],
         child: SafetyReportApp(
-          serverVersionCheck: (_, _) async =>
-              ServerConnectionResult.ok(normalizedUrl: 'http://test'),
           localOwnerIdentity: FakeLocalOwnerIdentity(memberId: 'k1'),
         ),
       ),

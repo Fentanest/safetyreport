@@ -15,6 +15,7 @@ import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/report_map_screen.dart';
@@ -101,15 +102,25 @@ class _ScopeProvider extends ReportProvider {
 
   // 드릴다운 목록(ReportListScreen)이 열려도 네트워크에 가지 않는다.
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async {
     final rows = reports.where((r) => r.category == category).toList();
     return (
-      reports: rows.skip(offset).take(limit).toList(),
+      reports: rows.skip(page * pageSize).take(pageSize).toList(),
       total: rows.length,
     );
   }

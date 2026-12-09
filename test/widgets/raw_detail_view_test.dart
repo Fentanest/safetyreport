@@ -60,8 +60,7 @@ class _RecordingFiles extends LocalFileSource {
   Future<Directory> root() async => Directory('/fake/root');
 
   @override
-  Future<Directory> subDir(String name) async =>
-      Directory('/fake/root/$name');
+  Future<Directory> subDir(String name) async => Directory('/fake/root/$name');
 
   @override
   Future<bool> exists(Directory dir) async => true;
@@ -74,8 +73,6 @@ class _RecordingFiles extends LocalFileSource {
 }
 
 class _FakeSource implements RawDetailSource {
-  @override
-  final bool isStandalone;
   Future<RawDetailData> Function(String id)? loadBehavior;
   Future<String?> Function(String id, Map<String, dynamic> json)?
   rewriteBehavior;
@@ -83,11 +80,7 @@ class _FakeSource implements RawDetailSource {
   final List<(String, Map<String, dynamic>)> rewritten = [];
   int loads = 0;
 
-  _FakeSource({
-    this.isStandalone = true,
-    this.loadBehavior,
-    this.rewriteBehavior,
-  });
+  _FakeSource({this.loadBehavior, this.rewriteBehavior});
 
   @override
   Future<RawDetailData> load(String reportId) async {
@@ -203,7 +196,10 @@ void main() {
 
   group('raw detail screen', () {
     testWidgets('shows stored json lines with fetch metadata', (tester) async {
-      await _pumpScreen(tester, _FakeSource(loadBehavior: (_) async => _storedData()));
+      await _pumpScreen(
+        tester,
+        _FakeSource(loadBehavior: (_) async => _storedData()),
+      );
       expect(find.textContaining('C_A_CONTENTS'), findsNothing);
       expect(find.textContaining('note_a'), findsWidgets);
       expect(
@@ -213,7 +209,10 @@ void main() {
     });
 
     testWidgets('search counts and steps through matches', (tester) async {
-      await _pumpScreen(tester, _FakeSource(loadBehavior: (_) async => _storedData()));
+      await _pumpScreen(
+        tester,
+        _FakeSource(loadBehavior: (_) async => _storedData()),
+      );
       await tester.enterText(find.byType(TextField), 'ZZMATCH');
       await tester.pump();
       expect(find.text('3개 중 1번째'), findsOneWidget);
@@ -278,17 +277,6 @@ void main() {
       expect(find.text('파일로 다시 쓸 수 없는 신고 ID입니다.'), findsOneWidget);
     });
 
-    testWidgets('client hides the rewrite action', (tester) async {
-      await _pumpScreen(
-        tester,
-        _FakeSource(
-          isStandalone: false,
-          loadBehavior: (_) async => _storedData(),
-        ),
-      );
-      expect(find.text('파일로 다시 쓰기'), findsNothing);
-    });
-
     testWidgets('missing shows the optimize notice', (tester) async {
       await _pumpScreen(tester, _FakeSource());
       expect(find.text('아직 저장된 원본이 없어요. DB 최적화가 끝나면 채워져요.'), findsOneWidget);
@@ -300,10 +288,7 @@ void main() {
         tester,
         _FakeSource(loadBehavior: (_) async => throw const RawDetailCorrupt()),
       );
-      expect(
-        find.textContaining('손상되어 보여줄 수 없습니다'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('손상되어 보여줄 수 없습니다'), findsOneWidget);
     });
 
     testWidgets('network error shows retry and loads again', (tester) async {
@@ -337,10 +322,8 @@ void main() {
         await _pumpScreen(
           tester,
           _FakeSource(
-            loadBehavior: (_) async => RawDetailData(
-              pretty: prettyRawJson(json),
-              sanitized: json,
-            ),
+            loadBehavior: (_) async =>
+                RawDetailData(pretty: prettyRawJson(json), sanitized: json),
           ),
           brightness: brightness,
           size: const Size(360, 640),
@@ -469,16 +452,10 @@ void main() {
       await pumpSettings(tester, _StandaloneProvider());
       expect(find.text('원본 응답 폴더'), findsOneWidget);
     });
-
-    testWidgets('client hides the raw folder item', (tester) async {
-      await pumpSettings(tester, _ClientWithoutRaw());
-      expect(find.text('원본 응답 폴더'), findsNothing);
-      // 기존 파일 관리 항목은 양쪽에 그대로 있다.
-      expect(find.textContaining('파일 관리'), findsOneWidget);
-    });
   });
 
-  group('file browser raw folder', () {    test('raw_details dir itself is protected, files inside are not', () {
+  group('file browser raw folder', () {
+    test('raw_details dir itself is protected, files inside are not', () {
       expect(
         isProtectedRawDetailsDir('/fake/root/raw_details', '/fake/root'),
         isTrue,
@@ -503,9 +480,7 @@ void main() {
     testWidgets('opens directly at raw_details with initialSubdir', (
       tester,
     ) async {
-      final source = _RecordingFiles([
-        _entry('90000001.json'),
-      ]);
+      final source = _RecordingFiles([_entry('90000001.json')]);
       final provider = _StandaloneProvider();
       addTearDown(provider.dispose);
       tester.view.physicalSize = const Size(400, 800);
@@ -527,10 +502,7 @@ void main() {
       await tester.pump();
       expect(source.listed, ['/fake/root/raw_details']);
       // 현재 위치에 raw_details 가 보인다.
-      expect(
-        find.textContaining('mysafetyreport/raw_details'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('mysafetyreport/raw_details'), findsOneWidget);
       expect(find.text('90000001.json'), findsOneWidget);
     });
 

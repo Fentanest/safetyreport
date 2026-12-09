@@ -42,7 +42,10 @@ void main() {
     expect(find.text('직접 사용'), findsNothing);
     expect(find.text('도움·문의'), findsOneWidget);
     expect(find.textContaining('모드가 미리'), findsNothing);
-    expect(find.textContaining('앱 버전과 기기 정보가 미리 적힌'), findsOneWidget);
+    expect(
+      find.textContaining('앱 버전, 기기 정보와 최근 오류 요약이 미리 적힌'),
+      findsOneWidget,
+    );
 
     // 공유 기록 저장은 저장 전에 확인창을 띄운다.
     await tester.tap(find.text('공유 기록 저장'));

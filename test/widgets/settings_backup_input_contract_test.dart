@@ -94,6 +94,12 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      // #156 3-a: 파일 백업 버튼은 없어지고, 예전 .db 복원만 안내와 함께 남는다.
+      expect(find.text('DB 백업 (다운로드)'), findsNothing);
+      expect(
+        find.text('예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.'),
+        findsOneWidget,
+      );
       await tester.ensureVisible(find.text('DB 복원 (업로드)'));
       await tester.tap(find.text('DB 복원 (업로드)'));
       await tester.pumpAndSettle();
@@ -103,10 +109,6 @@ void main() {
           find.text('이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.'),
           findsOneWidget,
         );
-        await tester.ensureVisible(find.text('DB 백업 (다운로드)'));
-        await tester.tap(find.text('DB 백업 (다운로드)'));
-        await tester.pumpAndSettle();
-        expect(picker.singleCalls, 0);
         expect(find.byType(AlertDialog), findsNothing);
       } else {
         expect(picker.singleCalls, 1);

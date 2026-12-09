@@ -1719,6 +1719,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       !_reconfirmationHoldsWriterActions && _writerSuperseded;
   bool _takingOver = false;
   RetainedWriterReconnect? _registeredRetainedWriter;
+  String? _registeredRetainedWriterGrant;
   bool get takingOver => _takingOver;
 
   void _setWriterSuperseded(bool value) {
@@ -2352,6 +2353,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       accessToken: token, connectionId: connection, liveConnectionProof: true,
     );
     _assertCurrent(generation, mode);
+    await UpdateRequirement.applyStatus(status.raw);
+    _assertCurrent(generation, mode);
     return _statusRequiresReset(status, username);
   }
 
@@ -2402,6 +2405,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         _assertCurrent(generation, mode);
         status = await client.status(accessToken: next);
       }
+      _assertCurrent(generation, mode);
+      await UpdateRequirement.applyStatus(status.raw);
       _assertCurrent(generation, mode);
       return _statusRequiresReset(status, username);
     } on CommunityAccountError catch (e) {
@@ -2601,6 +2606,35 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     } on FormatException catch (error) {
       return ReconfirmationResult.fromFailure(error).report(stage, error: error);
     }
+  }
+
+  /// Returns true when the only pending reconfirmation hold is a completed
+  /// D422 writer waiting to reclaim (`writer_superseded`) or renew an outdated
+  /// consent policy (`gate:consent_required`/`gate:consent_outdated`).
+  Future<bool> prepareRetainedWriterRecovery() async {
+    final store = _storeSlot;
+    final generation = _authGen;
+    if (_disposed || store == null || !isStandalone) return false;
+    final admission = await SharingWorkAdmission.read(
+      store,
+      foreground: true,
+      startSameAccountSharing: true,
+    );
+    if (_disposed || !identical(store, _storeSlot) || generation != _authGen) {
+      return false;
+    }
+    if (admission?.retainedWriter != null) {
+      _reconfirmationHoldsWriterActions = false;
+      _setWriterSuperseded(true);
+      _notifyIfChanged();
+      return true;
+    }
+    if (admission?.retainedConsentRenewal != null) {
+      _reconfirmationHoldsWriterActions = false;
+      _notifyIfChanged();
+      return true;
+    }
+    return false;
   }
 
   bool get mayReviewPendingOfficialChange =>
@@ -2861,9 +2895,14 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           currentStore, foreground: true, startSameAccountSharing: true,
         );
         _assertCurrent(authGen, checkedMode);
-        if (reconnect?.retainedWriter == null) return null;
-        _setWriterSuperseded(true);
-        return holdSharing(allowWriterReconnect: true);
+        if (reconnect?.retainedWriter != null) {
+          _setWriterSuperseded(true);
+          return holdSharing(allowWriterReconnect: true);
+        }
+        if (reconnect?.retainedConsentRenewal != null) {
+          return holdSharing(rejection: 'consent_required');
+        }
+        return null;
       }
 
       final reconfirmationPending = await _reconfirmationPending(
@@ -3446,17 +3485,29 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         lastCompleted = GateRefreshCheckpoint.owner;
         await checkAccessAttempt();
         if (workAdmission?.retainedWriter case final reconnect?) {
+          final expectedGrant = _registeredRetainedWriterGrant ?? reconnect.grant;
           if (storedConnection?['dataset_key'] != reconnect.dataset ||
+              account != reconnect.fingerprint ||
+              status.fingerprint != reconnect.fingerprint ||
+              !hasCurrentConsent(status.raw) ||
               !status.confirmsActiveWriter(
                 connectionId: storedConnection?['connection_id'],
                 dataset: reconnect.dataset,
                 writerEpoch: storedConnection?['writer_epoch'],
                 ownerFingerprint: account,
-                consentGrant: reconnect.grant,
+                consentGrant: expectedGrant,
                 policyVersion: status.consentPolicyVersion,
                 policyHash: status.grantConsentTextSha256,
               )) {
             return holdSharing(allowWriterReconnect: true);
+          }
+        }
+        if (workAdmission?.retainedConsentRenewal case final renewal?) {
+          if (account != renewal.fingerprint ||
+              status.fingerprint != renewal.fingerprint ||
+              status.officialDatasetKey != renewal.dataset ||
+              !hasCurrentConsent(status.raw)) {
+            return holdSharing(rejection: 'consent_required');
           }
         }
         final active = bypassCache ? await currentStore?.activeContext() : null;
@@ -3627,9 +3678,12 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                 _verifiedAt!,
               ),
               uploadVerified: uploadVerified,
-              reconfirmationId: uploadVerified &&
-                      workAdmission?.retainedWriter == _registeredRetainedWriter
-                  ? _registeredRetainedWriter?.confirmationId
+              reconfirmationId: uploadVerified
+                  ? (workAdmission?.retainedWriter != null &&
+                            workAdmission?.retainedWriter ==
+                                _registeredRetainedWriter
+                        ? _registeredRetainedWriter?.confirmationId
+                        : workAdmission?.retainedConsentRenewal?.confirmationId)
                   : null,
               liveStatus: liveConnectionProof,
             );
@@ -3668,14 +3722,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               );
               _captureOriginConfirmation = proof;
               final sameAccount = workAdmission?.closesAccountChangeHold == true;
+              final advanceRetainedGrant =
+                  (workAdmission?.retainedWriter != null &&
+                      workAdmission?.retainedWriter ==
+                          _registeredRetainedWriter &&
+                      _registeredRetainedWriterGrant == grant &&
+                      grant != workAdmission!.retainedWriter!.grant) ||
+                  (workAdmission?.retainedConsentRenewal != null &&
+                      grant != workAdmission!.retainedConsentRenewal!.grant);
               if (!sameAccount || startSharing) {
                 try {
                   await recordLocalCaptureOrigin(
                     store: currentStore,
                     confirmation: proof,
                     grantId: grant,
-                    legacyOnly: !sameAccount,
+                    legacyOnly: !sameAccount && !advanceRetainedGrant,
                     replaceUnboundOrigin: sameAccount,
+                    allowGrantAdvance: advanceRetainedGrant,
                   );
                 } catch (error) {
                   RuntimeDiagnostics.emit(
@@ -3695,7 +3758,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (currentStore != null) await ConsentHistory(currentStore).clearCapture();
       if (await _reconfirmationPending(
         currentStore,
-        startSharing: startSharing && workAdmission?.retainedWriter == null,
+        startSharing: startSharing &&
+            workAdmission?.retainedWriter == null &&
+            workAdmission?.retainedConsentRenewal == null,
       )) {
         return await holdCompletedWriterReconnect() ?? holdSharing();
       }
@@ -4863,6 +4928,28 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }());
   }
 
+  /// Apply `client_requirement` from a verified 200 status response outside
+  /// `_refresh`. Preserves an already-inactive D422 superseded context so an
+  /// app update keeps `readRetainedWriterReconnect` intact.
+  Future<bool> _applyUpdateRequirementFromStatus(
+    CommunityAccountStatus status,
+    int generation,
+    String mode,
+  ) async {
+    await UpdateRequirement.applyStatus(status.raw);
+    _assertCurrent(generation, mode);
+    if (!UpdateRequirement.isLocked) return false;
+    _localAllowed = false;
+    _apply(const GateState(state: 'update_required', canEnter: false));
+    final currentStore = _storeSlot;
+    if (currentStore != null &&
+        await currentStore.activeContext() != null &&
+        !await _reconfirmationPending(currentStore)) {
+      await _deactivate('update_required');
+    }
+    return true;
+  }
+
   /// Resolve the target before asking the user to confirm. A saved conflict
   /// with no token (for example after startup) cannot authorize a new switch.
   Future<WriterConflict?> prepareTakeoverTarget() async {
@@ -4885,6 +4972,22 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
           bypassCache: true,
         );
         _assertCurrent(generation, mode);
+        if (await _applyUpdateRequirementFromStatus(status, generation, mode)) {
+          return null;
+        }
+        if (!hasCurrentConsent(status.raw)) {
+          _notice = serverErrorMessage(
+            status.consentState == 'revoked'
+                ? 'consent_revoked'
+                : status.consentState == 'outdated' ||
+                      (status.consentState == 'active' &&
+                          status.consentPolicyVersion !=
+                              status.requiredPolicyVersion)
+                ? 'consent_outdated'
+                : 'consent_required',
+          );
+          return null;
+        }
         if (status.activeWriterTargetToken == null &&
             !await hasPendingTakeover()) {
           _assertCurrent(generation, mode);
@@ -5025,6 +5128,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       return TakeoverOutcome.rejectedBeforeCommit;
     } finally {
       _registeredRetainedWriter = null;
+      _registeredRetainedWriterGrant = null;
       _takingOver = false;
       _notifyIfChanged();
     }
@@ -5069,7 +5173,8 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     final recovering = sameAccount.closesAccountChangeHold;
     if ((reclaiming != null &&
             (reclaiming.dataset != dataset ||
-                reclaiming.grant != status.consentGrantId)) ||
+                reclaiming.fingerprint != fingerprint ||
+                status.fingerprint != fingerprint)) ||
         ((recovering || reclaiming != null) &&
             status.officialDatasetKey != dataset) ||
         (expected._confirmationScope != null &&
@@ -5079,7 +5184,10 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     final target = expected.targetToken;
     final stored = await _readStoredConnection();
-    if (fingerprint == null || status.consentGrantId == null) {
+    final consentGrant = status.consentGrantId;
+    if (fingerprint == null ||
+        consentGrant == null ||
+        consentGrant.trim().isEmpty) {
       if (stored != null) {
         _assertCurrent(generation, mode);
         _reportReconnectPreparationFailure(
@@ -5088,13 +5196,17 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       }
       return TakeoverOutcome.rejectedBeforeCommit;
     }
-    if (reclaiming != null && stored?['dataset_key'] != reclaiming.dataset) {
+    if (reclaiming != null &&
+        (stored?['dataset_key'] != reclaiming.dataset ||
+            await ConsentHistory(store).uploadBlocked(
+              fingerprint,
+              consentGrant,
+            ))) {
       return TakeoverOutcome.scopeChanged;
     }
     final localDataset = await store.localDatasetId();
     final incarnation = await store.meta('db_incarnation');
     final revocation = await readStoredRevocationRevision(store.db);
-    final consentGrant = status.consentGrantId;
 
     bool snapshotCurrent() =>
         _takeoverScopeCurrent(generation, mode) &&
@@ -5198,6 +5310,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         accessToken: token,
         bypassCache: true,
       );
+      if (await _applyUpdateRequirementFromStatus(
+        beforeSend,
+        generation,
+        mode,
+      )) {
+        return TakeoverOutcome.rejectedBeforeCommit;
+      }
       if (!await current()) return TakeoverOutcome.scopeChanged;
       final changedWriter = beforeSend.activeWriterTargetToken != target;
       if (changedWriter ||
@@ -5268,7 +5387,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (stored != null &&
           !await _prepareWriterReconnect(
             stored,
-            reclaiming?.grant ?? consentGrant,
+            consentGrant,
             generation,
             mode,
           )) {
@@ -5341,6 +5460,13 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
         connectionId: receipt.connectionId,
         liveConnectionProof: true,
       );
+      if (await _applyUpdateRequirementFromStatus(
+        confirmed,
+        generation,
+        mode,
+      )) {
+        return await interrupted(TakeoverOutcome.rejectedBeforeCommit);
+      }
       if (!await current()) {
         return await interrupted(TakeoverOutcome.scopeChanged);
       }
@@ -5375,6 +5501,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       );
       _writerConflict = null;
       _registeredRetainedWriter = reclaiming;
+      _registeredRetainedWriterGrant = reclaiming != null ? consentGrant : null;
       final refreshed = await _refreshAfterPending(
         startSharing: recovering || reclaiming != null,
       );

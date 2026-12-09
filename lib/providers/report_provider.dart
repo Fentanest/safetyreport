@@ -2,7 +2,6 @@ import '../services/law_values.dart';
 export '../models/report_filter.dart';
 import '../models/report_filter.dart';
 import '../models/report_coordinates.dart';
-import '../services/client_compatibility.dart';
 import '../services/performance_trace.dart';
 
 import 'dart:async';
@@ -15,6 +14,7 @@ import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
+import '../models/report_sort.dart';
 import '../community/upload_hooks.dart';
 import '../community/community_store.dart';
 import '../community/reconfirmation/post_bind_reapproval.dart';
@@ -1375,7 +1375,9 @@ class ReportProvider with ChangeNotifier {
     // 영속 보류를 꺼내 시작할 수 있게(서버 maybe_start 의 재시작 복구와 같음).
     DbOptimize.manualStarter ??= () async {
       if (SyncEngine.sharingStartupBlock != null) return false;
-      return SyncEngine.runDeferredManual(sharing: await collectionCaptureJudge());
+      return SyncEngine.runDeferredManual(
+        sharing: await collectionCaptureJudge(),
+      );
     };
     DbOptimize.drainStarter ??= () async {
       if (SyncEngine.sharingStartupBlock != null) return false;
@@ -1395,7 +1397,9 @@ class ReportProvider with ChangeNotifier {
     unawaited(() async {
       await stopping;
       if (identical(_stoppingDbOptimize, stopping)) _stoppingDbOptimize = null;
-      if (epoch != _datasetEpoch || SyncEngine.sharingStartupBlock != null) return;
+      if (epoch != _datasetEpoch || SyncEngine.sharingStartupBlock != null) {
+        return;
+      }
       final sharing = await collectionCaptureJudge();
       if (epoch != _datasetEpoch) return;
       await DbOptimize.maybeStart(
@@ -1428,7 +1432,6 @@ class ReportProvider with ChangeNotifier {
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.server;
     _isStandaloneDemo = false;
     _baseUrl = cleanUrl;
@@ -1474,7 +1477,10 @@ class ReportProvider with ChangeNotifier {
   Future<void> prepareStandaloneAccount(
     String username, {
     Future<bool> Function()? confirmAccountReset,
-  }) => _prepareStandaloneAccount(username, confirmAccountReset: confirmAccountReset);
+  }) => _prepareStandaloneAccount(
+    username,
+    confirmAccountReset: confirmAccountReset,
+  );
 
   Future<void> _prepareStandaloneAccount(
     String username, {
@@ -1489,7 +1495,8 @@ class ReportProvider with ChangeNotifier {
   }) async {
     SyncEngine.stop();
     _stoppingDbOptimize = DbOptimize.requestStop()?.then(
-      (_) {}, onError: (Object _, StackTrace _) {},
+      (_) {},
+      onError: (Object _, StackTrace _) {},
     );
     RawBackfillRuntime.stop();
     StandaloneAuthService.invalidateOperations();
@@ -1525,27 +1532,37 @@ class ReportProvider with ChangeNotifier {
           saved?.trim().toLowerCase() == configured &&
           prefs.getString(AppPrefsKeys.appMode) == AppMode.standalone.name &&
           prefs.getBool(AppPrefsKeys.standaloneDemoMode) != true;
-      if (!wasDemo && _appMode == AppMode.standalone &&
-          configured.isNotEmpty && previous == candidate && !sameExistingAccount) {
+      if (!wasDemo &&
+          _appMode == AppMode.standalone &&
+          configured.isNotEmpty &&
+          previous == candidate &&
+          !sameExistingAccount) {
         throw const AccountChangeFailure('configuration_changed');
       }
       final expectedRevision = prefs.getInt('native_config_generation') ?? 0;
       final expectedSession = sameExistingAccount
           ? await StandaloneAuthService.readReauthenticationSession(candidate)
           : null;
-      final verifyReauthentication = sameExistingAccount &&
+      final verifyReauthentication =
+          sameExistingAccount &&
               (expectedSession?.ready == true || saveReauthentication != null)
           ? () async {
               checkScope();
               await prefs.reload();
-              final current = await StandaloneAuthService.readReauthenticationSession(candidate);
+              final current =
+                  await StandaloneAuthService.readReauthenticationSession(
+                    candidate,
+                  );
               checkScope();
               if (StandaloneAuthService.credentialGeneration != credentials ||
-                  (prefs.getInt('native_config_generation') ?? 0) != expectedRevision ||
-                  prefs.getString(AppPrefsKeys.appMode) != AppMode.standalone.name ||
+                  (prefs.getInt('native_config_generation') ?? 0) !=
+                      expectedRevision ||
+                  prefs.getString(AppPrefsKeys.appMode) !=
+                      AppMode.standalone.name ||
                   prefs.getBool(AppPrefsKeys.standaloneDemoMode) == true ||
                   prefs.getString(AppPrefsKeys.standaloneUsername) != saved ||
-                  _appMode != AppMode.standalone || _isStandaloneDemo ||
+                  _appMode != AppMode.standalone ||
+                  _isStandaloneDemo ||
                   _standaloneUsername.trim().toLowerCase() != candidate ||
                   (_preparedOfficialId ?? configured) != previous ||
                   expectedSession?.ready != true ||
@@ -1561,7 +1578,8 @@ class ReportProvider with ChangeNotifier {
         diagnosticAttempt: attempt,
         resetRequired: localReset,
         existingAccountRevision: sameExistingAccount ? expectedRevision : null,
-        unknownPreviousAccount: !wasDemo && _appMode == AppMode.standalone && previous.isEmpty,
+        unknownPreviousAccount:
+            !wasDemo && _appMode == AppMode.standalone && previous.isEmpty,
         verifyReauthentication: verifyReauthentication,
         saveReauthentication: saveReauthentication == null
             ? null
@@ -1575,7 +1593,9 @@ class ReportProvider with ChangeNotifier {
             ? null
             : () => readOfficialAccountNeedsReset!(username),
         targetUsername: candidate,
-        previousUsername: !wasDemo && _appMode == AppMode.standalone &&
+        previousUsername:
+            !wasDemo &&
+                _appMode == AppMode.standalone &&
                 configured == previous &&
                 saved?.trim().toLowerCase() == previous
             ? saved
@@ -1649,7 +1669,10 @@ class ReportProvider with ChangeNotifier {
 
   Future<bool> _hasStoredOfficialSession(String username) async {
     try {
-      return await StandaloneAuthService.readReauthenticationSession(username) != null;
+      return await StandaloneAuthService.readReauthenticationSession(
+            username,
+          ) !=
+          null;
     } catch (_) {
       // Unreadable credentials cannot be proved to belong to this account.
       return false;
@@ -1731,7 +1754,6 @@ class ReportProvider with ChangeNotifier {
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.standalone;
     _standaloneUsername = username;
     _standalonePhoneNumber = isDemoMode
@@ -1803,7 +1825,6 @@ class ReportProvider with ChangeNotifier {
     _datasetEpoch++;
     _resetDatasetView();
     ratingCauseDraft = '';
-    ClientCompatibility.invalidate();
     _appMode = AppMode.server;
     _baseUrl = '';
     _apiKey = '';
@@ -1923,6 +1944,39 @@ class ReportProvider with ChangeNotifier {
       _endLoad(notify: epoch == _datasetEpoch);
     }
   }
+
+  /// 이 기기 DB에서 한 페이지를 읽는다. Standalone 목록의 단일 조회 경로다.
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
+    bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
+  }) => LocalDbService.getReportPage(
+    category: category,
+    scope: scope,
+    metric: metric,
+    missingAddress: missingAddress,
+    answerYear: answerYear,
+    filter: filter,
+    page: page,
+    pageSize: pageSize,
+    isCancelled: isCancelled,
+    excludeWithdraw: excludeWithdraw,
+    useRepresentativeRecords: useRepresentativeRecords,
+    sort: sort,
+    groupPage: groupPage,
+    compact: compact,
+  );
 
   /// 카테고리 별 fetch 공통 경로 — 모드 분기와 결과 저장만 다르고 형태는 동일.
   /// `traffic` / `parking` / `other` 만 정식 카테고리. 알 수 없는 값은 무시.

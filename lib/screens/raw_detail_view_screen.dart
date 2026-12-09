@@ -10,11 +10,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:provider/provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-import '../models/app_mode.dart';
-import '../providers/report_provider.dart';
 import '../services/api_service.dart';
 import '../services/local_db_service.dart';
 import '../services/raw_detail.dart';
@@ -92,19 +89,13 @@ class RawDetailData {
 /// 로드 실패는 [RawDetailMissing](없음)·[RawDetailCorrupt](손상)로 알리고,
 /// 그 밖의 예외(네트워크 등)는 그대로 던진다(화면에서 재시도).
 abstract class RawDetailSource {
-  bool get isStandalone;
-
-  /// 시험 주입용 경계. null 이면 Provider(모드·서버 설정)에서 실제 경계를 만든다.
+  /// 시험 주입용 경계. null 이면 로컬 DB 경계를 만든다.
   /// source 를 주입하지 않는 실제 진입 경로 시험에서 쓴다.
   @visibleForTesting
   static RawDetailSource? debugSourceOverride;
 
   factory RawDetailSource.of(BuildContext context) {
-    final test = debugSourceOverride;
-    if (test != null) return test;
-    final p = context.read<ReportProvider>();
-    if (p.appMode == AppMode.standalone) return StandaloneRawDetailSource();
-    return ClientRawDetailSource(baseUrl: p.baseUrl, apiKey: p.apiKey);
+    return debugSourceOverride ?? StandaloneRawDetailSource();
   }
 
   Future<RawDetailData> load(String reportId);
@@ -115,9 +106,6 @@ abstract class RawDetailSource {
 /// Standalone: 로컬 `report_detail_raw` 에서 읽는다(zlib 해제·sha 검증).
 /// "파일로 다시 쓰기"는 DB 원본으로 `.../raw_details/<ID>.json` 을 재생성한다.
 class StandaloneRawDetailSource implements RawDetailSource {
-  @override
-  bool get isStandalone => true;
-
   @override
   Future<RawDetailData> load(String reportId) async {
     final row = await LocalDbService.getDetailRaw(reportId);
@@ -153,56 +141,6 @@ class StandaloneRawDetailSource implements RawDetailSource {
     String reportId,
     Map<String, dynamic> sanitized,
   ) => writeRawDetailFile(reportId, sanitized);
-
-  @override
-  Future<void> shareFile(String reportId, String pretty) =>
-      sharePrettyRawJson(reportId, pretty);
-}
-
-/// Client: 서버 `GET /api/v1/reports/{id}/raw-detail` 에서 읽는다.
-/// 파일 쓰기는 서버 웹의 파일 탐색기가 맡으므로 지원하지 않는다.
-class ClientRawDetailSource implements RawDetailSource {
-  final String baseUrl;
-  final String apiKey;
-
-  ClientRawDetailSource({required this.baseUrl, required this.apiKey});
-
-  /// 시험용 서버 응답 훅(Client 가짜 API). null 이면 실제 서버를 부른다.
-  @visibleForTesting
-  static Future<RawDetailData> Function(
-    String baseUrl,
-    String apiKey,
-    String reportId,
-  )?
-  debugLoadOverride;
-
-  @override
-  bool get isStandalone => false;
-
-  @override
-  Future<RawDetailData> load(String reportId) async {
-    final hook = debugLoadOverride;
-    if (hook != null) return hook(baseUrl, apiKey, reportId);
-    final payload = await ApiService(
-      baseUrl: baseUrl,
-      apiKey: apiKey,
-    ).fetchRawDetail(reportId);
-    return RawDetailData(
-      pretty: prettyRawJson(payload.json),
-      sanitized: payload.json,
-      fetchedAt: payload.fetchedAt,
-      source: payload.source,
-      sha256: payload.sha256,
-    );
-  }
-
-  @override
-  Future<String?> rewriteFile(
-    String reportId,
-    Map<String, dynamic> sanitized,
-  ) async {
-    throw UnsupportedError('Client 모드에서는 파일을 다시 쓸 수 없습니다.');
-  }
 
   @override
   Future<void> shareFile(String reportId, String pretty) =>
@@ -802,18 +740,17 @@ class _RawDetailViewScreenState extends State<RawDetailViewScreen> {
               ),
             ),
           ),
-        if (_src.isStandalone)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
-            child: SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                icon: const Icon(Icons.save_outlined, size: 18),
-                label: const Text('파일로 다시 쓰기'),
-                onPressed: _rewrite,
-              ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 12, 0),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.save_outlined, size: 18),
+              label: const Text('파일로 다시 쓰기'),
+              onPressed: _rewrite,
             ),
           ),
+        ),
         const SizedBox(height: 4),
         Expanded(
           child: ListView.builder(
