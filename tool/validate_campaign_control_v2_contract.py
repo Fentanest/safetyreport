@@ -18,6 +18,8 @@ options = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 folder = root / 'contracts/campaign-control-v2'
+# Issue #170: every catalog a shipped release recorded must stay accepted by the native allow-list.
+subprocess.run([sys.executable, str(root / 'tool/check_shipped_control_catalogs.py')], check=True)
 schema = json.loads((folder / 'schema.json').read_text())
 vectors = json.loads((folder / 'golden-transitions.json').read_text())
 jsonschema.Draft202012Validator.check_schema(schema)

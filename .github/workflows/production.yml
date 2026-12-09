@@ -297,6 +297,11 @@ jobs:
     - name: Release gate - first bind through creation activation
       run: python3 tool/release_gate_first_bind.py
 
+    # Issue #170: 출시할 catalog 해시가 shipped-catalogs.json 에 있는지 확인한다. catalog 가 바뀌었는데
+    # 목록에 넣지 않으면 여기서 멈추고, 이전 catalog 값을 이전 허용 목록에 넣도록 강제한다.
+    - name: Release gate - shipped control catalogs
+      run: python3 tool/check_shipped_control_catalogs.py --require-current
+
     # Flutter 는 tool/flutter-version(3.47.5) 고정. 서명키가 없으면 실패한다(debug 서명으로 대체하지 않음).
     # ANDROID_VERSION_NAME 으로 versionName 을 VERSION 파일 대신 입력 version 으로 덮어쓴다.
     - name: Build AAB with pinned Flutter CLI
