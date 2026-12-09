@@ -194,6 +194,7 @@ Future<void> _root(List<Object> a) async {
           (await helper.handle(const FfiMethodCall('srRawRegister'))
                   as Map)['workerId']
               as int;
+      final openBefore = _fds(dir).length;
       unawaited(
         helper
             .handle(
@@ -206,7 +207,10 @@ Future<void> _root(List<Object> a) async {
             )
             .catchError((_) => null),
       );
-      await Future<void>.delayed(const Duration(milliseconds: 300));
+      // Wait for the worker's own open (one more fd) instead of sleeping.
+      if (!await _until(() async => _fds(dir).length > openBefore)) {
+        throw StateError('raw worker did not open $dir/standalone_reports.db');
+      }
     case 'idle':
       ready.send([host, id, null]);
       await Future<void>.delayed(const Duration(seconds: 3));
@@ -584,6 +588,7 @@ Future<void> _plainRootWithWorker(List<Object> a) async {
       (await helper.handle(const FfiMethodCall('srRawRegister'))
               as Map)['workerId']
           as int;
+  final openBefore = _fds(dir).length;
   unawaited(
     helper
         .handle(
@@ -596,7 +601,10 @@ Future<void> _plainRootWithWorker(List<Object> a) async {
         )
         .catchError((_) => null),
   );
-  await Future<void>.delayed(const Duration(milliseconds: 300));
+  // Wait for the worker's own open (one more fd) instead of sleeping.
+  if (!await _until(() async => _fds(dir).length > openBefore)) {
+    throw StateError('raw worker did not open $dir/standalone_reports.db');
+  }
   ready.send([host, worker]);
   Isolate.exit();
 }

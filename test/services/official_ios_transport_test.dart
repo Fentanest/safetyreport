@@ -15,6 +15,7 @@ void main() {
   final ended = <int>{};
   final cancelStarted = <int>{};
   Completer<void>? startRelease;
+  Completer<void>? startSignal;
   var cancelFails = false, eventsCancelFails = false, ackFails = false;
   Future<void> emit(Map<String, Object?> value) =>
       messenger.handlePlatformMessage(
@@ -37,6 +38,7 @@ void main() {
   setUp(() {
     starts.clear();
     startRelease = null;
+    startSignal = null;
     cancelFails = false;
     eventsCancelFails = false;
     ackFails = false;
@@ -60,6 +62,8 @@ void main() {
       final a = (call.arguments ?? {}) as Map;
       if (call.method == 'start') {
         starts.add(a);
+        final signal = startSignal;
+        if (signal != null && !signal.isCompleted) signal.complete();
         await startRelease?.future;
       }
       if (call.method == 'ack' && ackFails) {
@@ -87,7 +91,8 @@ void main() {
   });
   Future<void> waitStarts(int n) async {
     while (starts.length < n) {
-      await Future<void>.delayed(Duration.zero);
+      final signal = startSignal = Completer<void>();
+      await signal.future;
     }
   }
 
