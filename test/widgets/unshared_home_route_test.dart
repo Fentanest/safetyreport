@@ -20,7 +20,6 @@ import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_rebuild_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -91,10 +90,7 @@ Widget _app(ReportProvider provider, _UnsharedGate gate) => MultiProvider(
     ChangeNotifierProvider<CommunityGate>.value(value: gate),
     ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
   ],
-  child: SafetyReportApp(
-    serverVersionCheck: (_, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-  ),
+  child: SafetyReportApp(),
 );
 
 /// 실제 DB·저장소 I/O가 끝날 때까지 기다린다. 가짜 시간만 올리는 pump 으로는
@@ -181,8 +177,7 @@ void main() {
   testWidgets(
     'unshared + rebuild needed: guide via the home route, never a bare main',
     (tester) async {
-      final provider =
-          (await tester.runAsync(() => seed(oldBackup: true)))!;
+      final provider = (await tester.runAsync(() => seed(oldBackup: true)))!;
       addTearDown(provider.dispose);
       try {
         final gate = _UnsharedGate();
@@ -190,8 +185,7 @@ void main() {
         await tester.pumpWidget(_app(provider, gate));
         await _pumpUntil(
           tester,
-          () =>
-              find.byType(StandaloneRebuildGuideScreen).evaluate().isNotEmpty,
+          () => find.byType(StandaloneRebuildGuideScreen).evaluate().isNotEmpty,
           reason: '다시 불러오기 안내',
         );
         expect(find.byType(UnsharedRebuildFlow), findsOneWidget);
@@ -203,11 +197,8 @@ void main() {
     },
   );
 
-  testWidgets('unshared + nothing to reload: straight to main', (
-    tester,
-  ) async {
-    final provider =
-        (await tester.runAsync(() => seed(oldBackup: false)))!;
+  testWidgets('unshared + nothing to reload: straight to main', (tester) async {
+    final provider = (await tester.runAsync(() => seed(oldBackup: false)))!;
     addTearDown(provider.dispose);
     try {
       final gate = _UnsharedGate();

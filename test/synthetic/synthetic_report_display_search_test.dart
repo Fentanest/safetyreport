@@ -2,12 +2,9 @@ import 'package:flutter/foundation.dart' show listEquals, setEquals;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/models/report_filter.dart';
-import 'package:safetyreport/models/report_sort.dart';
-import 'package:safetyreport/services/client_report_scan.dart';
 import 'package:safetyreport/services/performance_trace.dart';
 import 'package:safetyreport/services/report_display_search.dart';
 import 'package:safetyreport/services/report_filter_spec.dart';
-import 'package:safetyreport/services/report_sort_store.dart';
 import 'package:safetyreport/utils/report_display_text.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -121,23 +118,19 @@ void main() {
     final rows = _pagingRows(250);
     final db = await _openDb(rows);
     // 표시 문구에 있던 따옴표 한 글자로 200건 경계를 넘는 결과를 만든다.
-    final search = ReportDisplaySearch(
-      const ReportFilter(processContent: '"'),
-    );
+    final search = ReportDisplaySearch(const ReportFilter(processContent: '"'));
     expect(search.isActive, isTrue);
-    final expected = rows.where((row) {
-      final raw = row['처리내용']?.toString() ?? '';
-      return ReportFilterSpec.matchesText(raw, '"') ||
-          ReportFilterSpec.matchesText(reportDisplayText(raw), '"');
-    }).toList()
-      ..sort((a, b) {
-        final number = (b['신고번호'] as String).compareTo(
-          a['신고번호'] as String,
-        );
-        return number != 0
-            ? number
-            : (b['ID'] as String).compareTo(a['ID'] as String);
-      });
+    final expected =
+        rows.where((row) {
+          final raw = row['처리내용']?.toString() ?? '';
+          return ReportFilterSpec.matchesText(raw, '"') ||
+              ReportFilterSpec.matchesText(reportDisplayText(raw), '"');
+        }).toList()..sort((a, b) {
+          final number = (b['신고번호'] as String).compareTo(a['신고번호'] as String);
+          return number != 0
+              ? number
+              : (b['ID'] as String).compareTo(a['ID'] as String);
+        });
     expect(expected.length, greaterThan(200));
 
     var readRows = 0, maxPage = 0;
@@ -227,82 +220,6 @@ void main() {
       ),
       isTrue,
     );
-
-    Future<ReportPage> read(
-      String category, {
-      int offset = 0,
-      int limit = 200,
-      bool Function()? isCancelled,
-    }) async {
-      final page = await db.rawQuery(
-        'SELECT * FROM reports_effective WHERE category=? '
-        'ORDER BY 신고번호 DESC,ID DESC LIMIT ? OFFSET ?',
-        [category, limit, offset],
-      );
-      final count = await db.rawQuery(
-        'SELECT COUNT(*) AS n FROM reports_effective WHERE category=?',
-        [category],
-      );
-      return (
-        reports: page
-            .map((r) => Report.fromJson(Map<String, dynamic>.from(r)))
-            .toList(),
-        total: count.single['n'] as int,
-      );
-    }
-
-    final categories = (await db.rawQuery(
-      'SELECT DISTINCT category FROM reports_effective WHERE category IS NOT NULL',
-    )).map((r) => r['category'] as String).toList();
-    final scan = await scanClientReports(
-      read: read,
-      categories: categories,
-      matches: search.matchesReport,
-      isCancelled: () => false,
-      offset: 0,
-    );
-    expect(scan.total, expected.length);
-    expect(
-      listEquals(
-        scan.reports.map((r) => r.id).toList(),
-        expected.take(400).map((r) => r['ID']).toList(),
-      ),
-      isTrue,
-    );
-    final snapshot = await ClientSortedReports.build(
-      read: read,
-      categories: categories,
-      matches: search.matchesReport,
-      isCancelled: () => false,
-    );
-    try {
-      const sort = ReportSort(
-        field: ReportSortField.reportDate,
-        ascending: true,
-      );
-      final first = await snapshot.page(sort, 0);
-      final expectedSorted = [...expected]
-        ..sort((a, b) {
-          final date = (a['신고일'] as String).compareTo(b['신고일'] as String);
-          if (date != 0) return date;
-          final number = (b['신고번호'] as String).compareTo(
-            a['신고번호'] as String,
-          );
-          return number != 0
-              ? number
-              : (b['ID'] as String).compareTo(a['ID'] as String);
-        });
-      expect(first.total, expected.length);
-      expect(
-        listEquals(
-          first.reports.map((r) => r.id).toList(),
-          expectedSorted.take(200).map((r) => r['ID']).toList(),
-        ),
-        isTrue,
-      );
-    } finally {
-      await snapshot.close();
-    }
   });
 
   test('합성: 일반 검색어는 표시 일치가 필요 없다', () {
@@ -310,7 +227,10 @@ void main() {
     const plain = ReportFilter(processContent: '보도블록 파손');
     expect(ReportDisplaySearch(plain).isActive, isFalse);
     expect(ReportDisplaySearch(plain).rawFilter.processContent, '보도블록 파손');
-    expect(ReportDisplaySearch(const ReportFilter(name: 'a"b')).isActive, isTrue);
+    expect(
+      ReportDisplaySearch(const ReportFilter(name: 'a"b')).isActive,
+      isTrue,
+    );
   });
 
   test('합성: 빈 줄을 유지한 상세 제목으로도 검색된다', () {

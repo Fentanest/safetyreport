@@ -29,7 +29,6 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart';
 import 'package:safetyreport/services/photo_capture_time.dart';
 import 'package:safetyreport/services/raw_detail.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/widgets/maintenance_status_bar.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -172,7 +171,8 @@ fakeCapture(Map<String, String> seen, List<String> events) =>
 /// 실제 캡처 경로용 커뮤니티 저장소(임시 경로, 활성 문맥).
 Future<CommunityStore> openTestStore() async {
   final dir = await Directory.systemTemp.createTemp('sr_dbopt_r7_community_');
-  final store = await CommunityStore.open(scopeRoot: '${'${dir.path}/community.db'}.scope', 
+  final store = await CommunityStore.open(
+    scopeRoot: '${'${dir.path}/community.db'}.scope',
     path: '${dir.path}/community.db',
     factory: databaseFactoryFfi,
   );
@@ -277,9 +277,7 @@ void main() {
     fetchFn,
   }) => DbOptimize.processAll(
     sharing: personalOnlyInTest,
-    fetchFn:
-        fetchFn ??
-        (_) async => throw Exception('상세 조회 실패 (x, 404)'),
+    fetchFn: fetchFn ?? (_) async => throw Exception('상세 조회 실패 (x, 404)'),
     isSyncing: () => false,
     rebuildPending: () async => false,
   );
@@ -843,10 +841,7 @@ void main() {
           ChangeNotifierProvider<CommunityGate>.value(value: gate),
           ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
         ],
-        child: SafetyReportApp(
-          serverVersionCheck: (_, _) async =>
-              ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-        ),
+        child: SafetyReportApp(),
       ),
     );
     await tester.pump();

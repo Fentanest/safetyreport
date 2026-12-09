@@ -7,6 +7,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/dashboard_screen.dart';
 import 'package:safetyreport/screens/recent_answers_screen.dart';
@@ -38,17 +39,30 @@ Report _report(int i) => Report(
   processContent: '',
 );
 
-/// Client 페이지 조회가 처음엔 실패하고 다음부터 빈 페이지를 돌려준다.
+/// 이 기기 페이지 조회가 처음엔 실패하고 다음부터 빈 페이지를 돌려준다.
 class _FlakyPageProvider extends ReportProvider {
   int reads = 0;
   bool fail = true;
 
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async {
     reads++;
     if (fail) throw Exception('네트워크 오류(합성)');

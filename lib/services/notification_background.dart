@@ -22,7 +22,6 @@ import '../community/upload/upload_background.dart';
 import 'app_prefs_keys.dart';
 import 'background_login_check.dart';
 import 'bundled_sqlite.dart';
-import 'client_compatibility.dart';
 import 'community_auth_service.dart';
 import 'local_db_service.dart';
 import 'prefs_inbox.dart';
@@ -332,7 +331,6 @@ Future<void> runNotificationBackground() async {
       await ServerContract.loadProductVersion();
       final baseUrl = prefs.getString(AppPrefsKeys.baseUrl) ?? '';
       final apiKey = prefs.getString(AppPrefsKeys.apiKey) ?? '';
-      await ClientCompatibility.ensure(baseUrl, apiKey);
       final client = http.Client();
       try {
         await drainClientNotifications(

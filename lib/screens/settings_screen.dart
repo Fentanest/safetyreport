@@ -3,33 +3,28 @@ import '../services/local_owner/local_owner_identity.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../services/local_owner/owner_failure_report.dart';
 import '../community/community_store.dart';
+import '../community/diagnostics/runtime_diagnostics.dart';
 import '../services/db_export_location.dart';
 import '../services/file_storage.dart';
 
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
 import '../providers/report_provider.dart';
-import '../services/api_service.dart';
 import '../services/local_db_service.dart';
 import '../services/server_restore_entry.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../services/prepared_db_imports.dart';
-import '../services/permission_service.dart';
-import '../services/server_connection_service.dart';
-import '../services/server_contract.dart';
 import '../services/standalone_auth_service.dart';
 import '../services/community_auth_service.dart';
 import '../community/gate/community_account_client.dart';
@@ -49,14 +44,11 @@ import '../widgets/auth_status_notice.dart';
 import '../community/gate/community_gate.dart';
 import '../community/rebuild/standalone_rebuild_runner.dart';
 import '../widgets/community_account_card.dart';
-import '../widgets/community_server_account_card.dart';
 import '../widgets/dispose_on_unmount.dart';
 import '../widgets/play_version_row.dart';
 import '../widgets/notification_sources_card.dart';
 import '../widgets/attestation_issue_notice.dart';
 import '../widgets/sr_page_padding.dart';
-import '../server_palette.dart';
-import '../widgets/status_badge.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 import '../widgets/external_link.dart';
@@ -67,9 +59,6 @@ const _officialSafetyReportUrl = 'https://www.safetyreport.go.kr/';
 class SettingsScreen extends StatefulWidget {
   /// 대시보드 '재로그인 필요' 경고에서 열 때 true — 화면이 뜨면 바로 재로그인 창을 연다(Standalone).
   final bool openReloginOnStart;
-
-  /// 공지의 "지금 바꾸기"(`open_mode_switch`)로 열 때 true — 화면이 뜨면 바로 모드 변경 흐름을 연다.
-  final bool openModeSwitchOnStart;
 
   /// 직접 카카오 주인 확인. 복원·가져오기 진입 직전에 `verify()`로 새 결과를 받는다
   /// (저장해 둔 번호로 대신하지 않는다). OWNER 갈래의 인자가 나오면 그 결과를
@@ -83,10 +72,13 @@ class SettingsScreen extends StatefulWidget {
   @visibleForTesting
   static Future<String> Function(String memberId)? ownerCheckOverride;
 
+  /// 공유 기록 저장이 실제 CommunityStore 대신 시험용 함수를 쓸 수 있게 한다.
+  @visibleForTesting
+  static Future<void> Function(String target)? sharingRecordsExportOverride;
+
   const SettingsScreen({
     super.key,
     this.openReloginOnStart = false,
-    this.openModeSwitchOnStart = false,
     this.localOwnerIdentity,
   });
 
@@ -95,16 +87,6 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  final _urlController = TextEditingController();
-  final _apiController = TextEditingController();
-  bool _obscureKey = true;
-  bool _testing = false;
-
-  /// "저장" 진행 중(연결 확인 → setConfig). 두 번 실행·연결 테스트와 겹침을 막는다(SQ-B08).
-  bool _saving = false;
-  _TestResult? _testResult;
-  bool _wsRunning = false;
-  bool _wsToggling = false;
   bool _isBackingUpDb = false;
 
   bool _isRestoringDb = false;
@@ -112,8 +94,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   // 기타 데이터 필터 세팅
   bool _excludeWithdraw = true;
   bool _useRepresentativeRecords = true;
-  bool _autoExportExcel = true;
-  bool _autoExportSheet = false;
   bool _filterLoading = false;
   int _filterReadGeneration = 0;
 
@@ -122,20 +102,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _appBuildNumber = '';
   late final Future<SupportDeviceInfo> _deviceInfo;
 
-  // 서버 버전
-  String? _serverVersion;
-  String? _serverVersionStatus; // up_to_date / outdated / unknown
-  bool _serverVersionLoading = false;
-
   @override
   void initState() {
     super.initState();
     final provider = context.read<ReportProvider>();
-    _urlController.text = provider.baseUrl;
-    _apiController.text = provider.apiKey;
-    _checkWsStatus();
     _loadFilterSettings();
-    _loadServerVersion();
     _loadPreviousImportBackup();
     // 모드·데모 DB 가 바뀌면 되돌리기 사본 표시도 그 DB 기준으로 다시 읽는다(감사 R2-03).
     _dbKeyProvider = provider..addListener(_onDbTargetMaybeChanged);
@@ -154,73 +125,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (mounted) _showReloginDialog();
       });
     }
-    if (widget.openModeSwitchOnStart) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_confirmModeReset());
-      });
-    }
-  }
-
-  Future<void> _loadServerVersion() async {
-    final p = context.read<ReportProvider>();
-    if (p.baseUrl.isEmpty) return;
-    setState(() => _serverVersionLoading = true);
-    try {
-      final info = await ServerConnectionService.fetchVersionInfo(
-        baseUrl: p.baseUrl,
-        apiKey: p.apiKey,
-      );
-      if (!mounted) return;
-      setState(() {
-        _serverVersion = info.version;
-        _serverVersionStatus = info.status;
-      });
-    } finally {
-      if (mounted) setState(() => _serverVersionLoading = false);
-    }
-  }
-
-  ApiService? _buildApi() {
-    final p = context.read<ReportProvider>();
-    if (p.baseUrl.isEmpty) return null;
-    return ApiService(baseUrl: p.baseUrl, apiKey: p.apiKey);
   }
 
   Future<void> _loadFilterSettings() async {
     final generation = ++_filterReadGeneration;
     final p = context.read<ReportProvider>();
     final sourceEpoch = p.accountConfigEpoch;
-    // standalone 모드: SharedPreferences 기반 필터값 로드 (provider가 보유)
-    if (p.appMode == AppMode.standalone) {
-      if (mounted &&
-          generation == _filterReadGeneration &&
-          sourceEpoch == p.accountConfigEpoch) {
-        setState(() {
-          _excludeWithdraw = p.excludeWithdraw;
-          _useRepresentativeRecords = p.useRepresentativeRecords;
-          // 자동 Excel/Sheet 내보내기는 서버 기능이므로 standalone에서는 비활성
-          _autoExportExcel = false;
-          _autoExportSheet = false;
-        });
-      }
-      return;
+    if (mounted &&
+        generation == _filterReadGeneration &&
+        sourceEpoch == p.accountConfigEpoch) {
+      setState(() {
+        _excludeWithdraw = p.excludeWithdraw;
+        _useRepresentativeRecords = p.useRepresentativeRecords;
+      });
     }
-    final api = _buildApi();
-    if (api == null) return;
-    try {
-      final cfg = await api.getAppConfig();
-      if (mounted &&
-          generation == _filterReadGeneration &&
-          sourceEpoch == p.accountConfigEpoch) {
-        setState(() {
-          _excludeWithdraw = cfg['exclude_withdraw'] as bool? ?? true;
-          _useRepresentativeRecords =
-              cfg['use_representative_records'] as bool? ?? true;
-          _autoExportExcel = cfg['auto_export_excel'] as bool? ?? true;
-          _autoExportSheet = cfg['auto_export_sheet'] as bool? ?? false;
-        });
-      }
-    } catch (_) {}
   }
 
   Future<void> _toggleFilter(String key, bool value) async {
@@ -229,45 +147,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _filterReadGeneration++;
     setState(() => _filterLoading = true);
     final p = context.read<ReportProvider>();
-    final mode = p.appMode;
-    final baseUrl = p.baseUrl;
-    final apiKey = p.apiKey;
     final username = p.standaloneUsername;
     final demo = p.isStandaloneDemo;
     final sourceEpoch = p.accountConfigEpoch;
     bool sameSource() =>
-        p.appMode == mode &&
-        p.baseUrl == baseUrl &&
-        p.apiKey == apiKey &&
         p.standaloneUsername == username &&
         p.isStandaloneDemo == demo &&
         p.accountConfigEpoch == sourceEpoch;
     try {
-      if (mode == AppMode.standalone) {
-        if (key == 'exclude_withdraw') {
-          await p.setStandaloneFilter(excludeWithdraw: value);
-        } else if (key == 'use_representative_records') {
-          await p.setStandaloneFilter(useRepresentativeRecords: value);
-        }
-      } else {
-        final api = _buildApi();
-        if (api == null) throw StateError('서버 연결 정보가 없습니다.');
-        await api.updateSettings({key: value});
+      if (key == 'exclude_withdraw') {
+        await p.setStandaloneFilter(excludeWithdraw: value);
+      } else if (key == 'use_representative_records') {
+        await p.setStandaloneFilter(useRepresentativeRecords: value);
       }
       if (!mounted || !sameSource()) return;
       setState(() => _setFilterValue(key, value));
-      if (mode == AppMode.server) {
-        unawaited(p.refreshAll());
-      }
     } catch (_) {
       if (!mounted || !sameSource()) return;
-      if (mode == AppMode.standalone) {
-        // 저장 이후 목록 갱신이 실패한 경우에도 Provider의 확정값과 일치시킨다.
-        setState(() {
-          _excludeWithdraw = p.excludeWithdraw;
-          _useRepresentativeRecords = p.useRepresentativeRecords;
-        });
-      }
+      // 저장 이후 목록 갱신이 실패한 경우에도 Provider의 확정값과 일치시킨다.
+      setState(() {
+        _excludeWithdraw = p.excludeWithdraw;
+        _useRepresentativeRecords = p.useRepresentativeRecords;
+      });
       showSrSnack(
         context,
         '설정을 저장하지 못했어요. 연결 상태를 확인하고 다시 시도해 주세요.',
@@ -284,30 +185,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _excludeWithdraw = value;
       case 'use_representative_records':
         _useRepresentativeRecords = value;
-      case 'auto_export_excel':
-        _autoExportExcel = value;
-      case 'auto_export_sheet':
-        _autoExportSheet = value;
     }
-  }
-
-  Future<void> _checkWsStatus() async {
-    final running = await PermissionService.isWsServiceRunning();
-    if (mounted) setState(() => _wsRunning = running);
-  }
-
-  Future<void> _toggleWsService() async {
-    setState(() => _wsToggling = true);
-    if (_wsRunning) {
-      await PermissionService.stopWsService();
-    } else {
-      await PermissionService.startWsService();
-    }
-    await Future.delayed(const Duration(seconds: 1));
-    if (!mounted) return;
-    await _checkWsStatus();
-    if (!mounted) return;
-    setState(() => _wsToggling = false);
   }
 
   ReportProvider? _dbKeyProvider;
@@ -328,147 +206,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   @override
   void dispose() {
     _dbKeyProvider?.removeListener(_onDbTargetMaybeChanged);
-    _urlController.dispose();
-    _apiController.dispose();
     super.dispose();
-  }
-
-  Future<void> _testConnection() async {
-    if (_testing || _saving) return;
-    final url = _urlController.text.trim();
-    final key = _apiController.text.trim();
-    if (url.isEmpty || key.isEmpty) {
-      setState(() {
-        _testResult = _TestResult.error('URL과 API 키를 모두 입력해주세요.');
-      });
-      return;
-    }
-
-    setState(() {
-      _testing = true;
-      _testResult = null;
-    });
-
-    final cleanUrl = ServerContract.normalizeBaseUrl(url);
-
-    try {
-      final compatibility = await ServerConnectionService.checkVersion(
-        baseUrl: cleanUrl,
-        apiKey: key,
-      );
-      if (!mounted) return;
-      if (!compatibility.isOk) {
-        setState(
-          () => _testResult = _TestResult.error(
-            compatibility.message ?? '앱 정보를 확인하지 못했어요.',
-          ),
-        );
-        return;
-      }
-      final response = await http
-          .get(
-            ServerContract.apiUri(cleanUrl, ServerContract.summaryPath),
-            headers: ServerContract.apiHeaders(key),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (!mounted) return;
-
-      final status = response.statusCode;
-      String body = response.body;
-      if (body.length > 300) body = '${body.substring(0, 300)}...';
-
-      if (status == 200) {
-        try {
-          final json = jsonDecode(response.body);
-          final total = json['data']?['total'] ?? '?';
-          setState(() {
-            _testResult = _TestResult.success('연결됐어요. 총 $total건을 불러왔어요.');
-          });
-        } catch (_) {
-          setState(() {
-            _testResult = _TestResult.warn(
-              '서버 응답을 읽지 못했어요. (상태 $status)\n응답: $body',
-            );
-          });
-        }
-      } else if (status == 401) {
-        setState(() {
-          _testResult = _TestResult.error(
-            '연결 정보가 맞지 않아요. (401)\n연결 정보를 다시 확인해 주세요.\n응답: $body',
-          );
-        });
-      } else if (status == 302 || (status == 200 && body.contains('<html'))) {
-        setState(() {
-          _testResult = _TestResult.error(
-            '연결한 곳이 로그인 화면으로 넘겼어요. ($status)\n연결 주소를 다시 확인해 주세요.\n응답: $body',
-          );
-        });
-      } else {
-        setState(() {
-          _testResult = _TestResult.warn('예상하지 못한 응답이 왔어요: $status\n$body');
-        });
-      }
-    } on Exception catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _testResult = _TestResult.error('연결하지 못했어요: $e');
-      });
-    } finally {
-      if (mounted) setState(() => _testing = false);
-    }
-  }
-
-  Future<void> _save() async {
-    if (_saving || _testing) return;
-    final url = _urlController.text.trim();
-    final key = _apiController.text.trim();
-    if (url.isEmpty || key.isEmpty) {
-      showSrSnack(context, '모든 칸을 입력해 주세요.');
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _testing = true;
-    });
-    try {
-      ServerConnectionResult result;
-      try {
-        result = await ServerConnectionService.testConnection(
-          baseUrl: url,
-          apiKey: key,
-        );
-      } catch (e) {
-        if (mounted) {
-          setState(() => _testResult = _TestResult.error('서버에 연결하지 못했어요: $e'));
-        }
-        return;
-      } finally {
-        if (mounted) setState(() => _testing = false);
-      }
-      if (!mounted) return;
-      if (!result.isOk) {
-        setState(
-          () => _testResult = _TestResult.error(
-            result.message ?? '서버에 연결하지 못했어요.',
-          ),
-        );
-        return;
-      }
-      final provider = context.read<ReportProvider>();
-      await provider.setConfig(result.normalizedUrl, key);
-      if (mounted) unawaited(_loadFilterSettings());
-      // 설정 변경 후 모든 데이터 새로고침(서버 기능 목록 포함 — setConfig 가 이전 서버 것을 비웠다)
-      unawaited(provider.refreshAll());
-      if (mounted) {
-        showSrSnack(
-          context,
-          '설정을 저장했어요. 데이터를 불러오는 중...',
-          kind: SrSnackKind.success,
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
   }
 
   LocalOwnerIdentity get _ownerIdentity =>
@@ -848,13 +586,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
-  Future<void> _backupDb({bool sharingRecords = false}) async {
+  /// 공유 기록 저장(설정 > 데이터 관리). 개인 DB 파일 내보내기 화면 버튼은
+  /// 없앴다(#156 3-a) — 예전 파일(.db)은 아래 복원으로만 다룬다.
+  Future<void> _saveSharingRecords() async {
     if (_isBackingUpDb) return;
     if (context.read<ReportProvider>().appMode != AppMode.standalone) {
       showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.');
       return;
     }
-    if (_blockedByRebuild('DB 백업을')) return;
+    if (_blockedByRebuild('공유 기록 저장을')) return;
     setState(() => _isBackingUpDb = true);
 
     File? staged;
@@ -863,14 +603,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
         return;
       }
       final fileName =
-          '${sharingRecords ? 'sharing_records' : 'backup_data'}_${DateTime.now().millisecondsSinceEpoch}.db';
+          'sharing_records_${DateTime.now().millisecondsSinceEpoch}.db';
       final targetFile = await DbExportLocation.stage(fileName);
       staged = targetFile;
 
-      if (sharingRecords) {
-        await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
+      final export = SettingsScreen.sharingRecordsExportOverride;
+      if (export != null) {
+        await export(targetFile.path);
       } else {
-        await LocalDbService.exportBackup(targetFile.path);
+        await (await CommunityStore.open()).exportDiagnostics(targetFile.path);
       }
 
       final saved = await DbExportLocation.publish(
@@ -1159,10 +900,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       await PreparedDbImports.applying(
         selectedPath,
-        () => LocalDbService.replaceFromBackupFiles(
-          [selectedPath],
-          ticket: restoreTicket,
-        ),
+        () => LocalDbService.replaceFromBackupFiles([
+          selectedPath,
+        ], ticket: restoreTicket),
       );
       if (mounted) {
         await context.read<ReportProvider>().refreshAll();
@@ -1186,114 +926,72 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  // ── 모드 변경 ─────────────────────────────────────────────────
-  // Standalone → Client: 현재 모바일 DB 자동 백업 후 reset.
-  // Client → Standalone: reset settings only; no database handoff (D178).
+  Future<void> _openBugReport() async {
+    final device = await _deviceInfo;
+    if (!mounted) return;
+    Uri bugReport({String? symptom}) => SupportLinks.bugReport(
+      appVersion: _appVersion,
+      buildNumber: _appBuildNumber,
+      modeLabel: '',
+      platformLabel: device.platform,
+      osLabel: device.osLabel,
+      deviceModel: device.model,
+      symptom: symptom,
+    );
 
-  /// Documents/mysafetyreport (없으면 Download/mysafetyreport) 디렉토리 보장.
-
-  Future<void> _confirmModeReset() async {
-    if (_blockedByRebuild('모드를 전환')) return;
-    final p = context.read<ReportProvider>();
-    final isStandalone = p.appMode == AppMode.standalone;
-    if (isStandalone) {
-      // 모바일 일원화(2026-10-24): PC 버전 서비스 종료로 Client 전환을 열지 않는다(코드는 남겨 둔다).
-      showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식만 지원해요.');
+    final summary = RecentFailureBuffer.summary();
+    if (summary.isEmpty) {
+      await _openSupportLink(bugReport());
       return;
-    } else {
-      await p.resetConfig();
-      if (mounted) Navigator.of(context).popUntil((route) => route.isFirst);
     }
-  }
 
-  /// Standalone → Client: 현재 standalone DB 를 자동 백업 후 reset.
-  // 모바일 일원화(2026-10-24): 진입만 막고 코드는 이번에 지우지 않는다(사용자 결정).
-  // ignore: unused_element
-  Future<void> _confirmStandaloneToServer() async {
-    final confirmed = await showDialog<bool>(
+    final includeSummary = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('서버에 연결해 쓰기로 바꾸기'),
-        content: const Text(
-          '지금 이 휴대폰의 DB를 자동으로 백업한 뒤 서버에 연결해 쓰는 방식으로 바꿔요.\n'
-          '백업 위치: Documents/mysafetyreport/\n'
-          '저장하지 못하면 다른 위치를 고를 수 있어요.\n\n'
-          '계속할까요?',
+        title: const Text('오류 요약을 함께 보낼까요?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '최근 발생한 오류의 단계와 코드 요약이에요. 아이디·차량번호·신고 내용은 들어 있지 않아요. 확인한 뒤 제보 양식을 열어 주세요.',
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 180),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  summary,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ),
+            ),
+          ],
         ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('취소'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('요약 없이 열기'),
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('전환'),
+            child: const Text('요약 포함해서 열기'),
           ),
         ],
       ),
     );
-    if (confirmed != true || !mounted) return;
-
-    String? backupPath;
-    try {
-      final fileName =
-          'standalone_backup_${DateTime.now().millisecondsSinceEpoch}.db';
-      final target = await DbExportLocation.stage(fileName);
-      final srcPath = await LocalDbService.getDbPath();
-      if (File(srcPath).existsSync()) {
-        await LocalDbService.closeDb();
-        try {
-          await LocalDbService.exportBackup(target.path);
-          if (!mounted) return;
-          final saved = await DbExportLocation.publish(
-            target,
-            context: context,
-          );
-          if (saved == null) return;
-          backupPath = '${saved.location}/${saved.filename}';
-        } finally {
-          await PrivateFiles.remove(target);
-        }
-      }
-    } catch (e) {
-      // 백업 실패해도 모드 전환 자체는 진행 (사용자가 명시 요청)
-      if (mounted) {
-        showSrSnack(
-          context,
-          '백업하지 못했어요 (모드 전환은 계속해요): $e',
-          kind: SrSnackKind.error,
-        );
-      }
-    }
-
-    if (!mounted) return;
-    await context.read<ReportProvider>().resetConfig();
-    if (mounted) {
-      if (backupPath != null) {
-        showSrSnack(
-          context,
-          '백업을 마쳤어요: $backupPath',
-          kind: SrSnackKind.success,
-          duration: const Duration(seconds: 4),
-        );
-      }
-      Navigator.of(context).popUntil((route) => route.isFirst);
-    }
-  }
-
-  Future<void> _openBugReport() async {
-    final device = await _deviceInfo;
-    if (!mounted) return;
-    await _openSupportLink(
-      SupportLinks.bugReport(
-        appVersion: _appVersion,
-        buildNumber: _appBuildNumber,
-        modeLabel: '',
-        platformLabel: device.platform,
-        osLabel: device.osLabel,
-        deviceModel: device.model,
-      ),
-    );
+    if (!mounted || includeSummary == null) return;
+    await _openSupportLink(bugReport(symptom: includeSummary ? summary : null));
   }
 
   /// 도움·문의 카드 링크(버그 제보·기능 요청·사용 가이드). 양쪽 모드 공통.
@@ -1324,7 +1022,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok != true || !mounted) return;
-    await _backupDb(sharingRecords: true);
+    await _saveSharingRecords();
   }
 
   Future<void> _openOfficialSource() async {
@@ -1343,22 +1041,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// 기준색을 카드 표면 위 AA 글자색으로.
-  Color _fg(BuildContext context, Color base) {
-    final theme = Theme.of(context);
-    return StatusTone.of(
-      base,
-      brightness: theme.brightness,
-      surface: theme.colorScheme.surface,
-    ).foreground;
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final provider = context.watch<ReportProvider>();
-    final isStandalone = provider.appMode == AppMode.standalone;
     final mutedColor = cs.onSurfaceVariant;
 
     return Scaffold(
@@ -1374,49 +1061,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: ValueKey('settings-section-connection'),
               title: '연결·계정',
             ),
-            // 연결 방식 카드는 연결해 쓰는 사용자(옛 방식)에게만 보인다. 이 휴대폰에서 직접 쓰는 화면에는 없다.
-            if (!isStandalone) ...[
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.dns_rounded, color: cs.primary),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              '연결해서 쓰는 중',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                            Text(
-                              provider.baseUrl.isEmpty
-                                  ? '미설정'
-                                  : provider.baseUrl,
-                              style: TextStyle(fontSize: 12, color: mutedColor),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      TextButton(
-                        onPressed: _confirmModeReset,
-                        child: const Text('변경'),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-            ],
             // ── 도움·문의 카드 ─────────────────────────────
             // 버그 제보 위치를 사용자가 자주 찾지 못해(2026-09-24 제보) 설정 맨 위(연결 방식 카드 바로 아래)에 둔다.
             // 버그 제보는 이 카드 한 곳에만 있다(SQ-U17: 앱 정보 카드의 중복 버튼 제거).
@@ -1447,393 +1091,80 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 }
               },
             ),
-            // ── 스탠드어론: 계정 카드 ──────────────────────
-            if (isStandalone) ...[
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.account_circle_outlined,
-                            color: cs.primary,
-                          ),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              '안전신문고 계정',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: cs.primary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      _InfoRow(
-                        label: '아이디',
-                        value: provider.standaloneUsername,
-                      ),
-                      _InfoRow(
-                        label: '휴대폰번호',
-                        value: provider.standalonePhoneNumber.isEmpty
-                            ? '미설정'
-                            : provider.standalonePhoneNumber,
-                      ),
-                      if (!provider.isStandaloneDemo) ...[
-                        const SizedBox(height: 6),
-                        const AuthStatusLine(),
-                      ],
-                      const SizedBox(height: 16),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.refresh, size: 18),
-                          label: const Text('재로그인 / 휴대폰번호 갱신'),
-                          onPressed: _showReloginDialog,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              // 합성 자료만 쓰는 Demo 에는 커뮤니티 계정 연결이 필요 없다.
-              if (!provider.isStandaloneDemo) ...[
-                const SizedBox(height: 16),
-                // 게이트·계정 클라이언트를 넘겨야 공유 동의(상태·철회)·업로드 연결 전환 섹션이 보인다.
-                Builder(
-                  builder: (context) {
-                    CommunityGate? gate;
-                    try {
-                      gate = Provider.of<CommunityGate>(context, listen: false);
-                    } catch (_) {}
-                    return Column(
+            // ── 안전신문고 계정 카드 ──────────────────────
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
                       children: [
-                        SharingReconfirmationCard(openOfficialLogin: _showReloginDialog),
-                        CommunityAccountCard(
-                          gate: gate,
-                          accountClient: gate?.accountClient,
+                        Icon(Icons.account_circle_outlined, color: cs.primary),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            '안전신문고 계정',
+                            style: TextStyle(
+                              fontSize: 16,
+                              fontWeight: FontWeight.bold,
+                              color: cs.primary,
+                            ),
+                          ),
                         ),
-                        const AttestationIssueNotice(),
                       ],
-                    );
-                  },
-                ),
-              ],
-            ],
-            // ── 서버 모드 전용 섹션 시작 ──────────────────────
-            if (!isStandalone) ...[
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 16,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.cloud_outlined, color: cs.primary),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _serverVersionLoading
-                            ? Text(
-                                '연결 정보 확인 중...',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: mutedColor,
-                                ),
-                              )
-                            : _serverVersion == null
-                            ? Text(
-                                '연결 정보를 확인하지 못했어요.',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: mutedColor,
-                                ),
-                              )
-                            : Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    '연결 정보',
-                                    style: const TextStyle(
-                                      fontSize: 14,
-                                      fontWeight: FontWeight.bold,
-                                    ),
-                                  ),
-                                  if (_serverVersionStatus != null)
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 2),
-                                      child: Text(
-                                        _serverVersionStatus == 'up_to_date'
-                                            ? '연결 정보를 확인했어요.'
-                                            : _serverVersionStatus == 'outdated'
-                                            ? '앱을 최신 버전으로 업데이트해 주세요.'
-                                            : '연결 정보를 확인하지 못했어요.',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color:
-                                              _serverVersionStatus ==
-                                                  'up_to_date'
-                                              ? _fg(context, serverAcceptColor)
-                                              : _serverVersionStatus ==
-                                                    'outdated'
-                                              ? _fg(
-                                                  context,
-                                                  serverPartialAcceptColor,
-                                                )
-                                              : mutedColor,
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                      ),
-                      if (_serverVersionLoading)
-                        const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      else
-                        IconButton(
-                          icon: const Icon(Icons.refresh, size: 20),
-                          visualDensity: VisualDensity.compact,
-                          onPressed: _loadServerVersion,
-                          tooltip: '새로고침',
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-              // ── 서버 연결 카드 ─────────────────────────────
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.dns_rounded, color: cs.primary),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              '서버 연결',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: cs.primary,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '내 서버 주소를 입력해 주세요.',
-                        style: TextStyle(color: mutedColor, fontSize: 13),
-                      ),
-                      const SizedBox(height: 16),
-                      TextField(
-                        controller: _urlController,
-                        decoration: InputDecoration(
-                          labelText: '서버 URL',
-                          hintText: 'https://example.com',
-                          border: const OutlineInputBorder(),
-                          prefixIcon: const Icon(Icons.link),
-                          suffixIcon: IconButton(
-                            icon: const Icon(Icons.clear, size: 18),
-                            tooltip: '서버 URL 지우기',
-                            onPressed: () => _urlController.clear(),
-                          ),
-                        ),
-                        keyboardType: TextInputType.url,
-                        autocorrect: false,
-                      ),
-                      const SizedBox(height: 14),
-                      TextField(
-                        controller: _apiController,
-                        decoration: InputDecoration(
-                          labelText: 'API Key',
-                          hintText: 'sk-...',
-                          border: const OutlineInputBorder(),
-                          prefixIcon: const Icon(Icons.vpn_key),
-                          suffixIcon: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              IconButton(
-                                icon: Icon(
-                                  _obscureKey
-                                      ? Icons.visibility_off
-                                      : Icons.visibility,
-                                  size: 20,
-                                ),
-                                tooltip: _obscureKey ? 'API 키 보기' : 'API 키 숨기기',
-                                onPressed: () =>
-                                    setState(() => _obscureKey = !_obscureKey),
-                              ),
-                              IconButton(
-                                icon: const Icon(Icons.copy, size: 18),
-                                tooltip: '복사',
-                                onPressed: () {
-                                  Clipboard.setData(
-                                    ClipboardData(text: _apiController.text),
-                                  );
-                                  showSrSnack(context, 'API 키를 복사했어요.');
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                        obscureText: _obscureKey,
-                        autocorrect: false,
-                      ),
-                      const SizedBox(height: 16),
-                      // 연결 테스트 결과
-                      if (_testResult != null) _buildTestResult(_testResult!),
-                      if (_testResult != null) const SizedBox(height: 12),
-                      // 버튼 행
-                      Row(
-                        children: [
-                          Expanded(
-                            child: OutlinedButton.icon(
-                              icon: _testing
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                      ),
-                                    )
-                                  : const Icon(Icons.wifi_find, size: 18),
-                              label: Text(_testing ? '테스트 중...' : '연결 테스트'),
-                              onPressed: _testing || _saving
-                                  ? null
-                                  : _testConnection,
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: FilledButton.icon(
-                              icon: const Icon(Icons.save, size: 18),
-                              label: const Text('저장'),
-                              onPressed: _testing || _saving ? null : _save,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // ── 서버의 커뮤니티 계정(서버가 세션 주인, 폰은 토큰을 받지 않음) ──
-              if (provider.communityAccountSupported) ...[
-                // 휴대폰과 서버의 카카오 계정이 다르면 게이트가 앱을 잠근다(CLIENT-RULES 7절 — 예전 안내 카드를 대신함).
-                CommunityServerAccountCard(
-                  baseUrl: provider.baseUrl,
-                  apiKey: provider.apiKey,
-                ),
-              ],
-            ], // if (!isStandalone) 서버 연결
-            if (!isStandalone) ...[
-              const SizedBox(height: 16),
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(
-                            Icons.wifi_tethering,
-                            color: _wsRunning
-                                ? _fg(context, serverAcceptColor)
-                                : mutedColor,
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              '백그라운드 서버 연결',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: cs.primary,
-                              ),
-                            ),
-                          ),
-                          StatusBadge(
-                            label: _wsRunning ? '● 실행 중' : '○ 중지됨',
-                            color: _wsRunning
-                                ? serverAcceptColor
-                                : serverRejectColor,
-                            fontSize: 12,
-                          ),
-                        ],
-                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _InfoRow(label: '아이디', value: provider.standaloneUsername),
+                    _InfoRow(
+                      label: '휴대폰번호',
+                      value: provider.standalonePhoneNumber.isEmpty
+                          ? '미설정'
+                          : provider.standalonePhoneNumber,
+                    ),
+                    if (!provider.isStandaloneDemo) ...[
                       const SizedBox(height: 6),
-                      Text(
-                        '앱을 닫아도 서버의 동기화 시작·완료 소식을 바로 알림으로 받아요.\n상단 상태바에 알림이 계속 표시돼요.',
-                        style: TextStyle(
-                          color: mutedColor,
-                          fontSize: 12,
-                          height: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      SizedBox(
-                        width: double.infinity,
-                        child: _wsToggling
-                            ? const Center(
-                                child: Padding(
-                                  padding: EdgeInsets.all(8),
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                  ),
-                                ),
-                              )
-                            : OutlinedButton.icon(
-                                icon: Icon(
-                                  _wsRunning
-                                      ? Icons.stop_circle_outlined
-                                      : Icons.play_circle_outline,
-                                  size: 18,
-                                ),
-                                label: Text(_wsRunning ? '서비스 중지' : '서비스 시작'),
-                                style: OutlinedButton.styleFrom(
-                                  foregroundColor: _fg(
-                                    context,
-                                    _wsRunning
-                                        ? serverRejectColor
-                                        : serverAcceptColor,
-                                  ),
-                                  side: BorderSide(
-                                    color: _fg(
-                                      context,
-                                      _wsRunning
-                                          ? serverRejectColor
-                                          : serverAcceptColor,
-                                    ),
-                                  ),
-                                ),
-                                onPressed: _toggleWsService,
-                              ),
-                      ),
+                      const AuthStatusLine(),
                     ],
-                  ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.refresh, size: 18),
+                        label: const Text('재로그인 / 휴대폰번호 갱신'),
+                        onPressed: _showReloginDialog,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-            ], // if (!isStandalone) WS service
+            ),
+            // 합성 자료만 쓰는 Demo 에는 커뮤니티 계정 연결이 필요 없다.
+            if (!provider.isStandaloneDemo) ...[
+              const SizedBox(height: 16),
+              // 게이트·계정 클라이언트를 넘겨야 공유 동의(상태·철회)·업로드 연결 전환 섹션이 보인다.
+              Builder(
+                builder: (context) {
+                  CommunityGate? gate;
+                  try {
+                    gate = Provider.of<CommunityGate>(context, listen: false);
+                  } catch (_) {}
+                  return Column(
+                    children: [
+                      SharingReconfirmationCard(
+                        openOfficialLogin: _showReloginDialog,
+                      ),
+                      CommunityAccountCard(
+                        gate: gate,
+                        accountClient: gate?.accountClient,
+                      ),
+                      const AttestationIssueNotice(),
+                    ],
+                  );
+                },
+              ),
+            ],
             const SizedBox(height: 24),
             const _SettingsSectionHeader(
               key: ValueKey('settings-section-data'),
@@ -1891,8 +1222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           key: const ValueKey('settings-server-restore'),
                           icon: const Icon(Icons.cloud_download, size: 18),
                           label: const Text('서버 백업에서 복원'),
-                          onPressed:
-                              !_isRestoringDb && !_isBackingUpDb
+                          onPressed: !_isRestoringDb && !_isBackingUpDb
                               ? () async {
                                   await runExistingPhoneRestore(
                                     context,
@@ -1900,7 +1230,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                   );
                                   // F7: 덮어쓰기 직후 「직전 DB 로 되돌리기」 버튼이
                                   // 바로 보이도록 사본 목록을 다시 읽는다.
-                                  if (mounted) await _loadPreviousImportBackup();
+                                  if (mounted) {
+                                    await _loadPreviousImportBackup();
+                                  }
                                 }
                               : null,
                         ),
@@ -1912,72 +1244,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       width: double.infinity,
                       child: FilledButton.tonalIcon(
                         icon: const Icon(Icons.folder_open, size: 18),
-                        label: Text(
-                          provider.appMode == AppMode.standalone
-                              ? '파일 관리 (내보낸 파일 · Excel)'
-                              : '파일 관리 (서버 파일)',
-                        ),
+                        label: const Text('파일 관리 (내보낸 파일 · Excel)'),
                         onPressed: () => AppRoutes.openFiles(context),
                       ),
                     ),
-                    // 원본 응답 폴더(Standalone만, 명세 4절): 기존 파일 탐색기를
-                    // `mysafetyreport/raw_details` 에서 연다. Client 는 서버 웹의
-                    // 파일 탐색기를 쓴다.
-                    if (provider.appMode == AppMode.standalone) ...[
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.data_object, size: 18),
-                          label: const Text('원본 응답 폴더'),
-                          onPressed: () => AppRoutes.openRawDetails(context),
-                        ),
+                    // 원본 응답 폴더(명세 4절): 기존 파일 탐색기를
+                    // `mysafetyreport/raw_details` 에서 연다.
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.data_object, size: 18),
+                        label: const Text('원본 응답 폴더'),
+                        onPressed: () => AppRoutes.openRawDetails(context),
                       ),
-                    ],
+                    ),
+                    const SizedBox(height: 14),
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.save_alt, size: 18),
+                        label: const Text('공유 기록 저장'),
+                        onPressed: _isBackingUpDb
+                            ? null
+                            : _confirmSaveSharingRecords,
+                      ),
+                    ),
+                    const Text(
+                      '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요. DB 복원에는 쓰지 않아요.',
+                      style: TextStyle(fontSize: 12, height: 1.5),
+                    ),
                     const SizedBox(height: 14),
                     Text(
-                      '이 휴대폰의 데이터를 파일로 백업해요.\n${DbExportLocation.backupLocationHint}',
+                      '예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.',
                       style: TextStyle(
                         fontSize: 12,
                         color: mutedColor,
                         height: 1.5,
                       ),
                     ),
-                    const SizedBox(height: 14),
-                    SizedBox(
-                      width: double.infinity,
-                      child: _isBackingUpDb
-                          ? const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(8),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            )
-                          : OutlinedButton.icon(
-                              icon: const Icon(Icons.download, size: 18),
-                              label: const Text('DB 백업 (다운로드)'),
-                              onPressed: _backupDb,
-                            ),
-                    ),
-                    if (provider.appMode == AppMode.standalone) ...[
-                      const SizedBox(height: 8),
-                      SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton.icon(
-                          icon: const Icon(Icons.save_alt, size: 18),
-                          label: const Text('공유 기록 저장'),
-                          onPressed: _isBackingUpDb
-                              ? null
-                              : _confirmSaveSharingRecords,
-                        ),
-                      ),
-                      const Text(
-                        '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요. DB 복원에는 쓰지 않아요.',
-                        style: TextStyle(fontSize: 12, height: 1.5),
-                      ),
-                    ],
                     const SizedBox(height: 8),
                     SizedBox(
                       width: double.infinity,
@@ -1996,10 +1301,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                               onPressed: _restoreDb,
                             ),
                     ),
-                    if (context.watch<ReportProvider>().appMode ==
-                            AppMode.standalone &&
-                        _previousImportBackup != null &&
-                        !_isRestoringDb) ...[
+                    if (_previousImportBackup != null && !_isRestoringDb) ...[
                       const SizedBox(height: 8),
                       SizedBox(
                         width: double.infinity,
@@ -2014,84 +1316,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ),
               ),
             ),
-            if (!isStandalone) ...[
-              const SizedBox(height: 16),
-              // ── 크롤링 자동 저장 카드 ──────────────────────
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Icon(Icons.save_outlined, color: cs.primary),
-                          const SizedBox(width: 8),
-                          Flexible(
-                            child: Text(
-                              '동기화 후 자동 저장',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.bold,
-                                color: cs.primary,
-                              ),
-                            ),
-                          ),
-                          if (_filterLoading) ...[
-                            const SizedBox(width: 8),
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                          ],
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        '동기화가 끝나면 자동으로 내보내요.',
-                        style: TextStyle(color: mutedColor, fontSize: 12),
-                      ),
-                      const SizedBox(height: 12),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          '엑셀 자동 저장',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        subtitle: const Text(
-                          '동기화가 끝나면 서버에 Excel 파일을 자동으로 만들어요.',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        value: _autoExportExcel,
-                        onChanged: _filterLoading
-                            ? null
-                            : (v) {
-                                _toggleFilter('auto_export_excel', v);
-                              },
-                      ),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        title: const Text(
-                          '구글 스프레드시트 자동 업로드',
-                          style: TextStyle(fontSize: 14),
-                        ),
-                        subtitle: const Text(
-                          '동기화가 끝나면 구글 시트에 자동으로 올려요.',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                        value: _autoExportSheet,
-                        onChanged: _filterLoading
-                            ? null
-                            : (v) {
-                                _toggleFilter('auto_export_sheet', v);
-                              },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
             const SizedBox(height: 24),
             const _SettingsSectionHeader(
               key: ValueKey('settings-section-display'),
@@ -2202,9 +1426,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      isStandalone
-                          ? '신고 목록·대시보드·통계에 함께 적용돼요. 바꾸면 데이터가 바로 갱신돼요.'
-                          : '신고 목록·대시보드·통계에 함께 적용되고 서버 설정과도 맞춰져요. 바꾸면 데이터가 바로 갱신돼요.',
+                      '신고 목록·대시보드·통계에 함께 적용돼요. 바꾸면 데이터가 바로 갱신돼요.',
                       style: TextStyle(color: mutedColor, fontSize: 12),
                     ),
                     const SizedBox(height: 12),
@@ -2424,48 +1646,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   }
-
-  Widget _buildTestResult(_TestResult result) {
-    final (tone, icon) = switch (result.type) {
-      _ResultType.success => (context.tone(SrTone.success), Icons.check_circle),
-      _ResultType.warn => (context.tone(SrTone.warning), Icons.warning),
-      _ResultType.error => (context.tone(SrTone.danger), Icons.error),
-    };
-    final fg = tone.foreground;
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: tone.background,
-        borderRadius: BorderRadius.circular(SrRadius.md),
-        border: Border.all(color: tone.border),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: fg, size: 20),
-          const SizedBox(width: 8),
-          Expanded(
-            child: SelectableText(
-              result.message,
-              style: TextStyle(color: fg, fontSize: 12, height: 1.5),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
 }
-
-class _TestResult {
-  final _ResultType type;
-  final String message;
-  const _TestResult.success(this.message) : type = _ResultType.success;
-  const _TestResult.warn(this.message) : type = _ResultType.warn;
-  const _TestResult.error(this.message) : type = _ResultType.error;
-}
-
-enum _ResultType { success, warn, error }
 
 class _InfoRow extends StatelessWidget {
   final String label;
@@ -2565,12 +1746,12 @@ class _SupportCard extends StatelessWidget {
             ),
             const SizedBox(height: 8),
             Text(
-              '앱이 이상하게 동작하면 알려 주세요. 앱 버전과 기기 정보가 미리 적힌 제보 양식이 열려요.',
+              '앱이 이상하게 동작하면 알려 주세요. 앱 버전, 기기 정보와 최근 오류 요약이 미리 적힌 제보 양식이 열려요.',
               style: TextStyle(fontSize: 13, height: 1.45, color: cs.onSurface),
             ),
             const SizedBox(height: 4),
             Text(
-              'GitHub 계정이 필요하고, 제보는 공개됩니다. 아이디·API 키·차량번호 같은 개인정보는 적지 마세요.',
+              'GitHub 계정이 필요하고, 제보는 공개됩니다. 아이디·차량번호 같은 개인정보는 적지 마세요.',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.45,

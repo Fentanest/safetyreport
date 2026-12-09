@@ -7,7 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/dashboard_screen.dart';
@@ -55,14 +57,27 @@ class _StatsProvider extends ReportProvider {
   Future<void> fetchWatchlistNumbers() async {}
 }
 
-/// Client 신고내역: 서버 페이지가 비어 있는 목록.
+/// 신고내역: 이 기기 페이지가 비어 있는 목록.
 class _ClientProvider extends ReportProvider {
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: <Report>[], total: 0);
 
   @override

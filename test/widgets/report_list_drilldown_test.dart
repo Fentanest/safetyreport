@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/report_list_screen.dart';
 import 'package:safetyreport/screens/statistics_screen.dart';
@@ -42,12 +44,10 @@ Report _report(String number, {String manager = '담당자 가'}) => Report(
   category: 'traffic',
 );
 
-/// Client 모드: 서버 페이지가 전체 1,234건 중 한 페이지만 돌려준다.
+/// 이 기기 페이지 조회가 전체 1,234건 중 한 페이지만 돌려준다.
 class _ClientProvider extends ReportProvider {
-  // This fixture deliberately models the pre-search server contract.
   @override
-  Future<bool> supportsServerSearch({bool Function()? isCancelled}) async =>
-      false;
+  AppMode get appMode => AppMode.standalone;
 
   final List<Report> traffic = [
     _report('SPP-2608-0000001'),
@@ -62,17 +62,36 @@ class _ClientProvider extends ReportProvider {
   int categoryLoads = 0;
 
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
-  }) async => (
-    reports: category == 'traffic'
-        ? traffic.skip(offset).take(limit).toList()
-        : <Report>[],
-    total: category == 'traffic' ? 1234 : 0,
-  );
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
+  }) async {
+    final rows = scope == 'duplicates'
+        ? duplicates
+              .where((r) => filter.isEmpty || matchesFilter(r, filter: filter))
+              .toList()
+        : category == 'traffic'
+        ? traffic
+              .where((r) => filter.isEmpty || matchesFilter(r, filter: filter))
+              .toList()
+        : <Report>[];
+    return (
+      reports: rows.skip(page * pageSize).take(pageSize).toList(),
+      total: rows.length,
+    );
+  }
 
   @override
   Future<void> fetchCategoryReports(String category) async {
@@ -209,16 +228,7 @@ void main() {
     });
   });
 
-  group('SQ-U01 Client', () {
-    testWidgets('필터 없음 → 서버 페이지의 전체 건수', (tester) async {
-      final p = _ClientProvider();
-      addTearDown(p.dispose);
-      await _pumpApp(tester, p, const ReportListScreen());
-      await tester.pump();
-      await tester.pump();
-      expect(_inAppBar(find.text('1,234건')), findsOneWidget);
-    });
-
+  group('SQ-U01 페이지', () {
     testWidgets('2026-10-11 5분류: 6탭이 순서대로 있고 안전신고·생활불편 탭은 그 분류 목록을 연다', (
       tester,
     ) async {
@@ -259,17 +269,21 @@ void main() {
     });
 
     testWidgets('중복차량 탭: 배지·선택·일괄 선택이 그 탭의 목록을 쓴다', (tester) async {
+      SharedPreferences.setMockInitialValues({});
       final p = _ClientProvider();
       addTearDown(p.dispose);
       // 2026-10-11 5분류: 중복차량 탭이 3번째(0=교통·1=주정차·2=안전신고·3=생활불편·4=기타)에서 5번째로 밀렸다.
       await _pumpApp(tester, p, const ReportListScreen(initialTabIndex: 5));
-      await tester.pump();
-      await tester.pump();
-      expect(_inAppBar(find.text('2건')), findsOneWidget);
+      await pumpUntil(
+        tester,
+        () => _inAppBar(find.text('2개 차량')).evaluate().isNotEmpty,
+        reason: 'duplicate tab total loaded',
+      );
+      expect(_inAppBar(find.text('2개 차량')), findsOneWidget);
 
       await tester.longPress(find.text('테스트 신고 SPP-2608-0000101'));
-      await tester.pump();
-      expect(_inAppBar(find.text('1개 선택됨')), findsOneWidget);
+      await tester.pumpAndSettle();
+      expect(find.text('1개 선택됨'), findsOneWidget);
       // 예전에는 분류 목록에서 찾아 빈 목록을 넘겼다.
       expect(
         tester
@@ -278,9 +292,9 @@ void main() {
             .map((r) => r.reportNumber),
         ['SPP-2608-0000101'],
       );
-      await tester.tap(find.text('일괄 선택'));
-      await tester.pump();
-      expect(_inAppBar(find.text('2개 선택됨')), findsOneWidget);
+      await tester.tap(find.text('현재 페이지 일괄 선택'));
+      await tester.pumpAndSettle();
+      expect(find.text('2개 선택됨'), findsOneWidget);
       expect(
         tester
             .widget<SelectionActionBar>(find.byType(SelectionActionBar))
@@ -289,17 +303,6 @@ void main() {
       );
     });
 
-    testWidgets('필터 있음 → 마지막 서버 페이지까지 검색해 정확한 배지를 표시한다', (tester) async {
-      final p = _ClientProvider();
-      addTearDown(p.dispose);
-      p.setFilter(const ReportFilter(manager: '담당자 가'));
-      await _pumpApp(tester, p, const ReportListScreen());
-      await tester.pump();
-      await tester.pump();
-      expect(_inAppBar(find.text('검색 2건')), findsOneWidget);
-      expect(find.textContaining('전체 2건'), findsOneWidget);
-      expect(find.text('테스트 신고 SPP-2608-0001234'), findsOneWidget);
-    });
   });
 
   group('SQ-U02 드릴다운은 앱 전체 필터를 바꾸지 않는다', () {

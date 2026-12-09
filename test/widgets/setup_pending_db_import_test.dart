@@ -16,7 +16,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart'
     show FlutterSecureStorage;
-import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -31,7 +30,6 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/kakao_owner.dart';
 import '../support/pump_until.dart';
-import '../support/selfhost_client_fixture.dart';
 import '../support/server_db_fixture.dart';
 
 late String _path;
@@ -157,7 +155,9 @@ void main() {
     databaseFactory = databaseFactoryFfi;
     // 앱 백업 원본은 따로 만든 개인 DB에서 내보낸다(시험 DB 폴더와 분리).
     SharedPreferences.setMockInitialValues({});
-    templateDir = await Directory.systemTemp.createTemp('setup-import-template-');
+    templateDir = await Directory.systemTemp.createTemp(
+      'setup-import-template-',
+    );
     await databaseFactory.setDatabasesPath(templateDir.path);
     final live = await LocalDbService.db;
     await stampOwner(live);
@@ -517,59 +517,6 @@ void main() {
       expect(await importedNames(tester), isEmpty, reason: '변환·복원 없음');
     },
   );
-
-  // SQ-B09: 서버 연결 확인 중 화면을 닫으면 응답 뒤 setState 하지 않는다.
-  testWidgets('SQ-B09 leaving the server setup during the connection check '
-      'does not call setState after dispose', (tester) async {
-    resetSelfhostFixture();
-    final release = Completer<void>();
-    await http.runWithClient(
-      () async {
-        final provider = _RecordingProvider(events);
-        addTearDown(provider.dispose);
-        await tester.pumpWidget(
-          ChangeNotifierProvider<ReportProvider>.value(
-            value: provider,
-            child: MaterialApp(
-              home: Builder(
-                builder: (context) => TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          const SetupScreen(initialMode: AppMode.server),
-                    ),
-                  ),
-                  child: const Text('open'),
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.tap(find.text('open'));
-        await tester.pumpAndSettle();
-        await tester.enterText(
-          find.widgetWithText(TextField, '서버 URL'),
-          'https://fixture.test',
-        );
-        await tester.enterText(
-          find.widgetWithText(TextField, 'API Key'),
-          'synthetic',
-        );
-        await tester.tap(find.text('연결 확인 후 시작하기'));
-        await tester.pump();
-        await tester.binding.handlePopRoute();
-        await settle(tester);
-        expect(find.byType(SetupScreen), findsNothing);
-        release.complete();
-        await settle(tester);
-        expect(tester.takeException(), isNull);
-      },
-      () => selfhostMockClient((request) async {
-        await release.future;
-        return http.Response('{}', 500);
-      }),
-    );
-  });
 
   testWidgets('Demo asks before dropping a pending backup import', (
     tester,

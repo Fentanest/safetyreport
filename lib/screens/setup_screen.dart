@@ -28,7 +28,6 @@ import '../widgets/local_owner_confirmation.dart';
 import '../services/pending_db_import_action.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/pending_standalone_credentials.dart';
-import '../services/server_connection_service.dart';
 import '../services/server_restore_client.dart';
 import '../services/server_restore_entry.dart';
 import '../services/server_restore_service.dart';
@@ -37,8 +36,6 @@ import '../services/standalone_auth_service.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/sr_snack_bar.dart';
 import '../theme/sr_tokens.dart';
-
-enum _Step { selectMode, serverConfig, standaloneConfig }
 
 class SetupScreen extends StatefulWidget {
   const SetupScreen({
@@ -108,8 +105,6 @@ class SetupScreen extends StatefulWidget {
 }
 
 class _SetupScreenState extends State<SetupScreen> {
-  late _Step _step;
-
   /// 주인 확인자: 위젯 인자, 없으면 제품 확인자.
   LocalOwnerIdentity get _ownerIdentity =>
       widget.localOwnerIdentity ?? DirectKakaoOwner.instance;
@@ -118,13 +113,7 @@ class _SetupScreenState extends State<SetupScreen> {
   void initState() {
     super.initState();
     _errorMessage = widget.initialNotice;
-    // 모바일 일원화(2026-10-24): 모드 선택 화면 없이 바로 안전신문고 로그인으로 시작한다.
-    // Client 서버 설정 단계는 코드만 남기고 진입하지 않는다(initialMode server 를 넘기는 호출부도 없앴다).
-    _step = switch (widget.initialMode) {
-      AppMode.server => _Step.serverConfig,
-      AppMode.standalone || null => _Step.standaloneConfig,
-    };
-    if (widget.accountRecovery && _step == _Step.standaloneConfig) {
+    if (widget.accountRecovery) {
       unawaited(_loadInterruptedOwnerChange());
     }
     final carried = widget.credentials;
@@ -164,8 +153,6 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  final _urlController = TextEditingController();
-  final _apiController = TextEditingController();
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   final _phoneController = TextEditingController();
@@ -174,8 +161,10 @@ class _SetupScreenState extends State<SetupScreen> {
 
   /// 첫 실행 빈 DB 복원 후보일 때 로그인 전에 받은 서버 nonce(메모리만).
   String? _restoreNonce;
+
   /// 같은 로그인에서 받은 id_token(메모리만, 복원 대화상자에 넘긴다).
   RestoreTokenHolder? _restoreIdToken;
+
   /// 주인 확인 결과가 빈 DB(새 기록)였는지. 빈 DB 복원 제안 조건이다.
   bool _ownerWasEmpty = false;
   String? _ownerMemberId;
@@ -195,7 +184,9 @@ class _SetupScreenState extends State<SetupScreen> {
   String? _interruptedError;
 
   Future<InterruptedOwnerChange?> _readInterruptedOwnerChange() async {
-    if (!widget.accountRecovery || SetupScreen.ownerCheckOverride != null) return null;
+    if (!widget.accountRecovery || SetupScreen.ownerCheckOverride != null) {
+      return null;
+    }
     return LocalOwnerChange.interruptedChange();
   }
 
@@ -224,7 +215,9 @@ class _SetupScreenState extends State<SetupScreen> {
       return;
     }
     final route = ModalRoute.of(context);
-    bool current() => mounted && identical(_interruptedOwnerChange, change) &&
+    bool current() =>
+        mounted &&
+        identical(_interruptedOwnerChange, change) &&
         route?.isActive != false;
     try {
       final result = await identity.verify(
@@ -254,11 +247,16 @@ class _SetupScreenState extends State<SetupScreen> {
       }
     } on OwnerChangeRejected catch (error) {
       if (!current()) return;
-      setState(() => _interruptedError = error.failure == OwnerChangeFailure.wrongAccount
-          ? '변경할 때 확인한 카카오 계정과 달라요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'
-          : error.toString());
+      setState(
+        () =>
+            _interruptedError = error.failure == OwnerChangeFailure.wrongAccount
+            ? '변경할 때 확인한 카카오 계정과 달라요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'
+            : error.toString(),
+      );
     } catch (_) {
-      if (current()) setState(() => _interruptedError = '연결 계정 변경을 마치지 못했어요. 다시 확인해 주세요.');
+      if (current()) {
+        setState(() => _interruptedError = '연결 계정 변경을 마치지 못했어요. 다시 확인해 주세요.');
+      }
     }
   }
 
@@ -295,29 +293,10 @@ class _SetupScreenState extends State<SetupScreen> {
     _restoreIdToken = null;
     _restoreNonce = null;
     DirectKakaoOwner.clearLastLoginIdToken();
-    _urlController.dispose();
-    _apiController.dispose();
     _usernameController.dispose();
     _passwordController.dispose();
     _phoneController.dispose();
     super.dispose();
-  }
-
-  void _goToStep(_Step step) {
-    setState(() {
-      _step = step;
-      _errorMessage = null;
-    });
-  }
-
-  void _selectMode(AppMode mode) {
-    if (widget.onModeSelected != null && mode == AppMode.server) {
-      widget.onModeSelected!(mode);
-    } else {
-      _goToStep(
-        mode == AppMode.server ? _Step.serverConfig : _Step.standaloneConfig,
-      );
-    }
   }
 
   Future<void> _enterDemo() async {
@@ -378,38 +357,6 @@ class _SetupScreenState extends State<SetupScreen> {
     if (navigator.canPop()) navigator.popUntil((route) => route.isFirst);
   }
 
-  Future<void> _connectServer() async {
-    final url = _urlController.text.trim();
-    final key = _apiController.text.trim();
-    if (url.isEmpty || key.isEmpty) {
-      setState(() => _errorMessage = '서버 URL과 API Key를 모두 입력해주세요.');
-      return;
-    }
-    setState(() {
-      _loading = true;
-      _errorMessage = null;
-    });
-    try {
-      final result = await ServerConnectionService.testConnection(
-        baseUrl: url,
-        apiKey: key,
-      );
-      if (!mounted) return;
-      if (!result.isOk) {
-        setState(() => _errorMessage = result.message ?? '서버에 연결하지 못했어요.');
-        return;
-      }
-      await context.read<ReportProvider>().setConfig(result.normalizedUrl, key);
-      // 루트의 설정 완료 흐름이 다음 화면을 선택한다. 권한 화면을 다시 쌓지 않는다.
-      _finishSetup();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _errorMessage = '서버에 연결하지 못했어요.\n$e');
-    } finally {
-      if (mounted) setState(() => _loading = false);
-    }
-  }
-
   Future<void> _loginStandalone() async {
     final username = _usernameController.text.trim();
     final password = _passwordController.text;
@@ -421,7 +368,8 @@ class _SetupScreenState extends State<SetupScreen> {
     }
     // 새 설치에서도 심사용 demo/demo 입력은 카카오 없이 판별한다.
     // 실제 로그인·DB 가져오기는 기존 게이트와 권한 안내를 통과한 뒤 실행한다.
-    if (username.isEmpty || password.isEmpty ||
+    if (username.isEmpty ||
+        password.isEmpty ||
         (phoneNumber.isEmpty && _interruptedOwnerChange == null)) {
       setState(() => _errorMessage = '아이디, 비밀번호, 휴대폰번호를 모두 입력해주세요.');
       return;
@@ -669,13 +617,15 @@ class _SetupScreenState extends State<SetupScreen> {
             return current() &&
                 generation == _officialLoginGeneration &&
                 (prefs.getInt('native_config_generation') ?? 0) == config &&
-                await readDatabase() == database && current();
+                await readDatabase() == database &&
+                current();
           }
 
           Future<bool> evaluateOwner() async {
             if (!await sameScope()) return false;
-            verdict = await (SetupScreen.ownerCheckOverride?.call(memberId) ??
-                LocalDbService.checkOwner(memberId));
+            verdict =
+                await (SetupScreen.ownerCheckOverride?.call(memberId) ??
+                    LocalDbService.checkOwner(memberId));
             return true;
           }
 
@@ -698,7 +648,8 @@ class _SetupScreenState extends State<SetupScreen> {
                         expectedDatabase: database,
                         checkScope: () {
                           if (!current() ||
-                              (prefs.getInt('native_config_generation') ?? 0) != config) {
+                              (prefs.getInt('native_config_generation') ?? 0) !=
+                                  config) {
                             throw StateError('owner_scope_changed');
                           }
                         },
@@ -889,9 +840,7 @@ class _SetupScreenState extends State<SetupScreen> {
         if (mounted) {
           showSrSnack(
             context,
-            outcome.restored == 0
-                ? '서버에 보관된 백업 신고가 없어요.'
-                : '서버 백업을 받아왔어요.',
+            outcome.restored == 0 ? '서버에 보관된 백업 신고가 없어요.' : '서버 백업을 받아왔어요.',
             kind: SrSnackKind.success,
           );
         }
@@ -1214,168 +1163,9 @@ class _SetupScreenState extends State<SetupScreen> {
             duration: const Duration(milliseconds: 220),
             transitionBuilder: (child, anim) =>
                 FadeTransition(opacity: anim, child: child),
-            child: switch (_step) {
-              _Step.selectMode => _buildModeSelect(),
-              _Step.serverConfig => _buildServerConfig(),
-              _Step.standaloneConfig => _buildStandaloneConfig(),
-            },
+            child: _buildStandaloneConfig(),
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _buildModeSelect() {
-    return SingleChildScrollView(
-      key: const ValueKey('selectMode'),
-      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 24),
-          // 서버 웹 로그인 화면과 같은 로고(2026-09-24). 라이트/다크 두 벌을 테마로 고른다.
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 300),
-              child: Image.asset(
-                Theme.of(context).brightness == Brightness.dark
-                    ? 'assets/branding/logo_lockup_dark.png'
-                    : 'assets/branding/logo_lockup_light.png',
-                semanticLabel: '나만의 안전신문고',
-                fit: BoxFit.contain,
-              ),
-            ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '연결 방식을 선택해주세요',
-            textAlign: TextAlign.center,
-            style: TextStyle(fontSize: 15, color: context.sr.textSecondary),
-          ),
-          const SizedBox(height: 40),
-          _ModeCard(
-            icon: Icons.dns_rounded,
-            color: Theme.of(context).colorScheme.primary,
-            title: '서버에 연결해 쓰기',
-            description: '내 서버와 연결해요.\n자동 동기화, 통계, 파일 관리를 쓸 수 있어요.',
-            onTap: () => _selectMode(AppMode.server),
-          ),
-          const SizedBox(height: 16),
-          _ModeCard(
-            icon: Icons.phone_android_rounded,
-            color: context.tone(SrTone.success).foreground,
-            title: '이 휴대폰에서 직접 쓰기',
-            description:
-                '안전신문고 계정으로 이 앱에서 직접 신고를 조회해요.\n서버 없이도 신고 현황을 볼 수 있어요.',
-            onTap: () => _selectMode(AppMode.standalone),
-          ),
-          const SizedBox(height: 16),
-          Center(
-            child: TextButton(
-              onPressed: _loading ? null : _enterDemo,
-              style: TextButton.styleFrom(
-                textStyle: const TextStyle(
-                  decoration: TextDecoration.underline,
-                ),
-              ),
-              child: const Text('Demo 보기'),
-            ),
-          ),
-          if (_loading) const Center(child: CircularProgressIndicator()),
-          if (_errorMessage != null)
-            Text(_errorMessage!, textAlign: TextAlign.center),
-          const SizedBox(height: 16),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildServerConfig() {
-    final cs = Theme.of(context).colorScheme;
-    return SingleChildScrollView(
-      key: const ValueKey('serverConfig'),
-      padding: const EdgeInsets.all(24),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              IconButton(
-                icon: Icon(Icons.arrow_back),
-                tooltip: '모드 선택으로 돌아가기',
-                onPressed: widget.accountRecovery
-                    ? null
-                    : () => _goToStep(_Step.selectMode),
-              ),
-              const SizedBox(width: 4),
-              Text(
-                '서버 연결 설정',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.bold,
-                  color: cs.primary,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 24),
-          Icon(
-            Icons.dns_rounded,
-            size: 52,
-            color: Theme.of(context).colorScheme.primary,
-          ),
-          const SizedBox(height: 16),
-          Text(
-            '서버 URL과 API Key를 입력해주세요.',
-            textAlign: TextAlign.center,
-            style: TextStyle(color: context.sr.textSecondary),
-          ),
-          const SizedBox(height: 28),
-          TextField(
-            controller: _urlController,
-            decoration: const InputDecoration(
-              labelText: '서버 URL',
-              hintText: 'https://',
-              border: OutlineInputBorder(),
-              prefixIcon: Icon(Icons.link),
-            ),
-            keyboardType: TextInputType.url,
-            autocorrect: false,
-            enabled: !_loading,
-          ),
-          const SizedBox(height: 16),
-          TextField(
-            controller: _apiController,
-            decoration: const InputDecoration(
-              labelText: 'API Key',
-              border: OutlineInputBorder(),
-              prefixIcon: Icon(Icons.vpn_key),
-            ),
-            obscureText: true,
-            autocorrect: false,
-            enabled: !_loading,
-          ),
-          _buildError(),
-          const SizedBox(height: 24),
-          FilledButton.icon(
-            icon: _loading
-                ? SizedBox(
-                    width: 18,
-                    height: 18,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Theme.of(context).colorScheme.onPrimary,
-                    ),
-                  )
-                : Icon(Icons.wifi_find, size: 18),
-            label: Text(_loading ? '연결 확인 중...' : '연결 확인 후 시작하기'),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-            ),
-            onPressed: _loading ? null : _connectServer,
-          ),
-        ],
       ),
     );
   }
@@ -1385,12 +1175,17 @@ class _SetupScreenState extends State<SetupScreen> {
     children: [
       const Text('연결 계정 변경이 중단됐어요. 신고와 메모는 이 휴대폰에 남아 있어요.'),
       const SizedBox(height: 8),
-      Text(_interruptedOfficialReady
-          ? '변경을 마치려면 연결할 카카오 계정을 확인해 주세요.'
-          : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 연결할 카카오 계정을 확인해 주세요.'),
+      Text(
+        _interruptedOfficialReady
+            ? '변경을 마치려면 연결할 카카오 계정을 확인해 주세요.'
+            : '이 휴대폰 자료에 쓰던 안전신문고 아이디로 로그인한 뒤 연결할 카카오 계정을 확인해 주세요.',
+      ),
       if (_interruptedError case final message?) ...[
         const SizedBox(height: 8),
-        Text(message, style: TextStyle(color: Theme.of(context).colorScheme.error)),
+        Text(
+          message,
+          style: TextStyle(color: Theme.of(context).colorScheme.error),
+        ),
       ],
       if (_interruptedOfficialReady) ...[
         const SizedBox(height: 12),
@@ -1700,87 +1495,6 @@ class _SetupScreenState extends State<SetupScreen> {
               CommunityAuthService.instance.startLogin(switchAccount: true),
         ),
       ],
-    );
-  }
-}
-
-class _ModeCard extends StatelessWidget {
-  final IconData icon;
-  final Color color;
-  final String title;
-  final String description;
-  final VoidCallback onTap;
-
-  const _ModeCard({
-    required this.icon,
-    required this.color,
-    required this.title,
-    required this.description,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(SrRadius.xl),
-        child: Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            border: Border.all(color: color.withValues(alpha: 0.3)),
-            borderRadius: BorderRadius.circular(SrRadius.xl),
-            color: color.withValues(alpha: 0.04),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  color: color.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(SrRadius.lg),
-                ),
-                child: Icon(icon, color: color, size: 28),
-              ),
-              const SizedBox(width: 16),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
-                              color: color,
-                            ),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      description,
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: context.sr.textSecondary,
-                        height: 1.4,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              Icon(Icons.chevron_right, color: color.withValues(alpha: 0.5)),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

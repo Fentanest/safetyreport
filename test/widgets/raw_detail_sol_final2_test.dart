@@ -13,9 +13,6 @@ class _FakeSource implements RawDetailSource {
   _FakeSource({this.loadBehavior});
 
   @override
-  bool get isStandalone => true;
-
-  @override
   Future<RawDetailData> load(String reportId) {
     final behavior = loadBehavior;
     if (behavior != null) return behavior(reportId);
@@ -124,10 +121,9 @@ void main() {
     }
     await cleanupRawShareTempFile('90000001');
     expect(
-      dir
-          .listSync()
-          .whereType<Directory>()
-          .where((e) => e.path.contains('raw_share_90000001_')),
+      dir.listSync().whereType<Directory>().where(
+        (e) => e.path.contains('raw_share_90000001_'),
+      ),
       isEmpty,
     );
   });

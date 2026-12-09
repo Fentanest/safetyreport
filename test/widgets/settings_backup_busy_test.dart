@@ -1,7 +1,9 @@
-import '../support/pump_until.dart';
-// Reviewer(sol) gatedb-3995fa40 P3: a connection left open by another engine makes the personal backup
-// refuse with DatabaseStorageBusy. The settings screen must keep that plain reason ("지금은 자료를 사용 중이라 이 작업을 할 수 없어요.")
-// instead of the generic file-save failure.
+// Reviewer(sol) gatedb-3995fa40 P3: a connection left open by another engine makes a
+// file operation refuse with DatabaseStorageBusy. The settings screen must keep that plain
+// reason ("지금은 자료를 사용 중이라 이 작업을 할 수 없어요.") instead of the generic file-save failure.
+//
+// #156 3-a removed the personal DB backup button. The remaining user-reachable file export
+// is 공유 기록 저장, so this test guards the same UI mapping on that path.
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,13 +13,10 @@ import 'package:package_info_plus/package_info_plus.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/screens/settings_screen.dart';
-import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/sqlite_connection.dart';
-import '../community/fake_account.dart';
+import 'package:safetyreport/services/file_storage.dart' show DatabaseStorageBusy;
 
 class Paths extends PathProviderPlatform {
   Paths(this.path);
@@ -41,30 +40,13 @@ class P extends ReportProvider {
 
 void main() {
   testWidgets(
-    'backup UI preserves a DB Busy reason instead of a generic save failure',
+    'sharing-record export preserves a DB Busy reason instead of a generic save failure',
     (t) async {
       late Directory root;
-      late Database orphan;
       final paths = PathProviderPlatform.instance;
-      final lines = <String>[];
-      final originalPrint = debugPrint;
-      debugPrint = (String? s, {int? wrapWidth}) {
-        if (s != null) lines.add(s);
-      };
       await t.runAsync(() async {
         root = await Directory.systemTemp.createTemp('gatedb3995-ui-');
-        sqfliteFfiInit();
-        databaseFactory = databaseFactoryFfi;
-        await databaseFactory.setDatabasesPath(root.path);
         SharedPreferences.setMockInitialValues({});
-        setUpSecureStorage();
-        await LocalDbService.setMeta(
-          LocalDbService.kakaoMemberMetaKey,
-          '910001',
-        );
-        final path = await LocalDbService.getDbPath();
-        await LocalDbService.closeDb();
-        orphan = await openAppDatabase(path, singleInstance: false);
       });
       PathProviderPlatform.instance = Paths(root.path);
       PackageInfo.setMockInitialValues(
@@ -79,6 +61,9 @@ void main() {
         perm,
         (_) async => false,
       );
+      SettingsScreen.sharingRecordsExportOverride = (_) async {
+        throw const DatabaseStorageBusy();
+      };
       final provider = P();
       t.view.physicalSize = const Size(1000, 6000);
       t.view.devicePixelRatio = 1;
@@ -95,21 +80,18 @@ void main() {
           );
           await t.pump(const Duration(milliseconds: 20));
         }
-        final button = find.text('DB 백업 (다운로드)');
+        final button = find.text('공유 기록 저장');
         await t.ensureVisible(button);
         await t.tap(button);
-        await t.pump();
-        await pumpUntil(
-          t,
-          () => lines.any((s) => s.contains('step=personalBackup')),
-          reason: 'backup service completed',
+        await t.pumpAndSettle();
+        await t.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.text('저장'),
+          ),
         );
-        expect(
-          lines.any((s) => s.contains('step=personalBackup')),
-          isTrue,
-          reason: 'the real backup service was reached',
-        );
-        await t.pump();
+        await t.pumpAndSettle();
+
         expect(
           find.text('파일을 저장하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
           findsNothing,
@@ -121,14 +103,12 @@ void main() {
         );
         expect(find.textContaining('잠시 뒤'), findsNothing, reason: '풀릴 때를 약속하지 않는다');
       } finally {
+        SettingsScreen.sharingRecordsExportOverride = null;
         await t.pumpWidget(const SizedBox());
         await t.runAsync(() async {
-          await LocalDbService.closeDb();
-          await orphan.close();
           await root.delete(recursive: true);
         });
         PathProviderPlatform.instance = paths;
-        debugPrint = originalPrint;
         provider.dispose();
         t.view.reset();
         t.binding.defaultBinaryMessenger.setMockMethodCallHandler(perm, null);

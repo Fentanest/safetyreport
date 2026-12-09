@@ -15,7 +15,6 @@ import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/pending_standalone_credentials.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../support/pump_until.dart';
@@ -73,25 +72,16 @@ Widget _app(ReportProvider p, CommunityGate g) => MultiProvider(
     ChangeNotifierProvider<CommunityGate>.value(value: g),
     ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
   ],
-  child: SafetyReportApp(
-    serverVersionCheck: (_, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-    localOwnerIdentity: _identity,
-  ),
+  child: SafetyReportApp(localOwnerIdentity: _identity),
 );
-
 
 /// 로그인·설정 적용·화면 전환이 끝나 더 그리지 않는 정지 상태를 기다린다.
 Future<void> _settle(WidgetTester tester) async {
   var idle = 0;
-  await pumpUntil(
-    tester,
-    () {
-      idle = tester.binding.hasScheduledFrame ? 0 : idle + 1;
-      return idle >= 2;
-    },
-    reason: '로그인 흐름이 끝난 화면 정지 상태',
-  );
+  await pumpUntil(tester, () {
+    idle = tester.binding.hasScheduledFrame ? 0 : idle + 1;
+    return idle >= 2;
+  }, reason: '로그인 흐름이 끝난 화면 정지 상태');
 }
 
 String _text(WidgetTester tester, String label) => tester
@@ -174,24 +164,25 @@ void main() {
     tester.widget<FilledButton>(later).onPressed!();
   }
 
-  testWidgets('first screen logs in for real; activation still waits for gate', (
-    tester,
-  ) async {
-    await firstLogin(tester);
-    // 새 순서: 첫 버튼에서 실제 공식 로그인 + 주인 확인까지 마친다. 설정 적용은
-    // 게이트·권한 뒤에 한 번만 실행된다. 공유 동의 화면은 거치지 않는다.
-    expect(events, ['login:user:pw1']);
-    expect(memoryOwner, 'k1');
-    expect(find.byType(PermissionScreen), findsOneWidget);
+  testWidgets(
+    'first screen logs in for real; activation still waits for gate',
+    (tester) async {
+      await firstLogin(tester);
+      // 새 순서: 첫 버튼에서 실제 공식 로그인 + 주인 확인까지 마친다. 설정 적용은
+      // 게이트·권한 뒤에 한 번만 실행된다. 공유 동의 화면은 거치지 않는다.
+      expect(events, ['login:user:pw1']);
+      expect(memoryOwner, 'k1');
+      expect(find.byType(PermissionScreen), findsOneWidget);
 
-    await passGateAndPermissions(tester);
-    await _settle(tester);
+      await passGateAndPermissions(tester);
+      await _settle(tester);
 
-    expect(events, [
-      'login:user:pw1',
-      'activate:user:01012345678:demo=false',
-    ], reason: '처음 입력한 값으로 설정 적용이 정확히 한 번 실행된다');
-  });
+      expect(events, [
+        'login:user:pw1',
+        'activate:user:01012345678:demo=false',
+      ], reason: '처음 입력한 값으로 설정 적용이 정확히 한 번 실행된다');
+    },
+  );
 
   testWidgets(
     'stale restore hint flag is retired silently before Standalone is enabled',
@@ -254,19 +245,14 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'right');
     await tester.tap(find.text('로그인'));
     await _settle(tester);
-    expect(events, [
-      'login:user:wrong',
-      'login:user:right',
-    ]);
+    expect(events, ['login:user:wrong', 'login:user:right']);
     expect(find.byType(PermissionScreen), findsOneWidget);
     await passGateAndPermissions(tester);
     await _settle(tester);
     expect(events.last, 'activate:user:01012345678:demo=false');
   });
 
-  testWidgets('going back is gone with the onboarding gate', (
-    tester,
-  ) async {
+  testWidgets('going back is gone with the onboarding gate', (tester) async {
     // 공유 동의 화면이 앱 진입을 막지 않으므로 "돌아가기" 경로가 없다.
     // 첫 화면은 성공하면 다음 단계로만 나간다.
     await firstLogin(tester);

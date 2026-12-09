@@ -5,7 +5,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
-import '../models/app_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../providers/report_provider.dart';
 import '../providers/notification_history_provider.dart';
@@ -49,24 +48,6 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
     await Clipboard.setData(ClipboardData(text: text));
     if (!mounted) return;
     _snack('신고번호 $count건 복사됨', icon: Icons.copy);
-  }
-
-  Future<void> _crawl() async {
-    if (_busy) return;
-    setState(() => _busy = true);
-    final provider = context.read<ReportProvider>();
-    try {
-      final reportNumbers = reports.map((r) => r.reportNumber).toList();
-      await provider.startCrawlQueue(reportNumbers);
-      if (!mounted) return;
-      _snack('크롤링 요청 완료: ${reportNumbers.length}건', icon: Icons.refresh);
-    } catch (e) {
-      if (!mounted) return;
-      _snack('크롤링 요청 실패: $e', icon: Icons.warning_amber, error: true);
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-    widget.onActionDone?.call();
   }
 
   Future<void> _sync() async {
@@ -254,7 +235,6 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
     final cs = Theme.of(context).colorScheme;
     final provider = context.watch<ReportProvider>();
     final watchlistNums = provider.watchlistNumbers;
-    final isStandalone = provider.appMode == AppMode.standalone;
     final allInWatchlist = reports.every(
       (r) => watchlistNums.contains(r.reportNumber),
     );
@@ -307,24 +287,13 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
                     label: '번호 복사',
                     onTap: _busy ? null : _copyNumbers,
                   ),
-                  if (!isStandalone) ...[
-                    const SizedBox(width: 8),
-                    _ActionBtn(
-                      icon: Icons.refresh,
-                      label: '크롤링',
-                      onTap: _busy ? null : _crawl,
-                      color: cs.primary,
-                    ),
-                  ],
-                  if (isStandalone) ...[
-                    const SizedBox(width: 8),
-                    _ActionBtn(
-                      icon: Icons.sync,
-                      label: '동기화',
-                      onTap: _busy ? null : _sync,
-                      color: cs.primary,
-                    ),
-                  ],
+                  const SizedBox(width: 8),
+                  _ActionBtn(
+                    icon: Icons.sync,
+                    label: '동기화',
+                    onTap: _busy ? null : _sync,
+                    color: cs.primary,
+                  ),
                   const SizedBox(width: 8),
                   _ActionBtn(
                     icon: Icons.star_rate_rounded,

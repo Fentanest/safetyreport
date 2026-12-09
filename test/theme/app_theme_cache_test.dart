@@ -11,7 +11,6 @@ import 'package:safetyreport/models/app_theme_mode.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -72,10 +71,7 @@ void main() {
               create: (_) => NotificationHistoryProvider(),
             ),
           ],
-          child: SafetyReportApp(
-            serverVersionCheck: (_, _) async =>
-                ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-          ),
+          child: SafetyReportApp(),
         ),
       );
       await tester.pumpAndSettle();

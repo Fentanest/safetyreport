@@ -34,28 +34,12 @@ import '../services/review_prompt_service.dart';
 import '../services/standalone_api_service.dart';
 import '../models/app_mode.dart';
 import '../screens/raw_detail_view_screen.dart';
-import '../services/client_media_access.dart';
-import '../services/client_compatibility.dart';
 import '../services/local_db_service.dart';
 import '../services/safepeople_api_service.dart';
 import '../services/native_video_tokens.dart';
 import '../theme/sr_tokens.dart';
 import '../utils/format.dart';
 import 'sr_snack_bar.dart';
-
-Future<Map<String, String>?> _clientMediaHeaders(
-  BuildContext context,
-  String url,
-) async {
-  ReportProvider? p;
-  try {
-    p = context.read<ReportProvider>();
-  } catch (_) {
-    return null;
-  }
-  if (p.appMode != AppMode.server) return null;
-  return ClientMediaAccess.headers(url, baseUrl: p.baseUrl, apiKey: p.apiKey);
-}
 
 /// 사진·동영상 요청 헤더: Client 는 PC 서버 매체 헤더, 그 밖에는 주소에 맞는 안전신문고 쿠키
 /// (앱용 주소 → 앱용 세션 쿠키·UA, 포털 주소 → 포털 쿠키, 다음·카카오 지도 등 외부 → 없음; 2026-10-24 사용자 결정).
@@ -65,8 +49,6 @@ Future<Map<String, String>?> _mediaHeaders(
 ) async {
   final parsed = Uri.tryParse(url);
   if (parsed != null) SafepeopleClientIdentity.requireSupportedUri(parsed);
-  final client = await _clientMediaHeaders(context, url);
-  if (client != null) return client;
   final uri = Uri.tryParse(url);
   return uri == null ? null : SafepeopleApiService.officialFileHeaders(uri);
 }
@@ -216,10 +198,6 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
   Future<Uri> _videoUri(String url, {bool refresh = false}) {
     final uri = Uri.parse(url);
     SafepeopleClientIdentity.requireSupportedUri(uri);
-    // Client 매체 경로는 공식 앱 API를 조회하지 않는다.
-    if (context.read<ReportProvider?>()?.appMode == AppMode.server) {
-      return Future.value(uri);
-    }
     return _videos.resolve(uri, refresh: refresh);
   }
 
@@ -754,9 +732,7 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
         uri = await _videoUri(url, refresh: _externalVideoFailed);
         if (!context.mounted || provider.datasetEpoch != epoch) return;
       }
-      final clientHeaders = await _clientMediaHeaders(context, url);
-      final headers =
-          clientHeaders ?? await SafepeopleApiService.officialFileHeaders(uri);
+      final headers = await SafepeopleApiService.officialFileHeaders(uri);
       final dir = await getTemporaryDirectory();
       final file = await AttachmentCache.fetch(
         root: dir,
@@ -765,18 +741,6 @@ class _ReportDetailSheetState extends State<ReportDetailSheet> {
         headers: headers,
         clientFactory: ReportDetailSheet.externalClientFactoryForTest,
         isCancelled: () => !context.mounted || provider.datasetEpoch != epoch,
-        onStatus: (status) {
-          if (status == 409 &&
-              clientHeaders != null &&
-              context.mounted &&
-              provider.datasetEpoch == epoch) {
-            ClientCompatibility.reject(
-              provider.baseUrl,
-              provider.apiKey,
-              '앱을 최신 버전으로 업데이트해 주세요.',
-            );
-          }
-        },
       );
 
       if (context.mounted) {
@@ -1605,11 +1569,6 @@ class _RetryableImageState extends State<_RetryableImage> {
         (error.statusCode == 409 ||
             error.statusCode == 401 ||
             error.statusCode == 403)) {
-      if (error.statusCode == 409 &&
-          _headers?.containsKey('X-SafetyReport-Protocol') == true) {
-        final p = context.read<ReportProvider>();
-        ClientCompatibility.block(p.baseUrl, p.apiKey, '앱을 최신 버전으로 업데이트해 주세요.');
-      }
       setState(() {
         _failed = true;
         _retrying = false;
