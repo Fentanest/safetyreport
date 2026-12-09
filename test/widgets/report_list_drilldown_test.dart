@@ -228,7 +228,7 @@ void main() {
     });
   });
 
-  group('SQ-U01 Client', () {
+  group('SQ-U01 페이지', () {
     testWidgets('2026-10-11 5분류: 6탭이 순서대로 있고 안전신고·생활불편 탭은 그 분류 목록을 연다', (
       tester,
     ) async {
@@ -242,10 +242,10 @@ void main() {
       expect(bar, findsOneWidget);
       for (final label in const ['교통위반', '주정차', '안전신고', '생활불편', '기타', '중복차량']) {
         expect(
-          find.descendant(of: bar, matching: find.text(label)),
-          findsOneWidget,
-          reason: '탭 "$label" 이 있어야 한다',
-        );
+            find.descendant(of: bar, matching: find.text(label)),
+            findsOneWidget,
+            reason: '탭 "$label" 이 있어야 한다',
+          );
       }
 
       for (final (label, category) in const [
@@ -255,16 +255,16 @@ void main() {
         await tester.tap(find.descendant(of: bar, matching: find.text(label)));
         await tester.pumpAndSettle();
         expect(
-          tester.widget<LocalPagedReportList>(
-            find.byKey(ValueKey('page-$category')),
-          ),
-          isA<LocalPagedReportList>().having(
-            (w) => w.category,
-            'category',
-            category,
-          ),
-          reason: '"$label" 탭은 /data/$category 와 같은 분류의 목록을 연다',
-        );
+            tester.widget<LocalPagedReportList>(
+              find.byKey(ValueKey('page-$category')),
+            ),
+            isA<LocalPagedReportList>().having(
+              (w) => w.category,
+              'category',
+              category,
+            ),
+            reason: '"$label" 탭은 /data/$category 와 같은 분류의 목록을 연다',
+          );
       }
     });
 
@@ -302,6 +302,7 @@ void main() {
         hasLength(2),
       );
     });
+
   });
 
   group('SQ-U02 드릴다운은 앱 전체 필터를 바꾸지 않는다', () {
@@ -406,11 +407,7 @@ void main() {
       await _waitFor(tester, _loadedBody);
       expect(find.text('$agency · 신고'), findsOneWidget);
       expect(find.text('기관: $agency'), findsOneWidget);
-      expect(
-        _bodyTotal(tester),
-        cardTotal,
-        reason: '처리중 등 미완료 신고가 목록에 섞이면 안 된다',
-      );
+      expect(_bodyTotal(tester), cardTotal, reason: '처리중 등 미완료 신고가 목록에 섞이면 안 된다');
       expect(p.filter, const ReportFilter());
       await tester.pageBack();
       await tester.pump();

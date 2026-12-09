@@ -8,7 +8,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/models/report_sort.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -17,6 +16,7 @@ import 'package:safetyreport/community/rebuild/standalone_rebuild_runner.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/community_rebuild_screen.dart';
@@ -201,7 +201,11 @@ void main() {
     final rebuild = _MemRebuild(store);
     final runner = StandaloneRebuildRunner();
     addTearDown(runner.dispose);
-    await pumpFlow(tester, prepare: () async => rebuild, runner: runner);
+    await pumpFlow(
+      tester,
+      prepare: () async => rebuild,
+      runner: runner,
+    );
     await tester.pump();
     expect(find.byType(StandaloneRebuildGuideScreen), findsOneWidget);
     expect(find.byType(MainNavigationScreen), findsNothing);
@@ -229,7 +233,11 @@ void main() {
     final rebuild = _MemRebuild(store);
     final runner = StandaloneRebuildRunner();
     addTearDown(runner.dispose);
-    await pumpFlow(tester, prepare: () async => rebuild, runner: runner);
+    await pumpFlow(
+      tester,
+      prepare: () async => rebuild,
+      runner: runner,
+    );
     await tester.pump();
     final confirm = find.byKey(const Key('rebuildGuideConfirm'));
     await tester.ensureVisible(confirm);

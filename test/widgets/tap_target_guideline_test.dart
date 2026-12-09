@@ -3,11 +3,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/models/report_sort.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/data_editor_screen.dart';
@@ -141,14 +141,18 @@ void main() {
     await pump(tester, p, const ReportManagementScreen());
     await expectGuidelines(tester);
     await tester.tap(find.text('데이터 수정'));
-    await pumpUntil(tester, () {
-      final controller = tester
-          .widget<TabBarView>(find.byType(TabBarView))
-          .controller;
-      return find.byType(DataEditorPanel).evaluate().isNotEmpty &&
-          (controller == null || !controller.indexIsChanging) &&
-          find.byType(LinearProgressIndicator).evaluate().isEmpty;
-    }, reason: '데이터 수정 tab shown and loaded');
+    await pumpUntil(
+      tester,
+      () {
+        final controller = tester
+            .widget<TabBarView>(find.byType(TabBarView))
+            .controller;
+        return find.byType(DataEditorPanel).evaluate().isNotEmpty &&
+            (controller == null || !controller.indexIsChanging) &&
+            find.byType(LinearProgressIndicator).evaluate().isEmpty;
+      },
+      reason: '데이터 수정 tab shown and loaded',
+    );
     await expectGuidelines(tester);
   });
 

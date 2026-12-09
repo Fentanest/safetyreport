@@ -1,9 +1,9 @@
 import 'dart:ui' show SemanticsAction;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/models/app_mode.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/report_provider.dart';
@@ -12,6 +12,9 @@ import 'package:safetyreport/widgets/report_sort_button.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 
 class _Client extends ReportProvider {
+  @override
+  AppMode get appMode => AppMode.standalone;
+
   @override
   List<Report> get duplicateReports => [
     for (final (plate, number, count) in [
@@ -33,9 +36,6 @@ class _Client extends ReportProvider {
   List<Report> get filteredDuplicateReports => duplicateReports;
   @override
   Future<void> fetchDuplicateReports() async {}
-  @override
-  AppMode get appMode => AppMode.standalone;
-
   @override
   Future<({List<Report> reports, int total})> readReportPage({
     String category = 'all',

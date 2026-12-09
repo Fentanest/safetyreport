@@ -4,12 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:safetyreport/models/report_sort.dart';
-import 'package:safetyreport/models/app_mode.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/dashboard_screen.dart';
@@ -236,13 +236,17 @@ void main() {
         '별점' => find.byType(RatingManagementPanel),
         _ => throw ArgumentError.value(label, 'label', '알 수 없는 하위 탭'),
       };
-      await pumpUntil(tester, () {
-        final controller = tester
-            .widget<TabBarView>(find.byType(TabBarView))
-            .controller;
-        return panel.evaluate().isNotEmpty &&
-            (controller == null || !controller.indexIsChanging);
-      }, reason: '$label 하위 탭 이동 완료');
+      await pumpUntil(
+        tester,
+        () {
+          final controller = tester
+              .widget<TabBarView>(find.byType(TabBarView))
+              .controller;
+          return panel.evaluate().isNotEmpty &&
+              (controller == null || !controller.indexIsChanging);
+        },
+        reason: '$label 하위 탭 이동 완료',
+      );
     }
 
     List<Widget> actions() => appBarOf(tester, ReportManagementScreen).actions!;
