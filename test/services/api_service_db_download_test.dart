@@ -51,6 +51,16 @@ void main() {
   late String target;
   final api = ApiService(baseUrl: 'https://nas.example.test', apiKey: 'k');
 
+  /// 실제 시간을 쓰지 않고 제품 상태(다운로드가 본문 스트림을 구독함)가 드러날
+  /// 때까지 이벤트 루프만 양보한다. 5초 상한은 멈춤을 실패로 바꾸는 안전장치다.
+  Future<void> waitFor(bool Function() done, String what) async {
+    final deadline = DateTime.now().add(const Duration(seconds: 5));
+    while (!done()) {
+      if (DateTime.now().isAfter(deadline)) fail('timed out waiting for $what');
+      await Future<void>.delayed(Duration.zero);
+    }
+  }
+
   setUp(() {
     resetSelfhostFixture();
     dir = Directory.systemTemp.createTempSync('db_download_');
@@ -168,7 +178,8 @@ void main() {
         idleTimeout: const Duration(minutes: 5),
       );
       client.body.add([1, 2, 3]);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+      // The downloader has subscribed to the body stream: it is in flight.
+      await waitFor(() => client.body.hasListener, 'the download to start');
       cancel.cancel();
       await expectLater(done, throwsA(isA<DownloadCancelled>()));
       expect(client.closed, isTrue);
