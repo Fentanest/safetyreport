@@ -15,6 +15,7 @@ import 'package:safetyreport/community/campaign/control/creation_activation.dart
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
@@ -113,6 +114,11 @@ final class _D422PolicyFixture {
   final config = CommunityAuthConfig.validate(url: _origin, key: 'fixture');
   final storage = D422FixtureStorage();
   final requests = <String>[];
+
+  /// Fingerprint sealed into the completed D422 record and its old context.
+  /// Tests that must isolate the record-vs-session fingerprint guard set this
+  /// apart from the live session fingerprint.
+  String recordFingerprint = _fp;
 
   // Programmable server state
   String requiredPolicy = _newPolicy;
@@ -390,7 +396,7 @@ final class _D422PolicyFixture {
       'id': 1,
       'state': 'active',
       'inactive_reason': null,
-      'contributor_fingerprint': _fp,
+      'contributor_fingerprint': recordFingerprint,
       'connection_id': _oldConnection,
       'writer_epoch': 5,
       'dataset_key': _dataset,
@@ -418,7 +424,7 @@ final class _D422PolicyFixture {
           'context': oldContext,
           'history': [
             {
-              'account': _fp,
+              'account': recordFingerprint,
               'grant': _oldGrant,
               'member': _member,
               'dataset': _dataset,
@@ -995,7 +1001,10 @@ void main() {
         expect(UpdateRequirement.current.value.minVersion, '2.7.22');
         expect(gate.state.state, 'update_required');
 
-        // CRITICAL: writer_superseded durable state must NOT be overwritten by update_required.
+        // The durable context keeps writer_superseded because it is already
+        // inactive: `_applyUpdateRequirementFromStatus` only calls
+        // `_deactivate('update_required')` when `activeContext()` is non-null,
+        // so the `!_reconfirmationPending` branch never applies to this row.
         expect(
           (await fx.store.context())?['inactive_reason'],
           'gate:writer_superseded',
@@ -1217,6 +1226,84 @@ void main() {
         expect(gate.canEnter, isTrue);
         expect(gate.writerSuperseded, isFalse);
         expect(fx.registrations, 1);
+      },
+    );
+
+    test(
+      '(m12) D422 retained writer with a consent withdrawal record for the current grant is rejected before the server takeover request',
+      () async {
+        final fx = _D422PolicyFixture();
+        await fx.setUp(
+          inactiveReason: 'gate:writer_superseded',
+          explicitDenial: 'writer_superseded',
+          prefsSuperseded: true,
+        );
+        addTearDown(fx.tearDown);
+
+        // The device completed D422 before the policy changed, was superseded,
+        // and the account has a recorded withdrawal for the grant the server
+        // now offers. Local renewal must not bypass that withdrawal.
+        final history = ConsentHistory(fx.store);
+        await history.event(
+          _fp,
+          'consent_required',
+          'remote-reset',
+          grant: _newGrant,
+          localRevoke: true,
+        );
+        expect(await history.uploadBlocked(_fp, _newGrant), isTrue);
+
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+        expect(gate.writerSuperseded, isTrue);
+
+        final expected = await gate.prepareTakeoverTarget();
+        expect(expected, isNotNull, reason: gate.notice);
+        expect(
+          await gate.requestTakeoverOutcome(expected: expected!),
+          TakeoverOutcome.scopeChanged,
+        );
+        // The server takeover request is never sent.
+        expect(fx.registrations, 0);
+        expect(
+          fx.requests.where(
+            (path) => path == '/functions/v1/community-account/connections',
+          ),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      '(m8) D422 record fingerprint that differs from the live session fingerprint is rejected before the server takeover request',
+      () async {
+        final fx = _D422PolicyFixture()..recordFingerprint = 'd' * 32;
+        await fx.setUp(
+          inactiveReason: 'gate:writer_superseded',
+          explicitDenial: 'writer_superseded',
+          prefsSuperseded: true,
+        );
+        addTearDown(fx.tearDown);
+
+        // Only the sealed record's fingerprint differs. The live session and
+        // the server status still match, so this exercises the record-vs-session
+        // comparison alone.
+        expect(await fx.auth.sessionFingerprint(), _fp);
+        expect(fx.recordFingerprint, isNot(_fp));
+
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+        expect(gate.writerSuperseded, isTrue);
+
+        final expected = await gate.prepareTakeoverTarget();
+        expect(expected, isNotNull, reason: gate.notice);
+        expect(
+          await gate.requestTakeoverOutcome(expected: expected!),
+          TakeoverOutcome.scopeChanged,
+        );
+        expect(fx.registrations, 0);
       },
     );
 
