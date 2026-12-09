@@ -24,7 +24,6 @@ import 'package:safetyreport/services/app_exit.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart';
 import 'package:safetyreport/widgets/sr_snack_bar.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -79,22 +78,13 @@ Future<ReportProvider> _providerWith(Map<String, Object> prefs) async {
   return provider;
 }
 
-Widget _app(
-  ReportProvider provider,
-  StubGate gate, {
-  Future<ServerConnectionResult> Function(String, String)? serverVersionCheck,
-}) => MultiProvider(
+Widget _app(ReportProvider provider, StubGate gate) => MultiProvider(
   providers: [
     ChangeNotifierProvider<ReportProvider>.value(value: provider),
     ChangeNotifierProvider<CommunityGate>.value(value: gate),
     ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
   ],
-  child: SafetyReportApp(
-    serverVersionCheck:
-        serverVersionCheck ??
-        (_, _) async => ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-    localOwnerIdentity: _entryIdentity,
-  ),
+  child: SafetyReportApp(localOwnerIdentity: _entryIdentity),
 );
 
 /// 직접 주인 확인·기록을 메모리로: 실제 DB I/O는 account_owner_test가 맡는다.
@@ -369,17 +359,7 @@ void main() {
       });
       final gate = StubGate(enter: true);
       addTearDown(gate.dispose);
-      var versionChecks = 0;
-      await tester.pumpWidget(
-        _app(
-          provider,
-          gate,
-          serverVersionCheck: (_, _) async {
-            versionChecks++;
-            return ServerConnectionResult.ok(normalizedUrl: 'http://test');
-          },
-        ),
-      );
+      await tester.pumpWidget(_app(provider, gate));
       await pumpUntil(
         tester,
         () => find
@@ -396,7 +376,6 @@ void main() {
       expect(find.byType(PermissionScreen), findsNothing);
       expect(find.byType(MainNavigationScreen), findsNothing);
       expect(permCalls, isNot(contains('startWsService')));
-      expect(versionChecks, 0);
     },
   );
 
@@ -413,10 +392,7 @@ void main() {
     // 완료 신호: 개인 DB 확인 실패를 알리는 안내가 화면에 나타난다.
     await pumpUntil(
       tester,
-      () => find
-          .textContaining('저장된 신고 자료를 확인하지 못했어요')
-          .evaluate()
-          .isNotEmpty,
+      () => find.textContaining('저장된 신고 자료를 확인하지 못했어요').evaluate().isNotEmpty,
       reason: '개인 DB 확인 실패 안내',
     );
     expect(find.byType(MainNavigationScreen), findsNothing);

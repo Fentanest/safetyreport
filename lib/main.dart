@@ -17,7 +17,6 @@ import 'services/db_failure.dart';
 import 'services/notification_background.dart';
 import 'community/upload_hooks.dart';
 import 'widgets/cloud_delay_banner.dart';
-import 'services/client_compatibility.dart';
 import 'services/server_contract.dart';
 
 import 'dart:async';
@@ -41,7 +40,8 @@ import 'screens/rebuild_prepare_failure_screen.dart';
 import 'screens/official_account_start_screen.dart';
 import 'screens/notifications_screen.dart';
 import 'screens/permission_screen.dart';
-import 'screens/community_rebuild_screen.dart';
+import 'screens/community_rebuild_screen.dart'
+    show StandaloneRebuildGuideScreen;
 import 'models/app_mode.dart';
 import 'models/app_theme_mode.dart';
 import 'models/duplicate_group.dart';
@@ -55,8 +55,6 @@ import 'services/community_auth_service.dart';
 import 'services/local_db_service.dart';
 import 'services/pending_standalone_credentials.dart';
 import 'services/db_optimize_state.dart';
-import 'services/permission_service.dart';
-import 'services/server_connection_service.dart';
 import 'community/community_store.dart';
 import 'community/sharing_restart_service.dart';
 import 'community/community_assembly.dart';
@@ -191,7 +189,8 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
   // 필수 버전 판정(6절)은 저장값으로 시작한다 — 재시작해도 잠금이 유지되고, 정상 status 에서만 풀린다.
   await UpdateRequirement.load();
   reportProvider.officialAccountNeedsReset = gate.officialAccountNeedsReset;
-  reportProvider.readOfficialAccountNeedsReset = gate.readOfficialAccountNeedsReset;
+  reportProvider.readOfficialAccountNeedsReset =
+      gate.readOfficialAccountNeedsReset;
   reportProvider.releaseOfficialAccount = gate.releaseOfficialAccount;
   // 초기화 크롤링이 필요하거나 진행 중이면 일반 동기화(수동·공유 대기열 처리)를 시작하지 않는다(PC 크롤 시작 409 와 같음).
   // 초기화 화면보다 먼저 도는 게이트 통과 직후 처리도 여기서 막힌다.
@@ -217,10 +216,12 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
   };
   // 서버 연결은 루트에서 PC 버전 3 이상을 확인한 뒤 시작한다.
   // 모드 전환(Client·데모 → Standalone 등) 뒤에는 그 기기 DB 의 주인을 다시 확인한다.
-  reportProvider.addListener(() => gate.onAppModeChanged(
-    reauthenticatedGeneration: reportProvider.reauthenticatedAccountEpoch,
-    onPersonalReauthenticated: reportProvider.onPersonalGatePassed,
-  ));
+  reportProvider.addListener(
+    () => gate.onAppModeChanged(
+      reauthenticatedGeneration: reportProvider.reauthenticatedAccountEpoch,
+      onPersonalReauthenticated: reportProvider.onPersonalGatePassed,
+    ),
+  );
   // DB 교체(백업 복원·서버 DB 가져오기·되돌리기) 완료 뒤 Standalone 이면 최적화 재판단.
   LocalDbService.onDatabaseReplaced = reportProvider.reevaluateDbOptimize;
   runApp(
@@ -253,28 +254,16 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
 Future<void> startForegroundSharingWork({
   required Future<void> Function(String) onAuthLink,
   required Future<void> Function() startSharingWork,
-}) => WorkLog.track<void>(
-  WorkCategory.bootstrap,
-  WorkStage.bootstrap,
-  () async {
-    // Login callbacks and sharing diagnostics use the restored session.
-    CommunityAuthLinkChannel.start(onAuthLink);
-    unawaited(WorkLog.initialize());
-    await startSharingWork();
-  },
-  personalProducer: true,
-);
+}) =>
+    WorkLog.track<void>(WorkCategory.bootstrap, WorkStage.bootstrap, () async {
+      // Login callbacks and sharing diagnostics use the restored session.
+      CommunityAuthLinkChannel.start(onAuthLink);
+      unawaited(WorkLog.initialize());
+      await startSharingWork();
+    }, personalProducer: true);
 
 class SafetyReportApp extends StatefulWidget {
-  const SafetyReportApp({
-    super.key,
-    this.serverVersionCheck,
-    this.localOwnerIdentity,
-  });
-
-  /// 위젯 테스트에서는 네트워크 없이 버전 검사 결과를 주입한다.
-  final Future<ServerConnectionResult> Function(String baseUrl, String apiKey)?
-  serverVersionCheck;
+  const SafetyReportApp({super.key, this.localOwnerIdentity});
 
   /// 앱이 여는 설정 화면들의 직접 카카오 주인 확인자. 비우면 제품 확인자
   /// ([DirectKakaoOwner.instance])를 쓴다. 시험은 여기로 가짜를 넣는다.
@@ -301,63 +290,6 @@ class _SafetyReportAppState extends State<SafetyReportApp>
   /// 첫 실행에서 고른 모드. 게이트도 같은 값을 읽는다([FirstRunMode], 2-5).
   AppMode? get _initialModeChoice => FirstRunMode.choice.value;
   set _initialModeChoice(AppMode? value) => FirstRunMode.choice.value = value;
-  Future<ServerConnectionResult>? _serverVersionFuture;
-  String? _checkedBaseUrl;
-  String? _checkedApiKey;
-
-  /// The PC passed the version check at least once for this address and key. Only then is a later
-  /// unreachable PC "waiting" instead of a blocking screen (first launch still needs the PC).
-  bool _serverEverOk = false;
-  String? _okBaseUrl;
-  String? _okApiKey;
-
-  // 모바일 일원화(2026-10-24): Client 진입만 막고 코드는 이번에 지우지 않는다(사용자 결정). 지금은 부르지 않는다.
-  // ignore: unused_element
-  Future<ServerConnectionResult> _checkServer(ReportProvider provider) {
-    if (_serverVersionFuture != null &&
-        _checkedBaseUrl == provider.baseUrl &&
-        _checkedApiKey == provider.apiKey) {
-      return _serverVersionFuture!;
-    }
-    _checkedBaseUrl = provider.baseUrl;
-    _checkedApiKey = provider.apiKey;
-    final url = provider.baseUrl;
-    final key = provider.apiKey;
-    return _serverVersionFuture = () async {
-      ServerConnectionResult result;
-      try {
-        result =
-            await (widget.serverVersionCheck?.call(url, key) ??
-                ServerConnectionService.checkVersion(
-                  baseUrl: url,
-                  apiKey: key,
-                ));
-      } catch (_) {
-        result = ServerConnectionResult.networkError(
-          normalizedUrl: url,
-          message: '앱 정보를 확인하지 못했어요. 다시 확인해 주세요.',
-        );
-      }
-      if (result.isOk) {
-        _serverEverOk = true;
-        _okBaseUrl = url;
-        _okApiKey = key;
-      }
-      if (!result.isOk &&
-          provider.appMode == AppMode.server &&
-          provider.baseUrl == url &&
-          provider.apiKey == key) {
-        await PermissionService.stopWsService();
-        if (_gate.canEnter) _returnToRoot();
-      }
-      return result;
-    }();
-  }
-
-  void _retryServerVersion() {
-    ClientCompatibility.invalidate();
-    setState(() => _serverVersionFuture = null);
-  }
 
   void _returnToRoot() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -366,37 +298,6 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       if (navigator?.canPop() == true) {
         navigator!.popUntil((route) => route.isFirst);
       }
-    });
-  }
-
-  /// An unreachable PC after the app already worked with it never locks (mobile-review 4).
-  bool _keepsWorking(ReportProvider provider, ServerConnectionResult result) =>
-      _serverEverOk &&
-      result.isTransient &&
-      _okBaseUrl == provider.baseUrl &&
-      _okApiKey == provider.apiKey;
-
-  void _onCompatibilityFailure() {
-    // 화면이 닫힌 뒤 온 알림이면 context 를 쓰지 않는다(SQ-B09).
-    if (!mounted) return;
-    final failure = ClientCompatibility.failure.value;
-    final provider = context.read<ReportProvider>();
-    if (failure == null ||
-        provider.appMode != AppMode.server ||
-        failure.normalizedUrl !=
-            ServerContract.normalizeBaseUrl(provider.baseUrl)) {
-      return;
-    }
-    if (_keepsWorking(provider, failure)) {
-      // The PC is only unreachable: no lock, no screen swap. Show the waiting note instead.
-      _gate.markClientServerUnreachable();
-      return;
-    }
-    provider.onGateBlocked();
-    unawaited(PermissionService.stopWsService());
-    _returnToRoot();
-    setState(() {
-      _serverVersionFuture = Future.value(failure);
     });
   }
 
@@ -432,7 +333,9 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       final reauthenticated =
           provider.reauthenticatedAccountEpoch == provider.accountConfigEpoch;
       unawaited(
-        reauthenticated ? provider.onPersonalGatePassed() : provider.onGatePassed(),
+        reauthenticated
+            ? provider.onPersonalGatePassed()
+            : provider.onGatePassed(),
       ); // local services; uploader still requires canEnter
     }
     if (!wasOpen &&
@@ -464,7 +367,8 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     if (_lastSharingStartup != null) {
       final provider = context.read<ReportProvider>();
       SyncSharingStartupBlock? readBlock() {
-        if (!rebuildAppliesOnDevice(provider) || _gate.readySharedStore != null) {
+        if (!rebuildAppliesOnDevice(provider) ||
+            _gate.readySharedStore != null) {
           return null;
         }
         return switch (_gate.sharingStartup) {
@@ -481,7 +385,6 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     }
     _gate.addListener(_onGateChanged);
     WidgetsBinding.instance.addObserver(this);
-    ClientCompatibility.failure.addListener(_onCompatibilityFailure);
     _gate.startPolling();
     UpdateRequirement.current.addListener(_onUpdateRequirementChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -524,11 +427,13 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     _pendingCredentials.clear();
     WidgetsBinding.instance.removeObserver(this);
     _gate.removeListener(_onGateChanged);
-    if (identical(SyncEngine.readSharingStartupBlock, _readSharingStartupBlock)) {
+    if (identical(
+      SyncEngine.readSharingStartupBlock,
+      _readSharingStartupBlock,
+    )) {
       SyncEngine.readSharingStartupBlock = null;
     }
     UpdateRequirement.current.removeListener(_onUpdateRequirementChanged);
-    ClientCompatibility.failure.removeListener(_onCompatibilityFailure);
     super.dispose();
   }
 
@@ -547,19 +452,18 @@ class _SafetyReportAppState extends State<SafetyReportApp>
       navigatorKey: communityAuthNavigatorKey,
       scaffoldMessengerKey: communityAuthMessengerKey,
       builder: (context, child) {
-        final (legacyStartup, noticeStore) = context.select<
-          CommunityGate,
-          (bool, CommunityStore?)
-        >(
-          (gate) => gate.sharingStartup == null
-              ? (true, null)
-              : (false, gate.readySharedStore),
-        );
+        final (legacyStartup, noticeStore) = context
+            .select<CommunityGate, (bool, CommunityStore?)>(
+              (gate) => gate.sharingStartup == null
+                  ? (true, null)
+                  : (false, gate.readySharedStore),
+            );
         return SrSnackHost(
           owner: _snackOwner,
           // Keep the app's notice binding while the exit overlay opens or closes.
           child: AppExitCleanupOverlay(
-            child: context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
+            child:
+                context.select<ReportProvider, bool>((p) => p.isStandaloneDemo)
                 ? (child ?? const SizedBox.shrink())
                 : ClientNoticeHost(
                     store: noticeStore,
@@ -589,24 +493,25 @@ class _SafetyReportAppState extends State<SafetyReportApp>
             ),
           );
           context.select<CommunityGate, Object>(
-            (g) => (g.isChecked, g.canEnter, g.state.state, g.personalChecked,
-                g.personalAllowed, g.personalStatus, g.sharingStartup),
+            (g) => (
+              g.isChecked,
+              g.canEnter,
+              g.state.state,
+              g.personalChecked,
+              g.personalAllowed,
+              g.personalStatus,
+              g.sharingStartup,
+            ),
           );
           final provider = context.read<ReportProvider>();
           final gate = context.read<CommunityGate>();
-          // 모바일 일원화(2026-10-24): Client(PC 서버) 연결 확인을 하지 않는다. 남은 Client 설정은 _buildHome 이
-          // 전환 안내 화면으로 보낸다.
-          return _buildHome(provider, gate, null);
+          return _buildHome(provider, gate);
         },
       ),
     );
   }
 
-  Widget _buildHome(
-    ReportProvider provider,
-    CommunityGate gate,
-    ServerConnectionResult? serverVersion,
-  ) {
+  Widget _buildHome(ReportProvider provider, CommunityGate gate) {
     // 최초 설정(모바일 일원화): 로그인 입력 → 카카오 동의 → 공통 권한 → 같은 입력으로 로그인.
     // 데모는 합성 자료만 쓰므로 인증·권한·서비스를 시작하지 않는다.
     if (!provider.isInitialized) {
@@ -649,10 +554,13 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         back: () => setState(() => _initialModeChoice = null),
       );
     }
-    if (provider.isConfigured && provider.appMode == AppMode.standalone &&
+    if (provider.isConfigured &&
+        provider.appMode == AppMode.standalone &&
         gate.sharingStartup != null &&
         (gate.sharingStartup != SharingStartupPhase.ready || !gate.isChecked)) {
-      if (!gate.personalChecked) return const StartupLoadingScreen(accountCheck: true);
+      if (!gate.personalChecked) {
+        return const StartupLoadingScreen(accountCheck: true);
+      }
       if (!gate.personalAllowed) return _personalRecovery(gate);
       return UnsharedRebuildFlow(
         key: ValueKey(provider.accountConfigEpoch),
@@ -698,78 +606,20 @@ class _SafetyReportAppState extends State<SafetyReportApp>
         localOwnerIdentity: widget.localOwnerIdentity,
       );
     }
-    if (provider.appMode == AppMode.server) {
-      if (serverVersion == null) {
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
-      }
-      if (!serverVersion.isOk && !_keepsWorking(provider, serverVersion)) {
-        return _ServerVersionBlockedScreen(
-          message: serverVersion.message ?? '앱 정보를 확인하지 못했어요.',
-          onRetry: _retryServerVersion,
-        );
-      }
-    }
-    if (provider.appMode == AppMode.standalone) {
-      return OfficialAccountStartScreen(
-        key: ValueKey(provider.accountConfigEpoch),
-        child: _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity),
-      );
-    }
-    return _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity);
+    return OfficialAccountStartScreen(
+      key: ValueKey(provider.accountConfigEpoch),
+      child: _PostGateFlow(localOwnerIdentity: widget.localOwnerIdentity),
+    );
   }
 
   Widget _personalRecovery(CommunityGate gate) => SetupScreen(
     key: const ValueKey('personal-access-recovery'),
     initialMode: AppMode.standalone,
     accountRecovery: true,
-    initialNotice: gate.personalMessage.isNotEmpty ? gate.personalMessage : null,
+    initialNotice: gate.personalMessage.isNotEmpty
+        ? gate.personalMessage
+        : null,
     localOwnerIdentity: widget.localOwnerIdentity,
-  );
-}
-
-class _ServerVersionBlockedScreen extends StatelessWidget {
-  const _ServerVersionBlockedScreen({
-    required this.message,
-    required this.onRetry,
-  });
-
-  final String message;
-  final VoidCallback onRetry;
-
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('서버 연결 확인')),
-    body: SafeArea(
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 420),
-          child: Padding(
-            padding: const EdgeInsets.all(24),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Icon(
-                  Icons.update_rounded,
-                  size: 48,
-                  color: Theme.of(context).colorScheme.primary,
-                ),
-                const SizedBox(height: 16),
-                Text(message, textAlign: TextAlign.center),
-                const SizedBox(height: 24),
-                FilledButton(onPressed: onRetry, child: const Text('다시 확인')),
-                TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute(builder: (_) => const SetupScreen()),
-                  ),
-                  child: const Text('서버 주소 또는 API 키 변경'),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    ),
   );
 }
 
@@ -996,10 +846,7 @@ class _SetupUnavailable extends StatelessWidget {
               ),
               const SizedBox(height: 16),
               if (retry case final retry?)
-                FilledButton(
-                  onPressed: retry,
-                  child: const Text('다시 확인'),
-                ),
+                FilledButton(onPressed: retry, child: const Text('다시 확인')),
               TextButton(
                 onPressed: () => _openBugReport(context),
                 child: const Text('문의하기'),
@@ -1096,9 +943,6 @@ class _PostGateFlow extends StatefulWidget {
 }
 
 class _PostGateFlowState extends State<_PostGateFlow> {
-  bool _modeDone = false;
-  bool _rebuildDone = false;
-
   @override
   void initState() {
     super.initState();
@@ -1135,146 +979,11 @@ class _PostGateFlowState extends State<_PostGateFlow> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_modeDone) {
-      return _ModeSupplement(onDone: () => setState(() => _modeDone = true));
-    }
     final provider = context.read<ReportProvider>();
-    if (provider.appMode == AppMode.standalone) {
-      return StandaloneRebuildGate(
-        key: ValueKey(provider.accountConfigEpoch),
-        localOwnerIdentity: widget.localOwnerIdentity,
-        home: const MainNavigationScreen(),
-      );
-    }
-    if (!_rebuildDone) {
-      return ClientRebuildPreCheck(
-        serverBaseUrl: provider.baseUrl,
-        serverApiKey: provider.apiKey,
-        onDone: () async {
-          setState(() => _rebuildDone = true);
-        },
-      );
-    }
-    return const MainNavigationScreen();
-  }
-}
-
-/// Client 모드에서 초기화 화면([CommunityRebuildScreen])을 띄우기 전에 서버 상태를 조용히 먼저 확인한다.
-/// 이미 초기화를 끝낸 서버는(required == false) 화면이 번쩍이지 않고 바로 메인으로 넘어간다.
-/// 그 밖(초기화 필요·권한 없음·온보딩 필요·네트워크 오류)은 기존 [CommunityRebuildScreen] 이 그대로 처리한다 —
-/// 재확인·권한·오류 UI 를 다시 만들지 않는다. 서버가 여전히 판정의 주인이다.
-class ClientRebuildPreCheck extends StatefulWidget {
-  const ClientRebuildPreCheck({
-    super.key,
-    required this.serverBaseUrl,
-    required this.serverApiKey,
-    required this.onDone,
-    this.auth,
-    this.serverClient,
-  });
-
-  final String serverBaseUrl;
-  final String serverApiKey;
-  final Future<void> Function() onDone;
-
-  /// 시험 주입용(네트워크 없이 성공·실패·권한 분기를 확인). 없으면 [CommunityRebuildScreen] 과 같은 기본값을 쓴다.
-  final CommunityAuthService? auth;
-  final CommunityServerRebuildClient? serverClient;
-
-  @override
-  State<ClientRebuildPreCheck> createState() => _ClientRebuildPreCheckState();
-}
-
-class _ClientRebuildPreCheckState extends State<ClientRebuildPreCheck> {
-  bool _fallback = false;
-
-  @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(_check()));
-  }
-
-  Future<void> _check() async {
-    try {
-      final auth = widget.auth ?? CommunityAuthService.instance;
-      final token = await auth.getAccessToken();
-      final client =
-          widget.serverClient ?? const CommunityServerRebuildClient();
-      final res = await client.fetch(
-        widget.serverBaseUrl,
-        widget.serverApiKey,
-        token,
-      );
-      if (!mounted) return;
-      if (res.isOk && res.data?['required'] == false) {
-        await widget.onDone();
-        return;
-      }
-      // required == true, 권한 없음, 온보딩 필요, 서버 오류 — 모두 기존 화면이 처리한다.
-      setState(() => _fallback = true);
-    } catch (_) {
-      if (mounted) setState(() => _fallback = true);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_fallback) {
-      return CommunityRebuildScreen(
-        isClient: true,
-        serverBaseUrl: widget.serverBaseUrl,
-        serverApiKey: widget.serverApiKey,
-        auth: widget.auth,
-        serverClient: widget.serverClient,
-        onDone: widget.onDone,
-      );
-    }
-    // 확인 중이거나 바로 메인으로 넘어가는 동안: 제목·안내문 없는 중립 로딩 화면(초기화 문구가 번쩍이지 않게).
-    return const Scaffold(body: Center(child: CircularProgressIndicator()));
-  }
-}
-
-/// WebSocket은 OS 권한이 아니라 앱 서비스다. 설정 완료 뒤 한 번 시작하고 진행한다.
-class _ModeSupplement extends StatefulWidget {
-  const _ModeSupplement({required this.onDone});
-  final VoidCallback onDone;
-
-  @override
-  State<_ModeSupplement> createState() => _ModeSupplementState();
-}
-
-class _ModeSupplementState extends State<_ModeSupplement> {
-  late final Future<void> _startup = _start();
-
-  Future<void> _start() async {
-    final provider = context.read<ReportProvider>();
-    if (provider.appMode != AppMode.server ||
-        !PermissionService.supportsWsService ||
-        !context.read<CommunityGate>().canEnter) {
-      return;
-    }
-    if (!await PermissionService.isWsServiceRunning()) {
-      if (mounted && context.read<CommunityGate>().canEnter) {
-        await PermissionService.startWsService();
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder<void>(
-      future: _startup,
-      builder: (context, snap) {
-        if (snap.connectionState != ConnectionState.done) {
-          return const Scaffold(
-            body: Center(child: CircularProgressIndicator()),
-          );
-        }
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) widget.onDone();
-        });
-        return const Scaffold(body: Center(child: CircularProgressIndicator()));
-      },
+    return StandaloneRebuildGate(
+      key: ValueKey(provider.accountConfigEpoch),
+      localOwnerIdentity: widget.localOwnerIdentity,
+      home: const MainNavigationScreen(),
     );
   }
 }
@@ -1342,8 +1051,8 @@ Future<RebuildPersonalAccess> _standalonePersonalCheck(
       PersonalAccessStatus.noOfficialAccount =>
         RebuildPersonalAccess.loginRequired,
       PersonalAccessStatus.ownerEmpty => RebuildPersonalAccess.ownerRequired,
-      PersonalAccessStatus.locked || PersonalAccessStatus.ownerQuarantined =>
-        RebuildPersonalAccess.locked,
+      PersonalAccessStatus.locked ||
+      PersonalAccessStatus.ownerQuarantined => RebuildPersonalAccess.locked,
       PersonalAccessStatus.accountChangePending =>
         RebuildPersonalAccess.scopeChanged,
     };
@@ -1580,7 +1289,9 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
 
   /// [_decideOnce] 를 부르되, 다른 일꾼이 개인 배타권을 쥐고 있어 판정을 끝내지 못했으면([RebuildJudgmentPending]) 실패 화면도
   /// 안내 재표시도 하지 않고 조용히 기다렸다가 다시 판정한다(검수 P2-2·P2-5). 판독 오류는 그대로 올린다.
-  Future<CommunityRebuild?> _decideOnceWaiting(_RebuildDecision decision) async {
+  Future<CommunityRebuild?> _decideOnceWaiting(
+    _RebuildDecision decision,
+  ) async {
     while (true) {
       try {
         return await _decideOnce(decision);
@@ -1595,7 +1306,9 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
             _startupDeferred = true;
           });
         }
-        await Future<void>.delayed(widget.lockRetryDelay + const Duration(seconds: 2));
+        await Future<void>.delayed(
+          widget.lockRetryDelay + const Duration(seconds: 2),
+        );
         if (!_isCurrent(decision)) return null;
       }
     }
@@ -1671,7 +1384,8 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     await LocalDbService.requireAccountChangeComplete();
     final store = gate.sharingStartup == null
         ? await CommunityStore.open()
-        : gate.readySharedStore ?? (throw StateError('community_store_unavailable'));
+        : gate.readySharedStore ??
+              (throw StateError('community_store_unavailable'));
     final afterRestore = _homeEntered && !_startupDeferred;
     final scope = await standaloneRebuildScope(store, provider);
     if (LocalDbService.fileOperationInProgress) {
@@ -1799,7 +1513,9 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       );
     }
     final rebuild = snap.data;
-    if (rebuild == null) return _homeEntered ? null : const StartupLoadingScreen();
+    if (rebuild == null) {
+      return _homeEntered ? null : const StartupLoadingScreen();
+    }
     return StandaloneRebuildGuideScreen(
       legacyReset: rebuild.legacyReset,
       busy: _confirming,
@@ -1893,31 +1609,18 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     final p = context.read<ReportProvider>();
     if (UpdateRequirement.isLocked && !p.isStandaloneDemo) return;
     if (!p.isStandaloneDemo && !context.read<CommunityGate>().canEnter) return;
-    final mode = p.isStandaloneDemo
-        ? 'demo'
-        : p.appMode == AppMode.server
-        ? 'client'
-        : 'standalone';
+    final mode = p.isStandaloneDemo ? 'demo' : 'standalone';
     final gate = context.read<CommunityGate>();
     final demo = p.isStandaloneDemo;
     await AnnouncementPresenter.maybeShow(
       context,
       mode: mode,
-      openModeSwitch: _openModeSwitch,
+      // 모드 전환은 더 이상 지원하지 않는다. 옛 공지의 동작 버튼은 아무 것도 하지 않는다.
+      openModeSwitch: () async {},
       // 팝업이 떠 있는 동안 게이트가 막히거나(온보딩 화면으로 바뀜) 필수 버전 잠금이 걸리면 팝업을 닫는다.
       stillAllowed: () =>
           demo || (!UpdateRequirement.isLocked && gate.canBrowse),
       watch: Listenable.merge([gate, UpdateRequirement.current]),
-    );
-  }
-
-  /// 공지의 `open_mode_switch`: 설정 화면을 열고 곧바로 모드 변경 흐름(`_confirmModeReset`)을 띄운다.
-  Future<void> _openModeSwitch() async {
-    if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const SettingsScreen(openModeSwitchOnStart: true),
-      ),
     );
   }
 
@@ -1996,7 +1699,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       // standalone: Kotlin NotificationService 가 설정한 sync pending 플래그 확인
       if (mounted) {
         context.read<ReportProvider>().checkAutoSyncOnResume();
-        unawaited(_resumeClientConnection());
       }
     }
   }
@@ -2009,20 +1711,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     final sheetShown = await _checkPendingChanges();
     if (!mounted) return;
     await _checkForegroundEvent(changesSheetShown: sheetShown);
-  }
-
-  Future<void> _resumeClientConnection() async {
-    final provider = context.read<ReportProvider>();
-    if (provider.appMode != AppMode.server || !provider.isConfigured) return;
-    // 재연결 시점에도 대시보드의 '진행 중' 표시를 서버 실제 상태로 다시 맞춘다(SQ-B13) —
-    // 백그라운드 동안 WS 로그 소켓이 끊기거나 크롤링이 끝난 경우를 놓치지 않는다.
-    unawaited(provider.refreshCrawlStatus());
-    final gate = context.read<CommunityGate>();
-    await gate.refreshNow(silent: true);
-    await gate.persistForBackground();
-    if (mounted && provider.appMode == AppMode.server && gate.canEnter) {
-      await PermissionService.startWsService();
-    }
   }
 
   @override
@@ -2103,9 +1791,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
         unawaited(p.refreshCrawlStatus());
         break;
       case 1:
-        if (p.isConfigured && p.appMode == AppMode.server) {
-          p.fetchWatchlistNumbers();
-        }
         break;
       case 2:
         p.fetchWatchlistNumbers();
@@ -2257,10 +1942,6 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       final claim = await PendingChangesStore.readPending();
       final changes = claim.items;
       if (changes.isEmpty || !current() || !mounted) return false;
-      // Client: 서버가 알린 변경은 이 기기가 쓰지 않은 실제 자료 변경이다 — 보이는 목록·통계가 다시 읽는다(SQ-P02).
-      // Standalone 은 동기화 뒤 refreshAll 이 DB 쓰기 표시로 판정한다.
-      final reports = context.read<ReportProvider>();
-      if (reports.appMode == AppMode.server) reports.markDataChanged();
       final history = context.read<NotificationHistoryProvider>();
       // 읽음 판정은 변경 하나 단위다(SQ-B01). 판정·기록 추가·저장을 한 번에 끝낸 뒤에만 ack 한다(SQ-B02).
       // 알림 히스토리에 extraData 포함해서 저장 (신고 결과 탭에서 상세 조회 가능하도록)
@@ -2722,69 +2403,59 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
             SystemUiOverlayStyle.dark,
         child: Column(
           children: [
-          // 상단 안내 띠 네 개. 상태 표시줄 여백은 이 바깥 SafeArea 에서 한 번만 둔다.
-          // 각 띠가 따로 여백을 두면 띠가 겹칠 때 여백이 쌓이고,
-          // 아래 탭 화면(AppBar)이 두는 여백과 겹쳐 빈칸이 생긴다.
-          // 띠가 하나도 없을 때는 빈 상자라서 탭 화면이 여백을 스스로 두던 지금과 같다.
-          SafeArea(
-            bottom: false,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (!p.isStandaloneDemo)
-                  CloudDelayBanner(gate: context.read<CommunityGate>()),
-                // 서버 점검(업로드 일시 중지) 안내 — 이 기기가 직접 올리는 Standalone 만.
-                if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
-                  const UploadPauseBanner(),
-                // 사용자 조치 안내(8절): 공식 로그인 필요·앱을 열어 달라는 안내·올리지 못한 신고(없으면 높이 0).
-                if (p.appMode == AppMode.standalone && !p.isStandaloneDemo)
-                  UserActionBanner(
-                    onLogin: _openOfficialLogin,
-                    onRetry: () => unawaited(_retryHeldReports()),
-                  ),
-                if (p.appMode == AppMode.server && !p.isStandaloneDemo)
-                  ClientServerWaitingBanner(
-                    gate: context.read<CommunityGate>(),
-                  ),
-              ],
-            ),
-          ),
-          Expanded(
-            // 띠 묶음이 위 여백을 이미 뒀으니 탭 화면은 위 여백을 다시 두지 않는다.
-            // 띠가 없으면 위 SafeArea 의 빈 상자가 같은 자리를 둬서 그대로 보인다.
-            child: MediaQuery.removePadding(
-              context: context,
-              removeTop: true,
-              child: IndexedStack(
-                index: _selectedIndex,
-                children: List<Widget>.generate(_tabCount, (index) {
-                  final cached = _screenCache[index];
-                  if (cached != null || index == _selectedIndex) {
-                    // 숨은 탭은 TickerMode false — 애니메이션 정지 + SelectionBackScope 가 뒤로가기를 가로채지 않게 한다.
-                    return TickerMode(
-                      enabled: index == _selectedIndex,
-                      child: _buildScreen(index),
-                    );
-                  }
-                  return const SizedBox.shrink();
-                }),
+            // 상단 안내 띠 네 개. 상태 표시줄 여백은 이 바깥 SafeArea 에서 한 번만 둔다.
+            // 각 띠가 따로 여백을 두면 띠가 겹칠 때 여백이 쌓이고,
+            // 아래 탭 화면(AppBar)이 두는 여백과 겹쳐 빈칸이 생긴다.
+            // 띠가 하나도 없을 때는 빈 상자라서 탭 화면이 여백을 스스로 두던 지금과 같다.
+            SafeArea(
+              bottom: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (!p.isStandaloneDemo)
+                    CloudDelayBanner(gate: context.read<CommunityGate>()),
+                  // 서버 점검(업로드 일시 중지) 안내 — 이 기기가 직접 올리는 Standalone 만.
+                  if (!p.isStandaloneDemo) const UploadPauseBanner(),
+                  // 사용자 조치 안내(8절): 공식 로그인 필요·앱을 열어 달라는 안내·올리지 못한 신고(없으면 높이 0).
+                  if (!p.isStandaloneDemo)
+                    UserActionBanner(
+                      onLogin: _openOfficialLogin,
+                      onRetry: () => unawaited(_retryHeldReports()),
+                    ),
+                ],
               ),
             ),
-          ),
+            Expanded(
+              // 띠 묶음이 위 여백을 이미 뒀으니 탭 화면은 위 여백을 다시 두지 않는다.
+              // 띠가 없으면 위 SafeArea 의 빈 상자가 같은 자리를 둬서 그대로 보인다.
+              child: MediaQuery.removePadding(
+                context: context,
+                removeTop: true,
+                child: IndexedStack(
+                  index: _selectedIndex,
+                  children: List<Widget>.generate(_tabCount, (index) {
+                    final cached = _screenCache[index];
+                    if (cached != null || index == _selectedIndex) {
+                      // 숨은 탭은 TickerMode false — 애니메이션 정지 + SelectionBackScope 가 뒤로가기를 가로채지 않게 한다.
+                      return TickerMode(
+                        enabled: index == _selectedIndex,
+                        child: _buildScreen(index),
+                      );
+                    }
+                    return const SizedBox.shrink();
+                  }),
+                ),
+              ),
+            ),
           ],
         ),
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          // 업데이트 뒤 한 번 훑기 진행(작업이 없으면 높이 0). Client 는 서버 작업, Standalone 은 이 기기 작업.
+          // 업데이트 뒤 한 번 훑기 진행(작업이 없으면 높이 0) — 이 기기 작업.
           if (p.isConfigured && !p.isStandaloneDemo)
-            MaintenanceStatusBar(
-              key: ValueKey('maintenance-${p.appMode.name}'),
-              fetchServerStatus: p.appMode == AppMode.server
-                  ? p.fetchMaintenanceStatus
-                  : null,
-            ),
+            const MaintenanceStatusBar(key: ValueKey('maintenance-standalone')),
           _buildNavigationBar(unread),
         ],
       ),

@@ -26,7 +26,6 @@ import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
-import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -101,10 +100,7 @@ Widget _app(ReportProvider provider, CommunityGate gate) => MultiProvider(
     ChangeNotifierProvider<CommunityGate>.value(value: gate),
     ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
   ],
-  child: SafetyReportApp(
-    serverVersionCheck: (_, _) async =>
-        ServerConnectionResult.ok(normalizedUrl: 'http://test'),
-  ),
+  child: SafetyReportApp(),
 );
 
 Future<void> _pumpUntil(
