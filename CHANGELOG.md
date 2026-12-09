@@ -1,3 +1,7 @@
+## 2026-12-10 — 동기화에 「끝난 신고까지 모두 확인」 옵션, 기본은 처리 중인 신고가 더 없으면 멈춤(이슈 173)
+
+- 동기화 화면에 체크 옵션을 둔다(매번 꺼진 채로 시작, 저장하지 않음). 체크하지 않으면 목록 한 페이지가 모두 폰에 있는 그대로인 끝난 신고뿐이고 그 페이지가 폰에 처리 중으로 남은 가장 오래된 신고일보다 더 오래된 구간에 들어섰을 때 그 페이지를 마치고 멈춘다. 신고일은 폰·목록 모두 `YYYY-MM-DD`로 맞춰 비교하고(점·슬래시·시각 포함 값도 같은 날짜로 읽음), 처리 중 신고 가운데 신고일을 읽을 수 없는 행이 하나라도 있으면 이번에는 멈추지 않고 끝까지 읽는다. 멈춘 로그는 「처리 중인 신고를 모두 확인해서 여기서 멈췄어요. 끝난 신고까지 보려면 ‘끝난 신고까지 모두 확인’을 켜 주세요.」다. 알림으로 도는 목록 읽기도 같은 기준이고, 체크했을 때·처음 동기화·전체 재동기화·다시 불러오기·지도 공유용 목록은 지금처럼 끝까지 읽는다. `ListInventory.listComplete`는 이렇게 일부러 멈춘 탐색도 정상 완료로 본다. 시험은 `sync_finished_stop_test.dart`(가짜 목록 서버로 멈춤·계속 읽어 갱신·오래된 날짜 조건·날짜 없는 처리 중 신고·실제 날짜 형식·정규화·처음 동기화·체크·알림 경로 10건)와 `sync_start_denied_test.dart`의 체크 기본값·문구·전달, `official_failure_inventory` id 해시만 바뀌어 manifest id를 고쳤다(처리 방식 그대로).
+
 ## 2026-12-10 — 공유 확인이 범위를 잃을 때 처리되지 않은 오류(이슈 181)
 
 - 원인: `community_wiring.dart`의 `wire`가 띄운 unawaited 확인이 `mayQuery`를 기다리는 사이 새 조립이 공유 범위를 가져가면 `AuthFenceWait('sharing_scope_changed')`가 처리되지 않아 `community_assembly_recovery_test.dart`가 무작위로 실패했다(dev 4/10, 수리 전 no176 1/10). 수리: 그 확인에서 `sharing_scope_changed`만 받아 끝내고 다른 `AuthFenceWait`·예외는 그대로 드러낸다. `CommunityReset.attempt`는 `AuthControlSharing`을 쓰지 않아 해당 없음. 시험: `mayQuery` 중 재조립을 `runZonedGuarded`로 재현하는 단언을 더했고 파일 전체 `--concurrency=1` 10/10 통과(수리 전 그 단언은 실패).

@@ -442,12 +442,14 @@ class DbOptimize {
   static Future<int> deferManualSync({
     required bool fullSync,
     required bool preserveDataset,
+    bool readAllFinished = false,
     String? catchupKey,
     required bool backgroundWorker,
   }) async {
     var entry = <String, dynamic>{
       'fullSync': fullSync,
       'preserveDataset': preserveDataset,
+      'readAllFinished': readAllFinished,
       'catchupKey': catchupKey,
       'backgroundWorker': backgroundWorker,
     };
@@ -460,6 +462,8 @@ class DbOptimize {
             'fullSync': (old['fullSync'] == true) || fullSync,
             'preserveDataset':
                 (old['preserveDataset'] == true) || preserveDataset,
+            'readAllFinished':
+                (old['readAllFinished'] == true) || readAllFinished,
             'catchupKey': old['catchupKey'] ?? catchupKey,
             'backgroundWorker':
                 (old['backgroundWorker'] != false) && backgroundWorker,

@@ -23,6 +23,7 @@ class CrawlScreen extends StatefulWidget {
   final Future<SyncRunResult> Function({
     required bool fullSync,
     required LocalCaptureJudge sharing,
+    bool readAllFinished,
   })?
   startSync;
 
@@ -51,6 +52,9 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
   int _syncTotal = 0;
   StreamSubscription<SyncEvent>? _syncSub;
   String? _pendingQuickAction;
+
+  /// 「끝난 신고까지 모두 확인」 — 매번 꺼진 상태로 시작하고 저장하지 않는다.
+  bool _readAllFinished = false;
 
   @override
   void initState() {
@@ -203,7 +207,10 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _startSync({required bool fullSync}) async {
+  Future<void> _startSync({
+    required bool fullSync,
+    bool readAllFinished = false,
+  }) async {
     if (SyncEngine.isRunning) return;
     // 신고 내역 다시 불러오기(1회)가 진행 중이거나 끝나지 않았으면 일반 동기화는 시작하지 않는다 — 이유를 먼저 보인다
     // (시작해도 SyncEngine 이 같은 판정으로 거절한다).
@@ -225,17 +232,26 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     _subscribeToSyncEvents();
 
     // 끝날 때까지 기다리지 않는다(바로가기 처리 등이 동기화 내내 묶이지 않게).
-    unawaited(_runRequestedSync(fullSync: fullSync));
+    unawaited(
+      _runRequestedSync(fullSync: fullSync, readAllFinished: readAllFinished),
+    );
   }
 
-  Future<void> _runRequestedSync({required bool fullSync}) async {
+  Future<void> _runRequestedSync({
+    required bool fullSync,
+    required bool readAllFinished,
+  }) async {
     try {
       // 연동한 폰의 수동 수집은 공유 기록도 만든다(미연동이면 개인 수집만). 수집
       // 판정은 이 isolate의 판정(D235) — 판정을 얻지 못하면 이유를 가진 개인 전용 값.
       // 판정부터 try 안에 둔다: 판정이 예외로 끝나도 진행 표시를 풀고 안내한다.
       final judge = await collectionCaptureJudge();
       final start = widget.startSync ?? SyncEngine.start;
-      final result = await start(fullSync: fullSync, sharing: judge);
+      final result = await start(
+        fullSync: fullSync,
+        sharing: judge,
+        readAllFinished: readAllFinished,
+      );
       if (!mounted) return;
       // 다른 요청이 이미 실제 엔진을 돌리는 중이면 그 엔진의 종료 이벤트를 기다린다.
       if (result.busy && SyncEngine.isRunning) return;
@@ -312,7 +328,9 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
                 const RebuildProgressCard(),
                 _infoCard(),
                 if (isDemo) ...[SizedBox(height: 12), _demoInfoCard()],
-                SizedBox(height: 16),
+                SizedBox(height: 8),
+                _readAllFinishedOption(),
+                SizedBox(height: 8),
                 if (_isRunning && _syncTotal > 0) ...[
                   _progressBar(),
                   SizedBox(height: 16),
@@ -465,6 +483,26 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
     );
   }
 
+  /// 「끝난 신고까지 모두 확인」 — 매번 꺼진 상태로 시작한다(저장하지 않음).
+  Widget _readAllFinishedOption() {
+    return Card(
+      child: CheckboxListTile(
+        key: const Key('crawl-read-all-finished'),
+        value: _readAllFinished,
+        onChanged: _isRunning
+            ? null
+            : (value) => setState(() => _readAllFinished = value ?? false),
+        controlAffinity: ListTileControlAffinity.leading,
+        title: const Text('끝난 신고까지 모두 확인'),
+        subtitle: Text(
+          _readAllFinished
+              ? '답변이 끝난 신고까지 목록 끝까지 다시 확인해요. 시간이 오래 걸릴 수 있어요.'
+              : '처리 중인 신고가 더 없으면 거기서 멈춰요.',
+        ),
+      ),
+    );
+  }
+
   Widget _syncButtons() {
     final isDemo = context.select<ReportProvider, bool>(
       (p) => p.isStandaloneDemo,
@@ -477,7 +515,10 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
             label: const Text('동기화'),
             onPressed: _isRunning || isDemo
                 ? null
-                : () => _startSync(fullSync: false),
+                : () => _startSync(
+                    fullSync: false,
+                    readAllFinished: _readAllFinished,
+                  ),
           ),
         ),
         SizedBox(width: 8),

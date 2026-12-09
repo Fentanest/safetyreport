@@ -270,10 +270,15 @@ void main() {
         // 화면이 실제 엔진에 넘기는 인자를 그대로 넘기고, 그 실행의 끝을 잡는다.
         child: MaterialApp(
           home: CrawlScreen(
-            startSync: ({required fullSync, required sharing}) {
+            startSync: ({
+              required fullSync,
+              required sharing,
+              bool readAllFinished = false,
+            }) {
               final run = SyncEngine.start(
                 fullSync: fullSync,
                 sharing: sharing,
+                readAllFinished: readAllFinished,
               );
               call.complete(run);
               return run;

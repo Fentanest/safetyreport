@@ -9,6 +9,7 @@ class ListInventory {
   final Set<String> _ids = {};
   final List<String> invalidReasons = [];
   int _nextStart = 1;
+  bool _stoppedAtFinished = false;
 
   static int readTotal(Map<String, dynamic> data) {
     final total = data['totalCnt'];
@@ -55,7 +56,14 @@ class ListInventory {
     }
   }
 
-  bool get listComplete => invalidReasons.isEmpty && _received == declaredTotal && _nextStart == declaredTotal + 1;
+  /// 이번 실행이 「처리 중인 신고가 더 없음」 기준으로 일부러 멈췄다.
+  /// 전체 목록을 받지 않았지만 오류가 아니므로 [listComplete] 를 참으로 본다.
+  /// 목록에 없어도 지우지 않는 증분 규칙은 그대로다.
+  void markStoppedAtFinished() {
+    _stoppedAtFinished = true;
+  }
+
+  bool get listComplete => invalidReasons.isEmpty && (_stoppedAtFinished || (_received == declaredTotal && _nextStart == declaredTotal + 1));
 
   /// This endpoint offers no stable inventory token. Never authorize deletion.
   bool get authoritative => false;

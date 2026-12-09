@@ -474,6 +474,7 @@ class SyncEngine {
   static Future<SyncRunResult> start({
     bool fullSync = false,
     bool preserveDataset = false,
+    bool readAllFinished = false,
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -488,6 +489,7 @@ class SyncEngine {
     () => _startWithoutWorkLog(
       fullSync: fullSync,
       preserveDataset: preserveDataset,
+      readAllFinished: readAllFinished,
       catchupKey: catchupKey,
       backgroundWorker: backgroundWorker,
       rebuildRunId: rebuildRunId,
@@ -515,6 +517,7 @@ class SyncEngine {
   static Future<SyncRunResult> _startWithoutWorkLog({
     bool fullSync = false,
     bool preserveDataset = false,
+    bool readAllFinished = false,
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -554,6 +557,7 @@ class SyncEngine {
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
         preserveDataset: preserveDataset,
+        readAllFinished: readAllFinished,
         catchupKey: catchupKey,
         backgroundWorker: backgroundWorker,
       );
@@ -572,6 +576,7 @@ class SyncEngine {
           () => _startOwned(
             fullSync: fullSync,
             preserveDataset: preserveDataset,
+            readAllFinished: readAllFinished,
             catchupKey: catchupKey,
             backgroundWorker: backgroundWorker,
             rebuildRunId: rebuildRunId,
@@ -645,6 +650,7 @@ class SyncEngine {
     final result = await SyncEngine.start(
       fullSync: params['fullSync'] == true,
       preserveDataset: params['preserveDataset'] == true,
+      readAllFinished: params['readAllFinished'] == true,
       catchupKey: params['catchupKey']?.toString(),
       backgroundWorker: params['backgroundWorker'] != false,
       sharing: sharing,
@@ -712,6 +718,7 @@ class SyncEngine {
   static Future<SyncRunResult> _startOwned({
     bool fullSync = false,
     bool preserveDataset = false,
+    bool readAllFinished = false,
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -757,6 +764,7 @@ class SyncEngine {
       await DbOptimize.deferManualSync(
         fullSync: fullSync,
         preserveDataset: preserveDataset,
+        readAllFinished: readAllFinished,
         catchupKey: catchupKey,
         backgroundWorker: backgroundWorker,
       );
@@ -822,6 +830,7 @@ class SyncEngine {
           () => _run(
             fullSync: fullSync,
             preserveDataset: preserveDataset,
+            readAllFinished: readAllFinished,
             catchupKey: catchupKey,
             backgroundWorker: backgroundWorker,
             rebuildRunId: rebuildRunId,
@@ -878,6 +887,7 @@ class SyncEngine {
   static Future<SyncRunResult> _run({
     bool fullSync = false,
     bool preserveDataset = false,
+    bool readAllFinished = false,
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -1034,6 +1044,13 @@ class SyncEngine {
     try {
       _log(fullSync ? '전체 동기화 (내가 고친 내용은 그대로 둬요)' : '새 신고와 변경된 신고를 확인해요.');
       var listPageErrors = 0;
+      // 기본(체크 안 함)은 처리 중인 신고가 더 없으면 여기서 멈춘다. 전체 재동기화·다시 불러오기·
+      // 사용자가 「끝난 신고까지 모두 확인」을 고른 경우는 지금처럼 끝까지 읽는다.
+      final stopAtFinished = !fullSync && !isRebuild && !readAllFinished;
+      final openDates = stopAtFinished
+          ? await _oldestInProgressReportDate()
+          : (hasUnreadableDate: false, oldest: null);
+      var reachedFinishedPages = false;
       int start = 1;
       // 공식 목록의 한 번 최대치(50건)와 같게 받는다 — 로그의 'N~M건 조회 중' 이 실제 요청 단위다.
       const pageSize = StandaloneApiService.officialListPageLimit;
@@ -1051,6 +1068,7 @@ class SyncEngine {
         }
         final end = (start + pageSize - 1).clamp(1, totalCount);
         _log('목록 $start~$end건을 불러오는 중...');
+        List<Map<String, dynamic>>? fetchedPage;
         try {
           final data = await StandaloneApiService.fetchReportList(
             startRow: start,
@@ -1069,6 +1087,7 @@ class SyncEngine {
             inventory.invalidReasons.add('목록 staging ID 또는 저장 검증 실패');
             rethrow;
           }
+          fetchedPage = list;
         } on TokenExpiredException {
           rethrow;
         } on AuthTemporarilyUnavailableException {
@@ -1085,7 +1104,24 @@ class SyncEngine {
           final kind = classifySyncFailure(e);
           if (kind != null) failureKinds.add(kind);
         }
+        if (fetchedPage != null &&
+            stopAtFinished &&
+            await _shouldStopAfterFinishedPage(
+              items: fetchedPage,
+              hasUnreadableInProgressDate: openDates.hasUnreadableDate,
+              oldestInProgressDate: openDates.oldest,
+            )) {
+          inventory.markStoppedAtFinished();
+          reachedFinishedPages = true;
+        }
         start += pageSize;
+        if (reachedFinishedPages) {
+          _log(
+            '처리 중인 신고를 모두 확인해서 여기서 멈췄어요. '
+            '끝난 신고까지 보려면 ‘끝난 신고까지 모두 확인’을 켜 주세요.',
+          );
+          break;
+        }
       }
 
       if (_stopping) {
@@ -1846,6 +1882,134 @@ class SyncEngine {
     } catch (_) {
       return '';
     }
+  }
+
+  // ── 「끝난 신고까지 모두 확인」과 기본 멈춤 기준 (이슈 173, D596·D597) ──────────
+  //
+  // 목록은 최신순이다(standalone_api_service.fetchReportList — 연도 구간도 최신 연도 먼저).
+  // 기본값(체크 안 함)은 한 페이지가 모두 「폰에 있고 폰 상태와 같은 끝난 신고」이고,
+  // 그 페이지가 폰에 처리 중으로 남은 가장 오래된 신고의 신고일보다 더 오래된 구간이면
+  // 그 페이지를 마치고 멈춘다. 알림으로 도는 목록 읽기도 같은 기준을 쓴다.
+  // 폰에 신고가 하나도 없는 처음 동기화는 아래 첫 조건(폰에 있음)이 늘 거짓이라 끝까지 읽는다.
+
+  static const _isoDateAtStart = r'^(\d{4})[-./](\d{2})[-./](\d{2})';
+  static const _compactDateAtStart = r'^(\d{4})(\d{2})(\d{2})';
+  static final _isoDatePattern = RegExp(_isoDateAtStart);
+  static final _compactDatePattern = RegExp(_compactDateAtStart);
+
+  /// 폰·목록의 신고일을 같은 `YYYY-MM-DD`로 맞춘다.
+  ///
+  /// 실제 저장 경로는 둘 다 `C_DATE`의 첫 토큰이다(목록: standalone_parser.dart:158·165,
+  /// 상세: :575-576). 앱용 상세의 `cDate`는 safepeople_adapter.dart:35-65가
+  /// `YYYY-MM-DD`(시각이 있으면 `YYYY-MM-DD HH:mm`)로 바꾸고, 포털 `C_DATE`는
+  /// `yyyy-MM-dd HH:mm`이다(official-app-read-api.md:53). 그래도 옛 행·가져오기 자료가
+  /// 점·슬래시·8자리 형식을 쓸 수 있으므로 같은 함수로 맞춰 비교한다.
+  /// 읽을 수 없으면 null — 멈춤 판단을 하지 않는다.
+  static String? _normalizeReportDate(Object? value) {
+    final text = (value ?? '').toString().trim();
+    if (text.isEmpty) return null;
+    final match =
+        _isoDatePattern.firstMatch(text) ?? _compactDatePattern.firstMatch(text);
+    if (match == null) return null;
+    final month = int.tryParse(match.group(2)!);
+    final day = int.tryParse(match.group(3)!);
+    if (month == null ||
+        day == null ||
+        month < 1 ||
+        month > 12 ||
+        day < 1 ||
+        day > 31) {
+      return null;
+    }
+    return '${match.group(1)}-${match.group(2)}-${match.group(3)}';
+  }
+
+  /// 폰에 처리 중(종결여부 != 'Y')으로 남은 신고 가운데 가장 오래된 신고일.
+  /// 날짜를 읽을 수 없는 행이 하나라도 있으면 [hasUnreadableDate]가 참 —
+  /// 그 실행에서는 멈추지 않고 끝까지 읽는다(이른 멈춤으로 놓치지 않게).
+  static Future<({bool hasUnreadableDate, String? oldest})>
+  _oldestInProgressReportDate() async {
+    final db = await LocalDbService.db;
+    final rows = await db.query(
+      'reports',
+      columns: ['신고일'],
+      where: "IFNULL(종결여부,'N') != 'Y'",
+    );
+    String? oldest;
+    for (final row in rows) {
+      final date = _normalizeReportDate(row['신고일']);
+      if (date == null) return (hasUnreadableDate: true, oldest: null);
+      if (oldest == null || date.compareTo(oldest) < 0) oldest = date;
+    }
+    return (hasUnreadableDate: false, oldest: oldest);
+  }
+
+  static Future<Map<String, ({String status, String finished})>>
+  _localListStates(List<Map<String, dynamic>> items) async {
+    final ids = [
+      for (final item in items)
+        if ((item['C_NO']?.toString() ?? '').isNotEmpty)
+          item['C_NO'].toString(),
+    ];
+    if (ids.isEmpty) return {};
+    final db = await LocalDbService.db;
+    final states = <String, ({String status, String finished})>{};
+    const chunk = 400;
+    for (var start = 0; start < ids.length; start += chunk) {
+      final end = start + chunk > ids.length ? ids.length : start + chunk;
+      final part = ids.sublist(start, end);
+      final rows = await db.query(
+        'reports',
+        columns: ['ID', '상태', '종결여부'],
+        where: 'ID IN (${List.filled(part.length, '?').join(',')})',
+        whereArgs: part,
+      );
+      for (final row in rows) {
+        states[row['ID'].toString()] = (
+          status: row['상태']?.toString() ?? '',
+          finished: row['종결여부']?.toString() ?? '',
+        );
+      }
+    }
+    return states;
+  }
+
+  static String? _oldestListDate(List<Map<String, dynamic>> items) {
+    String? oldest;
+    for (final item in items) {
+      final date = _normalizeReportDate(item['C_DATE']);
+      // 날짜를 읽지 못한 항목이 있으면 구간을 판단할 수 없으므로 멈추지 않는다.
+      if (date == null) return null;
+      if (oldest == null || date.compareTo(oldest) < 0) oldest = date;
+    }
+    return oldest;
+  }
+
+  /// 이 페이지를 다 읽은 뒤 기본 멈춤 기준에 맞는가.
+  static Future<bool> _shouldStopAfterFinishedPage({
+    required List<Map<String, dynamic>> items,
+    required bool hasUnreadableInProgressDate,
+    required String? oldestInProgressDate,
+  }) async {
+    if (items.isEmpty) return false;
+    // 폰에 날짜를 읽을 수 없는 처리 중 신고가 있으면 그 신고의 구간을 알 수 없다.
+    if (hasUnreadableInProgressDate) return false;
+    final oldestPageDate = _oldestListDate(items);
+    if (oldestPageDate == null) return false;
+    // 처리 중인 신고의 날짜를 아직 지나지 않았으면(더 최신 구간) 멈추지 않는다.
+    if (oldestInProgressDate != null &&
+        oldestPageDate.compareTo(oldestInProgressDate) >= 0) {
+      return false;
+    }
+    final local = await _localListStates(items);
+    for (final item in items) {
+      final id = item['C_NO']?.toString() ?? '';
+      final row = local[id];
+      if (row == null) return false; // 폰에 없는 신고 → 이번에 저장해야 한다.
+      if (row.finished != 'Y') return false; // 진행 중 신고 → 이번에 갱신해야 한다.
+      if (_listLabel(item) != row.status) return false; // 서버 상태가 바뀌었다.
+    }
+    return true;
   }
 
   /// 상세 1건: parse 직후·_augmentRatingCause 전에 capture →

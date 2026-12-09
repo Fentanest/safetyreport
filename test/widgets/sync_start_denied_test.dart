@@ -69,6 +69,7 @@ void main() {
   SyncRunResult? result;
   bool finished = false;
   int listCalls = 0;
+  bool? lastReadAllFinished;
 
   setUp(() async {
     sqfliteFfiInit();
@@ -96,6 +97,7 @@ void main() {
     result = null;
     finished = false;
     listCalls = 0;
+    lastReadAllFinished = null;
     events = [];
     subscription = SyncEngine.events.listen(events.add);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -149,11 +151,20 @@ void main() {
           theme: AppTheme.light(),
           home: CrawlScreen(
             key: key,
-            startSync: ({required fullSync, required sharing}) async {
+            startSync: ({
+              required fullSync,
+              required sharing,
+              bool readAllFinished = false,
+            }) async {
+              lastReadAllFinished = readAllFinished;
               try {
                 result =
                     await (start?.call() ??
-                        SyncEngine.start(fullSync: fullSync, sharing: sharing));
+                        SyncEngine.start(
+                          fullSync: fullSync,
+                          sharing: sharing,
+                          readAllFinished: readAllFinished,
+                        ));
                 return result!;
               } finally {
                 finished = true;
@@ -545,6 +556,43 @@ void main() {
     expect(find.text('실행 중'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
+
+  testWidgets(
+    'read-all-finished option starts unchecked, is passed, and resets next time',
+    (tester) async {
+      await mount(tester);
+      final option = find.byKey(const Key('crawl-read-all-finished'));
+      expect(tester.widget<CheckboxListTile>(option).value, isFalse);
+      expect(find.text('처리 중인 신고가 더 없으면 거기서 멈춰요.'), findsOneWidget);
+
+      await tester.tap(find.text('끝난 신고까지 모두 확인'));
+      await tester.pump();
+      expect(tester.widget<CheckboxListTile>(option).value, isTrue);
+      expect(
+        find.text('답변이 끝난 신고까지 목록 끝까지 다시 확인해요. 시간이 오래 걸릴 수 있어요.'),
+        findsOneWidget,
+      );
+
+      lastReadAllFinished = null;
+      await tester.tap(find.widgetWithText(FilledButton, '동기화'));
+      await pumpUntil(tester, () => finished, reason: 'injected sync returned');
+      expect(lastReadAllFinished, isTrue);
+
+      // 화면을 다시 열면(새 State) 체크는 꺼진 채로 시작한다 — 저장하지 않는다.
+      await tester.pumpWidget(const SizedBox());
+      await mount(tester);
+      expect(
+        tester
+            .widget<CheckboxListTile>(
+              find.byKey(const Key('crawl-read-all-finished')),
+            )
+            .value,
+        isFalse,
+      );
+      expect(find.text('처리 중인 신고가 더 없으면 거기서 멈춰요.'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets(
     'real successful start keeps event completion and produces no rejection notice',
