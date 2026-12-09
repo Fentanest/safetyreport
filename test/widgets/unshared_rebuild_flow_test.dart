@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -103,11 +104,21 @@ class _QuietProvider extends ReportProvider {
   Future<bool> supportsServerSearch({bool Function()? isCancelled}) async =>
       false;
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: const <Report>[], total: 0);
 }
 
@@ -190,11 +201,7 @@ void main() {
     final rebuild = _MemRebuild(store);
     final runner = StandaloneRebuildRunner();
     addTearDown(runner.dispose);
-    await pumpFlow(
-      tester,
-      prepare: () async => rebuild,
-      runner: runner,
-    );
+    await pumpFlow(tester, prepare: () async => rebuild, runner: runner);
     await tester.pump();
     expect(find.byType(StandaloneRebuildGuideScreen), findsOneWidget);
     expect(find.byType(MainNavigationScreen), findsNothing);
@@ -222,11 +229,7 @@ void main() {
     final rebuild = _MemRebuild(store);
     final runner = StandaloneRebuildRunner();
     addTearDown(runner.dispose);
-    await pumpFlow(
-      tester,
-      prepare: () async => rebuild,
-      runner: runner,
-    );
+    await pumpFlow(tester, prepare: () async => rebuild, runner: runner);
     await tester.pump();
     final confirm = find.byKey(const Key('rebuildGuideConfirm'));
     await tester.ensureVisible(confirm);

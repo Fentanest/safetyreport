@@ -13,6 +13,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/report.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/models/report_map.dart';
 import 'package:safetyreport/providers/report_provider.dart';
@@ -133,6 +134,30 @@ class _ScopeProvider extends ReportProvider {
   }
 
   @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
+    bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
+  }) async {
+    final rows = reports.where((r) => r.category == category).toList();
+    return (
+      reports: rows.skip(page * pageSize).take(pageSize).toList(),
+      total: rows.length,
+    );
+  }
+
+  @override
   Future<bool> supportsServerSearch({bool Function()? isCancelled}) async =>
       false;
 
@@ -227,7 +252,11 @@ class _FakeMapGate extends CommunityGate {
   FutureOr<GateState> get deviceSharingVerdict => superseded
       ? super.deviceSharingVerdict
       : GateState(
-          state: verifying ? 'verification_required' : enter ? 'ok' : 'sharing_unselected',
+          state: verifying
+              ? 'verification_required'
+              : enter
+              ? 'ok'
+              : 'sharing_unselected',
           canEnter: enter && !verifying,
         );
 
@@ -307,7 +336,9 @@ class _Harness {
       MultiProvider(
         providers: [
           ChangeNotifierProvider<ReportProvider>.value(value: provider),
-          ChangeNotifierProvider<CommunityGate>.value(value: communityGate ?? gate),
+          ChangeNotifierProvider<CommunityGate>.value(
+            value: communityGate ?? gate,
+          ),
         ],
         child: ValueListenableBuilder<Brightness>(
           valueListenable: brightness,
@@ -1173,7 +1204,10 @@ void main() {
       find.text('표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.'),
       findsOneWidget,
     );
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('map-share-setup-button')),
+      findsOneWidget,
+    );
     expect(find.text('지도에 자료 공유하기'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -1187,13 +1221,21 @@ void main() {
       sharingActive: false,
       mode: AppMode.standalone,
       payloadLoader:
-          ({bounds, required zoom, year, required category, required pinBasis}) async =>
-              ReportMapPayload(points: const [], meta: _payload().meta),
+          ({
+            bounds,
+            required zoom,
+            year,
+            required category,
+            required pinBasis,
+          }) async => ReportMapPayload(points: const [], meta: _payload().meta),
     );
     await h.pump(tester);
     expect(find.textContaining('표시할 공식 좌표가 없습니다'), findsNothing);
     expect(find.byType(FlutterMap), findsOneWidget);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('map-share-setup-button')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 
@@ -1202,12 +1244,12 @@ void main() {
   ) async {
     final h = _Harness(sharingActive: false);
     await h.pump(tester);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
-    expect(find.text('지도에 자료 공유하기'), findsOneWidget);
     expect(
-      find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'),
+      find.byKey(const ValueKey('map-share-setup-button')),
       findsOneWidget,
     );
+    expect(find.text('지도에 자료 공유하기'), findsOneWidget);
+    expect(find.text('공유하지 않아도 앱을 계속 쓸 수 있어요.'), findsOneWidget);
     expect(find.byType(MapCommunityMapButton), findsNothing);
     await tester.tap(find.byKey(const ValueKey('map-share-setup-button')));
     await h.settle(tester);
@@ -1223,56 +1265,80 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('read-only Fold keeps the map and offers setup, unknown keeps reading', (tester) async {
-    final h = _Harness(sharingActive: true, mode: AppMode.standalone);
-    h.gate.superseded = true;
-    await h.pump(tester);
-    expect(find.byType(MapCommunityMapButton), findsOneWidget);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
-    expect(find.byType(SharingSetupScreen), findsNothing);
-    h.gate.superseded = false;
-    h.gate.verifying = true;
-    h.gate.notifyListeners();
-    await h.settle(tester);
-    expect(find.byType(MapCommunityMapButton), findsOneWidget);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
-    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
-  });
+  testWidgets(
+    'read-only Fold keeps the map and offers setup, unknown keeps reading',
+    (tester) async {
+      final h = _Harness(sharingActive: true, mode: AppMode.standalone);
+      h.gate.superseded = true;
+      await h.pump(tester);
+      expect(find.byType(MapCommunityMapButton), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('map-share-setup-button')),
+        findsOneWidget,
+      );
+      expect(find.byType(SharingSetupScreen), findsNothing);
+      h.gate.superseded = false;
+      h.gate.verifying = true;
+      h.gate.notifyListeners();
+      await h.settle(tester);
+      expect(find.byType(MapCommunityMapButton), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('map-share-setup-button')),
+        findsNothing,
+      );
+      expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+    },
+  );
 
-  testWidgets('unavailable sharing startup is shown on the map and in settings', (tester) async {
-    final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
-    final gate = CommunityGate(
-      auth: auth,
-      appMode: () => 'standalone',
-      configStatus: () => 'ok',
-      sharingStartup: SharingStartupPhase.waitingForWorker,
-    );
-    addTearDown(gate.dispose);
-    final h = _Harness(mode: AppMode.standalone);
-    await h.pump(tester, communityGate: gate, empty: true);
-    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
+  testWidgets(
+    'unavailable sharing startup is shown on the map and in settings',
+    (tester) async {
+      final auth = StubAuthService()
+        ..setPhase(CommunityAccountPhase.disconnected);
+      final gate = CommunityGate(
+        auth: auth,
+        appMode: () => 'standalone',
+        configStatus: () => 'ok',
+        sharingStartup: SharingStartupPhase.waitingForWorker,
+      );
+      addTearDown(gate.dispose);
+      final h = _Harness(mode: AppMode.standalone);
+      await h.pump(tester, communityGate: gate, empty: true);
+      expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsOneWidget);
 
-    gate.publishSharingStartup(SharingStartupPhase.unavailable);
-    await h.settle(tester);
-    final unavailable = find.text('이 휴대폰의 공유 준비를 마치지 못했어요.');
-    expect(unavailable, findsOneWidget);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsNothing);
-    expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsNothing);
+      gate.publishSharingStartup(SharingStartupPhase.unavailable);
+      await h.settle(tester);
+      final unavailable = find.text('이 휴대폰의 공유 준비를 마치지 못했어요.');
+      expect(unavailable, findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('map-share-setup-button')),
+        findsNothing,
+      );
+      expect(find.text('이 휴대폰의 공유 상태를 확인하고 있어요.'), findsNothing);
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
-    ));
-    await tester.pumpAndSettle();
-    expect(unavailable, findsOneWidget);
-    expect(find.text('공유 중'), findsNothing);
-  });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityAccountCard(service: auth, gate: gate),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(unavailable, findsOneWidget);
+      expect(find.text('공유 중'), findsNothing);
+    },
+  );
 
   for (final fixture in ['E1 active XML and backup', 'E2 active backup only']) {
-    testWidgets('$fixture stops checking after the startup reread fails', (tester) async {
+    testWidgets('$fixture stops checking after the startup reread fails', (
+      tester,
+    ) async {
       const channel = MethodChannel('com.fentanest.app_file_storage/files');
-      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final dir = Directory.systemTemp.createTempSync('map-sharing-startup-');
-      final auth = StubAuthService()..setPhase(CommunityAccountPhase.disconnected);
+      final auth = StubAuthService()
+        ..setPhase(CommunityAccountPhase.disconnected);
       final gate = CommunityGate(
         auth: auth,
         appMode: () => 'standalone',
@@ -1294,7 +1360,10 @@ void main() {
         if (call.method == 'transferFenceCommunity') return null;
         expect(call.method, 'transferEvidence');
         // Both device fixtures return this refusal before any move.
-        throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+        throw PlatformException(
+          code: 'RECOVERY_SOURCE',
+          details: 'changedFamily',
+        );
       });
       final h = _Harness(mode: AppMode.standalone);
       await h.pump(tester, communityGate: gate, empty: true);
@@ -1312,7 +1381,8 @@ void main() {
             onWorkerWait: waiting,
           ).run(),
           open: () async => fail('a refused intake cannot open shared storage'),
-          startSharingWork: () async => fail('a refused intake cannot start sharing'),
+          startSharingWork: () async =>
+              fail('a refused intake cannot start sharing'),
         );
       });
       await h.settle(tester);
@@ -1321,8 +1391,10 @@ void main() {
       expect(find.text('이 휴대폰의 공유 준비를 마치지 못했어요.'), findsOneWidget);
       expect(gate.retrySharingStartup, isNotNull);
       expect(calls, [
-        'transferFenceCommunity', 'transferEvidence',
-        'transferFenceCommunity', 'transferEvidence',
+        'transferFenceCommunity',
+        'transferEvidence',
+        'transferFenceCommunity',
+        'transferEvidence',
       ]);
       expect(setup, findsOneWidget);
       messenger.setMockMethodCallHandler(channel, null);
@@ -1356,7 +1428,8 @@ void main() {
         return result.future;
       };
       final auth = CommunityAuthService(
-        config: testAuthConfig(), storage: const FlutterSecureStorage(),
+        config: testAuthConfig(),
+        storage: const FlutterSecureStorage(),
       );
       final gate = CommunityGate(
         auth: auth,
@@ -1380,9 +1453,13 @@ void main() {
       expect(attempts, hasLength(1));
       expect(mapButton, findsNothing);
       expect(find.text(checking), findsOneWidget);
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityAccountCard(service: auth, gate: gate),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(settingsButton, findsNothing);
       expect(find.text(checking), findsOneWidget);
@@ -1421,85 +1498,103 @@ void main() {
       attempts.last.completeError(const AuthStorageWait());
       await retry;
       expect(auth.fixedPreparationFailure, isNull);
-      await tester.pumpWidget(MaterialApp(
-        home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
-      ));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityAccountCard(service: auth, gate: gate),
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.text(checking), findsOneWidget);
       expect(settingsButton, findsNothing);
     },
   );
 
-  testWidgets('pending startup recovery keeps the map sharing entry and shows sign-in guidance', (tester) async {
-    final fixture = FenceFixture();
-    final before = await tester.runAsync(() async {
-      await fixture.open();
-      final target = AuthTransitionTarget.officialScope('A', 'A-1', 'a' * 64);
-      await fixture.store.db.update('auth_authority', {
-        'phase': 'transitioning',
-        'pending_op_id': 'fixture-change',
-        'transition_kind': target.kind.name,
-        'target_descriptor': target.descriptor,
+  testWidgets(
+    'pending startup recovery keeps the map sharing entry and shows sign-in guidance',
+    (tester) async {
+      final fixture = FenceFixture();
+      final before = await tester.runAsync(() async {
+        await fixture.open();
+        final target = AuthTransitionTarget.officialScope('A', 'A-1', 'a' * 64);
+        await fixture.store.db.update('auth_authority', {
+          'phase': 'transitioning',
+          'pending_op_id': 'fixture-change',
+          'transition_kind': target.kind.name,
+          'target_descriptor': target.descriptor,
+        });
+        await fixture.store.setContext({'dataset_key': 'a' * 64});
+        await fixture.store.setMeta('access_denial_revision_v1', '7');
+        return await fixture.store.context();
       });
-      await fixture.store.setContext({'dataset_key': 'a' * 64});
-      await fixture.store.setMeta('access_denial_revision_v1', '7');
-      return await fixture.store.context();
-    });
-    addTearDown(fixture.close);
-    FlutterSecureStorage.setMockInitialValues({
-      CommunityAuthService.sessionKey: jsonEncode({
-        'user_id': 'A',
-        'login_instance': 'A-1',
-        'state': 'active',
-        'access_token': 'synthetic',
-        'refresh_token': 'synthetic',
-        'expires_at': 4102444800,
-      }),
-    });
-    final auth = CommunityAuthService(
-      config: testAuthConfig(),
-      storage: const FlutterSecureStorage(),
-      sessionTransitions: ControllerSessionTransitions(fixture.controller),
-    );
-    final gate = CommunityGate(
-      auth: auth,
-      store: fixture.store,
-      appMode: () => 'standalone',
-      configStatus: () => 'ok',
-    );
-    addTearDown(() {
-      gate.dispose();
-      auth.state.dispose();
-    });
-    final h = _Harness(mode: AppMode.standalone);
-    await h.pump(tester, communityGate: gate, empty: true);
-    final shareEntry = find.byKey(const ValueKey('map-share-setup-button'));
-    expect(shareEntry, findsNothing, reason: 'storage has not been read yet');
+      addTearDown(fixture.close);
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: jsonEncode({
+          'user_id': 'A',
+          'login_instance': 'A-1',
+          'state': 'active',
+          'access_token': 'synthetic',
+          'refresh_token': 'synthetic',
+          'expires_at': 4102444800,
+        }),
+      });
+      final auth = CommunityAuthService(
+        config: testAuthConfig(),
+        storage: const FlutterSecureStorage(),
+        sessionTransitions: ControllerSessionTransitions(fixture.controller),
+      );
+      final gate = CommunityGate(
+        auth: auth,
+        store: fixture.store,
+        appMode: () => 'standalone',
+        configStatus: () => 'ok',
+      );
+      addTearDown(() {
+        gate.dispose();
+        auth.state.dispose();
+      });
+      final h = _Harness(mode: AppMode.standalone);
+      await h.pump(tester, communityGate: gate, empty: true);
+      final shareEntry = find.byKey(const ValueKey('map-share-setup-button'));
+      expect(shareEntry, findsNothing, reason: 'storage has not been read yet');
 
-    await tester.runAsync(() async {
-      await auth.load();
-      expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
-      expect(auth.verifiedGateSession, isNull);
-      expect((await gate.requireFreshSharing()).canEnter, isFalse);
-      expect(await fixture.store.meta('access_explicit_denial_v1'), isNull);
-      expect(await fixture.store.meta('access_denial_revision_v1'), '7');
-      expect(await fixture.store.context(), before);
-    });
-    await h.settle(tester);
-    final mapEntryVisible = shareEntry.evaluate().isNotEmpty;
-    final mapExplainsLogin = find.text('공유하려면 다시 로그인해 주세요.').evaluate().isNotEmpty;
+      await tester.runAsync(() async {
+        await auth.load();
+        expect(auth.state.value.phase, CommunityAccountPhase.reauthRequired);
+        expect(auth.verifiedGateSession, isNull);
+        expect((await gate.requireFreshSharing()).canEnter, isFalse);
+        expect(await fixture.store.meta('access_explicit_denial_v1'), isNull);
+        expect(await fixture.store.meta('access_denial_revision_v1'), '7');
+        expect(await fixture.store.context(), before);
+      });
+      await h.settle(tester);
+      final mapEntryVisible = shareEntry.evaluate().isNotEmpty;
+      final mapExplainsLogin = find
+          .text('공유하려면 다시 로그인해 주세요.')
+          .evaluate()
+          .isNotEmpty;
 
-    await tester.pumpWidget(MaterialApp(
-      home: Scaffold(body: CommunityAccountCard(service: auth, gate: gate)),
-    ));
-    await tester.pumpAndSettle();
-    expect(
-      (mapEntryVisible, mapExplainsLogin, find.text('다시 로그인 필요').evaluate().isNotEmpty),
-      (true, true, true),
-    );
-    expect(find.textContaining('지도 탭의 "지도에 자료 공유하기"'), findsOneWidget);
-    expect(find.text('공유 중'), findsNothing);
-  });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityAccountCard(service: auth, gate: gate),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        (
+          mapEntryVisible,
+          mapExplainsLogin,
+          find.text('다시 로그인 필요').evaluate().isNotEmpty,
+        ),
+        (true, true, true),
+      );
+      expect(find.textContaining('지도 탭의 "지도에 자료 공유하기"'), findsOneWidget);
+      expect(find.text('공유 중'), findsNothing);
+    },
+  );
 
   testWidgets('첫 진입 맞춘 카메라 타일이 회색으로 고착되지 않는다', (tester) async {
     // 타일 PNG의 디코딩을 끝낸 뒤 지도를 띄워 앞 테스트의 이미지 캐시에 의존하지 않는다.
@@ -1593,59 +1688,57 @@ void main() {
 
   for (final brightness in Brightness.values) {
     for (final scale in [1.3, 2.0]) {
-      testWidgets('좁은 화면 공유 안내는 표면 위·겹침 없이·짧은 라벨로 보인다 ${brightness.name}-$scale', (
-        tester,
-      ) async {
-        const notice = '공유하지 않아도 앱을 계속 쓸 수 있어요.';
-        final h = _Harness(sharingActive: false);
-        h.brightness.value = brightness;
-        await h.pump(
-          tester,
-          size: const Size(360, 800),
-          textScale: scale,
-        );
-        await tester.pump(const Duration(seconds: 1));
-        await h.settle(tester);
-        expect(tester.takeException(), isNull);
+      testWidgets(
+        '좁은 화면 공유 안내는 표면 위·겹침 없이·짧은 라벨로 보인다 ${brightness.name}-$scale',
+        (tester) async {
+          const notice = '공유하지 않아도 앱을 계속 쓸 수 있어요.';
+          final h = _Harness(sharingActive: false);
+          h.brightness.value = brightness;
+          await h.pump(tester, size: const Size(360, 800), textScale: scale);
+          await tester.pump(const Duration(seconds: 1));
+          await h.settle(tester);
+          expect(tester.takeException(), isNull);
 
-        // 안내 문구는 표면(MapOverlayNotice) 안에 그려진다.
-        expect(
-          find.descendant(
-            of: find.byType(MapOverlayNotice),
-            matching: find.text(notice),
-          ),
-          findsOneWidget,
-        );
-        final noticeMaterial = tester.widget<Material>(
-          find
-              .descendant(
-                of: find.byType(MapOverlayNotice),
-                matching: find.byType(Material),
-              )
-              .first,
-        );
-        expect(noticeMaterial.color, isNotNull);
-        expect(noticeMaterial.color!.a, greaterThan(0.9));
-        expect(noticeMaterial.shape, isA<RoundedRectangleBorder>());
+          // 안내 문구는 표면(MapOverlayNotice) 안에 그려진다.
+          expect(
+            find.descendant(
+              of: find.byType(MapOverlayNotice),
+              matching: find.text(notice),
+            ),
+            findsOneWidget,
+          );
+          final noticeMaterial = tester.widget<Material>(
+            find
+                .descendant(
+                  of: find.byType(MapOverlayNotice),
+                  matching: find.byType(Material),
+                )
+                .first,
+          );
+          expect(noticeMaterial.color, isNotNull);
+          expect(noticeMaterial.color!.a, greaterThan(0.9));
+          expect(noticeMaterial.shape, isA<RoundedRectangleBorder>());
 
-        // 범례·안내·공유 버튼이 서로 겹치지 않는다.
-        final legendRect = tester.getRect(find.byType(MapFineRateLegend));
-        final noticeRect = tester.getRect(find.byType(MapOverlayNotice));
-        final shareRect = tester.getRect(
-          find.byKey(const ValueKey('map-share-setup-button')),
-        );
-        expect(legendRect.overlaps(noticeRect), isFalse);
-        expect(legendRect.overlaps(shareRect), isFalse);
-        expect(noticeRect.overlaps(shareRect), isFalse);
+          // 범례·안내·공유 버튼이 서로 겹치지 않는다.
+          final legendRect = tester.getRect(find.byType(MapFineRateLegend));
+          final noticeRect = tester.getRect(find.byType(MapOverlayNotice));
+          final shareRect = tester.getRect(
+            find.byKey(const ValueKey('map-share-setup-button')),
+          );
+          expect(legendRect.overlaps(noticeRect), isFalse);
+          expect(legendRect.overlaps(shareRect), isFalse);
+          expect(noticeRect.overlaps(shareRect), isFalse);
 
-        // 좁은 화면(compact)에서도 짧은 라벨이 보이고 탭하면 공유 설정이 열린다.
-        expect(find.text('자료 공유하기'), findsOneWidget);
-        await tester.tap(find.byKey(const ValueKey('map-share-setup-button')));
-        await h.settle(tester);
-        expect(find.byType(SharingSetupScreen), findsOneWidget);
-        expect(tester.takeException(), isNull);
-      });
+          // 좁은 화면(compact)에서도 짧은 라벨이 보이고 탭하면 공유 설정이 열린다.
+          expect(find.text('자료 공유하기'), findsOneWidget);
+          await tester.tap(
+            find.byKey(const ValueKey('map-share-setup-button')),
+          );
+          await h.settle(tester);
+          expect(find.byType(SharingSetupScreen), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        },
+      );
     }
   }
-
 }

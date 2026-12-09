@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_map_marker_cluster/flutter_map_marker_cluster.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -101,15 +102,25 @@ class _ScopeProvider extends ReportProvider {
 
   // 드릴다운 목록(ReportListScreen)이 열려도 네트워크에 가지 않는다.
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async {
     final rows = reports.where((r) => r.category == category).toList();
     return (
-      reports: rows.skip(offset).take(limit).toList(),
+      reports: rows.skip(page * pageSize).take(pageSize).toList(),
       total: rows.length,
     );
   }
@@ -141,10 +152,8 @@ class _FakeMapGate extends CommunityGate {
   bool get canEnter => enter;
 
   @override
-  FutureOr<GateState> get deviceSharingVerdict => GateState(
-    state: enter ? 'ok' : 'sharing_unselected',
-    canEnter: enter,
-  );
+  FutureOr<GateState> get deviceSharingVerdict =>
+      GateState(state: enter ? 'ok' : 'sharing_unselected', canEnter: enter);
 
   @override
   bool get canBrowse => true;
@@ -155,7 +164,6 @@ class _FakeMapGate extends CommunityGate {
   @override
   void startPolling() {}
 }
-
 
 /// 236건: 처리 중 149·수용 70·불수용 12·취하 5. 짝수는 서울 근처, 홀수는 부산 근처(평균 위치 근처에는 없음).
 Future<void> _seedTwoRegions() async {
@@ -240,7 +248,12 @@ void main() {
             tileProvider: _BlankTileProvider(),
             communityPanelLoader: ({serverClient}) async => CommunityPanelData(
               clientMode: false,
-              rawBackfill: const {'state': 'idle', 'done': 0, 'missing': 0, 'total': 0},
+              rawBackfill: const {
+                'state': 'idle',
+                'done': 0,
+                'missing': 0,
+                'total': 0,
+              },
               lastProjection: null,
             ),
           ),
@@ -261,7 +274,10 @@ void main() {
         .options
         .markers;
     expect(markers, isNotEmpty);
-    expect(find.byKey(const ValueKey('map-share-setup-button')), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('map-share-setup-button')),
+      findsOneWidget,
+    );
     expect(tester.takeException(), isNull);
   });
 }

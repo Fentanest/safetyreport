@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/models/report_sort.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
@@ -55,14 +57,27 @@ class _StatsProvider extends ReportProvider {
   Future<void> fetchWatchlistNumbers() async {}
 }
 
-/// Client 신고내역: 서버 페이지가 비어 있는 목록.
+/// 신고내역: 이 기기 페이지가 비어 있는 목록.
 class _ClientProvider extends ReportProvider {
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: <Report>[], total: 0);
 
   @override
@@ -221,17 +236,13 @@ void main() {
         '별점' => find.byType(RatingManagementPanel),
         _ => throw ArgumentError.value(label, 'label', '알 수 없는 하위 탭'),
       };
-      await pumpUntil(
-        tester,
-        () {
-          final controller = tester
-              .widget<TabBarView>(find.byType(TabBarView))
-              .controller;
-          return panel.evaluate().isNotEmpty &&
-              (controller == null || !controller.indexIsChanging);
-        },
-        reason: '$label 하위 탭 이동 완료',
-      );
+      await pumpUntil(tester, () {
+        final controller = tester
+            .widget<TabBarView>(find.byType(TabBarView))
+            .controller;
+        return panel.evaluate().isNotEmpty &&
+            (controller == null || !controller.indexIsChanging);
+      }, reason: '$label 하위 탭 이동 완료');
     }
 
     List<Widget> actions() => appBarOf(tester, ReportManagementScreen).actions!;

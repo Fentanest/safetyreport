@@ -1,6 +1,7 @@
 import 'dart:ui' show SemanticsAction;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/models/app_mode.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:safetyreport/models/report.dart';
@@ -33,11 +34,24 @@ class _Client extends ReportProvider {
   @override
   Future<void> fetchDuplicateReports() async {}
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: <Report>[], total: 0);
 }
 
@@ -142,8 +156,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('중복횟수 ↑'), findsOneWidget);
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString('report_sort:server:5'), 'duplicateCount:asc');
-      expect(prefs.getString('report_sort:standalone:5'), isNull);
+      expect(prefs.getString('report_sort:standalone:5'), 'duplicateCount:asc');
+      expect(prefs.getString('report_sort:server:5'), isNull);
       expect(prefs.getString('report_sort:server:0'), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpWidget(app());

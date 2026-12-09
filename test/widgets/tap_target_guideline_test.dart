@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/models/report_sort.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/models/app_mode.dart';
@@ -23,11 +24,24 @@ import '../support/pump_until.dart';
 
 class _ClientProvider extends ReportProvider {
   @override
-  Future<({List<Report> reports, int total})> readServerPage(
-    String category, {
-    int offset = 0,
-    int limit = 200,
+  AppMode get appMode => AppMode.standalone;
+
+  @override
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
     bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
   }) async => (reports: <Report>[], total: 0);
 
   @override
@@ -127,18 +141,14 @@ void main() {
     await pump(tester, p, const ReportManagementScreen());
     await expectGuidelines(tester);
     await tester.tap(find.text('데이터 수정'));
-    await pumpUntil(
-      tester,
-      () {
-        final controller = tester
-            .widget<TabBarView>(find.byType(TabBarView))
-            .controller;
-        return find.byType(DataEditorPanel).evaluate().isNotEmpty &&
-            (controller == null || !controller.indexIsChanging) &&
-            find.byType(LinearProgressIndicator).evaluate().isEmpty;
-      },
-      reason: '데이터 수정 tab shown and loaded',
-    );
+    await pumpUntil(tester, () {
+      final controller = tester
+          .widget<TabBarView>(find.byType(TabBarView))
+          .controller;
+      return find.byType(DataEditorPanel).evaluate().isNotEmpty &&
+          (controller == null || !controller.indexIsChanging) &&
+          find.byType(LinearProgressIndicator).evaluate().isEmpty;
+    }, reason: '데이터 수정 tab shown and loaded');
     await expectGuidelines(tester);
   });
 

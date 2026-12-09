@@ -7,7 +7,6 @@ import 'package:provider/provider.dart';
 import '../models/report.dart';
 import '../services/performance_trace.dart';
 import '../providers/report_provider.dart';
-import '../services/local_db_service.dart';
 import 'report_detail_sheet.dart';
 import 'report_list_card.dart';
 import 'selection_action_bar.dart';
@@ -336,7 +335,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
         epoch != p.datasetEpoch ||
         revision != p.dataRevision;
     try {
-      final result = await LocalDbService.getReportPage(
+      final result = await p.readReportPage(
         compact: true,
         sort: query.sort,
         groupPage: query.groupPage,

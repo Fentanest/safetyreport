@@ -14,6 +14,7 @@ import '../models/app_mode.dart';
 import '../models/app_theme_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
+import '../models/report_sort.dart';
 import '../community/upload_hooks.dart';
 import '../community/community_store.dart';
 import '../community/reconfirmation/post_bind_reapproval.dart';
@@ -1943,6 +1944,39 @@ class ReportProvider with ChangeNotifier {
       _endLoad(notify: epoch == _datasetEpoch);
     }
   }
+
+  /// 이 기기 DB에서 한 페이지를 읽는다. Standalone 목록의 단일 조회 경로다.
+  Future<({List<Report> reports, int total})> readReportPage({
+    String category = 'all',
+    String scope = '',
+    String? metric,
+    String? missingAddress,
+    String? answerYear,
+    ReportFilter filter = const ReportFilter(),
+    int page = 0,
+    int pageSize = 200,
+    bool Function()? isCancelled,
+    bool excludeWithdraw = false,
+    bool useRepresentativeRecords = false,
+    ReportSort sort = ReportSort.defaults,
+    bool groupPage = false,
+    bool compact = false,
+  }) => LocalDbService.getReportPage(
+    category: category,
+    scope: scope,
+    metric: metric,
+    missingAddress: missingAddress,
+    answerYear: answerYear,
+    filter: filter,
+    page: page,
+    pageSize: pageSize,
+    isCancelled: isCancelled,
+    excludeWithdraw: excludeWithdraw,
+    useRepresentativeRecords: useRepresentativeRecords,
+    sort: sort,
+    groupPage: groupPage,
+    compact: compact,
+  );
 
   /// 카테고리 별 fetch 공통 경로 — 모드 분기와 결과 저장만 다르고 형태는 동일.
   /// `traffic` / `parking` / `other` 만 정식 카테고리. 알 수 없는 값은 무시.
