@@ -454,7 +454,10 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
   );
 }
 
-/// The previous grant supplies the reconnect outbox scope on a cold start.
+/// Identity of a completed D422 writer held for reconnect. `grant` is the grant
+/// recorded locally for the hold; the reconnect outbox is prepared with the
+/// fresh grant from the live status (`_prepareWriterReconnect`,
+/// community_gate.dart), not with this value.
 typedef RetainedWriterReconnect = ({
   String grant,
   String dataset,
@@ -527,8 +530,11 @@ Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
   }
 }
 
-/// Completed D422 writer whose active sharing was paused only by an outdated
-/// consent policy (never revocation, logout, suspension, or takeover).
+/// Completed D422 writer whose active sharing was paused by a consent gate
+/// recorded locally as `gate:consent_required`/`gate:consent_outdated`. That
+/// row does not prove the server only needs renewal: a server `revoked` answer
+/// also lands here when this phone has no same-member `last_g1` record, so
+/// re-consent and a fresh server confirmation are still required.
 Future<RetainedWriterReconnect?> readRetainedConsentRenewal(
   CommunityStore store,
   ReconfirmationRecord record, {
