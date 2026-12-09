@@ -779,8 +779,10 @@ void main() {
   >
   measureMountedPanel(WidgetTester tester) async {
     late Zone real;
+    var sequence = 0;
     Future<({Duration elapsed, int statements, int panelReads})>
-    firstSubmission(int index, {Future<void> Function()? startPanel}) async {
+    firstSubmission({Future<void> Function()? startPanel}) async {
+      final index = ++sequence;
       await f.observe(index, 'panel benchmark $index');
       final watch = Stopwatch()..start();
       final before = tally.statements;
@@ -810,110 +812,160 @@ void main() {
       }
     }
 
-    late ({Duration elapsed, int statements, int panelReads}) control;
-    await tester.runAsync(() async {
-      real = Zone.current;
-      await f.seed(4);
-      await seedPanelBacklog(f, 3000, includeAwaiting: false);
-      await firstSubmission(
-        1,
-      ); // Warm the same real uploader and SQLite connection.
-      control = await firstSubmission(2);
-    });
-    final admitted = Completer<void>.sync(), startRead = Completer<void>.sync();
-    final sqlStarted = Completer<void>.sync();
-    final panelWatch = Stopwatch();
-    final queryMicros = <String, int>{};
-    tally.onPanelRead = (event) {
-      final kind = event.sql.contains('w.origin')
-          ? 'lineage'
-          : event.sql.contains('WITH wanted(key, payload)')
-          ? 'state'
-          : event.sql.contains('source_journal')
-          ? 'journal'
-          : 'schema';
-      queryMicros.update(
-        kind,
-        (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
-        ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0,
-      );
-      if (!sqlStarted.isCompleted) sqlStarted.complete();
-    };
-    late Future<CommunityPanelData> panelRead;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: CommunityUploadPanelHost(
-            sharing: UploadPanelSharingReady(f.sharing),
-            loader: ({CommunityServerUploadClient? serverClient}) {
-              panelRead = real.run(
-                () => runZoned(() async {
-                  if (!admitted.isCompleted) admitted.complete();
-                  await startRead.future;
-                  panelWatch.start();
-                  final data = await readNormalUploadBacklog(
-                    db: f.store.db,
-                    namespace: f.scope.projectNamespace,
-                    local: f.scope.localDatasetId,
-                    context: f.context,
-                    owner: f.scope.ownerId,
+    // A control sample: one submission with no panel mounted. It runs after
+    // the previous mounted host was unmounted, so no panel read overlaps it.
+    Future<({Duration elapsed, int statements, int panelReads})> controlRun() =>
+        firstSubmission();
+
+    final panelReadMicros = <String, int>{};
+    var panelReadMs = 0;
+    // One mounted sample: mount the panel host, let it start the 3,000-row
+    // read, and run one submission while that read is in flight (the same
+    // product path as the app: panel mounted, first V3 submission goes out).
+    Future<({Duration elapsed, int statements, int panelReads})>
+    mountedSubmission() async {
+      final admitted = Completer<void>.sync();
+      final startRead = Completer<void>.sync();
+      final sqlStarted = Completer<void>.sync();
+      final panelWatch = Stopwatch();
+      var loaderCalled = false;
+      late Future<CommunityPanelData> panelRead;
+      tally.onPanelRead = (event) {
+        final kind = event.sql.contains('w.origin')
+            ? 'lineage'
+            : event.sql.contains('WITH wanted(key, payload)')
+            ? 'state'
+            : event.sql.contains('source_journal')
+            ? 'journal'
+            : 'schema';
+        panelReadMicros.update(
+          kind,
+          (value) => value + (event.sw?.elapsedMicroseconds ?? 0),
+          ifAbsent: () => event.sw?.elapsedMicroseconds ?? 0,
+        );
+        if (!sqlStarted.isCompleted) sqlStarted.complete();
+      };
+      try {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: CommunityUploadPanelHost(
+                sharing: UploadPanelSharingReady(f.sharing),
+                loader: ({CommunityServerUploadClient? serverClient}) {
+                  loaderCalled = true;
+                  panelRead = real.run(
+                    () => runZoned(() async {
+                      if (!admitted.isCompleted) admitted.complete();
+                      await startRead.future;
+                      panelWatch.start();
+                      final data = await readNormalUploadBacklog(
+                        db: f.store.db,
+                        namespace: f.scope.projectNamespace,
+                        local: f.scope.localDatasetId,
+                        context: f.context,
+                        owner: f.scope.ownerId,
+                      );
+                      panelWatch.stop();
+                      return CommunityPanelData(
+                        clientMode: false,
+                        pending: data.pending,
+                      );
+                    }, zoneValues: {_panelSql: true}),
                   );
-                  panelWatch.stop();
-                  return CommunityPanelData(
-                    clientMode: false,
-                    pending: data.pending,
-                  );
-                }, zoneValues: {_panelSql: true}),
-              );
-              return panelRead;
+                  return panelRead;
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => admitted.future);
+        final sample = (await tester.runAsync(
+          () => firstSubmission(
+            startPanel: () async {
+              startRead.complete();
+              await sqlStarted.future;
             },
           ),
-        ),
-      ),
-    );
-    late ({Duration elapsed, int statements, int panelReads}) withPanel;
-    try {
-      await tester.runAsync(() => admitted.future);
-      withPanel = (await tester.runAsync(
-        () => firstSubmission(
-          3,
-          startPanel: () async {
-            startRead.complete();
-            await sqlStarted.future;
-          },
-        ),
-      ))!;
-      final data = (await tester.runAsync(() => panelRead))!;
-      expect(data.pending, greaterThanOrEqualTo(500));
-    } finally {
-      if (!startRead.isCompleted) real.run(startRead.complete);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.runAsync(() => panelRead);
-      await tester.pump();
-      tally.onPanelRead = null;
+        ))!;
+        final data = (await tester.runAsync(() => panelRead))!;
+        expect(data.pending, greaterThanOrEqualTo(500));
+        return sample;
+      } finally {
+        if (!startRead.isCompleted) real.run(startRead.complete);
+        await tester.pumpWidget(const SizedBox.shrink());
+        if (loaderCalled) await tester.runAsync(() => panelRead);
+        await tester.pump();
+        panelReadMs += panelWatch.elapsedMilliseconds;
+        tally.onPanelRead = null;
+      }
     }
-    final after = (await tester.runAsync(() => firstSubmission(4)))!;
-    final controlMs = [
-      control.elapsed.inMilliseconds,
-      after.elapsed.inMilliseconds,
-    ].reduce((a, b) => a > b ? a : b);
-    final controlSql = control.statements > after.statements
-        ? control.statements
-        : after.statements;
+
+    // Three alternating pairs (issue 169). One sample cannot tell a product
+    // regression from a host load spike that lands on that sample alone, and
+    // the old shape compared one mounted sample against two controls. Now a
+    // spike can hit at most one sample of one side, and alternating the order
+    // keeps slow drift over the run from loading one side only. The 1.35x +
+    // 100 ms band itself is unchanged; only the statistic is (median of three
+    // per side, so one outlier per side cannot decide the result).
+    const pairs = 3;
+    final controls = <({Duration elapsed, int statements, int panelReads})>[];
+    final mounted = <({Duration elapsed, int statements, int panelReads})>[];
+    await tester.runAsync(() async {
+      real = Zone.current;
+      await f.seed(1 + pairs * 2);
+      await seedPanelBacklog(f, 3000, includeAwaiting: false);
+      await firstSubmission(); // Warm the same real uploader and SQLite connection.
+    });
+    for (var pair = 0; pair < pairs; pair++) {
+      if (pair.isEven) {
+        controls.add((await tester.runAsync(controlRun))!);
+        mounted.add(await mountedSubmission());
+      } else {
+        mounted.add(await mountedSubmission());
+        controls.add((await tester.runAsync(controlRun))!);
+      }
+    }
+
+    int medianOf(List<int> values) {
+      final sorted = [...values]..sort();
+      return sorted[sorted.length ~/ 2];
+    }
+
+    final controlMs = medianOf([
+      for (final sample in controls) sample.elapsed.inMilliseconds,
+    ]);
+    final mountedMs = medianOf([
+      for (final sample in mounted) sample.elapsed.inMilliseconds,
+    ]);
+    // Counts are exact, not timed, so keep the strictest sample on each side
+    // (the SQL budget test's `mountedSql <= controlSql + 96` stays as strict).
+    int highest(List<int> values) => values.reduce((a, b) => a > b ? a : b);
+    final controlSql = highest([
+      for (final sample in controls) sample.statements,
+    ]);
+    final mountedSql = highest([
+      for (final sample in mounted) sample.statements,
+    ]);
+    final panelReads = highest([
+      for (final sample in mounted) sample.panelReads,
+    ]);
     // ignore: avoid_print
     print(
-      '[PANEL] control=${control.elapsed.inMilliseconds}/${after.elapsed.inMilliseconds}ms '
-      'mounted=${withPanel.elapsed.inMilliseconds}ms; '
-      'statements=${control.statements}/${after.statements}/${withPanel.statements}; '
-      'panel before first post=${withPanel.panelReads}; '
-      'panel read=${panelWatch.elapsedMilliseconds}ms; db us=$queryMicros',
+      '[PANEL] control=${controls.map((s) => s.elapsed.inMilliseconds).join('/')}ms '
+      '(median $controlMs) '
+      'mounted=${mounted.map((s) => s.elapsed.inMilliseconds).join('/')}ms '
+      '(median $mountedMs); '
+      'statements=${controls.map((s) => s.statements).join('/')} vs '
+      '${mounted.map((s) => s.statements).join('/')}; '
+      'panel before first post=${mounted.map((s) => s.panelReads).join('/')}; '
+      'panel read=${panelReadMs}ms; db us=$panelReadMicros',
     );
     return (
       controlMs: controlMs,
-      mountedMs: withPanel.elapsed.inMilliseconds,
+      mountedMs: mountedMs,
       controlSql: controlSql,
-      mountedSql: withPanel.statements,
-      panelReads: withPanel.panelReads,
+      mountedSql: mountedSql,
+      panelReads: panelReads,
     );
   }
 
