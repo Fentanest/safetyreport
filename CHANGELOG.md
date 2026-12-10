@@ -1,3 +1,8 @@
+## 2026-12-10 — `CommunityGate`의 `_statusClock`을 소유 스냅숏·재확인 상태 읽기까지 일관 전달(d370 부하 경합 수리, 2.8.0 예정)
+
+- 원인: `CommunityGate`가 `_statusClock`을 `_ageSeconds()`·`status(now: _statusClock)`에는 쓰면서 `OwnershipUploadGate.forStore`(`lib/community/gate/community_gate.dart:3090`)와 재확인 상태 읽기(`lib/community/gate/reconfirmation_status.dart:102`의 `DateTime.now().toUtc()`)에는 넘기지 않았다. 그 결과 `d370_alias_vertical_host_test.dart`의 `D422 S20 maintenance screen-off after 271 overwrite` 시나리오가 실제 시계 289.5초 대 300초 소유 스냅숏 만료 경계에서 부하에 따라 흔들렸다.
+- 수리: `OwnershipUploadGate.forStore`에 `clock: _statusClock`을 넘기고, `ReconfirmationStatusReader`·`CommunityAuthService.readReconfirmationStatus`·`cloud_writer_recovery.dart`·`reconfirmation_gate.dart`·`community_gate.dart`가 선택 `now` 시계(기본 `DateTime.now`)를 받아 전달하도록 맞췄다. `d422_host_fixture.dart`에 선택 `ownershipStatusRoute`·`serverClock`을 두고, 해당 `d370` 시나리오가 제어 시계로 진짜 `+61초` 상태 만료·`+71초` 신선 스냅숏을 검증하고 시나리오 끝에서 정확히 300초 경계 `ownership-status` 1회 및 갱신 후 61초 0회를 단언하도록 보강했다.
+
 ## 2026-12-10 — 동기화 재캡처 의도·연도 한정 표시·DB 닫힘 안내 후속 개선(이슈 173·이슈 180, 2.8.0 예정)
 
 - **목록 부재 재캡처 의도 정리 및 연도 한정 의도 필터(이슈 173 후속 n1):**

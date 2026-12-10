@@ -2921,9 +2921,9 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               authGen == _authGen && checkedMode == appMode &&
               identical(currentStore, _storeSlot);
           final recovered = await recoverRetainedCloudWriter(
-            currentStore, auth: _auth, live: currentRecovery,
+            currentStore, auth: _auth, live: currentRecovery, now: _statusClock,
           ) ?? await recoverOfficialSaveWriter(
-            currentStore, auth: _auth, live: currentRecovery,
+            currentStore, auth: _auth, live: currentRecovery, now: _statusClock,
           );
           _assertCurrent(authGen, checkedMode);
           if (recovered?.status case final restored?) {

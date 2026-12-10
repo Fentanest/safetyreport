@@ -300,6 +300,7 @@ extension ReconfirmationGate on CommunityGate {
         postBindApproval: candidate,
         binding: candidate.binding,
         current: currentOfficialAndSharing,
+        now: _statusClock,
       );
       final proof = permission.status;
       Future<bool> confirmedNow() async =>
@@ -307,7 +308,7 @@ extension ReconfirmationGate on CommunityGate {
           reconfirmationEvidenceIsFresh(
             age: proof.age,
             expiresAt: permission.expiresAt,
-            now: DateTime.now(),
+            now: _statusClock(),
           ) &&
           await permission.sessionCurrent() &&
           live();

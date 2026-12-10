@@ -1649,6 +1649,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     required ReconfirmationBinding binding,
     required Future<bool> Function() current,
     void Function(Future<http.Response>)? onActualRequest,
+    DateTime Function()? now,
   }) async {
     final verifiedPrincipal = direct != null
         ? existingApproval == null && postBindApproval == null && login.tag == null &&
@@ -1667,6 +1668,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       client: _client,
       timeout: _timeout,
       onActualRequest: onActualRequest,
+      now: now,
     );
     return _withVerifiedRecoverySession(
       login: login,
