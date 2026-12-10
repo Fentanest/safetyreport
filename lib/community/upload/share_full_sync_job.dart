@@ -78,48 +78,66 @@ class ShareFullSyncJobs {
   Future<Map<String, Object?>?> request(
     ShareUploadScope scope,
     ShareUploadStartReason reason,
-  ) => write((tx) async {
-    if (reason == ShareUploadStartReason.recoverConfirmedStart &&
-        await verifyRecoveredStart?.call(scope, tx) != true) {
-      return null;
-    }
-    final existing = await read(scope, tx);
-    if (existing == null) {
-      if (!{
-        ShareUploadStartReason.consentGranted,
-        ShareUploadStartReason.existingConsentRecoveryConfirmed,
-        ShareUploadStartReason.recoverConfirmedStart,
-        ShareUploadStartReason.existingConsentAfterUpdate,
-      }.contains(reason)) {
+  ) async {
+    // Read-first join. A start for the same scope can already have created this
+    // job while a sync owns the personal admission (the writer move wakes the
+    // recovery path right before this start). Joining it writes nothing, so it
+    // must not need a second admission — that admission belongs to the very
+    // D206 run this job feeds.
+    final existing = await read(scope);
+    if (existing != null) {
+      if (reason == ShareUploadStartReason.recoverConfirmedStart &&
+          await verifyRecoveredStart?.call(scope, db) != true) {
         return null;
       }
-      final job = <String, Object?>{
-        'scope': normalObligationScope(scope),
-        'generation': 0,
+      if (existing['collection_complete'] == true ||
+          reason != ShareUploadStartReason.resume) {
+        return existing;
+      }
+    }
+    return write((tx) async {
+      if (reason == ShareUploadStartReason.recoverConfirmedStart &&
+          await verifyRecoveredStart?.call(scope, tx) != true) {
+        return null;
+      }
+      final current = await read(scope, tx);
+      if (current == null) {
+        if (!{
+          ShareUploadStartReason.consentGranted,
+          ShareUploadStartReason.existingConsentRecoveryConfirmed,
+          ShareUploadStartReason.recoverConfirmedStart,
+          ShareUploadStartReason.existingConsentAfterUpdate,
+        }.contains(reason)) {
+          return null;
+        }
+        final job = <String, Object?>{
+          'scope': normalObligationScope(scope),
+          'generation': 0,
+          'paused': false,
+          'collection_complete': false,
+          'created_reason': reason.name,
+          'phase': 'queued',
+          'updated_at': isoUtc(now()),
+          'next_retry_ms': now().millisecondsSinceEpoch,
+        };
+        await _put(tx, scope, job);
+        return job;
+      }
+      if (current['collection_complete'] == true ||
+          reason != ShareUploadStartReason.resume) {
+        return current;
+      }
+      final resumed = {
+        ...current,
         'paused': false,
-        'collection_complete': false,
-        'created_reason': reason.name,
         'phase': 'queued',
-        'updated_at': isoUtc(now()),
         'next_retry_ms': now().millisecondsSinceEpoch,
+        'updated_at': isoUtc(now()),
       };
-      await _put(tx, scope, job);
-      return job;
-    }
-    if (existing['collection_complete'] == true ||
-        reason != ShareUploadStartReason.resume) {
-      return existing;
-    }
-    final resumed = {
-      ...existing,
-      'paused': false,
-      'phase': 'queued',
-      'next_retry_ms': now().millisecondsSinceEpoch,
-      'updated_at': isoUtc(now()),
-    };
-    await _put(tx, scope, resumed);
-    return resumed;
-  });
+      await _put(tx, scope, resumed);
+      return resumed;
+    });
+  }
 
   Future<ShareCollectionAttempt?> claim(ShareUploadScope scope) =>
       write((tx) async {

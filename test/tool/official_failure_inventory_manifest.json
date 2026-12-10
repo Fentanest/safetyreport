@@ -2266,7 +2266,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#a0ed2c426478",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#6e1654185e7b",
     "disposition": "reviewed_owner",
     "reason": "변경 검토와 커밋에 쓰이는 공식 세션을 갱신하다 실패하면 공식 iOS 안내를 표시하고 변경을 멈춘다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",
@@ -2274,7 +2274,7 @@
     "test": "iOS official refresh failure during owner review preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#a0ed2c426478",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#6e1654185e7b",
     "disposition": "reviewed_owner",
     "reason": "성공과 실패 모두 공유 복구 후보를 정리하고 현재 화면 잠금을 해제한다. 공식 iOS 안내는 catch에서 소유한다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",

@@ -44,7 +44,10 @@ import 'upload_pause.dart';
 import 'update_requirement.dart';
 import 'backfill_progress.dart';
 import 'raw_backfill_runtime.dart';
-import 'package:flutter/foundation.dart' show ValueNotifier, VoidCallback;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, VoidCallback, visibleForTesting;
+import '../services/sync_engine.dart';
+import '../services/sync_operation_admission.dart';
 
 /// 포그라운드 uploader 용 게이트 어댑터: 새 작업은 60초 이내 재검증(plan §6.1).
 class LiveGateCheck
@@ -203,6 +206,124 @@ class CommunityWiring {
   static SharingStatusService? get sharingStatus => SharingScope.service;
   static Future<void> Function()? _recoverPendingSharing;
 
+  /// 공유 시작이 같은 엔진 동기화에 밀렸을 때, 그 동기화가 끝나는 순간 확인
+  /// 기록으로 작업을 다시 시작하는 1회성 듣기. 화면이 이미 닫혔어도 동작한다.
+  static int _wireGeneration = 0;
+  static VoidCallback? _jobRecoveryOwnerListener;
+  static VoidCallback? _jobRecoveryRunListener;
+  static int? _jobRecoveryRunningGen;
+
+  static void _clearJobRecoveryWait() {
+    final owner = _jobRecoveryOwnerListener;
+    final run = _jobRecoveryRunListener;
+    if (owner != null) SyncOperationAdmission.ownerChanges.removeListener(owner);
+    if (run != null) SyncEngine.runStateChanges.removeListener(run);
+    _jobRecoveryOwnerListener = null;
+    _jobRecoveryRunListener = null;
+  }
+
+  static void _armJobRecoveryWait({
+    required int generation,
+    required CommunityGate expectedGate,
+    required SharingStatusService expectedService,
+  }) {
+    if (generation != _wireGeneration ||
+        !identical(gate, expectedGate) ||
+        !identical(SharingScope.service, expectedService)) {
+      return;
+    }
+    _clearJobRecoveryWait();
+    void check() => unawaited(
+      _runJobRecoveryWhenIdle(
+        generation: generation,
+        expectedGate: expectedGate,
+        expectedService: expectedService,
+      ),
+    );
+    _jobRecoveryOwnerListener = check;
+    _jobRecoveryRunListener = check;
+    SyncOperationAdmission.ownerChanges.addListener(check);
+    SyncEngine.runStateChanges.addListener(check);
+    // 등록 직후 이미 풀린 경합 창도 바로 처리한다.
+    check();
+  }
+
+  static Future<void> _runJobRecoveryWhenIdle({
+    required int generation,
+    required CommunityGate expectedGate,
+    required SharingStatusService expectedService,
+  }) async {
+    bool isCurrent() =>
+        generation == _wireGeneration &&
+        identical(gate, expectedGate) &&
+        identical(SharingScope.service, expectedService);
+    if (!isCurrent()) {
+      _clearJobRecoveryWait();
+      return;
+    }
+    if (SyncOperationAdmission.hasOwner || SyncEngine.isRunning) return;
+    if (_jobRecoveryRunningGen == generation) return;
+    _jobRecoveryRunningGen = generation;
+    var rearm = false;
+    try {
+      _clearJobRecoveryWait();
+      if (!isCurrent()) return;
+      await _recoverPendingSharing?.call();
+    } on AuthFenceWait catch (error) {
+      if (error.code == 'sharing_job_admission_busy' &&
+          (SyncOperationAdmission.hasOwner || SyncEngine.isRunning) &&
+          isCurrent()) {
+        // 복구 직전 또 다른 같은 엔진 동기화가 개인 입장을 잡았다.
+        // 그 동기화가 끝나면 다시 확인하도록 대기를 새로 건다.
+        rearm = true;
+        return;
+      }
+      // 확인 기록은 SQLite에 남아 있다. 다음 깨우기가 다시 시도한다.
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_job_failed',
+        error: error,
+      );
+    } catch (error) {
+      // 확인 기록은 SQLite에 남아 있다. 다음 깨우기가 다시 시도한다.
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'sharing_job_failed',
+        error: error,
+      );
+    } finally {
+      if (_jobRecoveryRunningGen == generation) {
+        _jobRecoveryRunningGen = null;
+      }
+      if (rearm && isCurrent()) {
+        _armJobRecoveryWait(
+          generation: generation,
+          expectedGate: expectedGate,
+          expectedService: expectedService,
+        );
+      }
+    }
+  }
+
+  /// 시험 사이 정리: 남은 대기 듣기·복구 진입·게이트를 지운다.
+  @visibleForTesting
+  static void resetForTest() {
+    _wireGeneration++;
+    _clearJobRecoveryWait();
+    _recoverPendingSharing = null;
+    _jobRecoveryRunningGen = null;
+    _wokenConfirmation = null;
+    if (_pauseListener != null) {
+      UploadPause.current.removeListener(_pauseListener!);
+    }
+    if (_lockListener != null) {
+      UpdateRequirement.current.removeListener(_lockListener!);
+    }
+    gate = null;
+  }
+
   /// 포그라운드에서 쓸 게이트 확인. 게이트가 없으면(백그라운드 isolate) 캐시 판정.
   static CommunityGateCheck gateCheck() {
     final g = gate;
@@ -222,6 +343,10 @@ class CommunityWiring {
     V3WriteExecutor? jobWrite,
     V3WriteExecutor? collectorWrite,
   }) {
+    // 새 조립은 앞 조립이 건 대기 듣기를 먼저 해제한다.
+    final generation = ++_wireGeneration;
+    _clearJobRecoveryWait();
+    _jobRecoveryRunningGen = null;
     if (assembledSharingStatus != null) {
       if (assembledSharingStatus is! SharingStatusService) {
         throw ArgumentError('assembled_sharing_service_required');
@@ -349,10 +474,24 @@ class CommunityWiring {
           if (!await service.isSharingActive()) {
             throw const AuthFenceWait('sharing_not_allowed');
           }
-          return ConsentCatchup(
-            sharing: service,
-            uploads: jobs(),
-          ).startOrResume(scope, reason: reason);
+          try {
+            return await ConsentCatchup(
+              sharing: service,
+              uploads: jobs(),
+            ).startOrResume(scope, reason: reason);
+          } on AuthFenceWait catch (error) {
+            if (error.code == 'sharing_job_admission_busy' &&
+                (SyncOperationAdmission.hasOwner || SyncEngine.isRunning)) {
+              // 같은 엔진의 동기화가 개인 입장을 쥐고 있다. 화면이 닫혀 있어도
+              // 그 동기화가 끝나면 확인 기록으로 작업을 다시 시작한다.
+              _armJobRecoveryWait(
+                generation: generation,
+                expectedGate: communityGate,
+                expectedService: service,
+              );
+            }
+            rethrow;
+          }
         },
         progressReader: (scope) => jobs().readProgress(scope),
       );
@@ -439,6 +578,8 @@ class CommunityWiring {
     };
     _wasPaused = UploadPause.current.value != null;
     _wasLocked = UpdateRequirement.current.value.locked;
+    UploadPause.current.removeListener(_pauseListener!);
+    UpdateRequirement.current.removeListener(_lockListener!);
     UploadPause.current.addListener(_pauseListener!);
     UpdateRequirement.current.addListener(_lockListener!);
     CommunityUploadHooks.uploadBeforeSync = () async {

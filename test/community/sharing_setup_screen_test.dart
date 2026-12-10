@@ -12,12 +12,21 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/sharing_job_writes.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
+import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/sharing/sharing_recovery.dart';
+import 'package:safetyreport/community/upload/persistent_share_upload_service.dart'
+    hide ShareProgressReader;
+import 'package:safetyreport/community/upload/share_full_sync_job.dart';
+import 'package:safetyreport/community/upload/share_job_progress.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -35,6 +44,24 @@ import '../support/kakao_owner.dart';
 import '../support/pump_until.dart';
 import 'auth/auth_fence_fixture.dart';
 import 'fake_account.dart';
+
+class _DirectRecoverGate implements CommunityGate {
+  _DirectRecoverGate(this.scope);
+  final ShareUploadScope scope;
+
+  @override
+  Future<ShareUploadScope?> recoverFirstShare(
+    CommunityStore store,
+    FirstShareConfirmation pending,
+  ) async {
+    final current = await FirstShareConfirmation.read(store);
+    return current != null && current.id == pending.id ? scope : null;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) =>
+      throw StateError('unexpected_gate_call:${invocation.memberName}');
+}
 
 class _FakeGate extends CommunityGate {
   _FakeGate({required CommunityAccountClient client, super.store})
@@ -284,6 +311,7 @@ void main() {
     String? officialUsername,
     bool useAccountClient = true,
     CommunityAuthService? authOverride,
+    CommunityStore? storeOverride,
     DirectKakaoOwner? localOwner,
     Future<String> Function(CommunityPolicy)? proofBuilder,
     Future<void> Function(BuildContext, {required bool relogin})? openSettings,
@@ -299,7 +327,7 @@ void main() {
           auth: authOverride ?? auth,
           localOwner: localOwner,
           accountClient: useAccountClient ? server.accountClient() : null,
-          store: store,
+          store: storeOverride ?? store,
           proofBuilder: proofBuilder ?? (_) async => 'test-proof',
           recordConsent: (_) async {},
           starter: starter ?? (nullStarter
@@ -776,6 +804,373 @@ void main() {
     expect(find.textContaining('준비하고 있어요'), findsOneWidget);
     expect(find.textContaining('신고 확인'), findsNothing);
   });
+
+  Future<CommunityStore> openLocalFfiStore(String tag) async {
+    final path = '${dir.path}/$tag.db';
+    final local = await CommunityStore.open(
+      scopeRoot: '$path.scope',
+      path: path,
+      factory: databaseFactoryFfiNoIsolate,
+    );
+    addTearDown(() async {
+      try {
+        await CommunityStore.closeForTest(path);
+      } catch (_) {}
+    });
+    return local;
+  }
+
+  Future<void> waitInRunAsync(
+    WidgetTester tester,
+    bool Function() ready, {
+    required String reason,
+  }) async {
+    final waiting = Stopwatch()..start();
+    while (true) {
+      await tester.pump(const Duration(milliseconds: 10));
+      if (ready()) return;
+      if (waiting.elapsed > const Duration(seconds: 10)) {
+        fail('Timed out waiting for $reason');
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+  }
+
+  Future<void> settleInRunAsync(WidgetTester tester) async {
+    var idle = 0;
+    await waitInRunAsync(
+      tester,
+      () {
+        final busy =
+            tester.binding.hasScheduledFrame ||
+            find.byType(CircularProgressIndicator).evaluate().isNotEmpty ||
+            find.byType(LinearProgressIndicator).evaluate().isNotEmpty;
+        idle = busy ? 0 : idle + 1;
+        return idle >= 2;
+      },
+      reason: '공유 설정 화면의 비동기 작업 완료',
+    );
+  }
+
+  testWidgets(
+    'share start joins the job the recovery path already created during the writer move',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario1');
+        final scope = ShareUploadScope(
+          projectNamespace: projectNamespace(testAuthConfig().supabaseUrl),
+          ownerId: 'user-uuid-1',
+          datasetKey: datasetKeyForOfficialId('user1'),
+          localDatasetId: 'local-test',
+          consentGrantId: 'grant-1',
+        );
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+          verifyRecoveredStart: (scope, tx) =>
+              FirstShareConfirmation.mayCreateJob(localStore, tx, scope),
+        );
+        final sharing = SharingStatusService(
+          serverCheck: () async => SharingServerDecision.allowed,
+        );
+        SharingScope.install(sharing);
+        final collectEntered = Completer<void>();
+        final collectRelease = Completer<void>();
+        final reportedFailures = <Object>[];
+        await sharing.markSharingSelected();
+        await localStore.setMeta('local_dataset_id', 'local-test');
+        await localStore.setMeta(
+          'db_incarnation',
+          '77777777-7777-4777-8777-777777777777',
+        );
+        await localStore.setContext({
+          'dataset_key': scope.datasetKey,
+          'contributor_fingerprint': normalContributor(scope.ownerId),
+          'connection_id': '55555555-5555-4555-8555-555555555555',
+          'consent_grant_id': scope.consentGrantId,
+          'writer_epoch': 7,
+          'policy_version': 'test',
+        });
+        await FirstShareConfirmation.remember(
+          localStore,
+          scope,
+          login: 'fixture-login',
+          current: () => true,
+          writer: (
+            connection: '55555555-5555-4555-8555-555555555555',
+            epoch: 7,
+          ),
+        );
+        final uploads = PersistentShareUploadService(
+          jobs: jobs,
+          sharing: sharing,
+          currentScope: () async => scope,
+          collect: (_, _) async {
+            final outcome = await SyncOperationAdmission.runPersonal<
+                ShareCollectionOutcome?>(
+              () async {
+                if (!collectEntered.isCompleted) collectEntered.complete();
+                await collectRelease.future;
+                return const ShareCollectionOutcome(complete: true);
+              },
+              null,
+              openStore: () async => localStore,
+            );
+            return outcome ??
+                const ShareCollectionOutcome(
+                  complete: false,
+                  waitReason: ShareUploadWaitReason.otherSyncRunning,
+                );
+          },
+          progress: (scope, job) =>
+              readShareJobProgress(db: localStore.db, scope: scope, job: job),
+          scheduleExistingWake: (_, _) async {},
+          reportFailure: (error, _) => reportedFailures.add(error),
+        );
+        try {
+          // 옮기기 성공 직후 회수 경로가 먼저 D206 작업을 열고 collect가 개인 입장을 쥔다.
+          final recoveryGate = _DirectRecoverGate(scope);
+          await SharingRecovery.recoverFirstJob(
+            gate: recoveryGate,
+            store: localStore,
+            uploads: uploads,
+            current: () => true,
+          );
+          await collectEntered.future.timeout(const Duration(seconds: 5));
+
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) =>
+                  uploads.startOrResume(scope, reason: reason),
+              progressReader: uploads.readProgress,
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+
+          // 이미 있는 같은 작업에 합류했으므로 대기·실패 없이 진행 화면이다.
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+          expect(find.textContaining('sharing_job_admission_busy'), findsNothing);
+          expect(find.text('신고를 확인하고 있어요'), findsOneWidget);
+          expect(diagnostics, isEmpty);
+          expect(SyncOperationAdmission.hasOwner, isTrue);
+
+          collectRelease.complete();
+          await uploads.idle();
+          expect(reportedFailures, isEmpty);
+          final job = await jobs.read(scope);
+          expect(job?['created_reason'], 'recoverConfirmedStart');
+          expect(job?['collection_complete'], isTrue);
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!collectRelease.isCompleted) collectRelease.complete();
+          await uploads.idle();
+        }
+      });
+    },
+  );
+
+  testWidgets(
+    'first start during an unrelated sync waits and resumes by itself',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario3');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final stopEngine = Completer<void>();
+        final releaseOwner = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          SyncEngine.setRunningForTest(true);
+          entered.complete();
+          await stopEngine.future;
+          SyncEngine.setRunningForTest(false);
+          await releaseOwner.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) async {
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+
+          expect(
+            find.text('동기화가 끝나면 이어서 공유를 시작해요.'),
+            findsOneWidget,
+          );
+          expect(find.textContaining('공유 시작을 마치지 못했어요'), findsNothing);
+          expect(find.textContaining('sharing_job_admission_busy'), findsNothing);
+          expect(find.textContaining('신고를 확인하고'), findsNothing);
+          expect(diagnostics, isEmpty);
+          final confirmButton = tester.widget<FilledButton>(
+            find.byKey(const Key('sharingRecoveryConfirm')),
+          );
+          expect(confirmButton.onPressed, isNull);
+
+          // SyncEngine._running turns false first while runPersonal still owns.
+          // The screen must remain waiting until ownerChanges also fires.
+          stopEngine.complete();
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          expect(SyncEngine.isRunning, isFalse);
+          expect(SyncOperationAdmission.hasOwner, isTrue);
+          expect(
+            find.text('동기화가 끝나면 이어서 공유를 시작해요.'),
+            findsOneWidget,
+          );
+
+          releaseOwner.complete();
+          await holding;
+          await waitInRunAsync(
+            tester,
+            () => find.text('신고를 확인하고 있어요').evaluate().isNotEmpty,
+            reason: '동기화가 끝난 뒤 자동으로 시작',
+          );
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+          await tester.pumpWidget(Container());
+        } finally {
+          SyncEngine.setRunningForTest(false);
+          if (!stopEngine.isCompleted) stopEngine.complete();
+          if (!releaseOwner.isCompleted) releaseOwner.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
+  testWidgets(
+    'auth disconnect cancels sync wait and prevents stale retry after sync ends',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario3-auth');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+
+          var starterCalls = 0;
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) async {
+                starterCalls++;
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+          expect(starterCalls, 1);
+
+          // Auth state disconnects while waiting: wait notice must clear immediately.
+          auth.setPhase(CommunityAccountPhase.disconnected);
+          await settleInRunAsync(tester);
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+
+          // Releasing sync afterwards must NOT retry the cancelled start.
+          release.complete();
+          await holding;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          await tester.pump();
+          expect(starterCalls, 1);
+          expect(find.text('신고를 확인하고 있어요'), findsNothing);
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
+  testWidgets(
+    'disposing screen while waiting for sync removes listeners cleanly',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario3-dispose');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+
+          var starterCalls = 0;
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) async {
+                starterCalls++;
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+          expect(starterCalls, 1);
+
+          // Screen closes while sync is still running; dispose removes listeners.
+          await tester.pumpWidget(Container());
+          await tester.pump();
+
+          release.complete();
+          await holding;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          expect(starterCalls, 1);
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await holding;
+        }
+      });
+    },
+  );
 
   void expectStartFailure(String code, {String? message}) {
     final expected = message ?? '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
