@@ -43,8 +43,7 @@ void main() {
         final dataset = await f.dataset();
         expect(restoreGuide, findsNothing);
         await f.openSettings();
-        await f.openRestoreDialog();
-        await f.finishRestore(success: true);
+        await f.runBackupRestore(success: true);
         expect(f.provider.refreshes, 1);
         debugPrint(
           'OBS old restore same settings route and refreshAll complete',
@@ -117,8 +116,7 @@ void main() {
         expect(tester.state(restoreHome), same(home));
         expect(await f.dataset(), dataset);
         await f.openSettings();
-        await f.openRestoreDialog();
-        await f.finishRestore(success: true);
+        await f.runBackupRestore(success: true);
         expect(f.provider.refreshes, 2);
         debugPrint('OBS current restore completed');
         final latest = await f.dataset();
@@ -177,8 +175,12 @@ void main() {
         final dataset = await f.dataset();
         final ownersBefore = kakaoTransport.ownerReads;
         await f.openSettings();
-        await f.openRestoreDialog();
+        final canceledVerify = await f.openRestoreVerification();
         await tester.tap(find.widgetWithText(TextButton, '취소'));
+        expect(
+          await f.completeIo(() => canceledVerify, 'canceled owner verify'),
+          isNull,
+        );
         await settleRestoreWidgets(tester);
         expect(kakaoTransport.ownerReads, ownersBefore);
         expect(f.provider.refreshes, 0);
@@ -190,8 +192,7 @@ void main() {
         f.noRequest();
 
         await f.openSettings();
-        await f.openRestoreDialog();
-        await f.finishRestore(success: false);
+        await f.runBackupRestore(success: false);
         expect(kakaoTransport.ownerReads, ownersBefore + 1);
         debugPrint('OBS canceled path and foreign owner rejection completed');
         expect(f.provider.refreshes, 0);
@@ -234,8 +235,7 @@ void main() {
         expect(f.gate.backgroundPersists, 1);
         expect(f.provider.gatePassedCompletions, 1);
         await f.openSettings();
-        await f.openRestoreDialog();
-        await f.finishRestore(success: true);
+        await f.runBackupRestore(success: true);
         await f.closeSettings();
         await waitForRestoreWidget(
           tester,

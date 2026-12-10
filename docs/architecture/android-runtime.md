@@ -403,8 +403,7 @@ class ChangeType {
   3. **234 러너 캐시 영향**: 234의 Gradle 캐시(위 러너 운영 절차의 상한·정리 절차)를 JDK 변경 때 다시 받아야 하는지와 용량 변화를 확인한다.
 - `android/gradle.properties` 의 `android.newDsl=false`·`android.builtInKotlin=false` 는 Flutter 공식 임시 opt-out 이다. 근거·제거 조건은 그 파일 주석
   (KGP 를 적용하는 플러그인 7개, 최신판도 4개가 아직 적용). AGP 10 에서 opt-out 이 없어진다.
-- `android/build.gradle.kts` 는 file_picker 11.0.2 에만 kotlin-android 를 붙인다(그 플러그인은 AGP 9 이면 built-in Kotlin 을 가정해 KGP 를 빼는데,
-  이 앱은 builtInKotlin=false 라 그대로면 `FilePickerPlugin` 이 컴파일되지 않는다). builtInKotlin=true 로 바꾸거나 file_picker 를 올리면 지운다.
+- `android/build.gradle.kts` 는 예전 file_picker 11.0.2 에만 kotlin-android 를 붙였으며, 이후 `file_picker`·`android_file_picker` 의존성 자체가 제거되어 해당 우회도 남아 있지 않다.
 - AGP 9 는 필요한 Build-Tools 36 을 SDK 에 자동 설치한다(2026-09-27 이 기계에 설치됨 — 기존 패키지는 바꾸지 않음).
 
 ### R8·리소스 축소·서명
@@ -417,18 +416,15 @@ class ChangeType {
 
 - 신고 상세 사진은 기존 `ResizeImage`·`photoDecodeSize` 제한을 유지한다.
 - 2.1.3 AAB의 `je0.d`는 file_picker 11.0.2 `FileUtils.compressImage`의 옵션 없는 `BitmapFactory.decodeStream`이다.
-- BL-1 구현은 file_picker 13.1.0(Android 구현 android_file_picker 2.0.1)을 쓴다. 업스트림 코드는
-  `inJustDecodeBounds`로 크기를 조사한 뒤 `inSampleSize`를 설정해 다시 연 스트림을 디코딩한다.
-  앱의 파일 선택은 압축 기본값 0을 유지한다. `pickFiles`는 이제 `List<PlatformFile>`과 취소 시 빈 목록을 반환하며,
-  DB·WAL·SHM 다중 선택을 유지한다. 공유는 `SharePlus.instance.share(ShareParams(...))`를 쓴다.
+- 이전 BL-1 구현은 file_picker 13.1.0(Android 구현 android_file_picker 2.0.1)을 썼다.
+- 이후 설정의 로컬 파일 DB 복원 제거(이슈 156 3-b)와 이슈 75 작업으로 앱 코드와 `pubspec.yaml`·`pubspec.lock`에서
+  `file_picker`·`android_file_picker`(및 플랫폼별 `file_picker_*` 전이 패키지) 의존성을 완전히 제거했다.
+  공유는 `SharePlus.instance.share(ShareParams(...))`를 계속 쓴다.
 - 앱 Kotlin 및 현재 Android Flutter 플러그인 소스에서 다른 `BitmapFactory.decode*` 호출은 발견하지 않았다.
   release DEX에는 전이 의존성 Media3의 옵션 없는 `decodeByteArray([BII)` 두 곳이 남는다:
   `Cue.fromBundle`(R8 `rb.apply`)와 `TtmlNode.getCues`/`TtmlSubtitle.getCues`(R8 `i30.p`).
   앱 자체 코드가 아니므로 이 작업에서 영상 의존성을 추가 업그레이드하거나 바이트코드를 수정하지 않았다.
-- 로컬 debug 서명 release의 `FileUtils.compressImage`는 R8 `f90.h`에 인라인된다.
-  DEX의 `decodeStream(InputStream)` 호출은 0개, `decodeStream(InputStream, Rect, Options)`는 2개다.
-  변경 전 같은 SDK/ABI 빌드에는 `je0.d`의 옵션 없는 호출이 있었다.
-- 로컬 mapping/DEX 검사는 Play Console 경고 해소의 증거가 아니다. 업로드 후 Console에서 따로 확인해야 한다.
+- 로컬 코드·의존성 제거 및 mapping/DEX 검사는 Play Console 경고 해소의 증거가 아니다. 실제 업로드 후 Console에서 따로 확인해야 한다.
 
 ### Android SQLite 번들 (BL-1)
 

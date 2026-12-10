@@ -55,8 +55,7 @@ final class _Pause {
 }
 
 Future<void> _startRestore(RestoreWidgetFixture<_TraceRunner> f) async {
-  await f.openRestoreDialog();
-  await f.confirmFileAction('복원 시작');
+  await f.startBackupRestore();
 }
 
 Future<void> _firstRestore(RestoreWidgetFixture<_TraceRunner> f) async {
@@ -64,23 +63,13 @@ Future<void> _firstRestore(RestoreWidgetFixture<_TraceRunner> f) async {
   // covered by the file-operation guard; it would refuse the second command.
   DbOptimize.startAllowed = () => false;
   await f.openSettings();
-  await f.openRestoreDialog();
-  await f.finishRestore(success: true);
+  await f.runBackupRestore(success: true);
   expect(f.provider.refreshes, 1);
 }
 
 Future<void> _nextBackup(RestoreWidgetFixture<_TraceRunner> f) async {
-  await f.openRestoreDialog();
-  await f.confirmFileAction('복원 시작');
-  await waitForRestoreWidget(f.tester, () {
-    final failure = find.textContaining('DB를 복원하지 못했어요');
-    if (failure.evaluate().isNotEmpty) {
-      fail(
-        'Second restore was rejected: ${f.tester.widget<Text>(failure.first).data}',
-      );
-    }
-    return f.provider.refreshes == 2;
-  }, 'second restore finished');
+  await f.runBackupRestore(success: true);
+  expect(f.provider.refreshes, 2);
 }
 
 Future<void> _undo(RestoreWidgetFixture<_TraceRunner> f) async {
@@ -240,7 +229,7 @@ void main() {
 
         final revision = LocalDbService.backupRestoreRevision.value;
         await f.completeIo(() async {
-          final path = f.picker.path!;
+          final path = f.backupPath!;
           await LocalDbService.replaceFromBackup(
             path,
             ticket: await freshTicketForTest(
@@ -691,7 +680,7 @@ void main() {
         expect(taps, 1);
 
         await f.completeIo(() async {
-          final path = f.picker.path!;
+          final path = f.backupPath!;
           await LocalDbService.replaceFromBackup(
             path,
             ticket: await freshTicketForTest(
