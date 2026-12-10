@@ -3087,6 +3087,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               readIdentity: ProductAuthSessionReader(_auth).readIdentity,
               current: () async =>
                   !_disposed && authGen == _authGen && checkedMode == appMode,
+              clock: _statusClock,
             );
 
       final workAdmission = currentStore == null || !isStandalone
