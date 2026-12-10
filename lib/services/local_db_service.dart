@@ -1128,6 +1128,23 @@ class LocalDbService {
     }
   }
 
+  /// 같은 주인임을 확인했을 때만 격리 표시를 푼다(이슈 182, D617).
+  ///
+  /// [kakaoId] 와 DB 주인이 모두 비어 있지 않고 정확히 같을 때만
+  /// `communityOwnerQuarantined` 를 지우고 true 를 돌려준다. DB 주인이 비었거나
+  /// 다른 번호이면 격리 표시를 절대 건드리지 않고 false 를 돌려준다. 다른 계정이
+  /// 격리된 자료를 인수하지 못하게 하는 경계다.
+  static Future<bool> clearQuarantineIfOwnerMatches(String? kakaoId) async {
+    final id = kakaoId?.trim() ?? '';
+    if (id.isEmpty) return false;
+    final owner = await dbOwner();
+    if (owner == null || owner.isEmpty || owner != id) return false;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
+    await prefs.remove(AppPrefsKeys.communityOwnerQuarantined);
+    return true;
+  }
+
   /// 읽기 전용: 'ok'(같음) | 'empty'(주인 없음) | 'mismatch'(다른 계정) |
   /// 'quarantined'(로그아웃 복구로 보호한 주인 없는 자료) | 'unknown'(로그인 번호 모름).
   static Future<String> checkOwner(String? kakaoId) async {

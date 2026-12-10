@@ -266,7 +266,41 @@ class SqliteBackfillItems implements BackfillItems {
       for (final e in row.entries) e.key: (e.value as num).toInt(),
     };
     result['available'] = result['total']! - result['raw_unavailable']!;
-    return result;
+    // 보류를 대기(자동 재시도 가능)와 실제 실패로 나눈다. 화면 문구·자동 재시도 판정이
+    // MemoryBackfillItems.summary 와 같은 표를 쓰도록 공용 분류 함수를 쓴다.
+    var waiting = 0, failed = 0;
+    if (result['holds']! > 0) {
+      for (final r in await store.db.query(
+        'raw_backfill_items',
+        where: "run_id=? AND state='hold'",
+        whereArgs: [run],
+      )) {
+        if (isWaitingBackfillHold(item(r))) {
+          waiting++;
+        } else {
+          failed++;
+        }
+      }
+    }
+    result['waiting_holds'] = waiting;
+    result['failed_holds'] = failed;
+    return BackfillSummary(result);
+  }
+
+  Future<int?> nextWaitingHoldAt(String run) async {
+    int? earliest;
+    for (final r in await store.db.query(
+      'raw_backfill_items',
+      where: "run_id=? AND state='hold'",
+      whereArgs: [run],
+    )) {
+      final i = item(r);
+      if (!isWaitingBackfillHold(i)) continue;
+      final at = (i['next_attempt_at'] as num?)?.toInt();
+      if (at == null || at <= 0) continue;
+      if (earliest == null || at < earliest) earliest = at;
+    }
+    return earliest;
   }
 
   @override

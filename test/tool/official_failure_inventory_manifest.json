@@ -2028,7 +2028,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/widgets/community_upload_panel.dart#<library>.rawBackfillProgress#handler#0#8e64dcf324a3",
+    "id": "lib/widgets/community_upload_panel.dart#<library>.rawBackfillProgress#handler#0#953eca046011",
     "disposition": "reviewed_owner",
     "reason": "로컬 진행 marker의 notice를 아이폰 paused/failed/holds 카드에 표시한다. 서버 진행 보고에는 notice/kind를 새로 넣지 않는다.",
     "owner": "<library>.rawBackfillProgress",
@@ -2218,7 +2218,7 @@
     "test": "portal login preserves P raised after the guard (inside the try)"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#91c89b00eeee",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-catch#0#bb7a3f783426",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
@@ -2226,7 +2226,7 @@
     "test": "pending import waits while first screen logs in and verifies owner"
   },
   {
-    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#91c89b00eeee",
+    "id": "lib/screens/setup_screen.dart#_SetupScreenState._verifyOwnerAndRecord#reach-finally#0#bb7a3f783426",
     "disposition": "no_official_transport",
     "reason": "공식 로그인 뒤 카카오 로컬 DB 주인 확인·대조 단계다. 그 단계 오류는 별도로 안내하고 진행 표시를 정리한다.",
     "owner": "_SetupScreenState._verifyOwnerAndRecord",
