@@ -100,6 +100,7 @@ void main() {
       code: 'raw_unavailable',
     ),
     'upload stage oversize': _uploadStage(code: 'oversize'),
+    'raw_required server rejection': _hold(error: 'raw_required'),
     'fixed FormatException': _hold(
       error: 'FormatException',
       nextAttemptAt: 100,
@@ -137,6 +138,15 @@ void main() {
     expect(item['wait_state'], 'local_repair');
     expect(isWaitingBackfillHold(item), isFalse);
     expect(isWaitingBackfillHoldCode(item['error'] as String), isFalse);
+  });
+
+  test('raw_required is a server rejection code, not a waiting code', () {
+    expect(isWaitingBackfillHoldCode('raw_required'), isFalse);
+    expect(isWaitingBackfillHold(_hold(error: 'raw_required')), isFalse);
+    // 로컬 raw_* 코드는 계속 대기다.
+    for (final code in ['raw_unavailable', 'raw_missing', 'raw_corrupt']) {
+      expect(isWaitingBackfillHoldCode(code), isTrue, reason: code);
+    }
   });
 
   test('screen-only counts stay out of the stored stats key set', () {

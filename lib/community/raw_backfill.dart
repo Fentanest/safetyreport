@@ -108,7 +108,8 @@ bool isWaitingBackfillHoldCode(String? code) {
   }.contains(code)) {
     return true;
   }
-  return code.startsWith('raw_') || code.startsWith('transient_');
+  return (code != 'raw_required' && code.startsWith('raw_')) ||
+      code.startsWith('transient_');
 }
 
 Map<String, dynamic> _copy(Map value) =>

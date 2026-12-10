@@ -1381,14 +1381,16 @@ String rawBackfillProgress(
   if (state == 'holds' || state == 'paused' || state == 'failed') {
     final counts = _backfillHoldCounts(marker, holds);
     final waiting = counts.waiting, failed = counts.failed;
-    if (waiting > 0 && failed == 0 && state != 'failed') {
+    // 자동 재시도 경로가 있는 state 는 holds 뿐이다. failed·paused(연속 실패 중단·
+    // 원인 미상)에서는 "자동으로 다시 보내요"를 쓰지 않고 실패로 fail-closed 한다.
+    if (state == 'holds' && waiting > 0 && failed == 0) {
       final at = (marker['next_hold_at'] as num?)?.toInt() ?? 0;
       final suffix = at > nowSec
           ? ' · ${_kstHhMm(at)} 이후 자동으로 이어서 보내요'
           : ' · 동기화가 끝나면 자동으로 이어서 보내요';
       return '신고 내용 $waiting건이 대기 중이에요$suffix';
     }
-    if (waiting > 0 && failed > 0) {
+    if (state == 'holds' && waiting > 0 && failed > 0) {
       return '신고 내용 $failed건을 보내지 못했어요 (대기 $waiting건은 나중에 자동으로 다시 보내요)';
     }
     if (failed > 0) return '신고 내용 $failed건을 보내지 못했어요';

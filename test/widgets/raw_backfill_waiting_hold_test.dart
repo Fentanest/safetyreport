@@ -210,6 +210,42 @@ void main() {
       );
     });
 
+    test('failed and paused consecutive_failures never promise auto retry', () {
+      final failedMixed = rawBackfillProgress(
+        _marker(state: 'failed', holds: 44, waiting: 40, failed: 4),
+        now: _fixedNow,
+      );
+      expect(failedMixed, '신고 내용 4건을 보내지 못했어요');
+      expect(failedMixed, isNot(contains('자동으로')));
+
+      final pausedWaitingOnly = rawBackfillProgress(
+        _marker(
+          state: 'paused',
+          reason: 'consecutive_failures',
+          holds: 44,
+          waiting: 44,
+          failed: 0,
+        ),
+        now: _fixedNow,
+      );
+      expect(pausedWaitingOnly, '일부 신고 내용을 보내지 못했어요');
+      expect(pausedWaitingOnly, isNot(contains('대기 중이에요')));
+      expect(pausedWaitingOnly, isNot(contains('자동으로')));
+
+      final pausedMixed = rawBackfillProgress(
+        _marker(
+          state: 'paused',
+          reason: 'consecutive_failures',
+          holds: 44,
+          waiting: 40,
+          failed: 4,
+        ),
+        now: _fixedNow,
+      );
+      expect(pausedMixed, '신고 내용 4건을 보내지 못했어요');
+      expect(pausedMixed, isNot(contains('자동으로')));
+    });
+
     test(
       'old marker without waiting/failed keys falls back to failure_counts',
       () {
@@ -231,6 +267,14 @@ void main() {
             now: _fixedNow,
           ),
           '신고 내용 44건을 보내지 못했어요',
+        );
+        // raw_required 는 서버 거절에도 기록되므로 구 marker 에서도 실패다.
+        expect(
+          rawBackfillProgress(
+            _marker(holds: 3, failureCounts: {'raw_required': 3}),
+            now: _fixedNow,
+          ),
+          '신고 내용 3건을 보내지 못했어요',
         );
         // 합계가 holds 와 다르면 fail-closed.
         expect(
