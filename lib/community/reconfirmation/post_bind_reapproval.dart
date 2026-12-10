@@ -1543,58 +1543,76 @@ final class _ReapprovalSql {
           "AND name IN ('legacy_outbox_handoff','legacy_outbox_handoff_items')",
         )).length ==
         2;
-    final grant = context['consent_grant_id'] as String;
-    final originalGrant = originalTuple['consent_grant_id'] as String;
-    final dataset = context['dataset_key'] as String;
     final explanation = <String>[];
     final explanationArgs = <Object?>[];
-    if (hasLinks) {
-      explanation.add(r'''EXISTS (
-        SELECT 1 FROM source_journal j
-        JOIN v3_client_state s
-          ON s.scope=?
-          AND s.key='capture_link:' || q.scope || ':' || j.event_id
-        WHERE j.project_namespace IS ? AND j.local_dataset_id IS ?
-          AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
-          AND j.source_report_id IS q.source_id
-          AND CASE WHEN json_valid(s.value) THEN
-            ((j.consent_grant_id IS ?
-                AND json_extract(s.value, '$.scope') IS ?)
-              OR (j.consent_grant_id IS ?
-                AND json_extract(s.value, '$.scope') IS ?))
-            AND json_extract(s.value, '$.queue_item_id') IS q.item_id
-          ELSE 0 END
-      )''');
-      explanationArgs.addAll([
-        v3StateScope(owner: owner, dataset: dataset, local: local),
+    // Issue 179: an old dataset_key/local scope is explainable when the app
+    // recorded a link or handoff for one of this installation's journal
+    // contexts. Enumerate the recorded (local, dataset, grant) rows.
+    final contexts = await tx.rawQuery(
+      'SELECT DISTINCT local_dataset_id, dataset_key, consent_grant_id '
+      'FROM source_journal WHERE project_namespace IS ? '
+      'AND contributor_fingerprint IS ? AND local_dataset_id IS NOT NULL '
+      'AND dataset_key IS NOT NULL AND consent_grant_id IS NOT NULL '
+      'AND (consent_grant_id IS ? OR consent_grant_id IS ?)',
+      [
         namespace,
-        local,
         fingerprint,
-        dataset,
-        grant,
-        normalObligationScope(
-          ShareUploadScope(
-            projectNamespace: namespace,
-            ownerId: owner,
-            datasetKey: dataset,
-            localDatasetId: local,
-            consentGrantId: grant,
+        context['consent_grant_id'],
+        originalTuple['consent_grant_id'],
+      ],
+    );
+    final seen = <String>{};
+    for (final row in contexts) {
+      final linkedLocal = row['local_dataset_id'] as String;
+      final linkedDataset = row['dataset_key'] as String;
+      final linkedGrant = row['consent_grant_id'] as String;
+      if (!seen.add('$linkedLocal|$linkedDataset|$linkedGrant')) continue;
+      if (hasLinks) {
+        explanation.add(r'''EXISTS (
+          SELECT 1 FROM source_journal j
+          JOIN v3_client_state s
+            ON s.scope=?
+            AND s.key='capture_link:' || q.scope || ':' || j.event_id
+          WHERE j.project_namespace IS ? AND j.local_dataset_id IS ?
+            AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
+            AND j.consent_grant_id IS ?
+            AND j.source_report_id IS q.source_id
+            AND CASE WHEN json_valid(s.value) THEN
+              json_extract(s.value, '$.scope') IS ?
+              AND json_extract(s.value, '$.queue_item_id') IS q.item_id
+            ELSE 0 END
+        )''');
+        explanationArgs.addAll([
+          v3StateScope(
+            owner: owner,
+            dataset: linkedDataset,
+            local: linkedLocal,
           ),
-        ),
-        originalGrant,
-        normalObligationScope(
-          ShareUploadScope(
-            projectNamespace: namespace,
-            ownerId: owner,
-            datasetKey: dataset,
-            localDatasetId: local,
-            consentGrantId: originalGrant,
+          namespace,
+          linkedLocal,
+          fingerprint,
+          linkedDataset,
+          linkedGrant,
+          normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: namespace,
+              ownerId: owner,
+              datasetKey: linkedDataset,
+              localDatasetId: linkedLocal,
+              consentGrantId: linkedGrant,
+            ),
           ),
-        ),
-      ]);
+        ]);
+      }
     }
     if (hasHandoff) {
-      explanation.add(r'''EXISTS (
+      final localCondition = retiredIn == null
+          ? r"json_extract(h.value, '$.proof.local_dataset_id') IS ?"
+          : r"(json_extract(h.value, '$.proof.local_dataset_id') IS ? "
+                r"OR json_extract(h.value, '$.proof.local_dataset_id') "
+                "IN $retiredIn)";
+      explanation.add(
+        r'''EXISTS (
         SELECT 1 FROM legacy_outbox_handoff_items i
         JOIN legacy_outbox_handoff h ON h.origin=i.origin
         WHERE i.item_id=q.item_id
@@ -1603,11 +1621,24 @@ final class _ReapprovalSql {
             AND json_extract(h.value, '$.queue_scope') IS q.scope
             AND json_extract(h.value, '$.proof.project_namespace') IS ?
             AND json_extract(h.value, '$.proof.contributor_fingerprint') IS ?
-            AND json_extract(h.value, '$.proof.dataset_key') IS ?
             AND json_extract(h.value, '$.proof.source_report_id') IS q.source_id
+            AND json_extract(h.value, '$.proof.dataset_key') IS NOT NULL
+            AND (json_extract(h.value, '$.proof.consent_grant_id') IS ?
+              OR json_extract(h.value, '$.proof.consent_grant_id') IS ?)
+            AND ''' +
+            localCondition +
+            r'''
           ELSE 0 END
-      )''');
-      explanationArgs.addAll([namespace, fingerprint, dataset]);
+      )''',
+      );
+      explanationArgs.addAll([
+        namespace,
+        fingerprint,
+        context['consent_grant_id'],
+        originalTuple['consent_grant_id'],
+        local,
+        if (retiredIn != null) ...retired,
+      ]);
     }
     explanation.add(r'''EXISTS (
       SELECT 1 FROM meta m

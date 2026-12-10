@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/capture/server_completed.dart'
+    show applyPreviousOfficialAccountDeletionIn;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
@@ -19,6 +21,8 @@ const _local = '8f0cb022-70e1-43c5-8425-121609431017';
 const _retired = '11111111-1111-4111-8111-111111111111';
 const _unknownLocal = '22222222-2222-4222-8222-222222222222';
 const _dataset = 'fixture-dataset';
+const _oldDataset = 'fixture-old-dataset';
+const _newLocal = '99999999-9999-4999-8999-999999999999';
 const _connection = '33333333-3333-4333-8333-333333333333';
 const _grant = '44444444-4444-4444-8444-444444444444';
 const _oldConnection = '55555555-5555-4555-8555-555555555555';
@@ -439,6 +443,8 @@ void main() {
             'project_namespace': _namespace,
             'contributor_fingerprint': _fingerprint,
             'dataset_key': _dataset,
+            'local_dataset_id': _local,
+            'consent_grant_id': _grant,
             'source_report_id': 'report-handoff',
           },
         }),
@@ -708,6 +714,82 @@ void main() {
       );
     });
   });
+
+  test(
+    'issue 179: an old dataset_key scope passes only when explained',
+    () async {
+      await store.setMeta('local_dataset_id', _local);
+      await journal(
+        'oldDatasetJ',
+        connection: _oldConnection,
+        epoch: 5,
+        grant: _oldGrant,
+        dataset: _oldDataset,
+        reportId: 'report-old-dataset',
+      );
+      await store.transaction(
+        (tx) => applyPreviousOfficialAccountDeletionIn(
+          tx,
+          project: _namespace,
+          ownerFingerprint: _fingerprint,
+          localDataset: _local,
+          previousDatasets: {_oldDataset},
+        ),
+      );
+      await store.rotateDataset(
+        'official_account_change',
+        newDatasetId: _newLocal,
+      );
+      final oldScope = v3NormalQueueScope(
+        namespace: _namespace,
+        owner: _owner,
+        local: _local,
+        context: {
+          ...context,
+          'connection_id': _oldConnection,
+          'writer_epoch': 5,
+          'dataset_key': _oldDataset,
+          'consent_grant_id': _oldGrant,
+        },
+      );
+      await v3(
+        oldScope,
+        'oldDatasetItem',
+        reportId: 'report-old-dataset',
+        identity: 'oldDatasetIdentity',
+      );
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(
+          owner: _owner,
+          dataset: _oldDataset,
+          local: _local,
+        ),
+        'key': 'capture_link:$oldScope:oldDatasetJ',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _oldDataset,
+              localDatasetId: _local,
+              consentGrantId: _oldGrant,
+            ),
+          ),
+          'queue_item_id': 'oldDatasetItem',
+        }),
+      });
+      await expectPass(verdict(local: _newLocal));
+      await store.db.delete('v3_client_state');
+      await expectReject(
+        verdict(local: _newLocal),
+        ReconfirmationQueueReason.v3Unexplained,
+      );
+    },
+  );
 
   test('missing context fields name queue_context_invalid', () async {
     await expectReject(
