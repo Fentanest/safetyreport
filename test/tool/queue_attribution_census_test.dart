@@ -4,6 +4,9 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart' show v3StateScope;
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite3;
 
@@ -69,7 +72,7 @@ CREATE TABLE outbox (event_id TEXT PRIMARY KEY, state TEXT,
   enqueued_trigger TEXT, enqueued_at TEXT)
 ''');
   db.execute('''
-CREATE TABLE v3_source_queue (scope TEXT, item_id TEXT, delivery TEXT)
+CREATE TABLE v3_source_queue (scope TEXT, item_id TEXT, source_id TEXT, delivery TEXT)
 ''');
   db.execute('CREATE TABLE v3_client_state (scope TEXT, key TEXT, value TEXT)');
   db.execute('''
@@ -179,20 +182,59 @@ void main() {
     final otherScope = 'v2:elsewhere';
     for (final (scope, item) in [
       (currentScope, 'item-current'),
+      (currentScope, 'item-bad-state'),
+      (currentScope, 'item-bad-obligation'),
+      (currentScope, 'item-bad-item'),
+      (currentScope, 'item-bad-journal'),
+      (currentScope, 'item-no-link'),
       (originalScope, 'item-original'),
       (retiredScope, 'item-retired'),
       (otherScope, 'item-other'),
     ]) {
       db.execute(
-        'INSERT INTO v3_source_queue(scope,item_id,delivery) VALUES(?,?,?)',
-        [scope, item, 'pending'],
+        'INSERT INTO v3_source_queue(scope,item_id,source_id,delivery) '
+        'VALUES(?,?,?,?)',
+        [
+          scope,
+          item,
+          item == 'item-no-link' ? 'report-no-link' : 'report-current',
+          'pending',
+        ],
       );
     }
-    db.execute('INSERT INTO v3_client_state(scope,key,value) VALUES(?,?,?)', [
-      currentScope,
-      'capture_link:$currentScope:event-current',
-      '{"queue_item_id":"item-current"}',
-    ]);
+    final stateScope = v3StateScope(
+      owner: _owner,
+      dataset: _dataset,
+      local: _local,
+    );
+    final obligation = normalObligationScope(
+      ShareUploadScope(
+        projectNamespace: _namespace,
+        ownerId: _owner,
+        datasetKey: _dataset,
+        localDatasetId: _local,
+        consentGrantId: _grant,
+      ),
+    );
+    void link(
+      String item,
+      String event, {
+      String? state,
+      String? scope,
+      String? id,
+    }) {
+      db.execute('INSERT INTO v3_client_state(scope,key,value) VALUES(?,?,?)', [
+        state ?? stateScope,
+        'capture_link:$currentScope:$event',
+        '{"queue_item_id":"${id ?? item}","scope":"${scope ?? obligation}"}',
+      ]);
+    }
+
+    link('item-current', 'current');
+    link('item-bad-state', 'current', state: 'wrong-state');
+    link('item-bad-obligation', 'current', scope: 'wrong-obligation');
+    link('item-bad-item', 'current', id: 'other-item');
+    link('item-bad-journal', 'missing-event');
     db.execute(
       'INSERT INTO legacy_outbox_handoff_items(origin,item_id,storage_scope,stage) '
       'VALUES(?,?,?,?)',
@@ -239,11 +281,35 @@ void main() {
     expect(result.journal.keys.single, contains('blocked=no'));
     expect(result.journal.keys.single, contains('save=saved'));
 
-    expect(result.queueTotal, 4);
-    expect(result.queue['scope=current link=yes handoff=no local=current'], 1);
-    expect(result.queue['scope=original link=no handoff=yes local=current'], 1);
-    expect(result.queue['scope=lineage link=no handoff=no local=retired'], 1);
-    expect(result.queue['scope=other link=no handoff=no local=unknown'], 1);
+    expect(result.queueTotal, 9);
+    expect(
+      result.queue['scope=current link=valid handoff=no local=current'],
+      1,
+    );
+    expect(
+      result.queue['scope=current link=bad_state handoff=no local=current'],
+      1,
+    );
+    expect(
+      result
+          .queue['scope=current link=bad_obligation handoff=no local=current'],
+      1,
+    );
+    expect(
+      result.queue['scope=current link=bad_item handoff=no local=current'],
+      1,
+    );
+    expect(
+      result.queue['scope=current link=bad_journal handoff=no local=current'],
+      1,
+    );
+    expect(result.queue['scope=current link=none handoff=no local=current'], 1);
+    expect(
+      result.queue['scope=original link=none handoff=yes local=current'],
+      1,
+    );
+    expect(result.queue['scope=lineage link=none handoff=no local=retired'], 1);
+    expect(result.queue['scope=other link=none handoff=no local=unknown'], 1);
 
     final text = result.render().join('\n');
     for (final secret in [

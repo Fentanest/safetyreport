@@ -17,6 +17,9 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/persistence.dart' show v3StateScope;
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:sqlite3/sqlite3.dart' as sqlite3;
 
@@ -37,6 +40,13 @@ const scopeCurrent = 'current';
 const scopeOriginal = 'original';
 const scopeLineage = 'lineage';
 const scopeOther = 'other';
+
+const linkNone = 'none';
+const linkValid = 'valid';
+const linkBadState = 'bad_state';
+const linkBadObligation = 'bad_obligation';
+const linkBadItem = 'bad_item';
+const linkBadJournal = 'bad_journal';
 
 /// One immutable census input: the current writer and the recorded origin.
 final class QueueCensusInput {
@@ -416,19 +426,30 @@ WHERE o.event_id IS NULL AND j.ack_status IS NULL
       .isNotEmpty;
   if (hasQueue) {
     for (final row in db.select('''
-SELECT q.scope AS scope, q.item_id AS item_id
+SELECT q.scope AS scope, q.item_id AS item_id, q.source_id AS source_id
 FROM v3_source_queue q WHERE q.delivery='pending'
 ''')) {
       queueTotal++;
       final scope = row['scope'] as String?;
-      final link =
-          hasLinks && scope != null && _hasLink(db, scope, row['item_id']);
-      final handoff = hasHandoff && _hasHandoff(db, row['item_id'] as String?);
+      final itemId = row['item_id'] as String?;
+      final sourceId = row['source_id'] as String?;
+      final link = hasLinks && scope != null && itemId != null
+          ? _linkClass(
+              db,
+              current,
+              input.namespace,
+              input.owner,
+              scope,
+              itemId,
+              sourceId,
+            )
+          : linkNone;
+      final handoff = hasHandoff && _hasHandoff(db, itemId);
       final entry = scope == null ? null : scopes[scope];
       final scopeClass = entry?.scopeClass ?? scopeOther;
       final localClass = entry?.localClass ?? localUnknown;
       final key =
-          'scope=$scopeClass link=${link ? 'yes' : 'no'} '
+          'scope=$scopeClass link=$link '
           'handoff=${handoff ? 'yes' : 'no'} local=$localClass';
       queue[key] = (queue[key] ?? 0) + 1;
     }
@@ -449,15 +470,89 @@ FROM v3_source_queue q WHERE q.delivery='pending'
   );
 }
 
-bool _hasLink(sqlite3.Database db, String scope, Object? itemId) {
-  if (itemId is! String) return false;
+/// Classifies the v3 capture link without printing ids.
+/// `valid` needs the state scope, obligation scope, queue item and the linked
+/// journal's owner/dataset/grant/local to agree. A bare link is not enough.
+String _linkClass(
+  sqlite3.Database db,
+  Map<String, Object?> current,
+  String? namespace,
+  String? owner,
+  String scope,
+  String itemId,
+  String? sourceId,
+) {
+  final prefix = 'capture_link:$scope:';
   final rows = db.select(
-    "SELECT 1 FROM v3_client_state WHERE key LIKE ? AND "
-    "CASE WHEN json_valid(value) THEN json_extract(value, '\$.queue_item_id') IS ? ELSE 0 END "
-    'LIMIT 1',
-    ['capture_link:%', itemId],
+    'SELECT scope,key,value FROM v3_client_state WHERE key LIKE ?',
+    ['$prefix%'],
   );
-  return rows.isNotEmpty;
+  if (rows.isEmpty) return linkNone;
+  final matching = <sqlite3.Row>[];
+  var sawSameSource = false;
+  for (final row in rows) {
+    final key = row['key'] as String?;
+    if (key == null || !key.startsWith(prefix)) return linkBadJournal;
+    final value = _json('${row['value']}');
+    if (value is! Map) return linkBadObligation;
+    if (value['queue_item_id'] == itemId) {
+      matching.add(row);
+      continue;
+    }
+    final event = key.substring(prefix.length);
+    if (db.select(
+      'SELECT 1 FROM source_journal WHERE event_id=? AND source_report_id=?',
+      [event, sourceId],
+    ).isNotEmpty) {
+      sawSameSource = true;
+    }
+  }
+  if (matching.isEmpty) {
+    return sawSameSource ? linkBadItem : linkNone;
+  }
+  for (final row in matching) {
+    final key = row['key'] as String;
+    final value = _json('${row['value']}') as Map;
+    final event = key.substring(prefix.length);
+    final journal = db.select(
+      'SELECT project_namespace,contributor_fingerprint,local_dataset_id,'
+      'dataset_key,consent_grant_id FROM source_journal WHERE event_id=?',
+      [event],
+    );
+    if (journal.isEmpty) return linkBadJournal;
+    final linked = journal.first;
+    final journalNamespace = linked['project_namespace'];
+    final journalLocal = linked['local_dataset_id'];
+    final journalDataset = linked['dataset_key'];
+    final journalGrant = linked['consent_grant_id'];
+    if (journalNamespace != namespace ||
+        linked['contributor_fingerprint'] !=
+            current['contributor_fingerprint'] ||
+        journalLocal is! String ||
+        journalDataset is! String ||
+        journalGrant is! String) {
+      return linkBadJournal;
+    }
+    if (owner == null) return linkBadState;
+    final stateScope = v3StateScope(
+      owner: owner,
+      dataset: journalDataset,
+      local: journalLocal,
+    );
+    if (row['scope'] != stateScope) return linkBadState;
+    final obligation = normalObligationScope(
+      ShareUploadScope(
+        projectNamespace: journalNamespace as String,
+        ownerId: owner,
+        datasetKey: journalDataset,
+        localDatasetId: journalLocal,
+        consentGrantId: journalGrant,
+      ),
+    );
+    if (value['scope'] != obligation) return linkBadObligation;
+    return linkValid;
+  }
+  return linkNone;
 }
 
 bool _hasHandoff(sqlite3.Database db, String? itemId) {
