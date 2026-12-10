@@ -28,6 +28,22 @@ final class LocalOfficialScopeReceipt {
   String toString() => 'LocalOfficialScopeReceipt(${remoteDisposition.name})';
 }
 
+/// Recovery context passed only when fencing an already-in-progress unfenced
+/// personal account change (interrupted `sharedMode` or `<2.7.6` legacy).
+final class UnfencedOfficialScopeRecovery {
+  const UnfencedOfficialScopeRecovery({
+    required this.phaseFingerprint,
+    required this.phaseIsLocal,
+    this.phaseAuthOwnerId,
+    this.ownOfficialScopeOpId,
+  });
+
+  final String phaseFingerprint;
+  final bool phaseIsLocal;
+  final String? phaseAuthOwnerId;
+  final String? ownOfficialScopeOpId;
+}
+
 /// No install, native call, remote call, session deletion or auth-row creation.
 /// A stale assessment never switches the attempt's chosen execution mode.
 Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
@@ -35,6 +51,8 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
   required SharedScopeAssessment expectedAssessment,
   required String targetDigest,
   required String changeId,
+  UnfencedOfficialScopeRecovery? unfencedRecovery,
+  bool upgradeNotApplicable = false,
 }) async {
   if (!identical(AccountChangeGuard.current, guard) ||
       !identical(guard.store.db, expectedAssessment._reader.store.db) ||
@@ -69,9 +87,52 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
       observed.reason == 'personal_change_pending' &&
       external.local.personalChangeId == changeId &&
       external.local.personalTargetDigest == targetDigest;
-  if (observed.kind == SharedScopeKind.pending && !matchingRecovery) {
+  final matchingOwnOfficialScope =
+      unfencedRecovery != null &&
+      !sameChange &&
+      unfencedRecovery.ownOfficialScopeOpId != null &&
+      observed.matchesOwnInterruptedOfficialScope(
+        operationId: unfencedRecovery.ownOfficialScopeOpId!,
+        targetDigest: targetDigest,
+        phaseFingerprint: unfencedRecovery.phaseFingerprint,
+      ) &&
+      external.local.personalChangeState == PersonalChangeState.pending &&
+      external.local.personalChangeId == changeId &&
+      external.local.personalTargetDigest == targetDigest;
+  final matchingUnfencedRecovery =
+      unfencedRecovery != null &&
+      !sameChange &&
+      external.local.personalChangeState == PersonalChangeState.pending &&
+      external.local.personalChangeId == changeId &&
+      external.local.personalTargetDigest == targetDigest &&
+      (observed.reason == 'personal_change_pending' ||
+          matchingOwnOfficialScope);
+  if (observed.kind == SharedScopeKind.pending &&
+      !matchingRecovery &&
+      !matchingUnfencedRecovery) {
     throw const AuthFenceWait('local_scope_transition_pending');
   }
+  final needsPresenceEvaluation =
+      !sameChange ||
+      (matchingRecovery &&
+          upgradeNotApplicable &&
+          previous!['remote_disposition'] == 'not_applicable');
+  var sharedPresent = observed.kind != SharedScopeKind.provenAbsent;
+  if (needsPresenceEvaluation) {
+    final evaluated = _evaluateSharedPresence(external, sql);
+    if (evaluated.kind == SharedScopeKind.pending) {
+      throw const AuthFenceWait('local_scope_transition_pending');
+    }
+    if (evaluated.kind == SharedScopeKind.unavailable) {
+      throw AuthFenceWait(evaluated.reason ?? 'shared_scope_unavailable');
+    }
+    sharedPresent = evaluated.kind == SharedScopeKind.presentStable;
+  }
+  final upgradingNotApplicable =
+      matchingRecovery &&
+      upgradeNotApplicable &&
+      previous!['remote_disposition'] == 'not_applicable' &&
+      sharedPresent;
   final admission = SyncOperationAdmission.transitionAdmission(guard.store);
   if (admission == null) {
     throw const AuthFenceWait('local_scope_admission_required');
@@ -91,7 +152,7 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
     if (_scopeStamp(current.values) != _scopeStamp(sql.values)) {
       throw const AuthFenceWait('local_scope_changed');
     }
-    if (sameChange) {
+    if (sameChange && !upgradingNotApplicable) {
       if (previous!['fenced_sql_stamp'] != _fencedSqlStamp(current) ||
           previous['external_stamp'] != _revocationExternalStamp(external)) {
         throw const AuthFenceWait('local_scope_changed');
@@ -102,10 +163,39 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
     }
     final auth = current.auth;
     if (auth?.phase == AuthPhase.transitioning || auth?.pendingOpId != null) {
-      throw const AuthFenceWait('local_scope_transition_pending');
-    }
-    if (auth?.phase == AuthPhase.stable) {
-      if (auth!.generation == authGenerationMax) {
+      final ownOpId = unfencedRecovery?.ownOfficialScopeOpId;
+      if (!matchingOwnOfficialScope ||
+          ownOpId == null ||
+          auth == null ||
+          auth.phase != AuthPhase.transitioning ||
+          auth.row['transition_kind'] != 'officialScope' ||
+          auth.pendingOpId != ownOpId) {
+        throw const AuthFenceWait('local_scope_transition_pending');
+      }
+      if (auth.generation >= authGenerationMax) {
+        throw const AuthFenceWait('auth_generation_exhausted');
+      }
+      // Safe CAS closure of this account change's own interrupted
+      // officialScope row (Opus C3 (a): native personal_destructive permits
+      // are processEpoch-scoped, auth_transition.dart closes permit/barrier
+      // in finally, and ControlRecoveryGate/source refuse recovery whenever
+      // personal pending/phase exists).
+      final count = await tx.update(
+        'auth_authority',
+        {
+          'auth_generation': auth.generation + 1,
+          'phase': 'reauth_required',
+          'pending_op_id': null,
+          'transition_kind': null,
+          'target_descriptor': null,
+        },
+        where:
+            "id=1 AND db_incarnation=? AND auth_generation=? AND phase='transitioning' AND transition_kind='officialScope' AND pending_op_id=?",
+        whereArgs: [auth.dbUuid, auth.generation, ownOpId],
+      );
+      if (count != 1) throw const AuthFenceWait('local_scope_changed');
+    } else if (auth?.phase == AuthPhase.stable) {
+      if (auth!.generation >= authGenerationMax) {
         throw const AuthFenceWait('auth_generation_exhausted');
       }
       final count = await tx.update(
@@ -127,15 +217,47 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
           )))
         ...(previous!['remote_scopes'] as List),
     ];
+    final String? scopeOwner;
+    final List<Map<String, Object?>> scopeHistory;
+    if (unfencedRecovery != null && !unfencedRecovery.phaseIsLocal) {
+      final authOwner = auth?.ownerId;
+      final sessionOwner = external.session.ownerId;
+      final phaseOwner = unfencedRecovery.phaseAuthOwnerId;
+      if (_nonempty(authOwner) &&
+          _scopeOwnerFingerprint(authOwner!) ==
+              unfencedRecovery.phaseFingerprint) {
+        scopeOwner = authOwner;
+      } else if (_nonempty(sessionOwner) &&
+          _scopeOwnerFingerprint(sessionOwner!) ==
+              unfencedRecovery.phaseFingerprint) {
+        scopeOwner = sessionOwner;
+      } else if (_nonempty(phaseOwner) &&
+          _scopeOwnerFingerprint(phaseOwner!) ==
+              unfencedRecovery.phaseFingerprint) {
+        scopeOwner = phaseOwner;
+      } else {
+        // Legacy (<2.8.0) unfenced phase without auth_owner_id where a new
+        // 206 account Y replaced auth_authority.owner_id/session: never
+        // attribute X's pending scope to Y.
+        scopeOwner = null;
+      }
+      scopeHistory = external.session.history
+          .where((h) => h.accountFingerprint == unfencedRecovery.phaseFingerprint)
+          .map((h) => h.values)
+          .toList();
+    } else {
+      scopeOwner = auth?.ownerId ?? external.session.ownerId;
+      scopeHistory = external.session.history.map((h) => h.values).toList();
+    }
     final scope = <String, Object?>{
-      'owner': auth?.ownerId ?? external.session.ownerId,
+      'owner': scopeOwner,
       'namespace': external.session.projectNamespace,
       'context': current.context,
-      'history': external.session.history.map((h) => h.values).toList(),
+      'history': scopeHistory,
     };
     // Unknown remote identifiers remain an explicit recheck obligation. Never
     // invent a grant or declare a server release from local session absence.
-    if (observed.kind != SharedScopeKind.provenAbsent) {
+    if (sharedPresent) {
       if (_blankRecordedScope(scope) &&
           (scope['context'] == null ||
               _emptyInactiveContext(current.context!))) {
@@ -199,6 +321,92 @@ Future<LocalOfficialScopeReceipt> prepareLocalOfficialScopeChange({
     disposition,
     reader._classify(afterExternal, committed),
   );
+}
+
+/// Closes ONLY `auth_authority` (`transitioning/officialScope` ->
+/// `reauth_required`) for an already-`completed` personal account change that
+/// crashed between `F` commit and `officialScope._finish`. Never writes a fake
+/// `pending` fence record or `access_explicit_denial_v1`.
+Future<void> closeCompletedOwnOfficialScope({
+  required AccountChangeGuard guard,
+  required SharedScopeAssessment expectedAssessment,
+  required String operationId,
+  required String targetDigest,
+  required String phaseFingerprint,
+}) async {
+  if (!identical(AccountChangeGuard.current, guard) ||
+      !identical(guard.store.db, expectedAssessment._reader.store.db) ||
+      AuthExecutionContext.current != null ||
+      AuthTransitionCapability.current != null) {
+    throw const AuthFenceWait('local_scope_admission_required');
+  }
+  if (operationId.isEmpty || !RegExp(r'^[0-9a-f]{64}$').hasMatch(targetDigest)) {
+    throw const AuthFenceWait('local_scope_descriptor_invalid');
+  }
+  final reader = expectedAssessment._reader;
+  await guard.check();
+  final observed = await reader.assess();
+  if (observed.scopeStamp != expectedAssessment.scopeStamp) {
+    throw const AuthFenceWait('local_scope_changed');
+  }
+  final sql = observed._sql;
+  final external = observed._external;
+  if (sql == null ||
+      external == null ||
+      observed.kind == SharedScopeKind.unavailable) {
+    throw const AuthFenceWait('shared_scope_unavailable');
+  }
+  if (!observed.matchesOwnInterruptedOfficialScope(
+    operationId: operationId,
+    targetDigest: targetDigest,
+    phaseFingerprint: phaseFingerprint,
+  )) {
+    throw const AuthFenceWait('local_scope_transition_pending');
+  }
+  final evaluated = _evaluateSharedPresence(external, sql);
+  if (evaluated.kind == SharedScopeKind.pending) {
+    throw const AuthFenceWait('local_scope_transition_pending');
+  }
+  if (evaluated.kind == SharedScopeKind.unavailable) {
+    throw AuthFenceWait(evaluated.reason ?? 'shared_scope_unavailable');
+  }
+  final admission = SyncOperationAdmission.transitionAdmission(guard.store);
+  if (admission == null) {
+    throw const AuthFenceWait('local_scope_admission_required');
+  }
+  await guard.write('close_completed_official_scope', (tx) async {
+    if (!await admission.current(tx)) {
+      throw const AuthFenceWait('local_scope_admission_required');
+    }
+    final current = await reader._readSql(tx);
+    if (_scopeStamp(current.values) != _scopeStamp(sql.values)) {
+      throw const AuthFenceWait('local_scope_changed');
+    }
+    final auth = current.auth;
+    if (auth == null ||
+        auth.phase != AuthPhase.transitioning ||
+        auth.row['transition_kind'] != 'officialScope' ||
+        auth.pendingOpId != operationId) {
+      throw const AuthFenceWait('local_scope_transition_pending');
+    }
+    if (auth.generation >= authGenerationMax) {
+      throw const AuthFenceWait('auth_generation_exhausted');
+    }
+    final count = await tx.update(
+      'auth_authority',
+      {
+        'auth_generation': auth.generation + 1,
+        'phase': 'reauth_required',
+        'pending_op_id': null,
+        'transition_kind': null,
+        'target_descriptor': null,
+      },
+      where:
+          "id=1 AND db_incarnation=? AND auth_generation=? AND phase='transitioning' AND transition_kind='officialScope' AND pending_op_id=?",
+      whereArgs: [auth.dbUuid, auth.generation, operationId],
+    );
+    if (count != 1) throw const AuthFenceWait('local_scope_changed');
+  });
 }
 
 String _fencedSqlStamp(_SqlScope sql) {
