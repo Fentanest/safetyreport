@@ -19,6 +19,7 @@ import 'writer_reconnect_notice.dart';
 import '../community/v3/legacy_outbox.dart';
 import 'dart:async';
 import '../community/raw_backfill_runtime.dart';
+import '../community/raw_backfill.dart' show isWaitingBackfillHoldCode;
 import '../community/v3/normal_backlog.dart' show NormalUploadBacklogCancelled;
 import '../community/upload/upload_controller.dart'
     show CommunityUploadController;
@@ -273,7 +274,10 @@ Future<CommunityPanelData> loadCommunityPanelData({
     } on NormalUploadBacklogCancelled {
       throw const PanelLoadCancelled();
     }
-    final backfill = await read(UploadStep.panelBackfill, RawBackfillRuntime.status);
+    final backfill = await read(
+      UploadStep.panelBackfill,
+      () => RawBackfillRuntime.status(null, true),
+    );
     return CommunityPanelData(
       clientMode: false,
       rawBackfill: backfill,
@@ -1225,7 +1229,11 @@ class CommunityUploadPanel extends StatelessWidget {
     }
     if (data.pending > 0) return '보내기 대기 ${data.pending}건';
     // 보낼 신고가 없을 때만 원문 보충 상태를 보인다.
-    final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
+    final progress = rawBackfillProgress(
+      data.rawBackfill ?? const {},
+      syncing: syncing,
+      now: _nowUtc,
+    );
     if (progress.isNotEmpty) return progress;
     return '보내기 대기 없음';
   }
@@ -1293,7 +1301,11 @@ class CommunityUploadPanel extends StatelessWidget {
         lines.add('다음 시도: ${kstLabel(data.nextRetryAt)} (한국 시간)');
       }
     }
-    final progress = rawBackfillProgress(data.rawBackfill ?? const {}, syncing: syncing);
+    final progress = rawBackfillProgress(
+      data.rawBackfill ?? const {},
+      syncing: syncing,
+      now: _nowUtc,
+    );
     if (progress.isNotEmpty) {
       // 일반 전송이 있거나 대기 건이 있으면 원문 보충과 구분해 표시한다.
       lines.add(uploading || data.pending > 0 || data.serverProcessing > 0
@@ -1321,34 +1333,110 @@ class CommunityUploadPanel extends StatelessWidget {
 String rawBackfillProgress(
   Map<String, dynamic> marker, {
   bool syncing = false,
+  DateTime? now,
 }) {
   final stats = marker['stats'] as Map? ?? {};
-  final holds = stats['holds'] as int? ?? 0;
+  final holds = (stats['holds'] as num?)?.toInt() ?? 0;
   final notice = marker['notice'];
-  switch (marker['state']) {
-    case 'listing':
-      return '공유할 신고를 확인하고 있어요';
-    case 'filling':
-    case 'uploading':
-      return '신고 내용 보내는 중 ${stats['sent'] ?? 0}/${stats['available'] ?? 0}건';
-    case 'waiting_optimize':
-      return '휴대폰의 자료 정리가 끝나면 이어서 보내요';
-    case 'holds' || 'paused' || 'failed'
-        when isIosApp && notice is String && notice.isNotEmpty:
-      return notice;
-    case 'holds' || 'paused' || 'failed' when holds > 0:
-      return '신고 내용 $holds건을 보내지 못했어요';
-    case 'paused' when marker['reason'] == 'sync_busy':
-      return syncing ? '동기화 중이라 잠시 기다려요' : '신고 내용 확인을 잠시 멈췄어요';
-    case 'paused' when marker['reason'] == 'maintenance':
-      return '서버를 점검 중이에요';
-    case 'paused' when marker['reason'] == 'official_login_required':
-      return '안전신문고에 다시 로그인해 주세요';
-    case 'holds':
-    case 'paused':
-    case 'failed':
-      return '일부 신고 내용을 보내지 못했어요';
-    default:
-      return '';
+  final state = marker['state'];
+  final nowSec =
+      (now ?? DateTime.now().toUtc()).toUtc().millisecondsSinceEpoch ~/ 1000;
+  if (state == 'listing') return '공유할 신고를 확인하고 있어요';
+  if (state == 'filling' || state == 'uploading') {
+    return '신고 내용 보내는 중 ${stats['sent'] ?? 0}/${stats['available'] ?? 0}건';
   }
+  if (state == 'waiting_optimize') return '휴대폰의 자료 정리가 끝나면 이어서 보내요';
+  // iOS 분기는 기존 그대로: 정해진 안내 문구가 있으면 그 문구를 먼저 보인다.
+  if ((state == 'holds' || state == 'paused' || state == 'failed') &&
+      isIosApp &&
+      notice is String &&
+      notice.isNotEmpty) {
+    return notice;
+  }
+  // paused 사유는 holds 수보다 먼저 본다. 보류가 있어도 "동기화 중/점검/로그인"을
+  // "보내지 못했어요"로 덮지 않는다(이슈 174).
+  final reason = marker['reason'];
+  if (state == 'paused') {
+    switch (reason) {
+      case 'sync_busy':
+        return syncing ? '동기화 중이라 잠시 기다려요' : '신고 내용 확인을 잠시 멈췄어요';
+      case 'maintenance':
+        return '서버를 점검 중이에요';
+      case 'official_login_required':
+        return '안전신문고에 다시 로그인해 주세요';
+      case 'network' ||
+          'timeout' ||
+          'rate_limited' ||
+          'server_5xx' ||
+          'db_locked' ||
+          'list_incomplete' ||
+          'no_result':
+        final at = (marker['next_attempt_at'] as num?)?.toInt() ?? 0;
+        return at > nowSec
+            ? '잠시 기다렸다가 ${_kstHhMm(at)} 이후 이어서 보내요'
+            : '잠시 기다렸다가 이어서 보내요';
+    }
+    // consecutive_failures·원인 미상은 아래 hold 판정으로 내려보낸다.
+  }
+  if (state == 'holds' || state == 'paused' || state == 'failed') {
+    final counts = _backfillHoldCounts(marker, holds);
+    final waiting = counts.waiting, failed = counts.failed;
+    if (waiting > 0 && failed == 0 && state != 'failed') {
+      final at = (marker['next_hold_at'] as num?)?.toInt() ?? 0;
+      final suffix = at > nowSec
+          ? ' · ${_kstHhMm(at)} 이후 자동으로 이어서 보내요'
+          : ' · 동기화가 끝나면 자동으로 이어서 보내요';
+      return '신고 내용 $waiting건이 대기 중이에요$suffix';
+    }
+    if (waiting > 0 && failed > 0) {
+      return '신고 내용 $failed건을 보내지 못했어요 (대기 $waiting건은 나중에 자동으로 다시 보내요)';
+    }
+    if (failed > 0) return '신고 내용 $failed건을 보내지 못했어요';
+    return '일부 신고 내용을 보내지 못했어요';
+  }
+  return '';
+}
+
+/// KST `HH:mm`(24시간, 2자리 0-padding).
+String _kstHhMm(int epochSeconds) {
+  final k = DateTime.fromMillisecondsSinceEpoch(
+    epochSeconds * 1000,
+    isUtc: true,
+  ).add(const Duration(hours: 9));
+  return '${k.hour.toString().padLeft(2, '0')}:'
+      '${k.minute.toString().padLeft(2, '0')}';
+}
+
+/// 새 marker 는 stats 의 waiting_holds/failed_holds 를 쓴다. 업그레이드 직후처럼
+/// 두 값이 없으면 failure_counts 로 같은 표를 적용하고, 불완전하면 fail-closed.
+({int waiting, int failed}) _backfillHoldCounts(
+  Map<String, dynamic> marker,
+  int holds,
+) {
+  final stats = marker['stats'] as Map? ?? {};
+  if (stats.containsKey('waiting_holds') ||
+      stats.containsKey('failed_holds')) {
+    final w = (stats['waiting_holds'] as num?)?.toInt() ?? 0;
+    final f = (stats['failed_holds'] as num?)?.toInt() ?? 0;
+    if (w + f == holds) return (waiting: w, failed: f);
+    return (waiting: 0, failed: holds);
+  }
+  final counts = marker['failure_counts'];
+  final pending = (stats['pending'] as num?)?.toInt() ?? 0;
+  final queued = (stats['queued'] as num?)?.toInt() ?? 0;
+  if (counts is Map && pending == 0 && queued == 0) {
+    var waiting = 0, failed = 0, sum = 0;
+    for (final e in counts.entries) {
+      final n = (e.value as num?)?.toInt() ?? 0;
+      sum += n;
+      final code = e.key;
+      if (code is String && isWaitingBackfillHoldCode(code)) {
+        waiting += n;
+      } else {
+        failed += n;
+      }
+    }
+    if (sum == holds) return (waiting: waiting, failed: failed);
+  }
+  return (waiting: 0, failed: holds);
 }

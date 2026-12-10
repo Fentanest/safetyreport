@@ -212,15 +212,67 @@ class RawBackfillRuntime {
     }
   }
 
-  static Future<Map<String, dynamic>?> status([CommunityStore? store]) async {
+  static Future<Map<String, dynamic>?> status([
+    CommunityStore? store,
+    bool forDisplay = false,
+  ]) async {
     final s = store ?? _entry?.store ?? await CommunityStore.open();
     final text = await s.meta('raw_backfill');
     if (text == null) return null;
     try {
-      return (jsonDecode(text) as Map).cast<String, dynamic>();
+      final marker = (jsonDecode(text) as Map).cast<String, dynamic>();
+      if (forDisplay) await _attachWaitingHoldState(s, marker);
+      return marker;
     } catch (_) {
       return null;
     }
+  }
+
+  /// 화면 분류용 값(대기/실패 hold, 가장 이른 대기 시각)을 지금 DB 에서 계산해 붙인다.
+  /// 저장 marker 계약(stats 키 집합·meta 키)은 건드리지 않는다 — 돌려주는 사본에만 넣는다.
+  static Future<void> _attachWaitingHoldState(
+    CommunityStore store,
+    Map<String, dynamic> marker,
+  ) async {
+    try {
+      final run = marker['run_id'];
+      if (run is! String) return;
+      final stats = marker['stats'];
+      final holds = stats is Map
+          ? (stats['holds'] as num?)?.toInt() ?? 0
+          : 0;
+      if (holds <= 0) {
+        marker.remove('next_hold_at');
+        return;
+      }
+      final items = SqliteBackfillItems(store, () async {});
+      final summary = await items.summary(run);
+      if (stats is Map) {
+        stats['waiting_holds'] = summary['waiting_holds'];
+        stats['failed_holds'] = summary['failed_holds'];
+      }
+      final at = await items.nextWaitingHoldAt(run);
+      if (at != null && at > 0) {
+        marker['next_hold_at'] = at;
+      } else {
+        marker.remove('next_hold_at');
+      }
+    } catch (_) {
+      // 화면 표시용이므로 실패해도 상태 조회를 막지 않는다.
+    }
+  }
+
+  /// 화면 전용 키를 storage 계약 밖으로 내보내지 않는다(진행 보고·저장 값 검증은
+  /// 정해진 stats 키와 meta 키만 받는다).
+  static Map<String, dynamic> _storedMarker(Map<String, dynamic> marker) {
+    final out = Map<String, dynamic>.of(marker)..remove('next_hold_at');
+    final stats = out['stats'];
+    if (stats is Map) {
+      out['stats'] = Map<String, dynamic>.from(stats)
+        ..remove('waiting_holds')
+        ..remove('failed_holds');
+    }
+    return out;
   }
 
   /// 보류와 업로드 확인 대기만 남은 run 을 다시 깨우는 가장 긴 간격(R1-3).
@@ -451,7 +503,7 @@ class RawBackfillRuntime {
           if (!await backend.current(scope)) throw BackfillCancelled();
           await store.transaction((tx) async {
             if (!await admission.current(tx)) throw BackfillCancelled();
-            await store.setMeta('raw_backfill', jsonEncode(marker), tx);
+            await store.setMeta('raw_backfill', jsonEncode(_storedMarker(marker)), tx);
           });
           changed.value++;
         },
