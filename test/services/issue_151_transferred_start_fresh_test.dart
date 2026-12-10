@@ -1316,32 +1316,55 @@ void main() {
     );
 
     test(
-      'B3 (pre-v10 transferred trap): missing v10/v11 marker + undecryptable secure storage blocks resetForReauthentication with AuthStorageWait',
+      'B3 (pre-v10 transferred recovery): missing v10/v11 marker + deterministic undecryptable secure storage resets cleanly via resetForReauthentication',
       () async {
-        SharedPreferences.setMockInitialValues({
-          AppPrefsKeys.appMode: 'standalone',
-          AppPrefsKeys.standaloneUsername: 'pre_v10_user',
-        });
-        final plugin = _TransferredSecurePlugin(
-          undecryptableKeys: {AppPrefsKeys.standalonePassword},
-        );
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(_secureChannel, plugin.handlePlugin);
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-            .setMockMethodCallHandler(_nativeSecureChannel, plugin.handleNative);
+        for (final (label, reason, keyMaterial) in [
+          ('missingKeyMaterial + gone', 'missingKeyMaterial', 'gone'),
+          ('removedCipher', 'removedCipher', 'unknown'),
+        ]) {
+          SharedPreferences.setMockInitialValues({
+            AppPrefsKeys.appMode: 'standalone',
+            AppPrefsKeys.standaloneUsername: 'pre_v10_user',
+          });
+          final plugin = _TransferredSecurePlugin(
+            undecryptableKeys: {AppPrefsKeys.standalonePassword},
+            inspectionReason: reason,
+            keyMaterial: keyMaterial,
+          );
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(_secureChannel, plugin.handlePlugin);
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(_nativeSecureChannel, plugin.handleNative);
 
-        expect(
-          await SecureStorageMigration.checkReady(isAndroid: true),
-          SecureStorageReadiness.reauthenticationRequired,
-        );
-        // Before CommunityAssembly runs, AuthCommitFenceBindings.sessionTransitions is null.
-        // resetForReauthentication attempts secure.readAll(), which throws PlatformException
-        // and maps to AuthStorageWait — user cannot clear via the reauthenticationRequired button.
-        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
-        await expectLater(
-          () => SecureStorageMigration.resetForReauthentication(isAndroid: true),
-          throwsA(isA<AuthStorageWait>()),
-        );
+          expect(
+            await SecureStorageMigration.checkReady(isAndroid: true),
+            SecureStorageReadiness.reauthenticationRequired,
+            reason: label,
+          );
+          // Before CommunityAssembly runs, AuthCommitFenceBindings.sessionTransitions is null.
+          // With deterministic D256 permanent undecryptable evidence, resetForReauthentication
+          // clears the undecryptable store and marks v11 initialized instead of dead-ending on
+          // AuthStorageWait.
+          expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+          await SecureStorageMigration.resetForReauthentication(isAndroid: true);
+          expect(plugin.cleared, isTrue, reason: label);
+          final prefs = await SharedPreferences.getInstance();
+          expect(
+            prefs.getBool(AppPrefsKeys.secureStorageV11Initialized),
+            isTrue,
+            reason: label,
+          );
+          expect(
+            prefs.getString(AppPrefsKeys.standaloneUsername),
+            'pre_v10_user',
+            reason: label,
+          );
+          expect(
+            await SecureStorageMigration.checkReady(isAndroid: true),
+            SecureStorageReadiness.ready,
+            reason: label,
+          );
+        }
       },
     );
   });

@@ -16,7 +16,8 @@ import 'package:http/testing.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart'
-    show RecentFailureBuffer;
+    show RecentFailureBuffer, RuntimeDiagnostics;
+import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/gate/personal_access.dart';
 import 'package:safetyreport/community/v3/wire.dart' show v3Hash;
 import 'package:safetyreport/models/app_mode.dart';
@@ -30,6 +31,7 @@ import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/safepeople_adapter.dart';
 import 'package:safetyreport/services/server_restore_client.dart';
+import 'package:safetyreport/services/server_restore_entry.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -64,6 +66,32 @@ class _Reports extends ReportProvider {
   @override
   Future<void> refreshAll() async {
     refreshes++;
+  }
+}
+
+class _FailingReports extends _Reports {
+  _FailingReports({this.throwOnRefresh = false});
+  final bool throwOnRefresh;
+
+  @override
+  Future<void> refreshAll() async {
+    refreshes++;
+    if (throwOnRefresh) throw StateError('provider_refresh_failed');
+  }
+}
+
+class _PostCommitGate extends CommunityGate {
+  _PostCommitGate({this.throwOnRefresh = false})
+    : super(configStatus: () => 'ok');
+
+  final bool throwOnRefresh;
+  int refreshCalls = 0;
+
+  @override
+  Future<GateState> refreshNow({bool silent = false}) async {
+    refreshCalls++;
+    if (throwOnRefresh) throw StateError('gate_refresh_failed');
+    return state;
   }
 }
 
@@ -1029,6 +1057,317 @@ void main() {
         expect(rows!.map((r) => r['ID']), ['R-1', 'R-2']);
       },
     );
+
+    group('post-commit two-stage exception handling', () {
+      List<Map<String, dynamic>> decodeDiag(List<String> lines) => lines
+          .where((l) => l.startsWith('${RuntimeDiagnostics.tag} '))
+          .map(
+            (l) =>
+                jsonDecode(l.substring(RuntimeDiagnostics.tag.length + 1))
+                    as Map<String, dynamic>,
+          )
+          .toList();
+
+      Future<bool?> runDirectPostCommit(
+        WidgetTester t, {
+        required _FailingReports reports,
+        required _PostCommitGate gate,
+        DirectKakaoOwner? owner,
+        Future<bool> Function(String?)? clearQuarantine,
+        Future<bool> Function(LocalOwnerVerified)? acceptRestoreOwner,
+        Future<int> Function()? countLiveReports,
+      }) async {
+        final effectiveOwner =
+            owner ??
+            DirectKakaoOwner(
+              backend: FakeDirectKakaoBackend(memberId: 910001),
+              nativeAppKey: 'test-key',
+            );
+        final client = _restoreClient((request) async {
+          if (request.url.path.endsWith('/nonce')) return _nonceResponse();
+          return _pageResponse([_item('R-1')], total: 1);
+        });
+        bool? result;
+        var done = false;
+        await t.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () async {
+                    result = await runQuarantinedOverwriteRestore(
+                      context,
+                      provider: reports,
+                      gate: gate,
+                      officialUsername: 'user1',
+                      ownerIdentity: effectiveOwner,
+                      client: client,
+                      clearQuarantine: clearQuarantine,
+                      acceptRestoreOwner: acceptRestoreOwner,
+                      countLiveReports: countLiveReports,
+                    );
+                    done = true;
+                  },
+                  child: const Text('run-quarantined-restore'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await _pumpIdle(t);
+        await t.tap(find.text('run-quarantined-restore'));
+        await _waitFor(
+          t,
+          () => find.text('카카오계정 직접 입력').evaluate().isNotEmpty,
+          reason: '카카오 로그인 방식 선택',
+        );
+        await t.runAsync(() => t.tap(find.text('카카오계정 직접 입력')));
+        await _waitFor(
+          t,
+          () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+          reason: '카카오 계정 확인',
+        );
+        await t.runAsync(() => t.tap(find.text('이 계정 연결하기')));
+        await _waitFor(
+          t,
+          () => find.text('통째로 덮어쓰기 전에 확인해 주세요').evaluate().isNotEmpty,
+          reason: '덮어쓰기 확인 창',
+        );
+        await t.runAsync(() => t.tap(find.text('덮어쓰기')));
+        await _waitFor(t, () => done, reason: '복원 완료');
+        await t.pump(const Duration(milliseconds: 200));
+        return result;
+      }
+
+      recoveryTest(
+        'stage A: clearQuarantineIfOwnerMatches failure records post_commit_owner, returns false, shows re-login snackbar',
+        (t) async {
+          await _seedPersonal(t);
+          await _saveOfficialSession('user1');
+          final lines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = prevSink);
+
+          final reports = _FailingReports();
+          final gate = _PostCommitGate();
+          addTearDown(() {
+            reports.dispose();
+            gate.dispose();
+          });
+
+          final restored = await runDirectPostCommit(
+            t,
+            reports: reports,
+            gate: gate,
+            clearQuarantine: (_) async => throw StateError('clear_failed'),
+          );
+
+          expect(restored, isFalse);
+          expect(
+            find.text('서버 백업으로 복원했지만 계정 확인 마무리에 실패했어요. 다시 로그인해 주세요.'),
+            findsOneWidget,
+          );
+          expect(find.text('서버 백업으로 복원했어요.'), findsNothing);
+          expect(
+            find.text('복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+            findsNothing,
+          );
+          final records = decodeDiag(lines);
+          expect(
+            records.any(
+              (r) =>
+                  r['code'] == 'restore_post_commit_failed' &&
+                  r['phase'] == 'post_commit_owner' &&
+                  r['error'] == 'state',
+            ),
+            isTrue,
+            reason: 'expected post_commit_owner diagnostic: $records',
+          );
+        },
+      );
+
+      recoveryTest(
+        'stage A: acceptForRestore failure records post_commit_owner, returns false, shows re-login snackbar',
+        (t) async {
+          await _seedPersonal(t);
+          await _saveOfficialSession('user1');
+          final lines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = prevSink);
+
+          final reports = _FailingReports();
+          final gate = _PostCommitGate();
+          addTearDown(() {
+            reports.dispose();
+            gate.dispose();
+          });
+
+          final restored = await runDirectPostCommit(
+            t,
+            reports: reports,
+            gate: gate,
+            acceptRestoreOwner: (_) async =>
+                throw StateError('accept_for_restore_failed'),
+          );
+
+          expect(restored, isFalse);
+          expect(
+            find.text('서버 백업으로 복원했지만 계정 확인 마무리에 실패했어요. 다시 로그인해 주세요.'),
+            findsOneWidget,
+          );
+          expect(find.text('서버 백업으로 복원했어요.'), findsNothing);
+          final records = decodeDiag(lines);
+          expect(
+            records.any(
+              (r) =>
+                  r['code'] == 'restore_post_commit_failed' &&
+                  r['phase'] == 'post_commit_owner' &&
+                  r['error'] == 'state',
+            ),
+            isTrue,
+            reason: 'expected post_commit_owner diagnostic: $records',
+          );
+        },
+      );
+
+      recoveryTest(
+        'stage B: liveReportCount failure records post_commit_count, returns true, still shows success snackbar and refreshes',
+        (t) async {
+          await _seedPersonal(t);
+          await _saveOfficialSession('user1');
+          final lines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = prevSink);
+
+          final reports = _FailingReports();
+          final gate = _PostCommitGate();
+          addTearDown(() {
+            reports.dispose();
+            gate.dispose();
+          });
+
+          final restored = await runDirectPostCommit(
+            t,
+            reports: reports,
+            gate: gate,
+            countLiveReports: () async => throw StateError('count_failed'),
+          );
+
+          expect(restored, isTrue);
+          expect(find.text('서버 백업으로 복원했어요.'), findsOneWidget);
+          expect(
+            find.text('복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+            findsNothing,
+          );
+          expect(reports.refreshes, 1);
+          expect(gate.refreshCalls, 1);
+          final records = decodeDiag(lines);
+          expect(
+            records.any(
+              (r) =>
+                  r['code'] == 'restore_post_commit_failed' &&
+                  r['phase'] == 'post_commit_count' &&
+                  r['error'] == 'state',
+            ),
+            isTrue,
+            reason: 'expected post_commit_count diagnostic: $records',
+          );
+        },
+      );
+
+      recoveryTest(
+        'stage B: provider.refreshAll failure records post_commit_refresh, returns true, keeps success snackbar and runs gate.refreshNow',
+        (t) async {
+          await _seedPersonal(t);
+          await _saveOfficialSession('user1');
+          final lines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = prevSink);
+
+          final reports = _FailingReports(throwOnRefresh: true);
+          final gate = _PostCommitGate();
+          addTearDown(() {
+            reports.dispose();
+            gate.dispose();
+          });
+
+          final restored = await runDirectPostCommit(
+            t,
+            reports: reports,
+            gate: gate,
+          );
+
+          expect(restored, isTrue);
+          expect(find.text('서버 백업으로 복원했어요.'), findsOneWidget);
+          expect(
+            find.text('복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+            findsNothing,
+          );
+          expect(reports.refreshes, 1);
+          expect(gate.refreshCalls, 1);
+          final records = decodeDiag(lines);
+          expect(
+            records.any(
+              (r) =>
+                  r['code'] == 'restore_post_commit_failed' &&
+                  r['phase'] == 'post_commit_refresh' &&
+                  r['error'] == 'state',
+            ),
+            isTrue,
+            reason: 'expected post_commit_refresh diagnostic: $records',
+          );
+        },
+      );
+
+      recoveryTest(
+        'stage B: gate.refreshNow failure records post_commit_refresh, returns true, keeps success snackbar',
+        (t) async {
+          await _seedPersonal(t);
+          await _saveOfficialSession('user1');
+          final lines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = prevSink);
+
+          final reports = _FailingReports();
+          final gate = _PostCommitGate(throwOnRefresh: true);
+          addTearDown(() {
+            reports.dispose();
+            gate.dispose();
+          });
+
+          final restored = await runDirectPostCommit(
+            t,
+            reports: reports,
+            gate: gate,
+          );
+
+          expect(restored, isTrue);
+          expect(find.text('서버 백업으로 복원했어요.'), findsOneWidget);
+          expect(
+            find.text('복원 자료를 처리하지 못했어요. 잠시 뒤 다시 시도해 주세요.'),
+            findsNothing,
+          );
+          expect(reports.refreshes, 1);
+          expect(gate.refreshCalls, 1);
+          final records = decodeDiag(lines);
+          expect(
+            records.any(
+              (r) =>
+                  r['code'] == 'restore_post_commit_failed' &&
+                  r['phase'] == 'post_commit_refresh' &&
+                  r['error'] == 'state',
+            ),
+            isTrue,
+            reason: 'expected post_commit_refresh diagnostic: $records',
+          );
+        },
+      );
+    });
   });
 
   group('path C: wipe and start over', () {

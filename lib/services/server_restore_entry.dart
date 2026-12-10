@@ -239,6 +239,10 @@ Future<bool> runQuarantinedOverwriteRestore(
   String? officialUsername,
   DirectKakaoOwner? ownerIdentity,
   ServerRestoreClient? client,
+  @visibleForTesting Future<bool> Function(String? kakaoId)? clearQuarantine,
+  @visibleForTesting
+  Future<bool> Function(LocalOwnerVerified verified)? acceptRestoreOwner,
+  @visibleForTesting Future<int> Function()? countLiveReports,
 }) async {
   final override = restoreRunOverride;
   if (override != null) {
@@ -378,18 +382,66 @@ Future<bool> runQuarantinedOverwriteRestore(
         // 3) 커밋은 기존 「통째로 덮어쓰기」와 같은 함수를 그대로 탄다
         //    (직전 개인 DB 를 `.before_import.<ms>.bak` 로 남긴다).
         await runWithRestoreProgress(context, (_) => service.commitOverwrite());
-        restored = true;
-        // 4) 커밋이 성공한 뒤에만 새 DB 주인과 격리·확인 표식을 맞춘다.
-        //    DB 주인이 방금 확인한 번호일 때만 격리를 푼다.
+        // 4) 커밋 뒤 후처리를 2단계로 나눠 보호한다.
+        //    단계 A: 격리 해제·주인 표식 마무리. 실패하면 restored=false 를 유지해
+        //    SetupScreen 의 복구·재로그인 경로를 숨기지 않는다.
         final confirmedOwner = latestVerified;
-        await LocalDbService.clearQuarantineIfOwnerMatches(
-          confirmedOwner.memberId,
-        );
-        await owner.acceptForRestore(
-          confirmedOwner,
-          current: () async => context.mounted,
-        );
-        final total = await service.liveReportCount();
+        try {
+          await (clearQuarantine ?? LocalDbService.clearQuarantineIfOwnerMatches)(
+            confirmedOwner.memberId,
+          );
+        } catch (error) {
+          RuntimeDiagnostics.restoreFailure(
+            code: 'restore_post_commit_failed',
+            phase: 'post_commit_owner',
+            error: error,
+          );
+          if (context.mounted) {
+            showSrSnack(
+              context,
+              '서버 백업으로 복원했지만 계정 확인 마무리에 실패했어요. 다시 로그인해 주세요.',
+              kind: SrSnackKind.error,
+            );
+          }
+          return;
+        }
+        try {
+          if (acceptRestoreOwner != null) {
+            await acceptRestoreOwner(confirmedOwner);
+          } else {
+            await owner.acceptForRestore(
+              confirmedOwner,
+              current: () async => context.mounted,
+            );
+          }
+        } catch (error) {
+          RuntimeDiagnostics.restoreFailure(
+            code: 'restore_post_commit_failed',
+            phase: 'post_commit_owner',
+            error: error,
+          );
+          if (context.mounted) {
+            showSrSnack(
+              context,
+              '서버 백업으로 복원했지만 계정 확인 마무리에 실패했어요. 다시 로그인해 주세요.',
+              kind: SrSnackKind.error,
+            );
+          }
+          return;
+        }
+        //    단계 B: 단계 A 가 모두 끝나 복원이 확정된 뒤의 비핵심 조회·UI 갱신.
+        //    여기서 예외가 나도 복원 성공과 진단 기록을 보존하고 오류 스낵바를 띄우지 않는다.
+        restored = true;
+        int? total;
+        try {
+          total = await (countLiveReports ?? service.liveReportCount)();
+        } catch (error) {
+          RuntimeDiagnostics.restoreFailure(
+            code: 'restore_post_commit_failed',
+            phase: 'post_commit_count',
+            error: error,
+          );
+        }
         if (context.mounted) {
           showSrSnack(
             context,
@@ -397,8 +449,24 @@ Future<bool> runQuarantinedOverwriteRestore(
             kind: SrSnackKind.success,
           );
         }
-        await provider?.refreshAll();
-        await gate?.refreshNow();
+        try {
+          await provider?.refreshAll();
+        } catch (error) {
+          RuntimeDiagnostics.restoreFailure(
+            code: 'restore_post_commit_failed',
+            phase: 'post_commit_refresh',
+            error: error,
+          );
+        }
+        try {
+          await gate?.refreshNow();
+        } catch (error) {
+          RuntimeDiagnostics.restoreFailure(
+            code: 'restore_post_commit_failed',
+            phase: 'post_commit_refresh',
+            error: error,
+          );
+        }
       },
     );
   } finally {

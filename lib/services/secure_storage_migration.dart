@@ -130,13 +130,53 @@ class SecureStorageMigration {
     @visibleForTesting FlutterSecureStorage? storage,
     @visibleForTesting Future<bool> Function()? clearAndroidStorage,
     @visibleForTesting bool? isAndroid,
+    @visibleForTesting Future<List<String>> Function()? keyNames,
+    @visibleForTesting Future<String> Function()? keyMaterial,
   }) async {
     final secure = storage ?? _storage;
+    final android =
+        isAndroid ??
+        (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
     if (AuthCommitFenceBindings.sessionTransitions == null) {
       // 공유 의무가 없는 폰의 로컬 복구. ensureInstalled에 묶지 않는다.
-      final Map<String, String> kept;
+      Map<String, String> kept;
       try {
         kept = await secure.readAll();
+      } on PlatformException {
+        if (!android) {
+          throw const AuthStorageWait();
+        }
+        final names = keyNames ?? _keyNames;
+        final _Undecryptable? evidence;
+        try {
+          final status = await secure.checkUpgradeStatus();
+          evidence =
+              status.state == SecureStorageUpgradeState.legacyDataUnreadable
+              ? await _fromInspection(
+                  status,
+                  secure,
+                  names,
+                  keyMaterial ?? _keyMaterial,
+                )
+              : await _valueEvidence(secure, names);
+        } catch (_) {
+          throw const AuthStorageWait();
+        }
+        if (evidence == null) {
+          // 결정적 영구 복호화 불가 증거가 없으면 일시 장애로 보고 지우지 않는다.
+          throw const AuthStorageWait();
+        }
+        await _deleteEstablishedUndecryptable(
+          evidence: evidence,
+          secure: secure,
+          names: names,
+          clearAndroidStorage: clearAndroidStorage,
+        );
+        try {
+          kept = await secure.readAll();
+        } catch (_) {
+          throw const AuthStorageWait();
+        }
       } catch (_) {
         // 읽기 실패는 빈 세션이 아니다. 지우지 않고 기다린다.
         throw const AuthStorageWait();
@@ -157,16 +197,8 @@ class SecureStorageMigration {
         }
         return; // No credential reset, native clear, or authority grant.
       }
-      if (isAndroid ??
-          (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {
-        final cleared =
-            await (clearAndroidStorage ??
-                () async =>
-                    await _channel.invokeMethod<bool>(
-                      'resetSecureStorageForReauthentication',
-                      {'namespace': appSecureStorageNamespace},
-                    ) ==
-                    true)();
+      if (android) {
+        final cleared = await (clearAndroidStorage ?? _clearNamespace)();
         if (!cleared) throw StateError('secure_storage_reset_failed');
       } else {
         await secure.deleteAll();
@@ -191,16 +223,8 @@ class SecureStorageMigration {
     await transitions.apply(
       AuthSessionChange(AuthTransitionTarget.logout(), explicitRecovery: true),
       effect: () async {
-        if (isAndroid ??
-            (!kIsWeb && defaultTargetPlatform == TargetPlatform.android)) {
-          final cleared =
-              await (clearAndroidStorage ??
-                  () async =>
-                      await _channel.invokeMethod<bool>(
-                        'resetSecureStorageForReauthentication',
-                        {'namespace': appSecureStorageNamespace},
-                      ) ==
-                      true)();
+        if (android) {
+          final cleared = await (clearAndroidStorage ?? _clearNamespace)();
           if (!cleared) throw StateError('secure_storage_reset_failed');
         } else {
           await secure.deleteAll();
@@ -414,9 +438,30 @@ class SecureStorageMigration {
             keyMaterial ?? _keyMaterial,
           )
         : await _valueEvidence(secure, names);
+    if (evidence == null) {
+      throw const AuthStorageWait(); // Not established: delete nothing.
+    }
+    await _deleteEstablishedUndecryptable(
+      evidence: evidence,
+      secure: secure,
+      names: names,
+      clearAndroidStorage: clearAndroidStorage,
+    );
+    // What remains must read as a whole now.
+    await secure.readAll();
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true)) {
+      throw StateError('secure_storage_marker_failed');
+    }
+  }
+
+  static Future<void> _deleteEstablishedUndecryptable({
+    required _Undecryptable evidence,
+    required FlutterSecureStorage secure,
+    required Future<List<String>> Function() names,
+    Future<bool> Function()? clearAndroidStorage,
+  }) async {
     switch (evidence) {
-      case null:
-        throw const AuthStorageWait(); // Not established: delete nothing.
       case _Keys(:final keys):
         for (final key in keys) {
           await secure.delete(key: key);
@@ -434,12 +479,6 @@ class SecureStorageMigration {
         } else if (!await (clearAndroidStorage ?? _clearNamespace)()) {
           throw StateError('secure_storage_reset_failed');
         }
-    }
-    // What remains must read as a whole now.
-    await secure.readAll();
-    final prefs = await SharedPreferences.getInstance();
-    if (!await prefs.setBool(AppPrefsKeys.secureStorageV11Initialized, true)) {
-      throw StateError('secure_storage_marker_failed');
     }
   }
 
