@@ -308,10 +308,8 @@ class _StartBlockText {
   static const optimizeTimedOut =
       '휴대폰 자료 정리가 오래 걸리고 있어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
 
-  // 다른 엔진(다른 isolate)의 동기화·업로드가 자리를 쥐고 있을 때의 첫 안내.
-  // 다른 엔진의 끝은 이 프로세스에서 알 수 없어, 앱 복귀/알림/재실행 drain 이 이어 간다.
-  static const otherWorkWaiting =
-      '다른 확인이 진행 중이에요. 고른 신고는 대기 목록에 올려 두었고, 앱으로 돌아오면 자동으로 이어서 확인해요.';
+  // 다른 엔진(다른 isolate)의 동기화·업로드가 자리를 쥐고 있을 때도 첫 안내는 기존 handedOver 문구를
+  // 쓴다(사용자 확정). 5분을 넘기면 아래 otherWorkTimedOut* 문구로 사실을 알린다.
   // 같은 엔진의 목록 동기화가 5분을 넘겼을 때. 끝 신호(SyncEngine.runStateChanges)에 걸어 두고
   // 그 신호가 오면 drainIfPending 으로 이어서 확인한다.
   static const otherWorkTimedOutSame =
@@ -734,13 +732,11 @@ class StandaloneAutoSyncService {
     if (active == null || _requested.isEmpty) return false;
     final waiting = _requested.length;
     final picked = _requested.toSet();
-    final sameEngineAtStart =
-        SyncEngine.isRunning || SyncOperationAdmission.hasOwner;
-    // 첫 handedOver 안내를 이유별로: 정리 중이면 D612 문구 1, 다른 엔진이면 앱 복귀 안내,
-    // 같은 엔진 목록 동기화면 기존 「결과를 알려 드릴게요」.
+    // 첫 handedOver 안내는 정리 중일 때만 D612 문구 1로 바꾼다. 다른 작업(같은/다른 엔진)은
+    // 기존 「그 확인이 끝나면 … 결과를 알려 드릴게요」를 쓴다(사용자 확정).
     _handoverReason = block == _DrainBlock.optimize
         ? _StartBlockText.optimize
-        : (sameEngineAtStart ? null : _StartBlockText.otherWorkWaiting);
+        : null;
     unawaited(() async {
       var attempt = _DrainAttempt.blocked(block);
       var stoppedWithoutRun = false;
@@ -813,6 +809,8 @@ class StandaloneAutoSyncService {
           );
         }
         _requested.clear();
+        // Clear this handover's reason before any continuation can start and set a new one.
+        _handoverReason = null;
         _active = null;
         // The long same-engine sync may have ended before this finally took back _active.
         _maybeRunAfterRun();
@@ -828,7 +826,6 @@ class StandaloneAutoSyncService {
           waiting: waiting,
           stopped: stoppedWithoutRun,
         );
-        _handoverReason = null;
         active.complete();
       }
     }());
@@ -860,10 +857,12 @@ class StandaloneAutoSyncService {
   static final Set<String> _afterRunPrefer = {};
   static LocalCaptureJudge? _afterRunSharing;
   static Future<void> Function()? _afterRunValidateScope;
-  static bool _afterRunListenerAdded = false;
+  static Listenable? _afterRunSignal;
 
-  /// 같은 엔진의 긴 목록 동기화가 5분을 넘겼을 때: 그 동기화가 끝나는 신호
-  /// ([SyncEngine.runStateChanges])에 고른 신고를 걸어 두고, 끝나면 자동으로 이어서 확인한다.
+  /// 같은 엔진의 긴 목록 동기화·작업 소유자가 5분을 넘겼을 때: 그 작업의 끝 신호
+  /// ([SyncEngine.runStateChanges]·[SyncOperationAdmission.ownerChanges])에 고른 신고를 걸어 두고,
+  /// 끝나면 자동으로 이어서 확인한다. `SyncEngine` 은 `_running=false` 를 먼저 울리고 그 뒤
+  /// `runPersonal` 이 소유자를 풀어 `hasOwner` 가 늦게 false 가 되므로 두 신호를 모두 듣는다.
   static void _armAfterRun({
     required LocalCaptureJudge sharing,
     required Set<String> prefer,
@@ -872,9 +871,12 @@ class StandaloneAutoSyncService {
     _afterRunPrefer.addAll(prefer);
     _afterRunSharing = sharing;
     _afterRunValidateScope = validateScope;
-    if (!_afterRunListenerAdded) {
-      _afterRunListenerAdded = true;
-      SyncEngine.runStateChanges.addListener(_onRunStateForHandover);
+    if (_afterRunSignal == null) {
+      _afterRunSignal = Listenable.merge([
+        SyncEngine.runStateChanges,
+        SyncOperationAdmission.ownerChanges,
+      ]);
+      _afterRunSignal!.addListener(_onRunStateForHandover);
     }
     _maybeRunAfterRun();
   }
@@ -893,10 +895,8 @@ class StandaloneAutoSyncService {
     _afterRunPrefer.clear();
     _afterRunSharing = null;
     _afterRunValidateScope = null;
-    if (_afterRunListenerAdded) {
-      _afterRunListenerAdded = false;
-      SyncEngine.runStateChanges.removeListener(_onRunStateForHandover);
-    }
+    _afterRunSignal?.removeListener(_onRunStateForHandover);
+    _afterRunSignal = null;
     unawaited(
       drainIfPending(
         sharing: sharing,
@@ -913,21 +913,23 @@ class StandaloneAutoSyncService {
     _afterRunPrefer.clear();
     _afterRunSharing = null;
     _afterRunValidateScope = null;
-    if (_afterRunListenerAdded) {
-      _afterRunListenerAdded = false;
-      SyncEngine.runStateChanges.removeListener(_onRunStateForHandover);
-    }
+    _afterRunSignal?.removeListener(_onRunStateForHandover);
+    _afterRunSignal = null;
   }
 
   /// 이 엔진의 목록 동기화나 다른 엔진의 personal_sync 임대, DB 최적화 처리가 끝날 때까지 기다린다.
   static Future<_WaitResult> _waitForSlot(_DrainBlock block) async {
     final deadline = DateTime.now().add(_handoverLimit);
     // 같은 엔진은 끝나는 신호가 있다: 목록 동기화·FGS 변화는 SyncEngine.runStateChanges,
-    // 최적화 상태 변화는 DbOptimizeState.revision. 신호가 오면 바로 깨어나고, 다른 엔진의
-    // personal_sync 임대는 프로세스 밖 신호가 없어 같은 주기의 짧은 대기로 다시 확인한다.
+    // 작업 소유자 해제는 SyncOperationAdmission.ownerChanges, 최적화 상태 변화는
+    // DbOptimizeState.revision. 신호가 오면 바로 깨어나고, 다른 엔진의 personal_sync 임대는
+    // 프로세스 밖 신호가 없어 같은 주기의 짧은 대기로 다시 확인한다.
     final signal = block == _DrainBlock.optimize
         ? DbOptimizeState.revision
-        : SyncEngine.runStateChanges;
+        : Listenable.merge([
+            SyncEngine.runStateChanges,
+            SyncOperationAdmission.ownerChanges,
+          ]);
     while (DateTime.now().isBefore(deadline)) {
       if (LocalDbService.closeRequested) return _WaitResult.stopped;
       if (SyncEngine.sharingStartupBlock != null) {

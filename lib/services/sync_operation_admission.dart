@@ -6,7 +6,8 @@ import '../community/ownership/admission.dart';
 import '../community/auth/authorized_sql.dart' show AuthSessionReader;
 import '../community/auth/auth_commit_fence.dart';
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show mapEquals, visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show Listenable, ValueNotifier, mapEquals, visibleForTesting;
 import '../community/community_store.dart';
 import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/lease_liveness.dart';
@@ -486,6 +487,11 @@ class SyncOperationAdmission {
 
   static final _ownerKey = Object();
   static _SyncOwner? _owner;
+  static final ValueNotifier<int> _ownerChanges = ValueNotifier(0);
+
+  /// 이 isolate 의 작업 소유자가 바뀔 때마다 울린다. 소유자가 풀린 뒤의 후속 drain 이
+  /// `SyncEngine.runStateChanges`(수집 running/FGS)만으로는 깨어나지 못하는 경우를 메운다.
+  static Listenable get ownerChanges => _ownerChanges;
   static bool get hasOwner => _owner != null;
   static bool get ownsCurrentSync =>
       _owner != null && identical(Zone.current[_ownerKey], _owner);
@@ -740,6 +746,7 @@ class SyncOperationAdmission {
         if (failure == null) rethrow;
       } finally {
         if (identical(_owner, owner)) _owner = null;
+        _ownerChanges.value++;
         _recordRelease(
           AdmissionHolderKind.accountChange,
           ticket,
@@ -942,6 +949,7 @@ class SyncOperationAdmission {
         }
       } finally {
         if (identical(_owner, owner)) _owner = null;
+        _ownerChanges.value++;
         owner.done.complete();
         if (completionRegistered) {
           IsolateNameServer.removePortNameMapping(
@@ -1083,6 +1091,7 @@ class SyncOperationAdmission {
     } finally {
       owner.sealed = true;
       if (identical(_owner, owner)) _owner = null;
+      _ownerChanges.value++;
       owner.done.complete();
     }
   }

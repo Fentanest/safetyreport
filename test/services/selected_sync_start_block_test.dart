@@ -81,8 +81,6 @@ const _handedOverMessage =
     '다른 확인이 진행 중이에요. 그 확인이 끝나면 고른 신고를 먼저 확인하고 결과를 알려 드릴게요.';
 const _optimizeMessage =
     '휴대폰 자료를 정리하는 중이라 동기화를 잠시 미뤘어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
-const _otherWorkWaitingMessage =
-    '다른 확인이 진행 중이에요. 고른 신고는 대기 목록에 올려 두었고, 앱으로 돌아오면 자동으로 이어서 확인해요.';
 const _otherWorkTimedOutSameMessage =
     '지금 확인이 길어지고 있어요. 고른 신고는 대기 목록에 올려 두었고, 그 확인이 끝나면 자동으로 이어서 확인해요.';
 const _otherWorkTimedOutOtherMessage =
@@ -263,7 +261,7 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
-    expect(first.message, _otherWorkWaitingMessage);
+    expect(first.message, _handedOverMessage);
     expect(first.handedOver, isTrue);
     expect(first.problem, isFalse);
 
@@ -457,7 +455,7 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
-    expect(first.message, _otherWorkWaitingMessage);
+    expect(first.message, _handedOverMessage);
     expect(first.handedOver, isTrue);
     final idle = StandaloneAutoSyncService.idle;
     final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
@@ -517,6 +515,189 @@ void main() {
 
     // The long list sync ends: the run-state listener checks the picked report, no new tap.
     SyncEngine.setRunningForTest(false);
+    final autoIdle = StandaloneAutoSyncService.idle;
+    await autoIdle;
+    final last = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], autoIdle);
+    expect(last.problem, isFalse);
+    expect(last.message, contains('신고 1건을 확인했어요'));
+    expect(await queue(), isEmpty);
+  });
+
+  test('실제 runPersonal 소유자가 SyncEngine 종료 뒤 owner를 풀어도 자동으로 이어서 확인한다', () async {
+    await seed();
+    await StandalonePendingQueueStore.append([_mine.number]);
+    answerWithDetail();
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    final entered = Completer<void>(), release = Completer<void>();
+    // Real SyncEngine.start(): _running=false and runStateChanges fire inside _startOwned
+    // while runPersonal still owns (_owner != null). Only the later owner release clears it.
+    final owner = SyncOperationAdmission.runPersonal(
+      () async {
+        SyncEngine.setRunningForTest(true);
+        entered.complete();
+        await release.future;
+        SyncEngine.setRunningForTest(false);
+        return 'done';
+      },
+      'busy',
+      openStore: () async => store,
+    );
+    await entered.future;
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(first.message, _handedOverMessage);
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.problem, isFalse);
+    expect(timedOut.message, _otherWorkTimedOutSameMessage);
+    expect(await queue(), [_mine.number]);
+
+    // The body turns SyncEngine off first (runStateChanges while owner still held), then
+    // runPersonal releases the owner (ownerChanges). The second signal must resume the pick.
+    release.complete();
+    await owner;
+    final autoIdle = StandaloneAutoSyncService.idle;
+    await autoIdle;
+    final last = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], autoIdle);
+    expect(last.problem, isFalse);
+    expect(last.message, contains('신고 1건을 확인했어요'));
+    expect(await queue(), isEmpty);
+  });
+
+  test('실제 SyncEngine.start가 상한을 넘기고 정상 종료해도 고른 신고를 자동으로 이어서 확인한다', () async {
+    await seed();
+    await StandalonePendingQueueStore.append([_mine.number]);
+    var details = 0;
+    StandaloneApiService.detailForTest = (id) async {
+      details++;
+      final d = _detail(_mine.id, _mine.number);
+      return (result: d, envelope: {'result': d});
+    };
+    final listEntered = Completer<void>(), listRelease = Completer<void>();
+    StandaloneApiService.listForTest = (_, _) async {
+      if (!listEntered.isCompleted) listEntered.complete();
+      await listRelease.future;
+      return {'totalCnt': 0, 'result': <dynamic>[]};
+    };
+    addTearDown(() {
+      if (!listRelease.isCompleted) listRelease.complete();
+      StandaloneApiService.listForTest = null;
+    });
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+
+    // Real SyncEngine.start(): its list request hangs, so it holds the personal_sync owner
+    // for longer than the handover limit.
+    final sync = SyncEngine.start(sharing: personalOnlyInTest);
+    await listEntered.future.timeout(const Duration(seconds: 10));
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(first.message, _handedOverMessage);
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.problem, isFalse);
+    expect(timedOut.message, _otherWorkTimedOutSameMessage);
+    expect(await queue(), [_mine.number]);
+
+    // Finish the list sync normally. _running=false fires while runPersonal still owns;
+    // the later owner release must resume the picked report.
+    listRelease.complete();
+    await sync;
+    final autoIdle = StandaloneAutoSyncService.idle;
+    await autoIdle;
+    final last = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], autoIdle);
+    expect(last.problem, isFalse);
+    expect(last.message, contains('신고 1건을 확인했어요'));
+    expect(details, greaterThan(0));
+    expect(await queue(), isEmpty);
+  });
+
+
+  test('같은 엔진 owner만 있어도 상한 뒤 owner가 풀리면 자동으로 이어서 확인한다', () async {
+    await seed();
+    await StandalonePendingQueueStore.append([_mine.number]);
+    answerWithDetail();
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    final entered = Completer<void>(), release = Completer<void>();
+    // SyncEngine.isRunning is false; only the same-engine short SQL owner holds the slot.
+    final short = SyncOperationAdmission.runShortIndependentWrite(
+      ({required onTxEnter, required onTxExit}) async {
+        entered.complete();
+        await release.future;
+        return 'stored';
+      },
+      'busy',
+      store: store,
+    );
+    await entered.future;
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(first.message, _handedOverMessage);
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.problem, isFalse);
+    expect(timedOut.message, _otherWorkTimedOutSameMessage);
+    expect(await queue(), [_mine.number]);
+
+    // Owner release bumps ownerChanges (no runStateChanges here): the pick must resume.
+    release.complete();
+    expect(await short, 'stored');
     final autoIdle = StandaloneAutoSyncService.idle;
     await autoIdle;
     final last = await StandaloneAutoSyncService.waitForOutcomes([
