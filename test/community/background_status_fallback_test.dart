@@ -620,6 +620,212 @@ void main() {
   );
 
   test(
+    'pre-submit stall times out without waiting forever, logs actual_http:false, blocks zombie HTTP, and releases probe lease',
+    () async {
+      final unhandled = <Object>[];
+      Object? bodyError;
+      StackTrace? bodyStack;
+      final done = Completer<void>();
+      runZonedGuarded(
+        () async {
+          try {
+            final config = CommunityAuthConfig.validate(
+              url: 'https://example.supabase.co',
+              key: 'synthetic',
+            );
+            await const FlutterSecureStorage().write(
+              key: 'community_connection_v1',
+              value: jsonEncode({
+                'v': 1,
+                'connection_id': binding.context['connection_id'],
+                'connection_secret': 'fixture',
+                'dataset_key': binding.dataset,
+                'writer_epoch': binding.context['writer_epoch'],
+              }),
+            );
+            final logs = <String>[];
+            final oldSink = RuntimeDiagnostics.sink;
+            RuntimeDiagnostics.sink = logs.add;
+            addTearDown(() => RuntimeDiagnostics.sink = oldSink);
+
+            final admitGate = Completer<void>();
+            var stalledAdmit = false;
+            var httpCalls = 0;
+            Future<http.Response>? actual;
+            HeadlessObservation? observed;
+            try {
+              final check = CloudAvailability.withWriteExecutor(
+                <T>(body) async {
+                  if (!stalledAdmit) {
+                    stalledAdmit = true;
+                    await admitGate.future;
+                  }
+                  return store.transaction(body);
+                },
+                () => refreshGateHeadless(
+                  store,
+                  sharing: AllowedSharing(),
+                  config: config,
+                  prefs: prefs,
+                  tokens: u.FakeTokens(),
+                  observe: (value) => observed = value,
+                  client: CommunityAccountClient(
+                    supabaseUrl: config.supabaseUrl,
+                    publishableKey: config.publishableKey,
+                    timeout: const Duration(milliseconds: 200),
+                    preSubmitTimeout: const Duration(milliseconds: 50),
+                    onActualRequest: (future) => actual = future,
+                    client: MockClient((_) async {
+                      httpCalls++;
+                      return http.Response('{}', 200);
+                    }),
+                  ),
+                ),
+              );
+
+              expect(
+                await check.timeout(const Duration(seconds: 5)),
+                HeadlessGate.transient,
+              );
+              expect(observed?.actualHttp, isFalse);
+              expect(observed?.httpStatus, isNull);
+              expect(
+                logs,
+                contains(
+                  contains('"reason":"status_timeout","actual_http":false'),
+                ),
+                reason: 'logs=$logs',
+              );
+              expect(
+                logs,
+                contains(contains('"reason":"timeout","actual_http":false')),
+                reason: 'logs=$logs',
+              );
+              expect(
+                logs.where((line) => line.contains('"status_submitted"')),
+                isEmpty,
+                reason: 'logs=$logs',
+              );
+
+              // Release the stalled cloud.admit late: must not issue a zombie HTTP
+              // request and must abandon the acquired probe lease immediately.
+              admitGate.complete();
+              expect(actual, isNotNull);
+              await expectLater(actual!, throwsA(isA<TimeoutException>()));
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              expect(
+                httpCalls,
+                0,
+                reason:
+                    'late cloud.admit completion must never send zombie HTTP',
+              );
+              expect(
+                logs.where((line) => line.contains('"status_submitted"')),
+                isEmpty,
+                reason: 'logs=$logs',
+              );
+
+              // Immediately run another status check: probe lease must be free
+              // (never blocked by status_probe_busy).
+              final context = binding.context;
+              final okStatus = {
+                'protocol': 1,
+                'gate': {'kakao': true},
+                'contributor': {'status': 'active'},
+                'account': {'fingerprint': binding.owner},
+                'official_account': {'dataset_key': _dataset},
+                'connection': {
+                  'status': 'active',
+                  'bound_to_current_session': true,
+                  'writer_epoch': context['writer_epoch'],
+                },
+                'consent': {
+                  'state': 'active',
+                  'grant_id': context['consent_grant_id'],
+                  'policy_version': context['policy_version'],
+                  'consent_text_sha256': context['consent_text_sha256'],
+                },
+                'policy': {
+                  'required_version': context['policy_version'],
+                  'consent_text_sha256': context['consent_text_sha256'],
+                },
+                'account_upload': control('3'),
+                'ingest': {
+                  'contracts': [1, 2],
+                  'raw_policy_version': context['policy_version'],
+                },
+              };
+              var followUpHttpCalls = 0;
+              HeadlessObservation? followUpObserved;
+              final followUpLogStart = logs.length;
+              final followUp = await refreshGateHeadless(
+                store,
+                sharing: AllowedSharing(),
+                config: config,
+                prefs: prefs,
+                tokens: u.FakeTokens(),
+                now: () => clock,
+                readBinding: () async => binding,
+                observe: (value) => followUpObserved = value,
+                client: CommunityAccountClient(
+                  supabaseUrl: config.supabaseUrl,
+                  publishableKey: config.publishableKey,
+                  client: MockClient((request) async {
+                    followUpHttpCalls++;
+                    if (request.url.path.endsWith(
+                      '/community-ingest-v3/ownership-status',
+                    )) {
+                      return http.Response(
+                        jsonEncode({
+                          ...ownership_wire.page(
+                            rev: '3',
+                            account: control('3'),
+                          ),
+                          'latest_resolution': null,
+                        }),
+                        200,
+                      );
+                    }
+                    return http.Response(jsonEncode(okStatus), 200);
+                  }),
+                ),
+              );
+              final followUpLogs = logs.sublist(followUpLogStart);
+              expect(
+                followUp,
+                HeadlessGate.ok,
+                reason: 'followUpLogs=$followUpLogs',
+              );
+              expect(followUpHttpCalls, greaterThanOrEqualTo(1));
+              expect(followUpObserved?.actualHttp, isTrue);
+              expect(
+                followUpLogs.where((line) => line.contains('status_probe_busy')),
+                isEmpty,
+                reason: 'probe lease must have been abandoned: $followUpLogs',
+              );
+            } finally {
+              if (!admitGate.isCompleted) {
+                admitGate.complete();
+              }
+            }
+          } catch (error, stack) {
+            bodyError = error;
+            bodyStack = stack;
+          } finally {
+            done.complete();
+          }
+        },
+        (error, _) => unhandled.add(error),
+      );
+      await done.future;
+      if (bodyError != null) {
+        Error.throwWithStackTrace(bodyError!, bodyStack!);
+      }
+      expect(unhandled, isEmpty);
+    },
+  );
+
+  test(
     'twelve-hour access evidence cannot renew the one-hour ownership view',
     () async {
       final expired = (await OwnershipUploadGate.forStore(

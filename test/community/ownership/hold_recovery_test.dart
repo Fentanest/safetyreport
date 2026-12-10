@@ -1367,6 +1367,187 @@ void main() {
       expect(unhandled, isEmpty);
     },
   );
+
+  test(
+    'sendViaEgress preSubmitTimeout aborts stalled current/windowCurrent without zombie sink send, releases probe lease, and leaks no unhandled errors',
+    () async {
+      final unhandled = <Object>[];
+      Object? bodyError;
+      StackTrace? bodyStack;
+      final done = Completer<void>();
+      runZonedGuarded(
+        () async {
+          try {
+            final now = DateTime.utc(2026, 11, 5, 12);
+            final cloud = CloudAvailability(
+              store,
+              'https://d.invalid',
+              now: () => now,
+            );
+            CloudAvailability.shared = cloud;
+            addTearDown(() => CloudAvailability.shared = null);
+
+            var raw = 0;
+            var submitted = 0;
+            final sink = _OrderedTestSink(() {
+              raw++;
+              return Future.value(http.Response('{"ok":true}', 200));
+            });
+            final packet = FrozenPacket(
+              kind: EgressKind.readControl,
+              route: 'community-account/status',
+              body: const {'protocol': 1},
+              jsonEncoding: true,
+            );
+
+            // 1) Stall inside prepareAttempt's `current` check.
+            final currentGate = Completer<bool>();
+            Future<http.Response>? actual1;
+            try {
+              final timed1 = sendViaEgress(
+                sink: sink,
+                origin: 'https://d.invalid',
+                publicKey: 'p',
+                packet: packet,
+                accessToken: 'synthetic',
+                timeout: const Duration(seconds: 30),
+                preSubmitTimeout: const Duration(milliseconds: 50),
+                current: () => currentGate.future,
+                onSubmitted: () => submitted++,
+                onActual: (future) => actual1 = future,
+              );
+              await expectLater(
+                timed1.timeout(const Duration(seconds: 5)),
+                throwsA(
+                  isA<TimeoutException>()
+                      .having(
+                        (e) => e.duration,
+                        'duration',
+                        const Duration(milliseconds: 50),
+                      )
+                      .having(
+                        (e) => e.message,
+                        'message',
+                        'Pre-submit not completed',
+                      ),
+                ),
+              );
+              currentGate.complete(true);
+              expect(actual1, isNotNull);
+              await expectLater(
+                actual1!,
+                throwsA(
+                  isA<V3Failure>().having(
+                    (e) => e.code,
+                    'code',
+                    'context_mismatch',
+                  ),
+                ),
+              );
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              expect(raw, 0, reason: 'late current() must never reach raw sink');
+              expect(submitted, 0);
+              expect(
+                await store.leaseRow('${cloud.key}:probe'),
+                isNull,
+                reason:
+                    'cloud probe lease must be released after pre-submit timeout',
+              );
+            } finally {
+              if (!currentGate.isCompleted) currentGate.complete(false);
+            }
+
+            // 2) Stall inside submit's final `windowCurrent` check right before commitNow.
+            final windowGate = Completer<bool>();
+            Future<http.Response>? actual2;
+            try {
+              final timed2 = sendViaEgress(
+                sink: sink,
+                origin: 'https://d.invalid',
+                publicKey: 'p',
+                packet: packet,
+                accessToken: 'synthetic',
+                timeout: const Duration(seconds: 30),
+                preSubmitTimeout: const Duration(milliseconds: 50),
+                current: () async => true,
+                windowCurrent: () => windowGate.future,
+                onSubmitted: () => submitted++,
+                onActual: (future) => actual2 = future,
+              );
+              await expectLater(
+                timed2.timeout(const Duration(seconds: 5)),
+                throwsA(
+                  isA<TimeoutException>()
+                      .having(
+                        (e) => e.duration,
+                        'duration',
+                        const Duration(milliseconds: 50),
+                      )
+                      .having(
+                        (e) => e.message,
+                        'message',
+                        'Pre-submit not completed',
+                      ),
+                ),
+              );
+              windowGate.complete(true);
+              expect(actual2, isNotNull);
+              await expectLater(
+                actual2!,
+                throwsA(
+                  isA<V3Failure>().having(
+                    (e) => e.code,
+                    'code',
+                    'context_mismatch',
+                  ),
+                ),
+              );
+              await Future<void>.delayed(const Duration(milliseconds: 20));
+              expect(
+                raw,
+                0,
+                reason:
+                    'late windowCurrent() right before commitNow must never send',
+              );
+              expect(submitted, 0);
+              expect(
+                await store.leaseRow('${cloud.key}:probe'),
+                isNull,
+                reason:
+                    'cloud probe lease must be released after windowCurrent timeout',
+              );
+            } finally {
+              if (!windowGate.isCompleted) windowGate.complete(false);
+            }
+
+            // 3) Verify immediate subsequent request is not blocked by a stale probe lease.
+            final followUp = await sendViaEgress(
+              sink: sink,
+              origin: 'https://d.invalid',
+              publicKey: 'p',
+              packet: packet,
+              accessToken: 'synthetic',
+              onSubmitted: () => submitted++,
+            );
+            expect(followUp.statusCode, 200);
+            expect(raw, 1);
+            expect(submitted, 1);
+          } catch (error, stack) {
+            bodyError = error;
+            bodyStack = stack;
+          } finally {
+            done.complete();
+          }
+        },
+        (error, _) => unhandled.add(error),
+      );
+      await done.future;
+      if (bodyError != null) {
+        Error.throwWithStackTrace(bodyError!, bodyStack!);
+      }
+      expect(unhandled, isEmpty);
+    },
+  );
 }
 
 class _OrderedTestSink extends http.BaseClient {
