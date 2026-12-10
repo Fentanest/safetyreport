@@ -27,7 +27,6 @@ class ExportStorageAccess {
 
   @visibleForTesting
   static bool? androidForTest;
-  static BuildContext? Function()? accountInteractionContext;
   static bool get isAndroid => androidForTest ?? Platform.isAndroid;
   static bool get foreground =>
       WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed;

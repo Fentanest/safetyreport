@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
@@ -15,6 +16,7 @@ import 'package:safetyreport/community/upload_hooks.dart';
 import 'package:safetyreport/community/capture/server_completed.dart'
     as completed;
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import '../community/fake_account.dart';
 import '../support/account_change_storage.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -25,8 +27,17 @@ import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 // ignore: depend_on_referenced_packages, implementation_imports
 import 'package:sqflite_common/src/mixin/factory.dart';
+
+class _D633TempPaths extends PathProviderPlatform {
+  _D633TempPaths(this.root);
+  final String root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
 
 Future<void> _takeLease((String, SendPort) args) async {
   configureDarwinHostForTest();
@@ -98,7 +109,7 @@ void main() {
       );
     };
     LocalDbService.accountBackupDirectory = () => dir;
-    LocalDbService.accountBackupPublisher = (file) async {
+    LocalDbService.onAccountChangePrepared = (file) async {
       final copy = await openDatabase(
         file.path,
         readOnly: true,
@@ -109,7 +120,6 @@ void main() {
       } finally {
         await copy.close();
       }
-      return true;
     };
     store = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
     await LocalDbService.prepareOfficialAccountChange(
@@ -163,7 +173,7 @@ void main() {
     LocalDbService.currentKakaoId = realKakao;
     LocalDbService.accountChangeIdentity = realIdentity;
     LocalDbService.accountBackupDirectory = realBackup;
-    LocalDbService.accountBackupPublisher = null;
+    LocalDbService.onAccountChangePrepared = null;
     await LocalDbService.closeDb();
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
@@ -291,7 +301,8 @@ void main() {
   test(
     'P3 repeated cancelled new attempts keep at most one copy; completion deletes it',
     () async {
-      LocalDbService.accountBackupPublisher = (_) async => false;
+      LocalDbService.onAccountChangePrepared = (_) async =>
+          throw const AccountChangeFailure('aborted_after_prepare');
       for (var i = 0; i < 3; i++) {
         await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
         expect(
@@ -304,7 +315,7 @@ void main() {
         expect(central, 0);
         expect(await digest(await LocalDbService.db), before);
       }
-      LocalDbService.accountBackupPublisher = (_) async => true;
+      LocalDbService.onAccountChangePrepared = null;
       await prepare();
       expect(
         dir
@@ -1223,6 +1234,207 @@ void main() {
       expect(await digest(await LocalDbService.db), before);
     },
   );
+
+  group('D633 no public backup or storage permission on account change', () {
+    const permissionChannel = MethodChannel(
+      'flutter.baseflow.com/permissions/methods',
+    );
+    late List<MethodCall> storageCalls;
+    late List<MethodCall> permissionCalls;
+
+    void installDeniedAndroid28() {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final previousPaths = PathProviderPlatform.instance;
+      final tmpDir = Directory('${dir.path}/tmp')..createSync(recursive: true);
+      PathProviderPlatform.instance = _D633TempPaths(tmpDir.path);
+      storageCalls = <MethodCall>[];
+      permissionCalls = <MethodCall>[];
+      ExportStorageAccess.androidForTest = true;
+      messenger.setMockMethodCallHandler(ExportStorageAccess.channel, (
+        call,
+      ) async {
+        storageCalls.add(call);
+        if (call.method == 'getAndroidSdkInt') return 28;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(permissionChannel, (call) async {
+        permissionCalls.add(call);
+        if (call.method == 'checkPermissionStatus') return 0;
+        if (call.method == 'requestPermissions') return {15: 0};
+        return null;
+      });
+      addTearDown(() {
+        PathProviderPlatform.instance = previousPaths;
+        ExportStorageAccess.androidForTest = null;
+        messenger.setMockMethodCallHandler(ExportStorageAccess.channel, null);
+        messenger.setMockMethodCallHandler(permissionChannel, null);
+      });
+    }
+
+    test(
+      'Android SDK 28 with storage permission denied completes new change with zero public storage calls and deletes private backup',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+        final docsDir = Directory('${dir.path}/Documents/mysafetyreport')
+          ..createSync(recursive: true);
+        final downDir = Directory('${dir.path}/Download/mysafetyreport')
+          ..createSync(recursive: true);
+
+        expect(await prepare(), isTrue);
+
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(docsDir.listSync(recursive: true), isEmpty);
+        expect(downDir.listSync(recursive: true), isEmpty);
+        expect(
+          dir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where(
+                (f) =>
+                    f.path.endsWith('/backup.db') ||
+                    f.path.contains('standalone_backup_'),
+              ),
+          isEmpty,
+        );
+        final p = (await phase())!;
+        expect(p['stage'], 'completed');
+        expect(File(p['backup'] as String).existsSync(), isFalse);
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        final db = await LocalDbService.db;
+        expect(await db.query('reports'), isEmpty);
+        expect(await db.query('report_override'), isEmpty);
+        expect(await db.query('duplicate_decision'), isEmpty);
+        expect(await LocalDbService.getMeta('watchlist'), isNull);
+        expect(await store.localDatasetId(), isNot(dataset));
+      },
+    );
+
+    test(
+      'Android SDK 28 with storage permission denied resumes interrupted change via internal private backup and deletes it on completion',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+        AccountChangeGuard.afterFenceForTest = (step, _) async {
+          if (step == 'P') {
+            await store.db.delete(
+              'leases',
+              where: 'name=?',
+              whereArgs: ['personal_sync'],
+            );
+          }
+        };
+
+        await expectLater(prepare(), throwsA(isA<AccountChangeFailure>()));
+        AccountChangeGuard.afterFenceForTest = null;
+
+        final midPhase = (await phase())!;
+        expect(midPhase['stage'], 'prepared');
+        final privateBackupFile = File(midPhase['backup'] as String);
+        expect(privateBackupFile.existsSync(), isTrue);
+        final copy = await openDatabase(
+          privateBackupFile.path,
+          readOnly: true,
+          singleInstance: false,
+        );
+        try {
+          expect(await digest(copy), before);
+          expect(
+            (await copy.rawQuery('PRAGMA integrity_check')).single.values.single,
+            'ok',
+          );
+        } finally {
+          await copy.close();
+        }
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+
+        await LocalDbService.closeDb();
+        expect(await prepare(), isTrue);
+
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(privateBackupFile.existsSync(), isFalse);
+        expect(
+          dir
+              .listSync(recursive: true)
+              .whereType<File>()
+              .where((f) => f.path.endsWith('/backup.db')),
+          isEmpty,
+        );
+        final donePhase = (await phase())!;
+        expect(donePhase['stage'], 'completed');
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        expect(await (await LocalDbService.db).query('reports'), isEmpty);
+        expect(await store.localDatasetId(), isNot(dataset));
+      },
+    );
+
+    test(
+      'Android SDK 28 with storage permission denied never asks for storage permission on legacy /storage/ phase',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+        final legacyPhase = {
+          'v': 1,
+          'stage': 'prepared',
+          'fingerprint': 'synthetic-fingerprint',
+          'connected_at': 'synthetic-session',
+          'owner': kakao,
+          'target': sha256.convert(utf8.encode('account-b')).toString(),
+          'operation_id': 'legacy-op-1',
+          'receipt_key': 'official_account_change_receipt:legacy-op-1',
+          'receipt_owner': 'legacy-owner',
+          'receipt_generation': '0',
+          'backup':
+              '/storage/emulated/0/Documents/mysafetyreport/standalone_backup_legacy.db',
+          'from_dataset': dataset,
+          'to_dataset': '22222222-2222-4222-8222-222222222222',
+        };
+        // 구버전(fence 도입 전) 중단 상태를 그대로 재현해 legacyInflight 경로로 진입한다.
+        await store.db.delete(
+          'meta',
+          where: 'key = ?',
+          whereArgs: const [sharedScopeChangeRecordKey],
+        );
+        await LocalDbService.setMeta(
+          LocalDbService.officialChangePendingKey,
+          'true',
+        );
+        await LocalDbService.setMeta(
+          LocalDbService.officialChangePhaseKey,
+          jsonEncode(legacyPhase),
+        );
+
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<AccountChangeFailure>().having(
+              (e) => e.reason,
+              'reason',
+              'recovery_scope',
+            ),
+          ),
+        );
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool(ExportStorageAccess.pendingKey), isNull);
+      },
+    );
+  });
 }
 
 Future<String> digest(Database db) async {

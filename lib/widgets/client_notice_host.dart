@@ -48,8 +48,6 @@ class _ClientNoticeHostState extends State<ClientNoticeHost>
   @override
   void initState() {
     super.initState();
-    ExportStorageAccess.accountInteractionContext = () =>
-        communityAuthNavigatorKey.currentContext;
     ClientNotice.current.addListener(_show);
     UpdateRequirement.current.addListener(_onUpdateRequirementChanged);
     WidgetsBinding.instance.addObserver(this);

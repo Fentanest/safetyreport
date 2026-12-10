@@ -362,16 +362,6 @@ class _OfficialAccountChange {
       }
       return saved;
     }
-    if (initialPhase != null &&
-        ExportStorageAccess.isAndroid &&
-        (initialPhase['backup'] as String).startsWith('/storage/') &&
-        await ExportStorageAccess.sdk() <= 28) {
-      if (!await ExportStorageAccess.ensure(
-        context: ExportStorageAccess.accountInteractionContext?.call(),
-      )) {
-        throw const AccountChangeFailure('backup_permission');
-      }
-    }
     final existingRecovery =
         initialPending != null ||
         (allowCompletedRecovery &&
@@ -542,29 +532,10 @@ class _OfficialAccountChange {
           throw DbBusyException(SyncOperationAdmission.busyMessage(null));
         }
         preparation = prepared;
-        final publisher = LocalDbService.accountBackupPublisher;
-        bool saved;
-        if (publisher != null) {
-          saved = await publisher(privateBackup!);
-        } else {
-          final copy = await AccountRecoveryFiles.publicationCopy(
-            privateBackup!,
-            rootOverride: privateRoot,
-          );
-          try {
-            saved =
-                await PublicFileStorage.publish(
-                  copy.file,
-                  context: ExportStorageAccess.accountInteractionContext
-                      ?.call(),
-                  databaseOnly: true,
-                ) !=
-                null;
-          } finally {
-            await copy.close();
-          }
+        final onPrepared = LocalDbService.onAccountChangePrepared;
+        if (onPrepared != null) {
+          await onPrepared(privateBackup!);
         }
-        if (!saved) throw const AccountChangeFailure('backup_not_saved');
         await refresh();
       }
 

@@ -145,7 +145,7 @@ class _OfficialAccountStartState extends State<OfficialAccountStartScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   const Text(
-                    '기존 신고 자료를 백업하고 계정별 자료를 초기화했어요.\n로그인한 안전신문고 계정으로 새로 시작해요.',
+                    '계정별 자료를 초기화했어요.\n로그인한 안전신문고 계정으로 새로 시작해요.',
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 16),

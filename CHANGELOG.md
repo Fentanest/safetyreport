@@ -1,3 +1,9 @@
+## 2026-12-10 — 안전신문고 계정 변경 시 공용 폴더 백업 생성·저장소 권한 요구 제거(D633)
+
+- 원인: `lib/services/official_account_change.dart`가 안전신문고 계정 변경 때 앱 전용 중단·재개 사본(`AccountRecoveryFiles`)을 만든 뒤에도 사용자 폴더(`Documents/mysafetyreport`, 실패 시 `Download/mysafetyreport`)에 DB 백업을 추가 발행(`AccountRecoveryFiles.publicationCopy` + `PublicFileStorage.publish`)하고, Android 9 이하 구경로(`/storage/...`)에 대해 저장소 권한(`backup_permission`)을 요구했다.
+- 수리: `official_account_change.dart`에서 공용 폴더 백업 발행과 `backup_permission` 저장소 권한 요구를 제거하고, 앱 전용 중단·재개 사본 생성·무결성 검사·단계 기록·완료 후 삭제, 서버 공유 해제·DB 비우기·데이터셋 회전·새 계정 시작 흐름은 그대로 유지했다. 불필요해진 `LocalDbService.accountBackupPublisher`는 시험 경계 검증용 `onAccountChangePrepared`로 바꾸고, 사용처가 사라진 `ExportStorageAccess.accountInteractionContext` 및 `client_notice_host.dart` 연결도 정리했다.
+- 문구·시험: `official_account_reset_dialog.dart`에서 공용 폴더 백업 안내 문장을 빼고, `official_account_start_screen.dart` 안내를 「계정별 자료를 초기화했어요. / 로그인한 안전신문고 계정으로 새로 시작해요.」로 맞췄다. `settings_data_management_test.dart` 버전을 `2.8.0`으로 갱신하고, Android SDK 28 권한 거부 상태의 신규·중단 재개·공유 모드 계정 변경에서 공용 저장소/권한 채널 호출 0회·Documents/Download 파일 미생성·내부 사본 보존 및 완료 후 삭제·다이얼로그/시작 화면 문구 회귀 시험을 추가했다.
+
 ## 2026-12-10 — 설정 로컬 파일 DB 복원·`file_picker` 제거 및 `resetOnError: false` 승인 문서 반영(이슈 156 3-b·이슈 75·이슈 50)
 
 - 설정 로컬 파일 DB 복원 제거(이슈 156 3-b): 설정의 「DB 복원 (업로드)」 버튼·안내문과 파일 선택·스테이징 경로를 제거하고, 승인된 안내 문구 2곳(공유 기록 저장의 `DB 복원에는 쓰지 않아요.` 문구와 파일 관리 화면의 `설정 > DB 복원에서는…` 문구)을 정리했다. 서버 백업에서 복원·공유 기록 저장·직전 DB 로 되돌리기(`.before_import` 사본이 있을 때)와 `LocalDbService`의 단일 파일·소유자·무결성·교환/되돌리기 경로는 유지하며, `SettingsScreen`이 `LocalDbService.backupRestoreRevision`을 구독해 화면을 닫았다 열지 않아도 되돌리기 버튼 노출을 갱신한다.

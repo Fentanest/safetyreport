@@ -551,9 +551,7 @@ void main() {
       final held = _Pause();
       final decisions = <(String, bool)>[];
       final previousDir = LocalDbService.accountBackupDirectory;
-      final previousPublisher = LocalDbService.accountBackupPublisher;
       LocalDbService.accountBackupDirectory = () => Directory(f.root);
-      LocalDbService.accountBackupPublisher = (_) async => true;
       try {
         RestoreRaceProbe.decision = (scope, required) async {
           decisions.add((scope, required));
@@ -635,7 +633,6 @@ void main() {
         await f.close();
         clearAuthProtocolAdapter();
         LocalDbService.accountBackupDirectory = previousDir;
-        LocalDbService.accountBackupPublisher = previousPublisher;
       }
     },
   );

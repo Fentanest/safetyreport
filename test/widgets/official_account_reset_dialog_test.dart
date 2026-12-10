@@ -49,7 +49,18 @@ void main() {
         await tester.tap(find.text('open'));
         await tester.pumpAndSettle();
         expect(find.text('안전신문고 계정별 자료 분리'), findsOneWidget);
-        expect(find.textContaining('감시 목록을 비우고'), findsOneWidget);
+        expect(find.textContaining('Documents/mysafetyreport'), findsNothing);
+        expect(find.textContaining('Download/mysafetyreport'), findsNothing);
+        expect(find.textContaining('백업합니다'), findsNothing);
+        expect(
+          find.text(
+            '안전신문고 계정을 바꾸려고 합니다. '
+            '기존 데이터가 지워집니다. '
+            '서버에 공유한 자료와 커뮤니티 계정 연결을 지운 뒤, 이 휴대폰의 신고 내역과 감시 목록을 비우고 새로 시작합니다. '
+            '안전신문고에 접수한 신고는 그대로 남습니다.',
+          ),
+          findsOneWidget,
+        );
         expect(result, isNull);
         await tester.tap(find.text(confirm ? '자료 비우고 계속' : '취소'));
         await tester.pumpAndSettle();

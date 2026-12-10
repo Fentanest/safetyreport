@@ -5,6 +5,8 @@ import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
@@ -16,6 +18,7 @@ import '../community/fake_account.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/official_session.dart';
 import '../support/scope_reader_fake.dart';
@@ -24,6 +27,15 @@ import 'package:safetyreport/services/pending_db_import_action.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
+
+class _D633TempPaths extends PathProviderPlatform {
+  _D633TempPaths(this.root);
+  final String root;
+  @override
+  Future<String?> getTemporaryPath() async => root;
+}
 
 void main() {
   setUp(installAuthProtocolAdapter);
@@ -41,7 +53,7 @@ void main() {
     dir = await Directory.systemTemp.createTemp('official_binding_');
     await databaseFactory.setDatabasesPath(dir.path);
     LocalDbService.accountBackupDirectory = () => dir;
-    LocalDbService.accountBackupPublisher = (_) async => true;
+    LocalDbService.onAccountChangePrepared = null;
     SharedPreferences.setMockInitialValues({
       AppPrefsKeys.appMode: 'standalone',
       AppPrefsKeys.standaloneUsername: 'account-a',
@@ -79,7 +91,7 @@ void main() {
 
   tearDown(() async {
     LocalDbService.accountBackupDirectory = realBackupDirectory;
-    LocalDbService.accountBackupPublisher = null;
+    LocalDbService.onAccountChangePrepared = null;
     StandaloneAuthService.stopKeepAlive();
     LocalDbService.currentKakaoId = realKakao;
     LocalDbService.accountChangeIdentity = realIdentity;
@@ -159,14 +171,14 @@ void main() {
   );
 
   test(
-    'C2 public backup cancel is outside fences and never releases or wipes',
+    'post-preparation boundary is outside fences and abort never releases or wipes',
     () async {
       var released = false;
-      LocalDbService.accountBackupPublisher = (file) async {
+      LocalDbService.onAccountChangePrepared = (file) async {
         expect(SyncOperationAdmission.hasOwner, isFalse);
         expect(AccountChangeGuard.current, isNull);
         expect(file.existsSync(), isTrue);
-        return false;
+        throw const AccountChangeFailure('aborted_after_prepare');
       };
       await expectLater(
         LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
@@ -189,15 +201,14 @@ void main() {
     },
   );
   test(
-    'C2 personal change during public backup invalidates the old preparation',
+    'personal change after preparation invalidates the old preparation',
     () async {
       var released = false;
-      LocalDbService.accountBackupPublisher = (file) async {
+      LocalDbService.onAccountChangePrepared = (file) async {
         await (await LocalDbService.db).insert('reports', {
           'ID': 'during-public',
           'category': 'traffic',
         });
-        return true;
       };
       await expectLater(
         LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
@@ -467,17 +478,16 @@ void main() {
     // D213: revocation 경로에서는 release를 부르지 않는다. 백업 완전성은
     // prepare 뒤 phase의 백업 파일을 직접 검사한다.
     await LocalDbService.setWatchlistNumbers({'SPP-A1'});
-    // 발행 시점(삭제 전)에 백업 내용을 검사한다. 완료 뒤에는 백업이 지워진다.
-    var publishedOk = false;
-    final realPublisher = LocalDbService.accountBackupPublisher;
-    LocalDbService.accountBackupPublisher = (file) async {
+    // 준비 완료 시점(삭제 전)에 내부 복구 사본 내용을 검사한다. 완료 뒤에는 사본이 지워진다.
+    var snapshotOk = false;
+    LocalDbService.onAccountChangePrepared = (file) async {
       final saved = await openDatabase(
         file.path,
         readOnly: true,
         singleInstance: false,
       );
       try {
-        publishedOk =
+        snapshotOk =
             (await saved.query('reports')).single['ID'] == 'a-1' &&
             (await saved.query(
               'sync_meta',
@@ -491,7 +501,6 @@ void main() {
       } finally {
         await saved.close();
       }
-      return realPublisher!(file);
     };
     var released = false;
     await LocalDbService.prepareOfficialAccountChange(scopeRoot: '${dir.path}/scope', 
@@ -504,7 +513,7 @@ void main() {
       },
     );
     expect(released, isFalse, reason: 'revocation은 원격 해제를 부르지 않는다');
-    expect(publishedOk, isTrue, reason: '삭제 전에 완전한 백업이 발행됐다');
+    expect(snapshotOk, isTrue, reason: '삭제 전에 완전한 내부 복구 사본이 준비됐다');
     expect(await ids(), isEmpty);
     expect(
       await LocalDbService.getMeta(LocalDbService.officialRestartKey),
@@ -762,6 +771,178 @@ void main() {
       } finally {
         LocalDbService.currentKakaoId = fileStub;
       }
+    },
+  );
+
+  test(
+    'D633: shared-mode account change releases server, wipes DB, rotates dataset, cleans private backup, and makes zero public storage calls',
+    () async {
+      const permissionChannel = MethodChannel(
+        'flutter.baseflow.com/permissions/methods',
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final previousPaths = PathProviderPlatform.instance;
+      final tmpDir = Directory('${dir.path}/tmp')..createSync(recursive: true);
+      PathProviderPlatform.instance = _D633TempPaths(tmpDir.path);
+      final storageCalls = <MethodCall>[];
+      final permissionCalls = <MethodCall>[];
+      ExportStorageAccess.androidForTest = true;
+      messenger.setMockMethodCallHandler(ExportStorageAccess.channel, (
+        call,
+      ) async {
+        storageCalls.add(call);
+        if (call.method == 'getAndroidSdkInt') return 28;
+        return null;
+      });
+      messenger.setMockMethodCallHandler(permissionChannel, (call) async {
+        permissionCalls.add(call);
+        if (call.method == 'checkPermissionStatus') return 0;
+        if (call.method == 'requestPermissions') return {15: 0};
+        return null;
+      });
+      addTearDown(() {
+        PathProviderPlatform.instance = previousPaths;
+        ExportStorageAccess.androidForTest = null;
+        messenger.setMockMethodCallHandler(ExportStorageAccess.channel, null);
+        messenger.setMockMethodCallHandler(permissionChannel, null);
+      });
+
+      await LocalDbService.setWatchlistNumbers({'SPP-A1'});
+      final beforeDataset = await store.localDatasetId();
+      const sharedOwner = 'shared-owner-1';
+      final sharedFingerprint = sha256
+          .convert(utf8.encode('sr-community-account|v1|$sharedOwner'))
+          .toString()
+          .substring(0, 32);
+      await store.setContext({
+        'contributor_fingerprint': sharedFingerprint,
+        'connection_id': 'binding-fixture-conn',
+        'writer_epoch': 1,
+        'consent_grant_id': 'binding-fixture-grant',
+        'dataset_key': datasetKeyForOfficialId('account-a'),
+      });
+      await store.db.execute('''CREATE TABLE IF NOT EXISTS auth_authority(
+        id INTEGER PRIMARY KEY CHECK(id=1),format_version INTEGER NOT NULL,
+        db_incarnation TEXT NOT NULL,auth_generation INTEGER NOT NULL,
+        phase TEXT NOT NULL,owner_id TEXT,login_instance TEXT,
+        pending_op_id TEXT,transition_kind TEXT,target_descriptor TEXT,
+        last_completed_op_id TEXT,last_completed_descriptor TEXT,
+        last_completed_generation INTEGER,last_completed_phase TEXT)''');
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': 'shared-incarnation',
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': sharedOwner,
+        'login_instance': 'shared-login-1',
+        'pending_op_id': null,
+        'transition_kind': null,
+        'target_descriptor': null,
+        'last_completed_op_id': null,
+        'last_completed_descriptor': null,
+        'last_completed_generation': null,
+        'last_completed_phase': null,
+      });
+      await store.setMeta('db_incarnation', 'shared-incarnation');
+
+      final docsDir = Directory('${dir.path}/Documents/mysafetyreport')
+        ..createSync(recursive: true);
+      final downDir = Directory('${dir.path}/Download/mysafetyreport')
+        ..createSync(recursive: true);
+
+      final sessions = FakeStrictSessionReader()
+        ..inspection = usableInspection(
+          sourceStamp: 'shared-stamp-1',
+          ownerId: 'shared-owner-1',
+          loginInstance: 'shared-login-1',
+          kakaoMemberId: '910001',
+        );
+
+      var releaseCalls = 0;
+      String? privateBackupPath;
+      var privateBackupIntactBeforeWipe = false;
+
+      final restartRequired = await LocalDbService.prepareOfficialAccountChange(
+        scopeRoot: '${dir.path}/scope',
+        resetRequired: true,
+        targetUsername: 'account-b',
+        confirmReset: () async => true,
+        scopeReader: fakeScopeReader(sessions: sessions),
+        releaseBinding: ({guard}) async {
+          releaseCalls++;
+          expect(storageCalls, isEmpty);
+          expect(permissionCalls, isEmpty);
+          final phaseRaw = await LocalDbService.getMeta(
+            LocalDbService.officialChangePhaseKey,
+          );
+          final p = (jsonDecode(phaseRaw!) as Map).cast<String, dynamic>();
+          expect(p['stage'], 'prepared');
+          privateBackupPath = p['backup'] as String;
+          expect(File(privateBackupPath!).existsSync(), isTrue);
+          final saved = await openDatabase(
+            privateBackupPath!,
+            readOnly: true,
+            singleInstance: false,
+          );
+          try {
+            privateBackupIntactBeforeWipe =
+                (await saved.query('reports')).single['ID'] == 'a-1' &&
+                (await saved.rawQuery(
+                  'PRAGMA integrity_check',
+                )).single.values.single ==
+                    'ok';
+          } finally {
+            await saved.close();
+          }
+        },
+      );
+
+      expect(restartRequired, isTrue);
+      expect(releaseCalls, 1);
+      expect(privateBackupIntactBeforeWipe, isTrue);
+      expect(storageCalls, isEmpty);
+      expect(permissionCalls, isEmpty);
+      expect(docsDir.listSync(recursive: true), isEmpty);
+      expect(downDir.listSync(recursive: true), isEmpty);
+      expect(File(privateBackupPath!).existsSync(), isFalse);
+      expect(
+        dir
+            .listSync(recursive: true)
+            .whereType<File>()
+            .where(
+              (f) =>
+                  f.path.endsWith('/backup.db') ||
+                  f.path.contains('standalone_backup_'),
+            ),
+        isEmpty,
+      );
+      expect(await ids(), isEmpty);
+      expect(await LocalDbService.getMeta('watchlist'), isNull);
+      expect(await store.localDatasetId(), isNot(beforeDataset));
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+        'true',
+      );
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+        isNull,
+      );
+
+      // 새 계정 활성화 및 재시작 완료 흐름까지 확인한다.
+      await expectLater(
+        LocalDbService.requireAccountChangeComplete(),
+        throwsA(isA<ForeignDatabaseException>()),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-b');
+      await LocalDbService.requireAccountChangeComplete();
+      await LocalDbService.setMeta(LocalDbService.officialRestartKey, 'false');
+      expect(
+        await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+        'false',
+      );
     },
   );
 }

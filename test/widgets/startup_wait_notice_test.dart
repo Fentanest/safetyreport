@@ -12,6 +12,7 @@ import 'package:safetyreport/main.dart' show StartupLoadingScreen;
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/official_account_start_screen.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/server_connection_service.dart';
 import 'package:safetyreport/widgets/app_splash.dart';
 
@@ -295,6 +296,30 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(writes, 2);
+      expect(find.text('본 화면'), findsOneWidget);
+    });
+
+    testWidgets('새 계정 시작 안내에 백업 문구 없이 초기화 안내만 보인다', (tester) async {
+      OfficialAccountStartScreen.readMetaOverride = (_) async => 'true';
+      String? writtenKey;
+      String? writtenValue;
+      OfficialAccountStartScreen.writeMetaOverride = (key, value) async {
+        writtenKey = key;
+        writtenValue = value;
+      };
+      await tester.pumpWidget(app());
+      await tester.pump();
+      expect(
+        find.text('계정별 자료를 초기화했어요.\n로그인한 안전신문고 계정으로 새로 시작해요.'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('백업하고'), findsNothing);
+      expect(find.textContaining('Documents/mysafetyreport'), findsNothing);
+      expect(find.textContaining('Download/mysafetyreport'), findsNothing);
+      await tester.tap(find.text('새 계정으로 시작'));
+      await tester.pump();
+      expect(writtenKey, LocalDbService.officialRestartKey);
+      expect(writtenValue, 'false');
       expect(find.text('본 화면'), findsOneWidget);
     });
   });

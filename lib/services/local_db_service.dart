@@ -751,7 +751,7 @@ class LocalDbService {
   static Directory Function() accountBackupDirectory =
       AppStoragePaths.exportsRoot;
   @visibleForTesting
-  static Future<bool> Function(File)? accountBackupPublisher;
+  static Future<void> Function(File privateBackup)? onAccountChangePrepared;
   static const _realDatabaseKey = #realDatabase;
 
   static const officialResetMessage =

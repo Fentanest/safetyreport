@@ -47,7 +47,7 @@ void main() {
     PackageInfo.setMockInitialValues(
       appName: 'safetyreport',
       packageName: 'x',
-      version: '2.7.25',
+      version: '2.8.0',
       buildNumber: '280',
       buildSignature: '',
     );

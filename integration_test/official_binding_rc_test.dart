@@ -1,6 +1,7 @@
 // Test-only Android entrypoint: never imported by lib/main.dart.
 // Run only with SR_TEST_APPLICATION_ID=com.fentanest.mysafetyreport.bindingrc.
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -199,21 +200,16 @@ void main() {
     server.onDelete = () {
       status['official_account'] = {'dataset_key': null};
     };
-    // Check real exported SQLite snapshot before allowing central deletion.
+    // Check real internal recovery SQLite snapshot before allowing central deletion.
     provider.releaseOfficialAccount = ({guard}) async {
-      final backups =
-          LocalDbService.accountBackupDirectory()
-              .listSync()
-              .whereType<File>()
-              .where(
-                (f) =>
-                    f.path.contains('standalone_backup_') &&
-                    f.path.endsWith('.db'),
-              )
-              .toList()
-            ..sort((a, b) => a.path.compareTo(b.path));
+      final phaseRaw = await LocalDbService.getMeta(
+        LocalDbService.officialChangePhaseKey,
+      );
+      expect(phaseRaw, isNotNull);
+      final backupPath =
+          (jsonDecode(phaseRaw!) as Map)['backup'] as String;
       final saved = await openDatabase(
-        backups.last.path,
+        backupPath,
         singleInstance: false,
         readOnly: true,
       );
@@ -233,7 +229,7 @@ void main() {
       await saved.close();
       expect((await (await LocalDbService.db).query('reports')).length, 1);
       debugPrint(
-        'SR_ASSERT:backup-before-release ${backups.last.path} integrity=ok rows=1 official-key=absent',
+        'SR_ASSERT:backup-before-release $backupPath integrity=ok rows=1 official-key=absent',
       );
       verifiedBackup = true;
       await gate.releaseOfficialAccount(guard: guard);
