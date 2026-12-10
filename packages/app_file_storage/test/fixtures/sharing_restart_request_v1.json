@@ -1226,6 +1226,76 @@
       "record": "invalid",
       "state": null,
       "pending": true
+    },
+    {
+      "name": "v2_shared_history_9keys_requested",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "valid",
+      "state": "requested",
+      "pending": true
+    },
+    {
+      "name": "v2_shared_history_9keys_applied",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"applied\",\"eligibility\":\"shared_control_history_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"requestedAtSec\":1794880000,\"quarantineId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"outcome\":\"applied\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "applied",
+      "pending": false
+    },
+    {
+      "name": "v2_shared_history_with_source_reason_invalid",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"shared_control_history_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "invalid",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v2_unbound_legacy_10keys_authority_lost_requested",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":\"permanent_authority_instance_lost\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "valid",
+      "state": "requested",
+      "pending": true
+    },
+    {
+      "name": "v2_unbound_legacy_10keys_pre_authority_trace_applied",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"applied\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":\"permanent_pre_authority_trace_unadoptable\",\"requestedAtSec\":1794880000,\"quarantineId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"outcome\":\"applied\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "applied",
+      "pending": false
+    },
+    {
+      "name": "v2_unbound_legacy_10keys_not_applied_source_changed",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"not_applied\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":\"permanent_authority_instance_lost\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":\"shared_history_source_changed\",\"failedStarts\":0}",
+      "record": "valid",
+      "state": "not_applied",
+      "pending": false
+    },
+    {
+      "name": "v2_unbound_legacy_missing_source_reason_invalid",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "invalid",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v2_unbound_legacy_null_source_reason_invalid",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":null,\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "invalid",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v2_unbound_legacy_v1_source_reason_cross_invalid",
+      "text": "{\"formatVersion\":2,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"unbound_legacy_store_blocked\",\"sourceRef\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"sourceReason\":\"source_community_absent\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "invalid",
+      "state": null,
+      "pending": true
+    },
+    {
+      "name": "v1_source_mismatch_v2_source_reason_cross_invalid",
+      "text": "{\"formatVersion\":1,\"restartId\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"state\":\"requested\",\"eligibility\":\"source_mismatch_during_recovery\",\"sourceReason\":\"permanent_authority_instance_lost\",\"requestedAtSec\":1794880000,\"quarantineId\":null,\"outcome\":null,\"failedStarts\":0}",
+      "record": "invalid",
+      "state": null,
+      "pending": true
     }
   ]
 }
