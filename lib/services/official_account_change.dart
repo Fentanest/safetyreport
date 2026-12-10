@@ -1201,8 +1201,7 @@ class _OfficialAccountChange {
                 'pending',
                 'confirmed',
               ].contains(p['remote_disposition'])) ||
-          (p.containsKey('auth_owner_id') &&
-              p['auth_owner_id'] != null &&
+          (p['auth_owner_id'] != null &&
               (p['auth_owner_id'] is! String ||
                   (p['auth_owner_id'] as String).isEmpty)) ||
           !const [
