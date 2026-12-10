@@ -1,12 +1,17 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../community/report/setup_progress_reporter.dart';
 import '../community/diagnostics/runtime_diagnostics.dart'
-    show RuntimeDiagEvent, RuntimeDiagStage, RuntimeDiagnostics;
+    show
+        RecentFailureBuffer,
+        RuntimeDiagEvent,
+        RuntimeDiagStage,
+        RuntimeDiagnostics;
 import '../community/gate/community_gate.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../providers/report_provider.dart';
@@ -21,8 +26,11 @@ import '../services/local_owner/local_owner_identity.dart';
 import '../services/local_owner/owner_failure_report.dart';
 import '../services/db_failure.dart';
 import '../services/file_storage.dart' show DatabaseStorageBusy;
+import '../services/support_device_info.dart';
+import '../services/support_links.dart';
 import '../widgets/app_splash.dart';
 import '../widgets/community_candidate_confirmation.dart';
+import '../widgets/external_link.dart';
 import '../widgets/official_account_reset_dialog.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../services/pending_db_import_action.dart';
@@ -44,6 +52,7 @@ class SetupScreen extends StatefulWidget {
     this.onModeSelected,
     this.initialNotice,
     this.accountRecovery = false,
+    this.ownerQuarantined = false,
     this.offerKakaoSwitch = false,
     this.credentials,
     this.localOwnerIdentity,
@@ -55,6 +64,10 @@ class SetupScreen extends StatefulWidget {
 
   final String? initialNotice;
   final bool accountRecovery;
+
+  /// 개인 접근 게이트가 주인을 확인하지 못한 예전 자료를 격리한 상태다.
+  /// true 이고 [accountRecovery] 이면 서버 백업 복원·예전 자료 비우기 버튼을 보인다.
+  final bool ownerQuarantined;
 
   /// official_account_taken: 다른 카카오 계정으로 다시 로그인하는 버튼을 보인다.
   final bool offerKakaoSwitch;
@@ -73,6 +86,16 @@ class SetupScreen extends StatefulWidget {
   /// 테스트에서만: 빈 주인의 기록을 바꿔 끼운다. null 이면 실제 [LocalDbService].
   @visibleForTesting
   static Future<String> Function(String memberId)? ownerAdoptOverride;
+
+  /// 테스트에서만: 「예전 자료 비우고 새로 시작」의 실제 삭제를 바꿔 끼운다.
+  /// null 이면 실제 [LocalDbService.wipeReportData] 를 부른다.
+  @visibleForTesting
+  static Future<Map<String, Object?>> Function(String reason)?
+  wipeReportDataOverride;
+
+  /// 테스트에서만: 「문의하기」가 여는 주소를 가로챈다. null 이면 [openExternalOrCopy].
+  @visibleForTesting
+  static Future<bool> Function(Uri uri)? openUrlOverride;
 
   /// 테스트 전용: 마지막 주인 확인이 「빈 DB 신규 채택」이었는지(P0-1 회귀 방지).
   @visibleForTesting
@@ -113,6 +136,7 @@ class _SetupScreenState extends State<SetupScreen> {
   void initState() {
     super.initState();
     _errorMessage = widget.initialNotice;
+    _ownerQuarantined = widget.ownerQuarantined;
     if (widget.accountRecovery) {
       unawaited(_loadInterruptedOwnerChange());
     }
@@ -151,6 +175,9 @@ class _SetupScreenState extends State<SetupScreen> {
         oldWidget.initialNotice != widget.initialNotice) {
       _errorMessage = widget.initialNotice;
     }
+    if (oldWidget.ownerQuarantined != widget.ownerQuarantined) {
+      _ownerQuarantined = widget.ownerQuarantined;
+    }
   }
 
   final _usernameController = TextEditingController();
@@ -168,6 +195,9 @@ class _SetupScreenState extends State<SetupScreen> {
   /// 주인 확인 결과가 빈 DB(새 기록)였는지. 빈 DB 복원 제안 조건이다.
   bool _ownerWasEmpty = false;
   String? _ownerMemberId;
+
+  /// 예전 자료가 격리된 상태인가. 복원·비우기 버튼 노출 조건이다.
+  bool _ownerQuarantined = false;
 
   /// 직접 카카오 주인 확인 중인가(공식 로그인 성공 뒤, 설정 적용 전).
   bool _verifyingOwner = false;
@@ -691,6 +721,15 @@ class _SetupScreenState extends State<SetupScreen> {
                 _restoreIdToken = RestoreTokenHolder()
                   ..put(identity.takeLastLoginIdToken());
               }
+              // 경로 A(이슈 182): 기존 DB 주인과 방금 확인한 카카오 계정이 실제로
+              // 같을 때만 격리 표시를 푼다. 로그아웃 때 남은 격리 표시가 같은 주인의
+              // 재로그인을 막아 무한 복구 루프에 갇히던 결함을 고친다. 시험 주입
+              // (`ownerCheckOverride`)이면 실제 DB 를 건드리지 않는다.
+              if (initialVerdict == 'ok' &&
+                  SetupScreen.ownerCheckOverride == null) {
+                await LocalDbService.clearQuarantineIfOwnerMatches(memberId);
+              }
+              _ownerQuarantined = false;
               return memberId;
             }
           }
@@ -699,7 +738,10 @@ class _SetupScreenState extends State<SetupScreen> {
             await StandaloneAuthService.clearToken();
           }
           if (mounted) {
-            setState(() => _ownerError = _ownerRecordMessage(verdict));
+            setState(() {
+              if (verdict == 'quarantined') _ownerQuarantined = true;
+              _ownerError = _ownerRecordMessage(verdict);
+            });
           }
           return null;
         case LocalOwnerCancelled():
@@ -952,12 +994,226 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
+  /// 경로 B(이슈 182): 격리된 자료를 서버 백업으로 통째로 덮어쓴다.
+  /// 성공하면 이 화면의 격리 표시를 푼다(루트 게이트는 진입 함수가 다시 확인한다).
+  Future<void> _startServerRestore() async {
+    if (_loading) return;
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _ownerError = null;
+    });
+    try {
+      final restored = await runQuarantinedOverwriteRestore(
+        context,
+        provider: context.read<ReportProvider?>(),
+        gate: context.read<CommunityGate?>(),
+        officialUsername: _usernameController.text.trim(),
+        ownerIdentity: _ownerIdentity is DirectKakaoOwner
+            ? _ownerIdentity as DirectKakaoOwner
+            : null,
+        client: _restoreClient(),
+      );
+      if (mounted && restored) {
+        setState(() {
+          _ownerQuarantined = false;
+          _loading = false;
+        });
+      }
+    } finally {
+      if (mounted && _loading) setState(() => _loading = false);
+    }
+  }
+
+  /// 경로 C(이슈 182, D617·D536): 「예전 자료 비우고 새로 시작」 확인 창.
+  /// 사용자가 위험 작업 버튼을 직접 눌렀을 때만 true. 취소·바깥 탭·뒤로 가기는
+  /// null/false 이며, 그때는 삭제를 절대 실행하지 않는다.
+  Future<bool> _confirmWipeReports() async {
+    if (!mounted) return false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('예전 자료를 비우고 새로 시작할까요?'),
+        content: const Text(
+          '이 휴대폰에 남아 있던 예전 신고 자료를 지우고 새로 시작해요. 감시 목록은 남아요. '
+          '비운 뒤 로그인하면 안전신문고에서 신고를 다시 불러오거나 서버 백업에서 복원할 수 있어요.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: Theme.of(ctx).colorScheme.error,
+              foregroundColor: Theme.of(ctx).colorScheme.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('비우고 새로 시작'),
+          ),
+        ],
+      ),
+    );
+    return confirmed == true;
+  }
+
+  Future<void> _wipeAndRestart() async {
+    if (_loading) return;
+    // 확인 창을 띄우기 전에는 아무것도 지우지 않는다.
+    final confirmed = await _confirmWipeReports();
+    if (!mounted || !confirmed) return;
+    setState(() {
+      _loading = true;
+      _errorMessage = null;
+      _ownerError = null;
+    });
+    final provider = context.read<ReportProvider?>();
+    final gate = context.read<CommunityGate?>();
+    try {
+      await (SetupScreen.wipeReportDataOverride ??
+          LocalDbService.wipeReportData)('owner_quarantine_reset');
+      if (!mounted) return;
+      setState(() => _ownerQuarantined = false);
+      showSrSnack(
+        context,
+        '예전 신고 자료를 비웠어요. 안전신문고에 로그인해 새로 시작해 주세요.',
+        kind: SrSnackKind.success,
+      );
+      await provider?.refreshAll();
+      await gate?.refreshNow();
+    } on DbBusyException catch (error) {
+      if (mounted) {
+        showSrSnack(context, error.message, kind: SrSnackKind.error);
+      }
+    } on DatabaseStorageBusy catch (error) {
+      RuntimeDiagnostics.restoreFailure(
+        code: 'restore_storage_busy',
+        phase: 'quarantine_wipe',
+        error: error,
+      );
+      if (mounted) {
+        showSrSnack(
+          context,
+          '다른 작업이 끝난 뒤 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
+      }
+    } catch (error) {
+      RuntimeDiagnostics.restoreFailure(
+        code: 'restore_unexpected_error',
+        phase: 'quarantine_wipe',
+        error: error,
+      );
+      if (mounted) {
+        showSrSnack(
+          context,
+          '예전 자료를 비우지 못했어요. 잠시 후 다시 시도해 주세요.',
+          kind: SrSnackKind.error,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  /// 경로 D(이슈 182): 계정 복구 화면 공통 「문의하기」. 설정 화면의 버그 제보와
+  /// 같은 방식으로 최근 오류 요약을 함께 보낼지 묻는다.
+  Future<void> _openBugReport() async {
+    SupportDeviceInfo device;
+    try {
+      device = await SupportDeviceInfo.read();
+    } catch (_) {
+      device = const SupportDeviceInfo(platform: '');
+    }
+    var appVersion = '';
+    var buildNumber = '';
+    try {
+      final info = await PackageInfo.fromPlatform();
+      appVersion = info.version;
+      buildNumber = info.buildNumber;
+    } catch (_) {}
+    Uri bugReport({String? symptom}) => SupportLinks.bugReport(
+      appVersion: appVersion,
+      buildNumber: buildNumber,
+      modeLabel: '',
+      platformLabel: device.platform,
+      osLabel: device.osLabel,
+      deviceModel: device.model,
+      symptom: symptom,
+    );
+
+    if (!mounted) return;
+    final summary = RecentFailureBuffer.summary();
+    if (summary.isEmpty) {
+      await _openSupportUrl(bugReport());
+      return;
+    }
+    final includeSummary = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('오류 요약을 함께 보낼까요?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              '최근 발생한 오류의 단계와 코드 요약이에요. 아이디·차량번호·신고 내용은 들어 있지 않아요. 확인한 뒤 제보 양식을 열어 주세요.',
+            ),
+            const SizedBox(height: 12),
+            Container(
+              width: double.infinity,
+              constraints: const BoxConstraints(maxHeight: 180),
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: Theme.of(ctx).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: SingleChildScrollView(
+                child: Text(
+                  summary,
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('취소'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('요약 없이 열기'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('요약 포함해서 열기'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || includeSummary == null) return;
+    await _openSupportUrl(
+      bugReport(symptom: includeSummary ? summary : null),
+    );
+  }
+
+  Future<bool> _openSupportUrl(Uri uri) {
+    final override = SetupScreen.openUrlOverride;
+    if (override != null) return override(uri);
+    return openExternalOrCopy(context, uri);
+  }
+
   String _ownerRecordMessage(String verdict) {
     switch (verdict) {
       case 'mismatch':
         return '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요. 연결된 카카오 계정으로 다시 로그인해 주세요.';
       case 'quarantined':
-        return '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 다시 확인해 주세요.';
+        return '예전 자료에 연결된 카카오 계정을 확인하지 못해 바로 로그인할 수 없어요. 아래에서 서버 백업으로 복원하거나, 예전 자료를 비우고 새로 시작해 주세요.';
       case 'unknown':
         return '카카오 로그인 정보를 읽지 못했어요. 다시 확인해 주세요.';
       default:
@@ -1340,6 +1596,35 @@ class _SetupScreenState extends State<SetupScreen> {
                   ),
                 ),
                 child: const Text('Demo 보기'),
+              ),
+            ),
+          ],
+          if (widget.accountRecovery) ...[
+            const SizedBox(height: 20),
+            // 경로 B·C(이슈 182): 주인을 확인하지 못한 예전 자료가 격리됐을 때만
+            // 복원·비우기 버튼을 보인다. 일반 첫 실행에서는 절대 보이지 않는다.
+            if (_ownerQuarantined) ...[
+              FilledButton.icon(
+                key: const Key('recoveryServerRestore'),
+                onPressed: _loading ? null : _startServerRestore,
+                icon: const Icon(Icons.cloud_download_outlined, size: 18),
+                label: const Text('서버 백업에서 복원'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                key: const Key('recoveryWipeAndStart'),
+                onPressed: _loading ? null : _wipeAndRestart,
+                icon: const Icon(Icons.delete_outline, size: 18),
+                label: const Text('예전 자료 비우고 새로 시작'),
+              ),
+            ],
+            // 경로 D: 계정 복구 화면이면 상태와 무관하게 문의하기를 둔다.
+            const SizedBox(height: 4),
+            Center(
+              child: TextButton(
+                key: const Key('recoveryInquiry'),
+                onPressed: _loading ? null : _openBugReport,
+                child: const Text('문의하기'),
               ),
             ),
           ],

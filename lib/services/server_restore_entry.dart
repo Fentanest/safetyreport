@@ -8,12 +8,13 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show DatabaseException;
 
 import '../community/diagnostics/runtime_diagnostics.dart';
+import '../community/gate/community_gate.dart' show CommunityGate;
 import '../providers/report_provider.dart';
 import '../services/app_prefs_keys.dart';
 import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../services/local_db_service.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
-import '../services/local_owner/local_owner_identity.dart' show LocalOwnerConfirmation;
+import '../services/local_owner/local_owner_identity.dart';
 import '../services/local_owner/restore_token_holder.dart';
 import '../services/server_restore_client.dart';
 import '../services/server_restore_service.dart';
@@ -184,6 +185,161 @@ Future<void> runExistingPhoneRestore(
       onModeSelected: (selected) => mode = selected,
     ),
   );
+}
+
+/// 격리된 예전 자료를 서버 백업으로 통째로 덮어쓰는 복구 진입(이슈 182, D617).
+///
+/// 일반 설정 경로([runExistingPhoneRestore])와 달리 방식 선택(「없는 신고만
+/// 채우기」)을 띄우지 않고 **항상 통째로 덮어쓰기만** 한다. 주인을 확인하지 못한
+/// 자료와 서버 자료를 합치지 않기 위해서다. 확인 창에서 취소하거나 화면이 닫히면
+/// 받아 둔 스테이징만 버리고 개인 DB·격리 표시는 그대로 둔다. 커밋이 성공한
+/// 뒤에만 새 DB 주인 표식과 격리 해제를 방금 확인한 [memberId] 로 맞춘다.
+///
+/// 반환: 덮어쓰기까지 끝났으면 true. 취소·실패면 false(개인 DB·격리 표시 그대로).
+Future<bool> runQuarantinedOverwriteRestore(
+  BuildContext context, {
+  ReportProvider? provider,
+  CommunityGate? gate,
+  String? officialUsername,
+  DirectKakaoOwner? ownerIdentity,
+  ServerRestoreClient? client,
+}) async {
+  final override = restoreRunOverride;
+  if (override != null) {
+    // 설정 경로의 시험 대체와 같은 오류 처리를 태운다.
+    await _runRestoreWithErrorHandling(
+      context,
+      phase: () => restoreRunOverridePhase?.name ?? 'quarantine',
+      body: override,
+    );
+    return false;
+  }
+  final resolved =
+      client ?? restoreClientOverride?.call() ?? ServerRestoreClient.configured();
+  if (resolved == null) {
+    if (context.mounted) {
+      showSrSnack(
+        context,
+        restoreFailureMessage(ServerRestoreErrorKind.notConfigured, isFresh: false),
+        kind: SrSnackKind.error,
+      );
+    }
+    return false;
+  }
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  final official = (prefs.getString(AppPrefsKeys.standaloneUsername) ?? '')
+      .trim()
+      .isNotEmpty
+      ? prefs.getString(AppPrefsKeys.standaloneUsername)!.trim()
+      : (officialUsername ?? '').trim();
+  if (!context.mounted) return false;
+  if (official.isEmpty) {
+    showSrSnack(context, '안전신문고 로그인 정보를 찾지 못했어요.', kind: SrSnackKind.error);
+    return false;
+  }
+  final owner = ownerIdentity ?? DirectKakaoOwner.instance;
+  final datasetKey = datasetKeyForOfficialId(official);
+  final holder = RestoreTokenHolder();
+  var restored = false;
+  try {
+    await _runRestoreWithErrorHandling(
+      context,
+      phase: () => 'quarantine_overwrite',
+      body: () async {
+        // 1) `/nonce` → 직접 카카오 로그인 + 계정 확인. 확인 결과는 커밋이 끝난
+        //    뒤에만 주인 표식으로 발행한다(취소·실패면 아무것도 바꾸지 않는다).
+        final nonce = await resolved.requestNonce();
+        if (!context.mounted) return;
+        final result = await owner.verify(
+          interaction: localOwnerInteraction(context),
+          current: () => context.mounted,
+          serverNonce: nonce.nonce,
+        );
+        if (!context.mounted) return;
+        final LocalOwnerVerified verified;
+        switch (result) {
+          case LocalOwnerVerified():
+            verified = result;
+          case LocalOwnerCancelled():
+            return;
+          case LocalOwnerFailure():
+            return;
+        }
+        final memberId = verified.memberId;
+        // id_token 은 이 함수의 메모리 홀더에만 두고 prepareOverwrite 가 쓰고 지운다.
+        final idToken = owner.takeLastLoginIdToken();
+        if (idToken == null || idToken.isEmpty) {
+          if (context.mounted) {
+            showSrSnack(
+              context,
+              '카카오 계정을 다시 확인해야 서버 백업을 받아올 수 있어요.',
+              kind: SrSnackKind.error,
+            );
+          }
+          return;
+        }
+        holder.put(idToken);
+        final service = ServerRestoreService(client: resolved);
+        Future<String?> reauth() => _reauthForRestore(
+          context,
+          client: resolved,
+          owner: owner,
+          expectedMemberId: memberId,
+        );
+        // 2) 항상 overwrite 만 한다. 방식 선택 창은 띄우지 않는다.
+        final preview = await runWithRestoreProgress(
+          context,
+          (onProgress) => service.prepareOverwrite(
+            datasetKey: datasetKey,
+            idToken: holder,
+            memberId: memberId,
+            reauth: reauth,
+            onProgress: onProgress,
+          ),
+        );
+        if (!context.mounted) {
+          await service.discardStaging();
+          return;
+        }
+        final confirmed = await showServerRestoreOverwriteConfirm(
+          context,
+          preview,
+        );
+        if (!confirmed || !context.mounted) {
+          // 확인을 취소하면 받아 둔 스테이징을 즉시 버린다(개인 DB·격리 표시 그대로).
+          await service.discardStaging();
+          return;
+        }
+        // 3) 커밋은 기존 「통째로 덮어쓰기」와 같은 함수를 그대로 탄다
+        //    (직전 개인 DB 를 `.before_import.<ms>.bak` 로 남긴다).
+        await runWithRestoreProgress(context, (_) => service.commitOverwrite());
+        restored = true;
+        // 4) 커밋이 성공한 뒤에만 새 DB 주인과 격리·확인 표식을 맞춘다.
+        //    DB 주인이 방금 확인한 번호일 때만 격리를 푼다.
+        await LocalDbService.clearQuarantineIfOwnerMatches(memberId);
+        await owner.acceptForRestore(
+          verified,
+          current: () async => context.mounted,
+        );
+        final total = await service.liveReportCount();
+        if (context.mounted) {
+          showSrSnack(
+            context,
+            total == 0 ? '서버에 보관된 백업 신고가 없어요.' : '서버 백업으로 복원했어요.',
+            kind: SrSnackKind.success,
+          );
+        }
+        await provider?.refreshAll();
+        await gate?.refreshNow();
+      },
+    );
+  } finally {
+    // 취소·실패를 포함해 이 화면을 떠나면 복원 자격을 남기지 않는다.
+    holder.clear();
+    DirectKakaoOwner.clearLastLoginIdToken();
+  }
+  return restored;
 }
 
 /// 복원 본문과 시험 대체 경로가 **같은** 예외 처리 한 벌을 타게 한다.
