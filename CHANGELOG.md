@@ -1,3 +1,16 @@
+## 2026-12-10 — 동기화 재캡처 의도·연도 한정 표시·DB 닫힘 안내 후속 개선(이슈 173·이슈 180, 2.8.0 예정)
+
+- **목록 부재 재캡처 의도 정리 및 연도 한정 의도 필터(이슈 173 후속 n1):**
+  - 원인: 서버 전체 목록에서 사라진 신고(삭제·목록 시작 연도 밖)의 재캡처 의도가 `community_capture_retry.json.events-v1`에 남아 있으면 `remainingRetryIds`가 비지 않아 기본 동기화가 매번 끝까지 읽었고, 연도 한정 알림 읽기도 다른 연도 의도 때문에 대상을 찾은 뒤에도 멈추지 못했다.
+  - 수리: `CaptureRetryStore`의 기존 immutable `add`/`ack` 설계를 그대로 유지하면서 스냅숏 읽기(`readRetrySnapshot`)와 부재 결론 기록(`resolveAbsentFromList`)을 추가했다. `resolveAbsentFromList`는 스냅숏에서 관찰한 `observed` 키만 `kind: 'ack'`(`outcome: 'absent_from_official_list'`, `resolved_at`, `observed`)로 기록하고 해당 `add`만 정리해 스캔 중 동시 추가된 새 `add`는 보존하며, 결론이 담긴 ACK 영수증은 진단 근거로 유지한다. `SyncEngine._run`은 연도 한정(`listYears != null`) 실행에서 로컬 DB `reports.신고일` 연도가 명확히 `listYears` 밖인 재캡처 의도만 멈춤 보류 집합(`remainingRetryIds`)에서 제외한다(DB에 없거나 신고일을 읽지 못하면 보수적으로 유지, 연도 한정 실행은 `resolveAbsentFromList`를 호출하지 않는다). 전체 목록을 오류·중단·조기 멈춤 없이 끝까지 읽은 실행(`listYears == null && fullTraversal && !_stopping`)에서만 끝까지 만나지 못한 의도에 `resolveAbsentFromList`를 호출하고 건수만 로그로 남긴다(신고 원문·ID 비노출).
+- **연도 한정 알림 읽기의 `sync_full_list_completed` write-ahead(이슈 173 후속 n2):**
+  - 원인: 연도 한정 실행이 상세를 일부만 저장한 채 프로세스가 강제 종료되면 기존 `sync_full_list_completed` 표시가 남아 다음 기본 동기화가 일찍 멈출 수 있었다.
+  - 수리: `SyncEngine._run`이 연도 한정 실행(`listYears != null && !isRebuild`)에서도 `fullListWasComplete`를 미리 읽고, 상세 받기 루프(`todoCount > 0`) 진입 직전에 표시를 먼저 지운다(write-ahead). 빠짐없이 마쳤고(`noMissed && listPageErrors == 0 && (inventory.listComplete || reachedFinishedPages)`) 처음에 표시가 있었을 때만 끝에서 표시를 복원하고, 실패·중단 시에는 비워진 채 유지한다.
+- **기다림 중 DB 닫힘(백업·복원) 이유 구분(이슈 180 후속 n3, D634):**
+  - 원인: 고른 신고 확인이 다른 작업을 기다리는 도중 백업·복원 등으로 `LocalDbService.closeRequested`가 세워지면 `_waitForSlot`이 `_WaitResult.stopped`를 돌려줘 사용자가 멈춘 적이 없는데도 「동기화를 멈춰서…」 안내가 나갔다.
+  - 수리: `_WaitResult.dbClosed`·`_DrainBlock.dbClosed`·`_StartBlockText.dbClosed`(사용자 승인 문구 반영)를 추가해 `LocalDbService.closeRequested`일 때 멈춤 대신 정보 안내(`problem: false`)와 WorkLog `deferred`로 처리하고 대기 목록을 유지해 작업이 끝난 뒤 앱 복귀(`ReportProvider.checkAutoSyncOnResume` → `_drainAndRefresh` → `drainIfPending`)에서 자동으로 이어서 확인하게 했다.
+- **진단·시험:** `SyncEngine._run` 본문 변경으로 `test/tool/official_failure_inventory_manifest.json`의 `SyncEngine._run` 11개 항목 해시만 갱신했다(처리 갈래·이유·owner 불변). 시험: `capture_test.dart`(스냅숏·`absent_from_official_list` 기록·동시 새 `add` 보존), `sync_finished_stop_test.dart`(부재 의도 완주 뒤 정리 및 2회차 조기 멈춤·목록 실패 시 의도 보존·2024년 의도 무시 및 보존·연도 한정 첫 상세 fetch 시점 write-ahead 비움/복원/실패 유지), `selected_sync_start_block_test.dart`(DB 닫힘 시 `dbClosed` 안내·`problem: false`·`deferred`·대기 유지·해제 뒤 `ReportProvider.checkAutoSyncOnResume` 복귀 자동 drain 및 DB 반영). 수리 제거 대조(n1·n2·n3 각각 제거 시 신규 시험 실패 확인 후 복원), `flutter analyze` 0건, 관련 시험·`official_failure_inventory`·`community_meta_inventory` 순차(`--concurrency=1`) 통과.
+
 ## 2026-12-10 — 공유 옮기기·시작 직후 경합에서 `sharing_job_admission_busy`로 실패하지 않게 수리(이슈 175)
 
 - 원인: 공유 옮기기 성공 직후 회수 경로(`SharingRecovery.recoverFirstJob`)와 `SharingSetupScreen`의 `starter`가 같은 범위의 첫 전체 확인 작업(`ShareFullSyncJobs.request`)을 두고 만나면, 먼저 열린 작업의 D206 수집이 이미 `personal_sync` 입장을 쥔 상태에서 뒤늦게 합류한 쪽이 아무것도 쓰지 않는데도 `SharingJobWrites.job` 트랜잭션 입장을 한 번 더 요구해 `AuthFenceWait('sharing_job_admission_busy')`로 실패했다. 또한 무관한 같은 엔진 동기화가 `personal_sync`를 쥐고 있을 때 첫 시작이 빨간 오류로 끝나고 동기화 종료 뒤 스스로 이어지지 않았다.
