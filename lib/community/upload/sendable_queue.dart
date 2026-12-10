@@ -227,6 +227,55 @@ final String legacyReceiptRepairAckStatesSql = legacyReceiptRepairAckStatesIn(
   legacyReceiptRepairAckStates,
 );
 
+/// 이슈 178: `rotateDataset('full_resync')` 로 **물러난 local** 의 행이 지금 local
+/// 의 같은 신고 사본에 의해 대체(superseded)됐는지 판정하는 조건.
+///
+/// [alias] 행이 물러난 local(`local_dataset_id IS NOT ?` = [currentLocal])일 때,
+/// 같은 `(source_report_id, project_namespace, dataset_key,
+/// contributor_fingerprint, connection_id, consent_grant_id)` 범위에서 비차단
+/// (`blocked_reason IS NULL OR blocked_reason = ''`) 행 `sup` 이 다음이면
+/// [alias] 는 이미 대체된 옛 사본이므로 legacy 전송·집계·복구 대상에서 뺀다:
+/// - `sup.local_dataset_id = currentLocal` (지금 local 의 같은 신고), 또는
+/// - `sup.local_dataset_id IS NOT alias.local_dataset_id AND
+///    sup.source_revision > alias.source_revision` (다른 local 이 더 새 revision).
+///
+/// 지금 local 에 같은 신고가 **없는** 물러난 local 행(예: 옛 local 에만 남은
+/// 미전송 신고)은 대체가 아니므로 계속 보낼 수 있다 — 자료 유실 금지
+/// (P2-B option (a)). [currentLocal] 이 비어 있으면 아무것도 제외하지 않는다('').
+/// 인자는 [args]에 덧붙인다.
+String legacyRetiredLocalSupersededCondition(
+  String alias,
+  List<Object?> args,
+  String currentLocal,
+) {
+  if (currentLocal.isEmpty) return '';
+  args.add(currentLocal);
+  args.add(currentLocal);
+  return '($alias.local_dataset_id IS NOT ? AND EXISTS ('
+      'SELECT 1 FROM source_journal sup WHERE '
+      'sup.source_report_id IS $alias.source_report_id'
+      ' AND sup.project_namespace IS $alias.project_namespace'
+      ' AND sup.dataset_key IS $alias.dataset_key'
+      ' AND sup.contributor_fingerprint IS $alias.contributor_fingerprint'
+      ' AND sup.connection_id IS $alias.connection_id'
+      ' AND sup.consent_grant_id IS $alias.consent_grant_id'
+      " AND (sup.blocked_reason IS NULL OR sup.blocked_reason='')"
+      ' AND (sup.local_dataset_id IS ?'
+      ' OR (sup.local_dataset_id IS NOT $alias.local_dataset_id'
+      ' AND sup.source_revision > $alias.source_revision))))';
+}
+
+/// [legacyRetiredLocalSupersededCondition] 의 제외 조각(` AND NOT (...)`).
+String legacyRetiredLocalSupersededExclusion(
+  String alias,
+  List<Object?> args,
+  String currentLocal,
+) {
+  final condition =
+      legacyRetiredLocalSupersededCondition(alias, args, currentLocal);
+  return condition.isEmpty ? '' : ' AND NOT $condition';
+}
+
 /// P1용 L3: outbox가 없고, 아직 ACK가 없거나 영수증 형식이 틀려
 /// `_enqueueUnacked`가 다시 넣을 수 있는 journal. 426 해제로
 /// `client_upgrade_required`가 풀린 행도 포함한다.

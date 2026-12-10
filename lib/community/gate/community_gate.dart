@@ -4555,12 +4555,23 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
       if (conn != null && conn['status'] == 'active') {
         lastAccepted = (conn['last_accepted_revision'] as num?)?.toInt();
         if (conn['bound_to_current_session'] != true) {
+          final storedConnectionId = (stored!['connection_id'] ?? '') as String;
+          final storedEpoch = stored['writer_epoch'];
           final rebound = await _client().rebindConnection(
             accessToken: token,
-            connectionId: (stored!['connection_id'] ?? '') as String,
+            connectionId: storedConnectionId,
             connectionSecret: (stored['connection_secret'] ?? '') as String,
           );
           _assertCurrent(generation, mode);
+          // 재로그인 rebind 는 같은 연결·같은 epoch 를 돌려줘야 한다
+          // (contracts/community-ingest-v2/account-api.md: 같은 사용자 재로그인은
+          // epoch 유지). 서버가 연결이나 epoch 를 바꿔 돌려주면 저장 연결을
+          // 조용히 덮지 않고 거절한다 — 다른 writer 의 연결을 이 기기에
+          // 덮어쓰거나, 대기 이벤트를 다른 epoch 로 보내지 않는다.
+          if (rebound.connectionId != storedConnectionId ||
+              (storedEpoch is int && rebound.writerEpoch != storedEpoch)) {
+            return const _WriterConnectionFailure('writer_conflict');
+          }
           lastAccepted = rebound.lastAcceptedRevision ?? lastAccepted;
           await _writeStoredConnection(
             connectionId: rebound.connectionId,
