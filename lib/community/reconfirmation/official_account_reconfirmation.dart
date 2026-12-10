@@ -569,6 +569,13 @@ final class OfficialAccountReconfirmation {
     bool exclusiveShared = false,
     void Function()? beforeProtected,
   }) async {
+    // 교환 잠금(holdExclusiveLock·AuthSessionWriterLatch)을 잡기 전에 진행 중인
+    // DB 열기만 끝날 때까지 기다린다. 잠금 안에서 기다리지 않아 교착이 없고,
+    // 지도 탭 진입 때 동시 DB 열기가 2.5초 재시도 예산을 소모해 카드를 숨기는
+    // 경합을 막는다(이슈 183).
+    if (LocalDbService.openingInProgress) {
+      await LocalDbService.waitForPendingOpen();
+    }
     final record = await CreationScopeRecord.fileFor(
       shared,
       scopeRoot: _scopeRoot,
@@ -628,6 +635,7 @@ final class OfficialAccountReconfirmation {
   }) async {
     final clock = Stopwatch()..start();
     var delay = const Duration(milliseconds: 50);
+    var openWaits = 0;
     while (true) {
       if (!await current()) throw const AuthFenceWait('reconfirmation_changed');
       try {
@@ -640,6 +648,21 @@ final class OfficialAccountReconfirmation {
         if (!await current()) {
           throw const AuthFenceWait('reconfirmation_changed');
         }
+        // 잠금 취득 직후의 짧은 틈에 새 DB 열기가 시작돼 거절된 경우:
+        // 다른 교환 경합 예산(2.5초)과 구분해 열기 완료 신호를 기다린 뒤 다시 시도한다(이슈 183).
+        final isPendingOpen =
+            error is DatabaseStorageBusy &&
+            error.detail?['reason'] == LocalDbService.pendingOpenBusyReason;
+        if (isPendingOpen && openWaits < 3) {
+          openWaits++;
+          clock.stop();
+          try {
+            await LocalDbService.waitForPendingOpen();
+          } finally {
+            clock.start();
+          }
+          continue;
+        }
         if (clock.elapsed + delay >= budget) rethrow;
       }
       await Future<void>.delayed(delay);
@@ -648,6 +671,15 @@ final class OfficialAccountReconfirmation {
       }
     }
   }
+
+  /// 시험 전용: 재확인 후보 조회의 저장소 재시도 경로를 부하 없이 검증한다(이슈 183).
+  @visibleForTesting
+  Future<T> retryStorageForTest<T>(
+    FutureOr<bool> Function() current,
+    Future<T> Function() attempt, {
+    Duration budget = const Duration(milliseconds: 2500),
+    bool Function()? entered,
+  }) => _retryStorage(current, attempt, budget: budget, entered: entered);
 
   Future<ReconfirmationResult> confirm(
     ReconfirmationCandidate candidate, {

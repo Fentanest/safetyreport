@@ -190,6 +190,32 @@ typedef OwnerConfirmationDb = ({
 class LocalDbService {
   static Database? _db;
   static Future<Database>? _initFuture;
+
+  /// 시험 전용: [_open] 진행 중 상태([openingInProgress])를 부하 없이 재현한다(이슈 183).
+  @visibleForTesting
+  static Future<void> Function()? beforeOpenForTest;
+
+  /// [withStorageExchange] 가 「DB를 여는 중」 때문에 거절했음을 알리는 사유 코드.
+  static const pendingOpenBusyReason = 'pending_open';
+
+  /// 진행 중인 공유 DB 열기([_initFuture])가 있는지.
+  static bool get openingInProgress => _db == null && _initFuture != null;
+
+  /// 진행 중인 공유 DB 열기([_initFuture])가 끝날 때까지 기다린다.
+  /// 교환 잠금을 잡기 전이나 재시도 대기에서 불러 「DB를 여는 중」과
+  /// 「다른 교환이 쥐고 있음」을 구분한다(이슈 183).
+  static Future<void> waitForPendingOpen() async {
+    Future<Database>? waited;
+    while (_db == null) {
+      final pending = _initFuture;
+      if (pending == null || identical(pending, waited)) break;
+      waited = pending;
+      try {
+        await pending;
+      } catch (_) {}
+      await Future<void>.microtask(() {});
+    }
+  }
   static const playReviewDemoUsername = 'demo';
   static const playReviewDemoPassword = 'demo';
   static const playReviewDemoPhone = 'demo';
@@ -420,10 +446,12 @@ class LocalDbService {
     if (_fileOp != null ||
         _closeRequested ||
         _backgroundWork != 0 ||
-        (_db == null && _initFuture != null) ||
         Zone.current[_fileOpZoneKey] == true ||
         Zone.current[_backgroundZoneKey] == true) {
       throw const DatabaseStorageBusy();
+    }
+    if (_db == null && _initFuture != null) {
+      throw const DatabaseStorageBusy({'reason': pendingOpenBusyReason});
     }
     return _withFileExclusive(
       body,
@@ -516,6 +544,8 @@ class LocalDbService {
       });
 
   static Future<Database> _open() async {
+    final beforeOpen = beforeOpenForTest;
+    if (beforeOpen != null) await beforeOpen();
     final path = await getDbPath();
     onAppDatabaseDrain(LocalDbService, (requested) async {
       if ((await DatabaseStorage.resolve(requested)).path ==
