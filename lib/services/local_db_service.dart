@@ -783,6 +783,12 @@ class LocalDbService {
   accountChangeIdentity = () =>
       CommunityAuthService.instance.readAccountChangeIdentity();
 
+  /// 206 세션 없이 직접 확인만 있는 폰의 로컬 주인 지문 정본.
+  static String localOwnerFingerprint(String kakao) => crypto.sha256
+      .convert(utf8.encode('sr-local-owner|v1|$kakao'))
+      .toString()
+      .substring(0, 32);
+
   /// 206 세션 없이 직접 확인만 있는 폰의 계정 변경 identity. 세션의
   /// connected_at 같은 시각이 없으므로 계정 귀속 지문을 그대로 쓴다(형식은
   /// 비어 있지 않은 문자열이기만 하면 되고, 파싱하지 않는다). 직접 확인이
@@ -791,10 +797,7 @@ class LocalDbService {
   readLocalOwnerChangeIdentity() async {
     final kakao = await currentKakaoId();
     if (kakao == null || kakao.isEmpty) return null;
-    final fingerprint = crypto.sha256
-        .convert(utf8.encode('sr-local-owner|v1|$kakao'))
-        .toString()
-        .substring(0, 32);
+    final fingerprint = localOwnerFingerprint(kakao);
     return (kakaoId: kakao, fingerprint: fingerprint, connectedAt: fingerprint);
   }
 
