@@ -304,6 +304,9 @@ class CommunityAuthService implements SharedScopeSessionReader {
   /// Null = the product service ([SharingRestartService.instance]). Tests inject.
   final Future<void> Function()? _onControlRecoveryWait;
 
+  /// 이슈 151 후속 V4 확대: `legacy_trace_present` 설치 대기가 시작에 도달했을 때 V4 제안을 판정한다.
+  final Future<void> Function()? _onLegacyTraceWait;
+
   final ValueNotifier<CommunityAuthState> state;
 
   CommunityAuthService({
@@ -317,8 +320,10 @@ class CommunityAuthService implements SharedScopeSessionReader {
     CommunityRefreshLock? refreshLock,
     AuthSessionTransitions? sessionTransitions,
     Future<void> Function()? onControlRecoveryWait,
+    Future<void> Function()? onLegacyTraceWait,
   }) : config = config ?? CommunityAuthConfig.fromEnvironment,
        _onControlRecoveryWait = onControlRecoveryWait,
+       _onLegacyTraceWait = onLegacyTraceWait,
        _refreshLock = refreshLock ?? defaultCommunityRefreshLock,
        _sessionTransitions = sessionTransitions,
        _client = client,
@@ -1217,6 +1222,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
     if (!isIosApp && wait is ControlRecoveryInstallationWait) {
       unawaited(
         (_onControlRecoveryWait ?? SharingRestartService.instance.evaluate)(),
+      );
+    } else if (!isIosApp && wait?.code == 'legacy_trace_present') {
+      unawaited(
+        (_onLegacyTraceWait ??
+            SharingRestartService.instance.evaluateForSharingSetup)(),
       );
     }
   }

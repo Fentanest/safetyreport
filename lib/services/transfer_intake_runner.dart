@@ -25,6 +25,7 @@ import '../community/creation_activation_port.dart' show creationScopeLockFile;
 import '../community/installation_identity_port.dart';
 import '../community/sharing_restart_state.dart';
 import 'app_storage_scope.dart';
+import 'community_auth_config.dart';
 import 'control_bootstrap_inspection.dart';
 import 'local_db_service.dart';
 import 'orphan_db_recovery.dart';
@@ -36,6 +37,7 @@ import 'shared_history_upload_obligations.dart';
 import 'transfer_family.g.dart';
 import 'transfer_intake.dart';
 import 'transfer_owner_facts.dart';
+import 'unbound_legacy_restart_judge.dart';
 
 /// D274 (design v4.5 §2.3): what the user-confirmed restart step did at this start.
 sealed class SharingRestartStep {
@@ -146,6 +148,7 @@ class TransferIntakeRunner {
   TransferIntakeRunner({
     MethodChannel? channel,
     FlutterSecureStorage? secure,
+    CommunityAuthConfig? authConfig,
     String Function()? newId,
     bool? android,
     SharingRestartRequestStore? restartRequests,
@@ -167,6 +170,7 @@ class TransferIntakeRunner {
              aOptions: appSecureStorageOptions,
              iOptions: appIosSecureStorageOptions,
            ),
+       _authConfig = authConfig,
        _android = android ?? Platform.isAndroid,
        _restartRequests = restartRequests ?? SharingRestartRequestStore(),
        _restartNative =
@@ -186,6 +190,7 @@ class TransferIntakeRunner {
 
   final MethodChannel _channel;
   final FlutterSecureStorage _secure;
+  final CommunityAuthConfig? _authConfig;
   final bool _android;
   final SharingRestartRequestStore _restartRequests;
   final SharingRestartNative _restartNative;
@@ -606,6 +611,30 @@ class TransferIntakeRunner {
       );
       if (read is! SharedHistoryCapture || read.sourceRef != record.sourceRef) {
         return changed();
+      }
+      final isUnboundFresh =
+          read.kind == SharedHistoryEvidenceKind.unboundFresh;
+      if (record.isUnboundLegacy != isUnboundFresh) {
+        return changed();
+      }
+      if (record.isUnboundLegacy) {
+        final snapshotPath = read.snapshotPath;
+        if (snapshotPath == null) {
+          return changed();
+        }
+        final verdict = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: snapshotPath,
+          secure: _secure,
+          prefs: prefs,
+          authConfig: _authConfig,
+        );
+        if (verdict is UnboundLegacyUnknown) {
+          throw const FormatException('shared_history_unbound_unreadable');
+        }
+        if (verdict is! UnboundLegacyPermanent ||
+            verdict.reason != record.unboundSourceReason) {
+          return changed();
+        }
       }
       final override = _readSharedUpload;
       final (

@@ -9,3 +9,8 @@ const controlRestartNeededText = '공유를 다시 준비하지 못했어요. �
 const controlUnverifiableText =
     '저장된 자료를 확인하지 못해 공유를 멈췄어요. 저장된 신고는 그대로예요. '
     "앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";
+
+/// C4 선행 의무(미전송 공유 기록 등)로 V4 공유 새로 시작을 열 수 없을 때(사용자 결정 2026-12-11).
+const controlUnfinishedSharedHistoryText =
+    '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+    "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";

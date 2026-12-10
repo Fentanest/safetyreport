@@ -16,6 +16,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 
 import '../services/app_storage_scope.dart';
+import '../services/community_auth_config.dart';
 import '../services/control_bootstrap_inspection.dart';
 import '../services/sharing_restart_facts.dart';
 import '../services/sharing_restart_judge.dart';
@@ -27,6 +28,7 @@ import '../services/transfer_intake.dart';
 import '../services/runner_legacy_transfer_evidence.dart';
 import '../services/transfer_intake_runner.dart';
 import '../services/transfer_owner_facts.dart';
+import '../services/unbound_legacy_restart_judge.dart';
 import 'installation_identity_port.dart';
 import 'community_store.dart' show communityStoreFileName;
 import 'diagnostics/runtime_diagnostics.dart';
@@ -42,6 +44,8 @@ final class SharingRestartService {
     Future<SharedUploadObligations> Function(String?)? readSharedUpload,
     SharingRestartRequestStore? requests,
     Future<SharingRestartFacts> Function()? readFacts,
+    FlutterSecureStorage? secure,
+    CommunityAuthConfig? authConfig,
     this.unlinkProbe,
     String Function()? newId,
     int Function()? nowSec,
@@ -52,6 +56,13 @@ final class SharingRestartService {
        _readSharedUpload = readSharedUpload,
        _requests = requests ?? SharingRestartRequestStore(),
        _readFactsOverride = readFacts,
+       _secure =
+           secure ??
+           const FlutterSecureStorage(
+             aOptions: appSecureStorageOptions,
+             iOptions: appIosSecureStorageOptions,
+           ),
+       _authConfig = authConfig,
        _newId = newId,
        _nowSec =
            nowSec ??
@@ -69,6 +80,8 @@ final class SharingRestartService {
   final Future<SharedUploadObligations> Function(String?)? _readSharedUpload;
   final SharingRestartRequestStore _requests;
   final Future<SharingRestartFacts> Function()? _readFactsOverride;
+  final FlutterSecureStorage _secure;
+  final CommunityAuthConfig? _authConfig;
   RestartUnlinkProbe? unlinkProbe;
   final String Function()? _newId;
   final int Function() _nowSec;
@@ -78,6 +91,13 @@ final class SharingRestartService {
 
   /// 화면이 그리는 상태. null = 그릴 것 없음.
   final state = ValueNotifier<CommunityRestartState?>(null);
+
+  /// V4 설정/업로드 패널 공통 제안 상태(Neon ③ 안 A). [state]가 non-null이면 null.
+  final setupOffer = ValueNotifier<SharingSetupRestartOffer?>(null);
+
+  /// 마지막 `evaluateForSharingSetup()`이 C4 선행 의무 잔존(`outstanding` / `unlinkNoticePending`)으로
+  /// 제안을 열지 못했는지 여부.
+  final setupBlockedByObligations = ValueNotifier<bool>(false);
 
   /// 이번 제안의 판정(확인 때 기록에 남긴다).
   RestartOffered? _offered;
@@ -120,42 +140,67 @@ final class SharingRestartService {
   Future<void> evaluate() =>
       _evaluating ??= _evaluate().whenComplete(() => _evaluating = null);
 
-  static Future<SharedHistoryRestartEvidence> _readRestartEvidence(
+  Future<SharedHistoryRestartEvidence> _readRestartEvidence(
     SharedHistoryCapture capture,
   ) async => readSharedHistoryRestartEvidence(
     capture.snapshotPath,
-    const FlutterSecureStorage(
-      aOptions: appSecureStorageOptions,
-      iOptions: appIosSecureStorageOptions,
-    ),
+    _secure,
     captureRetryPath: capture.captureRetryPath,
     prefs: await SharedPreferences.getInstance(),
   );
 
   /// Keep the existing offer, deletion, handling, and request states in their usual order.
   Future<SharingSetupRestartOffer?> evaluateForSharingSetup() async {
-    if (!_android) return null;
+    if (!_android) {
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
+      return null;
+    }
     await evaluate();
-    if (state.value != null) return null;
+    if (state.value != null) {
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
+      return null;
+    }
+    var blockedByObligations = false;
     try {
-      return await _readSetupOffer(
-        (capture) async => SharingSetupRestartOffer(capture.sourceRef),
+      final offer = await _readSetupOffer(
+        (capture, unboundReason) async => SharingSetupRestartOffer(
+          capture.sourceRef,
+          unboundReason: unboundReason,
+        ),
+        onObligationsBlocked: () => blockedByObligations = true,
       );
+      setupOffer.value = offer;
+      setupBlockedByObligations.value = offer == null && blockedByObligations;
+      return offer;
     } on Exception {
       _setupReadFailed('sharing_restart_setup_read_failed');
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
       return null;
     }
   }
 
   Future<T?> _readSetupOffer<T>(
-    Future<T?> Function(SharedHistoryCapture) use,
-  ) async {
+    Future<T?> Function(
+      SharedHistoryCapture capture,
+      UnboundLegacySourceReason? unboundReason,
+    )
+    use, {
+    void Function()? onObligationsBlocked,
+  }) async {
     final original = await _native.eligibility();
-    if (original is! NativeEligibilityNotEligible ||
-        !const {
+    final isAbsentFamilyReason =
+        original is NativeEligibilityNotEligible &&
+        const {
           SharingRestartRefusal.controlFamilyLost,
           SharingRestartRefusal.legacyAdoptionInProgress,
-        }.contains(original.reason)) {
+        }.contains(original.reason);
+    final isHealthyReason =
+        original is NativeEligibilityNotEligible &&
+        original.reason == SharingRestartRefusal.healthy;
+    if (!isAbsentFamilyReason && !isHealthyReason) {
       return null;
     }
     if (_startupDecision() is! NotTransferred) return null;
@@ -179,8 +224,38 @@ final class SharingRestartService {
     return _sharedHistory.withCapture((read) async {
       if (read is SharedHistoryUnknown) {
         _setupReadFailed('sharing_restart_setup_source_unreadable');
+        return null;
+      }
+      if (read is SharedHistoryOutstanding) {
+        onObligationsBlocked?.call();
+        return null;
       }
       if (read is! SharedHistoryCapture) return null;
+      // 1:1 상호 배타 검증 (Opus N2 + Neon ②):
+      // - healthy는 오직 unboundFresh만 허용 (absentFamily 거부)
+      // - controlFamilyLost / legacyAdoptionInProgress는 오직 absentFamily만 허용 (unboundFresh 거부)
+      final isUnboundFresh =
+          read.kind == SharedHistoryEvidenceKind.unboundFresh;
+      if (isHealthyReason != isUnboundFresh) {
+        return null;
+      }
+      UnboundLegacySourceReason? unboundReason;
+      if (isUnboundFresh) {
+        final snapshotPath = read.snapshotPath;
+        if (snapshotPath == null) return null;
+        final verdict = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: snapshotPath,
+          secure: _secure,
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _authConfig,
+        );
+        if (verdict is UnboundLegacyUnknown) {
+          _setupReadFailed('sharing_restart_setup_unbound_unreadable');
+          return null;
+        }
+        if (verdict is! UnboundLegacyPermanent) return null;
+        unboundReason = verdict.reason;
+      }
       final override = _readSharedUpload;
       final (
         obligations: obligations,
@@ -193,11 +268,13 @@ final class SharingRestartService {
             );
       if (obligations == SharedUploadObligations.unknown) {
         _setupReadFailed('sharing_restart_setup_obligations_unreadable');
-      }
-      if (unlinkNoticePending || obligations != SharedUploadObligations.idle) {
         return null;
       }
-      return use(read);
+      if (unlinkNoticePending || obligations != SharedUploadObligations.idle) {
+        onObligationsBlocked?.call();
+        return null;
+      }
+      return use(read, unboundReason);
     });
   }
 
@@ -282,6 +359,8 @@ final class SharingRestartService {
       );
       if (installed == InitialRestartInstall.unreadable) {
         _offered = null;
+        setupOffer.value = null;
+        setupBlockedByObligations.value = false;
         state.value = const CommunityRestartRequestUnreadable();
         return;
       }
@@ -293,10 +372,14 @@ final class SharingRestartService {
         error: error,
       );
       _offered = null;
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
       state.value = const CommunityRestartConfirmFailed();
       return;
     }
     _offered = null;
+    setupOffer.value = null;
+    setupBlockedByObligations.value = false;
     state.value = const CommunityRestartPendingRelaunch();
   }
 
@@ -318,29 +401,43 @@ final class SharingRestartService {
       final old = await _requests.read();
       if (!current()) return;
       if (old is RestartRequestUnreadable) {
+        setupOffer.value = null;
+        setupBlockedByObligations.value = false;
         state.value = const CommunityRestartRequestUnreadable();
         return;
       }
       if (old is RestartRequestPresent &&
           old.record.state == SharingRestartRequestState.requested) {
+        setupOffer.value = null;
+        setupBlockedByObligations.value = false;
         state.value = const CommunityRestartPendingRelaunch();
         return;
       }
-      final confirmed = await _readSetupOffer((capture) async {
+      final confirmed = await _readSetupOffer((capture, unboundReason) async {
         if (!current() ||
             state.value != null ||
-            capture.sourceRef != offer.sourceRef) {
+            capture.sourceRef != offer.sourceRef ||
+            unboundReason != offer.unboundReason) {
           return false;
         }
-        final record = attempted = SharingRestartRecord.requestedSharedHistory(
-          restartId: (_newId ?? _uuidV4)(),
-          sourceRef: capture.sourceRef,
-          requestedAtSec: _nowSec(),
-        );
+        final record = attempted = unboundReason != null
+            ? SharingRestartRecord.requestedUnboundLegacy(
+                restartId: (_newId ?? _uuidV4)(),
+                sourceRef: capture.sourceRef,
+                sourceReason: unboundReason,
+                requestedAtSec: _nowSec(),
+              )
+            : SharingRestartRecord.requestedSharedHistory(
+                restartId: (_newId ?? _uuidV4)(),
+                sourceRef: capture.sourceRef,
+                requestedAtSec: _nowSec(),
+              );
         return _sharedHistory.confirm(capture, record);
       });
       if (confirmed != true) return;
       _offered = null;
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
       state.value = const CommunityRestartPendingRelaunch();
     } catch (_) {
       final read = await _requests.read();
@@ -348,8 +445,11 @@ final class SharingRestartService {
           read is RestartRequestPresent &&
           read.record.state == SharingRestartRequestState.requested &&
           read.record.restartId == attempted!.restartId &&
-          read.record.sourceRef == attempted!.sourceRef) {
+          read.record.sourceRef == attempted!.sourceRef &&
+          read.record.unboundSourceReason == attempted!.unboundSourceReason) {
         _offered = null;
+        setupOffer.value = null;
+        setupBlockedByObligations.value = false;
         state.value = const CommunityRestartPendingRelaunch();
         return;
       }
@@ -358,6 +458,8 @@ final class SharingRestartService {
         RuntimeDiagStage.error,
         code: 'sharing_restart_request_write_failed',
       );
+      setupOffer.value = null;
+      setupBlockedByObligations.value = false;
       state.value = const CommunityRestartConfirmFailed();
     }
   }

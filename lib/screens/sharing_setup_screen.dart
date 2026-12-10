@@ -28,6 +28,7 @@ import '../community/gate/account_change_contract.dart';
 import '../community/sharing/first_share_confirmation.dart';
 import '../community/sharing/sharing_assembly.dart';
 import '../community/sharing/sharing_recovery.dart';
+import '../community/sharing_recovery_texts.dart';
 import '../community/sharing_restart_service.dart';
 import '../community/update_requirement.dart';
 import 'update_required_screen.dart';
@@ -1102,7 +1103,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       (status.consentGrantId?.isNotEmpty ?? false) &&
       hasCurrentConsent(status.toGateInput());
 
-  Widget _buildExistingConsent() => Column(
+  Widget _buildExistingConsent({bool restartBlocked = false}) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
       const Text(
@@ -1111,7 +1112,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       const SizedBox(height: 12),
       FilledButton(
         key: const Key('sharingRecoveryConfirm'),
-        onPressed: _busy || _starting || _waitingForSync ? null : _saveConsentAndStart,
+        onPressed: _busy || _starting || _waitingForSync || restartBlocked
+            ? null
+            : _saveConsentAndStart,
         child: Text(_starting ? '시작하는 중...' : '확인'),
       ),
     ],
@@ -1831,6 +1834,30 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           error is AuthTransitionRequired &&
           error.blockedByLocalAdmission &&
           _syncOwnsAdmission;
+      if (error is AuthFenceWait && code == 'legacy_trace_present') {
+        RuntimeDiagnostics.emit(
+          RuntimeDiagEvent.shareStart,
+          RuntimeDiagStage.error,
+          phase: stage,
+          code: 'legacy_trace_present',
+          error: error,
+        );
+        await _evaluateRestart();
+        if (mounted && flow == _flowId) {
+          final hasRestartNotice =
+              _restartNotice(_restart.state.value) != null;
+          setState(() {
+            if (hasRestartNotice) {
+              _error = null;
+            } else if (_restart.setupBlockedByObligations.value) {
+              _error = controlUnfinishedSharedHistoryText;
+            } else {
+              _error = controlUnverifiableText;
+            }
+          });
+        }
+        return;
+      }
       final gateCode =
           stage == 'share_start_job' && code == 'sharing_not_allowed'
           ? _shareGateFailureCode(gate)
@@ -2025,6 +2052,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     final showProgress = _progress != null;
     // 이미 공유 중인데 진행값을 아직 못 읽었으면 동의 화면 대신 안내를 보인다(P3-10).
     final showProgressUnavailable = !showProgress && _alreadySharing;
+    final restartActive = restartNotice != null;
     return Scaffold(
       appBar: AppBar(title: const Text('지도에 자료 공유하기')),
       body: SafeArea(
@@ -2048,11 +2076,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               else if (_bindingConflict != null)
                 _buildBindingConflict()
               else if (_approvedScope == null)
-                _buildIntro()
+                _buildIntro(restartBlocked: restartActive)
               else if (_existingConsent != null)
-                _buildExistingConsent()
+                _buildExistingConsent(restartBlocked: restartActive)
               else
-                _buildConsent(),
+                _buildConsent(restartBlocked: restartActive),
               if (_localRecordFailed) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -2080,7 +2108,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 const SizedBox(height: 16),
                 const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'),
               ],
-              if (_error != null) ...[
+              if (_error != null && !restartActive) ...[
                 const SizedBox(height: 16),
                 Text(
                   _error!,
@@ -2106,7 +2134,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     return result ?? const ReconfirmationResult(ReconfirmationOutcome.saved);
   }
 
-  Widget _buildIntro() {
+  Widget _buildIntro({bool restartBlocked = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2125,7 +2153,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 24),
         FilledButton(
           key: const Key('sharingSetupLogin'),
-          onPressed: _busy ? null : () => _startLogin(),
+          onPressed: _busy || restartBlocked ? null : () => _startLogin(),
           child: Text(
             _busy
                 ? '연결된 카카오 계정으로 공유를 준비하고 있어요.'
@@ -2180,7 +2208,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     );
   }
 
-  Widget _buildConsent() {
+  Widget _buildConsent({bool restartBlocked = false}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -2216,7 +2244,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
           const SizedBox(height: 8),
           FilledButton(
             key: const Key('sharingSetupConsentLogin'),
-            onPressed: _busy ? null : () => _startLogin(),
+            onPressed: _busy || restartBlocked ? null : () => _startLogin(),
             child: Text(
               _busy
                   ? '연결된 카카오 계정으로 공유를 준비하고 있어요.'
@@ -2229,7 +2257,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         CheckboxListTile(
           value: _consentChecked,
-          onChanged: _busy || _starting || _waitingForSync
+          onChanged: _busy || _starting || _waitingForSync || restartBlocked
               ? null
               : (v) => setState(() => _consentChecked = v ?? false),
           title: const Text(
@@ -2242,7 +2270,12 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         FilledButton(
           key: const Key('sharingSetupConsent'),
-          onPressed: (_consentChecked && !_busy && !_starting && !_waitingForSync && _policy != null)
+          onPressed: (_consentChecked &&
+                  !_busy &&
+                  !_starting &&
+                  !_waitingForSync &&
+                  !restartBlocked &&
+                  _policy != null)
               ? _saveConsentAndStart
               : null,
           child: Text(_starting ? '공유를 시작하는 중...' : '최종 동의하고 공유 시작'),

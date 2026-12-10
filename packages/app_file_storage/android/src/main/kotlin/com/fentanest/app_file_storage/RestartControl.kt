@@ -101,6 +101,9 @@ sealed interface SharedHistoryCandidate {
     ) : SharedHistoryCandidate {
         enum class Kind(val wire: String) { NO_PLAN("no_plan"), PLANNED_NONE("planned_none") }
     }
+    data class UnboundFreshFamily(
+        val lineage: List<String>, val nativeRef: String,
+    ) : SharedHistoryCandidate
 }
 
 data class SharedHistoryControlRead(

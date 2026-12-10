@@ -62,9 +62,30 @@ internal object RestartControlPortImpl : RestartControlPort {
     private fun inProgress(plan:RecoveryPlan)=RestartEligibility(RestartVerdict.NOT_ELIGIBLE,"recovery_in_progress",plan.phase.wire,plan.continuity?.bound)
 
     /** An open ordinary ledger: its own control row only, no copy (§1.2.2-2). */
-    internal fun fromOpenLedger(ledger:CampaignLedger):RestartEligibility {
-        val row=ledger.v2Read("control","1") ?: throw ControlError("Fault")
-        return resetVerdict(row.text("resetState"),if(row.has("resetTargetUuid") && !row.isNull("resetTargetUuid"))row.text("resetTargetUuid") else null)
+    internal fun fromOpenLedger(
+        app: Context,
+        io: ControlRecoveryIo,
+        ledger: CampaignLedger,
+        sharedHistory: ((SharedHistoryCandidate) -> Unit)? = null,
+    ): RestartEligibility {
+        val row = ledger.v2Read("control", "1") ?: throw ControlError("Fault")
+        val resetState = row.text("resetState")
+        val resetTarget = if (row.has("resetTargetUuid") && !row.isNull("resetTargetUuid")) row.text("resetTargetUuid") else null
+        val result = resetVerdict(resetState, resetTarget)
+        if (result == ne("healthy") && sharedHistory != null) {
+            val boundDbUuid = if (row.has("boundDbUuid") && !row.isNull("boundDbUuid")) row.text("boundDbUuid") else null
+            sharedHistory.invoke(
+                inspectUnboundFresh(
+                    app = app,
+                    io = io,
+                    controlPresent = true,
+                    boundDbUuid = boundDbUuid,
+                    resetState = resetState,
+                    resetTargetUuid = resetTarget,
+                ),
+            )
+        }
+        return result
     }
     private fun resetVerdict(state:String,target:String?)=
         if(state=="InProgress" && target==null)verdict(RestartVerdict.RESET_WITHOUT_WORKFLOW) else ne("healthy")
@@ -146,21 +167,142 @@ internal object RestartControlPortImpl : RestartControlPort {
                     val audit=stored?.audit ?: capture?.capture?.ordinary ?: ControlRecoveryInventory(app,io,probe).capture()
                     // ③ (family, journal absent; history present): adoption always refuses on the history, so
                     // "adoption in progress" is not a fact (D274-R1-BLANKS A, user decision D320: not a target).
-                    if(ControlFamilyVerdict.freshGenesis(app,io,audit,stored!=null))ne("healthy") else {
+                    if(ControlFamilyVerdict.freshGenesis(app,io,audit,stored!=null)) {
+                        sharedHistory?.invoke(
+                            inspectUnboundFresh(
+                                app = app,
+                                io = io,
+                                controlPresent = false,
+                                names = names,
+                                original = probe,
+                                storedPin = stored,
+                                capturedAudit = capture,
+                            ),
+                        )
+                        ne("healthy")
+                    } else {
                         sharedHistory?.invoke(inspectSharedHistory(app, io, names, null, stored, capture) { probe })
                         ne("control_family_lost")
                     }
                 }
             }
             RecoveryProbeKind.HEALTHY->{
-                val legacyRow=ControlRecoveryOriginAudit(io).load()?.legacyRow ?: probe.legacyRow
+                val stored=ControlRecoveryOriginAudit(io).load()
+                val legacyRow=stored?.legacyRow ?: probe.legacyRow
                 if(!approved && legacyRow=="v275_never_bound")ne("legacy_adoption_in_progress")
                 else {
                     val facts=probe.continuity ?: return unreadable("probe_unexpected")
-                    resetVerdict(facts.resetState,facts.resetTarget)
+                    val result=resetVerdict(facts.resetState,facts.resetTarget)
+                    if(!approved && result==ne("healthy") && sharedHistory!=null) {
+                        sharedHistory.invoke(
+                            inspectUnboundFresh(
+                                app = app,
+                                io = io,
+                                controlPresent = true,
+                                names = names,
+                                boundDbUuid = facts.bound,
+                                resetState = facts.resetState,
+                                resetTargetUuid = facts.resetTarget,
+                                storedPin = stored,
+                            ),
+                        )
+                    }
+                    result
                 }
             }
         }
+    }
+
+    private val controlFamilyPattern = Regex("^no_backup/campaign_control_v1\\.db$SIDE$")
+
+    private fun inspectUnboundFresh(
+        app: Context,
+        io: ControlRecoveryIo,
+        controlPresent: Boolean,
+        names: List<String>? = null,
+        original: RecoveryProbeResult? = null,
+        boundDbUuid: String? = null,
+        resetState: String? = null,
+        resetTargetUuid: String? = null,
+        storedPin: OriginAuditPin? = null,
+        capturedAudit: ControlRecoveryInventory.SharedHistoryRead? = null,
+    ): SharedHistoryCandidate = try {
+        classifyUnboundFresh(
+            app = app,
+            io = io,
+            controlPresent = controlPresent,
+            names = names,
+            original = original,
+            boundDbUuid = boundDbUuid,
+            resetState = resetState,
+            resetTargetUuid = resetTargetUuid,
+            storedPin = storedPin,
+            capturedAudit = capturedAudit,
+        )
+    } catch (_: Exception) {
+        SharedHistoryCandidate.Unknown
+    }
+
+    private fun classifyUnboundFresh(
+        app: Context,
+        io: ControlRecoveryIo,
+        controlPresent: Boolean,
+        names: List<String>?,
+        original: RecoveryProbeResult?,
+        boundDbUuid: String?,
+        resetState: String?,
+        resetTargetUuid: String?,
+        storedPin: OriginAuditPin?,
+        capturedAudit: ControlRecoveryInventory.SharedHistoryRead?,
+    ): SharedHistoryCandidate {
+        val no = SharedHistoryCandidate.NotApplicable
+        val unknown = SharedHistoryCandidate.Unknown
+        if (ControlFamilyVerdict.quarantineStatus(app) != "clean" ||
+            !TransferQuarantine.noRestartOrTransferHistory(app) ||
+            TransferQuarantine.hasUserRestartHistory(app) ||
+            ControlFamilyVerdict.historyNamePresent(app) ||
+            ControlRecoveryJournal(io).read(promote = false) != null) return no
+
+        val currentNames = names ?: lineage(app)
+        val pin: OriginAuditPin?
+        if (controlPresent) {
+            if (currentNames.isEmpty() || !currentNames.all { controlFamilyPattern.matches(it) }) return no
+            if (boundDbUuid != null || resetState != "Ready" || resetTargetUuid != null) return no
+            val loadedPin = storedPin ?: ControlRecoveryOriginAudit(io).load() ?: return no
+            if (loadedPin.legacyRow != null ||
+                !ControlFamilyVerdict.allAbsent(loadedPin.audit) ||
+                loadedPin.producerWorkLogs != NativeHistoryRead.ABSENT) return no
+            pin = loadedPin
+        } else {
+            if (currentNames.isNotEmpty()) return no
+            val probe = original ?: return no
+            if (probe.kind != RecoveryProbeKind.NEEDS_SOURCE ||
+                probe.emptyShape != "absent" ||
+                probe.inventory.any { it.present }) return no
+            if ((storedPin ?: ControlRecoveryOriginAudit(io).load()) != null) return no
+            val current = capturedAudit ?: ControlRecoveryInventory(app, io, probe).captureSharedHistory()
+            if (current.rejectedWork || current.probe.state == LegacyAttestationProbe.State.UNKNOWN) return unknown
+            if (current.probe.state == LegacyAttestationProbe.State.OUTSTANDING) return SharedHistoryCandidate.Outstanding
+            if (!ControlFamilyVerdict.allAbsent(current.capture.ordinary) ||
+                current.capture.producerWorkLogs != NativeHistoryRead.ABSENT ||
+                current.typedWork ||
+                current.probe.state != LegacyAttestationProbe.State.IDLE ||
+                current.probe.verifiedHistory ||
+                current.probe.fileDigests.isNotEmpty()) return no
+            pin = null
+        }
+
+        if (lineage(app) != currentNames ||
+            ControlRecoveryOriginAudit(io).load() != pin ||
+            ControlRecoveryJournal(io).read(promote = false) != null) return unknown
+
+        val root = android.system.Os.stat(app.noBackupFilesDir.canonicalPath)
+        val nativeRef = digest(canonical(obj(
+            "kind" to "unbound_fresh",
+            "install" to "${root.st_dev}:${root.st_ino}",
+            "pin" to pin?.json(),
+        )))
+        return SharedHistoryCandidate.UnboundFreshFamily(currentNames, nativeRef)
     }
 
     private fun inspectSharedHistory(

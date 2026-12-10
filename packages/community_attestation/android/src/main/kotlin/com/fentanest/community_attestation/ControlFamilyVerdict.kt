@@ -28,7 +28,7 @@ internal object ControlFamilyVerdict {
         return names.any {it.startsWith("campaign_control_recovery_v1.json") || it.contains(".stage-") || it.contains(".corrupt.") ||
             it.contains(".manifest.json") || it in ControlPublishNames.ALL || it.startsWith(ControlPublishNames.STAGE) || it == D370AliasReceipt.FILE_NAME}
     }
-    private fun allAbsent(audit:NativeRecoveryAudit):Boolean {
+    fun allAbsent(audit:NativeRecoveryAudit):Boolean {
         val sources=audit.json().getJSONObject("sources")
         return sources.keys().asSequence().all {sources.getString(it)=="absent"}
     }

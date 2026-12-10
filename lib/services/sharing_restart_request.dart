@@ -18,6 +18,10 @@ import 'package:path/path.dart' as p;
 import '../community/creation_scope_record.dart';
 import '../community/sharing_restart_state.dart';
 
+export '../community/sharing_restart_state.dart' show UnboundLegacySourceReason;
+
+const unboundLegacyEligibility = 'unbound_legacy_store_blocked';
+
 enum SharingRestartRequestState {
   requested('requested'),
   applied('applied'),
@@ -51,12 +55,14 @@ final class SharingRestartRecord {
     required this.quarantineId,
     required this.outcome,
     this.failedStarts = 0,
-  }) : sourceRef = null;
+  }) : sourceRef = null,
+       unboundSourceReason = null;
 
   const SharingRestartRecord._sharedHistory({
     required this.restartId,
     required this.state,
     required String this.sourceRef,
+    this.unboundSourceReason,
     required this.requestedAtSec,
     required this.quarantineId,
     required this.outcome,
@@ -67,6 +73,7 @@ final class SharingRestartRecord {
   static const formatVersion = 1;
   static const sharedHistoryFormatVersion = 2;
   static const sharedHistoryEligibility = 'shared_control_history_blocked';
+  static const unboundLegacyEligibility = 'unbound_legacy_store_blocked';
   static final _digest = RegExp(r'^[0-9a-f]{64}$');
   static bool validSourceRef(Object? value) =>
       value is String && value.length == 64 && _digest.hasMatch(value);
@@ -79,6 +86,10 @@ final class SharingRestartRecord {
   final SharingRestartVerdict? eligibility;
   final String? sourceRef;
   bool get isSharedHistory => sourceRef != null;
+
+  /// formatVersion 2 `unbound_legacy_store_blocked`일 때만 있다.
+  final UnboundLegacySourceReason? unboundSourceReason;
+  bool get isUnboundLegacy => unboundSourceReason != null;
 
   /// [eligibility]가 [SharingRestartVerdict.sourceMismatchDuringRecovery]일 때만 있다.
   final SharingRestartSourceReason? sourceReason;
@@ -128,6 +139,22 @@ final class SharingRestartRecord {
     failedStarts: 0,
   ).._validate();
 
+  factory SharingRestartRecord.requestedUnboundLegacy({
+    required String restartId,
+    required String sourceRef,
+    required UnboundLegacySourceReason sourceReason,
+    required int requestedAtSec,
+  }) => SharingRestartRecord._sharedHistory(
+    restartId: restartId,
+    state: SharingRestartRequestState.requested,
+    sourceRef: sourceRef,
+    unboundSourceReason: sourceReason,
+    requestedAtSec: requestedAtSec,
+    quarantineId: null,
+    outcome: null,
+    failedStarts: 0,
+  ).._validate();
+
   SharingRestartRecord applied() => _transition(
     SharingRestartRequestState.applied,
     restartId,
@@ -154,6 +181,7 @@ final class SharingRestartRecord {
                 restartId: restartId,
                 state: next,
                 sourceRef: sourceRef!,
+                unboundSourceReason: unboundSourceReason,
                 requestedAtSec: requestedAtSec,
                 quarantineId: quarantine,
                 outcome: result,
@@ -177,10 +205,13 @@ final class SharingRestartRecord {
         : formatVersion,
     'restartId': restartId,
     'state': state.wire,
-    'eligibility': eligibility?.wire ?? sharedHistoryEligibility,
-    if (isSharedHistory)
-      'sourceRef': sourceRef
-    else
+    'eligibility': isUnboundLegacy
+        ? unboundLegacyEligibility
+        : eligibility?.wire ?? sharedHistoryEligibility,
+    if (isSharedHistory) 'sourceRef': sourceRef,
+    if (isUnboundLegacy)
+      'sourceReason': unboundSourceReason!.wire
+    else if (!isSharedHistory)
       'sourceReason': sourceReason?.wire,
     'requestedAtSec': requestedAtSec,
     'quarantineId': quarantineId,
@@ -209,9 +240,17 @@ final class SharingRestartRecord {
       throw const FormatException('formatVersion');
     }
     final sharedHistory = version == sharedHistoryFormatVersion;
-    final expected = sharedHistory
-        ? {..._keys.where((key) => key != 'sourceReason'), 'sourceRef'}
-        : _keys;
+    final rawEligibility = wire['eligibility'];
+    final unboundLegacy =
+        sharedHistory && rawEligibility == unboundLegacyEligibility;
+    final expected = switch ((sharedHistory, unboundLegacy)) {
+      (true, true) => {..._keys, 'sourceRef'},
+      (true, false) => {
+        ..._keys.where((key) => key != 'sourceReason'),
+        'sourceRef',
+      },
+      (false, _) => _keys,
+    };
     final keys = wire.keys.toSet();
     if (keys.length != expected.length || !keys.containsAll(expected)) {
       throw const FormatException('key set');
@@ -224,11 +263,6 @@ final class SharingRestartRecord {
     final state = SharingRestartRequestState.values
         .where((s) => s.wire == wire['state'])
         .firstOrNull;
-    final verdict = SharingRestartVerdict.fromWire(wire['eligibility']);
-    final rawReason = wire['sourceReason'];
-    final reason = rawReason == null
-        ? null
-        : SharingRestartSourceReason.fromWire(rawReason);
     if (id is! String ||
         at is! int ||
         state == null ||
@@ -239,9 +273,29 @@ final class SharingRestartRecord {
     }
     if (sharedHistory) {
       final ref = wire['sourceRef'];
-      if (wire['eligibility'] != sharedHistoryEligibility ||
-          !validSourceRef(ref)) {
+      if (!validSourceRef(ref)) {
         throw const FormatException('sourceRef');
+      }
+      if (unboundLegacy) {
+        final unboundReason = UnboundLegacySourceReason.fromWire(
+          wire['sourceReason'],
+        );
+        if (unboundReason == null) {
+          throw const FormatException('sourceReason');
+        }
+        return SharingRestartRecord._sharedHistory(
+          restartId: id,
+          state: state,
+          sourceRef: ref as String,
+          unboundSourceReason: unboundReason,
+          requestedAtSec: at,
+          quarantineId: q as String?,
+          outcome: o as String?,
+          failedStarts: failed,
+        ).._validate();
+      }
+      if (rawEligibility != sharedHistoryEligibility) {
+        throw const FormatException('eligibility');
       }
       return SharingRestartRecord._sharedHistory(
         restartId: id,
@@ -253,6 +307,11 @@ final class SharingRestartRecord {
         failedStarts: failed,
       ).._validate();
     }
+    final verdict = SharingRestartVerdict.fromWire(rawEligibility);
+    final rawReason = wire['sourceReason'];
+    final reason = rawReason == null
+        ? null
+        : SharingRestartSourceReason.fromWire(rawReason);
     if (verdict == null || (rawReason != null && reason == null)) {
       throw const FormatException('eligibility');
     }
@@ -274,6 +333,12 @@ final class SharingRestartRecord {
     if (failedStarts < 0) throw const FormatException('failedStarts');
     if (isSharedHistory && !validSourceRef(sourceRef)) {
       throw const FormatException('sourceRef');
+    }
+    if (isUnboundLegacy && !isSharedHistory) {
+      throw const FormatException('sourceRef');
+    }
+    if (isSharedHistory && (eligibility != null || sourceReason != null)) {
+      throw const FormatException('eligibility');
     }
     final sourceVerdict =
         eligibility == SharingRestartVerdict.sourceMismatchDuringRecovery;

@@ -146,7 +146,14 @@ final class NativeEligibilityUnreadable extends NativeRestartEligibility {
   final SharingRestartRefusal reason;
 }
 
-enum SharedHistoryEvidenceKind { noPlan, plannedNone }
+enum SharedHistoryEvidenceKind {
+  noPlan('no_plan'),
+  plannedNone('planned_none'),
+  unboundFresh('unbound_fresh');
+
+  const SharedHistoryEvidenceKind(this.wire);
+  final String wire;
+}
 
 sealed class NativeSharedHistoryRead {
   const NativeSharedHistoryRead();
@@ -166,8 +173,38 @@ sealed class NativeSharedHistoryRead {
         const {
           SharingRestartRefusal.controlFamilyLost,
           SharingRestartRefusal.legacyAdoptionInProgress,
+          SharingRestartRefusal.healthy,
         }.contains(original.reason)) {
       return const SharedHistoryOutstanding();
+    }
+    if (status == 'unbound_fresh') {
+      if (value.length != 7 ||
+          !value.containsKey('snapshotPath') ||
+          !value.containsKey('captureRetryPath') ||
+          original is! NativeEligibilityNotEligible ||
+          original.reason != SharingRestartRefusal.healthy ||
+          value['kind'] != SharedHistoryEvidenceKind.unboundFresh.wire) {
+        return const SharedHistoryUnknown();
+      }
+      final ref = value['sourceRef'];
+      final id = value['captureId'];
+      final path = value['snapshotPath'];
+      final retry = value['captureRetryPath'];
+      if (!SharingRestartRecord.validSourceRef(ref) ||
+          id is! String ||
+          !_uuid.hasMatch(id) ||
+          path is! String ||
+          !allowedCopy(path, id, 'community.db') ||
+          !allowedCopy(retry, id, 'community_capture_retry.json')) {
+        return const SharedHistoryUnknown();
+      }
+      return SharedHistoryCapture(
+        kind: SharedHistoryEvidenceKind.unboundFresh,
+        sourceRef: ref as String,
+        captureId: id,
+        snapshotPath: path,
+        captureRetryPath: retry as String?,
+      );
     }
     if (status != 'absent_family' ||
         value.length != 7 ||
