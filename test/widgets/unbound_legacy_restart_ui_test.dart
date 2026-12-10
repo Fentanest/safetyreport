@@ -560,14 +560,19 @@ void main() {
       final requests = SharingRestartRequestStore(
         noBackupRoot: p.join(tempDir.path, 'nb_setup_c4'),
       );
+      var c4Blocked = false;
       final history = _FakeSharedHistoryChannel(
         store: requests,
-        readBuilder: () => SharedHistoryCapture(
-          kind: SharedHistoryEvidenceKind.unboundFresh,
-          sourceRef: _refA,
-          captureId: _captureId,
-          snapshotPath: snapshotPath,
-        ),
+        readBuilder: () => c4Blocked
+            ? SharedHistoryCapture(
+                kind: SharedHistoryEvidenceKind.unboundFresh,
+                sourceRef: _refA,
+                captureId: _captureId,
+                snapshotPath: snapshotPath,
+              )
+            : const SharedHistoryNotApplicable(
+                NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+              ),
       );
       final restart = SharingRestartService(
         android: true,
@@ -601,6 +606,7 @@ void main() {
       addTearDown(gate.dispose);
 
       await pumpToConsent(tester, auth: auth, gate: gate, restart: restart);
+      c4Blocked = true;
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('sharingSetupConsent')));
@@ -614,6 +620,78 @@ void main() {
       expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
       expect(find.text(controlUnfinishedSharedHistoryText), findsOneWidget);
       expect(find.text(controlUnverifiableText), findsNothing);
+    });
+
+    testWidgets('Seed 5: SharingSetupScreen initial entry with setupOffer == null && setupBlockedByObligations == true immediately shows controlUnfinishedSharedHistoryText and disables start button without tapping', (
+      tester,
+    ) async {
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_seed5_init'),
+      );
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => SharedHistoryCapture(
+          kind: SharedHistoryEvidenceKind.unboundFresh,
+          sourceRef: _refA,
+          captureId: _captureId,
+          snapshotPath: snapshotPath,
+        ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.outstanding,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.disconnected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient());
+      addTearDown(gate.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SharingSetupScreen(
+            auth: auth,
+            gate: gate,
+            restart: restart,
+            officialUsername: 'official_user_1',
+          ),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => find.text(controlUnfinishedSharedHistoryText).evaluate().isNotEmpty,
+        reason: 'Seed 5 initial screen immediately displays C4 blocked guidance',
+      );
+
+      expect(restart.setupOffer.value, isNull);
+      expect(restart.setupBlockedByObligations.value, isTrue);
+      expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
+      expect(find.text(controlUnfinishedSharedHistoryText), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final startButton = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupLogin')),
+      );
+      expect(startButton.onPressed, isNull);
     });
 
     testWidgets('Opus N4(b) & unreadable: reauth_required session does NOT open V4 and displays controlUnverifiableText on SharingSetupScreen', (

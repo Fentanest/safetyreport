@@ -6,11 +6,12 @@
 // `transferQuarantineBegin`). Unfinished historical T2/V4 quarantines (`inProgress`) still resume to
 // completion, and failures are never swallowed: the community fence stays closed for this session.
 import 'package:app_file_storage/app_file_storage.dart'
-    show DatabaseStorage, PrivateFiles, TransferChannel;
+    show DatabaseStorageBusy, PrivateFiles, TransferChannel;
 
 import 'dart:convert';
 import 'dart:io' show Directory, Platform;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart' show getDatabasesPath;
@@ -510,33 +511,65 @@ class TransferIntakeRunner {
     }
   }
 
+  @visibleForTesting
+  static Future<T> withSharedHistoryWriterFenceForTest<T>(
+    Future<T> Function() body,
+  ) => _withSharedHistoryWriterFence(body);
+
   static Future<T> _withSharedHistoryWriterFence<T>(
     Future<T> Function() body,
-  ) => AuthSessionWriterLatch().run(() async {
-    final personalPath = await LocalDbService.getDbPath();
-    return DatabaseStorage.withExchange(personalPath, () async {
-      final target = await CreationScopeRecord.canonicalize(
-        await _communityPath(),
-      );
-      // The framework can spell its trusted no-backup root through an alias.
-      // Resolve that root only. OWNER still verifies all names below it.
-      final root = Directory(await CreationScopeRoots.resolve());
-      final canonicalRoot = await root.parent.resolveSymbolicLinks();
-      final slot = await CreationScopeRecord.fileFor(
-        target,
-        scopeRoot: p.join(canonicalRoot, p.basename(root.path)),
-      );
-      await PrivateFiles.ensureDirectory(slot.parent);
-      final hold = await PrivateFiles.holdExclusiveLock(
-        creationScopeLockFile(slot),
-      );
-      try {
-        return await body();
-      } finally {
-        await hold.release();
+  ) async {
+    var entered = false;
+    Future<T> attempt() => AuthSessionWriterLatch().run(() async {
+      final personalPath = await LocalDbService.getDbPath();
+      return LocalDbService.withStorageExchange(personalPath, () async {
+        final target = await CreationScopeRecord.canonicalize(
+          await _communityPath(),
+        );
+        // The framework can spell its trusted no-backup root through an alias.
+        // Resolve that root only. OWNER still verifies all names below it.
+        final root = Directory(await CreationScopeRoots.resolve());
+        final canonicalRoot = await root.parent.resolveSymbolicLinks();
+        final slot = await CreationScopeRecord.fileFor(
+          target,
+          scopeRoot: p.join(canonicalRoot, p.basename(root.path)),
+        );
+        await PrivateFiles.ensureDirectory(slot.parent);
+        final hold = await PrivateFiles.holdExclusiveLock(
+          creationScopeLockFile(slot),
+        );
+        try {
+          entered = true;
+          return await body();
+        } finally {
+          await hold.release();
+        }
+      }, waitForDrain: true);
+    });
+
+    if (LocalDbService.openingInProgress) {
+      await LocalDbService.waitForPendingOpen();
+    }
+    try {
+      return await attempt();
+    } on DatabaseStorageBusy catch (error) {
+      if (!entered &&
+          error.detail?['reason'] == LocalDbService.pendingOpenBusyReason) {
+        await LocalDbService.waitForPendingOpen();
+        try {
+          return await attempt();
+        } on DatabaseStorageBusy catch (retryError) {
+          RuntimeDiagnostics.localDb(
+            'shared_history_writer_fence',
+            retryError,
+          );
+          rethrow;
+        }
       }
-    }, waitForDrain: false);
-  });
+      RuntimeDiagnostics.localDb('shared_history_writer_fence', error);
+      rethrow;
+    }
+  }
 
   Future<SharingRestartStep> _applySharedHistoryRestart(
     SharingRestartRecord record,

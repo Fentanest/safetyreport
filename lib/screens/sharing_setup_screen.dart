@@ -1978,9 +1978,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => ValueListenableBuilder(
-    valueListenable: _restart.state,
-    builder: (context, state, _) => _buildSetup(context, _restartNotice(state)),
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([
+      _restart.state,
+      _restart.setupBlockedByObligations,
+    ]),
+    builder: (context, _) =>
+        _buildSetup(context, _restartNotice(_restart.state.value)),
   );
 
   Widget _buildSetup(BuildContext context, Widget? restartNotice) {
@@ -2053,6 +2057,15 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     // 이미 공유 중인데 진행값을 아직 못 읽었으면 동의 화면 대신 안내를 보인다(P3-10).
     final showProgressUnavailable = !showProgress && _alreadySharing;
     final restartActive = restartNotice != null;
+    final obligationsBlocked =
+        !restartActive &&
+        !showProgress &&
+        !showProgressUnavailable &&
+        _restart.setupBlockedByObligations.value;
+    final setupBlocked = restartActive || obligationsBlocked;
+    final displayedError = obligationsBlocked
+        ? controlUnfinishedSharedHistoryText
+        : _error;
     return Scaffold(
       appBar: AppBar(title: const Text('지도에 자료 공유하기')),
       body: SafeArea(
@@ -2076,11 +2089,11 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
               else if (_bindingConflict != null)
                 _buildBindingConflict()
               else if (_approvedScope == null)
-                _buildIntro(restartBlocked: restartActive)
+                _buildIntro(restartBlocked: setupBlocked)
               else if (_existingConsent != null)
-                _buildExistingConsent(restartBlocked: restartActive)
+                _buildExistingConsent(restartBlocked: setupBlocked)
               else
-                _buildConsent(restartBlocked: restartActive),
+                _buildConsent(restartBlocked: setupBlocked),
               if (_localRecordFailed) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -2108,10 +2121,10 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                 const SizedBox(height: 16),
                 const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'),
               ],
-              if (_error != null && !restartActive) ...[
+              if (displayedError != null && !restartActive) ...[
                 const SizedBox(height: 16),
                 Text(
-                  _error!,
+                  displayedError,
                   style: TextStyle(
                     color: Theme.of(context).colorScheme.error,
                     fontSize: 13,

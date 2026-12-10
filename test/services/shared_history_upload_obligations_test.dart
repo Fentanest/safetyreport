@@ -445,4 +445,189 @@ void main() {
       expect(await read(), SharedUploadObligations.unknown);
     },
   );
+
+  group('auth_transition_preparation settled receipt (P0-1)', () {
+    const owner = '33333333-3333-4333-8333-333333333333';
+    const opId = '77777777-7777-4777-8777-777777777777';
+    const loginTag = '88888888-8888-4888-8888-888888888888';
+
+    const prepSchema = '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      producer_version INTEGER NOT NULL,
+      db_incarnation TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL,
+      operation_id TEXT NOT NULL,
+      descriptor TEXT NOT NULL)''';
+
+    Future<String> seedSettled({
+      String phase = 'stable',
+      int authGeneration = 1,
+      int? lastCompletedGeneration = 1,
+      String? lastCompletedOpId = opId,
+      String? lastCompletedDescriptor,
+      String? lastCompletedPhase,
+      String? pendingOpId,
+      String? transitionKind,
+      String? targetDescriptor,
+      bool includeAuthority = true,
+      Map<String, Object?>? prepOverride,
+    }) async {
+      final dbIncarnation = (await store.meta('db_incarnation'))!;
+      final descriptor = phase == 'logged_out'
+          ? AuthTransitionTarget.logout().descriptor
+          : AuthTransitionTarget.login(owner, loginTag).descriptor;
+      final effectiveLastDesc =
+          lastCompletedOpId == null ? null : (lastCompletedDescriptor ?? descriptor);
+      final effectiveLastGen =
+          lastCompletedOpId == null ? null : lastCompletedGeneration;
+      final effectiveLastPhase = lastCompletedOpId == null
+          ? null
+          : (lastCompletedPhase ??
+              (phase == 'transitioning' ? 'stable' : phase));
+
+      await store.db.execute('DROP TABLE IF EXISTS auth_authority');
+      await store.db.execute('DROP TABLE IF EXISTS auth_transition_preparation');
+      if (includeAuthority) {
+        await store.db.execute(AuthCommitFence.schema);
+        await store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': dbIncarnation,
+          'auth_generation': authGeneration,
+          'phase': phase,
+          'owner_id': phase == 'logged_out' ? null : owner,
+          'login_instance': phase == 'logged_out' ? null : loginTag,
+          'pending_op_id': pendingOpId,
+          'transition_kind': transitionKind,
+          'target_descriptor': targetDescriptor,
+          'last_completed_op_id': lastCompletedOpId,
+          'last_completed_descriptor': effectiveLastDesc,
+          'last_completed_generation': effectiveLastGen,
+          'last_completed_phase': effectiveLastPhase,
+        });
+      }
+      await store.db.execute(prepSchema);
+      await store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': authGeneration,
+        'operation_id': opId,
+        'descriptor': descriptor,
+        ...?prepOverride,
+      });
+      return dbIncarnation;
+    }
+
+    test('settled 1-row receipt matching stable authority is idle', () async {
+      await seedSettled(phase: 'stable', authGeneration: 1);
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('settled 1-row receipt matching logged_out authority is idle', () async {
+      await seedSettled(
+        phase: 'logged_out',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+      );
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('negative (a): transitioning phase with matching receipt stays outstanding', () async {
+      await seedSettled(
+        phase: 'transitioning',
+        authGeneration: 1,
+        lastCompletedGeneration: 1,
+        pendingOpId: '99999999-9999-4999-8999-999999999999',
+        transitionKind: 'login',
+        targetDescriptor: AuthTransitionTarget.login(owner, loginTag).descriptor,
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (b): reauth_required phase with matching receipt stays outstanding', () async {
+      await seedSettled(phase: 'reauth_required', authGeneration: 1);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (c): any field mismatch between receipt and authority stays outstanding', () async {
+      // operation_id mismatch
+      await seedSettled(
+        prepOverride: {'operation_id': '11111111-1111-4111-8111-111111111111'},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // descriptor mismatch
+      await seedSettled(
+        prepOverride: {'descriptor': AuthTransitionTarget.logout().descriptor},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // auth_generation mismatch (prep != last_completed_generation)
+      await seedSettled(
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        prepOverride: {'auth_generation': 1},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // last_completed_generation != authority.generation
+      await seedSettled(
+        authGeneration: 2,
+        lastCompletedGeneration: 1,
+        prepOverride: {'auth_generation': 1},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // db_incarnation mismatch
+      await seedSettled(
+        prepOverride: {'db_incarnation': '00000000-0000-4000-8000-000000000000'},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // producer_version mismatch
+      await seedSettled(prepOverride: {'producer_version': 2});
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (d): missing auth_authority with 1 receipt row stays outstanding', () async {
+      await seedSettled(includeAuthority: false);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (e): 2 or more preparation rows stays outstanding', () async {
+      final dbIncarnation = await seedSettled();
+      final descriptor = AuthTransitionTarget.login(owner, loginTag).descriptor;
+      await store.db.execute('DROP TABLE auth_transition_preparation');
+      await store.db.execute('''CREATE TABLE auth_transition_preparation(
+        id INTEGER PRIMARY KEY,
+        producer_version INTEGER NOT NULL,
+        db_incarnation TEXT NOT NULL,
+        auth_generation INTEGER NOT NULL,
+        operation_id TEXT NOT NULL,
+        descriptor TEXT NOT NULL)''');
+      await store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'operation_id': opId,
+        'descriptor': descriptor,
+      });
+      await store.db.insert('auth_transition_preparation', {
+        'id': 2,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'operation_id': opId,
+        'descriptor': descriptor,
+      });
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (f): null last_completed_op_id with 1 receipt row stays outstanding', () async {
+      await seedSettled(lastCompletedOpId: null);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+  });
 }

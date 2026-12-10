@@ -375,9 +375,11 @@ class _Snapshot {
     if (authority != null && authority.dbUuid != database) {
       throw const FormatException('shared_history_auth_database');
     }
+    final prepRows = await _rows('auth_transition_preparation', null);
     if (authority?.phase == AuthPhase.transitioning ||
         authority?.phase == AuthPhase.reauthRequired ||
-        (await _rows('auth_transition_preparation', null)).isNotEmpty) {
+        (prepRows.isNotEmpty &&
+            !_isSettledPreparationReceipt(authority, prepRows))) {
       _outstanding();
     }
     if (authority?.ownerId case final owner?) _transportAccounts.add(owner);
@@ -499,6 +501,38 @@ class _Snapshot {
   }
 
   void _outstanding() => _result = SharedUploadObligations.outstanding;
+
+  /// Matches the completed transition receipt written by
+  /// `auth_session_transitions.dart:126-133` (`auth_transition.dart:787-790`)
+  /// and verified in `legacy_reconfirmation_intake.dart:685-715` and
+  /// `shared_scope_assessment.dart:688-700,822-826`.
+  static bool _isSettledPreparationReceipt(
+    AuthAuthoritySnapshot? authority,
+    List<Map<String, Object?>> prepRows,
+  ) {
+    if (authority == null) return false;
+    if (authority.phase != AuthPhase.stable &&
+        authority.phase != AuthPhase.loggedOut) {
+      return false;
+    }
+    if (authority.pendingOpId != null) return false;
+    if (prepRows.length != 1) return false;
+    final prep = prepRows.single;
+    if (prep['id'] != 1 || prep['producer_version'] != 1) return false;
+    if (prep['db_incarnation'] != authority.dbUuid) return false;
+    final lastGen = authority.row['last_completed_generation'];
+    if (lastGen is! int ||
+        lastGen < 1 ||
+        prep['auth_generation'] != lastGen ||
+        lastGen != authority.generation) {
+      return false;
+    }
+    final lastOp = authority.row['last_completed_op_id'];
+    if (!_text(lastOp) || prep['operation_id'] != lastOp) return false;
+    final lastDesc = authority.row['last_completed_descriptor'];
+    if (!_text(lastDesc) || prep['descriptor'] != lastDesc) return false;
+    return true;
+  }
 
   String _requiredText(Object? value) {
     if (value is! String || value.isEmpty) {

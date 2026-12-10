@@ -5,6 +5,7 @@
 // - 양성 종단 시험 (B2 분기 A/B + B1-trap 1b): 제안 → 10키 request.json → 콜드 스타트 적용 → 개인 DB 무변경 + 새 CommunityStore.open()
 // - Opus N4 (a)~(e) 5종 전부 및 Neon ④ auth_authority owner_id 불일치 fail-closed
 // - 제안↔적용 상태 변화 및 Classic RestartNowHealthy 무회귀
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -25,6 +26,8 @@ import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing_restart_service.dart';
@@ -32,6 +35,8 @@ import 'package:safetyreport/community/sharing_restart_state.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/shared_history_upload_obligations.dart';
@@ -45,6 +50,7 @@ import 'package:safetyreport/services/unbound_legacy_restart_judge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../storage/support/b2_gate_support.dart';
 import '../support/control_v2_test_native.dart';
 
 const _storageChannel = MethodChannel('com.fentanest.app_file_storage/files');
@@ -129,6 +135,7 @@ Future<String> _createCommunityDb(
   bool includeIncarnation = true,
   bool includeAuthorityTable = false,
   List<Map<String, Object?>> authorityRows = const [],
+  List<Map<String, Object?>> preparationRows = const [],
   List<Map<String, Object?>> contextRows = const [],
   bool allowMultipleContextRows = false,
   List<Map<String, Object?>> sourceJournalRows = const [],
@@ -195,6 +202,19 @@ Future<String> _createCommunityDb(
       }
     } else {
       await db.execute('DROP TABLE IF EXISTS auth_authority');
+    }
+    if (preparationRows.isNotEmpty) {
+      await db.execute('''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+        id INTEGER PRIMARY KEY CHECK(id=1),
+        producer_version INTEGER NOT NULL,
+        db_incarnation TEXT NOT NULL,
+        auth_generation INTEGER NOT NULL,
+        operation_id TEXT NOT NULL,
+        descriptor TEXT NOT NULL)''');
+      await db.delete('auth_transition_preparation');
+      for (final row in preparationRows) {
+        await db.insert('auth_transition_preparation', row);
+      }
     }
     if (allowMultipleContextRows) {
       await db.execute('DROP TABLE context');
@@ -2012,6 +2032,418 @@ void main() {
         expect(ctxAfter, ctxBefore);
       });
     }
+  });
+
+  group('5. S20 FE V4 fixes: P0-1 settled receipt, Seed 3 boundary, P0-2 writer fence', () {
+    test('P0-1: B2 Seed 1 with v2.7.5 settled auth_transition_preparation receipt opens V4 offer', () async {
+      const opId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+      final desc = AuthTransitionTarget.login(_ownerA, _loginTagA).descriptor;
+      final dbPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'seed1_settled_prep.db',
+        authorityRows: [
+          {
+            ..._validAuthorityRow(),
+            'last_completed_op_id': opId,
+            'last_completed_descriptor': desc,
+            'last_completed_generation': 1,
+            'last_completed_phase': 'stable',
+          },
+        ],
+        preparationRows: [
+          {
+            'id': 1,
+            'producer_version': 1,
+            'db_incarnation': _oldIncarnation,
+            'auth_generation': 1,
+            'operation_id': opId,
+            'descriptor': desc,
+          },
+        ],
+      );
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_seed1'),
+      );
+      final service = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: dbPath,
+          ),
+        ),
+        requests: requests,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: true),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        service.state.dispose();
+        service.setupOffer.dispose();
+        service.setupBlockedByObligations.dispose();
+      });
+
+      final offer = await service.evaluateForSharingSetup();
+      expect(offer, isNotNull);
+      expect(
+        offer!.unboundReason,
+        UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+      );
+      expect(service.setupOffer.value, offer);
+      expect(service.setupBlockedByObligations.value, isFalse);
+    });
+
+    test('Seed 3 pinned: 0-row context + 0-row source_journal + no auth_authority opens V4 when transferred (unboundFresh / ownerCreationRecord absent) and stays closed on same phone', () async {
+      final dbPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'seed3_zero_context.db',
+        includeIncarnation: true,
+        includeAuthorityTable: false,
+        contextRows: const [],
+        sourceJournalRows: const [],
+      );
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+
+      // (1) Transferred: ownerCreationRecord absent -> native returns healthy + unbound_fresh -> V4 opens!
+      final requestsTransferred = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_seed3_transferred'),
+      );
+      final transferredService = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requestsTransferred,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: dbPath,
+          ),
+        ),
+        requests: requestsTransferred,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: false),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        transferredService.state.dispose();
+        transferredService.setupOffer.dispose();
+        transferredService.setupBlockedByObligations.dispose();
+      });
+      final offer = await transferredService.evaluateForSharingSetup();
+      expect(offer, isNotNull);
+      expect(
+        offer!.unboundReason,
+        UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+      );
+      expect(transferredService.setupBlockedByObligations.value, isFalse);
+
+      // (2a) Same phone: ownerCreationRecord present -> native returns not_applicable -> V4 stays closed!
+      final requestsSameOwner = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_seed3_same_owner'),
+      );
+      final samePhoneOwnerService = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requestsSameOwner,
+          readBuilder: () => const SharedHistoryNotApplicable(
+            NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          ),
+        ),
+        requests: requestsSameOwner,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: false),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        samePhoneOwnerService.state.dispose();
+        samePhoneOwnerService.setupOffer.dispose();
+        samePhoneOwnerService.setupBlockedByObligations.dispose();
+      });
+      expect(await samePhoneOwnerService.evaluateForSharingSetup(), isNull);
+      expect(samePhoneOwnerService.setupOffer.value, isNull);
+
+      // (2b) Same phone: existing control/native history (eligible or controlFamilyLost/legacyAdoptionInProgress)
+      // must NOT open an unboundFresh V4 offer!
+      for (final nativeEligibility in <NativeRestartEligibility>[
+        const NativeEligibilityTarget(
+          SharingRestartVerdict.controlRowUnreadable,
+        ),
+        const NativeEligibilityNotEligible(
+          SharingRestartRefusal.controlFamilyLost,
+        ),
+        const NativeEligibilityNotEligible(
+          SharingRestartRefusal.legacyAdoptionInProgress,
+        ),
+      ]) {
+        final req = SharingRestartRequestStore(
+          noBackupRoot: p.join(
+            tempDir.path,
+            'nb_seed3_hist_${nativeEligibility.hashCode}',
+          ),
+        );
+        final svc = SharingRestartService(
+          android: true,
+          native: _FakeNative(nativeEligibility),
+          sharedHistory: _FakeSharedHistoryChannel(
+            store: req,
+            readBuilder: () => SharedHistoryCapture(
+              kind: SharedHistoryEvidenceKind.unboundFresh,
+              sourceRef: _refA,
+              captureId: _captureId,
+              snapshotPath: dbPath,
+            ),
+          ),
+          requests: req,
+          authConfig: _testConfig,
+          readFacts: () async => _healthyFacts(hasAuthority: false),
+          startupDecision: () => const NotTransferred('same installation'),
+        );
+        addTearDown(() {
+          svc.state.dispose();
+          svc.setupOffer.dispose();
+          svc.setupBlockedByObligations.dispose();
+        });
+        expect(
+          await svc.evaluateForSharingSetup(),
+          isNull,
+          reason: 'existing control/native history $nativeEligibility must not open unbound V4',
+        );
+      }
+    });
+
+    test('P0-2: _withSharedHistoryWriterFence closes open LocalDbService._db, waits for pending_open without deadlock, and fails closed with RuntimeDiagnostics on real busy', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final caseDir = await tempDir.createTemp('p02-fence-');
+      final noBackupDir = Directory(p.join(caseDir.path, 'no_backup'))
+        ..createSync(recursive: true);
+      final prevDbPath = await databaseFactory.getDatabasesPath();
+      final ledger = NativeLedger()..attached.add('foreground');
+      var drainCalls = 0;
+      var exchangeCalls = 0;
+      var lockHeld = false;
+      var latchHeld = false;
+      var forceDrainBusy = false;
+
+      final prevDiagEnabled = RuntimeDiagnostics.enabled;
+      final prevDiagSink = RuntimeDiagnostics.sink;
+      final diagLines = <String>[];
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = diagLines.add;
+
+      DatabaseStorage.debugNativeBridge = true;
+      CreationScopeRoots.debugReset();
+      await databaseFactory.setDatabasesPath(caseDir.path);
+      final personalPath = await LocalDbService.getDbPath();
+
+      addTearDown(() async {
+        LocalDbService.beforeOpenForTest = null;
+        await LocalDbService.closeDb();
+        CreationScopeRoots.debugReset();
+        messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+        messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+        DatabaseStorage.debugNativeBridge = false;
+        databaseFactory = databaseFactoryFfi;
+        await databaseFactory.setDatabasesPath(prevDbPath);
+        RuntimeDiagnostics.enabled = prevDiagEnabled;
+        RuntimeDiagnostics.sink = prevDiagSink;
+      });
+
+      messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'authLockSessionAcquire':
+            if (latchHeld) return false;
+            latchHeld = true;
+            return true;
+          case 'authLockSessionRelease':
+            latchHeld = false;
+            return null;
+          default:
+            throw StateError('unexpected latch call: ${call.method}');
+        }
+      });
+
+      messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
+        final args = (call.arguments as Map?) ?? const {};
+        final token = args['token'] as String?;
+        switch (call.method) {
+          case 'dbNoBackupRoot':
+            return noBackupDir.path;
+          case 'dbResolve':
+            return {'path': args['path'], 'family': args['path']};
+          case 'dbConnect':
+            return ledger.add('foreground', personalPath, 'connection');
+          case 'dbCheck':
+            if (!ledger.leases.containsKey(token)) throw StateError('dbCheck');
+            return null;
+          case 'dbWrite':
+            return ledger.add(
+              'foreground',
+              personalPath,
+              'write',
+              parent: token,
+            );
+          case 'dbTag':
+            return null;
+          case 'dbRelease':
+            ledger.release(token!);
+            return null;
+          case 'dbDrain':
+            drainCalls++;
+            if (forceDrainBusy) {
+              throw PlatformException(
+                code: 'DATABASE_BUSY',
+                details: const {
+                  'method': 'dbDrain',
+                  'range': 1,
+                  'exchange_other': 1,
+                },
+              );
+            }
+            return ledger.add('foreground', personalPath, 'drain');
+          case 'dbExchange':
+            exchangeCalls++;
+            if (ledger.leases.values.any((lease) => lease.kind == 'connection')) {
+              throw PlatformException(
+                code: 'DATABASE_BUSY',
+                details: const {
+                  'method': 'dbExchange',
+                  'range': 1,
+                  'connection_self': 1,
+                },
+              );
+            }
+            return ledger.add(
+              'foreground',
+              personalPath,
+              'exchange',
+              parent: token,
+            );
+          case 'holdExclusiveLock':
+            lockHeld = true;
+            return 'hold-1';
+          case 'releaseExclusiveLock':
+            lockHeld = false;
+            return null;
+          default:
+            throw StateError('unexpected channel call: ${call.method}');
+        }
+      });
+
+      databaseFactory = DatabaseStorage.decorateFactory(
+        databaseFactoryFfi,
+        (coordinated) => coordinated,
+      );
+      await databaseFactory.setDatabasesPath(caseDir.path);
+
+      // (a) LocalDbService._db is already open (live 'connection' lease in ledger).
+      // Bare DatabaseStorage.withExchange would throw DATABASE_BUSY here!
+      await LocalDbService.db;
+      expect(
+        ledger.leases.values.any((lease) => lease.kind == 'connection'),
+        isTrue,
+      );
+
+      var ranWithClosedDbAndLock = false;
+      final exchangeBeforeA = exchangeCalls;
+      final resultA = await TransferIntakeRunner.withSharedHistoryWriterFenceForTest(
+        () async {
+          expect(
+            ledger.leases.values.any((lease) => lease.kind == 'connection'),
+            isFalse,
+          );
+          expect(latchHeld, isTrue);
+          expect(lockHeld, isTrue);
+          ranWithClosedDbAndLock = true;
+          return 'ok-open';
+        },
+      );
+      expect(resultA, 'ok-open');
+      expect(ranWithClosedDbAndLock, isTrue);
+      expect(latchHeld, isFalse);
+      expect(lockHeld, isFalse);
+      expect(exchangeCalls - exchangeBeforeA, 1);
+
+      // (b) In-flight LocalDbService open (pending_open): waits on waitForPendingOpen()
+      // outside AuthSessionWriterLatch without deadlock, then closes DB and runs body.
+      await LocalDbService.closeDb();
+      final openEntered = Completer<void>();
+      final openGate = Completer<void>();
+      LocalDbService.beforeOpenForTest = () async {
+        if (!openEntered.isCompleted) openEntered.complete();
+        await openGate.future;
+      };
+      final pendingOpen = LocalDbService.db;
+      await openEntered.future;
+      expect(LocalDbService.openingInProgress, isTrue);
+
+      var fenceDone = false;
+      final fenceFuture = TransferIntakeRunner.withSharedHistoryWriterFenceForTest(
+        () async => 'ok-after-open',
+      ).then((v) {
+        fenceDone = true;
+        return v;
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(fenceDone, isFalse);
+      expect(latchHeld, isFalse);
+
+      openGate.complete();
+      await pendingOpen;
+      expect(await fenceFuture, 'ok-after-open');
+      expect(latchHeld, isFalse);
+      LocalDbService.beforeOpenForTest = null;
+
+      // (c) Real non-pending_open DatabaseStorageBusy: NO backoff retry loop,
+      // emits RuntimeDiagnostics.localDb with detail, and rethrows fail-closed.
+      forceDrainBusy = true;
+      diagLines.clear();
+      final drainBefore = drainCalls;
+      await expectLater(
+        TransferIntakeRunner.withSharedHistoryWriterFenceForTest(
+          () async => 'unreachable',
+        ),
+        throwsA(isA<DatabaseStorageBusy>()),
+      );
+      expect(latchHeld, isFalse);
+      // _drainAndroid tries dbDrain twice (initial + 1 reclaim retry); fence must NOT add extra backoff loops.
+      expect(drainCalls - drainBefore, lessThanOrEqualTo(2));
+      expect(
+        diagLines.any(
+          (line) =>
+              line.contains('"event":"localDb"') &&
+              line.contains('"error":"busy"') &&
+              line.contains('"method":"dbDrain"') &&
+              line.contains('"exchange_other":1'),
+        ),
+        isTrue,
+        reason: 'expected RuntimeDiagnostics.localDb record with busy detail; got $diagLines',
+      );
+    });
   });
 }
 
