@@ -2444,6 +2444,197 @@ void main() {
         reason: 'expected RuntimeDiagnostics.localDb record with busy detail; got $diagLines',
       );
     });
+
+    test('P0-2 (N1): open racing after pre-check rejects with pending_open, waits outside latch once, and succeeds on retry', () async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final caseDir = await tempDir.createTemp('p02-n1-retry-');
+      final noBackupDir = Directory(p.join(caseDir.path, 'no_backup'))
+        ..createSync(recursive: true);
+      final prevDbPath = await databaseFactory.getDatabasesPath();
+      final ledger = NativeLedger()..attached.add('foreground');
+      var exchangeCalls = 0;
+      var fenceExchangeCalls = 0;
+      var lockHeld = false;
+      var latchHeld = false;
+      var latchAcquireCalls = 0;
+      var latchReleaseCalls = 0;
+      Future<Database>? pendingOpen;
+      final openEntered = Completer<void>();
+      final openGate = Completer<void>();
+      final firstReleaseDone = Completer<void>();
+
+      final prevDiagEnabled = RuntimeDiagnostics.enabled;
+      final prevDiagSink = RuntimeDiagnostics.sink;
+      final diagLines = <String>[];
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = diagLines.add;
+
+      DatabaseStorage.debugNativeBridge = true;
+      CreationScopeRoots.debugReset();
+      await databaseFactory.setDatabasesPath(caseDir.path);
+      final personalPath = await LocalDbService.getDbPath();
+
+      addTearDown(() async {
+        LocalDbService.beforeOpenForTest = null;
+        if (!openGate.isCompleted) openGate.complete();
+        if (pendingOpen != null) {
+          try {
+            await pendingOpen;
+          } catch (_) {}
+        }
+        await LocalDbService.closeDb();
+        CreationScopeRoots.debugReset();
+        messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+        messenger.setMockMethodCallHandler(DatabaseStorage.channel, null);
+        DatabaseStorage.debugNativeBridge = false;
+        databaseFactory = databaseFactoryFfi;
+        await databaseFactory.setDatabasesPath(prevDbPath);
+        RuntimeDiagnostics.enabled = prevDiagEnabled;
+        RuntimeDiagnostics.sink = prevDiagSink;
+      });
+
+      LocalDbService.beforeOpenForTest = () async {
+        if (!openEntered.isCompleted) openEntered.complete();
+        await openGate.future;
+      };
+
+      messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, (
+        call,
+      ) async {
+        switch (call.method) {
+          case 'authLockSessionAcquire':
+            if (latchHeld) return false;
+            latchHeld = true;
+            latchAcquireCalls++;
+            if (latchAcquireCalls == 1) {
+              // Start LocalDbService.db AFTER the pre-check at line 550 passed
+              // and AFTER entering the latch, forcing withStorageExchange to
+              // throw DatabaseStorageBusy({'reason': 'pending_open'}).
+              pendingOpen = LocalDbService.db;
+              await openEntered.future;
+            }
+            return true;
+          case 'authLockSessionRelease':
+            latchHeld = false;
+            latchReleaseCalls++;
+            if (latchReleaseCalls == 1 && !firstReleaseDone.isCompleted) {
+              firstReleaseDone.complete();
+            }
+            return null;
+          default:
+            throw StateError('unexpected latch call: ${call.method}');
+        }
+      });
+
+      messenger.setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
+        final args = (call.arguments as Map?) ?? const {};
+        final token = args['token'] as String?;
+        switch (call.method) {
+          case 'dbNoBackupRoot':
+            return noBackupDir.path;
+          case 'dbResolve':
+            return {'path': args['path'], 'family': args['path']};
+          case 'dbConnect':
+            return ledger.add('foreground', personalPath, 'connection');
+          case 'dbCheck':
+            if (!ledger.leases.containsKey(token)) throw StateError('dbCheck');
+            return null;
+          case 'dbWrite':
+            return ledger.add(
+              'foreground',
+              personalPath,
+              'write',
+              parent: token,
+            );
+          case 'dbTag':
+            return null;
+          case 'dbRelease':
+            ledger.release(token!);
+            return null;
+          case 'dbDrain':
+            return ledger.add('foreground', personalPath, 'drain');
+          case 'dbExchange':
+            exchangeCalls++;
+            if (latchHeld) fenceExchangeCalls++;
+            if (ledger.leases.values.any((lease) => lease.kind == 'connection')) {
+              throw PlatformException(
+                code: 'DATABASE_BUSY',
+                details: const {
+                  'method': 'dbExchange',
+                  'range': 1,
+                  'connection_self': 1,
+                },
+              );
+            }
+            return ledger.add(
+              'foreground',
+              personalPath,
+              'exchange',
+              parent: token,
+            );
+          case 'holdExclusiveLock':
+            lockHeld = true;
+            return 'hold-n1';
+          case 'releaseExclusiveLock':
+            lockHeld = false;
+            return null;
+          default:
+            throw StateError('unexpected channel call: ${call.method}');
+        }
+      });
+
+      databaseFactory = DatabaseStorage.decorateFactory(
+        databaseFactoryFfi,
+        (coordinated) => coordinated,
+      );
+      await databaseFactory.setDatabasesPath(caseDir.path);
+      await LocalDbService.closeDb();
+      expect(LocalDbService.openingInProgress, isFalse);
+
+      var bodyCalls = 0;
+      var fenceDone = false;
+      final fenceFuture = TransferIntakeRunner.withSharedHistoryWriterFenceForTest(
+        () async {
+          bodyCalls++;
+          expect(
+            ledger.leases.values.any((lease) => lease.kind == 'connection'),
+            isFalse,
+          );
+          expect(latchHeld, isTrue);
+          expect(lockHeld, isTrue);
+          return 'ok-after-pending-open-retry';
+        },
+      ).then((v) {
+        fenceDone = true;
+        return v;
+      });
+
+      // Wait until the first attempt fails with pending_open and releases the
+      // session latch before waiting in waitForPendingOpen().
+      await firstReleaseDone.future;
+      await Future<void>.microtask(() {});
+      expect(latchAcquireCalls, 1);
+      expect(latchReleaseCalls, 1);
+      expect(latchHeld, isFalse);
+      expect(fenceDone, isFalse);
+      expect(bodyCalls, 0);
+      expect(exchangeCalls, 0);
+      expect(LocalDbService.openingInProgress, isTrue);
+
+      // Release the racing open; the single retry acquires the latch, closes
+      // the newly opened DB handle, and executes body once.
+      openGate.complete();
+      await pendingOpen;
+      expect(await fenceFuture, 'ok-after-pending-open-retry');
+      expect(bodyCalls, 1);
+      expect(latchAcquireCalls, 2);
+      expect(latchReleaseCalls, 2);
+      expect(latchHeld, isFalse);
+      expect(lockHeld, isFalse);
+      expect(fenceExchangeCalls, 1);
+      expect(diagLines, isEmpty);
+    });
   });
 }
 

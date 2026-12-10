@@ -823,7 +823,7 @@ final class SharedScopeReader {
       (auth!.row['last_completed_op_id'] != prep['operation_id'] ||
           auth.row['last_completed_descriptor'] != prep['descriptor'] ||
           auth.row['last_completed_generation'] != prep['auth_generation']) &&
-      !_preparationSupersededByCompletedOfficialScope(auth, prep)) {
+      !isPreparationSupersededByCompletedOfficialScope(auth, prep)) {
     return (
       kind: SharedScopeKind.pending,
       reason: 'identity_preparation_pending',
@@ -885,7 +885,7 @@ final class SharedScopeReader {
   );
 }
 
-bool _preparationSupersededByCompletedOfficialScope(
+bool isPreparationSupersededByCompletedOfficialScope(
   AuthAuthoritySnapshot auth,
   Map<String, Object?> prep,
 ) {

@@ -629,5 +629,130 @@ void main() {
       await seedSettled(lastCompletedOpId: null);
       expect(await read(), SharedUploadObligations.outstanding);
     });
+
+    test('B1 positive: login receipt superseded by completed officialScope is idle', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      await seedSettled(
+        phase: 'stable',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        lastCompletedOpId: officialOpId,
+        lastCompletedDescriptor: officialDesc,
+        prepOverride: {
+          'auth_generation': 1,
+          'operation_id': opId,
+          'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+        },
+      );
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('B1 negative (1): superseded receipt with prep auth_generation >= last_completed_generation stays outstanding', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      for (final prepGen in [2, 3]) {
+        await seedSettled(
+          phase: 'stable',
+          authGeneration: 2,
+          lastCompletedGeneration: 2,
+          lastCompletedOpId: officialOpId,
+          lastCompletedDescriptor: officialDesc,
+          prepOverride: {
+            'auth_generation': prepGen,
+            'operation_id': opId,
+            'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+          },
+        );
+        expect(
+          await read(),
+          SharedUploadObligations.outstanding,
+          reason: 'prep auth_generation=$prepGen must not be superseded by completed gen 2',
+        );
+      }
+    });
+
+    test('B1 negative (2): superseded receipt with mismatched prep login_instance stays outstanding', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const otherLoginTag = '99999999-9999-4999-8999-999999999999';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      await seedSettled(
+        phase: 'stable',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        lastCompletedOpId: officialOpId,
+        lastCompletedDescriptor: officialDesc,
+        prepOverride: {
+          'auth_generation': 1,
+          'operation_id': opId,
+          'descriptor':
+              AuthTransitionTarget.login(owner, otherLoginTag).descriptor,
+        },
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('B1 negative (3): superseded receipt rejects non-officialScope or non-64-hex scope in last_completed_descriptor', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final badCompletedDescriptors = <String, String>{
+        'login descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+        'logout descriptor': AuthTransitionTarget.logout().descriptor,
+        'non-hex scope': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'g' * 64,
+        }),
+        'short scope (63 chars)': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'a' * 63,
+        }),
+        'uppercase hex scope': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'A' * 64,
+        }),
+      };
+      for (final entry in badCompletedDescriptors.entries) {
+        await seedSettled(
+          phase: 'stable',
+          authGeneration: 2,
+          lastCompletedGeneration: 2,
+          lastCompletedOpId: officialOpId,
+          lastCompletedDescriptor: entry.value,
+          prepOverride: {
+            'auth_generation': 1,
+            'operation_id': opId,
+            'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+          },
+        );
+        expect(
+          await read(),
+          SharedUploadObligations.outstanding,
+          reason: 'last_completed_descriptor=${entry.key} must stay outstanding',
+        );
+      }
+    });
   });
 }

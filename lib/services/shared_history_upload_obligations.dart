@@ -7,6 +7,8 @@ import 'package:sqflite/sqflite.dart';
 
 import '../community/attestation/session_contract.dart';
 import '../community/auth/auth_commit_fence.dart';
+import '../community/auth/shared_scope_assessment.dart'
+    show isPreparationSupersededByCompletedOfficialScope;
 import '../community/capture/capture_retry_store.dart';
 import '../community/capture/raw_ingest.dart' show rawEventContentProjection;
 import '../community/client_notice.dart';
@@ -505,7 +507,8 @@ class _Snapshot {
   /// Matches the completed transition receipt written by
   /// `auth_session_transitions.dart:126-133` (`auth_transition.dart:787-790`)
   /// and verified in `legacy_reconfirmation_intake.dart:685-715` and
-  /// `shared_scope_assessment.dart:688-700,822-826`.
+  /// `shared_scope_assessment.dart:688-700,822-826`, including login receipts
+  /// superseded by a completed `officialScope` transition for the same login.
   static bool _isSettledPreparationReceipt(
     AuthAuthoritySnapshot? authority,
     List<Map<String, Object?>> prepRows,
@@ -521,17 +524,22 @@ class _Snapshot {
     if (prep['id'] != 1 || prep['producer_version'] != 1) return false;
     if (prep['db_incarnation'] != authority.dbUuid) return false;
     final lastGen = authority.row['last_completed_generation'];
-    if (lastGen is! int ||
-        lastGen < 1 ||
-        prep['auth_generation'] != lastGen ||
-        lastGen != authority.generation) {
+    if (lastGen is! int || lastGen < 1 || lastGen != authority.generation) {
       return false;
     }
+    final prepGen = prep['auth_generation'];
+    if (prepGen is! int || prepGen < 1) return false;
     final lastOp = authority.row['last_completed_op_id'];
-    if (!_text(lastOp) || prep['operation_id'] != lastOp) return false;
+    final prepOp = prep['operation_id'];
+    if (!_text(lastOp) || !_text(prepOp)) return false;
     final lastDesc = authority.row['last_completed_descriptor'];
-    if (!_text(lastDesc) || prep['descriptor'] != lastDesc) return false;
-    return true;
+    final prepDesc = prep['descriptor'];
+    if (!_text(lastDesc) || !_text(prepDesc)) return false;
+    if (prepGen == lastGen && prepOp == lastOp && prepDesc == lastDesc) {
+      return true;
+    }
+    return authority.phase == AuthPhase.stable &&
+        isPreparationSupersededByCompletedOfficialScope(authority, prep);
   }
 
   String _requiredText(Object? value) {
