@@ -97,6 +97,20 @@ Future<http.Response> sendViaEgress({
   /// actual-completion tracking). The returned Future is the timed view of it.
   void Function(Future<http.Response> actual)? onActual,
 }) {
+  final result = Completer<http.Response>();
+  Timer? timer;
+
+  void startTimeout() {
+    if (result.isCompleted || timer != null) return;
+    timer = Timer(timeout, () {
+      if (!result.isCompleted) {
+        result.completeError(
+          TimeoutException('Future not completed', timeout),
+        );
+      }
+    });
+  }
+
   final actual = (() async => http.Response.fromStream(
     await sendStreamedViaEgress(
       sink: sink,
@@ -108,9 +122,29 @@ Future<http.Response> sendViaEgress({
       current: current,
       windowCurrent: windowCurrent,
       clock: clock,
-      onSubmitted: onSubmitted,
+      // Start the response timeout only after pre-submit (cloud.admit,
+      // prepareAttempt, fenced submit) and onSubmitted observation finish.
+      // Early refusals/errors complete `actual` directly without waiting for
+      // `timeout`.
+      onSubmitted: () {
+        try {
+          onSubmitted?.call();
+        } finally {
+          startTimeout();
+        }
+      },
     ),
   ))();
   onActual?.call(actual);
-  return actual.timeout(timeout);
+  actual.then(
+    (response) {
+      timer?.cancel();
+      if (!result.isCompleted) result.complete(response);
+    },
+    onError: (Object error, StackTrace stackTrace) {
+      timer?.cancel();
+      if (!result.isCompleted) result.completeError(error, stackTrace);
+    },
+  );
+  return result.future;
 }

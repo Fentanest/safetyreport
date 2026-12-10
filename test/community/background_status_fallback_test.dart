@@ -518,6 +518,108 @@ void main() {
   });
 
   test(
+    'pre-submit cloud.admit delay exceeding timeout still logs status_submitted then status_timeout and preserves actual response',
+    () async {
+      final config = CommunityAuthConfig.validate(
+        url: 'https://example.supabase.co',
+        key: 'synthetic',
+      );
+      await const FlutterSecureStorage().write(
+        key: 'community_connection_v1',
+        value: jsonEncode({
+          'v': 1,
+          'connection_id': binding.context['connection_id'],
+          'connection_secret': 'fixture',
+          'dataset_key': binding.dataset,
+          'writer_epoch': binding.context['writer_epoch'],
+        }),
+      );
+      final inFlight = Completer<http.Response>();
+      final sent = Completer<void>();
+      final logs = <String>[];
+      final oldSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.sink = logs.add;
+      addTearDown(() => RuntimeDiagnostics.sink = oldSink);
+      Future<http.Response>? actual;
+      HeadlessObservation? observed;
+      var delayedAdmit = false;
+      final check = CloudAvailability.withWriteExecutor(
+        <T>(body) async {
+          if (!delayedAdmit) {
+            delayedAdmit = true;
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+          }
+          return store.transaction(body);
+        },
+        () => refreshGateHeadless(
+          store,
+          sharing: AllowedSharing(),
+          config: config,
+          prefs: prefs,
+          tokens: u.FakeTokens(),
+          observe: (value) => observed = value,
+          client: CommunityAccountClient(
+            supabaseUrl: config.supabaseUrl,
+            publishableKey: config.publishableKey,
+            timeout: const Duration(milliseconds: 50),
+            onActualRequest: (future) => actual = future,
+            client: MockClient((_) {
+              sent.complete();
+              return inFlight.future;
+            }),
+          ),
+        ),
+      );
+      try {
+        expect(await check, HeadlessGate.transient);
+        expect(
+          sent.isCompleted,
+          isTrue,
+          reason: 'HTTP submission must occur before response timeout starts',
+        );
+        expect(observed?.actualHttp, isTrue);
+        expect(observed?.httpStatus, isNull);
+        final submittedIndex = logs.indexWhere(
+          (line) =>
+              line.contains('"reason":"status_submitted","actual_http":true'),
+        );
+        final statusTimeoutIndex = logs.indexWhere(
+          (line) =>
+              line.contains('"reason":"status_timeout","actual_http":true'),
+        );
+        final timeoutIndex = logs.indexWhere(
+          (line) => line.contains('"reason":"timeout","actual_http":true'),
+        );
+        expect(submittedIndex, greaterThanOrEqualTo(0), reason: 'logs=$logs');
+        expect(
+          statusTimeoutIndex,
+          greaterThan(submittedIndex),
+          reason: 'logs=$logs',
+        );
+        expect(
+          timeoutIndex,
+          greaterThan(statusTimeoutIndex),
+          reason: 'logs=$logs',
+        );
+        expect(await store.activeContext(), binding.context);
+        expect(await hasPendingStatusVerification(store.db), isTrue);
+        expect(actual, isNotNull);
+        inFlight.complete(http.Response('{"ok":true}', 200));
+        final actualResponse = await actual!;
+        expect(actualResponse.statusCode, 200);
+        expect(actualResponse.body, '{"ok":true}');
+      } finally {
+        if (!inFlight.isCompleted) {
+          inFlight.complete(http.Response('{}', 200));
+        }
+        if (actual != null) {
+          await actual;
+        }
+      }
+    },
+  );
+
+  test(
     'twelve-hour access evidence cannot renew the one-hour ownership view',
     () async {
       final expired = (await OwnershipUploadGate.forStore(

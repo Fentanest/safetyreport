@@ -1157,4 +1157,232 @@ void main() {
       expect(body['account_control_revision'], '12');
     },
   );
+
+  test(
+    'sendViaEgress starts response timeout after pre-submit delay and onSubmitted (even if onSubmitted throws)',
+    () async {
+      final events = <String>[];
+      final inFlight = Completer<http.Response>();
+      var delayed = false;
+      Future<http.Response>? actual;
+      final sink = _OrderedTestSink(() {
+        events.add('sink_entered');
+        return inFlight.future;
+      });
+      final packet = FrozenPacket(
+        kind: EgressKind.readControl,
+        route: 'community-account/status',
+        body: const {'protocol': 1},
+        jsonEncoding: true,
+      );
+      final timed = sendViaEgress(
+        sink: sink,
+        origin: 'https://d.invalid',
+        publicKey: 'p',
+        packet: packet,
+        accessToken: 'synthetic',
+        timeout: const Duration(milliseconds: 50),
+        current: () async {
+          if (!delayed) {
+            delayed = true;
+            await Future<void>.delayed(const Duration(milliseconds: 120));
+            events.add('pre_submit_done');
+          }
+          return true;
+        },
+        onSubmitted: () => events.add('on_submitted'),
+        onActual: (future) => actual = future,
+      );
+      expect(
+        actual,
+        isNotNull,
+        reason: 'onActual must receive the untimed Future synchronously (D77)',
+      );
+      var timedOut = false;
+      try {
+        try {
+          await timed;
+        } on TimeoutException {
+          timedOut = true;
+          events.add('timeout_caught');
+        }
+        expect(timedOut, isTrue);
+        expect(
+          events,
+          ['pre_submit_done', 'sink_entered', 'on_submitted', 'timeout_caught'],
+        );
+        inFlight.complete(http.Response('{"late":"ok"}', 200));
+        final resolved = await actual!;
+        events.add('actual_resolved');
+        expect(resolved.statusCode, 200);
+        expect(resolved.body, '{"late":"ok"}');
+        expect(events, [
+          'pre_submit_done',
+          'sink_entered',
+          'on_submitted',
+          'timeout_caught',
+          'actual_resolved',
+        ]);
+      } finally {
+        if (!inFlight.isCompleted) {
+          inFlight.complete(http.Response('{}', 200));
+        }
+        await actual;
+      }
+
+      // onSubmitted throwing must still start the response timeout (try/finally).
+      final unhandled = <Object>[];
+      final inFlight2 = Completer<http.Response>();
+      Future<http.Response>? actual2;
+      var throwingSubmittedCalls = 0;
+      await runZonedGuarded(
+        () async {
+          final sink2 = _OrderedTestSink(() => inFlight2.future);
+          final timed2 = sendViaEgress(
+            sink: sink2,
+            origin: 'https://d.invalid',
+            publicKey: 'p',
+            packet: packet,
+            accessToken: 'synthetic',
+            timeout: const Duration(milliseconds: 50),
+            onSubmitted: () {
+              throwingSubmittedCalls++;
+              throw StateError('observer failure');
+            },
+            onActual: (future) => actual2 = future,
+          );
+          expect(actual2, isNotNull);
+          await expectLater(timed2, throwsA(isA<TimeoutException>()));
+          expect(throwingSubmittedCalls, 1);
+          inFlight2.complete(http.Response('{"after_throw":true}', 200));
+          final resolved2 = await actual2!;
+          expect(resolved2.statusCode, 200);
+          expect(resolved2.body, '{"after_throw":true}');
+          await Future<void>.delayed(const Duration(milliseconds: 10));
+        },
+        (error, _) => unhandled.add(error),
+      );
+      expect(unhandled, isEmpty);
+    },
+  );
+
+  test(
+    'sendViaEgress returns early cloud.admit refusal and propagates pre-submit error without waiting for timeout or leaking unhandled errors',
+    () async {
+      final unhandled = <Object>[];
+      await runZonedGuarded(
+        () async {
+          final now = DateTime.utc(2026, 11, 5, 12);
+          final cloud = CloudAvailability(
+            store,
+            'https://d.invalid',
+            now: () => now,
+          );
+          CloudAvailability.shared = cloud;
+          addTearDown(() => CloudAvailability.shared = null);
+          await cloud.failed(statusCode: 503);
+
+          var raw = 0;
+          var submitted = 0;
+          final sink = MockClient((_) async {
+            raw++;
+            return http.Response('{}', 200);
+          });
+          final packet = FrozenPacket(
+            kind: EgressKind.readControl,
+            route: 'community-account/status',
+            body: const {'protocol': 1},
+            jsonEncoding: true,
+          );
+
+          // 1) cloud.admit refusal returns immediately without waiting for timeout.
+          Future<http.Response>? actualRefusal;
+          final sw1 = Stopwatch()..start();
+          final refused = await sendViaEgress(
+            sink: sink,
+            origin: 'https://d.invalid',
+            publicKey: 'p',
+            packet: packet,
+            accessToken: 'synthetic',
+            timeout: const Duration(seconds: 30),
+            onSubmitted: () => submitted++,
+            onActual: (future) => actualRefusal = future,
+          );
+          sw1.stop();
+          expect(actualRefusal, isNotNull);
+          expect(refused.statusCode, 503);
+          expect((await actualRefusal!).statusCode, 503);
+          expect(raw, 0);
+          expect(submitted, 0);
+          expect(sw1.elapsed, lessThan(const Duration(seconds: 5)));
+
+          // 2) current() == false propagates immediately without waiting for timeout
+          //    and without leaving an unhandled async error on actual.
+          CloudAvailability.shared = null;
+          Future<http.Response>? actualRejected;
+          final sw2 = Stopwatch()..start();
+          await expectLater(
+            sendViaEgress(
+              sink: sink,
+              origin: 'https://d.invalid',
+              publicKey: 'p',
+              packet: packet,
+              accessToken: 'synthetic',
+              timeout: const Duration(seconds: 30),
+              current: () async => false,
+              onSubmitted: () => submitted++,
+              onActual: (future) => actualRejected = future,
+            ),
+            throwsA(
+              isA<V3Failure>().having((e) => e.code, 'code', 'context_mismatch'),
+            ),
+          );
+          sw2.stop();
+          expect(actualRejected, isNotNull);
+          expect(raw, 0);
+          expect(submitted, 0);
+          expect(sw2.elapsed, lessThan(const Duration(seconds: 5)));
+
+          // 3) Late actual error after response timeout must not leak unhandled errors.
+          final lateError = Completer<http.Response>();
+          final sink3 = _OrderedTestSink(() => lateError.future);
+          await expectLater(
+            sendViaEgress(
+              sink: sink3,
+              origin: 'https://d.invalid',
+              publicKey: 'p',
+              packet: packet,
+              accessToken: 'synthetic',
+              timeout: const Duration(milliseconds: 30),
+              onSubmitted: () => submitted++,
+            ),
+            throwsA(isA<TimeoutException>()),
+          );
+          expect(submitted, 1);
+          lateError.completeError(http.ClientException('late failure'));
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        },
+        (error, _) => unhandled.add(error),
+      );
+      expect(unhandled, isEmpty);
+    },
+  );
+}
+
+class _OrderedTestSink extends http.BaseClient {
+  _OrderedTestSink(this._onSend);
+  final Future<http.Response> Function() _onSend;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) {
+    final future = _onSend();
+    return future.then(
+      (response) => http.StreamedResponse(
+        Stream.value(response.bodyBytes),
+        response.statusCode,
+        headers: response.headers,
+        request: request,
+      ),
+    );
+  }
 }

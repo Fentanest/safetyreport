@@ -1,3 +1,9 @@
+## 2026-12-10 — `sendViaEgress` 응답 타임아웃을 실제 HTTP 제출·`onSubmitted` 완료 뒤부터 시작하도록 수리
+
+- 원인: `lib/community/ownership/egress_http.dart`의 `sendViaEgress`가 `sendStreamedViaEgress` 시작 시점(`t=0`)에 `actual.timeout(timeout)`을 바로 걸어, 제출 전 단계(`cloud.admit`·`prepareAttempt`·`submit`)가 `timeout`보다 오래 걸리면 `onSubmitted` 호출 전에 `TimeoutException`이 먼저 나 `status_timeout` 진단이 누락되고 타임아웃 뒤에 늦은 HTTP 제출·`onSubmitted`가 이어지는 경합이 생겼다.
+- 수리: `sendViaEgress`가 `onActual`에는 기존처럼 untimed `actual` Future를 동기 전달하면서, 응답 타임아웃 타이머는 `onSubmitted` 실행(`try`/`finally`)이 끝난 뒤부터 시작하도록 바꿨다. `cloud.admit` 쿨다운 거절이나 `prepareAttempt`/`submit` 예외 같은 제출 전 조기 완료·실패는 타임아웃을 기다리지 않고 즉시 반환·전파하며, `actual` 완료·오류 리스너로 타임아웃 뒤 늦은 오류에도 처리되지 않은 비동기 오류가 남지 않게 했다. `OwnershipEgress.commitNow` 계약은 건드리지 않았다.
+- 시험: `test/community/background_status_fallback_test.dart`의 기존 `200ms` 타임아웃 시험을 그대로 두고 `cloud.admit` 120ms 지연·50ms 타임아웃에서 `status_submitted`→`status_timeout(actual_http: true)`→`timeout` 순서와 `onActual` 실제 응답 보존을 검증하는 회귀 시험을 추가했다. `test/community/ownership/hold_recovery_test.dart`에 `current` 지연 뒤 `onSubmitted`→타임아웃 순서(`onSubmitted` 예외 포함)와 `cloud.admit` 거절·`current() == false` 무지연·미처리 오류 0건 대조 시험을 추가했고, 수리 전 코드에서 두 핵심 회귀 시험이 실패함을 확인했다.
+
 ## 2026-12-10 — 안전신문고 계정 변경 시 공용 폴더 백업 생성·저장소 권한 요구 제거(D633)
 
 - 원인: `lib/services/official_account_change.dart`가 안전신문고 계정 변경 때 앱 전용 중단·재개 사본(`AccountRecoveryFiles`)을 만든 뒤에도 사용자 폴더(`Documents/mysafetyreport`, 실패 시 `Download/mysafetyreport`)에 DB 백업을 추가 발행(`AccountRecoveryFiles.publicationCopy` + `PublicFileStorage.publish`)하고, Android 9 이하 구경로(`/storage/...`)에 대해 저장소 권한(`backup_permission`)을 요구했다.
