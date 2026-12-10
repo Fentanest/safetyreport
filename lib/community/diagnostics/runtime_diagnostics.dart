@@ -288,6 +288,34 @@ enum ReconfirmationAccessMismatch {
   final String code;
 }
 
+/// Which closed condition inside the maintenance queue judgement refused the
+/// approval. It is only a diagnosis: the judgement itself stays in
+/// `post_bind_reapproval.dart` and no row values, ids or counts enter a record.
+enum ReconfirmationQueueReason {
+  /// The fence or live context lacked a required tuple field.
+  contextInvalid('queue_context_invalid'),
+
+  /// An outbox row has no source journal to attribute it to.
+  orphan('queue_orphan'),
+
+  /// A row the current writer can still send (live state, clear block) belongs
+  /// to another writer tuple (P1).
+  sendableForeign('queue_sendable_foreign'),
+
+  /// An unsent outbox row is not explained by this installation's lineage (P2).
+  outboxUnattributed('queue_outbox_unattributed'),
+
+  /// An outbox row names a local dataset that is not in `dataset_history`.
+  retiredUnknown('queue_retired_unknown'),
+
+  /// A pending v3 queue item is outside the scopes and witnesses the judgement
+  /// can explain.
+  v3Unexplained('queue_v3_unexplained');
+
+  const ReconfirmationQueueReason(this.code);
+  final String code;
+}
+
 enum RuntimeDiagStage {
   start,
   tBegin,
@@ -507,17 +535,22 @@ class RuntimeDiagnostics {
   static final _reconfirmationPhases = {
     for (final phase in ReconfirmationStage.values) phase.name,
   };
+  static final _reconfirmationQueueReasons = {
+    for (final reason in ReconfirmationQueueReason.values) reason.code,
+  };
 
   static void reconfirmation(
     ReconfirmationStage phase,
     ReconfirmationReason reason, {
     ReconfirmationAccessMismatch? accessMismatch,
+    ReconfirmationQueueReason? queueReason,
   }) => emit(
     RuntimeDiagEvent.reconfirmation,
     RuntimeDiagStage.result,
     phase: phase.name,
     code: reason.code,
     reconfirmationAccessMismatch: accessMismatch,
+    reconfirmationQueueReason: queueReason,
   );
   static bool enabled = true;
 
@@ -1811,6 +1844,7 @@ class RuntimeDiagnostics {
     String? originalCode,
     String? causeCode,
     ReconfirmationAccessMismatch? reconfirmationAccessMismatch,
+    ReconfirmationQueueReason? reconfirmationQueueReason,
     String? manifestLeaseStage,
     int? manifestPagesRead,
     UploadJoin? join,
@@ -1899,6 +1933,16 @@ class RuntimeDiagnostics {
           code == ReconfirmationReason.maintenanceMismatch.code &&
           reconfirmationAccessMismatch != null) {
         record['reason'] = reconfirmationAccessMismatch.code;
+        if (reconfirmationAccessMismatch ==
+                ReconfirmationAccessMismatch.outboxScope &&
+            reconfirmationQueueReason != null) {
+          record['queue'] =
+              _reconfirmationQueueReasons.contains(
+                reconfirmationQueueReason.code,
+              )
+              ? reconfirmationQueueReason.code
+              : 'other';
+        }
       }
       void value(String key, String? text, Set<String> allowed) {
         if (text == null) return;

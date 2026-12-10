@@ -35,6 +35,7 @@ import '../../services/work_log.dart';
 import '../cloud_availability.dart';
 import '../client_notice.dart';
 import '../capture/raw_ingest.dart';
+import 'sendable_queue.dart';
 // 커뮤니티 업로더 — 공통 업로드 제어 UC-1(contracts/upload-control, PC `services/community_uploader.py` 와 같은 규칙·같은 순서).
 //
 // requestCommunityUpload(trigger) 하나가 realtime/manual/midnight/recovery/rebuild/reshare 를 모두 처리한다.
@@ -145,17 +146,7 @@ const Set<String> _rerunTriggers = {
 };
 const Set<String> _enqueueTriggers = {'manual', 'midnight', 'recovery'};
 
-/// UC-1 영수증(UUID) 형식의 SQLite GLOB — upload_policy 의 UUID 규칙과 같다(PC `RECEIPT_GLOB`).
-final String receiptGlob = [
-  8,
-  4,
-  4,
-  4,
-  12,
-].map((n) => '[0-9a-f]' * n).join('-');
-const String _ctxFilter =
-    ' AND j.project_namespace IS ? AND j.contributor_fingerprint IS ? AND j.connection_id IS ?'
-    " AND j.consent_grant_id IS ? AND (j.blocked_reason IS NULL OR j.blocked_reason='')";
+const String _ctxFilter = legacyUploadScopeFilter;
 
 /// 실행 결과. [result] 는 UC-1 결과 코드(sent·partial·no_pending·not_due·cooldown·busy_other_run·needs_auth·
 /// needs_consent·blocked_gate·writer_superseded·ownership_blocked·failed·more_pending).
@@ -324,32 +315,6 @@ class _Sent {
   final bool notSent;
 }
 
-/// 2026-09-28: status_correction 발급 중단 — 구버전이 적어 둔 미전송 잔여 행을 보내지 않고
-/// blocked 로 보존한다(PC `block_superseded_corrections` 와 같은 규칙).
-///
-/// 대상: outbox 대기(pending/retry_wait/auth_required) 중 journal event_type='status_correction' 인 행 +
-/// outbox 에 없고 미ACK 인 같은 event_type journal 행(journal blocked_reason 표시로 enqueue 제외).
-/// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
-/// `IN (?, ?, ...)` 자리표시자 묶음. 비어 있으면 ''를 돌려줘 호출 SQL이
-/// 봉인 없음 때와 바이트 단위로 같게 한다.
-String _inPlaceholders(Iterable<Object?> values) =>
-    values.isEmpty ? '' : '(${values.map((_) => '?').join(',')})';
-
-/// Sticky-v3 sealed scopes for legacy-SQL exclusion (P2-A).
-///
-/// [fpDatasets] maps an account fingerprint to its sealed datasets (activation
-/// values record the fingerprint present at seal time). [legacyDatasets] are
-/// datasets sealed before the fingerprint was recorded — matched dataset-wide.
-class SealedScopes {
-  const SealedScopes({
-    this.legacyDatasets = const {},
-    this.fpDatasets = const {},
-  });
-  final Set<String> legacyDatasets;
-  final Map<String, Set<String>> fpDatasets;
-  bool get isEmpty => legacyDatasets.isEmpty && fpDatasets.isEmpty;
-}
-
 /// 대상: outbox 대기(pending/retry_wait/auth_required) 중 journal event_type='status_correction' 인 행 +
 /// outbox 에 없고 미ACK 인 같은 event_type journal 행(journal blocked_reason 표시로 enqueue 제외).
 /// 이미 전송돼 ACK 를 받은 행(역사 기록)은 건드리지 않는다. 반환=새로 차단한 outbox 행 수.
@@ -361,12 +326,12 @@ Future<int> blockSupersededCorrections(
     {CommunityStore? store, SealedScopes exclude = const SealedScopes()}) async {
   final s = store ?? await CommunityStore.open();
   final journalArgs = <Object?>[];
-  final journalCond = _sealedCondition(exclude, journalArgs,
+  final journalCond = sealedScopeCondition(exclude, journalArgs,
       datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
   final sealedJournal =
       journalCond.isEmpty ? '' : ' AND NOT ($journalCond)';
   final outboxArgs = <Object?>[];
-  final outboxCond = _sealedCondition(exclude, outboxArgs,
+  final outboxCond = sealedScopeCondition(exclude, outboxArgs,
       datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
   final sealedOutbox = outboxCond.isEmpty
       ? ''
@@ -393,35 +358,6 @@ Future<int> blockSupersededCorrections(
       outboxArgs,
     );
   });
-}
-
-/// Sealed-scope match for one journal row: true when the row's own
-/// (fingerprint, dataset) was sealed, or its dataset carries a legacy seal.
-/// [datasetCol]/[fpCol] are the column references (with or without alias).
-/// Appended args go to [args]. Empty when nothing is sealed.
-///
-/// NULL safety (P2-A): the match is always true/false, never NULL. A NULL
-/// dataset cannot be attributed to any sealed scope, so the row stays a
-/// legacy candidate instead of vanishing from every legacy query
-/// (`NOT (NULL)` would filter it out of nextDueAt/selection/cleanup and
-/// park it forever). Same NULL policy for journal-direct and outbox-subquery
-/// conditions.
-String _sealedCondition(SealedScopes sealed, List<Object?> args,
-    {required String datasetCol, required String fpCol}) {
-  final parts = <String>[];
-  if (sealed.legacyDatasets.isNotEmpty) {
-    parts.add('$datasetCol IN ${_inPlaceholders(sealed.legacyDatasets)}');
-    args.addAll(sealed.legacyDatasets);
-  }
-  sealed.fpDatasets.forEach((fp, datasets) {
-    if (datasets.isEmpty) return;
-    parts.add('($fpCol IS ?'
-        ' AND $datasetCol IN ${_inPlaceholders(datasets)})');
-    args.add(fp);
-    args.addAll(datasets);
-  });
-  if (parts.isEmpty) return '';
-  return '($datasetCol IS NOT NULL AND (${parts.join(' OR ')}))';
 }
 
 /// One `upload` admission ticket for a single uploader run (issue 100).
@@ -538,63 +474,6 @@ class CommunityUploader {
             }));
       }
     } catch (_) {}
-  }
-
-  /// Sticky-v3 sealed scopes (P2-A): (account fingerprint, dataset) pairs,
-  /// plus legacy dataset-wide seals whose activation value predates the
-  /// recorded fingerprint. A legacy row is sealed when its OWN original scope
-  /// matches — the seal is never re-derived from the current session, so an
-  /// owner switch cannot unseal the previous owner's outbox.
-  Future<SealedScopes> _sealedScopes(CommunityStore store) async {
-    try {
-      final rows = await store.db.rawQuery(
-        "SELECT key, value FROM meta WHERE substr(key,1,14)='v3_activation:'",
-      );
-      final legacy = <String>{};
-      final fp = <String, Set<String>>{};
-      for (final row in rows) {
-        final key = row['key'] as String? ?? '';
-        final slash = key.indexOf('/', 'v3_activation:'.length);
-        if (slash < 0) continue;
-        final ds = key.substring(slash + 1);
-        if (ds.isEmpty) continue;
-        String? rowFp;
-        try {
-          final parsed = jsonDecode(row['value'] as String) as Map;
-          final f = parsed['contributor_fingerprint'];
-          if (f is String && f.isNotEmpty) rowFp = f;
-        } catch (_) {}
-        if (rowFp == null) {
-          legacy.add(ds);
-        } else {
-          (fp[rowFp] ??= {}).add(ds);
-        }
-      }
-      return SealedScopes(legacyDatasets: legacy, fpDatasets: fp);
-    } catch (_) {
-      return const SealedScopes();
-    }
-  }
-
-  /// journal 조인 SELECT용 봉인 제외 조각(별칭 [alias]). 비어 있으면 ''라서
-  /// 봉인 없음 때 SQL이 바이트 단위로 같다. 인자는 [args]에 덧붙인다.
-  /// NULL fingerprint/dataset 행은 귀속을 알 수 없어 제외하지 않는다.
-  String _sealedExclusion(
-      SealedScopes sealed, List<Object?> args, String alias) {
-    final cond = _sealedCondition(sealed, args,
-        datasetCol: '$alias.dataset_key',
-        fpCol: '$alias.contributor_fingerprint');
-    if (cond.isEmpty) return '';
-    return ' AND NOT ($cond)';
-  }
-
-  /// outbox 단독 UPDATE용 봉인 제외 조각. 인자는 [args]에 덧붙인다.
-  String _sealedOutboxExclusion(SealedScopes sealed, List<Object?> args) {
-    final cond = _sealedCondition(sealed, args,
-        datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
-    if (cond.isEmpty) return '';
-    return ' AND event_id NOT IN (SELECT event_id FROM source_journal'
-        ' WHERE $cond)';
   }
 
   /// A1-2 v3 lane routing with sticky activation (D23) and staging default
@@ -1328,16 +1207,18 @@ class CommunityUploader {
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
     // P2-A: 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
-    final sealed = await _sealedScopes(store);
+    final sealed = await readSealedScopes(store.db);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
     final rows = await store.db.rawQuery(
       "SELECT MIN(COALESCE(o.next_retry_at, '')) AS due FROM source_journal j JOIN outbox o ON o.event_id=j.event_id"
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
-      " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ('pending','retry_wait','in_flight','auth_required')"
-      '${_ctxFilter.replaceAll('j.', 'j2.')}${_sealedExclusion(sealed, sealedInner, 'j2')} GROUP BY j2.source_report_id) f'
+      ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
+      '${legacyUploadStatesIn(legacyUploadLiveStates)}'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}${sealedJournalExclusion(sealed, sealedInner, 'j2')} GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
-      " WHERE o.state IN ('pending','retry_wait','auth_required')$_ctxFilter${_sealedExclusion(sealed, sealedOuter, 'j')}",
+      ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}$_ctxFilter'
+      '${sealedJournalExclusion(sealed, sealedOuter, 'j')}',
       [..._ctxArgs(ctx), ...sealedInner, ..._ctxArgs(ctx), ...sealedOuter],
     );
     final value = rows.isEmpty ? null : rows.first['due'] as String?;
@@ -2168,10 +2049,10 @@ ORDER BY rl.source_report_id
     try {
       // P2-A: 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
       // 선택에서 제외한다. 새 dataset은 미활성으로 시작해도 봉인 행은 그대로다.
-      final sealed = await _sealedScopes(store);
+      final sealed = await readSealedScopes(store.db);
 
       final sealedArgs = <Object?>[];
-      final sealedOutbox = _sealedOutboxExclusion(sealed, sealedArgs);
+      final sealedOutbox = sealedOutboxExclusion(sealed, sealedArgs);
       final now = isoUtc(_now());
       // 죽은 실행이 남긴 in_flight(만료·빈 lease)만 되돌린다 — attempt 는 그대로
       await store.db.rawUpdate(
@@ -2982,21 +2863,21 @@ ORDER BY rl.source_report_id
     final at = isoUtc(_now());
     final sealedJArgs = <Object?>[];
     // journal 직접 조건과 서브쿼리 안 journal 조건에 같은 조각을 쓴다.
-    final sealedJ = _sealedExclusion(sealed, sealedJArgs, 'j');
+    final sealedJ = sealedJournalExclusion(sealed, sealedJArgs, 'j');
     final sealedPlainArgs = <Object?>[];
-    final sealedPlainCond = _sealedCondition(sealed, sealedPlainArgs,
+    final sealedPlainCond = sealedScopeCondition(sealed, sealedPlainArgs,
         datasetCol: 'dataset_key', fpCol: 'contributor_fingerprint');
     final sealedPlain =
         sealedPlainCond.isEmpty ? '' : ' AND NOT ($sealedPlainCond)';
     final sealedOutboxArgs = <Object?>[];
-    final sealedOutbox = _sealedOutboxExclusion(sealed, sealedOutboxArgs);
+    final sealedOutbox = sealedOutboxExclusion(sealed, sealedOutboxArgs);
     await store.transaction((tx) async {
       // 예전 코드가 durable 확인 없이 완료로 적은 행(영수증 없음·형식 틀림)은 같은 event_id 로 다시 확인받는다(UC-1 — 중앙은
       // duplicate 로 영수증을 돌려준다). 현재 연결·동의의 것만(PC 와 같음).
       // UC-1 과 같은 UUID 판정(소문자 16진 8-4-4-4-12, 길이만 보지 않는다)을 SQL GLOB 한 문장으로 — 이력을 메모리로 읽지 않는다
       await tx.rawUpdate(
         'UPDATE source_journal SET ack_status=NULL, receipt_id=NULL, acked_at=NULL, projection_status=NULL'
-        " WHERE ack_status IN ('accepted','duplicate','no_change','stale_ignored','quarantined')"
+        " WHERE ack_status IN $legacyReceiptRepairAckStatesSql"
         ' AND (receipt_id IS NULL OR receipt_id NOT GLOB ?)'
         ' AND contributor_fingerprint IS ? AND connection_id IS ? AND consent_grant_id IS ?'
         '$sealedPlain',
@@ -3020,22 +2901,7 @@ ORDER BY rl.source_report_id
       // A later recovery run must not resurrect that evidence, even when the
       // current connection happens to equal the retired event's connection.
       final rows = await tx.rawQuery(
-        '''
-SELECT j.event_id AS event_id FROM source_journal j
-LEFT JOIN outbox o ON o.event_id = j.event_id
-WHERE o.event_id IS NULL AND j.ack_status IS NULL AND j.blocked_reason IS NULL
-AND j.project_namespace = ? AND j.contributor_fingerprint = ?
-AND j.connection_id = ? AND j.consent_grant_id = ?$sealedJ
-AND NOT EXISTS (
-  SELECT 1 FROM source_journal replacement
-  WHERE replacement.local_dataset_id=j.local_dataset_id
-    AND replacement.source_report_id=j.source_report_id
-    AND replacement.event_type='reshare' AND replacement.source_revision>j.source_revision
-    AND replacement.project_namespace=j.project_namespace AND replacement.dataset_key IS j.dataset_key
-    AND replacement.contributor_fingerprint IS j.contributor_fingerprint
-    AND replacement.consent_grant_id IS j.consent_grant_id
-)
-''',
+        legacyReenqueueableQuery(sealedJ),
         [
           namespace,
           context['contributor_fingerprint'],
@@ -3106,16 +2972,18 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
         : " AND COALESCE(o2.last_error_code,'')<>'v2_unavailable'";
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
-    final sealedOuterSql = _sealedExclusion(sealed, sealedOuter, 'j');
-    final sealedInnerSql = _sealedExclusion(sealed, sealedInner, 'j2');
+    final sealedOuterSql = sealedJournalExclusion(sealed, sealedOuter, 'j');
+    final sealedInnerSql = sealedJournalExclusion(sealed, sealedInner, 'j2');
     final rows = await store.db.rawQuery(
       'SELECT o.event_id, o.attempt_count, o.state, o.enqueued_trigger, j.source_report_id, j.source_revision, j.event_type, j.captured_at,'
       ' j.payload_sha256, j.eligible, j.writer_epoch, j.report_number FROM source_journal j JOIN outbox o ON o.event_id=j.event_id'
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
-      " JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN ('pending','retry_wait','in_flight','auth_required')$skipParked"
+      ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
+      '${legacyUploadStatesIn(legacyUploadLiveStates)}$skipParked'
       '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
-      " WHERE o.state IN ('pending','retry_wait','auth_required') AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)"
+      ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}'
+      ' AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)'
       '$_ctxFilter$sealedOuterSql ORDER BY j.source_revision ASC LIMIT ?',
       [
         ..._ctxArgs(ctx),
@@ -3140,10 +3008,11 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     SealedScopes sealed = const SealedScopes(),
   ]) async {
     final sealedArgs = <Object?>[];
-    final sealedSql = _sealedExclusion(sealed, sealedArgs, 'j');
+    final sealedSql = sealedJournalExclusion(sealed, sealedArgs, 'j');
     final rows = await store.db.rawQuery(
       'SELECT COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
-      " WHERE o.state IN ('pending','retry_wait','in_flight','auth_required')$_ctxFilter$sealedSql",
+      ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$_ctxFilter'
+      '$sealedSql',
       [..._ctxArgs(ctx), ...sealedArgs],
     );
     return (rows.first['n'] as int?) ?? 0;

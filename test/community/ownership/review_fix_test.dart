@@ -12,6 +12,7 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -62,6 +63,17 @@ void main() {
     await CommunityStore.closeForTest(store.path);
     await dir.delete(recursive: true);
   });
+  final reuploadScope = ShareUploadScope(
+    projectNamespace: 'test-ns',
+    ownerId: '33333333-3333-4333-8333-333333333333',
+    datasetKey: 'a' * 64,
+    localDatasetId: 'local-1',
+    consentGrantId: 'grant-1',
+  );
+  const reuploadContext = <String, Object?>{
+    'connection_id': 'conn-1',
+    'writer_epoch': 1,
+  };
   OwnershipSnapshot snapshot({
     String control = '9',
     bool excluded = true,
@@ -242,7 +254,14 @@ void main() {
       final q = V3SourceQueue(store.db, 'scope', current: (_) async => true);
       await q.initialize();
       expect(
-        await requeueOwnershipReuploads(gate: gate, queue: q, db: store.db),
+        await requeueOwnershipReuploads(
+          gate: gate,
+          queue: q,
+          db: store.db,
+          scope: reuploadScope,
+          fingerprint: 'fp-1',
+          context: reuploadContext,
+        ),
         1,
       );
       final d = await drain(q);
@@ -324,7 +343,14 @@ void main() {
       // Exact DB argument passed in V3AppRuntime.upload; its V3StoredSource
       // correctly reads LocalDbService.db instead, so these DBs are separate.
       expect(
-        await requeueOwnershipReuploads(gate: gate, queue: q, db: personal),
+        await requeueOwnershipReuploads(
+          gate: gate,
+          queue: q,
+          db: personal,
+          scope: reuploadScope,
+          fingerprint: 'fp-1',
+          context: reuploadContext,
+        ),
         1,
       );
       expect(

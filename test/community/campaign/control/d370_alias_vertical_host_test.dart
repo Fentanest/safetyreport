@@ -3464,10 +3464,11 @@ void main() {
             );
           }
 
-          Future<void> upload(int epoch) async {
+          Future<void> upload(int epoch, {String? report}) async {
             await d422.seedPersonalSource(
               store,
-              newReport: 'SPP-2611-${epoch.toString().padLeft(7, '0')}',
+              newReport:
+                  report ?? 'SPP-2611-${epoch.toString().padLeft(7, '0')}',
             );
             await d422.uploadRetainedSource(
               store,
@@ -3752,7 +3753,6 @@ void main() {
             if (repeatedRecovery) {
               // Reproduce publication of an account-only result on an active
               // writer, as in the existing 2.7.1 maintenance fixture.
-              final identity = prefs.getString(processingIdentityKey)!;
               final binding = (await AccessBinding.current(
                 store, prefs, auth: d422.auth, namespace: d422.namespace,
                 dbOwner: () => owner.readReconfirmationMember(personalPath),
@@ -3763,24 +3763,29 @@ void main() {
                 current: () async => true, uploadVerified: false,
               ), isTrue);
               expect(await hasReconfirmedAccess(store, approval.record), isFalse);
-              try {
-                expect(await readMaintenance(), isNull);
-                await store.db.update('outbox', {'state': 'dead_letter'},
-                  where: "event_id IN (?, ?, ?, ?) AND state='pending'",
-                  whereArgs: retainedEvents);
-                await store.db.update('v3_source_queue', {'delivery': 'superseded'},
-                  where: 'item_id IN (?, ?)',
-                  whereArgs: [originalCapture!.item, intermediate.item]);
-                expect((await readMaintenance())?.kind,
-                  PostBindReapprovalKind.maintenance);
-              } finally {
-                await store.db.update('outbox', {'state': 'pending'},
-                  where: 'event_id IN (?, ?, ?, ?)', whereArgs: retainedEvents);
-                await store.db.update('v3_source_queue', {'delivery': 'pending'},
-                  where: 'item_id IN (?, ?)',
-                  whereArgs: [originalCapture!.item, intermediate.item]);
-                await prefs.setString(processingIdentityKey, identity);
-              }
+              // 요구 변경: 사용자 결정 D614(U1, 설명 뒤 추천안). The judgement
+              // only reads; unsent earlier-writer rows stay and do not block.
+              expect(
+                (await readMaintenance())?.kind,
+                PostBindReapprovalKind.maintenance,
+                reason: 'retained earlier-writer rows no longer block',
+              );
+              // The same tamper matrix must still close plain maintenance.
+              await rejectTamperedQueue((reason) async {
+                expect(await readMaintenance(), isNull, reason: reason);
+              });
+              final candidate = (await confirmationFlow.candidate())!;
+              expect(candidate.isPostBindReapproval, isTrue);
+              expect(
+                (await confirmationFlow.confirm(
+                  candidate,
+                  current: () => true,
+                  chooseMethod: (_) async => null,
+                )).outcome,
+                ReconfirmationOutcome.saved,
+              );
+              await expectMaintenanceMatches();
+              await upload(8, report: 'SPP-2611-00000018');
               await enterLegacyCloudOutage();
               expect(await readMaintenance(), isNull);
               await rejectTamperedQueue((reason) async {

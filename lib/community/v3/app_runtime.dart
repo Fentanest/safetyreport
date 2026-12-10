@@ -510,8 +510,9 @@ class V3AppRuntime {
       current: current,
       token: ({String? rejected}) async {
         if (candidate == null) {
-          return (await auth.getAccessTokenResult(rejected: rejected))
-              .accessToken;
+          return (await auth.getAccessTokenResult(
+            rejected: rejected,
+          )).accessToken;
         }
         if (!await current()) return null;
         final token = auth.sharingCandidateToken(candidate);
@@ -1198,6 +1199,13 @@ class V3AppRuntime {
         blocked: control?.blocked == true,
       ),
     );
+    final shareScope = ShareUploadScope(
+      projectNamespace: projectNamespace(api.origin),
+      ownerId: identity.owner,
+      datasetKey: context['dataset_key'] as String,
+      localDatasetId: local,
+      consentGrantId: context['consent_grant_id'] as String,
+    );
     final rules = await ownershipGate.localRules();
     if (rules != null) {
       // reports live in the personal DB that V3StoredSource reads, not in
@@ -1206,15 +1214,11 @@ class V3AppRuntime {
         gate: ownershipGate,
         queue: queue,
         db: source.db,
+        scope: shareScope,
+        fingerprint: context['contributor_fingerprint'] as String,
+        context: context,
       );
     }
-    final shareScope = ShareUploadScope(
-      projectNamespace: projectNamespace(api.origin),
-      ownerId: identity.owner,
-      datasetKey: context['dataset_key'] as String,
-      localDatasetId: local,
-      consentGrantId: context['consent_grant_id'] as String,
-    );
     final bridge = NormalCaptureBridge(
       queue: queue,
       source: source,
@@ -1449,6 +1453,9 @@ Future<int> requeueOwnershipReuploads({
   required OwnershipUploadGate gate,
   required V3SourceQueue queue,
   required DatabaseExecutor db,
+  required ShareUploadScope scope,
+  required String fingerprint,
+  required Map<String, Object?> context,
 }) async {
   final owed = await gate.pendingReuploads();
   if (owed.isEmpty) return 0;
@@ -1469,6 +1476,16 @@ Future<int> requeueOwnershipReuploads({
       entry.value,
       'reupload:${r.id}:${r.revision}',
       (tx) => gate.markReuploadQueued(tx, r),
+      attribution: {
+        'project_namespace': scope.projectNamespace,
+        'owner': scope.ownerId,
+        'contributor_fingerprint': fingerprint,
+        'local_dataset_id': scope.localDatasetId,
+        'dataset_key': scope.datasetKey,
+        'consent_grant_id': scope.consentGrantId,
+        'connection_id': context['connection_id'],
+        'writer_epoch': context['writer_epoch'],
+      },
     );
     if (inserted) queued++;
   }

@@ -1345,3 +1345,20 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 - 안전신문고 계정 변경 전 서버 조회에서 공유 세션이 폐기되면, 게이트가 접근 차단과 동의 이력 기록을 끝낸 뒤 인증 오류를 반환한다. 그다음 계정 변경이 개인 DB와 안정된 공유 범위를 다시 읽고, 남은 원격 의무를 보존한다.
 - 카카오 로그인과 서버 요청 사이에는 파일 교환 잠금을 반환한다. 로컬 증거를 읽을 때 세션 쓰기 잠금을 잡아 같은 세션의 토큰 갱신이 끝난 값을 읽는다. 새 승인 전 개인 동기화와 계정 변경이 공용으로 쓰는 개인 쓰기 리스가 살아 있으면 잠금을 반환한다. 카카오 로그인 전후의 읽기는 2.5초 예산 안에서 증거 전체를 다시 읽고, 저장 시점에도 리스가 살아 있으면 승인을 보류한다. 사용자 확인과 상태 조회에는 같은 토큰을 보내고, 승인 저장까지 원래 토큰의 만료 시각과 현재 세션의 소유자·회원·발급처·세션 ID·연결 시각·로그인 표식을 대조한다.
 - 일반 상태 확인과 원본 보충은 시작할 때 공유 DB의 명시적 거절, 거절 개정 번호, 공식 계정 변경 기록과 재확인 승인을 읽는다. 미해결 공유 범위가 있으면 포그라운드의 일반 게이트도 연결을 활성화할 수 없다. 재확인을 마친 기기는 남아 있는 변경 기록을 원래 영수증, 현재 파일·권한·세션 및 수집 근거와 대조한 뒤 일반 공유를 재개한다.
+
+## 재확인 maintenance 대기열 판정 (2026-12-10, 이슈 176)
+
+정의: **maintenance 대기열 판정은 「이 승인으로 다시 켜지는 지금 writer의 전송 경로가 다른 주인(contributor_fingerprint)·네임스페이스·공식 계정(dataset_key)·동의(consent_grant_id)·연결·epoch의 행을 지금 또는 나중에 고르지 않고(P1), 남은 미전송 행이 모두 이 설치의 같은 주인·허용 계보로 귀속 설명된다(P2)」를 확인한다.** 판정은 SELECT만 하고 대기열 행을 바꾸지 않는다(`lib/community/reconfirmation/post_bind_reapproval.dart`).
+
+| 조건 | 보는 것 | 결과 |
+|---|---|---|
+| P1: 보낼 수 있는 행 | legacy L1 pickable·L2 426 되살림·L3 outbox 없는 미ACK 재등록(`lib/community/upload/sendable_queue.dart`) 중 지금 writer가 고를 수 있는 행 | 그 행이 지금 epoch·dataset이 아니면 거절 |
+| P2: outbox 귀속 | 현재 local: journal이 있고 ns·fp·dataset이 같으며 (connection, epoch, grant)가 현재·fence 원래·사이(현재/원래 grant) 계보 | 설명되면 통과, 아니면 거절 |
+| P2: 물러난 local outbox | `dataset_history`의 물러난 local이고 ns·fp가 같으며, epoch가 NULL 또는 정수 ≤ 지금이고 지금 연결이면 지금 epoch만 | 통과. 모르는 local·손상 epoch/연결은 거절 |
+| P2: v3 pending | scope가 현재·fence 원래·물러난 local의 현재/원래 context scope, 또는 capture_link·legacy handoff·`reupload_source` 기록으로 설명 | 설명되면 통과, 아니면 거절 |
+| 연결이 다름 | fence 원래 epoch | 지금 epoch보다 작아야 한다(모든 모드) |
+
+- capture_link는 링크의 state scope(`v3StateScope(owner, journal dataset, journal local)`), obligation scope(그 journal grant의 `normalObligationScope`), `queue_item_id`, journal의 ns·fp·dataset·local·grant가 모두 맞을 때만 근거다. 링크만 있으면 통과하지 않는다.
+- 이슈 179: 계정 변경(`applyPreviousOfficialAccountDeletionIn`·`rotateDataset`)으로 물러난 옛 dataset_key·local scope의 v3 pending도 위 세 기록(링크·handoff·reupload)이 있으면 통과하고, 없으면 거절한다.
+- `requeueForReupload`는 enqueue와 같은 트랜잭션에서 meta `reupload_source:<queue_scope>:<item_id>`(`source_id`·`initial_identity`·`resolved_identity`와 귀속 필드 8개: `project_namespace`·`owner`·`contributor_fingerprint`·`local_dataset_id`·`dataset_key`·`consent_grant_id`·`connection_id`·`writer_epoch`)를 남기고, `setIdentity`가 같은 트랜잭션에서 `resolved_identity`를 갱신한다. 기존 `reupload_done`은 requirement id·revision만 있어 scope·item_id를 특정하지 못한다.
+- **앞선 writer 행은 남고 판정을 막지 않는다.** 요구 변경: 사용자 결정 D614(U1) — 판정은 행을 바꾸지 않으므로, 보낼 수 없는 앞선 writer의 retained outbox·journal·v3 행이 남아 있어도 일반 maintenance를 통과시킨다. 변조·귀속 불명 행은 계속 거절하고, 승인·업로드 뒤에도 retained 행은 바이트 그대로다(d370 repeated takeover).
