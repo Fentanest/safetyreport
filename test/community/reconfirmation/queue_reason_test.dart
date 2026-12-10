@@ -76,6 +76,7 @@ void main() {
     String? fingerprint,
     String dataset = _dataset,
     String? ackStatus,
+    String? receiptId,
     String reportId = '',
   }) => store.db.insert('source_journal', {
     'event_id': eventId,
@@ -98,6 +99,7 @@ void main() {
     'consent_grant_id': grant ?? _grant,
     'blocked_reason': blockedReason,
     'ack_status': ackStatus,
+    'receipt_id': receiptId,
   });
 
   Future<void> outbox(
@@ -236,6 +238,52 @@ void main() {
       },
     );
 
+    test(
+      'an outbox-less bad-receipt ACK with an old epoch is refused',
+      () async {
+        await journal(
+          'badReceipt',
+          epoch: 4,
+          ackStatus: 'accepted',
+          receiptId: 'not-a-uuid',
+        );
+        await expectReject(
+          verdict(),
+          ReconfirmationQueueReason.sendableForeign,
+        );
+      },
+    );
+
+    test(
+      'an outbox-less NULL-receipt ACK with an old epoch is refused',
+      () async {
+        await journal('nullReceipt', epoch: 4, ackStatus: 'accepted');
+        await expectReject(
+          verdict(),
+          ReconfirmationQueueReason.sendableForeign,
+        );
+      },
+    );
+
+    test('an outbox-less valid-receipt ACK is not reenqueueable', () async {
+      await journal(
+        'goodReceipt',
+        epoch: 4,
+        ackStatus: 'accepted',
+        receiptId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      );
+      await expectPass(verdict());
+    });
+
+    test('an outbox-less 426 journal with an old epoch is refused', () async {
+      await journal(
+        'upgradeJournal',
+        epoch: 4,
+        blockedReason: 'blocked:client_upgrade_required',
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.sendableForeign);
+    });
+
     test('an outbox-less journal with the current tuple passes', () async {
       await journal('reenqueueCurrent');
       await expectPass(verdict());
@@ -307,6 +355,133 @@ void main() {
       await journal('unknown', local: _unknownLocal);
       await outbox('unknown');
       await expectReject(verdict(), ReconfirmationQueueReason.retiredUnknown);
+    });
+  });
+
+  group('damaged lineage and retired locals stay fail-closed', () {
+    test('a non-string dataset_id in history closes the retired set', () async {
+      await store.setMeta(
+        'dataset_history',
+        jsonEncode([
+          {'dataset_id': 5},
+          {'dataset_id': _retired},
+        ]),
+      );
+      await journal('historyNumber', local: _retired);
+      await outbox('historyNumber');
+      await expectReject(verdict(), ReconfirmationQueueReason.retiredUnknown);
+    });
+
+    test('a non-map history entry closes the retired set', () async {
+      await store.setMeta(
+        'dataset_history',
+        jsonEncode([
+          null,
+          {'dataset_id': _retired},
+        ]),
+      );
+      await journal('historyNull', local: _retired);
+      await outbox('historyNull');
+      await expectReject(verdict(), ReconfirmationQueueReason.retiredUnknown);
+    });
+
+    test('a middle epoch on the current connection is unattributed', () async {
+      await journal('currentMiddleEpoch', epoch: 6);
+      await outbox('currentMiddleEpoch', state: 'blocked');
+      await expectReject(
+        verdict(),
+        ReconfirmationQueueReason.outboxUnattributed,
+      );
+    });
+
+    test('a middle epoch on the original connection is unattributed', () async {
+      await journal(
+        'originalMiddleEpoch',
+        connection: _oldConnection,
+        epoch: 6,
+        grant: _oldGrant,
+      );
+      await outbox('originalMiddleEpoch', state: 'blocked');
+      await expectReject(
+        verdict(),
+        ReconfirmationQueueReason.outboxUnattributed,
+      );
+    });
+
+    test('a whitespace middle connection is unattributed', () async {
+      await journal('blankConnection', connection: '   ', epoch: 6);
+      await outbox('blankConnection', state: 'blocked');
+      await expectReject(
+        verdict(),
+        ReconfirmationQueueReason.outboxUnattributed,
+      );
+    });
+
+    test('a sealed retired future epoch is still unattributed', () async {
+      await store.setMeta(
+        'v3_activation:$_owner/$_dataset',
+        jsonEncode({'contributor_fingerprint': _fingerprint}),
+      );
+      await store.setMeta(
+        'dataset_history',
+        jsonEncode([
+          {'dataset_id': _retired},
+        ]),
+      );
+      await journal(
+        'retiredFuture',
+        local: _retired,
+        connection: _middleConnection,
+        epoch: 99,
+      );
+      await outbox('retiredFuture');
+      await expectReject(
+        verdict(),
+        ReconfirmationQueueReason.outboxUnattributed,
+      );
+    });
+
+    test(
+      'a sealed retired current-connection old epoch is unattributed',
+      () async {
+        await store.setMeta(
+          'v3_activation:$_owner/$_dataset',
+          jsonEncode({'contributor_fingerprint': _fingerprint}),
+        );
+        await store.setMeta(
+          'dataset_history',
+          jsonEncode([
+            {'dataset_id': _retired},
+          ]),
+        );
+        await journal(
+          'retiredCurrentConnection',
+          local: _retired,
+          connection: _connection,
+          epoch: 6,
+        );
+        await outbox('retiredCurrentConnection');
+        await expectReject(
+          verdict(),
+          ReconfirmationQueueReason.outboxUnattributed,
+        );
+      },
+    );
+
+    test('server restore and full resync retired v3 scopes pass', () async {
+      await store.setMeta('local_dataset_id', _local);
+      final first = await store.rotateDataset(
+        'server_restore',
+        newDatasetId: _retired,
+      );
+      final second = await store.rotateDataset(
+        'full_resync',
+        newDatasetId: _unknownLocal,
+      );
+      await v3(scopeFor(_local, context), 'restoredOriginal');
+      await v3(scopeFor(first, context), 'restoredFirst');
+      await v3(scopeFor(second, context), 'restoredSecond');
+      await expectPass(verdict(local: second));
     });
   });
 
@@ -419,7 +594,19 @@ void main() {
         'connection_id': _middleConnection,
         'writer_epoch': 6,
       });
-      await v3(scope, 'handoff', reportId: 'report-handoff');
+      await journal(
+        'handoffJ',
+        connection: _middleConnection,
+        epoch: 6,
+        grant: _grant,
+        reportId: 'report-handoff',
+      );
+      await v3(
+        scope,
+        'handoff',
+        reportId: 'report-handoff',
+        identity: 'handoffIdentity',
+      );
       await store.db.execute(
         'CREATE TABLE legacy_outbox_handoff(origin TEXT PRIMARY KEY,'
         'value TEXT NOT NULL)',
@@ -433,6 +620,7 @@ void main() {
         'value': jsonEncode({
           'item_id': 'handoff',
           'queue_scope': scope,
+          'identity': 'handoffIdentity',
           'storage_scope': v3StateScope(
             owner: _owner,
             dataset: _dataset,
@@ -440,12 +628,15 @@ void main() {
           ),
           'stage': 'reserved',
           'proof': {
+            'owner': _owner,
             'project_namespace': _namespace,
             'contributor_fingerprint': _fingerprint,
             'dataset_key': _dataset,
             'local_dataset_id': _local,
             'consent_grant_id': _grant,
             'source_report_id': 'report-handoff',
+            'journal_event_id': 'handoffJ',
+            'writer_epoch': 6,
           },
         }),
       });
@@ -460,6 +651,283 @@ void main() {
         'stage': 'reserved',
       });
       await expectPass(verdict());
+    });
+
+    test('a capture_link from an unknown local does not explain', () async {
+      const scope =
+          'v2:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+      await journal(
+        'unknownLocalLink',
+        local: _unknownLocal,
+        connection: _middleConnection,
+        epoch: 6,
+        reportId: 'report-unknown-local',
+      );
+      await v3(scope, 'unknownLocalItem', reportId: 'report-unknown-local');
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(
+          owner: _owner,
+          dataset: _dataset,
+          local: _unknownLocal,
+        ),
+        'key': 'capture_link:$scope:unknownLocalLink',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _unknownLocal,
+              consentGrantId: _grant,
+            ),
+          ),
+          'queue_item_id': 'unknownLocalItem',
+        }),
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test(
+      'a capture_link on the current local with another dataset fails',
+      () async {
+        const scope =
+            'v2:abababababababababababababababababababababababababababababababab';
+        await journal(
+          'otherDatasetLink',
+          connection: _middleConnection,
+          epoch: 6,
+          dataset: _oldDataset,
+          reportId: 'report-other-dataset',
+        );
+        await v3(scope, 'otherDatasetItem', reportId: 'report-other-dataset');
+        await store.db.execute(
+          'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+          'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+        );
+        await store.db.insert('v3_client_state', {
+          'scope': v3StateScope(
+            owner: _owner,
+            dataset: _oldDataset,
+            local: _local,
+          ),
+          'key': 'capture_link:$scope:otherDatasetLink',
+          'value': jsonEncode({
+            'scope': normalObligationScope(
+              ShareUploadScope(
+                projectNamespace: _namespace,
+                ownerId: _owner,
+                datasetKey: _oldDataset,
+                localDatasetId: _local,
+                consentGrantId: _grant,
+              ),
+            ),
+            'queue_item_id': 'otherDatasetItem',
+          }),
+        });
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test('a capture_link with a future epoch journal fails', () async {
+      const scope =
+          'v2:acacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacac';
+      await journal(
+        'futureLink',
+        connection: _middleConnection,
+        epoch: 99,
+        reportId: 'report-future',
+      );
+      await v3(scope, 'futureLinkItem', reportId: 'report-future');
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(owner: _owner, dataset: _dataset, local: _local),
+        'key': 'capture_link:$scope:futureLink',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _local,
+              consentGrantId: _grant,
+            ),
+          ),
+          'queue_item_id': 'futureLinkItem',
+        }),
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    Future<void> handoffCase({
+      required String itemId,
+      required String eventId,
+      required String reportId,
+      Map<String, Object?> proofChanges = const {},
+      String identity = 'handoffIdentity',
+      String event = 'handoffJ',
+      String dataset = _dataset,
+      String grant = _grant,
+      int epoch = 6,
+      bool insertJournal = true,
+      bool insertHandoff = true,
+    }) async {
+      final scope = scopeFor(_local, {
+        ...context,
+        'connection_id': _middleConnection,
+        'writer_epoch': 6,
+      });
+      if (insertJournal) {
+        await journal(
+          event,
+          connection: _middleConnection,
+          epoch: epoch,
+          grant: grant,
+          dataset: dataset,
+          reportId: reportId,
+        );
+      }
+      await v3(scope, itemId, reportId: reportId, identity: identity);
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS legacy_outbox_handoff(origin TEXT PRIMARY KEY,'
+        'value TEXT NOT NULL)',
+      );
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS legacy_outbox_handoff_items(origin TEXT PRIMARY KEY,'
+        'item_id TEXT NOT NULL,storage_scope TEXT,stage TEXT)',
+      );
+      if (insertHandoff) {
+        await store.db.insert('legacy_outbox_handoff', {
+          'origin': 'origin-$itemId',
+          'value': jsonEncode({
+            'item_id': itemId,
+            'queue_scope': scope,
+            'identity': identity,
+            'storage_scope': v3StateScope(
+              owner: _owner,
+              dataset: _dataset,
+              local: _local,
+            ),
+            'stage': 'reserved',
+            'proof': {
+              'owner': _owner,
+              'project_namespace': _namespace,
+              'contributor_fingerprint': _fingerprint,
+              'dataset_key': dataset,
+              'local_dataset_id': _local,
+              'consent_grant_id': grant,
+              'source_report_id': reportId,
+              'journal_event_id': event,
+              'writer_epoch': epoch,
+              ...proofChanges,
+            },
+          }),
+        });
+        await store.db.insert('legacy_outbox_handoff_items', {
+          'origin': 'origin-$itemId',
+          'item_id': itemId,
+          'storage_scope': v3StateScope(
+            owner: _owner,
+            dataset: _dataset,
+            local: _local,
+          ),
+          'stage': 'reserved',
+        });
+      }
+    }
+
+    test('a handoff on the current local with another dataset fails', () async {
+      await handoffCase(
+        itemId: 'handoffOtherDataset',
+        eventId: 'handoffOtherDatasetJ',
+        event: 'handoffOtherDatasetJ',
+        reportId: 'report-handoff-other',
+        dataset: _oldDataset,
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a handoff with another identity fails', () async {
+      await handoffCase(
+        itemId: 'handoffWrongIdentity',
+        eventId: 'handoffWrongIdentityJ',
+        event: 'handoffWrongIdentityJ',
+        reportId: 'report-handoff-identity',
+        identity: 'differentIdentity',
+      );
+      await store.db.update(
+        'legacy_outbox_handoff',
+        {
+          'value': jsonEncode({
+            'item_id': 'handoffWrongIdentity',
+            'queue_scope': scopeFor(_local, {
+              ...context,
+              'connection_id': _middleConnection,
+              'writer_epoch': 6,
+            }),
+            'identity': 'handoffIdentity',
+            'storage_scope': v3StateScope(
+              owner: _owner,
+              dataset: _dataset,
+              local: _local,
+            ),
+            'stage': 'reserved',
+            'proof': {
+              'owner': _owner,
+              'project_namespace': _namespace,
+              'contributor_fingerprint': _fingerprint,
+              'dataset_key': _dataset,
+              'local_dataset_id': _local,
+              'consent_grant_id': _grant,
+              'source_report_id': 'report-handoff-identity',
+              'journal_event_id': 'handoffWrongIdentityJ',
+              'writer_epoch': 6,
+            },
+          }),
+        },
+        where: "origin=?",
+        whereArgs: ['origin-handoffWrongIdentity'],
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a handoff with another owner fails', () async {
+      await handoffCase(
+        itemId: 'handoffWrongOwner',
+        eventId: 'handoffWrongOwnerJ',
+        event: 'handoffWrongOwnerJ',
+        reportId: 'report-handoff-owner',
+        proofChanges: {'owner': _strangerGrant},
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a handoff with a future epoch fails', () async {
+      await handoffCase(
+        itemId: 'handoffFuture',
+        eventId: 'handoffFutureJ',
+        event: 'handoffFutureJ',
+        reportId: 'report-handoff-future',
+        epoch: 99,
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a handoff without the original journal fails', () async {
+      await handoffCase(
+        itemId: 'handoffMissingJournal',
+        eventId: 'handoffMissingJournalJ',
+        event: 'handoffMissingJournalJ',
+        reportId: 'report-handoff-missing',
+        insertJournal: false,
+      );
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
     });
 
     test(
@@ -678,7 +1146,19 @@ void main() {
         await v3(scope, 'reuploaded', identity: 'reupload:req:3');
         await store.setMeta(
           v3ReuploadSourceKey(scope, 'reuploaded'),
-          jsonEncode({'source_id': 'report-1', 'identity': 'reupload:req:3'}),
+          jsonEncode({
+            'source_id': 'report-1',
+            'initial_identity': 'reupload:req:3',
+            'resolved_identity': null,
+            'project_namespace': _namespace,
+            'owner': _owner,
+            'contributor_fingerprint': _fingerprint,
+            'local_dataset_id': _local,
+            'dataset_key': _dataset,
+            'consent_grant_id': _grant,
+            'connection_id': _middleConnection,
+            'writer_epoch': 6,
+          }),
         );
         await expectPass(verdict());
       },
@@ -695,8 +1175,109 @@ void main() {
         await v3(scope, 'reuploadedMismatch', identity: 'reupload:req:9');
         await store.setMeta(
           v3ReuploadSourceKey(scope, 'reuploadedMismatch'),
-          jsonEncode({'source_id': 'report-1', 'identity': 'reupload:req:3'}),
+          jsonEncode({
+            'source_id': 'report-1',
+            'initial_identity': 'reupload:req:3',
+            'resolved_identity': null,
+            'project_namespace': _namespace,
+            'owner': _owner,
+            'contributor_fingerprint': _fingerprint,
+            'local_dataset_id': _local,
+            'dataset_key': _dataset,
+            'consent_grant_id': _grant,
+            'connection_id': _middleConnection,
+            'writer_epoch': 6,
+          }),
         );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    Future<void> reuploadCase({
+      required String itemId,
+      required Map<String, Object?> changes,
+      String identity = 'reupload:req:3',
+      String sourceId = 'report-1',
+    }) async {
+      final scope = scopeFor(_local, {
+        ...context,
+        'connection_id': _middleConnection,
+        'writer_epoch': 6,
+      });
+      await v3(scope, itemId, identity: identity, reportId: sourceId);
+      await store.setMeta(
+        v3ReuploadSourceKey(scope, itemId),
+        jsonEncode({
+          'source_id': sourceId,
+          'initial_identity': identity,
+          'resolved_identity': null,
+          'project_namespace': _namespace,
+          'owner': _owner,
+          'contributor_fingerprint': _fingerprint,
+          'local_dataset_id': _local,
+          'dataset_key': _dataset,
+          'consent_grant_id': _grant,
+          'connection_id': _middleConnection,
+          'writer_epoch': 6,
+          ...changes,
+        }),
+      );
+    }
+
+    test(
+      'a reupload_source record with another source does not explain',
+      () async {
+        await reuploadCase(
+          itemId: 'reuploadWrongSource',
+          sourceId: 'report-1',
+          changes: {'source_id': 'report-other'},
+        );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
+      'a reupload_source record with another owner does not explain',
+      () async {
+        await reuploadCase(
+          itemId: 'reuploadWrongOwner',
+          changes: {'owner': _strangerGrant},
+        );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
+      'a reupload_source record for an unknown local does not explain',
+      () async {
+        await reuploadCase(
+          itemId: 'reuploadUnknownLocal',
+          changes: {'local_dataset_id': _unknownLocal},
+        );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
+      'a reupload_source record with a future epoch does not explain',
+      () async {
+        await reuploadCase(
+          itemId: 'reuploadFutureEpoch',
+          changes: {'writer_epoch': 99},
+        );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
+      'a reupload_source record with a mismatched scope does not explain',
+      () async {
+        await reuploadCase(
+          itemId: 'reuploadWrongScope',
+          changes: {'writer_epoch': 5},
+        );
+        // The queue row uses epoch 6, so the stored epoch 5 no longer hashes to
+        // its scope.
         await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
       },
     );
@@ -790,6 +1371,17 @@ void main() {
       );
     },
   );
+
+  test('same connection requires the matching fence context', () async {
+    await expectReject(
+      verdict(originalContext: {...context, 'writer_epoch': 6}),
+      ReconfirmationQueueReason.contextInvalid,
+    );
+    await expectReject(
+      verdict(originalContext: {...context, 'consent_grant_id': _oldGrant}),
+      ReconfirmationQueueReason.contextInvalid,
+    );
+  });
 
   test('missing context fields name queue_context_invalid', () async {
     await expectReject(

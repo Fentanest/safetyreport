@@ -1349,14 +1349,18 @@ final class _ReapprovalSql {
     final originalEpoch = original['writer_epoch'];
     final connectionChanged =
         original['connection_id'] != context['connection_id'];
-    if (connectionChanged &&
-        (remote['owner'] != owner ||
-            original['contributor_fingerprint'] != fingerprint ||
-            original['dataset_key'] != context['dataset_key'] ||
-            original['connection_id'] is! String ||
-            originalEpoch is! int ||
-            originalEpoch >= epoch ||
-            original['consent_grant_id'] is! String)) {
+    if (remote['owner'] != owner ||
+        original['contributor_fingerprint'] != fingerprint ||
+        original['dataset_key'] != context['dataset_key'] ||
+        original['connection_id'] is! String ||
+        originalEpoch is! int ||
+        original['consent_grant_id'] is! String ||
+        (connectionChanged
+            ? originalEpoch >= epoch
+            : originalEpoch != epoch ||
+                  original['connection_id'] != context['connection_id'] ||
+                  original['consent_grant_id'] !=
+                      context['consent_grant_id'])) {
       return const _QueueVerdict.reject(
         ReconfirmationQueueReason.contextInvalid,
       );
@@ -1413,9 +1417,11 @@ final class _ReapprovalSql {
       'j',
     );
     final reenqueue = await tx.rawQuery(
-      '${legacyReenqueueableQuery(sealedReenqueue)} '
+      '${legacyReenqueueableP1Query(sealedReenqueue)} '
       'AND (j.writer_epoch IS NOT ? OR j.dataset_key IS NOT ?) LIMIT 1',
       [
+        receiptGlob,
+        clientUpgradeJournalBlockedReason,
         ...contextArgs,
         ...sealedReenqueueArgs,
         context['writer_epoch'],
@@ -1433,9 +1439,10 @@ final class _ReapprovalSql {
     const lineage =
         '(j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?) '
         'OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?) '
-        'OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0 '
+        'OR (j.connection_id IS NOT NULL AND length(trim(j.connection_id))>0 '
         "AND typeof(j.writer_epoch)='integer' "
         'AND j.writer_epoch>? AND j.writer_epoch<? '
+        'AND j.connection_id IS NOT ? AND j.connection_id IS NOT ? '
         'AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))';
     final lineageArgs = <Object?>[
       context['connection_id'],
@@ -1446,6 +1453,8 @@ final class _ReapprovalSql {
       originalTuple['consent_grant_id'],
       originalTuple['writer_epoch'],
       context['writer_epoch'],
+      context['connection_id'],
+      originalTuple['connection_id'],
       context['consent_grant_id'],
       originalTuple['consent_grant_id'],
     ];
@@ -1453,15 +1462,20 @@ final class _ReapprovalSql {
         ? null
         : '(${List.filled(retired.length, '?').join(',')})';
     final retiredBranch = retiredIn == null
-        ? 'AND 0'
-        : 'AND j.local_dataset_id IN $retiredIn';
+        ? '0'
+        : 'j.local_dataset_id IN $retiredIn';
     final attributionWhere = <String>[
       'j.event_id IS NULL',
       '(j.local_dataset_id IS ? AND NOT (j.project_namespace IS ? '
           'AND j.contributor_fingerprint IS ? AND j.dataset_key IS ? '
           'AND ($lineage)))',
-      '(j.local_dataset_id IS NOT ? AND NOT (j.project_namespace IS ? '
-          'AND j.contributor_fingerprint IS ? $retiredBranch))',
+      '(j.local_dataset_id IS NOT ? AND NOT ('
+          '(j.writer_epoch IS NULL '
+          "OR (typeof(j.writer_epoch)='integer' AND j.writer_epoch<=?)) "
+          'AND (j.connection_id IS NOT ? OR j.writer_epoch IS ?) '
+          'AND j.project_namespace IS ? '
+          'AND j.contributor_fingerprint IS ? '
+          'AND $retiredBranch))',
     ];
     final attributionArgs = <Object?>[
       local,
@@ -1470,6 +1484,9 @@ final class _ReapprovalSql {
       context['dataset_key'],
       ...lineageArgs,
       local,
+      context['writer_epoch'],
+      context['connection_id'],
+      context['writer_epoch'],
       namespace,
       fingerprint,
       if (retiredIn != null) ...retired,
@@ -1567,6 +1584,11 @@ final class _ReapprovalSql {
       final linkedDataset = row['dataset_key'] as String;
       final linkedGrant = row['consent_grant_id'] as String;
       if (!seen.add('$linkedLocal|$linkedDataset|$linkedGrant')) continue;
+      if (linkedLocal == local
+          ? linkedDataset != context['dataset_key']
+          : !retired.contains(linkedLocal)) {
+        continue;
+      }
       if (hasLinks) {
         explanation.add(r'''EXISTS (
           SELECT 1 FROM source_journal j
@@ -1576,6 +1598,8 @@ final class _ReapprovalSql {
           WHERE j.project_namespace IS ? AND j.local_dataset_id IS ?
             AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
             AND j.consent_grant_id IS ?
+            AND (j.writer_epoch IS NULL
+              OR (typeof(j.writer_epoch)='integer' AND j.writer_epoch<=?))
             AND j.source_report_id IS q.source_id
             AND CASE WHEN json_valid(s.value) THEN
               json_extract(s.value, '$.scope') IS ?
@@ -1593,6 +1617,7 @@ final class _ReapprovalSql {
           fingerprint,
           linkedDataset,
           linkedGrant,
+          context['writer_epoch'],
           normalObligationScope(
             ShareUploadScope(
               projectNamespace: namespace,
@@ -1606,58 +1631,167 @@ final class _ReapprovalSql {
       }
     }
     if (hasHandoff) {
-      final localCondition = retiredIn == null
-          ? r"json_extract(h.value, '$.proof.local_dataset_id') IS ?"
-          : r"(json_extract(h.value, '$.proof.local_dataset_id') IS ? "
-                r"OR json_extract(h.value, '$.proof.local_dataset_id') "
-                "IN $retiredIn)";
+      final retiredBranch = retiredIn == null
+          ? '0'
+          : 'j.local_dataset_id IN $retiredIn AND j.dataset_key IS NOT NULL '
+                'AND length(j.dataset_key)>0';
       explanation.add(
         r'''EXISTS (
         SELECT 1 FROM legacy_outbox_handoff_items i
         JOIN legacy_outbox_handoff h ON h.origin=i.origin
+        JOIN source_journal j
+          ON j.event_id = json_extract(h.value, '$.proof.journal_event_id')
         WHERE i.item_id=q.item_id
           AND CASE WHEN json_valid(h.value) THEN
             json_extract(h.value, '$.item_id') IS q.item_id
             AND json_extract(h.value, '$.queue_scope') IS q.scope
+            AND json_extract(h.value, '$.identity') IS q.identity
+            AND json_extract(h.value, '$.proof.owner') IS ?
+            AND typeof(json_extract(h.value, '$.proof.writer_epoch'))='integer'
+            AND json_extract(h.value, '$.proof.writer_epoch') <= ?
             AND json_extract(h.value, '$.proof.project_namespace') IS ?
             AND json_extract(h.value, '$.proof.contributor_fingerprint') IS ?
             AND json_extract(h.value, '$.proof.source_report_id') IS q.source_id
-            AND json_extract(h.value, '$.proof.dataset_key') IS NOT NULL
-            AND (json_extract(h.value, '$.proof.consent_grant_id') IS ?
-              OR json_extract(h.value, '$.proof.consent_grant_id') IS ?)
-            AND ''' +
-            localCondition +
-            r'''
+            AND j.project_namespace IS ?
+            AND j.contributor_fingerprint IS ?
+            AND j.local_dataset_id IS
+              json_extract(h.value, '$.proof.local_dataset_id')
+            AND j.dataset_key IS json_extract(h.value, '$.proof.dataset_key')
+            AND j.consent_grant_id IS
+              json_extract(h.value, '$.proof.consent_grant_id')
+            AND j.source_report_id IS q.source_id
+            AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?)
+            AND ((j.local_dataset_id IS ? AND j.dataset_key IS ?)
+              OR (j.local_dataset_id IS NOT ? AND ''' +
+            retiredBranch +
+            r'''))
           ELSE 0 END
       )''',
       );
       explanationArgs.addAll([
+        owner,
+        context['writer_epoch'],
+        namespace,
+        fingerprint,
         namespace,
         fingerprint,
         context['consent_grant_id'],
         originalTuple['consent_grant_id'],
         local,
+        context['dataset_key'],
+        local,
         if (retiredIn != null) ...retired,
       ]);
     }
-    explanation.add(r'''EXISTS (
-      SELECT 1 FROM meta m
-      WHERE m.key = ? || q.scope || ':' || q.item_id
-        AND CASE WHEN json_valid(m.value) THEN
-          json_extract(m.value, '$.identity') IS q.identity
-        ELSE 0 END
-    )''');
-    explanationArgs.add(v3ReuploadSourcePrefix);
+    if (explanation.isEmpty) explanation.add('0');
     final placeholders = List.filled(scopes.length, '?').join(',');
     final unexplained = await tx.rawQuery(
-      "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
+      "SELECT q.scope AS scope, q.item_id AS item_id, "
+      "q.identity AS identity, q.source_id AS source_id "
+      "FROM v3_source_queue q WHERE q.delivery='pending' "
       'AND q.scope NOT IN ($placeholders) '
-      'AND NOT (${explanation.join(' OR ')}) LIMIT 1',
+      'AND NOT (${explanation.join(' OR ')})',
       [...scopes, ...explanationArgs],
     );
-    return unexplained.isEmpty
-        ? _QueueVerdict.match
-        : const _QueueVerdict.reject(ReconfirmationQueueReason.v3Unexplained);
+    if (unexplained.isEmpty) return _QueueVerdict.match;
+    final reuploadRows = await tx.query(
+      'meta',
+      columns: ['key', 'value'],
+      where: 'key LIKE ?',
+      whereArgs: ['$v3ReuploadSourcePrefix%'],
+    );
+    final reupload = <String, String>{
+      for (final row in reuploadRows)
+        row['key'] as String: row['value'] as String,
+    };
+    for (final row in unexplained) {
+      final key = v3ReuploadSourceKey(
+        row['scope'] as String,
+        row['item_id'] as String,
+      );
+      if (!_reuploadExplains(
+        row,
+        reupload[key],
+        namespace: namespace,
+        owner: owner,
+        fingerprint: fingerprint,
+        currentGrant: context['consent_grant_id'] as String,
+        originalGrant: originalTuple['consent_grant_id'] as String,
+        currentLocal: local,
+        currentDataset: context['dataset_key'] as String,
+        retired: retired,
+        currentEpoch: context['writer_epoch'] as int,
+      )) {
+        return const _QueueVerdict.reject(
+          ReconfirmationQueueReason.v3Unexplained,
+        );
+      }
+    }
+    return _QueueVerdict.match;
+  }
+
+  static bool _reuploadExplains(
+    Map<String, Object?> item,
+    String? raw, {
+    required String namespace,
+    required String owner,
+    required String fingerprint,
+    required String currentGrant,
+    required String originalGrant,
+    required String currentLocal,
+    required String currentDataset,
+    required Set<String> retired,
+    required int currentEpoch,
+  }) {
+    if (raw == null) return false;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } on FormatException {
+      return false;
+    }
+    if (decoded is! Map) return false;
+    if (decoded['source_id'] != item['source_id']) return false;
+    final identity = item['identity'];
+    final initial = decoded['initial_identity'];
+    final resolved = decoded['resolved_identity'];
+    if (identity != initial && !(resolved is String && identity == resolved)) {
+      return false;
+    }
+    if (decoded['project_namespace'] != namespace ||
+        decoded['owner'] != owner ||
+        decoded['contributor_fingerprint'] != fingerprint) {
+      return false;
+    }
+    final grant = decoded['consent_grant_id'];
+    if (grant != currentGrant && grant != originalGrant) return false;
+    final local = decoded['local_dataset_id'];
+    final dataset = decoded['dataset_key'];
+    if (local is! String || dataset is! String) return false;
+    final localOk = local == currentLocal
+        ? dataset == currentDataset
+        : retired.contains(local) && dataset.isNotEmpty;
+    if (!localOk) return false;
+    final connection = decoded['connection_id'];
+    final epoch = decoded['writer_epoch'];
+    if (connection is! String || connection.trim().isEmpty) return false;
+    if (epoch is! int || epoch > currentEpoch) return false;
+    try {
+      return v3NormalQueueScope(
+            namespace: namespace,
+            owner: owner,
+            local: local,
+            context: {
+              'dataset_key': dataset,
+              'consent_grant_id': grant,
+              'connection_id': connection,
+              'writer_epoch': epoch,
+            },
+          ) ==
+          item['scope'];
+    } on ArgumentError {
+      return false;
+    }
   }
 
   static String? _retiredQueueScope(
@@ -1695,13 +1829,14 @@ final class _ReapprovalSql {
       final decoded = jsonDecode(rows.first['value'] as String);
       if (decoded is! List) return out;
       for (final entry in decoded) {
-        if (entry is Map) {
-          final id = entry['dataset_id'];
-          if (id is String && id.isNotEmpty && id != local) out.add(id);
-        }
+        if (entry is! Map) return const <String>{};
+        final id = entry['dataset_id'];
+        if (id == null) continue;
+        if (id is! String) return const <String>{};
+        if (id.isEmpty || id == local) continue;
+        out.add(id);
       }
     } on FormatException {
-      // Only a diagnosis path: a damaged history just leaves the row unknown.
       return out;
     }
     return out;

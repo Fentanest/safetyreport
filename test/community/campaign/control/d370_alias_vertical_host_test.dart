@@ -3762,7 +3762,7 @@ void main() {
                 current: () async => true, uploadVerified: false,
               ), isTrue);
               expect(await hasReconfirmedAccess(store, approval.record), isFalse);
-              // 요구 변경: 사용자 결정 D608(U1, 설명 뒤 추천안). The judgement
+              // 요구 변경: 사용자 결정 D614(U1, 설명 뒤 추천안). The judgement
               // only reads; unsent earlier-writer rows stay and do not block.
               expect(
                 (await readMaintenance())?.kind,
@@ -3812,6 +3812,7 @@ void main() {
             expect(await pendingRows(), pendingBefore);
             expect(await retainedRows('outbox'), outboxBefore);
             expect(await retainedRows('source_journal'), journalBefore);
+            if (repeatedRecovery) await upload(8);
             return;
           }
           if (savedAfterReclaim) {

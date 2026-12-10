@@ -1,3 +1,14 @@
+## 2026-12-10 — 재확인 maintenance 대기열 판정: P1·P2 하나로 통일(이슈 176)
+
+- 정의: maintenance 대기열 판정은 「이 승인으로 다시 켜지는 지금 writer의 전송 경로가 다른 주인·네임스페이스·공식 계정(dataset_key)·동의(consent_grant_id)·연결·epoch의 행을 지금 또는 나중에 고르지 않고(P1), 남은 미전송 행이 모두 이 설치의 같은 주인·허용 계보로 귀속 설명됨(P2)」을 확인한다. 판정은 SELECT만 하고 행을 바꾸지 않는다.
+- P1(보낼 수 있는 행): legacy 업로더의 L1 pickable·L2 426 되살림·L3 outbox 없는 미ACK 재등록을 공용 조각으로 읽어, 지금 writer가 고를 수 있는 행이 지금 epoch·dataset이 아니면 거절한다. P2(귀속): 남은 outbox는 현재·fence 원래·사이(현재/원래 grant) 계보와 물러난 local로, v3 pending은 현재/원래/물러난 scope와 capture_link·legacy handoff·`reupload_source` 기록으로 설명한다. 설명이 없는 행은 거절한다.
+- 세 모드(일반 maintenance·cloud recovery·official save)와 연결 같음/다름이 같은 함수를 쓴다. 연결이 다르면 fence 원래 epoch < 지금 epoch를 요구한다. 사이 writer의 grant가 현재·원래 둘 다 아니면 받지 않는다(U4, S20U 집계에서 0건).
+- **앞선 writer의 retained 행은 남고 판정을 막지 않는다.** 요구 변경: 사용자 결정 D614(U1, 설명 뒤 추천안) — d370 3767의 「앞선 writer 미전송 행이 정리되기 전에는 일반 maintenance 금지」를 「보낼 수 없는 앞선 writer 행이 남아도 통과, 변조·귀속 불명 행은 거절, 남은 행은 바꾸지 않음」으로 바꿨다. d370 repeated takeover·cloud recovery는 retained 행이 남은 채 일반 maintenance 후보가 되고, 승인·업로드 뒤에도 outbox·journal 행이 그대로임을 단언한다. 4cff0a57a의 witness 끄기 시험은 넣지 않았다.
+- 이슈 179: 계정 변경(`applyPreviousOfficialAccountDeletionIn`·`rotateDataset`) 뒤 옛 dataset_key·물러난 local scope의 v3 pending은 그 journal의 (local, dataset, grant)와 state scope·obligation scope·queue_item_id가 맞는 capture_link, 같은 proof의 legacy handoff, 또는 `reupload_source` 기록이 있을 때만 통과한다. 없으면 거절한다.
+- `requeueForReupload`는 enqueue와 같은 트랜잭션에서 meta `reupload_source:<scope>:<item_id>`(source_id·identity)를 남긴다. 기존 `reupload_done`은 requirement id·revision만 있어 scope·item_id를 특정하지 못한다. 옛 2.7.x 항목은 이 기록이 없어 링크·이관 기록이 있어야 설명된다(S20U 집계에서는 그런 항목 0건).
+- capture_link 검증: state scope = `v3StateScope(owner, journal dataset, journal local)`, obligation scope = 그 journal grant의 `normalObligationScope`, queue_item_id 일치, journal의 ns·fp·dataset·local·grant 일치를 모두 요구한다. 링크만 있으면 통과하지 않는다.
+- 시험: d422·reconfirmation·upload·uploader·diagnostics·inventory·ClientNotice 시험 417개, `queue_reason_test` 32개, `queue_attribution_census_test` 링크 유효성 분류(valid·bad_state·bad_obligation·bad_item·bad_journal·none), d370 파일 전체 네이티브 호스트 통과. 되돌림 실험(P1 끄기·witness/handoff/reupload 근거 끄기·계보 끄기)에서 각각 해당 시험이 실패함을 확인했다.
+
 ## 2026-12-10 — 공유 확인이 범위를 잃을 때 처리되지 않은 오류(이슈 181)
 
 - 원인: `community_wiring.dart`의 `wire`가 띄운 unawaited 확인이 `mayQuery`를 기다리는 사이 새 조립이 공유 범위를 가져가면 `AuthFenceWait('sharing_scope_changed')`가 처리되지 않아 `community_assembly_recovery_test.dart`가 무작위로 실패했다(dev 4/10, 수리 전 no176 1/10). 수리: 그 확인에서 `sharing_scope_changed`만 받아 끝내고 다른 `AuthFenceWait`·예외는 그대로 드러낸다. `CommunityReset.attempt`는 `AuthControlSharing`을 쓰지 않아 해당 없음. 시험: `mayQuery` 중 재조립을 `runZonedGuarded`로 재현하는 단언을 더했고 파일 전체 `--concurrency=1` 10/10 통과(수리 전 그 단언은 실패).

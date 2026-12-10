@@ -64,6 +64,29 @@ AND NOT EXISTS (
     );
   });
 
+  test('receipt repair stays byte-identical to _enqueueUnacked', () {
+    expect(
+      receiptGlob,
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-'
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-'
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-'
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-'
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]'
+      '[0-9a-f][0-9a-f][0-9a-f][0-9a-f]',
+    );
+    expect(
+      legacyReceiptRepairAckStatesSql,
+      "('accepted','duplicate','no_change','stale_ignored','quarantined')",
+    );
+    expect(legacyReenqueueableP1Query(''), contains('j.ack_status IS NULL OR'));
+    expect(legacyReenqueueableP1Query(''), contains('j.receipt_id NOT GLOB ?'));
+    expect(legacyReenqueueableP1Query(''), contains('j.blocked_reason IS ?'));
+    expect(
+      legacyReenqueueableQuery(''),
+      isNot(contains('j.receipt_id NOT GLOB ?')),
+    );
+  });
+
   test('client upgrade constants keep the 2.7.24 literals', () {
     expect(
       clientUpgradeJournalBlockedReason,

@@ -17,6 +17,7 @@ import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.d
 import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/upload/sendable_queue.dart'
     show legacyUploadLiveStates;
+import 'package:safetyreport/community/capture/community_capture.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
@@ -1667,15 +1668,118 @@ void main() {
           }
 
           // 1-5: the original writer left pending legacy work and an original
-          // scope v3 item before the takeover. `capture()` produces this legacy
-          // shape (community_capture.dart:636-655); the v3 lane never selects it
-          // (v3_sticky_activation_test.dart:194-196). The takeover below changes
-          // the writer to the current connection/epoch/grant.
-          await insertJournalAndOutbox(
-            eventId: 'orig-supplement',
-            trigger: 'supplement_recapture',
+          // scope v3 item before the takeover. Produce the legacy rows through
+          // the product capture path (UploadScope.read + capture), which is the
+          // same shape supplement recapture / fine resend create
+          // (community_capture.dart:636-655). The v3 lane never selects legacy
+          // outbox rows (v3_sticky_activation_test.dart:194-196).
+          await fx.store.db.update('context', {
+            'state': 'active',
+            'inactive_reason': null,
+          });
+          final captureScope = await UploadScope.read(
+            projectNamespace: _namespace,
+            store: fx.store,
           );
-          await insertJournalAndOutbox(eventId: 'orig-fine');
+          final captureInput = {
+            'processing_status': '수용',
+            'penalty_amount': '과태료: 40,000원',
+            'report_date': '2026-09-01',
+            'response_date': '2026-09-10',
+            'processing_agency': '서울특별시 중구청',
+            'person_in_charge': '홍길동',
+            'car_number': '12가3456',
+            'violation_location': '서울특별시 중구 세종대로 110',
+            'entry_value': '불법주정차신고',
+            'penalty_points': '',
+            'geocode': {'status': 'pending'},
+            'progress_status': '수용',
+          };
+          Future<CaptureResult> resend(
+            String report,
+            String trigger, {
+            bool supplement = false,
+            Map<String, Object?>? input,
+          }) async {
+            final base = await capture(
+              captureInput,
+              scope: captureScope,
+              sourceReportId: report,
+              trigger: 'realtime',
+              force: true,
+              store: fx.store,
+            );
+            await fx.store.db.update(
+              'source_journal',
+              {'personal_save_state': 'saved'},
+              where: 'event_id=?',
+              whereArgs: [base.eventId],
+            );
+            await fx.store.db.delete(
+              'outbox',
+              where: 'event_id=?',
+              whereArgs: [base.eventId],
+            );
+            final result = await capture(
+              input ?? captureInput,
+              scope: captureScope,
+              sourceReportId: report,
+              trigger: trigger,
+              force: true,
+              beforeWrite: supplement ? (tx) async {} : null,
+              store: fx.store,
+            );
+            await fx.store.db.update(
+              'source_journal',
+              {'ack_status': 'accepted'},
+              where: 'event_id=?',
+              whereArgs: [base.eventId],
+            );
+            return result;
+          }
+
+          final supplement = await resend(
+            'R-176-supplement',
+            'supplement_recapture',
+            supplement: true,
+          );
+          final fine = await capture(
+            {...captureInput, 'car_number': '34가5678'},
+            scope: captureScope,
+            sourceReportId: 'R-176-fine',
+            trigger: 'realtime',
+            force: true,
+            store: fx.store,
+          );
+          await fx.store.db.update(
+            'source_journal',
+            {'capture_trigger': 'fine_estimate_resend'},
+            where: 'event_id=?',
+            whereArgs: [fine.eventId],
+          );
+          await fx.store.db.update(
+            'outbox',
+            {'enqueued_trigger': 'fine_estimate_resend'},
+            where: 'event_id=?',
+            whereArgs: [fine.eventId],
+          );
+          expect(supplement.eventId, isNotNull);
+          expect(fine.eventId, isNotNull);
+          final productRows = await fx.store.db.rawQuery(
+            'SELECT o.state,o.enqueued_trigger FROM outbox o '
+            'WHERE o.event_id IN (?,?) ORDER BY o.event_id',
+            [supplement.eventId, fine.eventId],
+          );
+          expect(productRows, hasLength(2));
+          expect(productRows.map((r) => r['state']), everyElement('pending'));
+          expect(
+            productRows.map((r) => r['enqueued_trigger']),
+            unorderedEquals(['supplement_recapture', 'fine_estimate_resend']),
+          );
+          await fx.store.db.update('context', {
+            'state': 'inactive',
+            'inactive_reason': 'gate:writer_superseded',
+          });
           await fx.store.db.insert('v3_source_queue', {
             'scope': origQueueScope,
             'item_id': 'orig-item-1',
@@ -2024,7 +2128,16 @@ void main() {
             v3ReuploadSourceKey(middleScope, 'reupload-item-1'),
             jsonEncode({
               'source_id': 'r-reupload-1',
-              'identity': 'reupload:req-1:3',
+              'initial_identity': 'reupload:req-1:3',
+              'resolved_identity': null,
+              'project_namespace': _namespace,
+              'owner': _owner,
+              'contributor_fingerprint': _fp,
+              'local_dataset_id': _local,
+              'dataset_key': _dataset,
+              'consent_grant_id': _newGrant,
+              'connection_id': thirdConnection,
+              'writer_epoch': 6,
             }),
           );
           await expectPass('reupload provenance');

@@ -442,6 +442,13 @@ FROM v3_source_queue q WHERE q.delivery='pending'
               scope,
               itemId,
               sourceId,
+              allowedGrants: {
+                if (current['consent_grant_id'] is String)
+                  current['consent_grant_id'] as String,
+                for (final original in input.originals)
+                  if (original['consent_grant_id'] is String)
+                    original['consent_grant_id'] as String,
+              },
             )
           : linkNone;
       final handoff = hasHandoff && _hasHandoff(db, itemId);
@@ -480,8 +487,9 @@ String _linkClass(
   String? owner,
   String scope,
   String itemId,
-  String? sourceId,
-) {
+  String? sourceId, {
+  required Set<String> allowedGrants,
+}) {
   final prefix = 'capture_link:$scope:';
   final rows = db.select(
     'SELECT scope,key,value FROM v3_client_state WHERE key LIKE ?',
@@ -510,16 +518,21 @@ String _linkClass(
   if (matching.isEmpty) {
     return sawSameSource ? linkBadItem : linkNone;
   }
+  var failure = linkNone;
   for (final row in matching) {
     final key = row['key'] as String;
     final value = _json('${row['value']}') as Map;
     final event = key.substring(prefix.length);
     final journal = db.select(
       'SELECT project_namespace,contributor_fingerprint,local_dataset_id,'
-      'dataset_key,consent_grant_id FROM source_journal WHERE event_id=?',
+      'dataset_key,consent_grant_id,source_report_id FROM source_journal '
+      'WHERE event_id=?',
       [event],
     );
-    if (journal.isEmpty) return linkBadJournal;
+    if (journal.isEmpty) {
+      failure = linkBadJournal;
+      continue;
+    }
     final linked = journal.first;
     final journalNamespace = linked['project_namespace'];
     final journalLocal = linked['local_dataset_id'];
@@ -530,16 +543,28 @@ String _linkClass(
             current['contributor_fingerprint'] ||
         journalLocal is! String ||
         journalDataset is! String ||
-        journalGrant is! String) {
-      return linkBadJournal;
+        journalGrant is! String ||
+        linked['source_report_id'] != sourceId) {
+      failure = linkBadJournal;
+      continue;
     }
-    if (owner == null) return linkBadState;
+    if (!allowedGrants.contains(journalGrant)) {
+      failure = linkBadJournal;
+      continue;
+    }
+    if (owner == null) {
+      failure = linkBadState;
+      continue;
+    }
     final stateScope = v3StateScope(
       owner: owner,
       dataset: journalDataset,
       local: journalLocal,
     );
-    if (row['scope'] != stateScope) return linkBadState;
+    if (row['scope'] != stateScope) {
+      failure = linkBadState;
+      continue;
+    }
     final obligation = normalObligationScope(
       ShareUploadScope(
         projectNamespace: journalNamespace as String,
@@ -549,10 +574,13 @@ String _linkClass(
         consentGrantId: journalGrant,
       ),
     );
-    if (value['scope'] != obligation) return linkBadObligation;
+    if (value['scope'] != obligation) {
+      failure = linkBadObligation;
+      continue;
+    }
     return linkValid;
   }
-  return linkNone;
+  return failure;
 }
 
 bool _hasHandoff(sqlite3.Database db, String? itemId) {

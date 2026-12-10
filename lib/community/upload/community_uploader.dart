@@ -146,14 +146,6 @@ const Set<String> _rerunTriggers = {
 };
 const Set<String> _enqueueTriggers = {'manual', 'midnight', 'recovery'};
 
-/// UC-1 영수증(UUID) 형식의 SQLite GLOB — upload_policy 의 UUID 규칙과 같다(PC `RECEIPT_GLOB`).
-final String receiptGlob = [
-  8,
-  4,
-  4,
-  4,
-  12,
-].map((n) => '[0-9a-f]' * n).join('-');
 const String _ctxFilter = legacyUploadScopeFilter;
 
 /// 실행 결과. [result] 는 UC-1 결과 코드(sent·partial·no_pending·not_due·cooldown·busy_other_run·needs_auth·
@@ -2885,7 +2877,7 @@ ORDER BY rl.source_report_id
       // UC-1 과 같은 UUID 판정(소문자 16진 8-4-4-4-12, 길이만 보지 않는다)을 SQL GLOB 한 문장으로 — 이력을 메모리로 읽지 않는다
       await tx.rawUpdate(
         'UPDATE source_journal SET ack_status=NULL, receipt_id=NULL, acked_at=NULL, projection_status=NULL'
-        " WHERE ack_status IN ('accepted','duplicate','no_change','stale_ignored','quarantined')"
+        " WHERE ack_status IN $legacyReceiptRepairAckStatesSql"
         ' AND (receipt_id IS NULL OR receipt_id NOT GLOB ?)'
         ' AND contributor_fingerprint IS ? AND connection_id IS ? AND consent_grant_id IS ?'
         '$sealedPlain',

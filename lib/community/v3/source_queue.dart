@@ -542,14 +542,29 @@ class V3SourceQueue {
   /// or when a missing row is finalized (P3-1: delivered with the missing
   /// identity, so capture rediscovers if the content returns).
   Future<void> setIdentity(String itemId, String identity, [String? state]) =>
-      _atomic(
-        (tx) => tx.update(
+      _atomic((tx) async {
+        await tx.update(
           'v3_source_queue',
           {'identity': identity, if (state is String) 'source_state': state},
           where: 'scope=? AND item_id=?',
           whereArgs: [scope, itemId],
-        ),
-      );
+        );
+        final key = v3ReuploadSourceKey(scope, itemId);
+        final rows = await tx.query(
+          'meta',
+          columns: ['value'],
+          where: 'key=?',
+          whereArgs: [key],
+          limit: 1,
+        );
+        if (rows.isEmpty) return;
+        final decoded = jsonDecode(rows.single['value'] as String);
+        if (decoded is! Map) return;
+        await tx.insert('meta', {
+          'key': key,
+          'value': jsonEncode({...decoded, 'resolved_identity': identity}),
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+      });
 
   /// Mark rows delivered (never delete): the head identity stays so an
   /// unchanged source is not requeued in the next pass. Older terminal rows
@@ -651,8 +666,9 @@ class V3SourceQueue {
   Future<bool> requeueForReupload(
     String sourceId,
     String marker,
-    Future<void> Function(DatabaseExecutor tx) also,
-  ) => _atomic((tx) async {
+    Future<void> Function(DatabaseExecutor tx) also, {
+    required Map<String, Object?> attribution,
+  }) => _atomic((tx) async {
     if (!await current(tx)) throw StateError('v3_source_scope_changed');
     final head = await tx.query(
       'v3_source_queue',
@@ -680,7 +696,12 @@ class V3SourceQueue {
     });
     await tx.insert('meta', {
       'key': v3ReuploadSourceKey(scope, itemId),
-      'value': jsonEncode({'source_id': sourceId, 'identity': marker}),
+      'value': jsonEncode({
+        'source_id': sourceId,
+        'initial_identity': marker,
+        'resolved_identity': null,
+        ...attribution,
+      }),
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     return true;
   });

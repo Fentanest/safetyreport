@@ -200,3 +200,53 @@ AND NOT EXISTS (
     AND replacement.consent_grant_id IS j.consent_grant_id
 )
 ''';
+
+/// UC-1 영수증(UUID) 형식의 SQLite GLOB — upload_policy 의 UUID 규칙과 같다(PC `RECEIPT_GLOB`).
+final String receiptGlob = [
+  8,
+  4,
+  4,
+  4,
+  12,
+].map((n) => '[0-9a-f]' * n).join('-');
+
+/// `_enqueueUnacked`가 durable 확인 없이 완료로 적힌 행을 다시 확인받기 위해
+/// `ack_status`를 NULL로 되돌리는 상태 목록. P1 L3도 같은 집합을 본다.
+const Set<String> legacyReceiptRepairAckStates = {
+  'accepted',
+  'duplicate',
+  'no_change',
+  'stale_ignored',
+  'quarantined',
+};
+
+String legacyReceiptRepairAckStatesIn(Set<String> states) =>
+    '(${states.map((s) => "'$s'").join(',')})';
+
+final String legacyReceiptRepairAckStatesSql = legacyReceiptRepairAckStatesIn(
+  legacyReceiptRepairAckStates,
+);
+
+/// P1용 L3: outbox가 없고, 아직 ACK가 없거나 영수증 형식이 틀려
+/// `_enqueueUnacked`가 다시 넣을 수 있는 journal. 426 해제로
+/// `client_upgrade_required`가 풀린 행도 포함한다.
+String legacyReenqueueableP1Query(String sealedExclusion) =>
+    '''
+SELECT j.event_id AS event_id FROM source_journal j
+LEFT JOIN outbox o ON o.event_id = j.event_id
+WHERE o.event_id IS NULL
+AND (j.ack_status IS NULL OR (j.ack_status IN $legacyReceiptRepairAckStatesSql
+  AND (j.receipt_id IS NULL OR j.receipt_id NOT GLOB ?)))
+AND (j.blocked_reason IS NULL OR j.blocked_reason IS ?)
+AND j.project_namespace = ? AND j.contributor_fingerprint = ?
+AND j.connection_id = ? AND j.consent_grant_id = ?$sealedExclusion
+AND NOT EXISTS (
+  SELECT 1 FROM source_journal replacement
+  WHERE replacement.local_dataset_id=j.local_dataset_id
+    AND replacement.source_report_id=j.source_report_id
+    AND replacement.event_type='reshare' AND replacement.source_revision>j.source_revision
+    AND replacement.project_namespace=j.project_namespace AND replacement.dataset_key IS j.dataset_key
+    AND replacement.contributor_fingerprint IS j.contributor_fingerprint
+    AND replacement.consent_grant_id IS j.consent_grant_id
+)
+''';
