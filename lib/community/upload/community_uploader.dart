@@ -1210,16 +1210,30 @@ class CommunityUploader {
     final sealed = await readSealedScopes(store.db);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
+    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 있으면 다음 기상 계산에서도 뺀다(과거 next_retry_at 으로 허위 즉시 기상 금지).
+    final currentLocal = await store.localDatasetId();
+    final retiredInner = <Object?>[];
+    final retiredOuter = <Object?>[];
     final rows = await store.db.rawQuery(
       "SELECT MIN(COALESCE(o.next_retry_at, '')) AS due FROM source_journal j JOIN outbox o ON o.event_id=j.event_id"
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
       '${legacyUploadStatesIn(legacyUploadLiveStates)}'
-      '${_ctxFilter.replaceAll('j.', 'j2.')}${sealedJournalExclusion(sealed, sealedInner, 'j2')} GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}${sealedJournalExclusion(sealed, sealedInner, 'j2')}'
+      '${legacyRetiredLocalSupersededExclusion('j2', retiredInner, currentLocal)} GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}$_ctxFilter'
-      '${sealedJournalExclusion(sealed, sealedOuter, 'j')}',
-      [..._ctxArgs(ctx), ...sealedInner, ..._ctxArgs(ctx), ...sealedOuter],
+      '${sealedJournalExclusion(sealed, sealedOuter, 'j')}'
+      '${legacyRetiredLocalSupersededExclusion('j', retiredOuter, currentLocal)}',
+      [
+        ..._ctxArgs(ctx),
+        ...sealedInner,
+        ...retiredInner,
+        ..._ctxArgs(ctx),
+        ...sealedOuter,
+        ...retiredOuter,
+      ],
     );
     final value = rows.isEmpty ? null : rows.first['due'] as String?;
     if (value == null) return null;
@@ -2897,17 +2911,28 @@ ORDER BY rl.source_report_id
         '$sealedOutbox',
         sealedOutboxArgs,
       );
+      // 이슈 178: 회전으로 물러난 local 의 옛 사본이 지금 local 의 같은 신고로
+      // 대체됐으면 복구에서 다시 등록하지 않고, 이미 남은 대기 행도 정리한다.
+      // journal 증적은 지우지 않는다(원인 수리 — 덮지 않고 사본만 뺀다).
+      final currentLocal = await store.localDatasetId(tx);
+      final retiredReenqueueArgs = <Object?>[];
+      final retiredReenqueue = legacyRetiredLocalSupersededExclusion(
+        'j',
+        retiredReenqueueArgs,
+        currentLocal,
+      );
       // Reissue retires the old queue entry while retaining its journal.
       // A later recovery run must not resurrect that evidence, even when the
       // current connection happens to equal the retired event's connection.
       final rows = await tx.rawQuery(
-        legacyReenqueueableQuery(sealedJ),
+        '${legacyReenqueueableQuery(sealedJ)}$retiredReenqueue',
         [
           namespace,
           context['contributor_fingerprint'],
           context['connection_id'],
           context['consent_grant_id'],
           ...sealedJArgs,
+          ...retiredReenqueueArgs,
         ],
       );
       for (final row in rows) {
@@ -2918,6 +2943,23 @@ ORDER BY rl.source_report_id
           'enqueued_trigger': trigger,
           'enqueued_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      // 이미 대기 중인 대체된 옛 사본의 outbox 행을 정리한다(P2-A 봉인 제외).
+      final retiredOutboxArgs = <Object?>[];
+      final retiredOutbox = legacyRetiredLocalSupersededCondition(
+        'j',
+        retiredOutboxArgs,
+        currentLocal,
+      );
+      if (retiredOutbox.isNotEmpty) {
+        await tx.rawDelete(
+          'DELETE FROM outbox WHERE state IN '
+          '${legacyUploadStatesIn(legacyUploadPickStates)}'
+          ' AND event_id IN (SELECT j.event_id FROM source_journal j'
+          ' WHERE $retiredOutbox)'
+          '$sealedOutbox',
+          [...retiredOutboxArgs, ...sealedOutboxArgs],
+        );
       }
       // 현재 context 와 다른 귀속의 대기 행은 보존·표시한다.
       // 단, sticky v3 봉인 scope의 행은 legacy가 건드리지 않는다(P2-A).
@@ -2974,23 +3016,36 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final sealedInner = <Object?>[];
     final sealedOuterSql = sealedJournalExclusion(sealed, sealedOuter, 'j');
     final sealedInnerSql = sealedJournalExclusion(sealed, sealedInner, 'j2');
+    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 있으면 후보 선택(안쪽 MIN·바깥 조인) 모두에서 뺀다. 안쪽만 빼면 같은
+    // revision 인 옛 행이 바깥 조인으로 다시 붙고, 바깥만 빼면 안쪽 MIN 이 옛
+    // revision 을 골라 지금 local 의 더 새 행을 가린다 — 둘 다 적용한다.
+    final currentLocal = await store.localDatasetId();
+    final retiredInner = <Object?>[];
+    final retiredOuter = <Object?>[];
+    final retiredInnerSql =
+        legacyRetiredLocalSupersededExclusion('j2', retiredInner, currentLocal);
+    final retiredOuterSql =
+        legacyRetiredLocalSupersededExclusion('j', retiredOuter, currentLocal);
     final rows = await store.db.rawQuery(
       'SELECT o.event_id, o.attempt_count, o.state, o.enqueued_trigger, j.source_report_id, j.source_revision, j.event_type, j.captured_at,'
       ' j.payload_sha256, j.eligible, j.writer_epoch, j.report_number FROM source_journal j JOIN outbox o ON o.event_id=j.event_id'
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
       '${legacyUploadStatesIn(legacyUploadLiveStates)}$skipParked'
-      '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql$retiredInnerSql GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}'
       ' AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)'
-      '$_ctxFilter$sealedOuterSql ORDER BY j.source_revision ASC LIMIT ?',
+      '$_ctxFilter$sealedOuterSql$retiredOuterSql ORDER BY j.source_revision ASC LIMIT ?',
       [
         ..._ctxArgs(ctx),
         ...sealedInner,
+        ...retiredInner,
         now,
         ..._ctxArgs(ctx),
         ...sealedOuter,
+        ...retiredOuter,
         limit + exclude.length
       ],
     );
@@ -3009,11 +3064,16 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
   ]) async {
     final sealedArgs = <Object?>[];
     final sealedSql = sealedJournalExclusion(sealed, sealedArgs, 'j');
+    // 이슈 178: 대체된 물러난 local 행은 전송 가능 수에서도 뺀다.
+    final currentLocal = await store.localDatasetId();
+    final retiredArgs = <Object?>[];
+    final retiredSql =
+        legacyRetiredLocalSupersededExclusion('j', retiredArgs, currentLocal);
     final rows = await store.db.rawQuery(
       'SELECT COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$_ctxFilter'
-      '$sealedSql',
-      [..._ctxArgs(ctx), ...sealedArgs],
+      '$sealedSql$retiredSql',
+      [..._ctxArgs(ctx), ...sealedArgs, ...retiredArgs],
     );
     return (rows.first['n'] as int?) ?? 0;
   }
