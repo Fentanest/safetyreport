@@ -5,6 +5,7 @@
 //  2) 그 페이지가 폰에 처리 중으로 남은 가장 오래된 신고의 신고일보다 더 오래된 구간이면
 // 그 페이지를 마치고 멈춘다. 알림으로 도는 목록 읽기도 같은 기준이다.
 // 처음 동기화(폰에 신고 0건)와 체크한 경우는 끝까지 읽는다.
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -211,6 +212,7 @@ void main() {
     bool fullSync = false,
     bool readAllFinished = false,
     Set<String> listTargets = const {},
+    Set<int>? listYears,
     LocalCaptureJudge? sharing,
   }) async {
     logs.clear();
@@ -218,6 +220,7 @@ void main() {
       fullSync: fullSync,
       readAllFinished: readAllFinished,
       listTargets: listTargets,
+      listYears: listYears,
       sharing: sharing ?? personalOnlyInTest,
       backgroundWorker: true,
     );
@@ -616,4 +619,194 @@ void main() {
     expect(detailCalls, hasLength(60));
     expect(await isFullListCompleted(), isTrue);
   });
+
+  test(
+    'n1: absent recapture intent is resolved after full list traversal so next default sync stops early',
+    () async {
+      serverItems = [
+        for (var i = 0; i < 120; i++)
+          _item('ABS${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
+      ];
+      await seedFinishedBulk(serverItems);
+      await SyncEngine.queueRatingRecapture('MISSING-999');
+
+      // 1st run: cannot stop early because MISSING-999 is not seen; reads all pages and resolves it.
+      final first = await sync();
+      expect(first.failed, isFalse, reason: first.errorMessage);
+      expect(pageCalls, ['1-50', '51-100', '101-120']);
+      expect(logs, isNot(contains(_stopLine)));
+      expect(logs, contains('목록에 없는 재캡처 대기 신고 1건은 확인을 마쳤어요.'));
+      expect(logs.any((l) => l.contains('MISSING-999')), isFalse);
+      expect(
+        await CaptureRetryStore.captureRetryIds(SyncEngine.retryFileForTest!),
+        isEmpty,
+      );
+      final eventsDir = Directory('${SyncEngine.retryFileForTest!.path}.events-v1');
+      final acks = [
+        for (final entry in eventsDir.listSync().whereType<File>())
+          if (entry.path.endsWith('.json'))
+            jsonDecode(await entry.readAsString()) as Map<String, dynamic>,
+      ].where((r) => r['kind'] == 'ack').toList();
+      expect(acks, hasLength(1));
+      expect(acks.single['source_report_id'], 'MISSING-999');
+      expect(acks.single['outcome'], 'absent_from_official_list');
+
+      // 2nd run: now that MISSING-999 is resolved, default sync stops after page 1.
+      pageCalls.clear();
+      probe = true;
+      detailCalls.clear();
+      final second = await sync();
+      expect(second.failed, isFalse, reason: second.errorMessage);
+      expect(pageCalls, ['1-50']);
+      expect(logs, contains(_stopLine));
+    },
+  );
+
+  test(
+    'n1: list page failure preserves absent recapture intent without resolving it',
+    () async {
+      serverItems = [
+        for (var i = 0; i < 120; i++)
+          _item('LPF${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
+      ];
+      await seedFinishedBulk(serverItems);
+      await SyncEngine.queueRatingRecapture('MISSING-999');
+
+      StandaloneApiService.listForTest = (start, end) async {
+        if (probe) {
+          probe = false;
+          return {'totalCnt': serverItems.length, 'result': [serverItems.first]};
+        }
+        pageCalls.add('$start-$end');
+        if (start == 51) {
+          throw const FormatException('synthetic list page failure');
+        }
+        return {
+          'totalCnt': serverItems.length,
+          'result': serverItems.sublist(start - 1, end),
+        };
+      };
+
+      final result = await sync();
+      expect(result.failed, isTrue);
+      expect(
+        await CaptureRetryStore.captureRetryIds(SyncEngine.retryFileForTest!),
+        contains('MISSING-999'),
+      );
+      expect(logs.any((l) => l.contains('목록에 없는 재캡처 대기 신고')), isFalse);
+    },
+  );
+
+  test(
+    'n1: year-scoped notification read ignores retry intent from another year and preserves it',
+    () async {
+      serverItems = [
+        for (var i = 0; i < 150; i++)
+          _item('YRF${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
+      ];
+      await seedFinishedBulk(serverItems, skip: {20});
+      const target = 'SPP-2606-0020000';
+      serverItems[20] = _item(
+        serverItems[20]['C_NO'] as String,
+        10,
+        _dateFor(20),
+        number: target,
+      );
+      // 2024 report with a pending recapture intent in local DB.
+      await seedReport(
+        'OLD-2024-RETRY',
+        status: '답변완료',
+        date: '2024-05-10',
+        finished: true,
+      );
+      await SyncEngine.queueRatingRecapture('OLD-2024-RETRY');
+      await StandalonePendingQueueStore.append([target]);
+
+      await StandaloneAutoSyncService.drainIfPending(
+        sharing: personalOnlyInTest,
+        backgroundWorker: true,
+      );
+
+      // Page 1 finds target (missing locally, so page 1 cannot stop); page 2 is all finished
+      // and 2024 retry intent is outside {2026}, so it stops after page 2 without reading 101-150.
+      expect(pageCalls, ['1-50', '51-100']);
+      expect(detailCalls, contains(serverItems[20]['C_NO']));
+      expect(logs, contains(_stopLine));
+      // Year-scoped sync never resolves absent intents; 2024 intent stays pending.
+      expect(
+        await CaptureRetryStore.captureRetryIds(SyncEngine.retryFileForTest!),
+        contains('OLD-2024-RETRY'),
+      );
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      expect(StandalonePendingQueueStore.read(prefs), isNot(contains(target)));
+    },
+  );
+
+  test(
+    'n2: year-scoped read clears full-list mark before first detail fetch (write-ahead), restores on success, and keeps cleared on failure',
+    () async {
+      serverItems = [
+        for (var i = 0; i < 120; i++)
+          _item('WAH${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
+      ];
+      await seedFinishedBulk(serverItems, skip: {10});
+      const target = 'SPP-2606-0010000';
+      final targetId = serverItems[10]['C_NO'] as String;
+      serverItems[10] = _item(targetId, 10, _dateFor(10), number: target);
+      expect(await isFullListCompleted(), isTrue);
+
+      bool? markDuringFirstDetail;
+      final baseDetail = StandaloneApiService.detailForTest!;
+      StandaloneApiService.detailForTest = (id) async {
+        markDuringFirstDetail ??= await isFullListCompleted();
+        return baseDetail(id);
+      };
+
+      final ok = await sync(listYears: {2026}, listTargets: {target});
+      expect(ok.failed, isFalse, reason: ok.errorMessage);
+      expect(detailCalls, [targetId]);
+      // Write-ahead: mark was ALREADY cleared before the first detail fetch ran.
+      expect(markDuringFirstDetail, isFalse);
+      // Restored after completing without missed details.
+      expect(await isFullListCompleted(), isTrue);
+
+      // Now simulate a detail failure in a year-scoped read: mark must stay cleared,
+      // so the next default sync reads the whole list.
+      await seedFinishedBulk(serverItems, skip: {15});
+      final failId = serverItems[15]['C_NO'] as String;
+      const target2 = 'SPP-2606-0015000';
+      serverItems[15] = _item(failId, 10, _dateFor(15), number: target2);
+      // Remove target2 from local DB so it is selected as todo.
+      await (await LocalDbService.db).delete(
+        'reports',
+        where: 'ID = ?',
+        whereArgs: [failId],
+      );
+      failingDetails = {failId};
+      pageCalls.clear();
+      probe = true;
+      detailCalls.clear();
+      markDuringFirstDetail = null;
+
+      final failedYearSync = await sync(
+        listYears: {2026},
+        listTargets: {target2},
+      );
+      expect(failedYearSync.errors, 1);
+      expect(markDuringFirstDetail, isFalse);
+      expect(await isFullListCompleted(), isFalse);
+
+      // Next default sync sees the cleared mark and reads the full list.
+      failingDetails = {};
+      pageCalls.clear();
+      probe = true;
+      detailCalls.clear();
+      final recovery = await sync();
+      expect(recovery.failed, isFalse, reason: recovery.errorMessage);
+      expect(pageCalls, ['1-50', '51-100', '101-120']);
+      expect(detailCalls, contains(failId));
+      expect(await isFullListCompleted(), isTrue);
+    },
+  );
 }
