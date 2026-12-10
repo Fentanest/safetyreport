@@ -108,6 +108,81 @@ void main() {
     expect(result.allowed, isFalse);
   });
 
+  // 이슈 182 경로 A: DB 주인과 방금 확인한 번호가 정확히 같을 때만 격리를 푼다.
+  test('clearing quarantine keeps the gate closed for a different owner', () async {
+    await _configureOfficial();
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true);
+
+    expect(
+      await LocalDbService.clearQuarantineIfOwnerMatches('910002'),
+      isFalse,
+    );
+    expect(
+      prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+      isTrue,
+    );
+    expect((await check()).status, PersonalAccessStatus.ownerQuarantined);
+  });
+
+  test('clearing quarantine refuses an empty or unowned database', () async {
+    await _configureOfficial();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true);
+    expect(await LocalDbService.dbOwner(), isNull);
+
+    expect(
+      await LocalDbService.clearQuarantineIfOwnerMatches('910001'),
+      isFalse,
+    );
+    expect(
+      prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+      isTrue,
+    );
+    expect((await check()).status, PersonalAccessStatus.ownerQuarantined);
+  });
+
+  test('clearing quarantine refuses a blank member id', () async {
+    await _configureOfficial();
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true);
+
+    expect(
+      await LocalDbService.clearQuarantineIfOwnerMatches(''),
+      isFalse,
+    );
+    expect(
+      await LocalDbService.clearQuarantineIfOwnerMatches(null),
+      isFalse,
+    );
+    expect(
+      prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+      isTrue,
+    );
+  });
+
+  test('the exact same owner reopens the gate and clears quarantine', () async {
+    await _configureOfficial();
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, '910001');
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(AppPrefsKeys.communityOwnerQuarantined, true);
+
+    expect(
+      await LocalDbService.clearQuarantineIfOwnerMatches('910001'),
+      isTrue,
+    );
+    expect(
+      prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+      isNull,
+    );
+    expect(await LocalDbService.dbOwner(), '910001');
+    final result = await check();
+    expect(result.status, PersonalAccessStatus.ok);
+    expect(result.allowed, isTrue);
+  });
+
   test('configured account with recorded owner is allowed', () async {
     await _configureOfficial();
     expect(await LocalDbService.adoptOwnerIfEmpty('12345'), 'ok');
@@ -387,6 +462,12 @@ void main() {
     expect(
       personalAccessMessage(PersonalAccessStatus.noOfficialAccount),
       contains('안전신문고'),
+    );
+    expect(
+      personalAccessMessage(PersonalAccessStatus.ownerQuarantined),
+      '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. '
+      '아래에서 서버 백업으로 복원하거나, 예전 자료를 비우고 새로 시작하거나, '
+      '문의하기로 알려 주세요.',
     );
   });
 }

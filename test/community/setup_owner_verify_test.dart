@@ -503,7 +503,11 @@ void main() {
     await tester.pumpAndSettle();
     await _enterLogin(tester);
     expect(events, ['login:user:pw1']);
-    expect(find.textContaining('그대로 두었어요'), findsOneWidget);
+    expect(find.textContaining('바로 로그인할 수 없어요'), findsOneWidget);
+    expect(
+      find.textContaining('아래에서 서버 백업으로 복원하거나, 예전 자료를 비우고 새로 시작해 주세요.'),
+      findsOneWidget,
+    );
     expect(events.where((e) => e.startsWith('activate:')), isEmpty);
   });
 

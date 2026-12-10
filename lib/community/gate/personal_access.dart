@@ -102,6 +102,6 @@ String personalAccessMessage(PersonalAccessStatus status) {
     case PersonalAccessStatus.ownerEmpty:
       return '카카오 계정을 확인해야 해요. 안전신문고에 로그인하고 카카오 계정을 확인해 주세요.';
     case PersonalAccessStatus.ownerQuarantined:
-      return '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 백업에서 복원하거나 문의하기로 알려 주세요.';
+      return '예전 자료에 연결된 카카오 계정을 확인하지 못해 그대로 두었어요. 아래에서 서버 백업으로 복원하거나, 예전 자료를 비우고 새로 시작하거나, 문의하기로 알려 주세요.';
   }
 }
