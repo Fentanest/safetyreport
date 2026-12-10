@@ -128,16 +128,26 @@ void main() {
         if (method == phase) {
           await prefs.setString('community_schedule_failure', 'late');
         }
-        return method == 'transferEvidence' ? _evidence() : null;
+        if (method != 'transferEvidence') return null;
+        return phase == 'transferQuarantineMove'
+            ? _evidence(
+                quarantine: {
+                  'state': 'inProgress',
+                  'id': _id,
+                  'phase': 'moving',
+                },
+              )
+            : _evidence();
       };
       final out = await runner().run();
       expect(out.failure, isA<PlatformException>()
           .having((e) => e.details, 'details', 'changedFamily'));
       expect(out.communityAllowed, isFalse);
       expect(out.canReobserveAtStartup, phase == 'transferEvidence');
+      expect(calls, isNot(contains('transferQuarantineBegin')));
       expect(calls, isNot(contains('transferReleaseCommunityFence')));
       if (phase == 'transferEvidence') {
-        expect(calls, isNot(contains('transferQuarantineBegin')));
+        expect(calls, isNot(contains('transferQuarantineMove')));
       } else {
         expect(calls, contains('transferQuarantineMove'));
       }
@@ -146,39 +156,44 @@ void main() {
     });
   }
 
-  for (final phase in ['transferQuarantineBegin', 'transferQuarantineMove']) {
-    test('a native $phase refusal before mutation can be read again', () async {
-      SharedPreferences.setMockInitialValues({'community_schedule_failure': 'old'});
-      answer = (method) {
-        if (method == phase) {
-          throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
-        }
-        if (method != 'transferEvidence') return null;
-        return phase == 'transferQuarantineBegin'
-            ? _evidence()
-            : _evidence(quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'});
-      };
-      final out = await runner().run();
-      expect(out.canReobserveAtStartup, isTrue);
-      expect(out.evidence, isNull);
-      expect(calls, contains(phase));
-      expect(calls, isNot(contains('transferQuarantineRecordKeys')));
-      expect(calls, isNot(contains('transferReleaseCommunityFence')));
-    });
-  }
-
-  test('a published journal keeps the fence on a later changedFamily', () async {
+  test('a native transferQuarantineMove refusal before mutation can be read again', () async {
     SharedPreferences.setMockInitialValues({'community_schedule_failure': 'old'});
     answer = (method) {
       if (method == 'transferQuarantineMove') {
         throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
       }
-      return method == 'transferEvidence' ? _evidence() : null;
+      if (method != 'transferEvidence') return null;
+      return _evidence(
+        quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'},
+      );
+    };
+    final out = await runner().run();
+    expect(out.canReobserveAtStartup, isTrue);
+    expect(out.evidence, isNull);
+    expect(calls, contains('transferQuarantineMove'));
+    expect(calls, isNot(contains('transferQuarantineBegin')));
+    expect(calls, isNot(contains('transferQuarantineRecordKeys')));
+    expect(calls, isNot(contains('transferReleaseCommunityFence')));
+  });
+
+  test('a resumed move that already mutated keeps the fence on a later changedFamily', () async {
+    SharedPreferences.setMockInitialValues({'community_schedule_failure': 'old'});
+    FlutterSecureStorage.setMockInitialValues({});
+    answer = (method) {
+      if (method == 'transferQuarantineRecordKeys') {
+        throw PlatformException(code: 'RECOVERY_SOURCE', details: 'changedFamily');
+      }
+      return method == 'transferEvidence'
+          ? _evidence(
+              quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'},
+            )
+          : null;
     };
     final out = await runner().run();
     expect(out.canReobserveAtStartup, isFalse);
     expect(out.evidence, isNotNull);
-    expect(calls, contains('transferQuarantineBegin'));
+    expect(calls, contains('transferQuarantineMove'));
+    expect(calls, isNot(contains('transferQuarantineBegin')));
     expect(calls, isNot(contains('transferReleaseCommunityFence')));
   });
 
@@ -242,15 +257,22 @@ void main() {
   );
 
   test(
-    'a quarantine copy that does not read back the same value stops T3 before the record: nothing reset, fence kept',
+    'resumed quarantine: a copy that does not read back the same value stops before record: nothing reset, fence kept',
     () async {
       SharedPreferences.setMockInitialValues({
         'community_processing_identity_v1': 'old-phone',
       });
       FlutterSecureStorage.setMockInitialValues({'community_session_v1': 's'});
       answer = (m) => m == 'transferEvidence'
-          ? _evidence(present: {'databases/community.db'})
-          : (m == 'transferQuarantineBegin' ? {'state': 'moving'} : null);
+          ? _evidence(
+              present: {'databases/community.db'},
+              quarantine: {
+                'state': 'inProgress',
+                'id': _id,
+                'phase': 'moving',
+              },
+            )
+          : null;
       final out = await TransferIntakeRunner(
         newId: () => _id,
         android: true,
@@ -272,11 +294,10 @@ void main() {
         [
           'transferFenceCommunity',
           'transferEvidence',
-          'transferQuarantineBegin',
           'transferQuarantineMove',
         ],
         reason:
-            'no record, no reset, no complete, and the fence is not released',
+            'no begin, no record, no reset, no complete, and the fence is not released',
       );
       expect(
         (await const FlutterSecureStorage().readAll())['community_session_v1'],
@@ -294,7 +315,7 @@ void main() {
   );
 
   test(
-    'CS25 copied shared files: begin → move → raw keys → reset shared keys only → complete',
+    'CS25 copied shared files: issue 151 never calls transferQuarantineBegin, releases fence as NotTransferred',
     () async {
       SharedPreferences.setMockInitialValues({
         'community_processing_identity_v1': 'old-phone',
@@ -309,23 +330,72 @@ void main() {
       });
       answer = (m) => m == 'transferEvidence'
           ? _evidence(present: {'databases/community.db'})
-          : (m == 'transferQuarantineBegin' ? {'state': 'moving'} : null);
+          : null;
       final out = await runner().run();
       expect(out.failure, isNull, reason: "${out.failure}");
       expect(out.communityAllowed, isTrue);
-      expect(out.decision, isA<TransferredIn>());
+      expect(out.decision, isA<NotTransferred>());
       expect(calls, [
         'transferFenceCommunity',
         'transferEvidence',
-        'transferQuarantineBegin',
+        'transferReleaseCommunityFence',
+      ]);
+      expect(args.last['allowSharedWork'], isTrue);
+      expect(calls, isNot(contains('transferQuarantineBegin')));
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getKeys(), {
+        'community_processing_identity_v1',
+        'sharing_selected_v1',
+        'standaloneUsername',
+        'themeMode',
+      }, reason: 'no keys are deleted or moved when T2/T3 is disabled');
+      expect(await const FlutterSecureStorage().readAll(), {
+        'community_session_v1': 's',
+        'community_consent_history_v1:acct': 'h',
+        'standalone_password': 'personal-secure-kept',
+      });
+    },
+  );
+
+  test(
+    'CS29 historical in-progress moving quarantine: move → raw keys → reset shared keys only → complete',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'community_processing_identity_v1': 'old-phone',
+        'sharing_selected_v1': true,
+        'standaloneUsername': 'personal-kept',
+        'themeMode': 'dark',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        'community_session_v1': 's',
+        'community_consent_history_v1:acct': 'h',
+        'standalone_password': 'personal-secure-kept',
+      });
+      answer = (m) => m == 'transferEvidence'
+          ? _evidence(
+              present: {'databases/community.db'},
+              quarantine: {
+                'state': 'inProgress',
+                'id': _id,
+                'phase': 'moving',
+              },
+            )
+          : null;
+      final out = await runner().run();
+      expect(out.failure, isNull, reason: "${out.failure}");
+      expect(out.communityAllowed, isTrue);
+      expect(out.decision, isA<TransferResume>());
+      expect(calls, [
+        'transferFenceCommunity',
+        'transferEvidence',
         'transferQuarantineMove',
         'transferQuarantineRecordKeys',
         'transferQuarantineComplete',
         'transferReleaseCommunityFence',
       ]);
-      expect(args[2]['content'], 'sharedFiles');
+      expect(calls, isNot(contains('transferQuarantineBegin')));
       final recorded =
-          jsonDecode(utf8.decode(args[4]['keys'] as Uint8List)) as Map;
+          jsonDecode(utf8.decode(args[3]['keys'] as Uint8List)) as Map;
       expect((recorded['prefs'] as Map).keys.toSet(), {
         'community_processing_identity_v1',
         'sharing_selected_v1',
@@ -335,7 +405,7 @@ void main() {
         'community_consent_history_v1:acct',
       });
       // Review F6 P3-3: no secret value in the on-disk record; the values stay Keystore-protected.
-      final recordText = utf8.decode(args[4]['keys'] as Uint8List);
+      final recordText = utf8.decode(args[3]['keys'] as Uint8List);
       expect(recordText, isNot(contains('"s"')));
       expect(recordText, isNot(contains('"h"')));
       expect((recorded['secure'] as Map)['community_session_v1'], {
@@ -368,7 +438,7 @@ void main() {
   );
 
   test(
-    'CS26 only shared prefs keys came along: keys-only quarantine (D248)',
+    'CS26 only shared prefs keys came along: issue 151 never initiates keys-only quarantine',
     () async {
       SharedPreferences.setMockInitialValues({
         'community_gate_cache_v1': '{}',
@@ -377,12 +447,18 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({});
       answer = (m) => m == 'transferEvidence' ? _evidence() : null;
       final out = await runner().run();
-      expect(
-        (out.decision as TransferredIn).content,
-        TransferContent.sharedPrefsKeysOnly,
-      );
-      expect(args[2]['content'], 'sharedPrefsKeysOnly');
-      expect((await SharedPreferences.getInstance()).getKeys(), {'appMode'});
+      expect(out.decision, isA<NotTransferred>());
+      expect(out.communityAllowed, isTrue);
+      expect(calls, [
+        'transferFenceCommunity',
+        'transferEvidence',
+        'transferReleaseCommunityFence',
+      ]);
+      expect(calls, isNot(contains('transferQuarantineBegin')));
+      expect((await SharedPreferences.getInstance()).getKeys(), {
+        'community_gate_cache_v1',
+        'appMode',
+      });
     },
   );
 
@@ -454,12 +530,15 @@ void main() {
   );
 
   test(
-    'a failing T3 step is surfaced: community stays closed, keys untouched, next start resumes',
+    'a failing resumed quarantine step is surfaced: community stays closed, keys untouched, next start resumes',
     () async {
       SharedPreferences.setMockInitialValues({'community_gate_cache_v1': '{}'});
       FlutterSecureStorage.setMockInitialValues({});
       answer = (m) => switch (m) {
-        'transferEvidence' => _evidence(present: {'databases/community.db'}),
+        'transferEvidence' => _evidence(
+          present: {'databases/community.db'},
+          quarantine: {'state': 'inProgress', 'id': _id, 'phase': 'moving'},
+        ),
         'transferQuarantineMove' => throw PlatformException(
           code: 'FILE_STORAGE',
         ),
