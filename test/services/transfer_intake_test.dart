@@ -43,16 +43,14 @@ TransferEvidence ev({
 Map<String, TransferRead> copied([TransferRead state = TransferRead.present]) =>
     {for (final f in files) f: state};
 
-void expectT(TransferDecision d, TransferRoute route, TransferContent content) {
-  expect(d, isA<TransferredIn>());
-  final t = d as TransferredIn;
-  expect(t.route, route);
-  expect(t.content, content);
+void expectNoNewTransferQuarantine(TransferDecision d) {
+  expect(d, isNot(isA<TransferredIn>()));
+  expect(d, isA<NotTransferred>());
 }
 
 void main() {
   test(
-    'F6 preflight for the 197 disk layout after WorkManager pruning',
+    'F6 preflight for the 197 disk layout after WorkManager pruning never initiates T2 quarantine',
     () async {
       // TransferDecisiveEvidenceTest reads the matching layout with the actual native readers.
       final fixture = File('test/fixtures/transfer_evidence_v3.json');
@@ -81,48 +79,38 @@ void main() {
         );
       }
 
-      expectT(
-        await preflight(),
-        TransferRoute.decisiveAbsent,
-        TransferContent.sharedFiles,
-      );
+      expectNoNewTransferQuarantine(await preflight());
       (wire['decisive'] as Map)['nativeWorkState'] = 'present';
       expect(await preflight(), isA<NotTransferred>());
     },
   );
 
-  group('T2 decision', () {
+  group('T2 decision (issue 151: new transfer quarantine disabled)', () {
     test(
-      'CS25 old-source D2D: shared files copied, decisive set all Absent → T (a), files',
+      'CS25 old-source D2D: shared files copied, decisive set all Absent → NotTransferred (no T2)',
       () {
-        expectT(
+        expectNoNewTransferQuarantine(
           decideTransfer(ev(sharedFiles: copied())),
-          TransferRoute.decisiveAbsent,
-          TransferContent.sharedFiles,
         );
       },
     );
 
     test(
-      'CS25 D247 variant: only the transferable native work prefs were copied → still T',
+      'CS25 D247 variant: only transferable native work prefs copied → NotTransferred (no T2)',
       () {
         final only = {for (final f in files) f: TransferRead.absent}
           ..['shared_prefs/community_native_work.xml'] = TransferRead.present;
-        expectT(
+        expectNoNewTransferQuarantine(
           decideTransfer(ev(sharedFiles: only)),
-          TransferRoute.decisiveAbsent,
-          TransferContent.sharedFiles,
         );
       },
     );
 
     test(
-      'CS26 new-source D2D: files excluded by T1 but shared prefs keys came along → T, keys only (D248)',
+      'CS26 new-source D2D: files excluded by T1 but shared prefs keys came along → NotTransferred (no T2)',
       () {
-        expectT(
+        expectNoNewTransferQuarantine(
           decideTransfer(ev(sharedPrefsKeys: TransferRead.present)),
-          TransferRoute.decisiveAbsent,
-          TransferContent.sharedPrefsKeysOnly,
         );
       },
     );
@@ -172,9 +160,9 @@ void main() {
     );
 
     test(
-      'T2(b): C row proven with a never-bound ledger → T even though the control family exists',
+      'T2(b): C row proven with a never-bound ledger → NotTransferred (issue 151 disables T2)',
       () {
-        expectT(
+        expectNoNewTransferQuarantine(
           decideTransfer(
             ev(
               sharedFiles: copied(),
@@ -182,8 +170,6 @@ void main() {
               cRow: TransferRead.present,
             ),
           ),
-          TransferRoute.cRowNeverBound,
-          TransferContent.sharedFiles,
         );
       },
     );
@@ -252,7 +238,7 @@ void main() {
     );
 
     test(
-      'CS28 shared prefs keys unreadable while the decisive set is Absent → unresolved',
+      'CS28 shared prefs keys unreadable → unresolved fail-closed regardless of decisive state',
       () {
         expect(
           decideTransfer(ev(sharedPrefsKeys: TransferRead.unreadable)),
@@ -261,6 +247,15 @@ void main() {
         expect(
           decideTransfer(
             ev(sharedFiles: copied(), sharedPrefsKeys: TransferRead.unreadable),
+          ),
+          isA<TransferUnresolved>(),
+        );
+        expect(
+          decideTransfer(
+            ev(
+              control: TransferRead.present,
+              sharedPrefsKeys: TransferRead.unreadable,
+            ),
           ),
           isA<TransferUnresolved>(),
         );
@@ -295,9 +290,9 @@ void main() {
     );
 
     test(
-      'T2(a) already proven: an unreadable C row/ledger does not matter',
+      'decisive all absent with unreadable C row/ledger → NotTransferred (no T2)',
       () {
-        expectT(
+        expectNoNewTransferQuarantine(
           decideTransfer(
             ev(
               sharedFiles: copied(),
@@ -305,8 +300,6 @@ void main() {
               ledger: TransferLedger.unreadable,
             ),
           ),
-          TransferRoute.decisiveAbsent,
-          TransferContent.sharedFiles,
         );
       },
     );
@@ -369,11 +362,12 @@ void main() {
     });
 
     test(
-      'T4 personal account-change rows are handed on, never decided away',
+      'T4 personal account-change rows stay on TransferEvidence and never trigger T2',
       () {
         for (final p in TransferRead.values) {
-          final d = decideTransfer(ev(sharedFiles: copied(), personal: p));
-          expect((d as TransferredIn).personalAccountChange, p);
+          final evidence = ev(sharedFiles: copied(), personal: p);
+          expect(evidence.personalAccountChange, p);
+          expectNoNewTransferQuarantine(decideTransfer(evidence));
         }
       },
     );
@@ -416,15 +410,11 @@ void main() {
       sharedPrefsKeys: TransferRead.absent,
     );
 
-    test('a complete reply parses into the same decision as CS25', () {
+    test('a complete reply parses into NotTransferred (issue 151)', () {
       final e = parse(wire())!;
       expect(e.sharedFiles.values.toSet(), {TransferRead.present});
       expect(e.creationReceipt.rows, isEmpty);
-      expectT(
-        decideTransfer(e),
-        TransferRoute.decisiveAbsent,
-        TransferContent.sharedFiles,
-      );
+      expectNoNewTransferQuarantine(decideTransfer(e));
     });
 
     test('an absent file carries null bytes; present needs a byte count', () {

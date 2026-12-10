@@ -1,11 +1,13 @@
 import 'dart:convert';
 
-// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248): runtime decision for shared files that a
-// device transfer copied in. T2 judges ONLY from positive evidence; a read failure is never Absent.
+// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248) & issue 151: runtime transfer evidence and decision.
+// New T2/T3 device-transfer quarantine initiation is disabled (issue 151): decideTransfer never returns
+// TransferredIn. Unfinished historical quarantines (`inProgress`) still resume to completion, and unreadable
+// required inputs stay fail-closed (`TransferUnresolved`).
 //
-// This file holds the typed evidence, its strict wire parser and the pure T2 decision. The reads
-// themselves are native (app_file_storage `transferEvidence`, with the Kotlin native and OWNER readers
-// plugged in at plugin composition) plus the Dart read of the shared catalog prefs keys (D248).
+// This file holds the typed evidence, its strict wire parser and the pure decision. The reads themselves are
+// native (app_file_storage `transferEvidence`, with the Kotlin native and OWNER readers plugged in at plugin
+// composition) plus the Dart read of the shared catalog prefs keys (D248).
 
 import 'dart:convert' show base64Decode;
 
@@ -480,6 +482,9 @@ TransferDecision decideTransfer(TransferEvidence e) {
   if (files.contains(TransferRead.unreadable)) {
     return const TransferUnresolved('shared file read failed');
   }
+  if (e.sharedPrefsKeys == TransferRead.unreadable) {
+    return const TransferUnresolved('shared prefs keys read failed');
+  }
   final fileContent = files.contains(TransferRead.present);
   final decisive = [
     e.nativeControlFamily,
@@ -490,6 +495,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
   // T2(a): true only when every decisive store was positively read Absent; null = undecidable.
   // D274 §2.6: a complete user-confirmed restart quarantine is this installation's own history, never a
   // transferred-in one (the shared prefs keys that reappear before the new genesis are not copied content).
+  // Issue 151: new T2/T3 device-transfer quarantine initiation is disabled — never return TransferredIn.
   final bool? a =
       decisive.contains(TransferRead.present) ||
           e.userRestart == TransferQuarantineState.complete
@@ -498,23 +504,8 @@ TransferDecision decideTransfer(TransferEvidence e) {
       ? null
       : true;
   if (a == true) {
-    if (e.sharedPrefsKeys == TransferRead.unreadable) {
-      return const TransferUnresolved('shared prefs keys read failed');
-    }
-    if (fileContent) {
-      return TransferredIn(
-        TransferRoute.decisiveAbsent,
-        TransferContent.sharedFiles,
-        e.personalAccountChange,
-      );
-    }
-    if (e.sharedPrefsKeys == TransferRead.present) {
-      // D248: the transferred FlutterSharedPreferences carries the shared catalog keys only.
-      return TransferredIn(
-        TransferRoute.decisiveAbsent,
-        TransferContent.sharedPrefsKeysOnly,
-        e.personalAccountChange,
-      );
+    if (fileContent || e.sharedPrefsKeys == TransferRead.present) {
+      return const NotTransferred('transfer intake disabled');
     }
     return const NotTransferred('no shared content');
   }
@@ -529,6 +520,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
     return const NotTransferred('no shared files');
   }
   // T2(b): C row proven + never-bound ledger with no pending/in-flight op.
+  // Issue 151: T2(b) no longer initiates a transfer quarantine.
   final bool? b = switch ((e.cRowMismatch, e.ledger)) {
     (TransferRead.present, TransferLedger.neverBound) => true,
     (TransferRead.absent, _) => false,
@@ -536,11 +528,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
     _ => null,
   };
   if (b == true) {
-    return TransferredIn(
-      TransferRoute.cRowNeverBound,
-      TransferContent.sharedFiles,
-      e.personalAccountChange,
-    );
+    return const NotTransferred('transfer intake disabled');
   }
   if (a == null || b == null) {
     return const TransferUnresolved('decisive or C-row read failed');
