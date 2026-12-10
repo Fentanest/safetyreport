@@ -416,6 +416,81 @@ void main() {
       expect(pastCooldown.due, base.add(const Duration(seconds: 60)));
     });
 
+    test('ordinary cooldown without nextAttemptAt honors future ordinaryDue, merges cloudCooldownUntil, and falls back to minCooldownDelay for past/null', () {
+      final persisted3m = base.add(const Duration(minutes: 3));
+      final cloud30m = base.add(const Duration(minutes: 30));
+      final earlyJob = base.add(const Duration(seconds: 5));
+      final overdue = base.subtract(const Duration(minutes: 2));
+
+      // General cooldown (errorCode == null, resultNextAttemptAt == null) uses future ordinaryDue
+      // and never lets an earlier jobDue pull it forward.
+      final futureOrdinary = decideNextUploadSchedule(
+        now: base,
+        outcome: 'cooldown',
+        errorCode: null,
+        resultNextAttemptAt: null,
+        readinessDecision: SharingServerDecision.allowed,
+        ordinaryDue: persisted3m,
+        jobDue: earlyJob,
+      );
+      expect(futureOrdinary.reason, NextUploadWaitReason.cooldown);
+      expect(futureOrdinary.due, persisted3m);
+      expect(futureOrdinary.delay, const Duration(minutes: 3));
+
+      // Local ordinaryDue aligns to UTC reference.
+      final futureLocalOrdinary = decideNextUploadSchedule(
+        now: base,
+        outcome: 'cooldown',
+        errorCode: null,
+        resultNextAttemptAt: null,
+        readinessDecision: SharingServerDecision.allowed,
+        ordinaryDue: persisted3m.toLocal(),
+      );
+      expect(futureLocalOrdinary.due, persisted3m);
+
+      // A later 30m cloudCooldownUntil overrides the 3m ordinaryDue.
+      final clampedByCloud = decideNextUploadSchedule(
+        now: base,
+        outcome: 'cooldown',
+        errorCode: null,
+        resultNextAttemptAt: null,
+        readinessDecision: SharingServerDecision.allowed,
+        ordinaryDue: persisted3m,
+        cloudCooldownUntil: cloud30m,
+      );
+      expect(clampedByCloud.reason, NextUploadWaitReason.cooldown);
+      expect(clampedByCloud.due, cloud30m);
+      expect(clampedByCloud.delay, const Duration(minutes: 30));
+
+      // Past, equal, or null ordinaryDue falls back to D4 minCooldownDelay (60s).
+      for (final fallbackDue in <DateTime?>[overdue, base, null]) {
+        final schedule = decideNextUploadSchedule(
+          now: base,
+          outcome: 'cooldown',
+          errorCode: null,
+          resultNextAttemptAt: null,
+          readinessDecision: SharingServerDecision.allowed,
+          ordinaryDue: fallbackDue,
+          jobDue: earlyJob,
+        );
+        expect(schedule.reason, NextUploadWaitReason.cooldown);
+        expect(schedule.due, base.add(const Duration(seconds: 60)));
+        expect(schedule.delay, const Duration(seconds: 60));
+      }
+
+      // fresh_status_required ignores even a future ordinaryDue and stays on 60s.
+      final freshIgnoresOrdinary = decideNextUploadSchedule(
+        now: base,
+        outcome: 'cooldown',
+        errorCode: 'fresh_status_required',
+        resultNextAttemptAt: null,
+        readinessDecision: SharingServerDecision.allowed,
+        ordinaryDue: persisted3m,
+      );
+      expect(freshIgnoresOrdinary.reason, NextUploadWaitReason.cooldown);
+      expect(freshIgnoresOrdinary.due, base.add(const Duration(seconds: 60)));
+    });
+
     test('more_pending and V3-progress overdue work use minRequestInterval and respect cloudCooldownUntil', () {
       final more = decideNextUploadSchedule(
         now: base,
@@ -794,6 +869,71 @@ void main() {
       expect(dueReads, 0);
       expect(controller.scheduledAt, cloudCooldown);
       expect(controller.nextSchedule?.reason, NextUploadWaitReason.cooldown);
+    });
+
+    test('ordinary cooldown without nextAttemptAt reads persisted nextDueAt, merges cloud cooldown, and falls back to 60s when past or null', () async {
+      final now = base;
+      DateTime? cloudCooldown;
+      DateTime? persistedDue = now.add(const Duration(minutes: 3));
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        now: () => now,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+        cloudCooldownUntil: () => cloudCooldown,
+      );
+      addTearDown(controller.stop);
+
+      var dueReads = 0;
+      var jobDueReads = 0;
+      controller.start(
+        () async => _StubUploader(
+          onUpload: (_) async => const UploadRunResult(
+            runId: 'r1',
+            result: 'cooldown',
+          ),
+          onNextDue: () async {
+            dueReads++;
+            return persistedDue;
+          },
+        ),
+        sharing: AllowedSharing(),
+        nextSharingJobDue: () async {
+          jobDueReads++;
+          return now.add(const Duration(seconds: 5));
+        },
+      );
+      await controller.idle();
+
+      expect(dueReads, 1);
+      expect(jobDueReads, 0, reason: 'jobDue must not be read on cooldown');
+      expect(controller.scheduledAt, now.add(const Duration(minutes: 3)));
+      expect(controller.nextSchedule?.reason, NextUploadWaitReason.cooldown);
+
+      // A 30m cloud cooldown overrides the 3m persisted cooldown.
+      cloudCooldown = now.add(const Duration(minutes: 30));
+      controller.wake('manual');
+      await controller.idle();
+      expect(dueReads, 2);
+      expect(jobDueReads, 0);
+      expect(controller.scheduledAt, cloudCooldown);
+
+      // Past and null persisted nextDueAt fall back to 60s minCooldownDelay.
+      cloudCooldown = null;
+      for (final fallbackDue in <DateTime?>[
+        now.subtract(const Duration(minutes: 2)),
+        null,
+      ]) {
+        persistedDue = fallbackDue;
+        controller.wake('manual');
+        await controller.idle();
+        expect(controller.scheduledAt, now.add(const Duration(seconds: 60)));
+        expect(controller.nextSchedule?.reason, NextUploadWaitReason.cooldown);
+      }
+      expect(jobDueReads, 0);
     });
 
     test('manifest 60s cooldown respects a 30m CloudAvailability.shared cooldown', () async {

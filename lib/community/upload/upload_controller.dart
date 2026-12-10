@@ -887,7 +887,13 @@ class CommunityUploadController {
     var dueReadFailed = false;
     DateTime? ordinaryDue;
     DateTime? jobDue;
-    if (outcome != 'cooldown' && outcome != 'more_pending') {
+    final shouldReadOrdinaryDue =
+        outcome != 'more_pending' &&
+        (outcome != 'cooldown' ||
+            (result?.nextAttemptAt == null &&
+                result?.errorCode != 'maintenance' &&
+                result?.errorCode != 'fresh_status_required'));
+    if (shouldReadOrdinaryDue) {
       try {
         ordinaryDue = await uploader?.nextDueAt();
       } catch (error, stack) {

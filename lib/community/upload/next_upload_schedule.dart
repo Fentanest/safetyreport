@@ -256,7 +256,9 @@ NextUploadSchedule decideNextUploadSchedule({
   }
 
   // 4. 쿨다운(서버/클라우드/점검/manifest/fresh_status_required).
-  // nextAttemptAt이 비어 있어도 nextDueAt()/jobDue로 흘러가지 않는다.
+  // 일반 쿨다운에서 nextAttemptAt이 비어 있으면 영속 쿨다운(ordinaryDue)의 미래 시각을
+  // 존중하고, maintenance(무재개시각)·fresh_status_required·과거 시각은 기존 규칙을
+  // 지킨다. jobDue는 모든 쿨다운에서 앞당기지 않는다.
   if (outcome == 'cooldown') {
     if (resultNextAttemptAt == null && errorCode == 'maintenance') {
       // 재개 시각이 없는 점검 중지(UploadPause wake==null): 평소 status 확인 대기.
@@ -265,10 +267,17 @@ NextUploadSchedule decideNextUploadSchedule({
         nextPastDueStreak: 0,
       );
     }
-    final parsed = resultNextAttemptAt == null
+    final DateTime? rawCandidate;
+    if (resultNextAttemptAt != null) {
+      rawCandidate = DateTime.tryParse(resultNextAttemptAt);
+    } else if (errorCode != 'fresh_status_required') {
+      rawCandidate = ordinaryDue;
+    } else {
+      rawCandidate = null;
+    }
+    final aligned = rawCandidate == null
         ? null
-        : DateTime.tryParse(resultNextAttemptAt);
-    final aligned = parsed == null ? null : _alignToReference(parsed, now);
+        : _alignToReference(rawCandidate, now);
     // D4: 이미 지난 시각이나 시각 누락(fresh_status_required 등)은 최소 지연.
     final candidate = (aligned == null || !aligned.isAfter(now))
         ? now.add(minCooldownDelay)
