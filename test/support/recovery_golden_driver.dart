@@ -7,7 +7,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:package_info_plus/package_info_plus.dart';
@@ -3458,23 +3457,30 @@ final class AndroidSharingRestartGoldenDriver implements ControlV2GoldenDriver {
         case 'transfer_unresolved':
           await setMeta('creation_receipt', 'malformed creation receipt');
         case 'transfer_in_progress':
-          await _withRestartStorage((_, storage) async {
-            // Leave a real moving manifest before running the offer matrix.
-            // The fixture engine must hold the same fence and observation as
-            // an ordinary foreground writer before it can publish a QID.
-            expect(await storage(TransferChannel.fenceCommunity, {}), isNull);
-            await storage(TransferChannel.evidence, {
-              'sharedFiles': transferSharedFiles,
-            });
-            final manifest = (await storage(TransferChannel.quarantineBegin, {
-              'id': _case61DifferentUuid,
+          // Seed a historical incomplete T2 moving manifest directly on disk
+          // (issue 151 removed starting new T2 quarantines, while existing
+          // unfinished manifests must still block the offer matrix).
+          final quarantineDir = await Directory(
+            '${noBackup.path}/transfer-quarantine/$_case61DifferentUuid',
+          ).create(recursive: true);
+          await File('${quarantineDir.path}/manifest.json').writeAsString(
+            jsonEncode({
+              'formatVersion': 1,
+              'quarantineId': _case61DifferentUuid,
               'route': TransferRoute.decisiveAbsent.name,
               'content': TransferContent.sharedFiles.name,
-              'sharedFiles': transferSharedFiles,
-            })) as Map<Object?, Object?>;
-            expect(manifest['quarantineId'], _case61DifferentUuid);
-            expect(manifest['state'], 'moving');
-          });
+              'reason': 'transferred_in_T2',
+              'state': 'moving',
+              'files': const <Object?>[],
+              'sharedDbIncarnation': const {
+                'state': 'absent',
+                'value': null,
+                'reason': 'noSharedDb',
+              },
+              'keys': null,
+              'createdAtMs': 1,
+            }),
+          );
         case 'personal_account_change':
           final db = await LocalDbService.db;
           await db.insert('sync_meta', {

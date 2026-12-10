@@ -379,6 +379,9 @@ void main() {
       expect(offer, isNotNull);
       await store.setMeta('db_incarnation', _other);
       await writeReceipt(_other, _other);
+      // Issue 151: a mismatched creation receipt no longer initiates T2(b).
+      expect((await start()).decision, isA<NotTransferred>());
+      await store.setMeta('creation_receipt', 'malformed creation receipt');
       expect(
         MainProcessTransferEvidence.outcome?.decision,
         isA<NotTransferred>(),
@@ -389,7 +392,7 @@ void main() {
       expect(calls, isNot(contains('transferRestartInspectHistory')));
       expect(calls, isNot(contains('transferRestartConfirmHistory')));
       expect(await requests.read(), isA<RestartRequestAbsent>());
-      expect((await start()).decision, isA<TransferredIn>());
+      expect((await start()).decision, isA<TransferUnresolved>());
     },
   );
 

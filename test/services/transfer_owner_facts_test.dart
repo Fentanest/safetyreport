@@ -425,7 +425,7 @@ void main() {
     );
 
     test(
-      '②-b transferred phone with a never-bound ledger here, old phone receipt, no ID/record here → quarantined',
+      '②-b transferred phone with a never-bound ledger here, old phone receipt, no ID/record here → NotTransferred (no T2 quarantine)',
       () async {
         final out = await start(
           evidence(
@@ -436,10 +436,11 @@ void main() {
             receipts: [receiptV2()],
           ),
         );
-        final d = out.decision;
-        expect(d, isA<TransferredIn>());
-        expect((d as TransferredIn).route, TransferRoute.cRowNeverBound);
-        expect(calls, contains('transferQuarantineBegin'));
+        expect(out.evidence?.cRowMismatch, TransferRead.present);
+        expect(out.decision, isA<NotTransferred>());
+        expect(out.communityAllowed, isTrue);
+        expect(calls, isNot(contains('transferQuarantineBegin')));
+        expect(calls, contains('transferReleaseCommunityFence'));
       },
     );
 

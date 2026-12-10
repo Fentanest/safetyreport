@@ -53,12 +53,15 @@ object TransferQuarantine {
     private val relative = Regex("^[A-Za-z0-9_.:-]+(/[A-Za-z0-9_.:-]+)*$")
     private val uuid = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
-    /** T2 routes (device transfer) and the D274 user-confirmed sharing restart (design v4.2 §2.2, I0-4). */
+    /** Legacy T2 routes (device transfer, no longer started; existing manifests stay readable) and the D274
+     * user-confirmed sharing restart (design v4.2 §2.2, I0-4). */
     private val transferRoutes = setOf("decisiveAbsent", "cRowNeverBound")
     const val ROUTE_USER_RESTART = "userRestart"
     private const val HISTORY_RESTART = "user_confirmed_shared_control_history_restart"
     @Volatile internal var historyStepForTest: ((String) -> Unit)? = null
     private fun reasonFor(route: String) = if (route == ROUTE_USER_RESTART) "user_confirmed_restart" else "transferred_in_T2"
+    private fun isCompleteLegacyTransfer(manifest: JSONObject): Boolean =
+        manifest.getString("route") in transferRoutes && manifest.getString("state") == "complete"
 
     /* userRestart only: the exact no_backup names it may record and move (design §2.2). Each pattern is the name
      * the producing code writes (ControlRecoveryJournal/Archive/Candidate/Probe, ControlPublishNames,
@@ -692,6 +695,7 @@ object TransferQuarantine {
         }
         val source = RecoveryReadStorage(context)
         val list = manifests(context, source)
+        val active = list.filterNot(::isCompleteLegacyTransfer)
         val open = list.filter { it.getString("state") != "complete" }
         require(open.size <= 1) { "quarantine_multiple_open" }
         if (open.any(::ownsLegacyFamily)) PersonalLoginWork.requireNoLegacyCompanions(source)
@@ -709,7 +713,7 @@ object TransferQuarantine {
             owner?.let { try { read(it) } catch (error: RecoverySourceFailure) { throw error } catch (_: Exception) { TransferRead.UNREADABLE } } ?: TransferRead.UNREADABLE
         val quarantine = when {
             open.isNotEmpty() -> JSONObject().put("state", "inProgress").put("id", open[0].getString("quarantineId")).put("phase", open[0].getString("state"))
-            list.isNotEmpty() -> JSONObject().put("state", "complete").put("id", list.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId")).put("phase", JSONObject.NULL)
+            active.isNotEmpty() -> JSONObject().put("state", "complete").put("id", active.maxByOrNull { it.getLong("createdAtMs") }!!.getString("quarantineId")).put("phase", JSONObject.NULL)
             else -> JSONObject().put("state", "none").put("id", JSONObject.NULL).put("phase", JSONObject.NULL)
         }
         val community = communityRead(context)
@@ -802,7 +806,7 @@ object TransferQuarantine {
     }
 
     fun noRestartOrTransferHistory(context: Context): Boolean = synchronized(lock) {
-        manifests(context).isEmpty()
+        manifests(context).none { !isCompleteLegacyTransfer(it) }
     }
 
     /** The id of the user restart whose genesis is still permitted (see [completeUserRestart]), or null. */
@@ -1260,20 +1264,20 @@ object TransferQuarantine {
         RestartRequest.writeV2(context, bytes, current)
     }
 
-    /** T3 step 1: the manifest is durable BEFORE any byte moves. Directories are recorded file by file and move
-     * as one rename (no empty source directory is left to look like new content). */
+    /** Step 1 (userRestart only; T2 transfer quarantine is removed): the manifest is durable BEFORE any byte moves.
+     * Directories are recorded file by file and move as one rename (no empty source directory is left to look like
+     * new content). */
     fun begin(context: Context, id: String, route: String, content: String, sharedFiles: List<String>, communityKey: String? = null): JSONObject {
-        require(uuid.matches(id) && route in transferRoutes + ROUTE_USER_RESTART && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
-        require((route == ROUTE_USER_RESTART) == (communityKey != null)) { "restart_community_key" }
+        if (route != ROUTE_USER_RESTART) throw IllegalArgumentException("transfer_quarantine_removed")
+        require(uuid.matches(id) && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
+        require(communityKey != null) { "restart_community_key" }
         // Read the native lineage before entering the OWNER monitor. CampaignControl can call the
         // OWNER readers while it holds its own monitor. The cold owner and pending request protect
         // the lineage during restart.
-        val ordered = if (route == ROUTE_USER_RESTART) restartEntries(context, content, communityKey!!, sharedFiles) else sharedFiles
+        val ordered = restartEntries(context, content, communityKey, sharedFiles)
         return synchronized(lock) {
-            if (route == ROUTE_USER_RESTART) {
-                val pending = RestartRequest.read(context)
-                check((pending as? RestartRequest.Read.Present)?.record?.sourceRef == null) { "restart_v2_requires_own_begin" }
-            }
+            val pending = RestartRequest.read(context)
+            check((pending as? RestartRequest.Read.Present)?.record?.sourceRef == null) { "restart_v2_requires_own_begin" }
             beginLocked(context, id, route, content, ordered)
         }
     }
@@ -1314,13 +1318,11 @@ object TransferQuarantine {
         context: Context, id: String, route: String, content: String, ordered: List<String>,
         sourceRef: String? = null, beforeCommit: (JSONArray) -> Unit = {},
     ): JSONObject {
+        if (route != ROUTE_USER_RESTART) throw IllegalArgumentException("transfer_quarantine_removed")
         require(manifests(context).none { it.getString("state") != "complete" }) { "quarantine_already_open" }
         val legacySource = RecoveryReadStorage(context)
-        if (route == ROUTE_USER_RESTART) PersonalLoginWork.requireNoLegacyCompanions(legacySource)
-        val legacy = if (route != ROUTE_USER_RESTART && PersonalLoginWork.LEGACY_PATH in ordered) {
-            PersonalLoginWork.readLegacyFamily(legacySource)
-        } else null
-        val files = describeSources(context, route, ordered, legacy)
+        PersonalLoginWork.requireNoLegacyCompanions(legacySource)
+        val files = describeSources(context, route, ordered, null)
         val manifest = JSONObject().put("formatVersion", if (sourceRef == null) FORMAT else 2)
             .put("quarantineId", id).put("route", route).put("content", content)
             .put("reason", if (sourceRef == null) reasonFor(route) else HISTORY_RESTART).put("state", "moving").put("files", files)
@@ -1344,10 +1346,7 @@ object TransferQuarantine {
         // 3. Commit point: one rename publishes the quarantine together with its durable manifest.
         val dir = File(root, id)
         beforeCommit(files)
-        if (route == ROUTE_USER_RESTART) PersonalLoginWork.requireNoLegacyCompanions(legacySource)
-        if (legacy != null && PersonalLoginWork.readLegacyFamily(legacySource).fingerprints != legacy.fingerprints) {
-            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
-        }
+        PersonalLoginWork.requireNoLegacyCompanions(legacySource)
         if (sourceRef != null) {
             check(describeSources(context, route, ordered, null).toString() == files.toString()) { "restart_history_files_changed" }
         }
@@ -1491,16 +1490,18 @@ object TransferQuarantine {
         afterMutationStarts { writeManifest(dir, manifest.put("state", "complete")) }
     }
 
-    /** For the D246 lineage check (§5.2(3)): every quarantine manifest's recorded incarnation. Read-only. */
+    /** For the D246 lineage check (§5.2(3)): active quarantine manifests' recorded incarnations (completed legacy T2
+     * manifests are excluded). Read-only. */
     fun manifestIncarnations(context: Context): List<JSONObject> = synchronized(lock) {
-        manifests(context).map { it.getJSONObject("sharedDbIncarnation") }
+        manifests(context).filterNot(::isCompleteLegacyTransfer).map { it.getJSONObject("sharedDbIncarnation") }
     }
 
-    /** Read-only channel view of [manifestIncarnations] (D246): the recorded incarnation of every quarantine
-     * manifest, oldest first is NOT guaranteed — callers treat the list as a set. A read failure propagates to
-     * Dart (never folded); Dart strict-parses each entry and treats a malformed one as malformed. */
+    /** Read-only channel view of [manifestIncarnations] (D246): the recorded incarnation of every active quarantine
+     * manifest (completed legacy T2 manifests are excluded), oldest first is NOT guaranteed — callers treat the list
+     * as a set. A read failure propagates to Dart (never folded); Dart strict-parses each entry and treats a malformed
+     * one as malformed. */
     fun manifestIncarnationWires(context: Context): JSONArray = synchronized(lock) {
-        JSONArray(manifests(context).map { it.getJSONObject("sharedDbIncarnation") })
+        JSONArray(manifests(context).filterNot(::isCompleteLegacyTransfer).map { it.getJSONObject("sharedDbIncarnation") })
     }
 
     /** JSON → StandardMessageCodec values for the channel. */
@@ -1558,7 +1559,7 @@ object TransferQuarantine {
         fun text(key: String) = args[key] as? String ?: throw ChannelArgumentsInvalid(method, key)
         fun texts(key: String) = (args[key] as? List<*>)?.map { it as? String ?: throw ChannelArgumentsInvalid(method, key) }
             ?: throw ChannelArgumentsInvalid(method, key)
-        if (method in setOf("transferQuarantineBegin", "transferQuarantineMove", "transferQuarantineRecordKeys", "transferQuarantineComplete")) {
+        if (method in setOf("transferQuarantineMove", "transferQuarantineRecordKeys", "transferQuarantineComplete")) {
             synchronized(lock) {
                 startupObservation = null
                 releasedObservation = null
@@ -1577,28 +1578,7 @@ object TransferQuarantine {
             "transferRestartResumeHistory" -> resumeHistory(context, text("id"), engine, isAttached)
             "transferRestartUpdateHistory" -> { updateHistory(context, text("request").toByteArray(), engine, isAttached); null }
             "transferSweepTemporaryCopies" -> { sweepTemporaryCopies(context); null }
-            "transferQuarantineBegin" -> {
-                val id = text("id")
-                val route = text("route")
-                val content = text("content")
-                val candidates = texts("sharedFiles")
-                if (engine == null) plain(begin(context, id, route, content, candidates))
-                else synchronized(lock) {
-                    check(processFence && startupEngine?.get() === engine && isAttached()) { "transfer_foreground_foreign" }
-                    val observed = checkNotNull(decisionObservation) { "transfer_observation_required" }
-                    require(uuid.matches(id) && route in transferRoutes && content in setOf("sharedFiles", "sharedPrefsKeysOnly"))
-                    check(observed.candidates == candidates)
-                    plain(beginLocked(context, id, route, content, candidates) { files ->
-                        verifyDecisionObservation(context, observed)
-                        if (observed.sources != files.toString() ||
-                            content == "sharedPrefsKeysOnly" && files.length() != 0) {
-                            throw RecoverySourceFailure(RecoverySourceFailure.Kind.changedFamily)
-                        }
-                    }).also {
-                        decisionObservation = afterMutationStarts { captureDecisionObservation(context, candidates) }
-                    }
-                }
-            }
+            "transferQuarantineBegin" -> throw IllegalArgumentException("transfer_quarantine_removed")
             // D274 I0-4 (v4.2a 6d): its own exact key set; the route and content are fixed here, never Dart's.
             "transferRestartBegin" -> {
                 check(RestartRequest.read(context) !is RestartRequest.Read.Unreadable) { "restart_request_unreadable" }

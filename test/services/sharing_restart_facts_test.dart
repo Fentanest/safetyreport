@@ -251,7 +251,7 @@ void main() {
     expect(parse(presentRows, 'noSharedDb'), isNull);
   });
 
-  test('a complete user restart quarantine is own history: T2(a) is false', () {
+  test('a complete user restart quarantine is own history and never starts T2', () {
     TransferEvidence ev(TransferQuarantineState restart) => TransferEvidence(
       sharedFiles: const {'databases/community.db': TransferRead.absent},
       sharedPrefsKeys: TransferRead.present,
@@ -267,15 +267,13 @@ void main() {
       userRestart: restart,
       userRestartId: restart == TransferQuarantineState.none ? null : 'r',
     );
-    expect(
-      decideTransfer(ev(TransferQuarantineState.complete)),
-      isA<NotTransferred>(),
-    );
-    // Mutation guard: without the rule the prefs keys would be quarantined again.
-    expect(
-      decideTransfer(ev(TransferQuarantineState.none)),
-      isA<TransferredIn>(),
-    );
+    final complete = decideTransfer(ev(TransferQuarantineState.complete));
+    expect(complete, isA<NotTransferred>());
+    expect((complete as NotTransferred).reason, 'no shared files');
+    // Issue 151: even without userRestart complete, decideTransfer never returns TransferredIn.
+    final none = decideTransfer(ev(TransferQuarantineState.none));
+    expect(none, isA<NotTransferred>());
+    expect((none as NotTransferred).reason, 'transfer intake disabled');
   });
 
   group('request record (I0-1)', () {

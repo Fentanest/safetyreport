@@ -318,6 +318,31 @@ class PluginTransferDispatchTest {
         }
     }
 
+    @Test fun transferQuarantineBeginIsRefusedThroughRealChannel() {
+        for (route in listOf("decisiveAbsent", "cRowNeverBound")) {
+            val id = "11111111-1111-4111-8111-111111111111"
+            try {
+                invoke(
+                    "transferQuarantineBegin",
+                    mapOf("id" to id, "route" to route, "content" to "sharedFiles", "sharedFiles" to emptyList<String>()),
+                )
+                fail("transferQuarantineBegin ($route) must fail")
+            } catch (e: FlutterException) {
+                assertEquals("FILE_STORAGE", e.code)
+                val details = e.details as Map<*, *>
+                assertEquals("transferQuarantineBegin", details["method"])
+                assertEquals("java.lang.IllegalArgumentException", details["error"])
+            }
+            assertFalse(java.io.File(TransferQuarantine.namespace(app), id).exists())
+        }
+        try {
+            invoke("transferQuarantineBegin", mapOf("id" to "11111111-1111-4111-8111-111111111111"))
+            fail("missing keys must still fail argument validation")
+        } catch (e: FlutterException) {
+            assertEquals("CHANNEL_ARGUMENTS", e.code)
+        }
+    }
+
     @Test fun anyOtherFailureNamesItsOriginalKindInsteadOfABareFileStorage() {
         try {
             invoke("transferQuarantineMove", mapOf("id" to "11111111-1111-4111-8111-111111111111"))

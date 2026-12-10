@@ -1,13 +1,10 @@
-// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248): the startup step that decides T2 and runs T3.
+// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248) & issue 151: startup fence, V4 restart step,
+// evidence observation, and completion of any historical in-progress quarantine.
 //
-// Runs in main() after the secure-storage readiness check and BEFORE any shared consumer (community task
-// registration, community store open, auth/product bootstrap). T2 is the pure decision in transfer_intake.dart
-// over native strict reads; T3 moves the shared family byte-for-byte into the no-backup quarantine (native,
-// manifest first), records the raw values of the shared catalog prefs/secure keys there, resets those keys and
-// marks the quarantine complete. Personal data/keys are never touched (D245). Nothing is deleted except the
-// shared keys after their raw values were durably recorded; nothing quarantined is ever read back as input.
-// A failure is never swallowed: it is returned so main keeps the community side closed for this session, and
-// the next start resumes the SAME quarantine (never a second genesis).
+// Runs before any shared consumer (community task registration, community store open, auth/product bootstrap).
+// Issue 151 disables starting any new T2/T3 device-transfer quarantine (this runner never calls
+// `transferQuarantineBegin`). Unfinished historical T2/V4 quarantines (`inProgress`) still resume to
+// completion, and failures are never swallowed: the community fence stays closed for this session.
 import 'package:app_file_storage/app_file_storage.dart'
     show DatabaseStorage, PrivateFiles, TransferChannel;
 
@@ -20,8 +17,6 @@ import 'package:sqflite/sqflite.dart' show getDatabasesPath;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../community/campaign/control/control_v2_transport.dart'
-    show controlV2NewNonce;
 import '../community/auth/auth_commit_fence.dart' show AuthSessionWriterLatch;
 import '../community/community_store.dart' show communityStoreFileName;
 import '../community/diagnostics/runtime_diagnostics.dart';
@@ -172,7 +167,6 @@ class TransferIntakeRunner {
              aOptions: appSecureStorageOptions,
              iOptions: appIosSecureStorageOptions,
            ),
-       _newId = newId ?? controlV2NewNonce,
        _android = android ?? Platform.isAndroid,
        _restartRequests = restartRequests ?? SharingRestartRequestStore(),
        _restartNative =
@@ -192,7 +186,6 @@ class TransferIntakeRunner {
 
   final MethodChannel _channel;
   final FlutterSecureStorage _secure;
-  final String Function() _newId;
   final bool _android;
   final SharingRestartRequestStore _restartRequests;
   final SharingRestartNative _restartNative;
@@ -284,10 +277,10 @@ class TransferIntakeRunner {
       code: outcome.failure != null
           ? 'legacy_transfer_intake_failed'
           : switch (outcome.decision) {
-              TransferredIn() => 'legacy_transferred',
               TransferUnresolved() => 'legacy_transfer_unresolved',
               TransferResume() => 'legacy_transfer_resume',
               NotTransferred() => 'legacy_transfer_not_transferred',
+              TransferredIn() => 'legacy_transfer_intake_failed',
             },
       phase: evidence?.ledger.name ?? 'ledger_not_read',
       failureMask: failures.isEmpty
@@ -737,19 +730,6 @@ class TransferIntakeRunner {
     void markMutationStarted() => mutationStarted = true;
     try {
       switch (decision) {
-        case TransferredIn(:final route, :final content):
-          final prefsStamp = jsonEncode(prefsValues);
-          await _requireSharedPrefsStamp(prefs, prefsStamp);
-          final id = _newId();
-          await _transfer(TransferChannel.quarantineBegin, {
-            'id': id,
-            'route': route.name,
-            'content': content.name,
-            'sharedFiles': transferSharedFiles,
-          });
-          markMutationStarted();
-          await _moveRecordReset(prefs, id, expectedPrefs: prefsStamp);
-          await _requireSharedPrefsEvidence(prefs, TransferRead.absent);
         case TransferResume(:final quarantineId):
           if (evidence.quarantinePhase == 'moving') {
             final prefsStamp = jsonEncode(prefsValues);
@@ -773,6 +753,9 @@ class TransferIntakeRunner {
           await _requireSharedPrefsEvidence(prefs, keysRead);
         case TransferUnresolved():
           break;
+        case TransferredIn():
+          // Issue 151: new T2/T3 quarantine initiation is disabled (never call transferQuarantineBegin).
+          throw StateError('transfer_quarantine_begin_disabled');
       }
     } catch (error) {
       if (!mutationStarted && _isChangedFamily(error)) {
