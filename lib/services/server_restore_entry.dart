@@ -15,6 +15,7 @@ import '../services/file_storage.dart' show DatabaseStorageBusy;
 import '../services/local_db_service.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/local_owner/local_owner_identity.dart';
+import '../services/local_owner/owner_failure_report.dart';
 import '../services/local_owner/restore_token_holder.dart';
 import '../services/server_restore_client.dart';
 import '../services/server_restore_service.dart';
@@ -263,10 +264,20 @@ Future<bool> runQuarantinedOverwriteRestore(
             verified = result;
           case LocalOwnerCancelled():
             return;
-          case LocalOwnerFailure():
+          case LocalOwnerFailure(:final kind):
+            if (context.mounted) {
+              showSrSnack(
+                context,
+                reportOwnerFailure(kind),
+                kind: SrSnackKind.error,
+              );
+            }
             return;
         }
         final memberId = verified.memberId;
+        // 다중 페이지 401 재인증은 새 카카오 확인을 하므로 첫 확인(`verified`)이
+        // 무효가 된다. 커밋 뒤 표식은 마지막으로 확인된 결과로 맞춘다(D613).
+        var latestVerified = verified;
         // id_token 은 이 함수의 메모리 홀더에만 두고 prepareOverwrite 가 쓰고 지운다.
         final idToken = owner.takeLastLoginIdToken();
         if (idToken == null || idToken.isEmpty) {
@@ -281,12 +292,30 @@ Future<bool> runQuarantinedOverwriteRestore(
         }
         holder.put(idToken);
         final service = ServerRestoreService(client: resolved);
-        Future<String?> reauth() => _reauthForRestore(
-          context,
-          client: resolved,
-          owner: owner,
-          expectedMemberId: memberId,
-        );
+        // 401 만료 재인증. 새 nonce 로 카카오 확인을 다시 하고, 같은 번호일 때만
+        // 마지막 확인 결과를 갱신한다. 커밋 뒤 표식도 이 최신 결과로 남긴다.
+        Future<String?> reauth() async {
+          if (!context.mounted) return null;
+          try {
+            final nextNonce = await resolved.requestNonce();
+            if (!context.mounted) return null;
+            final next = await owner.verify(
+              interaction: localOwnerInteraction(context),
+              current: () => context.mounted,
+              serverNonce: nextNonce.nonce,
+            );
+            if (next is LocalOwnerVerified &&
+                next.memberId == verified.memberId) {
+              latestVerified = next;
+              return owner.takeLastLoginIdToken();
+            }
+            DirectKakaoOwner.clearLastLoginIdToken();
+            return null;
+          } on ServerRestoreFailure {
+            DirectKakaoOwner.clearLastLoginIdToken();
+            return null;
+          }
+        }
         // 2) 항상 overwrite 만 한다. 방식 선택 창은 띄우지 않는다.
         final preview = await runWithRestoreProgress(
           context,
@@ -317,9 +346,12 @@ Future<bool> runQuarantinedOverwriteRestore(
         restored = true;
         // 4) 커밋이 성공한 뒤에만 새 DB 주인과 격리·확인 표식을 맞춘다.
         //    DB 주인이 방금 확인한 번호일 때만 격리를 푼다.
-        await LocalDbService.clearQuarantineIfOwnerMatches(memberId);
+        final confirmedOwner = latestVerified;
+        await LocalDbService.clearQuarantineIfOwnerMatches(
+          confirmedOwner.memberId,
+        );
         await owner.acceptForRestore(
-          verified,
+          confirmedOwner,
           current: () async => context.mounted,
         );
         final total = await service.liveReportCount();

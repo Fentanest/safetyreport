@@ -1599,10 +1599,12 @@ class _SetupScreenState extends State<SetupScreen> {
               ),
             ),
           ],
-          if (widget.accountRecovery) ...[
+          if (widget.accountRecovery || _ownerQuarantined) ...[
             const SizedBox(height: 20),
             // 경로 B·C(이슈 182): 주인을 확인하지 못한 예전 자료가 격리됐을 때만
-            // 복원·비우기 버튼을 보인다. 일반 첫 실행에서는 절대 보이지 않는다.
+            // 복원·비우기 버튼을 보인다. 격리 판정은 계정 복구 화면이 아니어도
+            // 로그인 결과(quarantined)로 드러날 수 있으므로 그때도 보인다.
+            // 일반 첫 실행(!accountRecovery && !_ownerQuarantined)에서는 숨긴다.
             if (_ownerQuarantined) ...[
               FilledButton.icon(
                 key: const Key('recoveryServerRestore'),

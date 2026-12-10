@@ -226,12 +226,16 @@ http.Response _nonceResponse() => http.Response(
   headers: {'content-type': 'application/json'},
 );
 
-http.Response _pageResponse(List<Map<String, Object?>> items) => http.Response(
+http.Response _pageResponse(
+  List<Map<String, Object?>> items, {
+  String? next,
+  int? total,
+}) => http.Response(
   jsonEncode({
     'protocol': 1,
-    'total': items.length,
+    'total': total ?? items.length,
     'items': items,
-    'next_cursor': null,
+    'next_cursor': next,
     'restore_token': 'restore-token-1',
     'restore_token_expires_at': '2026-12-07T03:15:00.000Z',
     'server_time': '2026-12-07T03:00:00.000Z',
@@ -489,6 +493,133 @@ void main() {
     },
   );
 
+  recoveryTest(
+    'path A: a different Kakao account keeps the old owner and quarantine',
+    (t) async {
+      await _seedPersonal(t);
+      SetupScreen.restoreNonceOverride = () async => null;
+      SetupScreen.standaloneLoginOverride = (username, _) async {
+        await _saveOfficialSession(username);
+      };
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(memberId: 910002),
+        nativeAppKey: 'test-key',
+      );
+      await t.pumpWidget(
+        _app(
+          provider,
+          SetupScreen(
+            initialMode: AppMode.standalone,
+            accountRecovery: true,
+            ownerQuarantined: true,
+            initialNotice: personalAccessMessage(
+              PersonalAccessStatus.ownerQuarantined,
+            ),
+            localOwnerIdentity: owner,
+          ),
+        ),
+      );
+      await _pumpIdle(t);
+      await t.enterText(find.widgetWithText(TextField, '아이디'), 'user1');
+      await t.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
+      await t.enterText(
+        find.widgetWithText(TextField, '휴대폰번호'),
+        '01012345678',
+      );
+      await _tapVisible(t, find.text('로그인'));
+      await _waitFor(
+        t,
+        () => find.text('카카오계정 직접 입력').evaluate().isNotEmpty,
+        reason: '카카오 로그인 방식 선택',
+      );
+      await t.runAsync(() => t.tap(find.text('카카오계정 직접 입력')));
+      await _waitFor(
+        t,
+        () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+        reason: '카카오 계정 확인',
+      );
+      await t.runAsync(() => t.tap(find.text('이 계정 연결하기')));
+      await _waitFor(
+        t,
+        () => find
+            .text(
+              '지금 로그인한 카카오 계정은 이 휴대폰에 연결된 계정과 달라요. '
+              '연결된 카카오 계정으로 다시 로그인해 주세요.',
+            )
+            .evaluate()
+            .isNotEmpty,
+        reason: '다른 계정 안내',
+      );
+
+      expect(provider.activations, 0);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+        isTrue,
+      );
+      expect(await t.runAsync(LocalDbService.dbOwner), '910001');
+      expect(await t.runAsync(_reportCount), 1);
+      expect(find.byKey(const Key('recoveryServerRestore')), findsOneWidget);
+      expect(find.byKey(const Key('recoveryWipeAndStart')), findsOneWidget);
+      expect(find.byKey(const Key('recoveryInquiry')), findsOneWidget);
+    },
+  );
+
+  recoveryTest(
+    'a quarantined verdict outside recovery shows all three recovery actions',
+    (t) async {
+      SetupScreen.ownerCheckOverride = (_) async => 'quarantined';
+      SetupScreen.standaloneLoginOverride = (_, _) async {};
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(memberId: 910001),
+        nativeAppKey: 'test-key',
+      );
+      await t.pumpWidget(
+        _app(
+          provider,
+          SetupScreen(
+            initialMode: AppMode.standalone,
+            localOwnerIdentity: owner,
+          ),
+        ),
+      );
+      await _pumpIdle(t);
+      await t.enterText(find.widgetWithText(TextField, '아이디'), 'user1');
+      await t.enterText(find.widgetWithText(TextField, '비밀번호'), 'pw');
+      await t.enterText(
+        find.widgetWithText(TextField, '휴대폰번호'),
+        '01012345678',
+      );
+      await _tapVisible(t, find.text('로그인'));
+      await _waitFor(
+        t,
+        () => find.text('카카오계정 직접 입력').evaluate().isNotEmpty,
+        reason: '카카오 로그인 방식 선택',
+      );
+      await t.tap(find.text('카카오계정 직접 입력'));
+      await _waitFor(
+        t,
+        () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+        reason: '카카오 계정 확인',
+      );
+      await t.tap(find.text('이 계정 연결하기'));
+      await _waitFor(
+        t,
+        () => find
+            .text(
+              '예전 자료에 연결된 카카오 계정을 확인하지 못해 바로 로그인할 수 없어요. '
+              '아래에서 서버 백업으로 복원하거나, 예전 자료를 비우고 새로 시작해 주세요.',
+            )
+            .evaluate()
+            .isNotEmpty,
+        reason: 'quarantined 안내 문구',
+      );
+      expect(find.byKey(const Key('recoveryServerRestore')), findsOneWidget);
+      expect(find.byKey(const Key('recoveryWipeAndStart')), findsOneWidget);
+      expect(find.byKey(const Key('recoveryInquiry')), findsOneWidget);
+    },
+  );
+
   group('path B: server backup overwrite', () {
     Future<void> startRestore(WidgetTester t) async {
       SetupScreen.restoreClientOverride = () => _restoreClient((request) async {
@@ -705,6 +836,147 @@ void main() {
         isTrue,
       );
     });
+
+    recoveryTest('a Kakao owner failure shows the error and keeps everything', (
+      t,
+    ) async {
+      await _seedPersonal(t);
+      SetupScreen.restoreClientOverride = () => _restoreClient((request) async {
+        if (request.url.path.endsWith('/nonce')) return _nonceResponse();
+        return _pageResponse([_item('R-1')]);
+      });
+      final owner = DirectKakaoOwner(
+        backend: FakeDirectKakaoBackend(memberId: 910001),
+        nativeAppKey: '',
+      );
+      await t.pumpWidget(
+        _app(
+          provider,
+          SetupScreen(
+            initialMode: AppMode.standalone,
+            accountRecovery: true,
+            ownerQuarantined: true,
+            initialNotice: personalAccessMessage(
+              PersonalAccessStatus.ownerQuarantined,
+            ),
+            localOwnerIdentity: owner,
+          ),
+        ),
+      );
+      await _pumpIdle(t);
+      await _tapVisible(t, find.byKey(const Key('recoveryServerRestore')));
+      await _waitFor(
+        t,
+        () => find
+            .textContaining('앱 설정 오류로 카카오 확인을 할 수 없어요')
+            .evaluate()
+            .isNotEmpty,
+        reason: '카카오 확인 실패 안내',
+      );
+      expect(find.text('통째로 덮어쓰기 전에 확인해 주세요'), findsNothing);
+      expect(await t.runAsync(_reportCount), 1);
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+        isTrue,
+      );
+    });
+
+    recoveryTest(
+      'a 401 re-authentication still records the confirmed owner marker',
+      (t) async {
+        await _seedPersonal(t);
+        await _saveOfficialSession('user1');
+        var reportsCalls = 0;
+        SetupScreen.restoreClientOverride = () => _restoreClient((request) async {
+          if (request.url.path.endsWith('/nonce')) return _nonceResponse();
+          reportsCalls++;
+          if (reportsCalls == 1) {
+            return _pageResponse([_item('R-1')], next: 'c1', total: 2);
+          }
+          if (reportsCalls == 2) {
+            return http.Response(
+              jsonEncode({'error': 'auth_required'}),
+              401,
+            );
+          }
+          return _pageResponse([_item('R-2')], total: 2);
+        });
+        final owner = DirectKakaoOwner(
+          backend: FakeDirectKakaoBackend(memberId: 910001),
+          nativeAppKey: 'test-key',
+        );
+        await t.pumpWidget(
+          _app(
+            provider,
+            SetupScreen(
+              initialMode: AppMode.standalone,
+              accountRecovery: true,
+              ownerQuarantined: true,
+              initialNotice: personalAccessMessage(
+                PersonalAccessStatus.ownerQuarantined,
+              ),
+              localOwnerIdentity: owner,
+            ),
+          ),
+        );
+        await _pumpIdle(t);
+        await _tapVisible(t, find.byKey(const Key('recoveryServerRestore')));
+        await _waitFor(
+          t,
+          () => find.text('카카오계정 직접 입력').evaluate().isNotEmpty,
+          reason: '복원 첫 카카오 로그인 방식 선택',
+        );
+        await t.runAsync(() => t.tap(find.text('카카오계정 직접 입력')));
+        await _waitFor(
+          t,
+          () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+          reason: '복원 첫 카카오 계정 확인',
+        );
+        await t.runAsync(() => t.tap(find.text('이 계정 연결하기')));
+
+        // 둘째 페이지가 401 이면 새 nonce 로 다시 확인한다.
+        await _waitFor(
+          t,
+          () => find.text('카카오계정 직접 입력').evaluate().isNotEmpty,
+          reason: '재인증 카카오 로그인 방식 선택',
+        );
+        await t.runAsync(() => t.tap(find.text('카카오계정 직접 입력')));
+        await _waitFor(
+          t,
+          () => find.text('이 계정 연결하기').evaluate().isNotEmpty,
+          reason: '재인증 카카오 계정 확인',
+        );
+        await t.runAsync(() => t.tap(find.text('이 계정 연결하기')));
+
+        await _waitFor(
+          t,
+          () => find.text('통째로 덮어쓰기 전에 확인해 주세요').evaluate().isNotEmpty,
+          reason: '덮어쓰기 확인 창',
+        );
+        await t.runAsync(() => t.tap(find.text('덮어쓰기')));
+        await _waitFor(
+          t,
+          () => find.text('서버 백업으로 복원했어요.').evaluate().isNotEmpty,
+          reason: '복원 성공 안내',
+        );
+
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getString(DirectKakaoOwner.prefsMemberIdKey),
+          '910001',
+        );
+        expect(
+          prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+          isNull,
+        );
+        expect(await t.runAsync(LocalDbService.dbOwner), '910001');
+        final rows = await t.runAsync(
+          () async => (await LocalDbService.db).query('reports', orderBy: 'ID'),
+        );
+        expect(rows!.map((r) => r['ID']), ['R-1', 'R-2']);
+      },
+    );
   });
 
   group('path C: wipe and start over', () {
