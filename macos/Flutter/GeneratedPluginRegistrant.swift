@@ -5,7 +5,6 @@
 import FlutterMacOS
 import Foundation
 
-import file_picker_darwin
 import flutter_secure_storage_darwin
 import geolocator_apple
 import in_app_review
@@ -18,7 +17,6 @@ import video_player_avfoundation
 import workmanager_apple
 
 func RegisterGeneratedPlugins(registry: FlutterPluginRegistry) {
-  FilePickerPlugin.register(with: registry.registrar(forPlugin: "FilePickerPlugin"))
   FlutterSecureStorageDarwinPlugin.register(with: registry.registrar(forPlugin: "FlutterSecureStorageDarwinPlugin"))
   GeolocatorPlugin.register(with: registry.registrar(forPlugin: "GeolocatorPlugin"))
   InAppReviewPlugin.register(with: registry.registrar(forPlugin: "InAppReviewPlugin"))

@@ -208,8 +208,9 @@ FlutterSecureStorage는 BL-1에서 10.3.4 → **11.2.0**으로 올라간다. v9�
 
 **코드 대조 정정:** 이전 문서는 `resetOnError` 기본이 false라고 적었으나, 10.3.4와 11.2.0의 Dart
 `AndroidOptions` 기본은 true이고 native에 전달된다(Java 자체 fallback은 false). 기본 옵션을 유지하면
-플러그인이 오류 자료를 삭제한 뒤 null/빈 목록을 반환할 위험이 있다. 오류 시 자료 보존을 완전히 보장하려면
-`resetOnError: false`의 명시가 필요하며, 브리프의 나머지 옵션 유지와 충돌하므로 사용자 확인 대상이다.
+플러그인이 오류 자료를 삭제한 뒤 null/빈 목록을 반환할 위험이 있어, 사용자 정식 승인으로
+`lib/services/app_storage_scope.dart`의 `appSecureStorageOptions`에 `resetOnError: false`를 명시해
+오류 시 자동 삭제하지 않도록 유지한다.
 
 SQLite 파일·스키마·교환 값 계약은 바꾸지 않는다. Android 연결만 SQLite 3.53.4 번들로 바꾸며 기존 DB 디렉터리,
 WAL, `user_version`, FTS3/4/5를 유지한다. 구버전 DB는 기존 `migrateInPlace`/`resetLegacyDatabase` 정책을 그대로 따른다

@@ -4,7 +4,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart'
@@ -32,12 +31,15 @@ import 'package:safetyreport/screens/settings_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/raw_detail.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/sync_engine.dart';
 import 'package:safetyreport/theme/app_theme.dart';
+import 'package:safetyreport/widgets/local_owner_confirmation.dart';
 import 'package:safetyreport/widgets/sr_app_bar_actions.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 // ignore: depend_on_referenced_packages
@@ -119,49 +121,6 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getTemporaryPath() async => root;
 }
 
-class RestoreFixturePicker extends FilePickerPlatform {
-  String? path;
-
-  @override
-  Future<PlatformFile?> pickFile({
-    String? dialogTitle,
-    String? initialDirectory,
-    FileType type = FileType.any,
-    List<String>? allowedExtensions,
-    Function(FilePickerStatus)? onFileLoading,
-    int compressionQuality = 0,
-    AndroidOptions androidOptions = const AndroidOptions(),
-    DarwinOptions darwinOptions = const DarwinOptions(),
-    WindowsOptions windowsOptions = const WindowsOptions(),
-    LinuxOptions linuxOptions = const LinuxOptions(),
-    WebOptions webOptions = const WebOptions(),
-  }) async {
-    final selected = path;
-    return selected == null ? null : _Picked(File(selected));
-  }
-}
-
-final class _Picked extends PlatformFile {
-  _Picked(this.file);
-  final File file;
-
-  @override
-  String get name => file.uri.pathSegments.last;
-  @override
-  Uri get uri => file.uri;
-  @override
-  get xFile => throw UnimplementedError();
-  @override
-  int? lengthSync() => file.lengthSync();
-  @override
-  Future<int?> length() => file.length();
-  @override
-  Future<Uint8List> readAsBytes() => file.readAsBytes();
-  @override
-  Stream<Uint8List> readAsByteStream() =>
-      file.openRead().map(Uint8List.fromList);
-}
-
 class RestoreFixtureKakaoTransport implements kakao.KakaoHttpClient {
   int ownerReads = 0;
 
@@ -172,7 +131,7 @@ class RestoreFixtureKakaoTransport implements kakao.KakaoHttpClient {
     Map<String, dynamic>? queryParameters,
     Map<String, dynamic>? headers,
   }) async {
-    expect(path, '/oauth/token');
+    expectSync(path, '/oauth/token');
     return kakao.KakaoResponse(
       statusCode: 200,
       data: {
@@ -252,7 +211,7 @@ class _OwnerHttpRequest extends Fake implements HttpClientRequest {
 
   @override
   Future<HttpClientResponse> close() async {
-    expect(headers.value('authorization'), 'Bearer synthetic-token');
+    expectSync(headers.value('authorization'), 'Bearer synthetic-token');
     return _OwnerHttpResponse();
   }
 }
@@ -376,7 +335,7 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     : gate = RestoreFixtureGate(shared: shared);
   final WidgetTester tester;
   final RestoreFixtureGate gate;
-  final RestoreFixturePicker picker = RestoreFixturePicker();
+  String? backupPath;
   final T runner;
   late final String root;
   RestoreFixtureProvider? _provider;
@@ -384,6 +343,7 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
   late final CommunityStore store;
   int listCalls = 0;
   int detailCalls = 0;
+  int _pendingRestores = 0;
 
   Future<void> launch({
     int? backupVersion,
@@ -397,7 +357,6 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     );
     root = Directory.systemTemp.createTempSync('restore-after-backup-').path;
     final previousPaths = PathProviderPlatform.instance;
-    final previousPicker = FilePickerPlatform.instance;
     final previousRunner = StandaloneRebuildRunner.instance;
     final previousBlocks = SyncEngine.rebuildBlocks;
     final previousList = StandaloneApiService.listForTest;
@@ -405,7 +364,6 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     final previousStore = SyncEngine.openCommunityStoreForTest;
     StandaloneRebuildRunner.instance = runner;
     PathProviderPlatform.instance = _Paths(root);
-    FilePickerPlatform.instance = picker;
     addTearDown(() {
       SyncEngine.rebuildBlocks = previousBlocks;
       SyncEngine.openCommunityStoreForTest = previousStore;
@@ -413,7 +371,6 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
       StandaloneApiService.detailForTest = previousDetail;
       StandaloneRebuildRunner.instance = previousRunner;
       PathProviderPlatform.instance = previousPaths;
-      FilePickerPlatform.instance = previousPicker;
       StandaloneAuthService.stopKeepAlive();
       runner.dispose();
       gate.dispose();
@@ -558,8 +515,8 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
       await live.execute('DROP TABLE report_detail_raw');
       await live.setVersion(17);
     }
-    picker.path = '$root/fixture.db';
-    await LocalDbService.exportBackup(picker.path!);
+    backupPath = '$root/fixture.db';
+    await LocalDbService.exportBackup(backupPath!);
     await LocalDbService.closeDb();
     await deleteDatabase(await LocalDbService.getDbPath());
   }
@@ -587,13 +544,84 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     await tester.tap(target);
   }
 
-  Future<void> openRestoreDialog() async {
-    await tapSettings('DB 복원 (업로드)');
+  /// Opens the real owner verification dialog on the currently mounted
+  /// SettingsScreen for [backupPath] and returns the pending verification future.
+  Future<Future<ImportOwnerTicket?>> openRestoreVerification() async {
+    final path = backupPath!;
+    final settingsElement = tester.element(restoreSettings);
+    final verification = DirectKakaoOwner.instance.verifyForImport(
+      purpose: ImportPurpose.backupRestore,
+      sourcePath: path,
+      interaction: localOwnerInteraction(settingsElement),
+      current: () => settingsElement.mounted,
+      databaseScope: LocalDbService.ownerConfirmationScope,
+    );
+    final method = find.widgetWithText(TextButton, '카카오톡으로 로그인').hitTestable();
     await waitForRestoreWidget(
       tester,
-      () => find.widgetWithText(FilledButton, '복원 시작').evaluate().isNotEmpty,
-      'restore confirmation',
+      () => method.evaluate().isNotEmpty,
+      'owner login method ready',
     );
+    return verification;
+  }
+
+  Future<ImportOwnerTicket> _acceptRestoreVerification() async {
+    final verification = await openRestoreVerification();
+    final method = find.widgetWithText(TextButton, '카카오톡으로 로그인').hitTestable();
+    await tester.tap(method);
+    final owner = find
+        .widgetWithText(FilledButton, '이 계정 연결하기')
+        .hitTestable();
+    await waitForRestoreWidget(
+      tester,
+      () => owner.evaluate().isNotEmpty,
+      'owner confirmation ready',
+    );
+    await tester.tap(owner);
+    final ticket = await completeIo(
+      () => verification,
+      'owner verification ticket',
+    );
+    expect(ticket, isNotNull, reason: 'owner verification must issue a ticket');
+    return ticket!;
+  }
+
+  /// Runs real owner verification while SettingsScreen is open, then starts
+  /// `LocalDbService.replaceFromBackupFiles([backupPath], ticket: ticket)` and
+  /// `provider.refreshAll()`. Returns a future resolving to null on success or
+  /// the thrown error on failure, without awaiting completion before returning
+  /// so race probes can pause mid-exchange.
+  Future<Future<Object?>> startBackupRestore() async {
+    final path = backupPath!;
+    final ticket = await _acceptRestoreVerification();
+    _pendingRestores++;
+    Future<Object?> run() async {
+      try {
+        await LocalDbService.replaceFromBackupFiles([path], ticket: ticket);
+        if (restoreSettings.evaluate().isNotEmpty) {
+          await provider.refreshAll();
+        }
+        return null;
+      } catch (error) {
+        return error;
+      } finally {
+        _pendingRestores--;
+      }
+    }
+
+    return run();
+  }
+
+  Future<void> runBackupRestore({required bool success}) async {
+    final pending = await startBackupRestore();
+    final error = await completeIo(() => pending, 'backup restore completion');
+    if (success) {
+      if (error != null) {
+        fail('Unexpected restore failure: $error');
+      }
+    } else {
+      expect(error, isNotNull, reason: 'expected backup restore rejection');
+    }
   }
 
   Future<void> confirmFileAction(String label) async {
@@ -614,32 +642,6 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
       'owner confirmation ready',
     );
     await tester.tap(owner);
-  }
-
-  Future<void> finishRestore({required bool success}) async {
-    await confirmFileAction('복원 시작');
-    final result = find.textContaining(success ? '백업을 복원했어요' : 'DB를 복원하지 못했어요');
-    final snack = find.descendant(
-      of: find.byType(SnackBar),
-      matching: find.byType(Text),
-    );
-    await waitForRestoreWidget(tester, () {
-      if (result.evaluate().isNotEmpty) return true;
-      final messages = tester
-          .widgetList<Text>(snack)
-          .map((t) => t.data)
-          .whereType<String>();
-      final unexpected = messages.where(
-        (s) =>
-            s.contains('확인하지 못했어요') ||
-            s.contains('DB를 복원하지 못했어요') ||
-            s.contains('백업을 복원했어요'),
-      );
-      if (unexpected.isNotEmpty) {
-        fail('Unexpected restore result: ${unexpected.first}');
-      }
-      return false;
-    }, 'restore result');
   }
 
   Future<void> closeSettings() async {
@@ -687,7 +689,7 @@ class RestoreWidgetFixture<T extends StandaloneRebuildRunner> {
     DbOptimize.requestStop();
     await waitForRestoreWidget(
       tester,
-      () => !LocalDbService.hasBackgroundWork,
+      () => !LocalDbService.hasBackgroundWork && _pendingRestores == 0,
       'background work cleanup',
     );
     await settleRestoreWidgets(tester);

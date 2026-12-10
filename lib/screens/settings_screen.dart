@@ -1,4 +1,3 @@
-import '../services/app_storage_scope.dart';
 import '../services/local_owner/local_owner_identity.dart';
 import '../widgets/local_owner_confirmation.dart';
 import '../services/local_owner/owner_failure_report.dart';
@@ -11,7 +10,6 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -24,7 +22,6 @@ import '../services/server_restore_entry.dart';
 import '../services/local_owner/direct_kakao_owner.dart';
 import '../services/db_failure.dart';
 import '../widgets/official_account_reset_dialog.dart';
-import '../services/prepared_db_imports.dart';
 import '../services/standalone_auth_service.dart';
 import '../services/community_auth_service.dart';
 import '../community/gate/community_account_client.dart';
@@ -34,10 +31,6 @@ import '../services/review_prompt_service.dart';
 import '../services/support_links.dart';
 import '../services/support_device_info.dart';
 import 'permission_screen.dart';
-
-import 'package:file_picker/file_picker.dart';
-
-import '../services/ios_file_transfer.dart';
 
 import '../navigation/app_routes.dart';
 import '../widgets/auth_status_notice.dart';
@@ -108,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final provider = context.read<ReportProvider>();
     _loadFilterSettings();
     _loadPreviousImportBackup();
+    LocalDbService.backupRestoreRevision.addListener(_loadPreviousImportBackup);
     // 모드·데모 DB 가 바뀌면 되돌리기 사본 표시도 그 DB 기준으로 다시 읽는다(감사 R2-03).
     _dbKeyProvider = provider..addListener(_onDbTargetMaybeChanged);
     _dbKey = _dbKeyOf(provider);
@@ -205,6 +199,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    LocalDbService.backupRestoreRevision.removeListener(
+      _loadPreviousImportBackup,
+    );
     _dbKeyProvider?.removeListener(_onDbTargetMaybeChanged);
     super.dispose();
   }
@@ -586,8 +583,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
-  /// 공유 기록 저장(설정 > 데이터 관리). 개인 DB 파일 내보내기 화면 버튼은
-  /// 없앴다(#156 3-a) — 예전 파일(.db)은 아래 복원으로만 다룬다.
+  /// 공유 기록 저장(설정 > 데이터 관리). 개인 DB 파일 내보내기·복원 버튼은
+  /// 이슈 156 3-a/3-b에서 제거했다.
   Future<void> _saveSharingRecords() async {
     if (_isBackingUpDb) return;
     if (context.read<ReportProvider>().appMode != AppMode.standalone) {
@@ -653,58 +650,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       }
       if (mounted) setState(() => _isBackingUpDb = false);
     }
-  }
-
-  String _selectedBackupPath(List<PlatformFile> files) {
-    final path = LocalDbService.requireSingleBackupFile(
-      files.map((f) => f.path).toList(),
-    );
-    if (!files.single.name.toLowerCase().endsWith('.db')) {
-      throw const BackupInputException();
-    }
-    return path;
-  }
-
-  Future<List<PlatformFile>> _pickDbFiles() async {
-    if (!Platform.isIOS) {
-      final file = await FilePicker.pickFile(type: FileType.any);
-      return file == null ? [] : [file];
-    }
-    try {
-      return await IosFileTransfer.pickDatabaseFiles();
-    } catch (error) {
-      if (mounted) {
-        showSrSnack(
-          context,
-          (error is PlatformException ? error.message : null) ??
-              '파일을 가져오지 못했어요. 파일 앱에서 내려받은 뒤 다시 선택해 주세요.',
-          kind: SrSnackKind.error,
-        );
-      }
-      return [];
-    }
-  }
-
-  Future<String?> _stagePickedDbFiles(List<PlatformFile> result) async {
-    try {
-      return await _stagePickedDbFilesInner(result);
-    } finally {
-      await IosFileTransfer.releaseSelection(result);
-    }
-  }
-
-  Future<String?> _stagePickedDbFilesInner(List<PlatformFile> result) async {
-    final source = _selectedBackupPath(result);
-    final stageDir = await PrivateFiles.preparedImportsDirectory();
-    final stagedDbPath =
-        '${stageDir.path}/picked_db_${DateTime.now().microsecondsSinceEpoch}.db';
-    try {
-      await DatabaseFiles.copy(File(source), File(stagedDbPath));
-    } catch (_) {
-      await PreparedDbImports.release(stagedDbPath);
-      rethrow;
-    }
-    return stagedDbPath;
   }
 
   /// 가져오기·복원 직전 사본(단독 모드, 없으면 null — 되돌리기 버튼 표시용, 감사 SOL-05).
@@ -810,114 +755,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) setState(() => _isRestoringDb = false);
       await _loadPreviousImportBackup();
       // 되돌리기 완료(성공·실패 공통)에서 Standalone 이면 최적화 재판단.
-      if (mounted) {
-        try {
-          context.read<ReportProvider>().reevaluateDbOptimize();
-        } catch (_) {}
-      }
-    }
-  }
-
-  Future<void> _restoreDb() async {
-    if (isStagingBuild) {
-      if (mounted) {
-        showSrSnack(context, '시험 환경에서는 합성 자료만 사용합니다.');
-      }
-      return;
-    }
-    if (_blockedByRebuild('DB 복원을')) return;
-    if (context.read<ReportProvider>().appMode != AppMode.standalone) {
-      showSrSnack(context, '이 휴대폰에서 직접 사용하는 방식으로 바꾼 뒤 다시 시도해 주세요.');
-      return;
-    }
-
-    if (_isRestoringDb) return;
-
-    final result = await _pickDbFiles();
-
-    if (result.isEmpty) return;
-
-    try {
-      _selectedBackupPath(result);
-    } on BackupInputException catch (e) {
-      await IosFileTransfer.releaseSelection(result);
-      if (mounted) showSrSnack(context, e.toString(), kind: SrSnackKind.error);
-      return;
-    }
-    const dialogMsg = '이 앱에서 만든 백업 파일 하나로 신고 자료를 되살려요.\n계속할까요?';
-
-    if (!mounted) {
-      await IosFileTransfer.releaseSelection(result);
-      return;
-    }
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('DB 복원'),
-        content: Text(dialogMsg),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('취소'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: Theme.of(ctx).colorScheme.error,
-              foregroundColor: Theme.of(ctx).colorScheme.onError,
-            ),
-            child: const Text('복원 시작'),
-          ),
-        ],
-      ),
-    );
-
-    if (confirmed != true || !mounted) {
-      await IosFileTransfer.releaseSelection(result);
-      return;
-    }
-
-    setState(() => _isRestoringDb = true);
-
-    try {
-      final selectedPath = await _stagePickedDbFiles(result);
-      if (selectedPath == null || selectedPath.isEmpty) return;
-
-      // D178: 앱 형식 백업만 받는다. 카카오 확인을 묻기 전에 종류부터 거절한다
-      // (교체 경로도 같은 거절을 다시 한다).
-      if (await LocalDbService.detectDbKind(selectedPath) != 'mobile') {
-        throw const BackupInputException();
-      }
-      // 복원·가져오기는 그 자리에서 새로 한 직접 확인의 일회용 티켓으로 진입한다.
-      // 취소·실패면 진입하지 않는다. 206 세션 값을 대신 쓰지 않는다.
-      final restoreTicket = await _verifyImportTicket(
-        purpose: ImportPurpose.backupRestore,
-        sourcePath: selectedPath,
-      );
-      if (restoreTicket == null || !mounted) {
-        await IosFileTransfer.releaseSelection(result);
-        return;
-      }
-      await PreparedDbImports.applying(
-        selectedPath,
-        () => LocalDbService.replaceFromBackupFiles([
-          selectedPath,
-        ], ticket: restoreTicket),
-      );
-      if (mounted) {
-        await context.read<ReportProvider>().refreshAll();
-        if (mounted) {
-          showSrSnack(context, '백업을 복원했어요.', kind: SrSnackKind.success);
-        }
-      }
-    } catch (e) {
-      if (mounted) {
-        showSrSnack(context, 'DB를 복원하지 못했어요: $e', kind: SrSnackKind.error);
-      }
-    } finally {
-      if (mounted) setState(() => _isRestoringDb = false);
-      await _loadPreviousImportBackup();
-      // 복원 완료(성공·실패 공통)에서 Standalone 이면 최적화 재판단.
       if (mounted) {
         try {
           context.read<ReportProvider>().reevaluateDbOptimize();
@@ -1271,45 +1108,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                     ),
                     const Text(
-                      '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요. DB 복원에는 쓰지 않아요.',
+                      '공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요.',
                       style: TextStyle(fontSize: 12, height: 1.5),
                     ),
-                    const SizedBox(height: 14),
-                    Text(
-                      '예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: mutedColor,
-                        height: 1.5,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                      width: double.infinity,
-                      child: _isRestoringDb
-                          ? const Center(
-                              child: Padding(
-                                padding: EdgeInsets.all(8),
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            )
-                          : OutlinedButton.icon(
-                              icon: const Icon(Icons.upload, size: 18),
-                              label: const Text('DB 복원 (업로드)'),
-                              onPressed: _restoreDb,
-                            ),
-                    ),
-                    if (_previousImportBackup != null && !_isRestoringDb) ...[
-                      const SizedBox(height: 8),
+                    if (_previousImportBackup != null) ...[
+                      const SizedBox(height: 14),
                       SizedBox(
                         width: double.infinity,
-                        child: TextButton.icon(
-                          icon: const Icon(Icons.history, size: 18),
-                          label: const Text('직전 DB 로 되돌리기'),
-                          onPressed: _revertToPreviousDb,
-                        ),
+                        child: _isRestoringDb
+                            ? const Center(
+                                child: Padding(
+                                  padding: EdgeInsets.all(8),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
+                                ),
+                              )
+                            : TextButton.icon(
+                                icon: const Icon(Icons.history, size: 18),
+                                label: const Text('직전 DB 로 되돌리기'),
+                                onPressed: _revertToPreviousDb,
+                              ),
                       ),
                     ],
                   ],

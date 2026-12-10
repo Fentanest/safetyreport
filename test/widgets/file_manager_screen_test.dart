@@ -605,4 +605,25 @@ void main() {
     expect(find.text('1개 내보냈어요 · 취소됨'), findsOneWidget);
     expect(source.deletes, 0);
   });
+
+  testWidgets('documents notice omits removed settings DB restore copy', (
+    tester,
+  ) async {
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light(),
+        home: FileManagerScreen(
+          folder: FileFolder.excel,
+          source: FakeSource([file('report.xlsx', FileFolder.excel)]),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text('다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('설정 > DB 복원'), findsNothing);
+  });
 }

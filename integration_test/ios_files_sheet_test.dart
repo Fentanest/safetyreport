@@ -19,18 +19,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    const mode = String.fromEnvironment('S5_SHEET', defaultValue: 'share');
-    if (mode == 'picker') {
-      unawaited(IosFileTransfer.pickDatabaseFiles());
-    } else {
-      final root = await getTemporaryDirectory();
-      final file = File('${root.path}/s5-share-proof.txt');
-      await PrivateFiles.writeText(file, '한글\n파일 내보내기 시험');
-      // Kept in OS temporary space while the external sheet is presenting.
-      unawaited(IosFileTransfer.share([file.path]));
-    }
-    await Future<void>.delayed(Duration(seconds: mode == 'picker' ? 15 : 3));
-    debugPrint('S5_SHEET_READY $mode');
+    final root = await getTemporaryDirectory();
+    final file = File('${root.path}/s5-share-proof.txt');
+    await PrivateFiles.writeText(file, '한글\n파일 내보내기 시험');
+    // Kept in OS temporary space while the external sheet is presenting.
+    unawaited(IosFileTransfer.share([file.path]));
+    await Future<void>.delayed(const Duration(seconds: 3));
+    debugPrint('S5_SHEET_READY share');
     await Future<void>.delayed(const Duration(seconds: 12));
     expect(IosFileTransfer.anchor()!.size.isEmpty, isFalse);
   });
