@@ -27,6 +27,7 @@ import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/shared_history_upload_obligations.dart';
+import 'package:safetyreport/services/sharing_restart_facts.dart';
 import 'package:safetyreport/services/sharing_restart_judge.dart';
 import 'package:safetyreport/services/sharing_restart_native.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
@@ -894,12 +895,14 @@ void main() {
               AuthStartupRecovery.none,
             );
 
-            // judgeRestartOffer is no longer blocked by officialScopePending.
-            final officialPendingFact =
-                afterAuth.phase == AuthPhase.transitioning &&
-                    afterAuth.row['transition_kind'] == 'officialScope'
-                ? TransferRead.present
-                : TransferRead.absent;
+            // judgeRestartOffer is no longer blocked by officialScopePending
+            // (derived through the product helper officialScopePendingFrom).
+            expect(
+              officialScopePendingFrom(beforeAuth),
+              TransferRead.present,
+            );
+            final officialPendingFact = officialScopePendingFrom(afterAuth);
+            expect(officialPendingFact, TransferRead.absent);
             final offer = judgeRestartOffer(
               const NativeEligibilityTarget(
                 SharingRestartVerdict.damagedAfterRecovery,
@@ -1250,21 +1253,65 @@ void main() {
         final recordedHistory = scope['history'] as List;
         expect(recordedHistory, hasLength(1));
         expect((recordedHistory.single as Map)['account'], h.fpX);
+        expect(
+          recordedHistory.any((e) => (e as Map)['account'] == h.fpY),
+          isFalse,
+        );
 
-        // PendingAccountChangeSource.parse MUST reject Y as owner.
-        final receipts = <String, String>{};
-        for (final row in await h.store.db.query(
-          'meta',
-          where: "key GLOB 'official_account_change_receipt:*'",
-        )) {
-          receipts[row['key'] as String] = row['value'] as String;
-        }
-        final currentCtx = (await h.store.context())!;
+        // Canonical PendingAccountChangeSource.parse contrast using the exact
+        // emitted remote_scopes owner/history: owner X passes while owner Y is
+        // rejected (note: the live DB receipts include dataset_rotated from R,
+        // which PendingAccountChangeSource.parse separately rejects on both).
+        final canonicalCtx = Map<String, Object?>.of(
+          scope['context'] as Map<String, Object?>,
+        )..['inactive_reason'] = 'official_account_change';
+        final canonicalFence = jsonEncode({
+          ...fence,
+          'remote_scopes': [
+            {
+              'owner': scope['owner'],
+              'namespace': scope['namespace'],
+              'context': canonicalCtx,
+              'history': recordedHistory,
+            },
+          ],
+        });
+        const canonicalOpId = '77777777-7777-4777-8777-777777777771';
+        const canonicalLease = '88888888-8888-4888-8888-888888888881';
+        final canonicalReceipts = {
+          'official_account_change_receipt:$canonicalOpId': jsonEncode({
+            'v': 1,
+            'operation_id': canonicalOpId,
+            'owner': canonicalLease,
+            'generation': '0',
+            'effects': [
+              {
+                'effect': 'deactivated',
+                'before': canonicalCtx,
+                'after': canonicalCtx,
+                'before_dataset': toDataset,
+                'after_dataset': toDataset,
+              },
+            ],
+          }),
+        };
+        final parsedForX = PendingAccountChangeSource.parse(
+          fence: canonicalFence,
+          receipts: canonicalReceipts,
+          context: canonicalCtx,
+          owner: _Issue184Harness.ownerX,
+          project: _Issue184Harness.projectNamespace,
+          member: _Issue184Harness.kakaoId,
+          target: h.targetDigestB,
+          localDataset: toDataset,
+          generation: '0',
+        );
+        expect(parsedForX.changeId, fence['change_id']);
         expect(
           () => PendingAccountChangeSource.parse(
-            fence: rawFence,
-            receipts: receipts,
-            context: currentCtx,
+            fence: canonicalFence,
+            receipts: canonicalReceipts,
+            context: canonicalCtx,
             owner: _Issue184Harness.ownerY,
             project: _Issue184Harness.projectNamespace,
             member: _Issue184Harness.kakaoId,
@@ -1373,20 +1420,47 @@ void main() {
           }
         }
 
-        // PendingAccountChangeSource.parse MUST reject Y.
-        final receipts = <String, String>{};
-        for (final row in await h.store.db.query(
-          'meta',
-          where: "key GLOB 'official_account_change_receipt:*'",
-        )) {
-          receipts[row['key'] as String] = row['value'] as String;
-        }
-        final currentCtx = (await h.store.context())!;
+        // Even with a canonical deactivated receipt, owner: null in remote_scopes
+        // prevents Y (or any account) from claiming X's legacy scope via
+        // PendingAccountChangeSource.parse (must stay pending until resolved).
+        final canonicalCtx = Map<String, Object?>.of(
+          scope['context'] as Map<String, Object?>,
+        )..['inactive_reason'] = 'official_account_change';
+        final canonicalFence = jsonEncode({
+          ...fence,
+          'remote_scopes': [
+            {
+              'owner': scope['owner'], // null (never Y)
+              'namespace': scope['namespace'],
+              'context': canonicalCtx,
+              'history': scope['history'],
+            },
+          ],
+        });
+        const canonicalOpId = '77777777-7777-4777-8777-777777777772';
+        const canonicalLease = '88888888-8888-4888-8888-888888888882';
+        final canonicalReceipts = {
+          'official_account_change_receipt:$canonicalOpId': jsonEncode({
+            'v': 1,
+            'operation_id': canonicalOpId,
+            'owner': canonicalLease,
+            'generation': '0',
+            'effects': [
+              {
+                'effect': 'deactivated',
+                'before': canonicalCtx,
+                'after': canonicalCtx,
+                'before_dataset': toDataset,
+                'after_dataset': toDataset,
+              },
+            ],
+          }),
+        };
         expect(
           () => PendingAccountChangeSource.parse(
-            fence: rawFence,
-            receipts: receipts,
-            context: currentCtx,
+            fence: canonicalFence,
+            receipts: canonicalReceipts,
+            context: canonicalCtx,
             owner: _Issue184Harness.ownerY,
             project: _Issue184Harness.projectNamespace,
             member: _Issue184Harness.kakaoId,
