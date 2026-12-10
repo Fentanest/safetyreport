@@ -117,6 +117,7 @@ import 'package:safetyreport/community/upload/community_schedule.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:safetyreport/community/upload/upload_background.dart';
 import '../../fake_account.dart' show fakeTakeoverProof, takeoverFixtureTarget;
+import '../../ownership/common_status_test.dart' as ownwire;
 import '../../sharing_fixture.dart';
 import '../../../support/control_v2_native_process.dart';
 import '../../../support/d422_host_fixture.dart';
@@ -1107,6 +1108,7 @@ void main() {
           CommunityAuthService? auth,
           bool withStore = true,
           SharingStartupPhase? sharingStartup,
+          DateTime Function()? statusClock,
         }) {
           final gate = CommunityGate(
             config: d422.config,
@@ -1115,6 +1117,7 @@ void main() {
             store: withStore ? store : null,
             sharingStartup: sharingStartup,
             httpClient: d422.client,
+            statusClock: statusClock,
             configStatus: () => 'ok',
             appMode: () => 'standalone',
             officialAccountId: () async => D422HostFixture.user,
@@ -4429,7 +4432,7 @@ void main() {
           PathProviderPlatform.instance = _D422FixturePaths(base);
           addTearDown(() => PathProviderPlatform.instance = previousPaths);
           final prefs = await SharedPreferences.getInstance();
-          Future<CommunityGate> reopen() async {
+          Future<CommunityGate> reopen({DateTime Function()? statusClock}) async {
             await CommunityStore.closeForTest(path);
             await restart();
             await host.command({'op': 'storage_attach'});
@@ -4439,7 +4442,7 @@ void main() {
             AuthCommitFenceBindings.businessUnits = null;
             AuthControlWiring.invoker = host.invoke;
             await d422.auth.recheckPreparation();
-            final gate = makeGate();
+            final gate = makeGate(statusClock: statusClock);
             addTearDown(gate.dispose);
             CommunityWiring.gate = gate;
             return gate;
@@ -5134,7 +5137,17 @@ void main() {
             expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
             expect(await hasPendingStatusVerification(store.db), isFalse);
             await legacyCloudState();
-            reopened = await reopen();
+            final ownershipKey = ownershipUploadKey(
+              (await store.meta('db_incarnation'))!,
+              D422HostFixture.owner,
+            );
+            final snapshotAtMs = (jsonDecode(
+              (await store.meta('$ownershipKey:snapshot_meta'))!,
+            ) as Map)['at_ms'] as int;
+            DateTime Function()? clockOverride;
+            reopened = await reopen(
+              statusClock: () => clockOverride?.call() ?? DateTime.now(),
+            );
             // A fresh process binds cloud bookkeeping to its own open store.
             final oldCloud = CloudAvailability.shared;
             CloudAvailability.shared = CloudAvailability(store, d422.config.supabaseUrl);
@@ -5144,6 +5157,7 @@ void main() {
             });
             final appQuery = d422.requests.length;
             expect((await reopened.requireFreshSharing()).canEnter, isTrue);
+            final verifiedWallNow = DateTime.now();
             expect(d422.requests.skip(appQuery), [
               '/auth/v1/user', '/functions/v1/community-account/status',
             ]);
@@ -5159,11 +5173,18 @@ void main() {
             final complete = Completer<void>();
             var runs = 0;
             var staleRequests = 0;
+            final freshCandidate = DateTime.fromMillisecondsSinceEpoch(snapshotAtMs)
+                .add(const Duration(seconds: 71));
+            var gateNow = freshCandidate.isBefore(verifiedWallNow)
+                ? freshCandidate
+                : verifiedWallNow.add(
+                    communityGateFreshMaxAge + const Duration(seconds: 1),
+                  );
             final uploader = _D422TestUploader(() async {
               runs++;
               if (runs == 1) {
                 final before = d422.requests.length;
-                await Future<void>.delayed(communityGateFreshMaxAge + const Duration(seconds: 1));
+                clockOverride = () => gateNow;
                 Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
                 await expectLater(
                   CloudAvailability.withWriteExecutor(write, reopened.requireFreshSharing),
@@ -5195,6 +5216,33 @@ void main() {
             }
             expect(runs, 2);
             expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
+            d422.ownershipStatusRoute = (_) async => http.Response(
+              jsonEncode(ownwire.page(rev: '0', account: ownwire.allowedCtl('0'))),
+              200,
+            );
+            try {
+              gateNow = DateTime.fromMillisecondsSinceEpoch(snapshotAtMs)
+                  .add(const Duration(minutes: 5));
+              final dueRequests = d422.requests.length;
+              expect((await reopened.refreshNow()).canEnter, isTrue);
+              expect(
+                d422.requests
+                    .skip(dueRequests)
+                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
+                hasLength(1),
+              );
+              gateNow = gateNow.add(communityGateFreshMaxAge + const Duration(seconds: 1));
+              final freshAfterRefresh = d422.requests.length;
+              expect((await reopened.refreshNow()).canEnter, isTrue);
+              expect(
+                d422.requests
+                    .skip(freshAfterRefresh)
+                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
+                isEmpty,
+              );
+            } finally {
+              d422.ownershipStatusRoute = null;
+            }
 
             // The earlier UI engines are detached. The test harness keeps one
             // Dart isolate, so their old lifecycle listeners need detaching too.

@@ -150,6 +150,7 @@ class D422HostFixture {
   bool statusWithoutConnection = false;
   Future<http.Response> Function(http.Request)? connectionRegistration;
   Future<http.Response> Function(http.Request)? accountChangeRoute;
+  Future<http.Response> Function(http.Request)? ownershipStatusRoute;
   bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
@@ -191,6 +192,10 @@ class D422HostFixture {
     if (path == '/functions/v1/community-account/connections' &&
         connectionRegistration != null) {
       return connectionRegistration!(request);
+    }
+    if (path == '/functions/v1/community-ingest-v3/ownership-status' &&
+        ownershipStatusRoute != null) {
+      return ownershipStatusRoute!(request);
     }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
