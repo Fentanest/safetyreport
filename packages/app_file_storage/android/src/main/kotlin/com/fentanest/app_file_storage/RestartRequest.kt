@@ -24,6 +24,8 @@ internal object RestartRequest {
     data class Record(
         val state: String,
         val id: String,
+        val eligibility: String,
+        val sourceReason: String?,
         val sourceRef: String?,
         val requestedAtSec: Long,
         val failedStarts: Long,
@@ -86,6 +88,7 @@ internal object RestartRequest {
         val next = checkNotNull(parseRecord(bytes))
         require(next.sourceRef != null)
         check(current.state == "requested" && current.id == next.id &&
+            current.eligibility == next.eligibility && current.sourceReason == next.sourceReason &&
             current.sourceRef == next.sourceRef && current.requestedAtSec == next.requestedAtSec)
         if (next.state == "requested") check(next.failedStarts == current.failedStarts + 1)
         else check(next.failedStarts == current.failedStarts)
@@ -165,7 +168,7 @@ internal object RestartRequest {
             else -> q == null && (o == "now_healthy" || o in refusals ||
                 (sharedHistory && o in setOf("shared_history_source_changed", "shared_upload_outstanding")))
         }
-        return if (ok) Record(state, id, sourceRef, at, failed, o as String?) else null
+        return if (ok) Record(state, id, verdict, rawReason, sourceRef, at, failed, o) else null
     }
 
     /**

@@ -3,6 +3,7 @@ package com.fentanest.app_file_storage
 import android.app.Application
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -18,6 +19,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.READ
+import java.security.MessageDigest
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, application = Application::class, sdk = [33])
@@ -362,5 +364,230 @@ class SharedHistoryRestartOwnerTest {
             call("transferQuarantineMove", "id" to id)
             assertArrayEquals(bytes, File(quarantine, "files/databases/community.db").readBytes())
         }
+    }
+
+    private fun sha256Text(value: String): String =
+        MessageDigest.getInstance("SHA-256").digest(value.toByteArray())
+            .joinToString("") { "%02x".format(it) }
+
+    private fun deleteDbFamily() {
+        for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+            File(root, "databases/community.db$suffix").delete()
+        }
+    }
+
+    @Test fun preIncarnationCommunityDbWithoutAuthorityTableOrWithEmptyAuthorityCapturesAsAbsentAndMoves() {
+        val absentDbRef = sha256Text(JSONArray(listOf("shared-history-v2", nativeRef, "absent")).toString())
+        val personal = File(root, "databases/standalone_reports.db").apply { writeText("personal records") }
+        val personalBytes = personal.readBytes()
+
+        for (createEmptyAuthority in listOf(false, true)) {
+            deleteDbFamily()
+            record.parentFile!!.deleteRecursively()
+            TransferQuarantine.namespace(app).deleteRecursively()
+
+            SQLiteDatabase.openDatabase(
+                db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { sql ->
+                sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                sql.execSQL("INSERT INTO meta VALUES ('schema_version', '5')")
+                if (createEmptyAuthority) {
+                    sql.execSQL("CREATE TABLE auth_authority (id INTEGER PRIMARY KEY, db_incarnation TEXT NOT NULL)")
+                }
+            }
+
+            val baseIdentity = RecoveryReadStorage(app).sqlite(RecoveryReadStorage.Root.DATABASES, "community.db") {
+                checkNotNull(it).baseIdentity
+            }
+            val expectedRef = sha256Text(JSONArray(listOf("shared-history-v2", nativeRef, "$baseIdentity:absent")).toString())
+            assertNotEquals("present pre-incarnation DB ref must differ from absent-DB ref", absentDbRef, expectedRef)
+
+            val dbBytes = db.readBytes()
+            val captured = capture()
+            assertEquals("createEmptyAuthority=$createEmptyAuthority", "absent_family", captured["status"])
+            assertEquals("createEmptyAuthority=$createEmptyAuthority", expectedRef, captured["sourceRef"])
+            assertTrue(File(captured["snapshotPath"] as String).isFile)
+            assertEquals(true, confirm(captured))
+
+            val storedJson = JSONObject(record.readText())
+            assertEquals(2, storedJson.getInt("formatVersion"))
+            assertEquals("shared_control_history_blocked", storedJson.getString("eligibility"))
+            assertEquals(expectedRef, storedJson.getString("sourceRef"))
+            assertEquals(9, storedJson.length())
+
+            withFences {
+                assertEquals("started", begin(captured))
+                call("transferQuarantineMove", "id" to id)
+                val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+                call("transferQuarantineRecordKeys", "id" to id, "keys" to keys)
+                call("transferQuarantineComplete", "id" to id)
+                val applied = request(expectedRef).put("state", "applied")
+                    .put("outcome", "applied").put("quarantineId", id)
+                call("transferRestartUpdateHistory", "request" to applied.toString())
+            }
+            assertFalse(db.exists())
+            assertArrayEquals(dbBytes, File(quarantine, "files/databases/community.db").readBytes())
+            assertArrayEquals(personalBytes, personal.readBytes())
+            assertEquals(id, TransferQuarantine.restartGenesisTarget(app))
+            call("transferRestartReleaseHistory", "captureId" to captured["captureId"])
+        }
+    }
+
+    @Test fun missingIncarnationWithAuthAuthorityRowIsUnknown() {
+        SQLiteDatabase.openDatabase(
+            db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO meta VALUES ('schema_version', '5')")
+            sql.execSQL("CREATE TABLE auth_authority (id INTEGER PRIMARY KEY, db_incarnation TEXT NOT NULL)")
+            sql.execSQL("INSERT INTO auth_authority VALUES (1, ?)", arrayOf(id))
+        }
+        val result = capture()
+        assertEquals("unknown", result["status"])
+        assertNull(result["sourceRef"])
+        assertNull(result["snapshotPath"])
+    }
+
+    @Test fun malformedIncarnationMissingMetaOrCorruptDbIsUnknown() {
+        // 1) Non-UUID string (including literal "absent")
+        for (bad in listOf("not-a-uuid", "absent", "")) {
+            deleteDbFamily()
+            SQLiteDatabase.openDatabase(
+                db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+            ).use { sql ->
+                sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(bad))
+            }
+            val result = capture()
+            assertEquals("bad string incarnation '$bad'", "unknown", result["status"])
+        }
+
+        // 2) Integer value for db_incarnation
+        deleteDbFamily()
+        SQLiteDatabase.openDatabase(
+            db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value)")
+            sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', 12345)")
+        }
+        assertEquals("integer incarnation", "unknown", capture()["status"])
+
+        // 3) Missing meta table (empty/foreign SQLite DB)
+        deleteDbFamily()
+        SQLiteDatabase.openDatabase(
+            db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE other_table (k TEXT)")
+        }
+        assertEquals("missing meta table", "unknown", capture()["status"])
+
+        // 4) Corrupt SQLite bytes
+        deleteDbFamily()
+        db.writeBytes("not a valid sqlite database file".toByteArray())
+        assertEquals("corrupt sqlite", "unknown", capture()["status"])
+    }
+
+    @Test fun auxiliaryFileOutsideAllowlistFailsClosedAsUnknown() {
+        val prevPort = RestartControl.port!!
+        val spike = File(root, "files/attestation_spike.token").apply {
+            parentFile!!.mkdirs()
+            writeText("token-bytes")
+        }
+        try {
+            RestartControl.port = object : RestartControlPort by prevPort {
+                override fun sharedFamilyForRestart() = listOf(
+                    "databases/community.db",
+                    PersonalLoginWork.LEGACY_PATH,
+                    "files/attestation_spike.token",
+                )
+            }
+            val blocked = capture()
+            assertEquals("unknown", blocked["status"])
+            assertNull(blocked["sourceRef"])
+
+            assertTrue(spike.delete())
+            val allowed = capture()
+            assertEquals("absent_family", allowed["status"])
+            call("transferRestartReleaseHistory", "captureId" to allowed["captureId"])
+        } finally {
+            spike.delete()
+            RestartControl.port = prevPort
+        }
+    }
+
+    @Test fun restartRequestWriteV2RejectsEligibilityOrSourceReasonMutation() {
+        val v1SourceMismatch = """{"formatVersion":1,"restartId":"$id","state":"requested","eligibility":"source_mismatch_during_recovery","sourceReason":"source_community_absent","requestedAtSec":10,"quarantineId":null,"outcome":null,"failedStarts":0}"""
+        val parsedV1 = checkNotNull(RestartRequest.parseRecord(v1SourceMismatch.toByteArray()))
+        assertEquals("source_mismatch_during_recovery", parsedV1.eligibility)
+        assertEquals("source_community_absent", parsedV1.sourceReason)
+
+        val ref = "cd".repeat(32)
+        val initialBytes = request(ref).toString().toByteArray()
+        assertEquals("installed", RestartRequest.installInitial(app, initialBytes))
+        val current = (RestartRequest.read(app) as RestartRequest.Read.Present).record
+        assertEquals("shared_control_history_blocked", current.eligibility)
+        assertNull(current.sourceReason)
+
+        val nextAppliedBytes = request(ref).put("state", "applied")
+            .put("outcome", "applied").put("quarantineId", id).toString().toByteArray()
+        val beforeDisk = record.readBytes()
+
+        assertThrows("eligibility change must be rejected", IllegalStateException::class.java) {
+            RestartRequest.writeV2(app, nextAppliedBytes, current.copy(eligibility = "unbound_legacy_store_blocked"))
+        }
+        assertArrayEquals(beforeDisk, record.readBytes())
+
+        assertThrows("sourceReason change must be rejected", IllegalStateException::class.java) {
+            RestartRequest.writeV2(app, nextAppliedBytes, current.copy(sourceReason = "source_community_absent"))
+        }
+        assertArrayEquals(beforeDisk, record.readBytes())
+
+        // Same eligibility and sourceReason succeeds.
+        RestartRequest.writeV2(app, nextAppliedBytes, current)
+        val after = (RestartRequest.read(app) as RestartRequest.Read.Present).record
+        assertEquals("applied", after.state)
+        assertEquals("shared_control_history_blocked", after.eligibility)
+        assertNull(after.sourceReason)
+    }
+
+    @Test fun historyRestartManifestRejectsControlDbAndAllowsOnlyRecoveryJournal() {
+        val ref = "ab".repeat(32)
+        fun historyManifest(paths: List<String>): JSONObject = JSONObject()
+            .put("formatVersion", 2)
+            .put("quarantineId", id)
+            .put("route", "userRestart")
+            .put("content", "sharedFiles")
+            .put("reason", "user_confirmed_shared_control_history_restart")
+            .put("state", "moving")
+            .put("sourceRef", ref)
+            .put("files", JSONArray().apply {
+                paths.forEach { path ->
+                    put(JSONObject().put("path", path).put("bytes", 1).put("sha256", "0".repeat(64)).put("moveAs", path))
+                }
+            })
+            .put("sharedDbIncarnation", JSONObject())
+            .put("keys", JSONObject.NULL)
+            .put("createdAtMs", 1L)
+
+        // campaign_control_v1.db (and its sidecars) must be rejected by BOTH parse and validateHistoryMovePaths.
+        for (forbidden in listOf(
+            "no_backup/campaign_control_v1.db",
+            "no_backup/campaign_control_v1.db-wal",
+            "no_backup/campaign_control_v1.db-shm",
+            "no_backup/campaign_control_v1.db-journal",
+        )) {
+            val bad = historyManifest(listOf(forbidden))
+            assertThrows("parse must reject $forbidden", IllegalArgumentException::class.java) {
+                TransferQuarantine.parse(bad.toString(), id)
+            }
+            assertThrows("validateHistoryMovePaths must reject $forbidden", IllegalArgumentException::class.java) {
+                TransferQuarantine.validateHistoryMovePaths(app, bad)
+            }
+        }
+
+        // no_backup/campaign_control_recovery_v1.json is allowed by BOTH parse and validateHistoryMovePaths.
+        val good = historyManifest(listOf("no_backup/campaign_control_recovery_v1.json", "databases/community.db"))
+        TransferQuarantine.parse(good.toString(), id)
+        TransferQuarantine.validateHistoryMovePaths(app, good)
     }
 }

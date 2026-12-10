@@ -38,6 +38,7 @@ import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
 import 'package:safetyreport/services/secure_storage_migration.dart';
 import 'package:safetyreport/services/shared_history_upload_obligations.dart';
+import 'package:safetyreport/services/sharing_restart_facts.dart';
 import 'package:safetyreport/services/sharing_restart_judge.dart';
 import 'package:safetyreport/services/sharing_restart_native.dart';
 import 'package:safetyreport/services/sharing_restart_request.dart';
@@ -71,7 +72,9 @@ Map<String, Object?> _transferEvidenceWire({
     'phase': null,
   },
   String? sharedDbIncarnation,
+  bool sharedDbIncarnationUnreadable = false,
   bool includeAuthAuthority = false,
+  bool authorityTablePresent = false,
   List<Object?> creationReceipts = const [],
 }) {
   final hasDb = presentSharedFiles.contains('databases/community.db');
@@ -101,6 +104,8 @@ Map<String, Object?> _transferEvidenceWire({
     'quarantine': quarantine,
     'sharedDbIncarnation': !hasDb
         ? {'state': 'absent', 'value': null, 'reason': 'noSharedDb'}
+        : sharedDbIncarnationUnreadable
+        ? {'state': 'unreadable', 'value': null, 'reason': 'read'}
         : sharedDbIncarnation != null
         ? {'state': 'present', 'value': sharedDbIncarnation, 'reason': 'read'}
         : {'state': 'absent', 'value': null, 'reason': 'read'},
@@ -115,7 +120,7 @@ Map<String, Object?> _transferEvidenceWire({
           }
         : {
             'state': 'present',
-            'authorityTable': includeAuthAuthority,
+            'authorityTable': includeAuthAuthority || authorityTablePresent,
             'authority': includeAuthAuthority
                 ? [
                     {
@@ -778,8 +783,9 @@ void main() {
           reason: 'Sub-case B1 offers V4 "공유 새로 시작" when db_incarnation & recognized work keys exist',
         );
 
-        // 6) Sub-case B1-trap 1: v2.7.5 community.db WITHOUT meta.db_incarnation →
-        //    sharedHistoryRestartBlock returns sharedStoreUnreadable (V4 NOT offered).
+        // 6) Sub-case B1-trap 1a (V4 Step 1): v2.7.5 community.db WITHOUT meta.db_incarnation
+        //    and WITHOUT auth_authority rows is permitted by sharedHistoryRestartBlock (returns null),
+        //    while a contradictory DB (auth_authority present without db_incarnation) stays refused.
         expect(
           sharedHistoryRestartBlock(
             const SharingRestartFacts(
@@ -789,6 +795,22 @@ void main() {
               communityFile: TransferRead.present,
               dbIncarnation: RestartFactValue.absent(),
               authorityDbUuid: RestartFactValue.absent(),
+              deletionPending: TransferRead.absent,
+              officialScopePending: TransferRead.absent,
+              unlink: RestartUnlinkCheck.linked,
+            ),
+          ),
+          isNull,
+        );
+        expect(
+          sharedHistoryRestartBlock(
+            const SharingRestartFacts(
+              android: true,
+              transferBlock: null,
+              personalChange: TransferRead.absent,
+              communityFile: TransferRead.present,
+              dbIncarnation: RestartFactValue.absent(),
+              authorityDbUuid: RestartFactValue.present(_oldIncarnation),
               deletionPending: TransferRead.absent,
               officialScopePending: TransferRead.absent,
               unlink: RestartUnlinkCheck.linked,
@@ -854,6 +876,442 @@ void main() {
               'so V4 never offers "공유 새로 시작" while legacy_adoption permanently '
               'rejects community.db with legacy_trace_present',
         );
+      },
+    );
+
+    test(
+      'B1-trap 1a end-to-end: pre-incarnation community.db (no db_incarnation, no/empty auth_authority, idle) offers V4, confirms 9-key request.json, applies on cold start, preserves personal DB, and opens fresh CommunityStore',
+      () async {
+        const sourceRef =
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+
+        for (final withEmptyAuthorityTable in [false, true]) {
+          final caseDir = Directory(
+            p.join(
+              tempDir.path,
+              withEmptyAuthorityTable ? 'b1_trap_1a_empty_auth' : 'b1_trap_1a_no_auth',
+            ),
+          )..createSync(recursive: true);
+          final dbDir = Directory(p.join(caseDir.path, 'databases'))
+            ..createSync(recursive: true);
+          await databaseFactory.setDatabasesPath(dbDir.path);
+          final dbPath = p.join(dbDir.path, 'community.db');
+          final personalDb = File(p.join(dbDir.path, 'standalone_reports.db'))
+            ..writeAsBytesSync(utf8.encode('personal-records-intact'));
+          final personalBytesBefore = personalDb.readAsBytesSync();
+          final noBackupRoot = p.join(caseDir.path, 'no_backup');
+          final scopeRoot = p.join(noBackupRoot, 'creation-scope');
+          Directory(scopeRoot).createSync(recursive: true);
+
+          // 1) Create a real CommunityStore schema, then strip db_incarnation &
+          //    creation_receipt (and either omit or leave empty auth_authority)
+          //    to match a pre-incarnation v2.7.5-or-older transferred community.db.
+          final seedScope = p.join(caseDir.path, 'seed_scope');
+          Directory(seedScope).createSync(recursive: true);
+          InstallationIdentityPort.genesisReadForTest =
+              () async => const InstallationIdentityPresent(_newInstallId);
+          final seedStore = await CommunityStore.open(
+            path: dbPath,
+            factory: databaseFactoryFfi,
+            scopeRoot: seedScope,
+            creation: const CommunityCreation(
+              creator: 'main',
+              operation: 'seed',
+            ),
+          );
+          await CommunityStore.closeForTest(dbPath);
+          expect(seedStore.db.isOpen, isFalse);
+
+          final rawDb = await databaseFactoryFfi.openDatabase(dbPath);
+          await rawDb.delete(
+            'meta',
+            where: 'key IN (?, ?)',
+            whereArgs: ['db_incarnation', 'creation_receipt'],
+          );
+          if (withEmptyAuthorityTable) {
+            await rawDb.execute(AuthCommitFence.schema);
+            await rawDb.delete('auth_authority');
+          } else {
+            await rawDb.execute('DROP TABLE IF EXISTS auth_authority');
+          }
+          await rawDb.close();
+          Directory(seedScope).deleteSync(recursive: true);
+
+          // Simulate native OWNER exporting a verified private snapshot copy.
+          final snapshotDir = Directory(
+            p.join(caseDir.path, 'sharing-restart-reads', _quarantineId),
+          )..createSync(recursive: true);
+          final snapshotFile = File(p.join(snapshotDir.path, 'community.db'));
+          File(dbPath).copySync(snapshotFile.path);
+
+          SharedPreferences.setMockInitialValues({
+            AppPrefsKeys.appMode: 'standalone',
+            AppPrefsKeys.standaloneUsername: 'v275_pre_inc_user',
+            AppPrefsKeys.secureStorageV11Initialized: true,
+            AppPrefsKeys.sharingSelected: true,
+          });
+          installSecurePlugin(
+            _TransferredSecurePlugin(
+              readable: {'personal_credential': 'kept-secret'},
+            ),
+          );
+
+          final requests = SharingRestartRequestStore(noBackupRoot: noBackupRoot);
+          String? manifestState;
+          var communityMoved = false;
+
+          Map<String, Object?> currentWire() => _transferEvidenceWire(
+            presentSharedFiles: communityMoved
+                ? const {}
+                : const {
+                    'databases/community.db',
+                    'shared_prefs/community_native_work.xml',
+                  },
+            sharedDbIncarnation: null,
+            includeAuthAuthority: false,
+            authorityTablePresent: withEmptyAuthorityTable,
+          );
+
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(_storageChannel, (call) async {
+                storageCalls.add(call.method);
+                storageArgs.add((call.arguments as Map?) ?? const {});
+                switch (call.method) {
+                  case 'transferEvidence':
+                    return currentWire();
+                  case 'transferRestartInspectHistory':
+                    return {
+                      'original': {
+                        'verdict': 'not_eligible',
+                        'reason': 'legacy_adoption_in_progress',
+                        'planPhase': null,
+                        'planBound': null,
+                      },
+                      'status': 'absent_family',
+                      'kind': 'planned_none',
+                      'sourceRef': sourceRef,
+                      'captureId': _quarantineId,
+                      'snapshotPath': snapshotFile.path,
+                      'captureRetryPath': null,
+                    };
+                  case 'transferRestartConfirmHistory':
+                    final raw = (call.arguments as Map)['request'] as String;
+                    await requests.write(
+                      SharingRestartRecord.fromWire(jsonDecode(raw)),
+                    );
+                    return true;
+                  case 'transferRestartBeginHistory':
+                    manifestState = 'moving';
+                    return 'started';
+                  case 'transferRestartResumeHistory':
+                    return manifestState;
+                  case 'transferQuarantineMove':
+                    if (File(dbPath).existsSync()) {
+                      File(dbPath).deleteSync();
+                    }
+                    communityMoved = true;
+                    return null;
+                  case 'transferQuarantineRecordKeys':
+                    manifestState = 'keysRecorded';
+                    return null;
+                  case 'transferQuarantineComplete':
+                    manifestState = 'complete';
+                    return null;
+                  case 'transferRestartUpdateHistory':
+                    final raw = (call.arguments as Map)['request'] as String;
+                    await requests.write(
+                      SharingRestartRecord.fromWire(jsonDecode(raw)),
+                    );
+                    return null;
+                  default:
+                    return null;
+                }
+              });
+
+          // 2) Initial startup records NotTransferred evidence.
+          final initialRunner = TransferIntakeRunner(
+            newId: () => _quarantineId,
+            android: true,
+            restartRequests: requests,
+            readPersonalChange: () async => TransferRead.absent,
+            installationIdentity: () async => const InstallationIdentityAbsent(),
+            creationRecord: () async => const CreationRecordAbsent(),
+            sharedHistoryWriterFence: <T>(Future<T> Function() body) => body(),
+          );
+          final startupOutcome = await initialRunner.run();
+          expect(startupOutcome.decision, isA<NotTransferred>());
+          MainProcessTransferEvidence.record(startupOutcome);
+
+          final facts = restartFactsAtStart(
+            android: true,
+            evidence: startupOutcome.evidence!,
+            decision: startupOutcome.decision,
+            personalChange: TransferRead.absent,
+            communityFileKey: 'databases/community.db',
+          );
+          expect(facts.communityFile, TransferRead.present);
+          expect(facts.dbIncarnation.state, TransferRead.absent);
+          expect(facts.authorityDbUuid.state, TransferRead.absent);
+          expect(sharedHistoryRestartBlock(facts), isNull);
+
+          // 3) Evaluate and confirm via real SharingRestartService + real obligation reader.
+          final service = SharingRestartService(
+            native: _FakeRestartNative(
+              const NativeEligibilityNotEligible(
+                SharingRestartRefusal.legacyAdoptionInProgress,
+              ),
+            ),
+            requests: requests,
+            newId: () => _quarantineId,
+            nowSec: () => 1795000000,
+            readFacts: () async => facts,
+            android: true,
+          );
+          addTearDown(service.state.dispose);
+
+          final offer = await service.evaluateForSharingSetup();
+          expect(
+            offer,
+            isNotNull,
+            reason:
+                'B1-trap 1a (withEmptyAuthorityTable=$withEmptyAuthorityTable) must offer V4',
+          );
+          expect(offer!.sourceRef, sourceRef);
+
+          await service.confirmSharedHistory(offer, current: () => true);
+          final requestFile = File(
+            p.join(noBackupRoot, 'sharing-restart', 'request.json'),
+          );
+          expect(requestFile.existsSync(), isTrue);
+          final requestJson =
+              jsonDecode(requestFile.readAsStringSync()) as Map<String, Object?>;
+          expect(requestJson.keys.toSet(), {
+            'formatVersion',
+            'restartId',
+            'state',
+            'eligibility',
+            'sourceRef',
+            'requestedAtSec',
+            'quarantineId',
+            'outcome',
+            'failedStarts',
+          });
+          expect(requestJson['formatVersion'], 2);
+          expect(requestJson['eligibility'], 'shared_control_history_blocked');
+          expect(requestJson['state'], 'requested');
+          expect(requestJson['sourceRef'], sourceRef);
+          expect(requestJson['failedStarts'], 0);
+
+          // 4) Cold start applies V4 restart using the real obligation reader.
+          final coldOutcome = await initialRunner.run();
+          expect(coldOutcome.restart, isA<RestartStepApplied>());
+          expect(manifestState, 'complete');
+          final appliedRecord =
+              (await requests.read() as RestartRequestPresent).record;
+          expect(appliedRecord.state, SharingRestartRequestState.applied);
+          expect(appliedRecord.outcome, 'applied');
+          expect(appliedRecord.quarantineId, _quarantineId);
+
+          // 5) Personal DB is untouched; old community.db was moved; fresh CommunityStore.open succeeds.
+          expect(personalDb.readAsBytesSync(), personalBytesBefore);
+          expect(File(dbPath).existsSync(), isFalse);
+          final reopened = await CommunityStore.open(
+            path: dbPath,
+            factory: databaseFactoryFfi,
+            scopeRoot: scopeRoot,
+            creation: const CommunityCreation(
+              creator: 'main',
+              operation: 'post_v4_restart',
+            ),
+          );
+          addTearDown(() => CommunityStore.closeForTest(dbPath));
+          expect(await reopened.meta('db_incarnation'), isNotNull);
+          expect(await reopened.meta('creation_receipt'), isNotNull);
+          expect(
+            await creationRecordRead(dbPath, scopeRoot: scopeRoot),
+            isA<CreationRecordPresent>(),
+          );
+          await CommunityStore.closeForTest(dbPath);
+        }
+      },
+    );
+
+    test(
+      'B1-trap 1a negative guards: contradictory authority, unreadable incarnation, and outstanding outbox all refuse V4 offer',
+      () async {
+        const sourceRef =
+            'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        final caseDir = Directory(p.join(tempDir.path, 'b1_trap_1a_neg'))
+          ..createSync(recursive: true);
+        final dbPath = p.join(caseDir.path, 'community.db');
+        final seedScope = p.join(caseDir.path, 'seed_scope');
+        Directory(seedScope).createSync(recursive: true);
+        InstallationIdentityPort.genesisReadForTest =
+            () async => const InstallationIdentityPresent(_newInstallId);
+        await CommunityStore.open(
+          path: dbPath,
+          factory: databaseFactoryFfi,
+          scopeRoot: seedScope,
+          creation: const CommunityCreation(creator: 'main', operation: 'seed'),
+        );
+        await CommunityStore.closeForTest(dbPath);
+
+        // Build a pre-incarnation DB (no db_incarnation, no auth_authority)
+        // WITH an unsettled outbox pending row (negative case 2c).
+        final rawDb = await databaseFactoryFfi.openDatabase(dbPath);
+        await rawDb.delete(
+          'meta',
+          where: 'key IN (?, ?)',
+          whereArgs: ['db_incarnation', 'creation_receipt'],
+        );
+        await rawDb.execute('DROP TABLE IF EXISTS auth_authority');
+        await rawDb.update(
+          'meta',
+          {'value': '2'},
+          where: 'key = ?',
+          whereArgs: ['next_revision'],
+        );
+        await rawDb.insert('source_journal', {
+          'event_id': 'ev-pending-1',
+          'project_namespace': '0123456789abcdef',
+          'local_dataset_id': _oldIncarnation,
+          'source_report_id': 'rep-1',
+          'source_revision': 1,
+          'event_type': 'upsert',
+          'captured_at': '2026-12-01T00:00:00.000Z',
+          'capture_trigger': 'sync',
+          'schema_version': 1,
+          'parser_version': 'mobile-parser-1',
+          'payload_json': '{}',
+          'payload_sha256': '0' * 64,
+          'eligible': 1,
+          'personal_save_state': 'saved',
+        });
+        await rawDb.insert('outbox', {
+          'event_id': 'ev-pending-1',
+          'state': 'pending',
+          'enqueued_trigger': 'sync',
+          'enqueued_at': '2026-12-01T00:00:00.000Z',
+        });
+        await rawDb.close();
+
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: 'v275_neg_user',
+        });
+        installSecurePlugin(_TransferredSecurePlugin());
+
+        // Real obligation reader sees outstanding obligation on the pre-incarnation DB.
+        final evidence = await readSharedHistoryRestartEvidence(
+          dbPath,
+          const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+        );
+        expect(evidence.obligations, SharedUploadObligations.outstanding);
+
+        final noBackupNeg = p.join(caseDir.path, 'no_backup_neg');
+        final requests = SharingRestartRequestStore(noBackupRoot: noBackupNeg);
+
+        // (c) Pre-incarnation DB with pending outbox → evaluateForSharingSetup returns null.
+        final outstandingService = SharingRestartService(
+          native: _FakeRestartNative(
+            const NativeEligibilityNotEligible(
+              SharingRestartRefusal.legacyAdoptionInProgress,
+            ),
+          ),
+          requests: requests,
+          sharedHistory: _FakeSharedHistoryChannel(
+            SharedHistoryCapture(
+              kind: SharedHistoryEvidenceKind.plannedNone,
+              sourceRef: sourceRef,
+              captureId: _quarantineId,
+              snapshotPath: dbPath,
+              captureRetryPath: null,
+            ),
+          ),
+          readFacts: () async => const SharingRestartFacts(
+            android: true,
+            transferBlock: null,
+            personalChange: TransferRead.absent,
+            communityFile: TransferRead.present,
+            dbIncarnation: RestartFactValue.absent(),
+            authorityDbUuid: RestartFactValue.absent(),
+            deletionPending: TransferRead.absent,
+            officialScopePending: TransferRead.absent,
+            unlink: RestartUnlinkCheck.linked,
+          ),
+          startupDecision: () => const NotTransferred('test'),
+          android: true,
+        );
+        addTearDown(outstandingService.state.dispose);
+        expect(await outstandingService.evaluateForSharingSetup(), isNull);
+        expect(await requests.read(), isA<RestartRequestAbsent>());
+
+        // (a) Contradictory DB (absent incarnation + present authorityDbUuid) and
+        // (b) Unreadable incarnation (malformed/int/missing meta/corrupt) → refused.
+        for (final (label, f) in [
+          (
+            'contradictory authority row with absent incarnation',
+            const SharingRestartFacts(
+              android: true,
+              transferBlock: null,
+              personalChange: TransferRead.absent,
+              communityFile: TransferRead.present,
+              dbIncarnation: RestartFactValue.absent(),
+              authorityDbUuid: RestartFactValue.present(_oldIncarnation),
+              deletionPending: TransferRead.absent,
+              officialScopePending: TransferRead.absent,
+              unlink: RestartUnlinkCheck.linked,
+            ),
+          ),
+          (
+            'unreadable dbIncarnation',
+            const SharingRestartFacts(
+              android: true,
+              transferBlock: null,
+              personalChange: TransferRead.absent,
+              communityFile: TransferRead.present,
+              dbIncarnation: RestartFactValue.unreadable(),
+              authorityDbUuid: RestartFactValue.absent(),
+              deletionPending: TransferRead.absent,
+              officialScopePending: TransferRead.absent,
+              unlink: RestartUnlinkCheck.linked,
+            ),
+          ),
+        ]) {
+          expect(
+            sharedHistoryRestartBlock(f),
+            SharingRestartRefusal.sharedStoreUnreadable,
+            reason: label,
+          );
+          final blockedService = SharingRestartService(
+            native: _FakeRestartNative(
+              const NativeEligibilityNotEligible(
+                SharingRestartRefusal.legacyAdoptionInProgress,
+              ),
+            ),
+            requests: requests,
+            sharedHistory: _FakeSharedHistoryChannel(
+              const SharedHistoryCapture(
+                kind: SharedHistoryEvidenceKind.plannedNone,
+                sourceRef: sourceRef,
+                captureId: _quarantineId,
+                snapshotPath: null,
+                captureRetryPath: null,
+              ),
+            ),
+            readSharedUpload: (_) async => SharedUploadObligations.idle,
+            readFacts: () async => f,
+            startupDecision: () => const NotTransferred('test'),
+            android: true,
+          );
+          addTearDown(blockedService.state.dispose);
+          expect(
+            await blockedService.evaluateForSharingSetup(),
+            isNull,
+            reason: label,
+          );
+        }
       },
     );
 

@@ -942,7 +942,7 @@ object TransferQuarantine {
         return all
     }
 
-    private fun validateHistoryMovePaths(context: Context, manifest: JSONObject) {
+    internal fun validateHistoryMovePaths(context: Context, manifest: JSONObject) {
         if (manifest.getString("reason") != HISTORY_RESTART) return
         val family = RestartControl.sharedFamilyForRestart()
         val key = CreationScopeRecord.keyFor(CreationScopeRecord.canonicalize(File(dataRoot(context), "databases/$SHARED_DB").path))
@@ -979,17 +979,25 @@ object TransferQuarantine {
      */
     private fun historyFingerprint(
         context: Context, candidate: SharedHistoryCandidate.AbsentFamily, exported: File? = null,
+    ): HistoryFingerprint = historyFingerprint(
+        context, candidate.nativeRef, candidate.verifiedProbeFiles, exported,
+    )
+
+    private fun historyFingerprint(
+        context: Context,
+        nativeRef: String,
+        verifiedProbeFiles: Map<String, String>,
+        exported: File? = null,
     ): HistoryFingerprint {
         val source = RecoveryReadStorage(context)
         PersonalLoginWork.requireNoLegacyCompanions(source)
-        val native = candidate.nativeRef
-        require(RestartRequest.sourceRefPattern.matches(native))
+        require(RestartRequest.sourceRefPattern.matches(nativeRef))
         val auxiliary = RestartControl.sharedFamilyForRestart().filter { rel ->
             rel !in setOf("databases/$SHARED_DB", "databases/$SHARED_DB-wal", "databases/$SHARED_DB-shm", "databases/$SHARED_DB-journal",
                 "app_flutter/$CAPTURE_RETRY", "app_flutter/$CAPTURE_RETRY.events-v1")
         }
         val stability = JSONObject()
-        val probes = candidate.verifiedProbeFiles.toMutableMap()
+        val probes = verifiedProbeFiles.toMutableMap()
         for (rel in auxiliary) {
             val probeDigest = probes.remove(rel)
             if (probeDigest != null) {
@@ -1022,9 +1030,28 @@ object TransferQuarantine {
                     sql.rawQuery("PRAGMA quick_check", null).use {
                         require(it.moveToFirst() && it.getString(0) == "ok" && !it.moveToNext())
                     }
+                    sql.rawQuery("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='meta'", null).use {
+                        require(it.moveToFirst() && it.getInt(0) == 1)
+                    }
                     val incarnation = sql.rawQuery("SELECT value FROM meta WHERE key='db_incarnation'", null).use { row ->
-                        require(row.moveToFirst() && row.getType(0) == android.database.Cursor.FIELD_TYPE_STRING)
-                        row.getString(0).also { require(uuid.matches(it) && !row.moveToNext()) }
+                        if (!row.moveToFirst()) {
+                            val hasAuthorityTable = sql.rawQuery(
+                                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='auth_authority'",
+                                null,
+                            ).use { table ->
+                                require(table.moveToFirst())
+                                table.getInt(0) > 0
+                            }
+                            if (hasAuthorityTable) {
+                                sql.rawQuery("SELECT count(*) FROM auth_authority", null).use { count ->
+                                    require(count.moveToFirst() && count.getInt(0) == 0)
+                                }
+                            }
+                            "absent"
+                        } else {
+                            require(row.getType(0) == android.database.Cursor.FIELD_TYPE_STRING)
+                            row.getString(0).also { require(uuid.matches(it) && !row.moveToNext()) }
+                        }
                     }
                     if (exported != null) {
                         sql.rawQuery("PRAGMA journal_mode=DELETE", null).use { row ->
@@ -1034,7 +1061,7 @@ object TransferQuarantine {
                     "${copy.baseIdentity}:$incarnation"
                 }.also { if (exported != null) copy.file.copyTo(File(exported, SHARED_DB)) }
             }
-            val reference = digestText(JSONArray(listOf("shared-history-v2", native, dbIdentity)).toString())
+            val reference = digestText(JSONArray(listOf("shared-history-v2", nativeRef, dbIdentity)).toString())
             val revision = digestText(JSONArray(listOf(reference, copy?.contentFingerprint, stability.toString())).toString())
             HistoryFingerprint(reference, revision)
         }

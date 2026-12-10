@@ -65,7 +65,8 @@ final class SharingRestartFacts {
 const _sourceCheckPhase = 'awaiting_source';
 
 /// V4 needs a successful account, transfer, and shared-store read. A stable
-/// previous shared account or previously activated database is permitted.
+/// previous shared account or previously activated database (including a
+/// pre-incarnation store with no auth_authority row) is permitted.
 SharingRestartRefusal? sharedHistoryRestartBlock(SharingRestartFacts facts) {
   if (!facts.android) return SharingRestartRefusal.notAndroid;
   if (facts.transferBlock case final block?) return block;
@@ -83,7 +84,8 @@ SharingRestartRefusal? sharedHistoryRestartBlock(SharingRestartFacts facts) {
       facts.dbIncarnation.state == TransferRead.unreadable ||
       facts.authorityDbUuid.state == TransferRead.unreadable ||
       (facts.communityFile == TransferRead.present &&
-          facts.dbIncarnation.state != TransferRead.present) ||
+          facts.dbIncarnation.state == TransferRead.absent &&
+          facts.authorityDbUuid.state != TransferRead.absent) ||
       (facts.authorityDbUuid.value != null &&
           facts.authorityDbUuid.value != facts.dbIncarnation.value)) {
     return SharingRestartRefusal.sharedStoreUnreadable;

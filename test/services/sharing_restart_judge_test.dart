@@ -495,4 +495,108 @@ void main() {
       }
     });
   });
+
+  group('sharedHistoryRestartBlock (V4 Step 1 B1-trap 1a)', () {
+    test('permits pre-incarnation community.db when authority is absent', () {
+      expect(
+        sharedHistoryRestartBlock(
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.absent(),
+            authority: const RestartFactValue.absent(),
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        sharedHistoryRestartBlock(
+          facts(
+            communityFile: TransferRead.absent,
+            dbIncarnation: const RestartFactValue.absent(),
+            authority: const RestartFactValue.absent(),
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        sharedHistoryRestartBlock(
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.present(d),
+            authority: const RestartFactValue.absent(),
+          ),
+        ),
+        isNull,
+      );
+      expect(
+        sharedHistoryRestartBlock(
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.present(d),
+            authority: const RestartFactValue.present(d),
+          ),
+        ),
+        isNull,
+      );
+    });
+
+    test('refuses unreadable or contradictory store facts fail-closed', () {
+      for (final (label, f) in [
+        (
+          'dbIncarnation unreadable',
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.unreadable(),
+            authority: const RestartFactValue.absent(),
+          ),
+        ),
+        (
+          'authorityDbUuid unreadable with absent incarnation',
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.absent(),
+            authority: const RestartFactValue.unreadable(),
+          ),
+        ),
+        (
+          'authorityDbUuid unreadable with present incarnation',
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.present(d),
+            authority: const RestartFactValue.unreadable(),
+          ),
+        ),
+        (
+          'contradictory DB: dbIncarnation absent while authority row present',
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.absent(),
+            authority: const RestartFactValue.present(d),
+          ),
+        ),
+        (
+          'authorityDbUuid differs from dbIncarnation',
+          facts(
+            communityFile: TransferRead.present,
+            dbIncarnation: const RestartFactValue.present(d),
+            authority: const RestartFactValue.present(other),
+          ),
+        ),
+        (
+          'authorityDbUuid present while communityFile absent',
+          facts(
+            communityFile: TransferRead.absent,
+            dbIncarnation: const RestartFactValue.absent(),
+            authority: const RestartFactValue.present(d),
+          ),
+        ),
+      ]) {
+        expect(
+          sharedHistoryRestartBlock(f),
+          SharingRestartRefusal.sharedStoreUnreadable,
+          reason: label,
+        );
+      }
+    });
+  });
 }
