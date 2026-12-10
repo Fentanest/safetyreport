@@ -616,6 +616,8 @@ class _SafetyReportAppState extends State<SafetyReportApp>
     key: const ValueKey('personal-access-recovery'),
     initialMode: AppMode.standalone,
     accountRecovery: true,
+    ownerQuarantined:
+        gate.personalStatus == PersonalAccessStatus.ownerQuarantined,
     initialNotice: gate.personalMessage.isNotEmpty
         ? gate.personalMessage
         : null,

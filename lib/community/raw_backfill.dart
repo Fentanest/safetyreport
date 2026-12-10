@@ -1,6 +1,7 @@
 import '../services/app_platform_capabilities.dart' show isIosApp;
 import '../services/official_ios_failure.dart';
 import 'dart:convert';
+import 'dart:collection';
 import 'dart:math';
 
 import 'backfill_errors.dart';
@@ -76,6 +77,39 @@ abstract class BackfillItems {
   Future<int> size(String run);
   Future<Map<String, int>> summary(String run);
   Future<Map<String, int>> failureCounts(String run);
+}
+
+/// hold 를 대기(자동 재시도 가능)와 실제 실패로 가르는 단일 표(D616·D611·D613).
+///
+/// `wait_state` 는 보지 않는다 — 서버가 거절한 항목도 `wait_state: local_repair` 를 달기
+/// 때문이다(`raw_backfill.dart` 의 `result == 'blocked'` 분기). 실패 신호를 먼저 배제하고
+/// (fail-closed), 대기 코드일 때만 대기로 본다.
+bool isWaitingBackfillHold(Map<String, dynamic> item) {
+  final failure = item['failure'];
+  if (failure is Map) {
+    if (failure['source'] == 'server') return false;
+    if (failure['stage'] == 'upload') return false;
+  }
+  // 아이폰 항목 실패는 대기 코드(raw_unavailable)를 달아도 실제 실패다.
+  if (item['official_failure_kind'] != null) return false;
+  final code = failure is Map ? failure['code'] : item['error'];
+  return isWaitingBackfillHoldCode(code is String ? code : null);
+}
+
+/// 대기로 볼 수 있는 코드만. 모르는 코드·null·고정 예외는 실패로 본다(fail-closed).
+bool isWaitingBackfillHoldCode(String? code) {
+  if (code == null) return false;
+  if (const {
+    'no_prior_observation',
+    'grant_changed',
+    'origin_unavailable',
+    'raw_unavailable',
+    'upload_retry',
+  }.contains(code)) {
+    return true;
+  }
+  return (code != 'raw_required' && code.startsWith('raw_')) ||
+      code.startsWith('transient_');
 }
 
 Map<String, dynamic> _copy(Map value) =>
@@ -158,6 +192,19 @@ class MemoryBackfillItems implements BackfillItems {
   @override
   Future<Map<String, int>> failureCounts(String run) async =>
       countBackfillFailures(items.values);
+
+  Future<int?> nextWaitingHoldAt(String run) async {
+    int? earliest;
+    for (final item in items.values) {
+      if (item['state'] != 'hold') continue;
+      if (!isWaitingBackfillHold(item)) continue;
+      final at = (item['next_attempt_at'] as num?)?.toInt();
+      if (at == null || at <= 0) continue;
+      if (earliest == null || at < earliest) earliest = at;
+    }
+    return earliest;
+  }
+
   Map<String, dynamic> get holds => {
     for (final e in items.entries)
       if (e.value['state'] == 'hold')
@@ -181,6 +228,32 @@ Map<String, int> countBackfillFailures(Iterable<Map<String, dynamic>> items) {
   return counts;
 }
 
+/// 화면 분류용 집계 키. 서버 진행 보고·저장 marker 의 `stats` 키 집합 계약을
+/// 지키기 위해 iteration(`entries`·`keys`)에서는 숨기고, `summary['waiting_holds']`
+/// 처럼 직접 읽을 때만 값을 돌려준다.
+const backfillScreenOnlyStats = {'waiting_holds', 'failed_holds'};
+
+class BackfillSummary extends MapBase<String, int> {
+  BackfillSummary(this._values);
+  final Map<String, int> _values;
+
+  @override
+  int? operator [](Object? key) => _values[key];
+
+  @override
+  void operator []=(String key, int value) => _values[key] = value;
+
+  @override
+  void clear() => _values.clear();
+
+  @override
+  Iterable<String> get keys =>
+      _values.keys.where((k) => !backfillScreenOnlyStats.contains(k));
+
+  @override
+  int? remove(Object? key) => _values.remove(key);
+}
+
 Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
   final s = <String, int>{
     for (final k in [
@@ -192,6 +265,8 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
       'unfilled',
       'missing_reports',
       'holds',
+      'waiting_holds',
+      'failed_holds',
       'unfinished',
       'pending',
       'queued',
@@ -218,6 +293,11 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
     }
     if (i['state'] == 'hold') {
       s['holds'] = s['holds']! + 1;
+      if (isWaitingBackfillHold(i)) {
+        s['waiting_holds'] = s['waiting_holds']! + 1;
+      } else {
+        s['failed_holds'] = s['failed_holds']! + 1;
+      }
     }
     if (i['state'] == 'pending') s['pending'] = s['pending']! + 1;
     if (i['state'] == 'queued') s['queued'] = s['queued']! + 1;
@@ -226,7 +306,7 @@ Map<String, int> summarizeBackfill(Iterable<Map<String, dynamic>> items) {
     }
   }
   s['available'] = s['total']! - s['raw_unavailable']!;
-  return s;
+  return BackfillSummary(s);
 }
 
 /// 고정적 오류 3회(또는 업로드 확인 3회 retry) → 보류. 보류 횟수에 따라 다음 자동 재시도 시각을 둔다(CLIENT-RULES 1절).

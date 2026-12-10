@@ -383,17 +383,24 @@ class ChangeType {
 - **AGP 9.1.0 · Gradle 9.3.1 · KGP 2.4.0 · JDK 17+**(Flutter 3.47.5 앱 템플릿 조합, Flutter 3.47 지원 상한 AGP 9.2). 앱은 kotlin-android 를
   적용하지 않고 `kotlin { compilerOptions { jvmTarget = JVM_17 } }` 를 쓴다.
 - **D384에 따라 출시 빌드는 OpenJDK 17, 사전 검사는 Temurin 21을 유지한다.** 모두 자체 러너 234에서 실행한다.
-  [production AAB 잡](../../.github/workflows/production.yml#L208-L265)과
-  [alpha AAB 잡](../../.github/workflows/build-apk.yml#L189-L292)은 `build_android_release.sh`를,
-  [dev APK 잡](../../.github/workflows/build-dev-apk.yml#L19-L46)은 `build_test_apk.sh --release`를 실행한다.
-  두 스크립트의 [공통 Java 선택 함수](../../build_android_common.sh#L23-L47)는 유효한 `JAVA_HOME`을 먼저 사용한다.
+  [production AAB 잡](../../.github/workflows/production.yml#L256-L345)과
+  [alpha AAB 잡](../../.github/workflows/build-apk.yml#L196-L350)은 `build_android_release.sh`를,
+  [dev APK 잡](../../.github/workflows/build-dev-apk.yml#L19-L74)은 `build_test_apk.sh --release`를 실행한다.
+  두 스크립트의 [공통 Java 선택 함수](../../build_android_common.sh#L25-L58)는 유효한 `JAVA_HOME`을 먼저 사용하고,
+  없으면 Android Studio JBR → 시스템 JDK 17 → JDK 21 순으로 찾는다.
   234의 빌드 잡은 모바일 러너 서비스의 기본 OpenJDK 17을 사용한다. [러너 운영 절차](../../tool/ci_runner/README.md)
-- [사전 검사 잡](../../.github/workflows/verify.yml#L30-L51)은 `actions/setup-java@v5`로 Temurin 21을 선택하고
+- [사전 검사 잡](../../.github/workflows/verify.yml#L44-L52)은 `actions/setup-java@v5`로 Temurin 21을 선택하고
   `verify_java_runtime.py --ci`로 정확히 JDK 21인지 확인한다.
   [로컬 사전 검사](../../tool/verify_refactoring.sh#L25-L38)는 SDK 36 Robolectric 시험 때문에 JDK 21 이상을 요구한다.
   Gradle의 Java·Kotlin 바이트코드 출력 대상은 JVM 17이다.
-- 추후 비교할 선택지는 두 가지다. 17과 21을 각각 유지하는 경우 같은 커밋에서 사전 검사와 서명 AAB 빌드 결과를 각각 확인한다.
-  빌드 JDK를 21로 통일하는 경우 같은 커밋의 서명 AAB를 두 JDK로 빌드해 R8·서명·Play 호환성과 234의 Gradle 캐시 영향을 대조한 뒤 전환 여부를 결정한다.
+- 서명 AAB 빌드는 실제로 선택된 JDK를 `build-meta.json`의 `jdk` 필드에 남긴다. 빌드 직후 `java -version` 출력을 읽어
+  ([build_android_common.sh](../../build_android_common.sh#L298-L304)) 메타에 기록한다
+  ([같은 파일의 `"jdk": java`](../../build_android_common.sh#L347)). CI 사전 검사는 `verify_java_runtime.py --ci`가 JAVA_HOME·PATH·`java.home`이
+  모두 같은 Temurin 21인지 확인하고, 로컬 사전 검사는 같은 스크립트로 JDK 21 이상인지만 확인한다.
+- 추후 JDK 선택을 다시 논의할 때는 같은 커밋에서 다음 세 가지를 대조한다.
+  1. **실제 선택된 JDK**: 출시 빌드의 `build-meta.json` `jdk` 필드와 사전 검사의 `verify_java_runtime.py` 출력으로 확인한다.
+  2. **서명 AAB 빌드·사전 검사 호환성**: 같은 커밋의 서명 AAB를 두 JDK로 빌드해 R8·서명·Play 업로드 호환성을 대조하고, 사전 검사도 각 JDK에서 통과하는지 본다.
+  3. **234 러너 캐시 영향**: 234의 Gradle 캐시(위 러너 운영 절차의 상한·정리 절차)를 JDK 변경 때 다시 받아야 하는지와 용량 변화를 확인한다.
 - `android/gradle.properties` 의 `android.newDsl=false`·`android.builtInKotlin=false` 는 Flutter 공식 임시 opt-out 이다. 근거·제거 조건은 그 파일 주석
   (KGP 를 적용하는 플러그인 7개, 최신판도 4개가 아직 적용). AGP 10 에서 opt-out 이 없어진다.
 - `android/build.gradle.kts` 는 file_picker 11.0.2 에만 kotlin-android 를 붙인다(그 플러그인은 AGP 9 이면 built-in Kotlin 을 가정해 KGP 를 빼는데,
