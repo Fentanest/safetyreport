@@ -46,7 +46,7 @@ typedef RestoreReauth = Future<String?> Function();
 
 typedef RestoreProgress = void Function(int received, int? total);
 
-/// 「통째로 덮어쓰기」 전에 사라질 항목·건수 5종(D547).
+/// 「통째로 덮어쓰기」 전에 서버에서 복원할 신고 건수와 사라질 항목·건수 5종(D547·이슈 182).
 class ServerRestorePreview {
   const ServerRestorePreview({
     required this.watchlistCount,
@@ -54,6 +54,7 @@ class ServerRestorePreview {
     required this.duplicateDecisionCount,
     required this.localOnlyReportCount,
     required this.unsentReportCount,
+    this.serverReportCount,
   });
 
   final int watchlistCount;
@@ -61,6 +62,10 @@ class ServerRestorePreview {
   final int duplicateDecisionCount;
   final int localOnlyReportCount;
   final int unsentReportCount;
+
+  /// 서버 백업 스테이징 DB 에서 확인한 실제 복원 대상 신고 건수.
+  /// 조회 실패·미확인일 때만 null 이며, 0 으로 지어내지 않는다.
+  final int? serverReportCount;
 }
 
 class ServerRestoreOutcome {
@@ -378,6 +383,7 @@ class ServerRestoreService {
         duplicateDecisionCount: decisions,
         localOnlyReportCount: local.difference(server).length,
         unsentReportCount: unsent,
+        serverReportCount: server.length,
       );
     } finally {
       await staged.close();

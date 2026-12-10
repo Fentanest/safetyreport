@@ -430,6 +430,7 @@ void main() {
     expect(preview.duplicateDecisionCount, 1);
     expect(preview.localOnlyReportCount, 1);
     expect(preview.unsentReportCount, 0);
+    expect(preview.serverReportCount, 2);
     await svc.commitOverwrite();
     final rows = await (await LocalDbService.db).query('reports', orderBy: 'ID');
     expect(rows.map((r) => r['ID']), ['R-1', 'R-2']);
@@ -441,6 +442,45 @@ void main() {
     expect(backups, hasLength(1));
     expect(await LocalDbService.latestImportBackup(), backups.single.path);
     expect(File(communityPath).existsSync(), isFalse);
+  });
+
+  test('overwrite preview reports exact serverReportCount for N reports and 0 reports', () async {
+    final db = await LocalDbService.db;
+    for (final id in ['LOCAL-1', 'LOCAL-2']) {
+      await db.insert('reports', {
+        'ID': id,
+        '신고번호': 'SPP-$id',
+        '신고명': '로컬 $id',
+        '상태': '답변완료',
+        '종결여부': 'Y',
+        '감시목록': 'N',
+        'category': 'traffic',
+        'raw_content': '',
+        'synced_at': 1,
+      });
+    }
+
+    final multiSvc = service(
+      (_) async => _pageResponse([_item('R-1'), _item('R-2'), _item('R-3')]),
+    );
+    final multiPreview = await multiSvc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(multiPreview.serverReportCount, 3);
+    expect(multiPreview.localOnlyReportCount, 2);
+    await multiSvc.discardStaging();
+
+    final emptySvc = service((_) async => _pageResponse(const [], total: 0));
+    final emptyPreview = await emptySvc.prepareOverwrite(
+      datasetKey: _dataset,
+      idToken: token(),
+      memberId: '910001',
+    );
+    expect(emptyPreview.serverReportCount, 0);
+    expect(emptyPreview.localOnlyReportCount, 2);
+    await emptySvc.discardStaging();
   });
 
   test('overwrite with an existing shared store adds no upload queue rows', () async {

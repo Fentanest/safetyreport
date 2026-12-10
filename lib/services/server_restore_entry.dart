@@ -117,44 +117,79 @@ Future<ServerRestoreMode?> showServerRestoreModeChoice(BuildContext context) {
   );
 }
 
-/// 「통째로 덮어쓰기」 최종 확인(D550 §5.2). 5종 건수를 그대로 보여 준다.
+/// 「통째로 덮어쓰기」 최종 확인(D550 §5.2·이슈 182).
+///
+/// 서버에서 복원할 신고 건수(0건 경고·미확인 안내 포함)와 사라질 로컬 5종 건수를
+/// 구분해 보여 준다.
 Future<bool> showServerRestoreOverwriteConfirm(
   BuildContext context,
   ServerRestorePreview preview,
 ) async {
+  final serverCount = preview.serverReportCount;
   final accepted = await showDialog<bool>(
     context: context,
-    builder: (context) => AlertDialog(
-      title: const Text('통째로 덮어쓰기 전에 확인해 주세요'),
-      content: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Text('아래 항목은 덮어쓰기 뒤 사라져요.'),
-          const SizedBox(height: 8),
-          Text('• 감시 목록: ${preview.watchlistCount}건'),
-          Text('• 직접 고친 값: ${preview.overrideCount}건'),
-          Text('• 수동 중복 판정: ${preview.duplicateDecisionCount}건'),
-          Text('• 서버에 없는 신고: ${preview.localOnlyReportCount}건'),
-          Text('• 아직 서버에 보내지 않은 신고: ${preview.unsentReportCount}건'),
-          const SizedBox(height: 12),
-          const Text(
-            "덮어쓰기 직전 상태는 따로 저장해 두므로, 설정의 '직전 DB 로 되돌리기'로 복구할 수 있어요.",
-            style: TextStyle(fontSize: 12, height: 1.5),
+    builder: (context) {
+      final colorScheme = Theme.of(context).colorScheme;
+      return AlertDialog(
+        title: const Text('통째로 덮어쓰기 전에 확인해 주세요'),
+        content: SingleChildScrollView(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (serverCount != null) ...[
+                Text(
+                  '서버에서 복원할 신고: $serverCount건',
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
+                if (serverCount == 0) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.',
+                    style: TextStyle(
+                      color: colorScheme.error,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                    ),
+                  ),
+                ],
+              ] else
+                Text(
+                  '서버에서 복원할 신고 건수를 확인하지 못했어요.',
+                  style: TextStyle(
+                    color: colorScheme.error,
+                    fontWeight: FontWeight.w600,
+                    height: 1.4,
+                  ),
+                ),
+              const Divider(height: 20),
+              const Text('아래 항목은 덮어쓰기 뒤 사라져요.'),
+              const SizedBox(height: 8),
+              Text('• 감시 목록: ${preview.watchlistCount}건'),
+              Text('• 직접 고친 값: ${preview.overrideCount}건'),
+              Text('• 수동 중복 판정: ${preview.duplicateDecisionCount}건'),
+              Text('• 서버에 없는 신고: ${preview.localOnlyReportCount}건'),
+              Text('• 아직 서버에 보내지 않은 신고: ${preview.unsentReportCount}건'),
+              const SizedBox(height: 12),
+              const Text(
+                "덮어쓰기 직전 상태는 따로 저장해 두므로, 설정의 '직전 DB 로 되돌리기'로 복구할 수 있어요.",
+                style: TextStyle(fontSize: 12, height: 1.5),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('취소'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('덮어쓰기'),
           ),
         ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(false),
-          child: const Text('취소'),
-        ),
-        FilledButton(
-          onPressed: () => Navigator.of(context).pop(true),
-          child: const Text('덮어쓰기'),
-        ),
-      ],
-    ),
+      );
+    },
   );
   return accepted == true;
 }
