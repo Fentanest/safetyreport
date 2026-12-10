@@ -48,6 +48,7 @@ class CommunityAccountClient {
     required this.publishableKey,
     http.Client? client,
     this.timeout = const Duration(seconds: 30),
+    this.preSubmitTimeout,
     this.onActualRequest,
     this.statusReads,
   }) : _client = client;
@@ -57,6 +58,7 @@ class CommunityAccountClient {
   final String publishableKey;
   final http.Client? _client;
   final Duration timeout;
+  final Duration? preSubmitTimeout;
 
   /// Observe the original full HTTP/CloudHttpClient Future before a caller's
   /// timeout wrapper. An admitted owner can join it after closing transport.
@@ -454,6 +456,7 @@ class CommunityAccountClient {
         publicKey: publishableKey,
         accessToken: accessToken,
         timeout: timeout,
+        preSubmitTimeout: preSubmitTimeout,
         packet: FrozenPacket(
           kind: EgressKind.authPrep,
           route: KakaoUnlinkSignal.route,
@@ -546,6 +549,7 @@ class CommunityAccountClient {
           followRedirects: followRedirects,
         ),
         timeout: timeout,
+        preSubmitTimeout: preSubmitTimeout,
         onActual: onActualRequest,
         onSubmitted: () {
           if (statusRead) {
@@ -580,8 +584,11 @@ class CommunityAccountClient {
             route == 'community-account/binding-check' && res.statusCode == 429,
       );
     } on TimeoutException {
-      if (statusRead && statusSubmitted) {
-        RuntimeDiagnostics.backgroundCheck('status_timeout', actualHttp: true);
+      if (statusRead) {
+        RuntimeDiagnostics.backgroundCheck(
+          'status_timeout',
+          actualHttp: statusSubmitted,
+        );
       }
       throw const CommunityAccountError(
         code: 'timeout',

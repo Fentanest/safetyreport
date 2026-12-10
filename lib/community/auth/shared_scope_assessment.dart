@@ -30,6 +30,8 @@ String _scopeOwnerFingerprint(String owner) => sha256
     .convert(utf8.encode('sr-community-account|v1|$owner'))
     .toString()
     .substring(0, 32);
+String sharedScopeOwnerFingerprint(String owner) =>
+    _scopeOwnerFingerprint(owner);
 bool _nonempty(Object? value) => value is String && value.isNotEmpty;
 
 const _contextScopeColumns = {
@@ -417,6 +419,70 @@ final class SharedScopeAssessment {
       (_sql.changeRecord?['remote_disposition'] != 'pending' ||
           canPreserveReconfirmedOfficialScope);
 
+  /// Returns true only when `auth_authority` is stuck in `transitioning` from
+  /// THIS exact personal account change's `officialScope` execution.
+  ///
+  /// Native ledger safety (Opus C3 (a)):
+  /// - `CampaignLedger.kt:561-568` binds `personal_destructive` permits to the
+  ///   live `processEpoch`.
+  /// - `auth_transition.dart:571-622` closes permit/barrier in `finally` on
+  ///   exception.
+  /// - `ControlRecoveryGate.kt:44` and `control_recovery_source.dart:451-456`
+  ///   refuse control recovery (`personal_change_pending`) whenever personal
+  ///   pending/phase exists, and `AUTH_PENDING` never uses `personal_destructive`.
+  /// Therefore after a crash or exception, the native ledger has no live
+  /// dependency on the `auth_authority=transitioning` SQL row.
+  bool matchesOwnInterruptedOfficialScope({
+    required String operationId,
+    required String targetDigest,
+    required String phaseFingerprint,
+  }) {
+    if (kind != SharedScopeKind.pending ||
+        reason != 'identity_transition_pending' ||
+        operationId.isEmpty ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(targetDigest)) {
+      return false;
+    }
+    final auth = _sql?.auth;
+    final external = _external;
+    if (auth == null || external == null) return false;
+    if (auth.phase != AuthPhase.transitioning) return false;
+    if (auth.row['transition_kind'] != 'officialScope') return false;
+    if (auth.pendingOpId != operationId) return false;
+    final ownerId = auth.ownerId;
+    final loginInstance = auth.loginInstance;
+    if (!_nonempty(ownerId) || !_nonempty(loginInstance)) return false;
+    // Exact canonical target_descriptor match (Neon condition 3).
+    final expectedDescriptor = AuthTransitionTarget.officialScope(
+      ownerId!,
+      loginInstance!,
+      targetDigest,
+    ).descriptor;
+    if (auth.row['target_descriptor'] != expectedDescriptor) return false;
+    if (_scopeOwnerFingerprint(ownerId) != phaseFingerprint) return false;
+    if (external.session.identityPending ||
+        external.activity == SharedOwnedActivity.identityTransition ||
+        external.activity == SharedOwnedActivity.destructiveUnknown) {
+      return false;
+    }
+    return true;
+  }
+
+  /// Evaluates shared presence (including the 4 pre-checks after
+  /// `personal_change_pending`: preparation mismatch, `revoke_pending`,
+  /// session/authority `ownerId` mismatch, and `loginInstance` mismatch).
+  ({SharedScopeKind kind, String? reason}) evaluateSharedPresence() {
+    final external = _external;
+    final sql = _sql;
+    if (external == null || sql == null) {
+      return (
+        kind: SharedScopeKind.unavailable,
+        reason: 'shared_scope_unavailable',
+      );
+    }
+    return _evaluateSharedPresence(external, sql);
+  }
+
   /// Pin the observation for a personal settings save. This grants no
   /// permission to resume or alter the shared scope.
   Future<void> requireUnchangedScope(Transaction tx) async {
@@ -738,51 +804,128 @@ final class SharedScopeReader {
     if (local.personalChangeState == PersonalChangeState.pending) {
       return value(SharedScopeKind.pending, 'personal_change_pending');
     }
-    final prep = sql.preparation;
-    if (prep != null &&
-        (auth!.row['last_completed_op_id'] != prep['operation_id'] ||
-            auth.row['last_completed_descriptor'] != prep['descriptor'] ||
-            auth.row['last_completed_generation'] != prep['auth_generation'])) {
-      return value(SharedScopeKind.pending, 'identity_preparation_pending');
-    }
-    if (sql.meta['revoke_pending'] != null) {
-      return value(SharedScopeKind.pending, 'identity_cleanup_pending');
-    }
-    if (external.session.ownerId != null &&
-        auth?.ownerId != null &&
-        external.session.ownerId != auth!.ownerId) {
-      return value(SharedScopeKind.unavailable, 'shared_scope_inconsistent');
-    }
-    if (external.session.kind == SharedSessionKind.usable &&
-        auth?.phase == AuthPhase.stable &&
-        external.session.loginInstance != auth!.loginInstance) {
-      return value(SharedScopeKind.unavailable, 'shared_scope_inconsistent');
-    }
-    final relatedHistory = external.session.history
-        .where(
-          (history) =>
-              history.localMemberId == null ||
-              history.localMemberId == local.memberId ||
-              history.accountFingerprint ==
-                  sql.context?['contributor_fingerprint'],
-        )
-        .isNotEmpty;
-    final context = sql.context;
-    final record = sql.changeRecord;
-    final present =
-        auth != null ||
-        (context != null && !_unsharedContext(context)) ||
-        external.session.hasSession ||
-        external.session.bindingPresent ||
-        relatedHistory ||
-        (record != null && !_privateOfficialReceipt(record)) ||
-        external.activity == SharedOwnedActivity.ordinary;
-    if (!present && external.selection.hadValidConsent) {
-      return value(SharedScopeKind.unavailable, 'sharing_history_inconsistent');
-    }
-    return value(
-      present ? SharedScopeKind.presentStable : SharedScopeKind.provenAbsent,
+    final evaluated = _evaluateSharedPresence(external, sql);
+    return value(evaluated.kind, evaluated.reason);
+  }
+}
+
+/// Shared presence evaluation plus the 4 mandatory pre-checks (preparation
+/// mismatch, `revoke_pending`, `ownerId` mismatch, `loginInstance` mismatch)
+/// shared between `SharedScopeReader._classify()` and
+/// `prepareLocalOfficialScopeChange()` (Neon condition 1).
+({SharedScopeKind kind, String? reason}) _evaluateSharedPresence(
+  _ExternalScope external,
+  _SqlScope sql,
+) {
+  final auth = sql.auth;
+  final prep = sql.preparation;
+  if (prep != null &&
+      (auth!.row['last_completed_op_id'] != prep['operation_id'] ||
+          auth.row['last_completed_descriptor'] != prep['descriptor'] ||
+          auth.row['last_completed_generation'] != prep['auth_generation']) &&
+      !_preparationSupersededByCompletedOfficialScope(auth, prep)) {
+    return (
+      kind: SharedScopeKind.pending,
+      reason: 'identity_preparation_pending',
     );
+  }
+  if (sql.meta['revoke_pending'] != null) {
+    return (
+      kind: SharedScopeKind.pending,
+      reason: 'identity_cleanup_pending',
+    );
+  }
+  if (external.session.ownerId != null &&
+      auth?.ownerId != null &&
+      external.session.ownerId != auth!.ownerId) {
+    return (
+      kind: SharedScopeKind.unavailable,
+      reason: 'shared_scope_inconsistent',
+    );
+  }
+  if (external.session.kind == SharedSessionKind.usable &&
+      auth?.phase == AuthPhase.stable &&
+      external.session.loginInstance != auth!.loginInstance) {
+    return (
+      kind: SharedScopeKind.unavailable,
+      reason: 'shared_scope_inconsistent',
+    );
+  }
+  final local = external.local;
+  final relatedHistory = external.session.history
+      .where(
+        (history) =>
+            history.localMemberId == null ||
+            history.localMemberId == local.memberId ||
+            history.accountFingerprint ==
+                sql.context?['contributor_fingerprint'],
+      )
+      .isNotEmpty;
+  final context = sql.context;
+  final record = sql.changeRecord;
+  final present =
+      auth != null ||
+      (context != null && !_unsharedContext(context)) ||
+      external.session.hasSession ||
+      external.session.bindingPresent ||
+      relatedHistory ||
+      (record != null && !_privateOfficialReceipt(record)) ||
+      external.activity == SharedOwnedActivity.ordinary;
+  if (!present && external.selection.hadValidConsent) {
+    return (
+      kind: SharedScopeKind.unavailable,
+      reason: 'sharing_history_inconsistent',
+    );
+  }
+  return (
+    kind: present
+        ? SharedScopeKind.presentStable
+        : SharedScopeKind.provenAbsent,
+    reason: null,
+  );
+}
+
+bool _preparationSupersededByCompletedOfficialScope(
+  AuthAuthoritySnapshot auth,
+  Map<String, Object?> prep,
+) {
+  final prepGen = prep['auth_generation'];
+  final completedGen = auth.row['last_completed_generation'];
+  final completedDescriptor = auth.row['last_completed_descriptor'];
+  final ownerId = auth.ownerId;
+  final loginInstance = auth.loginInstance;
+  if (prepGen is! int ||
+      completedGen is! int ||
+      prepGen >= completedGen ||
+      !_nonempty(completedDescriptor) ||
+      !_nonempty(ownerId) ||
+      !_nonempty(loginInstance)) {
+    return false;
+  }
+  if (prep['descriptor'] !=
+      AuthTransitionTarget.login(ownerId!, loginInstance!).descriptor) {
+    return false;
+  }
+  try {
+    final decoded = jsonDecode(completedDescriptor as String);
+    if (decoded is! Map ||
+        decoded['v'] != 1 ||
+        decoded['kind'] != AuthTransitionKind.officialScope.name ||
+        decoded['phase'] != authPhaseName(AuthPhase.stable) ||
+        decoded['owner'] != ownerId ||
+        decoded['login'] != loginInstance ||
+        decoded['scope'] is! String ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(decoded['scope'] as String)) {
+      return false;
+    }
+    return completedDescriptor ==
+        AuthTransitionTarget.officialScope(
+          ownerId,
+          loginInstance,
+          decoded['scope'] as String,
+        ).descriptor;
+  } on FormatException {
+    return false;
   }
 }
 

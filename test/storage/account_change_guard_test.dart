@@ -1589,30 +1589,10 @@ void main() {
     );
 
     test(
-      'legacy /storage/ phase still rejects connected_at and owner mismatch with recovery_scope',
+      'legacy /storage/ phase rejects owner and target mismatch with recovery_scope and allows changed connected_at',
       () async {
         LocalDbService.onAccountChangePrepared = null;
         installDeniedAndroid28();
-
-        await installLegacyInflightPhase(
-          await buildLegacyPhase(
-            stage: 'prepared',
-            connectedAt: 'other-session',
-          ),
-        );
-        await expectLater(
-          prepare(),
-          throwsA(
-            isA<AccountChangeFailure>().having(
-              (e) => e.reason,
-              'reason',
-              'recovery_scope',
-            ),
-          ),
-        );
-        expect(storageCalls, isEmpty);
-        expect(permissionCalls, isEmpty);
-        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
 
         await installLegacyInflightPhase(
           await buildLegacyPhase(stage: 'prepared', owner: '999999'),
@@ -1630,6 +1610,37 @@ void main() {
         expect(storageCalls, isEmpty);
         expect(permissionCalls, isEmpty);
         expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+
+        final wrongTargetPhase = await buildLegacyPhase(stage: 'prepared');
+        wrongTargetPhase['target'] = sha256
+            .convert(utf8.encode('account-other'))
+            .toString();
+        await installLegacyInflightPhase(wrongTargetPhase);
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<AccountChangeFailure>().having(
+              (e) => e.reason,
+              'reason',
+              'recovery_scope',
+            ),
+          ),
+        );
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(
+            stage: 'prepared',
+            connectedAt: 'other-session',
+          ),
+        );
+        expect(await prepare(), isTrue);
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect((await phase())?['stage'], 'completed');
+        expect(await (await LocalDbService.db).query('reports'), isEmpty);
       },
     );
 

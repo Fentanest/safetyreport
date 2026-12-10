@@ -25,7 +25,13 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
   SendBudget? budget,
   DateTime Function()? clock,
   void Function()? onSubmitted,
+  bool Function()? cancelled,
+  Duration? cancelTimeout,
 }) async {
+  bool isCancelled() => cancelled?.call() ?? false;
+  if (isCancelled()) {
+    throw TimeoutException('Pre-submit cancelled', cancelTimeout);
+  }
   final base = origin.replaceFirst(RegExp(r'/+$'), '');
   final cloud = CloudAvailability.forEgress;
   final route = packet.route.startsWith('auth/')
@@ -33,6 +39,10 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
       : '$base/functions/v1/${packet.route}';
   final probe = http.Request(packet.method, Uri.parse(route));
   final pass = await cloud?.admit(probe);
+  if (isCancelled()) {
+    if (cloud != null && pass != null) await cloud.abandon(pass);
+    throw TimeoutException('Pre-submit cancelled', cancelTimeout);
+  }
   if (pass?.refusal != null) return pass!.refusal!;
   final egress = OwnershipEgress(
     sink: sink,
@@ -43,12 +53,19 @@ Future<http.StreamedResponse> sendStreamedViaEgress({
     budget: budget ?? _zoneBudget(),
     clock: clock,
   );
+  Future<bool> Function() guardCurrent(Future<bool> Function()? inner) {
+    return () async {
+      if (isCancelled()) return false;
+      if (inner != null && !await inner()) return false;
+      return !isCancelled();
+    };
+  }
   final Submission submission;
   try {
     final prepared = await egress.prepareAttempt(
       packet,
-      current: current ?? () async => true,
-      windowCurrent: windowCurrent,
+      current: guardCurrent(current),
+      windowCurrent: windowCurrent == null ? null : guardCurrent(windowCurrent),
       token: ({rejected}) async => accessToken,
     );
     submission = await egress.submit(packet, prepared);
@@ -87,6 +104,7 @@ Future<http.Response> sendViaEgress({
   String? accessToken,
   OwnershipUploadGate? gate,
   Duration timeout = const Duration(seconds: 30),
+  Duration? preSubmitTimeout,
   Future<bool> Function()? current,
   Future<bool> Function()? windowCurrent,
   DateTime Function()? clock,
@@ -97,6 +115,36 @@ Future<http.Response> sendViaEgress({
   /// actual-completion tracking). The returned Future is the timed view of it.
   void Function(Future<http.Response> actual)? onActual,
 }) {
+  final result = Completer<http.Response>();
+  final submitLimit =
+      preSubmitTimeout ??
+      (timeout > const Duration(seconds: 30)
+          ? timeout
+          : const Duration(seconds: 30));
+  var submitted = false;
+  var preSubmitTimedOut = false;
+  Timer? preSubmitTimer;
+  Timer? responseTimer;
+
+  void startResponseTimeout() {
+    if (result.isCompleted || responseTimer != null) return;
+    responseTimer = Timer(timeout, () {
+      if (!result.isCompleted) {
+        result.completeError(
+          TimeoutException('Future not completed', timeout),
+        );
+      }
+    });
+  }
+
+  preSubmitTimer = Timer(submitLimit, () {
+    if (submitted || result.isCompleted) return;
+    preSubmitTimedOut = true;
+    result.completeError(
+      TimeoutException('Pre-submit not completed', submitLimit),
+    );
+  });
+
   final actual = (() async => http.Response.fromStream(
     await sendStreamedViaEgress(
       sink: sink,
@@ -108,9 +156,35 @@ Future<http.Response> sendViaEgress({
       current: current,
       windowCurrent: windowCurrent,
       clock: clock,
-      onSubmitted: onSubmitted,
+      cancelled: () => preSubmitTimedOut,
+      cancelTimeout: submitLimit,
+      // Start the response timeout only after pre-submit (cloud.admit,
+      // prepareAttempt, fenced submit) and onSubmitted observation finish.
+      // Early refusals/errors complete `actual` directly without waiting for
+      // `timeout`.
+      onSubmitted: () {
+        submitted = true;
+        preSubmitTimer?.cancel();
+        try {
+          onSubmitted?.call();
+        } finally {
+          startResponseTimeout();
+        }
+      },
     ),
   ))();
   onActual?.call(actual);
-  return actual.timeout(timeout);
+  actual.then(
+    (response) {
+      preSubmitTimer?.cancel();
+      responseTimer?.cancel();
+      if (!result.isCompleted) result.complete(response);
+    },
+    onError: (Object error, StackTrace stackTrace) {
+      preSubmitTimer?.cancel();
+      responseTimer?.cancel();
+      if (!result.isCompleted) result.completeError(error, stackTrace);
+    },
+  );
+  return result.future;
 }

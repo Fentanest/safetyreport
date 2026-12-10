@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
+import 'package:sqflite/sqflite.dart' show ConflictAlgorithm;
 import 'auth_fence_fixture.dart';
 
 class StrictReader implements SharedScopeSessionReader {
@@ -373,4 +374,167 @@ void main() {
       expect(await f.store.meta(sharedScopeChangeRecordKey), isNull);
     },
   );
+
+  group('preparation superseded by completed officialScope', () {
+    Future<void> seedAuthAndPrep({
+      required int authGen,
+      required int completedGen,
+      required String completedDescriptor,
+      required int prepGen,
+      required String prepDescriptor,
+      String owner = 'A',
+      String login = 'A-1',
+    }) async {
+      await f.store.db.execute(AuthCommitFence.schema);
+      await f.store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': 'db-1',
+        'auth_generation': authGen,
+        'phase': 'stable',
+        'owner_id': owner,
+        'login_instance': login,
+        'last_completed_op_id': 'op-completed-$completedGen',
+        'last_completed_descriptor': completedDescriptor,
+        'last_completed_generation': completedGen,
+        'last_completed_phase': 'stable',
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await f.store.db.execute('''
+        CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+          id INTEGER PRIMARY KEY CHECK(id=1),
+          producer_version INTEGER NOT NULL,
+          db_incarnation TEXT NOT NULL,
+          auth_generation INTEGER NOT NULL,
+          operation_id TEXT NOT NULL,
+          descriptor TEXT NOT NULL
+        )
+      ''');
+      await f.store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': 'db-1',
+        'auth_generation': prepGen,
+        'operation_id': 'op-prep-$prepGen',
+        'descriptor': prepDescriptor,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    }
+
+    test(
+      'completed officialScope supersedes earlier login preparation (prepGen < completedGen, same owner/login)',
+      () async {
+        await seedAuthAndPrep(
+          authGen: 2,
+          completedGen: 2,
+          completedDescriptor: AuthTransitionTarget.officialScope(
+            'A',
+            'A-1',
+            'a' * 64,
+          ).descriptor,
+          prepGen: 1,
+          prepDescriptor: AuthTransitionTarget.login('A', 'A-1').descriptor,
+        );
+        final assessment = await reader.assess();
+        expect(assessment.kind, SharedScopeKind.presentStable);
+        expect(assessment.reason, isNull);
+      },
+    );
+
+    test(
+      'preparation with prepGen >= completedGen remains identity_preparation_pending',
+      () async {
+        final officialDesc = AuthTransitionTarget.officialScope(
+          'A',
+          'A-1',
+          'a' * 64,
+        ).descriptor;
+        final loginDesc = AuthTransitionTarget.login('A', 'A-1').descriptor;
+
+        // prepGen == completedGen
+        await seedAuthAndPrep(
+          authGen: 2,
+          completedGen: 2,
+          completedDescriptor: officialDesc,
+          prepGen: 2,
+          prepDescriptor: loginDesc,
+        );
+        final equalGen = await reader.assess();
+        expect(equalGen.kind, SharedScopeKind.pending);
+        expect(equalGen.reason, 'identity_preparation_pending');
+
+        // prepGen > completedGen
+        await seedAuthAndPrep(
+          authGen: 3,
+          completedGen: 2,
+          completedDescriptor: officialDesc,
+          prepGen: 3,
+          prepDescriptor: loginDesc,
+        );
+        final greaterGen = await reader.assess();
+        expect(greaterGen.kind, SharedScopeKind.pending);
+        expect(greaterGen.reason, 'identity_preparation_pending');
+      },
+    );
+
+    test(
+      'preparation for different owner or loginInstance remains identity_preparation_pending',
+      () async {
+        final officialDesc = AuthTransitionTarget.officialScope(
+          'A',
+          'A-1',
+          'a' * 64,
+        ).descriptor;
+
+        // Different owner
+        await seedAuthAndPrep(
+          authGen: 2,
+          completedGen: 2,
+          completedDescriptor: officialDesc,
+          prepGen: 1,
+          prepDescriptor: AuthTransitionTarget.login('B', 'A-1').descriptor,
+        );
+        final diffOwner = await reader.assess();
+        expect(diffOwner.kind, SharedScopeKind.pending);
+        expect(diffOwner.reason, 'identity_preparation_pending');
+
+        // Different loginInstance
+        await seedAuthAndPrep(
+          authGen: 2,
+          completedGen: 2,
+          completedDescriptor: officialDesc,
+          prepGen: 1,
+          prepDescriptor: AuthTransitionTarget.login('A', 'A-2').descriptor,
+        );
+        final diffLogin = await reader.assess();
+        expect(diffLogin.kind, SharedScopeKind.pending);
+        expect(diffLogin.reason, 'identity_preparation_pending');
+      },
+    );
+
+    test(
+      'non-login preparation descriptor remains identity_preparation_pending',
+      () async {
+        final officialDesc = AuthTransitionTarget.officialScope(
+          'A',
+          'A-1',
+          'a' * 64,
+        ).descriptor;
+
+        for (final nonLoginDesc in [
+          AuthTransitionTarget.reauth('A', 'A-1').descriptor,
+          AuthTransitionTarget.logout().descriptor,
+        ]) {
+          await seedAuthAndPrep(
+            authGen: 2,
+            completedGen: 2,
+            completedDescriptor: officialDesc,
+            prepGen: 1,
+            prepDescriptor: nonLoginDesc,
+          );
+          final assessment = await reader.assess();
+          expect(assessment.kind, SharedScopeKind.pending);
+          expect(assessment.reason, 'identity_preparation_pending');
+        }
+      },
+    );
+  });
 }
