@@ -1318,6 +1318,143 @@ void main() {
     },
   );
 
+  testWidgets(
+    'sync-wait retry surfaces error and diagnostic when binding check throws',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario3-binding-throw');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          var failOwnerRead = false;
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              dbOwner: () async {
+                if (failOwnerRead) throw StateError('db_owner_read_failed');
+                return '12345';
+              },
+              starter: (scope, {required reason}) async {
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+          expect(diagnostics, isEmpty);
+
+          // Fail _bindingCurrent() via dbOwner exception right before sync finishes.
+          failOwnerRead = true;
+          release.complete();
+          await holding;
+          await waitInRunAsync(
+            tester,
+            () => find
+                .textContaining('공유 시작을 마치지 못했어요')
+                .evaluate()
+                .isNotEmpty,
+            reason: '바인딩 확인 예외가 실패 안내로 표시됨',
+          );
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+          expect(
+            find.text('공유 시작을 마치지 못했어요. 다시 시도해 주세요. (share_start_unexpected)'),
+            findsOneWidget,
+          );
+          expect(diagnostics, hasLength(1));
+          expect(diagnostics.single['stage'], 'error');
+          expect(diagnostics.single['phase'], 'share_start_job');
+          expect(diagnostics.single['code'], 'share_start_unexpected');
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
+  testWidgets(
+    'sync-wait retry surfaces sharing_scope_changed when binding returns false',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.setPhase(CommunityAccountPhase.connected);
+        final localStore = await openLocalFfiStore('scenario3-binding-mismatch');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          var currentOwner = '12345';
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              dbOwner: () async => currentOwner,
+              starter: (scope, {required reason}) async {
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+          expect(diagnostics, isEmpty);
+
+          // Change local db owner without firing _onAuthChanged (flow stays active).
+          currentOwner = '99999';
+          release.complete();
+          await holding;
+          await waitInRunAsync(
+            tester,
+            () => find
+                .textContaining('sharing_scope_changed')
+                .evaluate()
+                .isNotEmpty,
+            reason: '바인딩 불일치가 sharing_scope_changed 오류로 표시됨',
+          );
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+          expect(
+            find.text('공유 시작을 마치지 못했어요. 다시 시도해 주세요. (sharing_scope_changed)'),
+            findsOneWidget,
+          );
+          expect(diagnostics, hasLength(1));
+          expect(diagnostics.single['stage'], 'error');
+          expect(diagnostics.single['phase'], 'share_start_job');
+          expect(diagnostics.single['code'], 'sharing_scope_changed');
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!release.isCompleted) release.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
   void expectStartFailure(String code, {String? message}) {
     final expected = message ?? '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
     expect(find.text('$expected ($code)'), findsOneWidget);

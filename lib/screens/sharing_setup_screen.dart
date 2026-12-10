@@ -1334,19 +1334,6 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     try {
       // 듣기만 먼저 풀고, 재시도 중에도 같은 계정 대조용 _pendingStartWait는 유지한다.
       _detachSyncWaitListeners();
-      var current = false;
-      try {
-        current = await _bindingCurrent();
-      } catch (_) {
-        current = false;
-      }
-      if (!mounted || flow != _flowId || !current) {
-        if (identical(_pendingStartWait, wait)) _pendingStartWait = null;
-        if (mounted && _waitingForSync) {
-          setState(() => _waitingForSync = false);
-        }
-        return;
-      }
       rearm = await _retryShareStart(wait);
     } finally {
       _retryingStartWait = false;
@@ -1361,10 +1348,26 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
 
   Future<bool> _retryShareStart(_ShareStartWait wait) async {
     try {
+      if (!await _bindingCurrent()) {
+        if (!mounted || wait.flow != _flowId) return false;
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      if (!mounted || wait.flow != _flowId) return false;
       await _beginShareJob(wait);
       if (mounted && wait.flow == _flowId) {
         setState(() => _waitingForSync = false);
       }
+      return false;
+    } on CommunityAccountError catch (error) {
+      if (!mounted || wait.flow != _flowId) return false;
+      setState(() => _waitingForSync = false);
+      _showStartFailure(
+        wait.flow,
+        'share_start_job',
+        error.code,
+        message: error.message.isEmpty ? _startFailed : error.message,
+        error: error,
+      );
       return false;
     } catch (error) {
       if (!mounted || wait.flow != _flowId) return false;
