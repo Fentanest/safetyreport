@@ -484,42 +484,6 @@ class CommunityUploader {
     } catch (_) {}
   }
 
-  /// Sticky-v3 sealed scopes (P2-A): (account fingerprint, dataset) pairs,
-  /// plus legacy dataset-wide seals whose activation value predates the
-  /// recorded fingerprint. A legacy row is sealed when its OWN original scope
-  /// matches — the seal is never re-derived from the current session, so an
-  /// owner switch cannot unseal the previous owner's outbox.
-  Future<SealedScopes> _sealedScopes(CommunityStore store) async {
-    try {
-      final rows = await store.db.rawQuery(
-        "SELECT key, value FROM meta WHERE substr(key,1,14)='v3_activation:'",
-      );
-      final legacy = <String>{};
-      final fp = <String, Set<String>>{};
-      for (final row in rows) {
-        final key = row['key'] as String? ?? '';
-        final slash = key.indexOf('/', 'v3_activation:'.length);
-        if (slash < 0) continue;
-        final ds = key.substring(slash + 1);
-        if (ds.isEmpty) continue;
-        String? rowFp;
-        try {
-          final parsed = jsonDecode(row['value'] as String) as Map;
-          final f = parsed['contributor_fingerprint'];
-          if (f is String && f.isNotEmpty) rowFp = f;
-        } catch (_) {}
-        if (rowFp == null) {
-          legacy.add(ds);
-        } else {
-          (fp[rowFp] ??= {}).add(ds);
-        }
-      }
-      return SealedScopes(legacyDatasets: legacy, fpDatasets: fp);
-    } catch (_) {
-      return const SealedScopes();
-    }
-  }
-
   /// A1-2 v3 lane routing with sticky activation (D23) and staging default
   /// (D24). Never falls back to legacy silently:
   /// - staging builds always use v3 (no fetch, no advertisement gate).
@@ -1251,7 +1215,7 @@ class CommunityUploader {
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
     // P2-A: 봉인 행은 legacy 다음 기상 계산에서도 제외한다.
-    final sealed = await _sealedScopes(store);
+    final sealed = await readSealedScopes(store.db);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
     final rows = await store.db.rawQuery(
@@ -2093,7 +2057,7 @@ ORDER BY rl.source_report_id
     try {
       // P2-A: 이전 봉인 scope의 legacy outbox는 이 실행의 legacy 복구·정리·
       // 선택에서 제외한다. 새 dataset은 미활성으로 시작해도 봉인 행은 그대로다.
-      final sealed = await _sealedScopes(store);
+      final sealed = await readSealedScopes(store.db);
 
       final sealedArgs = <Object?>[];
       final sealedOutbox = sealedOutboxExclusion(sealed, sealedArgs);

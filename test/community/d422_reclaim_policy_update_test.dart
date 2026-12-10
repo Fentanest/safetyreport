@@ -14,19 +14,29 @@ import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/campaign/control/ownership.dart';
+import 'package:safetyreport/community/upload/sendable_queue.dart'
+    show legacyUploadLiveStates;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/soft_reset.dart';
 import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
+import 'package:safetyreport/community/v3/source_queue.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
 import 'package:safetyreport/screens/sharing_setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_config.dart';
@@ -40,6 +50,7 @@ import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../support/control_v2_test_native.dart';
 import '../support/d422_host_fixture.dart';
 import 'fake_account.dart' show takeoverFixtureTarget;
 
@@ -104,6 +115,9 @@ final class _FixtureAuthService extends CommunityAuthService {
 /// installation with real SQLite databases, sealed MAC, CreationScopeRecord
 /// slot, AuthCommitFence stable row, and programmable server status/takeover.
 final class _D422PolicyFixture {
+  static int _seq = 0;
+  final String dbUuid =
+      '490accca-4ebd-40ff-a16b-${(++_seq).toString().padLeft(12, '0')}';
   late Directory dir;
   late String scopeRoot;
   late String personalPath;
@@ -308,6 +322,9 @@ final class _D422PolicyFixture {
               call.method == 'ensureInstallationForAdoption') {
             return {'status': 'present', 'installId': _install};
           }
+          if (call.method == 'readReconfirmationOriginPin') {
+            return _pinHash;
+          }
           final digest = call.arguments['digest'] as String;
           final mac = Hmac(
             sha256,
@@ -481,7 +498,10 @@ final class _D422PolicyFixture {
         'receipt': sha256.convert(utf8.encode(rawReceipt)).toString(),
         'scope': reconfirmationDigest('scope', [
           (jsonDecode(rawFence)['remote_scopes'] as List).single,
-          oldContext,
+          {
+            ...inactiveAfterChange,
+            'inactive_reason': reconfirmationInactiveReason('kakao_required'),
+          },
         ]),
       },
       'subject': {
@@ -493,7 +513,7 @@ final class _D422PolicyFixture {
         'target': sha256.convert(utf8.encode(_user)).toString(),
         'dataset': _dataset,
         'local_dataset': _local,
-        'db_incarnation': _dbUuid,
+        'db_incarnation': dbUuid,
         'work_generation': '0',
         'source_generation': '0',
         'journal': _oldPolicyHash,
@@ -554,8 +574,8 @@ final class _D422PolicyFixture {
     final intake = {
       'format': d370AliasIntakeFormat,
       'operationId': _creationOp,
-      'dbUuid': _dbUuid,
-      'owner': {'digest': record.ownerDigest, 'incarnation': _dbUuid},
+      'dbUuid': dbUuid,
+      'owner': {'digest': record.ownerDigest, 'incarnation': dbUuid},
       'transfer': {
         'judgment': 'notTransferred',
         'quarantine': {'kind': 'none'},
@@ -576,7 +596,7 @@ final class _D422PolicyFixture {
         'kind': 'never_bound_ledger',
         'ledgerEpoch': _ledgerEpoch,
         'creationOperationId': _creationOp,
-        'dbUuid': _dbUuid,
+        'dbUuid': dbUuid,
       }).toRecordValue(),
     );
     decodeD370OwnerEnvelope(jsonDecode(envelope));
@@ -584,7 +604,7 @@ final class _D422PolicyFixture {
       creationOperationId: _creationOp,
       logicalStore: canonicalShared,
       stage: 'runtime',
-      dbUuid: _dbUuid,
+      dbUuid: dbUuid,
       creator: 'legacy-adoption',
       operation: 'legacy_never_bound_row_D244',
       installationId: _install,
@@ -609,7 +629,7 @@ final class _D422PolicyFixture {
       'created_at': _at,
       'creationOperationId': _creationOp,
       'installationId': _install,
-      'dbUuid': _dbUuid,
+      'dbUuid': dbUuid,
       'logicalStore': canonicalShared,
       'phase': 'activated',
       'revision': 1,
@@ -622,7 +642,7 @@ final class _D422PolicyFixture {
       'state': 'inactive',
       'inactive_reason': inactiveReason,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await store.setMeta('db_incarnation', _dbUuid);
+    await store.setMeta('db_incarnation', dbUuid);
     await store.setMeta('local_dataset_id', _local);
     await store.setMeta('work_generation', '0');
     await store.setMeta('source_generation', '0');
@@ -641,7 +661,7 @@ final class _D422PolicyFixture {
           'owner_id': _owner,
           'dataset_key': _dataset,
           'local_dataset_id': _local,
-          'db_incarnation': _dbUuid,
+          'db_incarnation': dbUuid,
           'revocation_revision': 0,
           'recorded_at': _at,
           'contributor_fingerprint': _fp,
@@ -654,7 +674,7 @@ final class _D422PolicyFixture {
     await store.db.insert('auth_authority', {
       'id': 1,
       'format_version': 1,
-      'db_incarnation': _dbUuid,
+      'db_incarnation': dbUuid,
       'auth_generation': 1,
       'phase': 'stable',
       'owner_id': _owner,
@@ -702,18 +722,15 @@ final class _D422PolicyFixture {
       scopeRoot: scopeRoot,
     );
     expect(phase.activated, isTrue);
-    expect(phase.database, _dbUuid);
+    expect(phase.database, dbUuid);
     phase.checkCreationSql({
       'creation_receipt': creationReceipt,
-      'db_incarnation': _dbUuid,
+      'db_incarnation': dbUuid,
     });
-    expect(
-      record.matchesOriginal(rawFence, receiptKey, rawReceipt),
-      isTrue,
-    );
+    expect(record.matchesOriginal(rawFence, receiptKey, rawReceipt), isTrue);
     final authority = await AuthCommitFence(
       store: store,
-      dbUuid: _dbUuid,
+      dbUuid: dbUuid,
     ).readAuthority();
     expect(authority?.phase, AuthPhase.stable);
     expect(authority?.generation, 1);
@@ -744,30 +761,31 @@ final class _D422PolicyFixture {
     secureStorage: storage,
     deviceLabel: () => 'S20 Ultra',
     platformName: () => 'android',
-    takeoverProofForTest: ({
-      required store,
-      required owner,
-      required authGeneration,
-      required dataset,
-      required binding,
-      required current,
-    }) async {
-      final issuedAt = DateTime.now().toUtc();
-      final expiresAt = issuedAt.add(const Duration(minutes: 5));
-      return IssuedTakeoverProof.fromJson({
-        'protocol': 3,
-        'purpose': 'takeover',
-        'proof_id': '88888888-8888-4888-8888-888888888881',
-        'account_id': owner,
-        'attempt_id': binding['attempt_id'],
-        'challenge_id': '88888888-8888-4888-8888-888888888882',
-        'key_id': '88888888-8888-4888-8888-888888888883',
-        'dataset_key': dataset,
-        'expected_writer_token': binding['expected_writer_token'],
-        'issued_at': issuedAt.toIso8601String(),
-        'expires_at': expiresAt.toIso8601String(),
-      });
-    },
+    takeoverProofForTest:
+        ({
+          required store,
+          required owner,
+          required authGeneration,
+          required dataset,
+          required binding,
+          required current,
+        }) async {
+          final issuedAt = DateTime.now().toUtc();
+          final expiresAt = issuedAt.add(const Duration(minutes: 5));
+          return IssuedTakeoverProof.fromJson({
+            'protocol': 3,
+            'purpose': 'takeover',
+            'proof_id': '88888888-8888-4888-8888-888888888881',
+            'account_id': owner,
+            'attempt_id': binding['attempt_id'],
+            'challenge_id': '88888888-8888-4888-8888-888888888882',
+            'key_id': '88888888-8888-4888-8888-888888888883',
+            'dataset_key': dataset,
+            'expected_writer_token': binding['expected_writer_token'],
+            'issued_at': issuedAt.toIso8601String(),
+            'expires_at': expiresAt.toIso8601String(),
+          });
+        },
   );
 
   Future<void> tearDown() async {
@@ -798,726 +816,1268 @@ void main() {
     databaseFactory = databaseFactoryFfiNoIsolate;
   });
 
-  group('Issue 172 & 171: D422 retained writer reclaim, consent renewal, update requirement', () {
-    test(
-      '(a) D422 completed + writer_superseded + policy/grant changed: startup stays 0 HTTP, takeover succeeds and updates capture origin',
-      () async {
-        final fx = _D422PolicyFixture();
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
+  group(
+    'Issue 172 & 171: D422 retained writer reclaim, consent renewal, update requirement',
+    () {
+      test(
+        '(a) D422 completed + writer_superseded + policy/grant changed: startup stays 0 HTTP, takeover succeeds and updates capture origin',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
 
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
 
-        // Startup must keep D422 0-HTTP invariant while exposing writerSuperseded.
-        final reqBefore = fx.requests.length;
-        await gate.refreshNow();
-        expect(fx.requests.length, reqBefore);
-        expect(gate.writerSuperseded, isTrue);
-        expect(gate.canEnter, isFalse);
-        expect(await SharingWorkAdmission.read(fx.store), isNull);
+          // Startup must keep D422 0-HTTP invariant while exposing writerSuperseded.
+          final reqBefore = fx.requests.length;
+          await gate.refreshNow();
+          expect(fx.requests.length, reqBefore);
+          expect(gate.writerSuperseded, isTrue);
+          expect(gate.canEnter, isFalse);
+          expect(await SharingWorkAdmission.read(fx.store), isNull);
 
-        // User taps "이 휴대폰에서 다시 연결" -> prepareTakeoverTarget + requestTakeoverOutcome.
-        final expected = await gate.prepareTakeoverTarget();
-        expect(expected, isNotNull, reason: gate.notice);
-        final outcome = await gate.requestTakeoverOutcome(expected: expected!);
-        expect(outcome, TakeoverOutcome.succeeded, reason: gate.notice);
-        expect(fx.registrations, 1);
+          // User taps "이 휴대폰에서 다시 연결" -> prepareTakeoverTarget + requestTakeoverOutcome.
+          final expected = await gate.prepareTakeoverTarget();
+          expect(expected, isNotNull, reason: gate.notice);
+          final outcome = await gate.requestTakeoverOutcome(
+            expected: expected!,
+          );
+          expect(outcome, TakeoverOutcome.succeeded, reason: gate.notice);
+          expect(fx.registrations, 1);
 
-        // Post-takeover: active writer on new grant, capture origin updated, admission open.
-        expect(gate.canEnter, isTrue);
-        expect(gate.writerSuperseded, isFalse);
-        final ctx = (await fx.store.activeContext())!;
-        expect(ctx['connection_id'], _newConnection);
-        expect(ctx['writer_epoch'], 7);
-        expect(ctx['consent_grant_id'], _newGrant);
-        expect(ctx['policy_version'], _newPolicy);
+          // Post-takeover: active writer on new grant, capture origin updated, admission open.
+          expect(gate.canEnter, isTrue);
+          expect(gate.writerSuperseded, isFalse);
+          final ctx = (await fx.store.activeContext())!;
+          expect(ctx['connection_id'], _newConnection);
+          expect(ctx['writer_epoch'], 7);
+          expect(ctx['consent_grant_id'], _newGrant);
+          expect(ctx['policy_version'], _newPolicy);
 
-        final origin =
-            jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
-                as Map;
-        expect(origin['grant_id'], _newGrant);
-        expect(origin['connection_id'], _newConnection);
-        expect(origin['writer_epoch'], 7);
-        expect(origin['revocation_revision'], 0);
+          final origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
+          expect(origin['connection_id'], _newConnection);
+          expect(origin['writer_epoch'], 7);
+          expect(origin['revocation_revision'], 0);
 
-        expect(
-          await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
-          isTrue,
-        );
-        expect(await SharingWorkAdmission.read(fx.store), isNotNull);
-        expect(
-          await SharingWorkAdmission.read(fx.store, foreground: true),
-          isNotNull,
-        );
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+          expect(await SharingWorkAdmission.read(fx.store), isNotNull);
+          expect(
+            await SharingWorkAdmission.read(fx.store, foreground: true),
+            isNotNull,
+          );
 
-        // Subsequent normal refresh sends /status and stays open.
-        final afterTakeoverReq = fx.requests.length;
-        final coldGate = fx.makeGate();
-        addTearDown(coldGate.dispose);
-        expect((await coldGate.refreshNow()).canEnter, isTrue);
-        expect(
-          fx.requests.skip(afterTakeoverReq),
-          contains('/functions/v1/community-account/status'),
-        );
-      },
-    );
+          // Subsequent normal refresh sends /status and stays open.
+          final afterTakeoverReq = fx.requests.length;
+          final coldGate = fx.makeGate();
+          addTearDown(coldGate.dispose);
+          expect((await coldGate.refreshNow()).canEnter, isTrue);
+          expect(
+            fx.requests.skip(afterTakeoverReq),
+            contains('/functions/v1/community-account/status'),
+          );
+        },
+      );
 
-    test(
-      '(a2) D422 + writer_superseded when no phone consented yet: prepareTakeoverTarget reports consent_outdated and prepareRetainedWriterRecovery unblocks setup',
-      () async {
-        final fx = _D422PolicyFixture()
-          ..consentState = 'outdated'
-          ..consentGrant = _oldGrant
-          ..consentPolicy = _oldPolicy
-          ..consentPolicyHash = _oldPolicyHash;
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
+      test(
+        '(a2) D422 + writer_superseded when no phone consented yet: prepareTakeoverTarget reports consent_outdated and prepareRetainedWriterRecovery unblocks setup',
+        () async {
+          final fx = _D422PolicyFixture()
+            ..consentState = 'outdated'
+            ..consentGrant = _oldGrant
+            ..consentPolicy = _oldPolicy
+            ..consentPolicyHash = _oldPolicyHash;
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
 
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await gate.refreshNow();
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
 
-        // Tapping reconnect before anyone consents must show consent_outdated,
-        // NOT open a doomed dialog that fails with scopeChanged.
-        expect(await gate.prepareTakeoverTarget(), isNull);
-        expect(gate.notice, serverErrorMessage('consent_outdated'));
+          // Tapping reconnect before anyone consents must show consent_outdated,
+          // NOT open a doomed dialog that fails with scopeChanged.
+          expect(await gate.prepareTakeoverTarget(), isNull);
+          expect(gate.notice, serverErrorMessage('consent_outdated'));
 
-        // Map -> SharingSetupScreen checks prepareRetainedWriterRecovery() instead
-        // of getting trapped in continuePendingReconfirmation() -> pending.
-        expect(await gate.prepareRetainedWriterRecovery(), isTrue);
-        expect(gate.writerSuperseded, isTrue);
+          // Map -> SharingSetupScreen checks prepareRetainedWriterRecovery() instead
+          // of getting trapped in continuePendingReconfirmation() -> pending.
+          expect(await gate.prepareRetainedWriterRecovery(), isTrue);
+          expect(gate.writerSuperseded, isTrue);
 
-        // Once user consents to the new policy, takeover succeeds cleanly.
-        fx
-          ..consentState = 'active'
-          ..consentGrant = _newGrant
-          ..consentPolicy = _newPolicy
-          ..consentPolicyHash = _newPolicyHash;
-        final target = await gate.prepareTakeoverTarget();
-        expect(target, isNotNull, reason: gate.notice);
-        expect(
-          await gate.requestTakeoverOutcome(expected: target!),
-          TakeoverOutcome.succeeded,
-        );
-      },
-    );
+          // Once user consents to the new policy, takeover succeeds cleanly.
+          fx
+            ..consentState = 'active'
+            ..consentGrant = _newGrant
+            ..consentPolicy = _newPolicy
+            ..consentPolicyHash = _newPolicyHash;
+          final target = await gate.prepareTakeoverTarget();
+          expect(target, isNotNull, reason: gate.notice);
+          expect(
+            await gate.requestTakeoverOutcome(expected: target!),
+            TakeoverOutcome.succeeded,
+          );
+        },
+      );
 
-    test(
-      '(b) Active D422 phone (not superseded) paused by gate:consent_required recovers after re-consent on same connection',
-      () async {
-        final fx = _D422PolicyFixture()
-          ..otherDeviceActive = false
-          ..activeConnection = _oldConnection
-          ..activeEpoch = 5;
-        await fx.setUp(
-          inactiveReason: 'gate:consent_required',
-          explicitDenial: 'consent_required',
-          prefsSuperseded: false,
-        );
-        addTearDown(fx.tearDown);
+      test(
+        '(b) Active D422 phone (not superseded) paused by gate:consent_required recovers after re-consent on same connection',
+        () async {
+          final fx = _D422PolicyFixture()
+            ..otherDeviceActive = false
+            ..activeConnection = _oldConnection
+            ..activeEpoch = 5;
+          await fx.setUp(
+            inactiveReason: 'gate:consent_required',
+            explicitDenial: 'consent_required',
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
 
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
 
-        // Startup keeps 0-HTTP D422 hold and surfaces consent_required (not writerSuperseded).
-        final reqBefore = fx.requests.length;
-        final initial = await gate.refreshNow();
-        expect(fx.requests.length, reqBefore);
-        expect(initial.state, 'consent_required');
-        expect(initial.canEnter, isFalse);
-        expect(gate.writerSuperseded, isFalse);
-        expect(
-          await readRetainedWriterReconnect(fx.store, fx.record, auth: fx.auth),
-          isNull,
-        );
-        expect(
-          await readRetainedConsentRenewal(fx.store, fx.record, auth: fx.auth),
-          isNotNull,
-        );
+          // Startup keeps 0-HTTP D422 hold and surfaces consent_required (not writerSuperseded).
+          final reqBefore = fx.requests.length;
+          final initial = await gate.refreshNow();
+          expect(fx.requests.length, reqBefore);
+          expect(initial.state, 'consent_required');
+          expect(initial.canEnter, isFalse);
+          expect(gate.writerSuperseded, isFalse);
+          expect(
+            await readRetainedWriterReconnect(
+              fx.store,
+              fx.record,
+              auth: fx.auth,
+            ),
+            isNull,
+          );
+          expect(
+            await readRetainedConsentRenewal(
+              fx.store,
+              fx.record,
+              auth: fx.auth,
+            ),
+            isNotNull,
+          );
 
-        // Setup screen recovery helper recognizes renewal without setting writerSuperseded.
-        expect(await gate.prepareRetainedWriterRecovery(), isTrue);
-        expect(gate.writerSuperseded, isFalse);
+          // Setup screen recovery helper recognizes renewal without setting writerSuperseded.
+          expect(await gate.prepareRetainedWriterRecovery(), isTrue);
+          expect(gate.writerSuperseded, isFalse);
 
-        // After user re-consents (server now serves active newGrant on same connection):
-        expect(await gate.refreshForSharingStart(), isTrue);
-        expect(gate.canEnter, isTrue);
+          // After user re-consents (server now serves active newGrant on same connection):
+          expect(await gate.refreshForSharingStart(), isTrue);
+          expect(gate.canEnter, isTrue);
 
-        final ctx = (await fx.store.activeContext())!;
-        expect(ctx['connection_id'], _oldConnection);
-        expect(ctx['writer_epoch'], 5);
-        expect(ctx['consent_grant_id'], _newGrant);
-        expect(ctx['policy_version'], _newPolicy);
+          final ctx = (await fx.store.activeContext())!;
+          expect(ctx['connection_id'], _oldConnection);
+          expect(ctx['writer_epoch'], 5);
+          expect(ctx['consent_grant_id'], _newGrant);
+          expect(ctx['policy_version'], _newPolicy);
 
-        final origin =
-            jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
-                as Map;
-        expect(origin['grant_id'], _newGrant);
+          final origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
 
-        expect(
-          await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
-          isTrue,
-        );
-        expect(await SharingWorkAdmission.read(fx.store), isNotNull);
-      },
-    );
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+          expect(await SharingWorkAdmission.read(fx.store), isNotNull);
+        },
+      );
 
-    test(
-      '(c) Issue 171: retainedWriter stays 0 HTTP on startup, locks UpdateRequirement on interactive status 200, and preserves writer_superseded after app update',
-      () async {
-        final fx = _D422PolicyFixture()..minMobileVersion = '2.7.22';
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
+      test(
+        '(c) Issue 171: retainedWriter stays 0 HTTP on startup, locks UpdateRequirement on interactive status 200, and preserves writer_superseded after app update',
+        () async {
+          final fx = _D422PolicyFixture()..minMobileVersion = '2.7.22';
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
 
-        UpdateRequirement.versionForTest = '2.7.19';
-        CommunityAccountClient.versionForTest = '2.7.19';
-        UpdateRequirement.current.value = UpdateRequirement.unlocked;
+          UpdateRequirement.versionForTest = '2.7.19';
+          CommunityAccountClient.versionForTest = '2.7.19';
+          UpdateRequirement.current.value = UpdateRequirement.unlocked;
 
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
 
-        // Startup remains 0 HTTP (D422 invariant).
-        final reqBefore = fx.requests.length;
-        await gate.refreshNow();
-        expect(fx.requests.length, reqBefore);
-        expect(UpdateRequirement.isLocked, isFalse);
+          // Startup remains 0 HTTP (D422 invariant).
+          final reqBefore = fx.requests.length;
+          await gate.refreshNow();
+          expect(fx.requests.length, reqBefore);
+          expect(UpdateRequirement.isLocked, isFalse);
 
-        // User taps reconnect -> interactive status 200 applies UpdateRequirement lock.
-        expect(await gate.prepareTakeoverTarget(), isNull);
-        expect(UpdateRequirement.isLocked, isTrue);
-        expect(UpdateRequirement.current.value.minVersion, '2.7.22');
-        expect(gate.state.state, 'update_required');
+          // User taps reconnect -> interactive status 200 applies UpdateRequirement lock.
+          expect(await gate.prepareTakeoverTarget(), isNull);
+          expect(UpdateRequirement.isLocked, isTrue);
+          expect(UpdateRequirement.current.value.minVersion, '2.7.22');
+          expect(gate.state.state, 'update_required');
 
-        // The durable context keeps writer_superseded because it is already
-        // inactive: `_applyUpdateRequirementFromStatus` only calls
-        // `_deactivate('update_required')` when `activeContext()` is non-null,
-        // so the `!_reconfirmationPending` branch never applies to this row.
-        expect(
-          (await fx.store.context())?['inactive_reason'],
-          'gate:writer_superseded',
-        );
-        expect(
-          await fx.store.meta('access_explicit_denial_v1'),
-          'writer_superseded',
-        );
+          // The durable context keeps writer_superseded because it is already
+          // inactive: `_applyUpdateRequirementFromStatus` only calls
+          // `_deactivate('update_required')` when `activeContext()` is non-null,
+          // so the `!_reconfirmationPending` branch never applies to this row.
+          expect(
+            (await fx.store.context())?['inactive_reason'],
+            'gate:writer_superseded',
+          );
+          expect(
+            await fx.store.meta('access_explicit_denial_v1'),
+            'writer_superseded',
+          );
 
-        // Simulate app update to 2.7.24: lock clears and retainedWriter reconnect still works!
-        UpdateRequirement.versionForTest = '2.7.24';
-        CommunityAccountClient.versionForTest = '2.7.24';
-        expect((await UpdateRequirement.load()).locked, isFalse);
-        expect(
-          await readRetainedWriterReconnect(fx.store, fx.record, auth: fx.auth),
-          isNotNull,
-        );
-        final updatedGate = fx.makeGate();
-        addTearDown(updatedGate.dispose);
-        await updatedGate.refreshNow();
-        expect(updatedGate.writerSuperseded, isTrue);
-        final target = await updatedGate.prepareTakeoverTarget();
-        expect(target, isNotNull, reason: updatedGate.notice);
-        expect(
-          await updatedGate.requestTakeoverOutcome(expected: target!),
-          TakeoverOutcome.succeeded,
-        );
-      },
-    );
+          // Simulate app update to 2.7.24: lock clears and retainedWriter reconnect still works!
+          UpdateRequirement.versionForTest = '2.7.24';
+          CommunityAccountClient.versionForTest = '2.7.24';
+          expect((await UpdateRequirement.load()).locked, isFalse);
+          expect(
+            await readRetainedWriterReconnect(
+              fx.store,
+              fx.record,
+              auth: fx.auth,
+            ),
+            isNotNull,
+          );
+          final updatedGate = fx.makeGate();
+          addTearDown(updatedGate.dispose);
+          await updatedGate.refreshNow();
+          expect(updatedGate.writerSuperseded, isTrue);
+          final target = await updatedGate.prepareTakeoverTarget();
+          expect(target, isNotNull, reason: updatedGate.notice);
+          expect(
+            await updatedGate.requestTakeoverOutcome(expected: target!),
+            TakeoverOutcome.succeeded,
+          );
+        },
+      );
 
-    test(
-      '(c2) Issue 171: ReconfirmationStatusReader applies UpdateRequirement lock on 200 status with client_requirement',
-      () async {
-        final fx = _D422PolicyFixture()
-          ..otherDeviceActive = false
-          ..minMobileVersion = '2.7.22';
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
+      test(
+        '(c2) Issue 171: ReconfirmationStatusReader applies UpdateRequirement lock on 200 status with client_requirement',
+        () async {
+          final fx = _D422PolicyFixture()
+            ..otherDeviceActive = false
+            ..minMobileVersion = '2.7.22';
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
 
-        UpdateRequirement.versionForTest = '2.7.19';
-        CommunityAccountClient.versionForTest = '2.7.19';
-        UpdateRequirement.current.value = UpdateRequirement.unlocked;
+          UpdateRequirement.versionForTest = '2.7.19';
+          CommunityAccountClient.versionForTest = '2.7.19';
+          UpdateRequirement.current.value = UpdateRequirement.unlocked;
 
-        final reader = ReconfirmationStatusReader(
-          origin: _origin,
-          publicKey: 'fixture',
-          client: fx.httpClient,
-        );
-        await expectLater(
-          reader.read(
-            bearer: 'token',
-            binding: (
-              owner: _owner,
-              dataset: _dataset,
+          final reader = ReconfirmationStatusReader(
+            origin: _origin,
+            publicKey: 'fixture',
+            client: fx.httpClient,
+          );
+          await expectLater(
+            reader.read(
+              bearer: 'token',
+              binding: (
+                owner: _owner,
+                dataset: _dataset,
+                connection: _oldConnection,
+                grant: _newGrant,
+                epoch: 5,
+                sourceApp: 'safetyreport-mobile',
+                sourceMode: 'standalone',
+                policy: _newPolicy,
+                policyHash: _newPolicyHash,
+              ),
+              current: () async => true,
+            ),
+            throwsA(
+              isA<ReconfirmationStatusRejected>().having(
+                (e) => e.reason,
+                'reason',
+                ReconfirmationStatusFailure.unavailable,
+              ),
+            ),
+          );
+          expect(UpdateRequirement.isLocked, isTrue);
+          expect(UpdateRequirement.current.value.minVersion, '2.7.22');
+        },
+      );
+
+      testWidgets(
+        '(c3) Issue 171: SharingSetupScreen status 200 applies UpdateRequirement lock',
+        (tester) async {
+          final fx = _D422PolicyFixture()..minMobileVersion = '2.7.22';
+          await tester.runAsync(
+            () => fx.setUp(
+              inactiveReason: 'gate:writer_superseded',
+              explicitDenial: 'writer_superseded',
+              prefsSuperseded: true,
+            ),
+          );
+          addTearDown(() => tester.runAsync(fx.tearDown));
+
+          UpdateRequirement.versionForTest = '2.7.19';
+          CommunityAccountClient.versionForTest = '2.7.19';
+          UpdateRequirement.current.value = UpdateRequirement.unlocked;
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          final client = CommunityAccountClient(
+            supabaseUrl: _origin,
+            publishableKey: 'fixture',
+            client: fx.httpClient,
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SharingSetupScreen(
+                auth: fx.auth,
+                gate: gate,
+                accountClient: client,
+                store: fx.store,
+                dbOwner: () async => _member,
+                officialUsername: _user,
+                localDatasetId: () async => _local,
+                openNormalSharing: true,
+              ),
+            ),
+          );
+          await tester.runAsync(() async {
+            for (var i = 0; i < 60 && !UpdateRequirement.isLocked; i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+            }
+          });
+          await tester.pump();
+          expect(UpdateRequirement.isLocked, isTrue);
+          expect(UpdateRequirement.current.value.minVersion, '2.7.22');
+        },
+      );
+
+      testWidgets(
+        '(a3) Issue 172: SharingSetupScreen (Map flow) on D422 + writer_superseded + policy changed proceeds to takeover dialog instead of pending trap',
+        (tester) async {
+          final fx = _D422PolicyFixture();
+          await tester.runAsync(
+            () => fx.setUp(
+              inactiveReason: 'gate:writer_superseded',
+              explicitDenial: 'writer_superseded',
+              prefsSuperseded: true,
+            ),
+          );
+          addTearDown(() => tester.runAsync(fx.tearDown));
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await tester.runAsync(() => gate.refreshNow());
+          final client = CommunityAccountClient(
+            supabaseUrl: _origin,
+            publishableKey: 'fixture',
+            client: fx.httpClient,
+          );
+          ShareUploadScope? startedScope;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SharingSetupScreen(
+                auth: fx.auth,
+                gate: gate,
+                accountClient: client,
+                store: fx.store,
+                dbOwner: () async => _member,
+                officialUsername: _user,
+                localDatasetId: () async => _local,
+                starter: (scope, {required reason}) async {
+                  startedScope = scope;
+                  return ShareUploadProgress(
+                    scope: scope,
+                    phase: ShareUploadPhase.complete,
+                    checkedReports: 1,
+                    completedReports: 1,
+                    pendingReports: 0,
+                    collectionComplete: true,
+                    updatedAt: DateTime.now().toUtc(),
+                  );
+                },
+              ),
+            ),
+          );
+          // Wait for binding-check + status (existing consent verified & enabled).
+          final startBtn = find.byKey(const Key('sharingRecoveryConfirm'));
+          for (var i = 0; i < 60; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump();
+            if (startBtn.evaluate().isNotEmpty &&
+                tester.widget<FilledButton>(startBtn).onPressed != null) {
+              break;
+            }
+          }
+
+          // Tap the primary confirm/start button (existing consent already verified).
+          expect(startBtn, findsOneWidget);
+          expect(tester.widget<FilledButton>(startBtn).onPressed, isNotNull);
+          await tester.tap(startBtn);
+          // Wait for the takeover confirmation dialog (NOT ReconfirmationOutcome.pending!).
+          for (var i = 0; i < 60; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 20)),
+            );
+            await tester.pump();
+            if (find.text('이 휴대폰으로 공유를 옮길까요?').evaluate().isNotEmpty) {
+              break;
+            }
+          }
+          expect(find.text('전에 시작한 계정 변경을 먼저 마쳐 주세요.'), findsNothing);
+          expect(find.text('이 휴대폰으로 공유를 옮길까요?'), findsOneWidget);
+
+          // Advance dialog entrance animation so button is hit-testable, then confirm.
+          await tester.pumpAndSettle();
+          await tester.tap(find.widgetWithText(FilledButton, '옮기기'));
+          await tester.pumpAndSettle();
+          for (var i = 0; i < 400 && startedScope == null; i++) {
+            await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 2)),
+            );
+            await tester.pump();
+          }
+          expect(startedScope?.consentGrantId, _newGrant);
+          expect(gate.canEnter, isTrue);
+          expect(gate.writerSuperseded, isFalse);
+          expect(fx.registrations, 1);
+        },
+      );
+
+      test(
+        '(m12) D422 retained writer with a consent withdrawal record for the current grant is rejected before the server takeover request',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+
+          // The device completed D422 before the policy changed, was superseded,
+          // and the account has a recorded withdrawal for the grant the server
+          // now offers. Local renewal must not bypass that withdrawal.
+          final history = ConsentHistory(fx.store);
+          await history.event(
+            _fp,
+            'consent_required',
+            'remote-reset',
+            grant: _newGrant,
+            localRevoke: true,
+          );
+          expect(await history.uploadBlocked(_fp, _newGrant), isTrue);
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+          expect(gate.writerSuperseded, isTrue);
+
+          final expected = await gate.prepareTakeoverTarget();
+          expect(expected, isNotNull, reason: gate.notice);
+          expect(
+            await gate.requestTakeoverOutcome(expected: expected!),
+            TakeoverOutcome.scopeChanged,
+          );
+          // The server takeover request is never sent.
+          expect(fx.registrations, 0);
+          expect(
+            fx.requests.where(
+              (path) => path == '/functions/v1/community-account/connections',
+            ),
+            isEmpty,
+          );
+        },
+      );
+
+      test(
+        '(m8) D422 record fingerprint that differs from the live session fingerprint is rejected before the server takeover request',
+        () async {
+          final fx = _D422PolicyFixture()..recordFingerprint = 'd' * 32;
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+
+          // Only the sealed record's fingerprint differs. The live session and
+          // the server status still match, so this exercises the record-vs-session
+          // comparison alone.
+          expect(await fx.auth.sessionFingerprint(), _fp);
+          expect(fx.recordFingerprint, isNot(_fp));
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+          expect(gate.writerSuperseded, isTrue);
+
+          final expected = await gate.prepareTakeoverTarget();
+          expect(expected, isNotNull, reason: gate.notice);
+          expect(
+            await gate.requestTakeoverOutcome(expected: expected!),
+            TakeoverOutcome.scopeChanged,
+          );
+          expect(fx.registrations, 0);
+        },
+      );
+
+      test(
+        'negative security guards: foreign account, foreign dataset, revocation, uncompleted D422, and capture origin tombstone remain strictly blocked',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+
+          // 1. Server reports a different Kakao fingerprint -> scopeChanged, 0 registrations.
+          fx.serverFingerprint = 'f' * 32;
+          final targetWrongFp = await gate.prepareTakeoverTarget();
+          expect(targetWrongFp, isNotNull);
+          expect(
+            await gate.requestTakeoverOutcome(expected: targetWrongFp!),
+            TakeoverOutcome.scopeChanged,
+          );
+          expect(fx.registrations, 0);
+          fx.serverFingerprint = _fp;
+
+          // 2. Server reports a different official dataset -> scopeChanged, 0 registrations.
+          fx.serverDataset = 'e' * 64;
+          final targetWrongDs = await gate.prepareTakeoverTarget();
+          expect(targetWrongDs, isNotNull);
+          expect(
+            await gate.requestTakeoverOutcome(expected: targetWrongDs!),
+            TakeoverOutcome.scopeChanged,
+          );
+          expect(fx.registrations, 0);
+          fx.serverDataset = _dataset;
+
+          // 3. consent_revoked denial is NEVER admitted as retainedConsentRenewal.
+          await fx.store.db.update('context', {
+            'inactive_reason': 'gate:consent_revoked',
+          });
+          await fx.store.setMeta(
+            'access_explicit_denial_v1',
+            'consent_revoked',
+          );
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, false);
+          expect(
+            await readRetainedConsentRenewal(
+              fx.store,
+              fx.record,
+              auth: fx.auth,
+            ),
+            isNull,
+          );
+          expect(await gate.prepareRetainedWriterRecovery(), isFalse);
+
+          // 4. Uncompleted D422 authority row is strictly rejected.
+          await fx.store.db.update('context', {
+            'inactive_reason': 'gate:consent_required',
+          });
+          await fx.store.setMeta(
+            'access_explicit_denial_v1',
+            'consent_required',
+          );
+          await fx.store.db.update('auth_authority', {
+            'last_completed_op_id': '00000000-0000-4000-8000-000000000000',
+          });
+          expect(
+            await readRetainedConsentRenewal(
+              fx.store,
+              fx.record,
+              auth: fx.auth,
+            ),
+            isNull,
+          );
+          expect(await gate.prepareRetainedWriterRecovery(), isFalse);
+        },
+      );
+
+      test(
+        'recordLocalCaptureOrigin allowGrantAdvance advances same-owner knownGrant only, refuses default/tombstone/missing/foreign',
+        () async {
+          SharedPreferences.setMockInitialValues({});
+          final dir = await Directory.systemTemp.createTemp('grant-advance-');
+          final store = await CommunityStore.open(
+            scopeRoot: '${dir.path}/scope',
+            path: '${dir.path}/community.db',
+            factory: databaseFactoryFfiNoIsolate,
+          );
+          addTearDown(() async {
+            try {
+              await CommunityStore.closeForTest('${dir.path}/community.db');
+            } catch (_) {}
+            try {
+              await dir.delete(recursive: true);
+            } catch (_) {}
+          });
+
+          await store.setMeta('local_dataset_id', _local);
+          await store.setMeta('db_incarnation', _dbUuid);
+          await store.db.delete('context');
+          await store.db.insert('context', {
+            'id': 1,
+            'state': 'active',
+            'dataset_key': _dataset,
+            'contributor_fingerprint': _fp,
+            'consent_grant_id': _newGrant,
+            'connection_id': _newConnection,
+            'writer_epoch': 7,
+          });
+          final binding = AccessBinding(
+            owner: _fp,
+            memberKey: _member,
+            dataset: _dataset,
+            local: _local,
+            database: _dbUuid,
+            login: _loginTag,
+            configuration: 0,
+            namespace: _namespace,
+            context: (await store.context())!,
+          );
+          final evidence = AccessEvidence(
+            store,
+            await SharedPreferences.getInstance(),
+          );
+          final attempt = await evidence.begin();
+          expect(
+            await evidence.confirm(
+              binding,
+              attempt,
+              DateTime.now(),
+              uploadVerified: true,
+              current: () async => true,
+            ),
+            isTrue,
+          );
+          final proof = CaptureOriginConfirmation(
+            binding: binding,
+            attempt: attempt,
+            owner: _owner,
+            current: () async => true,
+          );
+
+          // Missing previous origin -> refused when allowGrantAdvance: true.
+          expect(
+            await recordLocalCaptureOrigin(
+              store: store,
+              confirmation: proof,
+              grantId: _newGrant,
+              allowGrantAdvance: true,
+            ),
+            CaptureOriginRecordResult.refused,
+          );
+
+          // Revocation tombstone -> refused even when allowGrantAdvance: true.
+          await bumpSharingRevocation(store: store);
+          expect(
+            await recordLocalCaptureOrigin(
+              store: store,
+              confirmation: proof,
+              grantId: _newGrant,
+              allowGrantAdvance: true,
+            ),
+            CaptureOriginRecordResult.refused,
+          );
+
+          // Foreign owner knownGrant -> refused.
+          final foreignOrigin = {
+            'grant_id': _oldGrant,
+            'owner_id': '11111111-1111-4111-8111-111111111111',
+            'dataset_key': _dataset,
+            'local_dataset_id': _local,
+            'db_incarnation': _dbUuid,
+            'revocation_revision': 1,
+            'contributor_fingerprint': _fp,
+            'connection_id': _oldConnection,
+            'writer_epoch': 5,
+          };
+          await store.setMeta(
+            localCaptureOriginMetaKey,
+            jsonEncode(foreignOrigin),
+          );
+          expect(
+            await recordLocalCaptureOrigin(
+              store: store,
+              confirmation: proof,
+              grantId: _newGrant,
+              allowGrantAdvance: true,
+            ),
+            CaptureOriginRecordResult.refused,
+          );
+
+          // Same owner/dataset/local/db/fp knownGrant:
+          final validOld = {...foreignOrigin, 'owner_id': _owner};
+          await store.setMeta(localCaptureOriginMetaKey, jsonEncode(validOld));
+          // Default allowGrantAdvance: false MUST still refuse.
+          expect(
+            await recordLocalCaptureOrigin(
+              store: store,
+              confirmation: proof,
+              grantId: _newGrant,
+            ),
+            CaptureOriginRecordResult.refused,
+          );
+          // Opt-in allowGrantAdvance: true succeeds and preserves revocation_revision.
+          expect(
+            await recordLocalCaptureOrigin(
+              store: store,
+              confirmation: proof,
+              grantId: _newGrant,
+              allowGrantAdvance: true,
+            ),
+            CaptureOriginRecordResult.inserted,
+          );
+          final updated =
+              jsonDecode((await store.meta(localCaptureOriginMetaKey))!) as Map;
+          expect(updated['grant_id'], _newGrant);
+          expect(updated['revocation_revision'], 1);
+          expect(updated['connection_id'], _newConnection);
+          expect(updated['writer_epoch'], 7);
+        },
+      );
+
+      test(
+        'Issue 176: P1 and P2 keep retained original writer work while rejecting foreign queues',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+          await fx.store.setMeta('access_denial_revision_v1', '1');
+          final initPrefs = await SharedPreferences.getInstance();
+          await initPrefs.setString(accessRevisionKey, '1');
+
+          // v3 device marker: legacy rows for this dataset are sealed, so the
+          // legacy uploader never touches them (P2-A). The maintenance judgement
+          // must still explain them.
+          await fx.store.setMeta(
+            'v3_activation:$_owner/$_dataset',
+            jsonEncode({'contributor_fingerprint': _fp}),
+          );
+
+          final originalContext = {
+            'contributor_fingerprint': _fp,
+            'dataset_key': _dataset,
+            'consent_grant_id': _oldGrant,
+            'connection_id': _oldConnection,
+            'writer_epoch': 5,
+          };
+          final origQueueScope = v3NormalQueueScope(
+            namespace: _namespace,
+            owner: _owner,
+            local: _local,
+            context: originalContext,
+          );
+          await V3SourceQueue(
+            fx.store.db,
+            origQueueScope,
+            current: (_) async => true,
+          ).initialize();
+
+          var revision = 100;
+          Future<void> insertJournalAndOutbox({
+            required String eventId,
+            String local = _local,
+            String? fingerprint,
+            String? dataset,
+            String connection = _oldConnection,
+            int epoch = 5,
+            String grant = _oldGrant,
+            String state = 'pending',
+            String? journalBlockedReason,
+            String? lastErrorCode,
+            String trigger = 'fine_estimate_resend',
+          }) async {
+            await fx.store.raiseRevisionFloor(revision);
+            await fx.store.db.insert('source_journal', {
+              'event_id': eventId,
+              'project_namespace': _namespace,
+              'local_dataset_id': local,
+              'contributor_fingerprint': fingerprint ?? _fp,
+              'dataset_key': dataset ?? _dataset,
+              'consent_grant_id': grant,
+              'connection_id': connection,
+              'writer_epoch': epoch,
+              'source_report_id': 'r-$eventId',
+              'source_revision': revision,
+              'event_type': 'status_correction',
+              'captured_at': _at,
+              'capture_trigger': trigger,
+              'schema_version': 1,
+              'parser_version': 'mobile-parser-13',
+              'payload_json': '{}',
+              'payload_sha256': 'a' * 64,
+              'eligible': 1,
+              'personal_save_state': 'saved',
+              'blocked_reason': journalBlockedReason,
+            });
+            revision++;
+            await fx.store.db.insert('outbox', {
+              'event_id': eventId,
+              'state': state,
+              'enqueued_at': _at,
+              'enqueued_trigger': trigger,
+              'last_error_code': lastErrorCode,
+            });
+          }
+
+          Future<void> removeProbe(String eventId) async {
+            await fx.store.db.delete(
+              'outbox',
+              where: 'event_id=?',
+              whereArgs: [eventId],
+            );
+            await fx.store.db.delete(
+              'source_journal',
+              where: 'event_id=?',
+              whereArgs: [eventId],
+            );
+          }
+
+          // 1-5: the original writer left pending legacy work and an original
+          // scope v3 item before the takeover. `capture()` produces this legacy
+          // shape (community_capture.dart:636-655); the v3 lane never selects it
+          // (v3_sticky_activation_test.dart:194-196). The takeover below changes
+          // the writer to the current connection/epoch/grant.
+          await insertJournalAndOutbox(
+            eventId: 'orig-supplement',
+            trigger: 'supplement_recapture',
+          );
+          await insertJournalAndOutbox(eventId: 'orig-fine');
+          await fx.store.db.insert('v3_source_queue', {
+            'scope': origQueueScope,
+            'item_id': 'orig-item-1',
+            'source_id': 'r-orig-1',
+            'identity': 'c' * 64,
+            'source_state': 'present',
+            'delivery': 'pending',
+          });
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+          final target = await gate.prepareTakeoverTarget();
+          expect(target, isNotNull);
+          expect(
+            await gate.requestTakeoverOutcome(expected: target!),
+            TakeoverOutcome.succeeded,
+          );
+          expect(gate.canEnter, isTrue);
+
+          final canonicalPersonal =
+              await CreationScopeRecord.canonicalizeOwnerDb(fx.personalPath);
+          MainProcessTransferEvidence.record(
+            TransferIntakeOutcome(
+              const NotTransferred('decisive_present'),
+              evidence: TransferEvidence(
+                sharedFiles: const {
+                  'databases/community.db': TransferRead.present,
+                },
+                sharedPrefsKeys: TransferRead.absent,
+                nativeControlFamily: TransferRead.present,
+                ownerCreationRecord: TransferRead.present,
+                attestationSequence: TransferRead.absent,
+                nativeWorkState: TransferRead.absent,
+                ledger: TransferLedger.bound,
+                cRowMismatch: TransferRead.absent,
+                personalAccountChange: TransferRead.absent,
+                quarantine: TransferQuarantineState.none,
+                sharedDbIncarnation: TransferIncarnation(
+                  TransferRead.present,
+                  fx.dbUuid,
+                  'read',
+                ),
+              ),
+            ),
+          );
+          OwnershipBroker.resetEngineForTest();
+          final controlNative = ControlV2TestNative()..boundDbUuid = fx.dbUuid;
+          OwnershipBroker.engine.controlTransport(invoke: controlNative.invoke);
+          final diagLines = <String>[];
+          final prevSink = RuntimeDiagnostics.sink;
+          RuntimeDiagnostics.sink = diagLines.add;
+          addTearDown(() {
+            RuntimeDiagnostics.sink = prevSink;
+            MainProcessTransferEvidence.resetForTest();
+            OwnershipBroker.resetEngineForTest();
+          });
+
+          Future<PostBindReapproval?> readMaintenance() =>
+              PostBindReapproval.read(
+                store: fx.store,
+                auth: fx.auth,
+                record: fx.record,
+                username: _user,
+                personal: canonicalPersonal,
+                reader: OwnerLegacyIntakeReader(
+                  personalDbPath: canonicalPersonal,
+                  authConfig: fx.config,
+                  documentsDir: fx.dir.path,
+                  accountRecoveryRoot: Directory(
+                    '${fx.dir.path}/account-recovery',
+                  ),
+                ),
+              );
+
+          Iterable<String> queueReasons(String reason) => diagLines.where(
+            (l) =>
+                l.contains('"phase":"maintenanceAccess"') &&
+                l.contains('"reason":"outbox_scope"') &&
+                l.contains('"queue":"$reason"'),
+          );
+
+          Future<void> expectPass(String label) async {
+            diagLines.clear();
+            expect(await readMaintenance(), isNull, reason: label);
+            expect(
+              diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+              isEmpty,
+              reason: '$label\n${diagLines.join('\n')}',
+            );
+          }
+
+          Future<void> expectReject(String label, String reason) async {
+            diagLines.clear();
+            expect(await readMaintenance(), isNull, reason: label);
+            expect(
+              queueReasons(reason),
+              hasLength(1),
+              reason: '$label\n${diagLines.join('\n')}',
+            );
+          }
+
+          // 6: with valid current access, the retained original rows and the
+          // original v3 scope pass; the judgement does not close the device.
+          await expectPass('retained original writer');
+
+          // 7: once upload_verified is lost, the same state is a maintenance
+          // candidate (the real repair path).
+          final prefs = await SharedPreferences.getInstance();
+          final proofRaw = prefs.getString(processingIdentityKey)!;
+          final unverifiedProof = Map<String, Object?>.from(
+            jsonDecode(proofRaw) as Map,
+          )..['upload_verified'] = false;
+          await prefs.setString(
+            processingIdentityKey,
+            jsonEncode(unverifiedProof),
+          );
+          diagLines.clear();
+          final candidate = await readMaintenance();
+          expect(candidate, isNotNull);
+          expect(candidate!.kind, PostBindReapprovalKind.maintenance);
+          expect(
+            diagLines.where((l) => l.contains('"reason":"outbox_scope"')),
+            isEmpty,
+          );
+          await prefs.setString(processingIdentityKey, proofRaw);
+
+          // 8: approvals only re-enable the current writer; the retained rows
+          // keep their bytes and the v3 sender never drains the old scope.
+          final before = await fx.store.db.rawQuery(
+            'SELECT event_id,state,payload_sha256 FROM source_journal j '
+            'JOIN outbox o USING(event_id) ORDER BY event_id',
+          );
+          expect(before, hasLength(2));
+          expect(before.every((r) => r['state'] == 'pending'), isTrue);
+          expect(
+            await fx.store.db.rawQuery(
+              'SELECT item_id,delivery FROM v3_source_queue',
+            ),
+            [
+              {'item_id': 'orig-item-1', 'delivery': 'pending'},
+            ],
+          );
+
+          // Boundary probes (fix/176-maintenance 검수 표를 P1/P2 요구로 옮김).
+          const thirdConnection = '70000000-0000-4000-8000-000000000013';
+          const strangerGrant = '00000000-0000-4000-8000-0000000000ff';
+          const foreignLocal = '99999999-9999-4999-8999-999999999999';
+          await fx.store.setMeta(
+            'dataset_history',
+            jsonEncode([
+              {'dataset_id': foreignLocal},
+            ]),
+          );
+
+          Future<void> probe({
+            required String eventId,
+            required String reason,
+            String local = _local,
+            String? fingerprint,
+            String? dataset,
+            String connection = _newConnection,
+            int epoch = 7,
+            String grant = _newGrant,
+            String state = 'blocked',
+            String? journalBlockedReason,
+            String? lastErrorCode,
+          }) async {
+            await insertJournalAndOutbox(
+              eventId: eventId,
+              local: local,
+              fingerprint: fingerprint,
+              dataset: dataset,
+              connection: connection,
+              epoch: epoch,
+              grant: grant,
+              state: state,
+              journalBlockedReason: journalBlockedReason,
+              lastErrorCode: lastErrorCode,
+            );
+            await expectReject(eventId, reason);
+            await removeProbe(eventId);
+          }
+
+          // Refused: rows the judgement cannot attribute (P2) or a row the
+          // current writer can select under a foreign tuple (P1).
+          await probe(
+            eventId: 'probe-newer-epoch',
+            epoch: 8,
+            reason: 'queue_outbox_unattributed',
+          );
+          await probe(
+            eventId: 'probe-between-stranger-grant',
+            connection: thirdConnection,
+            epoch: 6,
+            grant: strangerGrant,
+            reason: 'queue_outbox_unattributed',
+          );
+          await probe(
+            eventId: 'probe-other-dataset-key',
+            connection: _oldConnection,
+            epoch: 5,
+            grant: _oldGrant,
+            dataset: 'd' * 64,
+            reason: 'queue_outbox_unattributed',
+          );
+          await probe(
+            eventId: 'probe-other-fingerprint',
+            connection: _oldConnection,
+            epoch: 5,
+            grant: _oldGrant,
+            fingerprint: normalContributor(
+              '11111111-1111-4111-8111-111111111111',
+            ),
+            reason: 'queue_outbox_unattributed',
+          );
+          await probe(
+            eventId: 'probe-unknown-local',
+            local: '99999999-9999-4999-8999-999999999997',
+            connection: _oldConnection,
+            epoch: 5,
+            grant: _oldGrant,
+            state: 'pending',
+            reason: 'queue_retired_unknown',
+          );
+          await probe(
+            eventId: 'probe-earlier-epoch',
+            connection: _oldConnection,
+            epoch: 4,
+            grant: _oldGrant,
+            reason: 'queue_outbox_unattributed',
+          );
+          await probe(
+            eventId: 'probe-current-old-epoch-sealed',
+            epoch: 4,
+            state: 'pending',
+            reason: 'queue_outbox_unattributed',
+          );
+
+          // Accepted: the current writer, the original writer and an epoch
+          // between the two carrying either grant. All rows stay (the judgement
+          // only reads).
+          Future<void> expectPassProbe({
+            required String eventId,
+            String local = _local,
+            String connection = _newConnection,
+            int epoch = 7,
+            String grant = _newGrant,
+            String state = 'blocked',
+          }) async {
+            await insertJournalAndOutbox(
+              eventId: eventId,
+              local: local,
+              connection: connection,
+              epoch: epoch,
+              grant: grant,
+              state: state,
+            );
+            await expectPass(eventId);
+            await removeProbe(eventId);
+          }
+
+          await expectPassProbe(eventId: 'probe-current-writer');
+          await expectPassProbe(
+            eventId: 'probe-middle-current-grant',
+            connection: thirdConnection,
+            epoch: 6,
+          );
+          await expectPassProbe(
+            eventId: 'probe-middle-original-grant',
+            connection: thirdConnection,
+            epoch: 6,
+            grant: _oldGrant,
+          );
+          await expectPassProbe(
+            eventId: 'probe-original-writer-blocked',
+            connection: _oldConnection,
+            epoch: 5,
+            grant: _oldGrant,
+          );
+          for (final state in legacyUploadLiveStates) {
+            await expectPassProbe(
+              eventId: 'probe-original-writer-$state',
               connection: _oldConnection,
-              grant: _newGrant,
               epoch: 5,
-              sourceApp: 'safetyreport-mobile',
-              sourceMode: 'standalone',
-              policy: _newPolicy,
-              policyHash: _newPolicyHash,
-            ),
-            current: () async => true,
-          ),
-          throwsA(
-            isA<ReconfirmationStatusRejected>().having(
-              (e) => e.reason,
-              'reason',
-              ReconfirmationStatusFailure.unavailable,
-            ),
-          ),
-        );
-        expect(UpdateRequirement.isLocked, isTrue);
-        expect(UpdateRequirement.current.value.minVersion, '2.7.22');
-      },
-    );
+              grant: _oldGrant,
+              state: state,
+            );
+          }
+          await expectPassProbe(
+            eventId: 'probe-middle-writer-pending',
+            connection: thirdConnection,
+            epoch: 6,
+            state: 'pending',
+          );
+          await expectPassProbe(
+            eventId: 'probe-current-writer-pending',
+            state: 'pending',
+          );
+          await expectPassProbe(
+            eventId: 'probe-retired-local-pending',
+            local: foreignLocal,
+            connection: _oldConnection,
+            epoch: 5,
+            grant: _oldGrant,
+            state: 'pending',
+          );
 
-    testWidgets(
-      '(c3) Issue 171: SharingSetupScreen status 200 applies UpdateRequirement lock',
-      (tester) async {
-        final fx = _D422PolicyFixture()..minMobileVersion = '2.7.22';
-        await tester.runAsync(
-          () => fx.setUp(
+          // A foreign v3 item must still be refused.
+          await fx.store.db.insert('v3_source_queue', {
+            'scope': 'v2:${'f' * 64}',
+            'item_id': 'foreign-item-1',
+            'source_id': 'r-foreign-1',
+            'identity': 'f' * 64,
+            'source_state': 'present',
+            'delivery': 'pending',
+          });
+          await expectReject('foreign v3 item', 'queue_v3_unexplained');
+
+          await fx.store.db.delete(
+            'v3_source_queue',
+            where: 'item_id=?',
+            whereArgs: ['foreign-item-1'],
+          );
+          // A reupload provenance record explains an intermediate scope item.
+          final middleScope = v3NormalQueueScope(
+            namespace: _namespace,
+            owner: _owner,
+            local: _local,
+            context: {
+              ...originalContext,
+              'connection_id': thirdConnection,
+              'writer_epoch': 6,
+              'consent_grant_id': _newGrant,
+            },
+          );
+          await fx.store.db.insert('v3_source_queue', {
+            'scope': middleScope,
+            'item_id': 'reupload-item-1',
+            'source_id': 'r-reupload-1',
+            'identity': 'reupload:req-1:3',
+            'source_state': 'unavailable',
+            'delivery': 'pending',
+          });
+          await fx.store.setMeta(
+            v3ReuploadSourceKey(middleScope, 'reupload-item-1'),
+            jsonEncode({
+              'source_id': 'r-reupload-1',
+              'identity': 'reupload:req-1:3',
+            }),
+          );
+          await expectPass('reupload provenance');
+        },
+      );
+
+      test(
+        'Issue 171 remainder: SoftReset status 200 applies UpdateRequirement lock without blocking withdrawal',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
             inactiveReason: 'gate:writer_superseded',
             explicitDenial: 'writer_superseded',
             prefsSuperseded: true,
-          ),
-        );
-        addTearDown(() => tester.runAsync(fx.tearDown));
-
-        UpdateRequirement.versionForTest = '2.7.19';
-        CommunityAccountClient.versionForTest = '2.7.19';
-        UpdateRequirement.current.value = UpdateRequirement.unlocked;
-
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        final client = CommunityAccountClient(
-          supabaseUrl: _origin,
-          publishableKey: 'fixture',
-          client: fx.httpClient,
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            home: SharingSetupScreen(
-              auth: fx.auth,
-              gate: gate,
-              accountClient: client,
-              store: fx.store,
-              dbOwner: () async => _member,
-              officialUsername: _user,
-              localDatasetId: () async => _local,
-              openNormalSharing: true,
-            ),
-          ),
-        );
-        await tester.runAsync(() async {
-          for (var i = 0; i < 60 && !UpdateRequirement.isLocked; i++) {
-            await Future<void>.delayed(const Duration(milliseconds: 25));
-          }
-        });
-        await tester.pump();
-        expect(UpdateRequirement.isLocked, isTrue);
-        expect(UpdateRequirement.current.value.minVersion, '2.7.22');
-      },
-    );
-
-    testWidgets(
-      '(a3) Issue 172: SharingSetupScreen (Map flow) on D422 + writer_superseded + policy changed proceeds to takeover dialog instead of pending trap',
-      (tester) async {
-        final fx = _D422PolicyFixture();
-        await tester.runAsync(
-          () => fx.setUp(
-            inactiveReason: 'gate:writer_superseded',
-            explicitDenial: 'writer_superseded',
-            prefsSuperseded: true,
-          ),
-        );
-        addTearDown(() => tester.runAsync(fx.tearDown));
-
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await tester.runAsync(() => gate.refreshNow());
-        final client = CommunityAccountClient(
-          supabaseUrl: _origin,
-          publishableKey: 'fixture',
-          client: fx.httpClient,
-        );
-        ShareUploadScope? startedScope;
-        await tester.pumpWidget(
-          MaterialApp(
-            home: SharingSetupScreen(
-              auth: fx.auth,
-              gate: gate,
-              accountClient: client,
-              store: fx.store,
-              dbOwner: () async => _member,
-              officialUsername: _user,
-              localDatasetId: () async => _local,
-              starter: (scope, {required reason}) async {
-                startedScope = scope;
-                return ShareUploadProgress(
-                  scope: scope,
-                  phase: ShareUploadPhase.complete,
-                  checkedReports: 1,
-                  completedReports: 1,
-                  pendingReports: 0,
-                  collectionComplete: true,
-                  updatedAt: DateTime.now().toUtc(),
-                );
-              },
-            ),
-          ),
-        );
-        // Wait for binding-check + status (existing consent verified & enabled).
-        final startBtn = find.byKey(const Key('sharingRecoveryConfirm'));
-        for (var i = 0; i < 60; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
           );
-          await tester.pump();
-          if (startBtn.evaluate().isNotEmpty &&
-              tester.widget<FilledButton>(startBtn).onPressed != null) {
-            break;
-          }
-        }
+          addTearDown(fx.tearDown);
+          UpdateRequirement.versionForTest = '2.7.20';
+          CommunityAccountClient.versionForTest = '2.7.20';
+          fx.minMobileVersion = '2.7.24';
+          fx.consentState = 'revoked';
 
-        // Tap the primary confirm/start button (existing consent already verified).
-        expect(startBtn, findsOneWidget);
-        expect(tester.widget<FilledButton>(startBtn).onPressed, isNotNull);
-        await tester.tap(startBtn);
-        // Wait for the takeover confirmation dialog (NOT ReconfirmationOutcome.pending!).
-        for (var i = 0; i < 60; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 20)),
+          // Seed revoke_pending with grant_id == null so CommunityReset.attempt
+          // must query /status (200) before completing local withdrawal.
+          await fx.store.setMeta(
+            'revoke_pending',
+            jsonEncode({
+              'account': _fp,
+              'grant_id': null,
+              'requested_at': _at,
+              'session_connected_at': '2026-11-01T00:00:00.000Z',
+              'keep_session': true,
+            }),
           );
-          await tester.pump();
-          if (find.text('이 휴대폰으로 공유를 옮길까요?').evaluate().isNotEmpty) {
-            break;
-          }
-        }
-        expect(find.text('전에 시작한 계정 변경을 먼저 마쳐 주세요.'), findsNothing);
-        expect(find.text('이 휴대폰으로 공유를 옮길까요?'), findsOneWidget);
-
-        // Advance dialog entrance animation so button is hit-testable, then confirm.
-        await tester.pumpAndSettle();
-        await tester.tap(find.widgetWithText(FilledButton, '옮기기'));
-        await tester.pumpAndSettle();
-        for (var i = 0; i < 400 && startedScope == null; i++) {
-          await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 2)),
+          final client = CommunityAccountClient(
+            supabaseUrl: _origin,
+            publishableKey: 'fixture',
+            client: fx.httpClient,
           );
-          await tester.pump();
-        }
-        expect(startedScope?.consentGrantId, _newGrant);
-        expect(gate.canEnter, isTrue);
-        expect(gate.writerSuperseded, isFalse);
-        expect(fx.registrations, 1);
-      },
-    );
-
-    test(
-      '(m12) D422 retained writer with a consent withdrawal record for the current grant is rejected before the server takeover request',
-      () async {
-        final fx = _D422PolicyFixture();
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
-
-        // The device completed D422 before the policy changed, was superseded,
-        // and the account has a recorded withdrawal for the grant the server
-        // now offers. Local renewal must not bypass that withdrawal.
-        final history = ConsentHistory(fx.store);
-        await history.event(
-          _fp,
-          'consent_required',
-          'remote-reset',
-          grant: _newGrant,
-          localRevoke: true,
-        );
-        expect(await history.uploadBlocked(_fp, _newGrant), isTrue);
-
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await gate.refreshNow();
-        expect(gate.writerSuperseded, isTrue);
-
-        final expected = await gate.prepareTakeoverTarget();
-        expect(expected, isNotNull, reason: gate.notice);
-        expect(
-          await gate.requestTakeoverOutcome(expected: expected!),
-          TakeoverOutcome.scopeChanged,
-        );
-        // The server takeover request is never sent.
-        expect(fx.registrations, 0);
-        expect(
-          fx.requests.where(
-            (path) => path == '/functions/v1/community-account/connections',
-          ),
-          isEmpty,
-        );
-      },
-    );
-
-    test(
-      '(m8) D422 record fingerprint that differs from the live session fingerprint is rejected before the server takeover request',
-      () async {
-        final fx = _D422PolicyFixture()..recordFingerprint = 'd' * 32;
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
-
-        // Only the sealed record's fingerprint differs. The live session and
-        // the server status still match, so this exercises the record-vs-session
-        // comparison alone.
-        expect(await fx.auth.sessionFingerprint(), _fp);
-        expect(fx.recordFingerprint, isNot(_fp));
-
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await gate.refreshNow();
-        expect(gate.writerSuperseded, isTrue);
-
-        final expected = await gate.prepareTakeoverTarget();
-        expect(expected, isNotNull, reason: gate.notice);
-        expect(
-          await gate.requestTakeoverOutcome(expected: expected!),
-          TakeoverOutcome.scopeChanged,
-        );
-        expect(fx.registrations, 0);
-      },
-    );
-
-    test(
-      'negative security guards: foreign account, foreign dataset, revocation, uncompleted D422, and capture origin tombstone remain strictly blocked',
-      () async {
-        final fx = _D422PolicyFixture();
-        await fx.setUp(
-          inactiveReason: 'gate:writer_superseded',
-          explicitDenial: 'writer_superseded',
-          prefsSuperseded: true,
-        );
-        addTearDown(fx.tearDown);
-
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        await gate.refreshNow();
-
-        // 1. Server reports a different Kakao fingerprint -> scopeChanged, 0 registrations.
-        fx.serverFingerprint = 'f' * 32;
-        final targetWrongFp = await gate.prepareTakeoverTarget();
-        expect(targetWrongFp, isNotNull);
-        expect(
-          await gate.requestTakeoverOutcome(expected: targetWrongFp!),
-          TakeoverOutcome.scopeChanged,
-        );
-        expect(fx.registrations, 0);
-        fx.serverFingerprint = _fp;
-
-        // 2. Server reports a different official dataset -> scopeChanged, 0 registrations.
-        fx.serverDataset = 'e' * 64;
-        final targetWrongDs = await gate.prepareTakeoverTarget();
-        expect(targetWrongDs, isNotNull);
-        expect(
-          await gate.requestTakeoverOutcome(expected: targetWrongDs!),
-          TakeoverOutcome.scopeChanged,
-        );
-        expect(fx.registrations, 0);
-        fx.serverDataset = _dataset;
-
-        // 3. consent_revoked denial is NEVER admitted as retainedConsentRenewal.
-        await fx.store.db.update('context', {
-          'inactive_reason': 'gate:consent_revoked',
-        });
-        await fx.store.setMeta('access_explicit_denial_v1', 'consent_revoked');
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, false);
-        expect(
-          await readRetainedConsentRenewal(fx.store, fx.record, auth: fx.auth),
-          isNull,
-        );
-        expect(await gate.prepareRetainedWriterRecovery(), isFalse);
-
-        // 4. Uncompleted D422 authority row is strictly rejected.
-        await fx.store.db.update('context', {
-          'inactive_reason': 'gate:consent_required',
-        });
-        await fx.store.setMeta('access_explicit_denial_v1', 'consent_required');
-        await fx.store.db.update('auth_authority', {
-          'last_completed_op_id': '00000000-0000-4000-8000-000000000000',
-        });
-        expect(
-          await readRetainedConsentRenewal(fx.store, fx.record, auth: fx.auth),
-          isNull,
-        );
-        expect(await gate.prepareRetainedWriterRecovery(), isFalse);
-      },
-    );
-
-    test(
-      'recordLocalCaptureOrigin allowGrantAdvance advances same-owner knownGrant only, refuses default/tombstone/missing/foreign',
-      () async {
-        SharedPreferences.setMockInitialValues({});
-        final dir = await Directory.systemTemp.createTemp('grant-advance-');
-        final store = await CommunityStore.open(
-          scopeRoot: '${dir.path}/scope',
-          path: '${dir.path}/community.db',
-          factory: databaseFactoryFfiNoIsolate,
-        );
-        addTearDown(() async {
-          try {
-            await CommunityStore.closeForTest('${dir.path}/community.db');
-          } catch (_) {}
-          try {
-            await dir.delete(recursive: true);
-          } catch (_) {}
-        });
-
-        await store.setMeta('local_dataset_id', _local);
-        await store.setMeta('db_incarnation', _dbUuid);
-        await store.db.delete('context');
-        await store.db.insert('context', {
-          'id': 1,
-          'state': 'active',
-          'dataset_key': _dataset,
-          'contributor_fingerprint': _fp,
-          'consent_grant_id': _newGrant,
-          'connection_id': _newConnection,
-          'writer_epoch': 7,
-        });
-        final binding = AccessBinding(
-          owner: _fp,
-          memberKey: _member,
-          dataset: _dataset,
-          local: _local,
-          database: _dbUuid,
-          login: _loginTag,
-          configuration: 0,
-          namespace: _namespace,
-          context: (await store.context())!,
-        );
-        final evidence = AccessEvidence(
-          store,
-          await SharedPreferences.getInstance(),
-        );
-        final attempt = await evidence.begin();
-        expect(
-          await evidence.confirm(
-            binding,
-            attempt,
-            DateTime.now(),
-            uploadVerified: true,
-            current: () async => true,
-          ),
-          isTrue,
-        );
-        final proof = CaptureOriginConfirmation(
-          binding: binding,
-          attempt: attempt,
-          owner: _owner,
-          current: () async => true,
-        );
-
-        // Missing previous origin -> refused when allowGrantAdvance: true.
-        expect(
-          await recordLocalCaptureOrigin(
-            store: store,
-            confirmation: proof,
-            grantId: _newGrant,
-            allowGrantAdvance: true,
-          ),
-          CaptureOriginRecordResult.refused,
-        );
-
-        // Revocation tombstone -> refused even when allowGrantAdvance: true.
-        await bumpSharingRevocation(store: store);
-        expect(
-          await recordLocalCaptureOrigin(
-            store: store,
-            confirmation: proof,
-            grantId: _newGrant,
-            allowGrantAdvance: true,
-          ),
-          CaptureOriginRecordResult.refused,
-        );
-
-        // Foreign owner knownGrant -> refused.
-        final foreignOrigin = {
-          'grant_id': _oldGrant,
-          'owner_id': '11111111-1111-4111-8111-111111111111',
-          'dataset_key': _dataset,
-          'local_dataset_id': _local,
-          'db_incarnation': _dbUuid,
-          'revocation_revision': 1,
-          'contributor_fingerprint': _fp,
-          'connection_id': _oldConnection,
-          'writer_epoch': 5,
-        };
-        await store.setMeta(
-          localCaptureOriginMetaKey,
-          jsonEncode(foreignOrigin),
-        );
-        expect(
-          await recordLocalCaptureOrigin(
-            store: store,
-            confirmation: proof,
-            grantId: _newGrant,
-            allowGrantAdvance: true,
-          ),
-          CaptureOriginRecordResult.refused,
-        );
-
-        // Same owner/dataset/local/db/fp knownGrant:
-        final validOld = {
-          ...foreignOrigin,
-          'owner_id': _owner,
-        };
-        await store.setMeta(localCaptureOriginMetaKey, jsonEncode(validOld));
-        // Default allowGrantAdvance: false MUST still refuse.
-        expect(
-          await recordLocalCaptureOrigin(
-            store: store,
-            confirmation: proof,
-            grantId: _newGrant,
-          ),
-          CaptureOriginRecordResult.refused,
-        );
-        // Opt-in allowGrantAdvance: true succeeds and preserves revocation_revision.
-        expect(
-          await recordLocalCaptureOrigin(
-            store: store,
-            confirmation: proof,
-            grantId: _newGrant,
-            allowGrantAdvance: true,
-          ),
-          CaptureOriginRecordResult.inserted,
-        );
-        final updated =
-            jsonDecode((await store.meta(localCaptureOriginMetaKey))!) as Map;
-        expect(updated['grant_id'], _newGrant);
-        expect(updated['revocation_revision'], 1);
-        expect(updated['connection_id'], _newConnection);
-        expect(updated['writer_epoch'], 7);
-      },
-    );
-  });
+          expect(UpdateRequirement.isLocked, isFalse);
+          final completed = await CommunityReset.attempt(
+            fx.store,
+            auth: fx.auth,
+            client: client,
+            force: true,
+          );
+          // UpdateRequirement lock MUST be applied from the 200 status response,
+          // AND withdrawal MUST still finish cleanly.
+          expect(UpdateRequirement.isLocked, isTrue);
+          expect(UpdateRequirement.current.value.minVersion, '2.7.24');
+          expect(completed, isTrue);
+          expect(await fx.store.meta('revoke_pending'), isNull);
+        },
+      );
+    },
+  );
 }

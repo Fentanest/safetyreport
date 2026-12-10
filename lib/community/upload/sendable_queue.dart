@@ -6,6 +6,10 @@
 /// `test/community/upload/sendable_queue_test.dart`.
 library;
 
+import 'dart:convert';
+
+import 'package:sqflite/sqflite.dart';
+
 /// Sticky-v3 sealed scopes for legacy-SQL exclusion (P2-A).
 ///
 /// [fpDatasets] maps an account fingerprint to its sealed datasets (activation
@@ -23,6 +27,42 @@ class SealedScopes {
 
 String _inPlaceholders(Iterable<Object?> values) =>
     values.isEmpty ? '' : '(${values.map((_) => '?').join(',')})';
+
+/// Sticky-v3 sealed scopes (P2-A): (account fingerprint, dataset) pairs,
+/// plus legacy dataset-wide seals whose activation value predates the
+/// recorded fingerprint. A legacy row is sealed when its OWN original scope
+/// matches — the seal is never re-derived from the current session, so an
+/// owner switch cannot unseal the previous owner's outbox.
+Future<SealedScopes> readSealedScopes(DatabaseExecutor db) async {
+  try {
+    final rows = await db.rawQuery(
+      "SELECT key, value FROM meta WHERE substr(key,1,14)='v3_activation:'",
+    );
+    final legacy = <String>{};
+    final fp = <String, Set<String>>{};
+    for (final row in rows) {
+      final key = row['key'] as String? ?? '';
+      final slash = key.indexOf('/', 'v3_activation:'.length);
+      if (slash < 0) continue;
+      final ds = key.substring(slash + 1);
+      if (ds.isEmpty) continue;
+      String? rowFp;
+      try {
+        final parsed = jsonDecode(row['value'] as String) as Map;
+        final f = parsed['contributor_fingerprint'];
+        if (f is String && f.isNotEmpty) rowFp = f;
+      } catch (_) {}
+      if (rowFp == null) {
+        legacy.add(ds);
+      } else {
+        (fp[rowFp] ??= {}).add(ds);
+      }
+    }
+    return SealedScopes(legacyDatasets: legacy, fpDatasets: fp);
+  } catch (_) {
+    return const SealedScopes();
+  }
+}
 
 /// Sealed-scope match for one journal row: true when the row's own
 /// (fingerprint, dataset) was sealed, or its dataset carries a legacy seal.

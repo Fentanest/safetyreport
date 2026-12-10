@@ -23,6 +23,7 @@ import '../campaign/control/legacy_producer_inventory.dart'
     show validLegacyOfficialChangeReceipt;
 import '../campaign/control/ownership.dart';
 import '../client_notice.dart';
+import '../upload/sendable_queue.dart';
 import '../community_store.dart';
 import '../creation_scope_record.dart';
 import '../diagnostics/runtime_diagnostics.dart';
@@ -1176,19 +1177,10 @@ final class PostBindReapproval {
     required String owner,
     required Map<String, Object?> context,
     required String rawFence,
-    bool officialSave = false,
-    bool recoveringCloud = false,
   }) async {
     final verdict = await store.transaction(
-      (tx) => _ReapprovalSql._samePendingQueue(
-        tx,
-        local,
-        owner,
-        context,
-        rawFence,
-        officialSave: officialSave,
-        recoveringCloud: recoveringCloud,
-      ),
+      (tx) =>
+          _ReapprovalSql._samePendingQueue(tx, local, owner, context, rawFence),
     );
     return (verdict.matches, verdict.reason);
   }
@@ -1307,10 +1299,6 @@ final class _ReapprovalSql {
           ? null
           : await AuthCommitFence(store: store, dbUuid: db).readAuthority(tx);
       final context = await store.context(tx) ?? const <String, Object?>{};
-      final recoveringCloud =
-          cloudRecovery &&
-          context['state'] == 'inactive' &&
-          context['inactive_reason'] == 'cloud_unavailable';
       final queue = !maintenance
           ? _QueueVerdict.match
           : await _samePendingQueue(
@@ -1319,8 +1307,6 @@ final class _ReapprovalSql {
               owner,
               context,
               meta[reconfirmationFenceKey]!,
-              officialSave: officialSave,
-              recoveringCloud: recoveringCloud,
             );
       return _ReapprovalSql(
         meta,
@@ -1335,15 +1321,15 @@ final class _ReapprovalSql {
     return transaction == null ? store.transaction(read) : read(transaction);
   }
 
+  /// P1 ∧ P2, shared by plain maintenance, cloud recovery and official save.
+  /// The mode no longer changes the verdict (issue 176).
   static Future<_QueueVerdict> _samePendingQueue(
     Transaction tx,
     String? local,
     String owner,
     Map<String, Object?> context,
-    String rawFence, {
-    required bool officialSave,
-    required bool recoveringCloud,
-  }) async {
+    String rawFence,
+  ) async {
     final fingerprint = normalContributor(owner);
     final epoch = context['writer_epoch'];
     if (local == null ||
@@ -1361,83 +1347,157 @@ final class _ReapprovalSql {
     final namespace = remote['namespace'] as String;
     final original = (remote['context'] as Map).cast<String, Object?>();
     final originalEpoch = original['writer_epoch'];
-    final recovered =
-        (officialSave || recoveringCloud) &&
+    final connectionChanged =
         original['connection_id'] != context['connection_id'];
-    if (recovered &&
+    if (connectionChanged &&
         (remote['owner'] != owner ||
             original['contributor_fingerprint'] != fingerprint ||
             original['dataset_key'] != context['dataset_key'] ||
             original['connection_id'] is! String ||
             originalEpoch is! int ||
-            (recoveringCloud && originalEpoch >= epoch) ||
+            originalEpoch >= epoch ||
             original['consent_grant_id'] is! String)) {
       return const _QueueVerdict.reject(
         ReconfirmationQueueReason.contextInvalid,
       );
     }
-    // The decision queries below are unchanged from 2.7.24. The closed reason
-    // is computed only after a rejection, so the judgement itself cannot move.
-    final foreignWhere = recovered
-        ? '''WHERE o.state!='dead_letter' AND
-               (j.event_id IS NULL OR NOT (j.local_dataset_id IS ?
-                 AND j.project_namespace IS ? AND j.contributor_fingerprint IS ?
-                 AND j.dataset_key IS ? AND (
-                   (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-                   OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)
-                   OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0
-                     AND typeof(j.writer_epoch)='integer'
-                     AND j.writer_epoch>? AND j.writer_epoch<?
-                     AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))
-                 )))'''
-        : '''WHERE o.state!='dead_letter' AND
-        (j.event_id IS NULL OR (j.local_dataset_id=? AND NOT
-          (j.project_namespace IS ? AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
-          AND j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?)))''';
-    final foreignArgs = recovered
-        ? <Object?>[
-            local,
-            namespace,
-            fingerprint,
-            context['dataset_key'],
-            context['connection_id'],
-            context['writer_epoch'],
-            context['consent_grant_id'],
-            original['connection_id'],
-            original['writer_epoch'],
-            original['consent_grant_id'],
-            original['writer_epoch'],
-            context['writer_epoch'],
-            context['consent_grant_id'],
-            original['consent_grant_id'],
-          ]
-        : <Object?>[
-            local,
-            namespace,
-            fingerprint,
-            context['dataset_key'],
-            context['connection_id'],
-            context['writer_epoch'],
-            context['consent_grant_id'],
-          ];
-    final foreign = await tx.rawQuery(
-      'SELECT 1 FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id '
-      '$foreignWhere LIMIT 1',
-      foreignArgs,
+    // When the connection did not change, the fence original IS the current
+    // writer; do not accept a different tuple as its "original".
+    final originalTuple = connectionChanged ? original : context;
+    final contextArgs = <Object?>[
+      namespace,
+      fingerprint,
+      context['connection_id'],
+      context['consent_grant_id'],
+    ];
+    final sealed = await readSealedScopes(tx);
+
+    // P1: every row the current writer can still select or revive is its own
+    // writer tuple. L1 pickable and L2 revivable share the uploader's own
+    // scope/state pieces; L3 is the uploader's outbox-less journal reenqueue.
+    final sealedSendableArgs = <Object?>[];
+    final sealedSendable = sealedJournalExclusion(
+      sealed,
+      sealedSendableArgs,
+      'j',
     );
-    if (foreign.isNotEmpty) {
-      return _QueueVerdict.reject(
-        await _foreignReason(
-          tx,
-          local,
-          namespace: namespace,
-          fingerprint: fingerprint,
-          context: context,
-          foreignWhere: foreignWhere,
-          foreignArgs: foreignArgs,
-        ),
+    final sendable = await tx.rawQuery(
+      'SELECT 1 FROM outbox o JOIN source_journal j ON j.event_id=o.event_id '
+      "WHERE o.state!='dead_letter' AND ("
+      'o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)} '
+      'OR (o.state IN $clientUpgradeRevivableOutboxStatesIn '
+      'AND o.last_error_code IS ?)) '
+      ' AND $legacyUploadScopePredicate'
+      " AND (j.blocked_reason IS NULL OR j.blocked_reason='' "
+      'OR j.blocked_reason IS ?) '
+      '$sealedSendable '
+      'AND (j.writer_epoch IS NOT ? OR j.dataset_key IS NOT ?) LIMIT 1',
+      [
+        clientUpgradeOutboxErrorCode,
+        ...contextArgs,
+        clientUpgradeJournalBlockedReason,
+        ...sealedSendableArgs,
+        context['writer_epoch'],
+        context['dataset_key'],
+      ],
+    );
+    if (sendable.isNotEmpty) {
+      return const _QueueVerdict.reject(
+        ReconfirmationQueueReason.sendableForeign,
       );
     }
+    final sealedReenqueueArgs = <Object?>[];
+    final sealedReenqueue = sealedJournalExclusion(
+      sealed,
+      sealedReenqueueArgs,
+      'j',
+    );
+    final reenqueue = await tx.rawQuery(
+      '${legacyReenqueueableQuery(sealedReenqueue)} '
+      'AND (j.writer_epoch IS NOT ? OR j.dataset_key IS NOT ?) LIMIT 1',
+      [
+        ...contextArgs,
+        ...sealedReenqueueArgs,
+        context['writer_epoch'],
+        context['dataset_key'],
+      ],
+    );
+    if (reenqueue.isNotEmpty) {
+      return const _QueueVerdict.reject(
+        ReconfirmationQueueReason.sendableForeign,
+      );
+    }
+
+    // P2: every remaining unsent outbox row is attributed to this install.
+    final retired = await _retiredLocals(tx, local);
+    const lineage =
+        '(j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?) '
+        'OR (j.connection_id IS ? AND j.writer_epoch IS ? AND j.consent_grant_id IS ?) '
+        'OR (j.connection_id IS NOT NULL AND length(j.connection_id)>0 '
+        "AND typeof(j.writer_epoch)='integer' "
+        'AND j.writer_epoch>? AND j.writer_epoch<? '
+        'AND (j.consent_grant_id IS ? OR j.consent_grant_id IS ?))';
+    final lineageArgs = <Object?>[
+      context['connection_id'],
+      context['writer_epoch'],
+      context['consent_grant_id'],
+      originalTuple['connection_id'],
+      originalTuple['writer_epoch'],
+      originalTuple['consent_grant_id'],
+      originalTuple['writer_epoch'],
+      context['writer_epoch'],
+      context['consent_grant_id'],
+      originalTuple['consent_grant_id'],
+    ];
+    final retiredIn = retired.isEmpty
+        ? null
+        : '(${List.filled(retired.length, '?').join(',')})';
+    final retiredBranch = retiredIn == null
+        ? 'AND 0'
+        : 'AND j.local_dataset_id IN $retiredIn';
+    final attributionWhere = <String>[
+      'j.event_id IS NULL',
+      '(j.local_dataset_id IS ? AND NOT (j.project_namespace IS ? '
+          'AND j.contributor_fingerprint IS ? AND j.dataset_key IS ? '
+          'AND ($lineage)))',
+      '(j.local_dataset_id IS NOT ? AND NOT (j.project_namespace IS ? '
+          'AND j.contributor_fingerprint IS ? $retiredBranch))',
+    ];
+    final attributionArgs = <Object?>[
+      local,
+      namespace,
+      fingerprint,
+      context['dataset_key'],
+      ...lineageArgs,
+      local,
+      namespace,
+      fingerprint,
+      if (retiredIn != null) ...retired,
+    ];
+    final attribution = await tx.rawQuery(
+      'SELECT j.event_id AS journal_event, '
+      'j.local_dataset_id AS local_dataset_id '
+      'FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id '
+      "WHERE o.state!='dead_letter' AND (${attributionWhere.join(' OR ')}) "
+      'LIMIT 1',
+      attributionArgs,
+    );
+    if (attribution.isNotEmpty) {
+      final row = attribution.first;
+      if (row['journal_event'] == null) {
+        return const _QueueVerdict.reject(ReconfirmationQueueReason.orphan);
+      }
+      final journalLocal = row['local_dataset_id'];
+      if (journalLocal != local && !retired.contains(journalLocal)) {
+        return const _QueueVerdict.reject(
+          ReconfirmationQueueReason.retiredUnknown,
+        );
+      }
+      return const _QueueVerdict.reject(
+        ReconfirmationQueueReason.outboxUnattributed,
+      );
+    }
+
     final tables = await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_source_queue'",
     );
@@ -1448,31 +1508,47 @@ final class _ReapprovalSql {
       local: local,
       context: context,
     );
-    if (!recovered) {
-      final unexplained = await tx.rawQuery(
-        "SELECT 1 FROM v3_source_queue WHERE delivery='pending' AND scope!=? LIMIT 1",
-        [expected],
+    final scopes = <String>[expected];
+    if (connectionChanged) {
+      final originalScope = _retiredQueueScope(
+        namespace,
+        owner,
+        local,
+        originalTuple,
       );
-      return unexplained.isEmpty
-          ? _QueueVerdict.match
-          : const _QueueVerdict.reject(ReconfirmationQueueReason.v3Unexplained);
+      if (originalScope != null && !scopes.contains(originalScope)) {
+        scopes.add(originalScope);
+      }
     }
-    final originalScope = v3NormalQueueScope(
-      namespace: namespace,
-      owner: owner,
-      local: local,
-      context: original,
-    );
-    final scopes = [expected, originalScope];
+    for (final retiredLocal in retired) {
+      for (final retiredContext in [
+        context,
+        if (connectionChanged) originalTuple,
+      ]) {
+        final scope = _retiredQueueScope(
+          namespace,
+          owner,
+          retiredLocal,
+          retiredContext,
+        );
+        if (scope != null && !scopes.contains(scope)) scopes.add(scope);
+      }
+    }
     final hasLinks = (await tx.rawQuery(
       "SELECT 1 FROM sqlite_master WHERE type='table' AND name='v3_client_state'",
     )).isNotEmpty;
+    final hasHandoff =
+        (await tx.rawQuery(
+          "SELECT 1 FROM sqlite_master WHERE type='table' "
+          "AND name IN ('legacy_outbox_handoff','legacy_outbox_handoff_items')",
+        )).length ==
+        2;
     final grant = context['consent_grant_id'] as String;
     final dataset = context['dataset_key'] as String;
-    // A previous takeover is eligible only for its original durable queue item.
-    // The link authorizes retaining the row in its existing scope.
-    const witness = r'''
-      AND NOT EXISTS (
+    final explanation = <String>[];
+    final explanationArgs = <Object?>[];
+    if (hasLinks) {
+      explanation.add(r'''EXISTS (
         SELECT 1 FROM source_journal j
         JOIN v3_client_state s
           ON s.scope=?
@@ -1484,10 +1560,8 @@ final class _ReapprovalSql {
             json_extract(s.value, '$.scope') IS ?
             AND json_extract(s.value, '$.queue_item_id') IS q.item_id
           ELSE 0 END
-      )''';
-    final args = [
-      ...scopes,
-      if (hasLinks) ...[
+      )''');
+      explanationArgs.addAll([
         v3StateScope(owner: owner, dataset: dataset, local: local),
         namespace,
         local,
@@ -1503,68 +1577,60 @@ final class _ReapprovalSql {
             consentGrantId: grant,
           ),
         ),
-      ],
-    ];
+      ]);
+    }
+    if (hasHandoff) {
+      explanation.add(r'''EXISTS (
+        SELECT 1 FROM legacy_outbox_handoff_items i
+        JOIN legacy_outbox_handoff h ON h.origin=i.origin
+        WHERE i.item_id=q.item_id
+          AND CASE WHEN json_valid(h.value) THEN
+            json_extract(h.value, '$.item_id') IS q.item_id
+            AND json_extract(h.value, '$.queue_scope') IS q.scope
+            AND json_extract(h.value, '$.proof.project_namespace') IS ?
+            AND json_extract(h.value, '$.proof.contributor_fingerprint') IS ?
+            AND json_extract(h.value, '$.proof.dataset_key') IS ?
+            AND json_extract(h.value, '$.proof.source_report_id') IS q.source_id
+          ELSE 0 END
+      )''');
+      explanationArgs.addAll([namespace, fingerprint, dataset]);
+    }
+    explanation.add(r'''EXISTS (
+      SELECT 1 FROM meta m
+      WHERE m.key = ? || q.scope || ':' || q.item_id
+        AND CASE WHEN json_valid(m.value) THEN
+          json_extract(m.value, '$.identity') IS q.identity
+        ELSE 0 END
+    )''');
+    explanationArgs.add(v3ReuploadSourcePrefix);
+    final placeholders = List.filled(scopes.length, '?').join(',');
     final unexplained = await tx.rawQuery(
       "SELECT 1 FROM v3_source_queue q WHERE q.delivery='pending' "
-      "AND q.scope NOT IN (?, ?) "
-      "${hasLinks ? witness : ''} LIMIT 1",
-      args,
+      'AND q.scope NOT IN ($placeholders) '
+      'AND NOT (${explanation.join(' OR ')}) LIMIT 1',
+      [...scopes, ...explanationArgs],
     );
     return unexplained.isEmpty
         ? _QueueVerdict.match
         : const _QueueVerdict.reject(ReconfirmationQueueReason.v3Unexplained);
   }
 
-  /// Names the closed condition behind a rejected outbox row. It re-runs the
-  /// same predicate as the decision query and only reads, so it cannot change
-  /// the verdict. A row it cannot classify stays [outboxUnattributed].
-  static Future<ReconfirmationQueueReason> _foreignReason(
-    Transaction tx,
-    String local, {
-    required String namespace,
-    required String fingerprint,
-    required Map<String, Object?> context,
-    required String foreignWhere,
-    required List<Object?> foreignArgs,
-  }) async {
-    final rows = await tx.rawQuery(
-      '''SELECT o.state AS state, j.event_id AS journal_event,
-           j.local_dataset_id AS local_dataset_id,
-           j.project_namespace AS project_namespace,
-           j.contributor_fingerprint AS contributor_fingerprint,
-           j.connection_id AS connection_id,
-           j.consent_grant_id AS consent_grant_id,
-           j.blocked_reason AS blocked_reason
-         FROM outbox o LEFT JOIN source_journal j ON j.event_id=o.event_id
-         $foreignWhere ORDER BY o.rowid LIMIT 1''',
-      foreignArgs,
-    );
-    if (rows.isEmpty) return ReconfirmationQueueReason.outboxUnattributed;
-    final row = rows.first;
-    if (row['journal_event'] == null) return ReconfirmationQueueReason.orphan;
-    final journalLocal = row['local_dataset_id'];
-    if (journalLocal != local) {
-      final retired = await _retiredLocals(tx, local);
-      return retired.contains(journalLocal)
-          ? ReconfirmationQueueReason.outboxUnattributed
-          : ReconfirmationQueueReason.retiredUnknown;
+  static String? _retiredQueueScope(
+    String namespace,
+    String owner,
+    String local,
+    Map<String, Object?> context,
+  ) {
+    try {
+      return v3NormalQueueScope(
+        namespace: namespace,
+        owner: owner,
+        local: local,
+        context: context,
+      );
+    } on ArgumentError {
+      return null;
     }
-    final sendable =
-        const {
-          'pending',
-          'retry_wait',
-          'in_flight',
-          'auth_required',
-        }.contains(row['state']) &&
-        row['blocked_reason'] == null &&
-        row['project_namespace'] == namespace &&
-        row['contributor_fingerprint'] == fingerprint &&
-        row['connection_id'] == context['connection_id'] &&
-        row['consent_grant_id'] == context['consent_grant_id'];
-    return sendable
-        ? ReconfirmationQueueReason.sendableForeign
-        : ReconfirmationQueueReason.outboxUnattributed;
   }
 
   static Future<Set<String>> _retiredLocals(
