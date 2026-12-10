@@ -77,12 +77,17 @@ class _FakeSharedHistoryChannel extends SharedHistoryRestartChannel {
   final SharingRestartRequestStore store;
   final confirmed = Completer<void>();
   int confirmCalls = 0;
+  int withCaptureCompleted = 0;
   SharingRestartRecord? lastConfirmed;
 
   @override
   Future<T> withCapture<T>(
     Future<T> Function(NativeSharedHistoryRead) read,
-  ) => read(readBuilder());
+  ) async {
+    final result = await read(readBuilder());
+    withCaptureCompleted++;
+    return result;
+  }
 
   @override
   Future<bool> confirm(
@@ -183,6 +188,112 @@ Future<String> _createB2AuthoritySnapshot(Directory dir) async {
       'login_instance': _loginTagA,
       'pending_op_id': null,
     });
+  } finally {
+    await db.close();
+  }
+  return dbPath;
+}
+
+Future<String> _createV275UnsharedSnapshot(
+  Directory dir, {
+  required String fileName,
+  required bool withNeutralContextRow,
+  bool withUnattributedCaptureRows = true,
+}) async {
+  final dbPath = p.join(dir.path, fileName);
+  final seedScope = p.join(
+    dir.path,
+    '.seed_${DateTime.now().microsecondsSinceEpoch}',
+  );
+  Directory(seedScope).createSync(recursive: true);
+  InstallationIdentityPort.genesisReadForTest =
+      () async => const InstallationIdentityPresent(_newInstallId);
+  await CommunityStore.open(
+    path: dbPath,
+    factory: databaseFactoryFfi,
+    scopeRoot: seedScope,
+    creation: const CommunityCreation(creator: 'test', operation: 'seed'),
+  );
+  await CommunityStore.closeForTest(dbPath);
+  Directory(seedScope).deleteSync(recursive: true);
+
+  final db = await databaseFactoryFfi.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(singleInstance: false),
+  );
+  try {
+    await db.delete(
+      'meta',
+      where: 'key IN (?, ?)',
+      whereArgs: ['db_incarnation', 'creation_receipt'],
+    );
+    await db.insert(
+      'meta',
+      {'key': 'local_dataset_id', 'value': _oldIncarnation},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'meta',
+      {
+        'key': 'next_revision',
+        'value': withUnattributedCaptureRows ? '2' : '1',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.execute('DROP TABLE IF EXISTS auth_authority');
+    await db.delete('context');
+    if (withNeutralContextRow) {
+      await db.insert('context', {
+        'id': 1,
+        'state': 'inactive',
+        'contributor_fingerprint': null,
+        'dataset_key': null,
+        'connection_id': null,
+        'writer_epoch': null,
+        'consent_grant_id': null,
+        'inactive_reason': 'mode_unselected',
+      });
+    }
+    if (withUnattributedCaptureRows) {
+      final payloadSha = '0' * 64;
+      await db.insert('detail_status', {
+        'local_dataset_id': _oldIncarnation,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'c_now_label': '처리완료',
+        'observed_at': '2026-10-01T00:00:00.000Z',
+      });
+      await db.insert('source_journal', {
+        'event_id': 'ev-v275-ui-unattributed-1',
+        'project_namespace': projectNamespace(testAuthConfig().supabaseUrl),
+        'local_dataset_id': _oldIncarnation,
+        'dataset_key': null,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'source_revision': 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-01T00:00:00.000Z',
+        'capture_trigger': 'sync',
+        'rebuild_run_id': null,
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-1',
+        'payload_json': '{}',
+        'payload_sha256': payloadSha,
+        'eligible': 1,
+        'contributor_fingerprint': null,
+        'connection_id': null,
+        'writer_epoch': null,
+        'consent_grant_id': null,
+        'personal_save_state': 'saved',
+        'blocked_reason': 'no_active_context',
+      });
+      await db.insert('report_latest', {
+        'local_dataset_id': _oldIncarnation,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'event_id': 'ev-v275-ui-unattributed-1',
+        'payload_sha256': payloadSha,
+        'eligible': 1,
+        'source_generation': 0,
+      });
+    }
   } finally {
     await db.close();
   }
@@ -953,5 +1064,107 @@ void main() {
         findsOneWidget,
       );
     });
+
+    for (final snapshotCase in [
+      (
+        label: 'v2.7.5 capture shape (neutral 1-row context + unattributed capture tables)',
+        fileName: 'v275_neutral_capture.db',
+        withNeutralContextRow: true,
+        withUnattributedCaptureRows: true,
+      ),
+      (
+        label: 'Seed 3 0-row context + unattributed capture tables',
+        fileName: 'seed3_zero_context_capture.db',
+        withNeutralContextRow: false,
+        withUnattributedCaptureRows: true,
+      ),
+      (
+        label: 'Seed 3 0-row context + empty capture tables',
+        fileName: 'seed3_zero_context_empty.db',
+        withNeutralContextRow: false,
+        withUnattributedCaptureRows: false,
+      ),
+    ]) {
+      testWidgets('R3 + Seed 3: SharingSetupScreen hides SharingSetupRestartNotice and keeps sharingSetupLogin enabled for ${snapshotCase.label}', (
+        tester,
+      ) async {
+        final snapshotPath = await tester.runAsync(
+          () => _createV275UnsharedSnapshot(
+            tempDir,
+            fileName: snapshotCase.fileName,
+            withNeutralContextRow: snapshotCase.withNeutralContextRow,
+            withUnattributedCaptureRows:
+                snapshotCase.withUnattributedCaptureRows,
+          ),
+        );
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: p.join(
+            tempDir.path,
+            'nb_setup_${snapshotCase.fileName}',
+          ),
+        );
+        final history = _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: snapshotPath,
+          ),
+        );
+        final restart = SharingRestartService(
+          android: true,
+          native: _FakeNative(
+            const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          ),
+          sharedHistory: history,
+          requests: requests,
+          authConfig: testAuthConfig(),
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+          readFacts: () async => _healthyFacts(),
+          startupDecision: () => const NotTransferred('same installation'),
+        );
+        addTearDown(() {
+          restart.state.dispose();
+          restart.setupOffer.dispose();
+          restart.setupBlockedByObligations.dispose();
+        });
+
+        final auth = _SetupStubAuth()
+          ..kakaoId = null
+          ..setPhase(CommunityAccountPhase.disconnected);
+        final server = FakeAccountServer(
+          status: () => statusJson(consentState: 'none'),
+        );
+        final gate = _SetupFakeGate(accountClient: server.accountClient());
+        addTearDown(gate.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SharingSetupScreen(
+              auth: auth,
+              gate: gate,
+              restart: restart,
+              officialUsername: 'official_user_1',
+            ),
+          ),
+        );
+        await pumpUntil(
+          tester,
+          () => history.withCaptureCompleted > 0,
+          reason: 'evaluateForSharingSetup completed on SharingSetupScreen',
+        );
+        await tester.pumpAndSettle();
+
+        expect(restart.setupOffer.value, isNull);
+        expect(restart.setupBlockedByObligations.value, isFalse);
+        expect(find.byType(SharingSetupRestartNotice), findsNothing);
+        expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
+        final introButton = tester.widget<FilledButton>(
+          find.byKey(const Key('sharingSetupLogin')),
+        );
+        expect(introButton.onPressed, isNotNull);
+      });
+    }
   });
 }

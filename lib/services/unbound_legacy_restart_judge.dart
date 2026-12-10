@@ -242,7 +242,21 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
     final hasAttributedJournal = (await db.rawQuery(
       'SELECT 1 FROM source_journal WHERE contributor_fingerprint IS NOT NULL LIMIT 1',
     )).isNotEmpty;
-    if (contextRows.length == 1) {
+    if (contextRows.isEmpty) {
+      // Seed 3 정정:
+      // (a) v2.7.5 community_store.dart:23은 공유 화면을 열지 않은 사용자에게
+      //     context 0행 DB를 남기며, 콜드 스타트에서는 personal.member==null
+      //     (legacy_adoption_intake.dart:209) + context 0행(:1026)으로
+      //     legacy_trace_present가 발생한다.
+      // (b) 사용자가 「카카오로 로그인」을 누르면 sharing_setup_screen.dart:708,713이
+      //     DirectKakaoOwner + adoptOwnerIfEmpty를 기록하고, legacy_owner_scope.dart:196,240-303
+      //     및 legacy_adoption.dart:292-296을 거쳐 정상 채택(LegacyAdoptionAccepted)된다.
+      // 따라서 무귀속 0행 context에서는 V4 배너로 로그인 버튼을 막지 않고
+      // 중립 미공유와 동일하게 제외한다(귀속 source_journal이 있으면 사유 2 영구 유지).
+      if (!hasAttributedJournal) {
+        return const UnboundLegacyNotApplicable('neutral_unshared_context');
+      }
+    } else if (contextRows.length == 1) {
       final contextStatus = classifyLegacyContextRow(contextRows.single);
       if (contextStatus == RecoveryIntakeReadStatus.unreadable) {
         return const UnboundLegacyUnknown('context_columns_missing');
