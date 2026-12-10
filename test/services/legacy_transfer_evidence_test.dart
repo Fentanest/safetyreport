@@ -111,23 +111,30 @@ LegacyAdoptionJudgment _judge(
 
 void main() {
   group('F6 decision → judgment', () {
-    test('transferred: 복사+decisive absent → NotApplicable(transferred)', () {
-      final evidence = _ev(sharedFiles: _copied());
-      final decision = decideTransfer(evidence);
-      expect(decision, isA<TransferredIn>());
-      final t = legacyTransferEvidenceFromF6(
-        decision: decision,
-        evidence: evidence,
-        manifestIncarnations: const [],
-      );
-      expect(t.judgment, LegacyTransferJudgment.transferred);
-      final j = _judge(t, incarnation: _d);
-      expect(j, isA<LegacyAdoptionNotApplicable>());
-      expect(
-        (j as LegacyAdoptionNotApplicable).block,
-        LegacyAdoptionBlock.transferred,
-      );
-    });
+    test(
+      'transferred: issue 151로 복사+decisive absent는 NotTransferred, TransferredIn 어댑터 계약 → NotApplicable(transferred)',
+      () {
+        final evidence = _ev(sharedFiles: _copied());
+        expect(decideTransfer(evidence), isA<NotTransferred>());
+        const decision = TransferredIn(
+          TransferRoute.decisiveAbsent,
+          TransferContent.sharedFiles,
+          TransferRead.absent,
+        );
+        final t = legacyTransferEvidenceFromF6(
+          decision: decision,
+          evidence: evidence,
+          manifestIncarnations: const [],
+        );
+        expect(t.judgment, LegacyTransferJudgment.transferred);
+        final j = _judge(t, incarnation: _d);
+        expect(j, isA<LegacyAdoptionNotApplicable>());
+        expect(
+          (j as LegacyAdoptionNotApplicable).block,
+          LegacyAdoptionBlock.transferred,
+        );
+      },
+    );
 
     test(
       'unresolved: 복사 내용 있으나 decisive 미판정 → NotApplicable(transferUnresolved)',

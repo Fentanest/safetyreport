@@ -6,7 +6,8 @@
 //
 // ① same phone, never-bound control row, shared DB present, no receipt (a v2.7.5 phone that never finished
 //    linking) → NotTransferred.
-// ② moved phone: a never-bound ledger, a v2 receipt naming another installation, no creation record → TransferredIn.
+// ② moved phone: a never-bound ledger, a v2 receipt naming another installation, no creation record →
+//    raw evidence still records cRowMismatch=present, and issue 151 yields NotTransferred without starting T2.
 // ③ every case of packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json: the envelope the actual
 //    Kotlin builds from that DB = the fixture, and its Dart decoding = what Dart reads from the same DB directly.
 //
@@ -16,6 +17,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:app_file_storage/app_file_storage.dart' show TransferChannel;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -93,8 +95,9 @@ void main() {
   }
 
   /// Route the product's files channel to the host plugin (replies unwrapped the way the host wrapped them).
-  void routeFilesToHost() {
+  void routeFilesToHost({List<String>? calls}) {
     messenger.setMockMethodCallHandler(_files, (call) async {
+      calls?.add(call.method);
       Object? plain(Object? v) => v is Uint8List ? v.toList() : v;
       final args = call.arguments is Map
           ? {
@@ -142,8 +145,8 @@ void main() {
     }
   }
 
-  Future<TransferIntakeOutcome> runProduct() async {
-    routeFilesToHost();
+  Future<TransferIntakeOutcome> runProduct({List<String>? calls}) async {
+    routeFilesToHost(calls: calls);
     return TransferIntakeRunner(
       android: true,
       restartRequests: SharingRestartRequestStore(noBackupRoot: scenario.path),
@@ -190,7 +193,7 @@ void main() {
   );
 
   test(
-    '② moved phone: never-bound ledger, v2 receipt of another install, no record → TransferredIn',
+    '② moved phone: never-bound ledger, v2 receipt of another install, no record → NotTransferred without T2 quarantine (issue 151)',
     () async {
       if (notRun()) return;
       final path = await startHost();
@@ -200,7 +203,8 @@ void main() {
       );
       await productCommunityDb(path, _otherPhone);
       installId = _thisPhone;
-      final outcome = await runProduct();
+      final calls = <String>[];
+      final outcome = await runProduct(calls: calls);
       // ignore: avoid_print
       print(
         'MEASURED ②: ${outcome.decision.runtimeType} failure=${outcome.failure}',
@@ -211,11 +215,13 @@ void main() {
       expect(e.ledger, TransferLedger.neverBound);
       expect(e.ownerCreationRecord, TransferRead.absent);
       expect(e.cRowMismatch, TransferRead.present);
-      expect(outcome.decision, isA<TransferredIn>());
+      expect(e.quarantine, TransferQuarantineState.none);
+      expect(outcome.decision, isA<NotTransferred>());
       expect(
-        (outcome.decision as TransferredIn).route,
-        TransferRoute.cRowNeverBound,
+        (outcome.decision as NotTransferred).reason,
+        'transfer intake disabled',
       );
+      expect(calls, isNot(contains(TransferChannel.quarantineBegin)));
     },
     timeout: const Timeout(Duration(minutes: 5)),
   );
