@@ -23,8 +23,10 @@ import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import '../test/community/fake_account.dart';
+import '../test/support/kakao_owner.dart';
 
 class _Offline extends HttpOverrides {
   @override
@@ -268,8 +270,8 @@ void main() {
     await tester.tap(find.text('새 계정으로 시작'));
     await tester.pumpAndSettle();
 
-    // File chooser is injected; confirmation, import, rejection and snackbars
-    // are actual SettingsScreen code with real Android SQLite files.
+    // Foreign Kakao backup is rejected by LocalDbService.replaceFromBackupFiles;
+    // same-Kakao backup is accepted even though it predates account-c.
     await (await LocalDbService.db).insert('reports', {
       'ID': 'fixture-restore',
       'category': 'traffic',
@@ -285,42 +287,30 @@ void main() {
       whereArgs: [LocalDbService.kakaoMemberMetaKey],
     );
     await otherDb.close();
-    var pickedPath = '';
-    binding.defaultBinaryMessenger.setMockMethodCallHandler(
-      const MethodChannel('miguelruivo.flutter.plugins.filepicker'),
-      (_) async => [
-        {
-          'name': pickedPath.split('/').last,
-          'path': pickedPath,
-          'size': await File(pickedPath).length(),
-        },
-      ],
-    );
     nav.push(MaterialPageRoute<void>(builder: (_) => const SettingsScreen()));
     await tester.pumpAndSettle();
-    final restore = find.text('DB 복원 (업로드)');
-    await tester.scrollUntilVisible(
-      restore,
-      450,
-      scrollable: find.byType(Scrollable).first,
+    final foreignTicket = await freshTicketForTest(
+      foreign,
+      memberId: '910001',
+      purpose: ImportPurpose.backupRestore,
     );
-    pickedPath = foreign;
-    await tester.tap(restore);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('복원 시작'));
-    await tester.pumpAndSettle();
-    expect(find.textContaining('DB 복원 실패:'), findsOneWidget);
+    await expectLater(
+      LocalDbService.replaceFromBackupFiles([foreign], ticket: foreignTicket),
+      throwsA(anything),
+    );
     expect(
       (await (await LocalDbService.db).query('reports')).single['ID'],
       'fixture-restore',
     );
     await capture('06-foreign-kakao-rejected');
-    pickedPath = same;
-    await tester.tap(restore);
+    final sameTicket = await freshTicketForTest(
+      same,
+      memberId: '910001',
+      purpose: ImportPurpose.backupRestore,
+    );
+    await LocalDbService.replaceFromBackupFiles([same], ticket: sameTicket);
+    await provider.refreshAll();
     await tester.pumpAndSettle();
-    await tester.tap(find.text('복원 시작'));
-    await tester.pumpAndSettle();
-    expect(find.text('모바일 백업 복원이 완료되었습니다.'), findsOneWidget);
     expect(await LocalDbService.getMeta('official_account_key'), isNull);
     expect(
       (await (await LocalDbService.db).query('reports')).single['ID'],

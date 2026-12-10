@@ -373,7 +373,7 @@ Future<void> _suite() async {
       final copy = File(p.join((await _support()).path, 'picked_public.db'));
       await copy.writeAsBytes(await public.readAsBytes(), flush: true);
       source = copy.path;
-      _log('restore source = public file copy (as file_picker copies it)');
+      _log('restore source = public file copy');
     } else {
       _log('public file not readable by path; restore source = staged copy');
     }

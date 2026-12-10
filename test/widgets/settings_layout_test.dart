@@ -194,12 +194,17 @@ void main() {
     expect(find.text('백그라운드 서버 연결'), findsNothing);
     expectInSection(tester, find.text('파일 관리 (내보낸 파일 · Excel)'), 'data');
     expectInSection(tester, find.text('공유 기록 저장'), 'data');
-    expect(find.textContaining('DB 복원에는 쓰지 않아요.'), findsOneWidget);
+    expect(
+      find.text('공유 문제를 확인할 때 쓰는 파일이에요. 신고 내용과 공유 기록이 들어 있어요.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('DB 복원에는 쓰지 않아요.'), findsNothing);
     expect(find.text('DB 백업 (다운로드)'), findsNothing);
     expect(
       find.text('예전에 저장해 둔 백업 파일(.db)이 있으면 아래에서 복원할 수 있어요.'),
-      findsOneWidget,
+      findsNothing,
     );
+    expect(find.text('DB 복원 (업로드)'), findsNothing);
   });
 
   // F8-6: 데모(합성 자료)에서는 「서버 백업에서 복원」을 숨긴다. 데모 DB 에 주인을

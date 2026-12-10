@@ -4,7 +4,7 @@
 
 | ID | 항목 | 상태 | 언제 |
 |---|---|---|---|
-| BL-1 | Play `H2.h.b` 2단계: flutter_secure_storage 11 + file_picker 13 + **SQLite 엔진 버전 올리기** | 구현·호스트 검증 완료, 옵션 충돌·기기 검증 미해결 | 1단계(v10) 릴리즈 뒤, 사용자 대부분이 v10 을 한 번 연 다음 릴리즈 |
+| BL-1 | Play `H2.h.b` 2단계: flutter_secure_storage 11 + `file_picker` 제거(이슈 75) + **SQLite 엔진 버전 올리기** | 코드·잠금파일에서 `file_picker`·`android_file_picker` 제거 완료, `resetOnError: false` 정식 승인 반영; 기기·Play Console 검증 미해결 | 1단계(v10) 릴리즈 뒤, 사용자 대부분이 v10 을 한 번 연 다음 릴리즈 |
 | BL-2 | 백그라운드 작업의 진단 바인딩 누락. 매 실행 `sharing_unbound` 오류가 기록되며 전송에는 영향이 없다. 근거는 `lib/services/work_log.dart:185–221`과 팀 보고 `.team/status/sol-276-sharing-unbound.md` 1절. | 대기 | 2.7.6 이후 |
 | BL-3 | 동기화 기록이 없으면 지도 공유 상세에는 ‘공유할 신고를 확인하고 있어요’와 ‘보내기 대기 0건’만 보인다. 동기화를 시작할 수 있도록 안내를 추가한다. 근거는 팀 보고 `.team/reports/S20-FIRST-SHARE-276-opus.md`의 223 재시험 18:39 관찰. | 대기 | 2.7.6 이후 |
 
@@ -24,12 +24,12 @@
 
 ### 현재 인계 상태
 
+- 설정의 로컬 파일 DB 복원 제거(이슈 156 3-b)와 이슈 75로 앱 코드와 `pubspec.yaml`·`pubspec.lock`에서 `file_picker`·`android_file_picker` 의존성을 제거했다. Play Console `H2.h.b` 경고 해소 여부는 실제 업로드 뒤 Console에서 확인해야 하며, 로컬·코드 제거만으로 해소로 단정하지 않는다.
 - 패키지 2단계와 SQLite 3.53.4(FTS3/4/5) 번들 구현, 호스트 회귀/DB 왕복 및 debug 서명 release APK 검증을 수행했다.
   결과와 변경 파일은 `CHANGELOG.md`의 2026-10-12 BL-1 항목, 엔진 설계·크기는 `android-runtime.md`를 따른다.
-- **완료 처리하지 않음**: 브리프의 저장 옵션 유지와 오류 시 자료 보존 요구가 실제 `resetOnError=true` 기본값에서 충돌한다.
-  `false` 명시 예외 여부가 미결이다. 현재 기본 옵션은 바꾸지 않았다. `data-contracts.md` 코드 대조 정정을 따른다.
-- 실제 로그인 완료 자료·배포 서명·v9→v10→v11 기기 업데이트·WorkManager 동시 접근·강제 종료·Keystore 고장·iOS는 미검증이다.
-  시험 기기 연결을 확보하지 못했다. Play v10 분포나 경고 해소를 확인한 것으로 보지 않는다.
+- **`resetOnError: false` 정식 승인**: 오류 시 자동 삭제하지 않는 `resetOnError: false`(`lib/services/app_storage_scope.dart`)가 사용자 정식 승인으로 확정되어 이전 옵션 충돌 미결을 해소했다(`data-contracts.md` 코드 대조 정정 반영).
+- **완료 처리하지 않음**: 실제 로그인 완료 자료·배포 서명·v9→v10→v11 기기 업데이트·WorkManager 동시 접근·강제 종료·Keystore 고장·iOS는 미검증이다.
+  시험 기기 연결을 확보하지 못했다. Play v10 분포나 경고 해소를 확인한 것으로 보지 않는다(실제 업로드 뒤 Console에서 확인 필요).
 - SQLite 변경은 기본 바이너리의 FTS4 누락 때문에 검증한 공식 소스 빌드가 필요했다. 별도 커밋 검토 단위와 근거를
   `android-runtime.md`에 분리했다. 이번 작업은 커밋·push·버전 변경·릴리스 없이 인계한다.
 

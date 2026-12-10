@@ -30,7 +30,7 @@ import 'work_log_screen.dart';
 
 const _rawNotice = '신고 상세를 받을 때마다 자동으로 저장돼요. 앱을 지우면 함께 지워지니, 남겨 둘 파일은 내보내 두세요.';
 const _documentsNotice =
-    '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요. 설정 > DB 복원에서는 이 앱에서 만든 백업 파일 하나만 골라 주세요.';
+    '다른 앱이나 예전에 설치한 앱이 만든 파일은 이 화면에 보이지 않을 수 있어요.';
 
 class FileManagerScreen extends StatefulWidget {
   const FileManagerScreen({
