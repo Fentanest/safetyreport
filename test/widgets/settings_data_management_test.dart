@@ -134,4 +134,39 @@ void main() {
     expect(find.text('DB 복원 (업로드)'), findsNothing);
     expect(find.text('직전 DB 로 되돌리기'), findsOneWidget);
   });
+
+  testWidgets(
+    '화면이 열린 채로 .before_import 사본과 backupRestoreRevision 이 올라가면 되돌리기 버튼이 자동 노출된다',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 6000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final provider = _Standalone();
+      addTearDown(provider.dispose);
+      await tester.pumpWidget(
+        ChangeNotifierProvider<ReportProvider>.value(
+          value: provider,
+          child: const MaterialApp(home: SettingsScreen()),
+        ),
+      );
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 200)),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('직전 DB 로 되돌리기'), findsNothing);
+
+      await tester.runAsync(() async {
+        final dbPath = await LocalDbService.getDbPath();
+        final backupFile = File('$dbPath.before_import.1700000000000.bak');
+        backupFile.parent.createSync(recursive: true);
+        backupFile.writeAsBytesSync(const [0]);
+        (LocalDbService.backupRestoreRevision as ValueNotifier<int>).value++;
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      });
+      await tester.pumpAndSettle();
+
+      expect(find.text('직전 DB 로 되돌리기'), findsOneWidget);
+    },
+  );
 }

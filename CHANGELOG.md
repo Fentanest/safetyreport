@@ -1,3 +1,9 @@
+## 2026-12-10 — 설정 로컬 파일 DB 복원·`file_picker` 제거 및 `resetOnError: false` 승인 문서 반영(이슈 156 3-b·이슈 75·이슈 50)
+
+- 설정 로컬 파일 DB 복원 제거(이슈 156 3-b): 설정의 「DB 복원 (업로드)」 버튼·안내문과 파일 선택·스테이징 경로를 제거하고, 승인된 안내 문구 2곳(공유 기록 저장의 `DB 복원에는 쓰지 않아요.` 문구와 파일 관리 화면의 `설정 > DB 복원에서는…` 문구)을 정리했다. 서버 백업에서 복원·공유 기록 저장·직전 DB 로 되돌리기(`.before_import` 사본이 있을 때)와 `LocalDbService`의 단일 파일·소유자·무결성·교환/되돌리기 경로는 유지하며, `SettingsScreen`이 `LocalDbService.backupRestoreRevision`을 구독해 화면을 닫았다 열지 않아도 되돌리기 버튼 노출을 갱신한다.
+- `file_picker` 의존성 제거 및 `resetOnError: false` 문서 반영(이슈 75): 앱 코드와 `pubspec.yaml`·`pubspec.lock`·`macos/Flutter/GeneratedPluginRegistrant.swift`에서 `file_picker`·`android_file_picker`(및 플랫폼별 전이 패키지)와 Dart 쪽 `ios_documents` 호출을 제거했다(iOS 네이티브 `IOSDocumentImport` 정리는 Mac mini iOS 후속 대상). `android-runtime.md`·`data-contracts.md`·`backlog.md`·`overview.md`·`file-storage.md`·`ios-runtime.md`·`feature-matrix.csv`를 갱신하고 `appSecureStorageOptions`의 `resetOnError: false` 정식 승인을 반영했다.
+- 시험 반입·보강(이슈 50·후속): `test/community/v3/normal_backlog_batch_cancel_test.dart`를 반입했다. `official_binding_rc_test.dart`의 타계정 DB 거절 단언을 `ForeignDatabaseException`으로 좁히고, `settings_data_management_test.dart`에 `backupRestoreRevision` 리스너로 되돌리기 버튼이 자동 노출되는 회귀 시험을 추가했다.
+
 ## 2026-12-10 — 지도 탭 진입 때 동시 DB 열기로 재확인 카드가 사라지는 경합 수리(이슈 183)
 
 - 원인: `ReportMapScreen`이 열릴 때 `SharingReconfirmationCard`의 `candidate()`(`OfficialAccountReconfirmation._protected` → `LocalDbService.withStorageExchange(waitForDrain: false)`)와 `CommunityUploadPanelHost`의 `LocalDbService.db`(`_open()`)가 동시에 돌면, `local_db_service.dart`가 `(_db == null && _initFuture != null)`을 다른 교환 경합과 구분 없이 `DatabaseStorageBusy`로 거절했다. 부하가 높을 때 1차 열기가 `_retryStorage`의 2.5초 경합 예산을 넘기면 재시도가 소진돼 `candidate()`가 `null`을 반환하고 「계정 확인하기」 카드가 사라졌다(`d370_alias_vertical_host_test.dart` CI 실패).

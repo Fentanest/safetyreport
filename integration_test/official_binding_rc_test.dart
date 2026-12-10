@@ -296,7 +296,7 @@ void main() {
     );
     await expectLater(
       LocalDbService.replaceFromBackupFiles([foreign], ticket: foreignTicket),
-      throwsA(anything),
+      throwsA(isA<ForeignDatabaseException>()),
     );
     expect(
       (await (await LocalDbService.db).query('reports')).single['ID'],
