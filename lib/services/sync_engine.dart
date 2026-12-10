@@ -1587,9 +1587,14 @@ class SyncEngine {
               id,
               observed: observed,
             );
+            RuntimeDiagnostics.emit(
+              RuntimeDiagEvent.channel,
+              RuntimeDiagStage.result,
+              phase: 'capture_retry_resolution',
+              code: 'absent_from_official_list',
+            );
           }
         }
-        _log('목록에 없는 재캡처 대기 신고 ${missingRetryIds.length}건은 확인을 마쳤어요.');
       }
       if (touchesFullListState) {
         if (noMissed && (fullTraversal || reachedFinishedPages)) {
