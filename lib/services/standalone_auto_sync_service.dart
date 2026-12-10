@@ -1048,6 +1048,8 @@ class StandaloneAutoSyncService {
               backgroundWorker: backgroundWorker,
               sharing: sharing,
               listYears: years,
+              // 알림이 가리킨 신고를 찾을 때까지는 목록 읽기를 멈추지 않는다.
+              listTargets: {spp},
             );
             if (sync.failed ||
                 sync.busy ||

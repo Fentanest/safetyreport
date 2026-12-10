@@ -475,6 +475,7 @@ class SyncEngine {
     bool fullSync = false,
     bool preserveDataset = false,
     bool readAllFinished = false,
+    Set<String> listTargets = const {},
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -490,6 +491,7 @@ class SyncEngine {
       fullSync: fullSync,
       preserveDataset: preserveDataset,
       readAllFinished: readAllFinished,
+      listTargets: listTargets,
       catchupKey: catchupKey,
       backgroundWorker: backgroundWorker,
       rebuildRunId: rebuildRunId,
@@ -518,6 +520,7 @@ class SyncEngine {
     bool fullSync = false,
     bool preserveDataset = false,
     bool readAllFinished = false,
+    Set<String> listTargets = const {},
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -577,6 +580,7 @@ class SyncEngine {
             fullSync: fullSync,
             preserveDataset: preserveDataset,
             readAllFinished: readAllFinished,
+            listTargets: listTargets,
             catchupKey: catchupKey,
             backgroundWorker: backgroundWorker,
             rebuildRunId: rebuildRunId,
@@ -719,6 +723,7 @@ class SyncEngine {
     bool fullSync = false,
     bool preserveDataset = false,
     bool readAllFinished = false,
+    Set<String> listTargets = const {},
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -825,12 +830,13 @@ class SyncEngine {
     final errorStatuses = <int>{};
     final failureKinds = <SyncFailureKind>{};
     try {
-      return await LocalDbService.runBackgroundWork(
+      final result = await LocalDbService.runBackgroundWork(
         () => runZoned(
           () => _run(
             fullSync: fullSync,
             preserveDataset: preserveDataset,
             readAllFinished: readAllFinished,
+            listTargets: listTargets,
             catchupKey: catchupKey,
             backgroundWorker: backgroundWorker,
             rebuildRunId: rebuildRunId,
@@ -845,6 +851,12 @@ class SyncEngine {
           zoneValues: {_collectionStopKey: stopCollection},
         ),
       );
+      // 끝내지 못한 실행 뒤에는 다음 기본 동기화가 목록을 끝까지 읽게 한다.
+      // 빠르게 멈춘 성공 실행(멈춤 기준)은 failed·cancelled 가 아니라 그대로 둔다.
+      if (result.started && (result.cancelled || result.failed)) {
+        await _clearFullListCompleted();
+      }
+      return result;
     } catch (e) {
       final status = errorHttpStatus(e);
       if (status != null) errorStatuses.add(status);
@@ -857,6 +869,11 @@ class SyncEngine {
       );
       ReviewPromptService.markSessionError();
       final officialFailure = isOfficialIosFailure(e) ? e : null;
+      // 예외로 끝난 실행도 다음 기본 동기화가 목록을 끝까지 읽게 한다.
+      // 여기서 지우지 못해도 원래 실패 결과는 그대로 알린다(다음 실행이 다시 시도한다).
+      try {
+        await _clearFullListCompleted();
+      } catch (_) {}
       _emit(
         SyncEvent(
           type: SyncEventType.error,
@@ -888,6 +905,7 @@ class SyncEngine {
     bool fullSync = false,
     bool preserveDataset = false,
     bool readAllFinished = false,
+    Set<String> listTargets = const {},
     String? catchupKey,
     bool backgroundWorker = false,
     String? rebuildRunId,
@@ -965,6 +983,22 @@ class SyncEngine {
     final isRebuild = rebuildRunId != null;
     final trigger = isRebuild ? 'rebuild' : 'realtime';
 
+    // 이 실행이 개인 목록 전체에 대해 「끝까지 읽음」 표시를 관리하는가.
+    // 연도 한정(알림) 읽기와 다시 불러오기는 자기 상태를 따로 쓴다.
+    final touchesFullListState = listYears == null && !isRebuild;
+    final fullListWasComplete = touchesFullListState
+        ? await _isFullListCompleted()
+        : false;
+    if (touchesFullListState && fullListWasComplete) {
+      // 앞으로 끝까지 읽기 전에 먼저 지운다(write-ahead). 도중에 죽거나 실패해도
+      // 다음 기본 동기화가 멈추지 않고 끝까지 읽는다. 성공로 끝나면 끝에서 다시 표시한다.
+      await _clearFullListCompleted();
+    }
+    final listTargetsNormalized = {
+      for (final target in listTargets)
+        if (target.trim().isNotEmpty) target.trim(),
+    };
+
     // This common local store also owns personal admission/staging. Shared
     // server/manifest readiness is not a precondition for private saves.
     final community = await openCommunitySession();
@@ -1019,6 +1053,7 @@ class SyncEngine {
         await markRebuildListComplete(rebuildRunId);
       }
       if (listYears == null) await _saveSyncTime();
+      if (touchesFullListState) await _markFullListCompleted();
       if ((await LocalCaptureDraft.beforeFetch(
         sharing: collectionSharing,
         store: community.store,
@@ -1044,9 +1079,24 @@ class SyncEngine {
     try {
       _log(fullSync ? '전체 동기화 (내가 고친 내용은 그대로 둬요)' : '새 신고와 변경된 신고를 확인해요.');
       var listPageErrors = 0;
+      // 재캡처 의도는 목록을 읽기 전에 한 번 읽어, 아직 목록에서 만나지 못한 의도가 있으면
+      // 멈추지 않는 데 쓴다. 상세 선택도 같은 스냅숏을 쓴다.
+      final retryIds = await CaptureRetryStore.captureRetryIds(
+        community.retryFile,
+      );
+      final remainingRetryIds = Set<String>.of(retryIds);
+      final foundTargets = <String>{};
       // 기본(체크 안 함)은 처리 중인 신고가 더 없으면 여기서 멈춘다. 전체 재동기화·다시 불러오기·
       // 사용자가 「끝난 신고까지 모두 확인」을 고른 경우는 지금처럼 끝까지 읽는다.
-      final stopAtFinished = !fullSync && !isRebuild && !readAllFinished;
+      // 개인 목록은 「끝까지 읽음」 표시가 있을 때만 멈추고, 연도 한정(알림) 읽기는
+      // 찾을 신고 번호가 있을 때만 멈춘다(찾기 전에는 멈추지 않는다).
+      final stopAtFinished =
+          !fullSync &&
+          !isRebuild &&
+          !readAllFinished &&
+          (listYears != null
+              ? listTargetsNormalized.isNotEmpty
+              : fullListWasComplete);
       final openDates = stopAtFinished
           ? await _oldestInProgressReportDate()
           : (hasUnreadableDate: false, oldest: null);
@@ -1104,10 +1154,27 @@ class SyncEngine {
           final kind = classifySyncFailure(e);
           if (kind != null) failureKinds.add(kind);
         }
+        if (fetchedPage != null) {
+          for (final item in fetchedPage) {
+            final id = item['C_NO']?.toString() ?? '';
+            if (id.isNotEmpty) remainingRetryIds.remove(id);
+            final number = (item['STTEMNT_NO'] ?? '').toString().trim();
+            if (number.isNotEmpty && listTargetsNormalized.contains(number)) {
+              foundTargets.add(number);
+            }
+          }
+        }
+        final targetsPending =
+            listTargetsNormalized.isNotEmpty &&
+            foundTargets.length < listTargetsNormalized.length;
         if (fetchedPage != null &&
             stopAtFinished &&
+            !targetsPending &&
+            remainingRetryIds.isEmpty &&
             await _shouldStopAfterFinishedPage(
+              store: community.store!,
               items: fetchedPage,
+              captureRetryIds: retryIds,
               hasUnreadableInProgressDate: openDates.hasUnreadableDate,
               oldestInProgressDate: openDates.oldest,
             )) {
@@ -1159,9 +1226,6 @@ class SyncEngine {
         }
       }
 
-      final retryIds = await CaptureRetryStore.captureRetryIds(
-        community.retryFile,
-      );
       final changedIds = <String>[];
       final selectedIds = <String>[];
       final savedDetailIds = <String>{};
@@ -1486,6 +1550,25 @@ class SyncEngine {
         if (duplicateChanges.isNotEmpty) {
           _lastChanges = [..._lastChanges, ...duplicateChanges];
         }
+      }
+
+      // 목록을 끝까지(또는 멈춤 기준 페이지까지) 읽고 받을 것을 모두 받았을 때만
+      // 「끝까지 읽음」 표시를 남긴다. 하나라도 못 받았으면 지워 다음 실행이 끝까지 읽는다.
+      final noMissed =
+          !_stopping &&
+          !rebuildDetailRetriesPaused &&
+          !collectionStopped &&
+          errors == 0 &&
+          done == todoCount;
+      final fullTraversal =
+          !reachedFinishedPages && inventory.listComplete && listPageErrors == 0;
+      if (touchesFullListState) {
+        if (noMissed && (fullTraversal || reachedFinishedPages)) {
+          await _markFullListCompleted();
+        }
+      } else if (!isRebuild && !noMissed) {
+        // 연도 한정(알림) 읽기가 받지 못한 것을 남겼으면 다음 기본 동기화가 끝까지 읽는다.
+        await _clearFullListCompleted();
       }
 
       // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다(M-20).
@@ -1944,8 +2027,13 @@ class SyncEngine {
     return (hasUnreadableDate: false, oldest: oldest);
   }
 
-  static Future<Map<String, ({String status, String finished})>>
-  _localListStates(List<Map<String, dynamic>> items) async {
+  static Future<
+    Map<
+      String,
+      ({String status, String finished, String supplementOpen, bool hasRaw})
+    >
+  >
+  _localStopStates(List<Map<String, dynamic>> items) async {
     final ids = [
       for (final item in items)
         if ((item['C_NO']?.toString() ?? '').isNotEmpty)
@@ -1953,21 +2041,27 @@ class SyncEngine {
     ];
     if (ids.isEmpty) return {};
     final db = await LocalDbService.db;
-    final states = <String, ({String status, String finished})>{};
+    final states =
+        <
+          String,
+          ({String status, String finished, String supplementOpen, bool hasRaw})
+        >{};
     const chunk = 400;
     for (var start = 0; start < ids.length; start += chunk) {
       final end = start + chunk > ids.length ? ids.length : start + chunk;
       final part = ids.sublist(start, end);
-      final rows = await db.query(
-        'reports',
-        columns: ['ID', '상태', '종결여부'],
-        where: 'ID IN (${List.filled(part.length, '?').join(',')})',
-        whereArgs: part,
+      final rows = await db.rawQuery(
+        "SELECT r.ID, r.상태, r.종결여부, r.보완_미응답, "
+        "EXISTS(SELECT 1 FROM report_detail_raw d WHERE d.ID = r.ID) AS has_raw "
+        "FROM reports r WHERE r.ID IN (${List.filled(part.length, '?').join(',')})",
+        part,
       );
       for (final row in rows) {
         states[row['ID'].toString()] = (
           status: row['상태']?.toString() ?? '',
           finished: row['종결여부']?.toString() ?? '',
+          supplementOpen: row['보완_미응답']?.toString() ?? '',
+          hasRaw: (row['has_raw'] as num?)?.toInt() == 1,
         );
       }
     }
@@ -1987,7 +2081,9 @@ class SyncEngine {
 
   /// 이 페이지를 다 읽은 뒤 기본 멈춤 기준에 맞는가.
   static Future<bool> _shouldStopAfterFinishedPage({
+    required CommunityStore store,
     required List<Map<String, dynamic>> items,
+    required Set<String> captureRetryIds,
     required bool hasUnreadableInProgressDate,
     required String? oldestInProgressDate,
   }) async {
@@ -2001,13 +2097,37 @@ class SyncEngine {
         oldestPageDate.compareTo(oldestInProgressDate) >= 0) {
       return false;
     }
-    final local = await _localListStates(items);
+    final ids = {
+      for (final item in items)
+        if ((item['C_NO']?.toString() ?? '').isNotEmpty)
+          item['C_NO'].toString(),
+    };
+    final detailLabels = await _detailStatusLabels(store, ids: ids);
+    final local = await _localStopStates(items);
     for (final item in items) {
       final id = item['C_NO']?.toString() ?? '';
       final row = local[id];
       if (row == null) return false; // 폰에 없는 신고 → 이번에 저장해야 한다.
+      final listLabel = _listLabel(item);
       if (row.finished != 'Y') return false; // 진행 중 신고 → 이번에 갱신해야 한다.
-      if (_listLabel(item) != row.status) return false; // 서버 상태가 바뀌었다.
+      if (listLabel != row.status) return false; // 서버 상태가 바뀌었다.
+      // 상세가 없거나, 보완 미응답·재캡처 의도·상세 라벨 차이처럼 다시 받아야 하는
+      // 신고가 이 페이지에 있으면 멈추지 않는다. 아래 페이지에 있어도 재캡처 의도는
+      // 목록 순회에서 아직 만나지 못했으면 위에서 멈춤을 막는다.
+      if (shouldRefetchListItem(
+        inPersonalDetail: true,
+        listLabel: listLabel,
+        detailStatusLabel: detailLabels[id],
+        closed: row.finished,
+        supplementOpen: row.supplementOpen,
+        hasPersonalDetailRaw: row.hasRaw,
+        personalStatusLabel: row.status,
+        rebuildFailedPermanent: false,
+        failedListLabel: null,
+        inCaptureRetry: captureRetryIds.contains(id),
+      )) {
+        return false;
+      }
     }
     return true;
   }
@@ -2636,6 +2756,32 @@ class SyncEngine {
   static Future<String?> getLastSyncTime() async {
     return LocalDbService.getMeta('last_sync');
   }
+
+  /// 목록을 끝까지 성공적으로 읽어 받을 것을 모두 받은 뒤에만 '1'이 된다.
+  /// 없거나 '0'이면 다음 기본 동기화는 멈추지 않고 끝까지 읽는다.
+  @visibleForTesting
+  static const fullListCompletedKey = 'sync_full_list_completed';
+
+  static Future<bool> _isFullListCompleted() async {
+    try {
+      return await LocalDbService.getMeta(fullListCompletedKey) == '1';
+    } catch (_) {
+      // 읽지 못하면 끝까지 읽는 쪽이 안전하다.
+      return false;
+    }
+  }
+
+  static Future<void> _markFullListCompleted() async {
+    try {
+      await LocalDbService.setMeta(fullListCompletedKey, '1');
+    } catch (_) {
+      // 쓰지 못하면 표시가 없어 다음에 다시 끝까지 읽는다(놓치지 않는 쪽).
+    }
+  }
+
+  /// 실패·중단을 다음 실행에 알린다. 지우지 못하면 예외로 끝내 다음 실행이 다시 시도한다.
+  static Future<void> _clearFullListCompleted() =>
+      LocalDbService.deleteMeta(fullListCompletedKey);
 
   /// 멈춤을 요청한다. 진행 중인 요청 하나가 끝나면 루프가 빠져나가고, 그때 [isRunning] 이 false 가 된다.
   static void stop() {
