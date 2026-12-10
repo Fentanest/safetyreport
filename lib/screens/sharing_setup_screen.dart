@@ -1332,8 +1332,8 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     _retryingStartWait = true;
     var rearm = false;
     try {
-      // 다시 시도하기 전에 듣기를 풀고, 또 밀리면 새로 건다.
-      _cancelSyncWait();
+      // 듣기만 먼저 풀고, 재시도 중에도 같은 계정 대조용 _pendingStartWait는 유지한다.
+      _detachSyncWaitListeners();
       var current = false;
       try {
         current = await _bindingCurrent();
@@ -1341,6 +1341,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         current = false;
       }
       if (!mounted || flow != _flowId || !current) {
+        if (identical(_pendingStartWait, wait)) _pendingStartWait = null;
         if (mounted && _waitingForSync) {
           setState(() => _waitingForSync = false);
         }
@@ -1349,6 +1350,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       rearm = await _retryShareStart(wait);
     } finally {
       _retryingStartWait = false;
+      if (!rearm && identical(_pendingStartWait, wait)) {
+        _pendingStartWait = null;
+      }
     }
     if (rearm && mounted && flow == _flowId) {
       _waitForSyncThenStart(wait);
@@ -1388,14 +1392,19 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     }
   }
 
-  /// 대기 듣기를 모두 해제한다. 대기 표시는 부르는 쪽이 상황에 맞게 지운다.
-  void _cancelSyncWait() {
+  /// 대기 듣기만 해제한다(_pendingStartWait는 재시도 중 계정 대조를 위해 유지).
+  void _detachSyncWaitListeners() {
     final owner = _waitOwnerListener;
     final run = _waitRunListener;
     if (owner != null) SyncOperationAdmission.ownerChanges.removeListener(owner);
     if (run != null) SyncEngine.runStateChanges.removeListener(run);
     _waitOwnerListener = null;
     _waitRunListener = null;
+  }
+
+  /// 대기 듣기와 보류 중인 대기 정보를 모두 해제한다. 대기 표시는 부르는 쪽이 상황에 맞게 지운다.
+  void _cancelSyncWait() {
+    _detachSyncWaitListeners();
     _pendingStartWait = null;
   }
 

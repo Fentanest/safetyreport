@@ -1172,6 +1172,152 @@ void main() {
     },
   );
 
+  testWidgets(
+    'in-flight sync-wait retry ignores same-account auth tick and completes',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.state.value = const CommunityAuthState(
+          CommunityAccountPhase.connected,
+          settledSessionStamp: 'stamp-A',
+        );
+        final localStore = await openLocalFfiStore('scenario3-inflight-same');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final retryEntered = Completer<void>();
+        final retryRelease = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          var calls = 0;
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) async {
+                calls++;
+                if (calls == 2) {
+                  retryEntered.complete();
+                  await retryRelease.future;
+                }
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+
+          release.complete();
+          await holding;
+          await retryEntered.future.timeout(const Duration(seconds: 5));
+
+          // Same-account notification while retry is in flight must NOT cancel it.
+          auth.state.value = const CommunityAuthState(
+            CommunityAccountPhase.connected,
+            settledSessionStamp: 'stamp-A',
+            noticeSerial: 1,
+          );
+          await tester.pump();
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+
+          retryRelease.complete();
+          await waitInRunAsync(
+            tester,
+            () => find.text('신고를 확인하고 있어요').evaluate().isNotEmpty,
+            reason: '같은 계정 알림 뒤에도 진행 중이던 재시도가 완료됨',
+          );
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!release.isCompleted) release.complete();
+          if (!retryRelease.isCompleted) retryRelease.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
+  testWidgets(
+    'in-flight sync-wait retry cancels on account change or reauth',
+    (tester) async {
+      await tester.runAsync(() async {
+        auth.state.value = const CommunityAuthState(
+          CommunityAccountPhase.connected,
+          settledSessionStamp: 'stamp-A',
+        );
+        final localStore = await openLocalFfiStore('scenario3-inflight-change');
+        final jobs = ShareFullSyncJobs(
+          db: localStore.db,
+          write: SharingJobWrites(localStore).job,
+        );
+        final entered = Completer<void>();
+        final release = Completer<void>();
+        final retryEntered = Completer<void>();
+        final retryRelease = Completer<void>();
+        final holding = SyncOperationAdmission.runPersonal<void>(() async {
+          entered.complete();
+          await release.future;
+        }, null, openStore: () async => localStore);
+        try {
+          await entered.future.timeout(const Duration(seconds: 5));
+          var calls = 0;
+          await tester.pumpWidget(
+            app(
+              storeOverride: localStore,
+              starter: (scope, {required reason}) async {
+                calls++;
+                if (calls == 2) {
+                  retryEntered.complete();
+                  await retryRelease.future;
+                }
+                final job = await jobs.request(scope, reason);
+                return job == null ? null : _progress(scope);
+              },
+            ),
+          );
+          await settleInRunAsync(tester);
+          await tester.tap(find.byType(CheckboxListTile));
+          await settleInRunAsync(tester);
+          await tester.tap(find.text('최종 동의하고 공유 시작'));
+          await settleInRunAsync(tester);
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsOneWidget);
+
+          release.complete();
+          await holding;
+          await retryEntered.future.timeout(const Duration(seconds: 5));
+
+          // Reauth/account change while retry is in flight MUST cancel it.
+          auth.state.value = const CommunityAuthState(
+            CommunityAccountPhase.reauthRequired,
+            settledSessionStamp: 'stamp-B',
+          );
+          await tester.pump();
+          expect(find.text('동기화가 끝나면 이어서 공유를 시작해요.'), findsNothing);
+
+          retryRelease.complete();
+          await Future<void>.delayed(const Duration(milliseconds: 30));
+          await tester.pump();
+          expect(find.text('신고를 확인하고 있어요'), findsNothing);
+          await tester.pumpWidget(Container());
+        } finally {
+          if (!release.isCompleted) release.complete();
+          if (!retryRelease.isCompleted) retryRelease.complete();
+          await holding;
+        }
+      });
+    },
+  );
+
   void expectStartFailure(String code, {String? message}) {
     final expected = message ?? '공유 시작을 마치지 못했어요. 다시 시도해 주세요.';
     expect(find.text('$expected ($code)'), findsOneWidget);
