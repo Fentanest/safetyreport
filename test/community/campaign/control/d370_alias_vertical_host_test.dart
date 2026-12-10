@@ -3464,10 +3464,11 @@ void main() {
             );
           }
 
-          Future<void> upload(int epoch) async {
+          Future<void> upload(int epoch, {String? report}) async {
             await d422.seedPersonalSource(
               store,
-              newReport: 'SPP-2611-${epoch.toString().padLeft(7, '0')}',
+              newReport:
+                  report ?? 'SPP-2611-${epoch.toString().padLeft(7, '0')}',
             );
             await d422.uploadRetainedSource(
               store,
@@ -3784,7 +3785,7 @@ void main() {
                 ReconfirmationOutcome.saved,
               );
               await expectMaintenanceMatches();
-              await upload(8);
+              await upload(8, report: 'SPP-2611-00000018');
               await enterLegacyCloudOutage();
               expect(await readMaintenance(), isNull);
               await rejectTamperedQueue((reason) async {

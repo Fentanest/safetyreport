@@ -1640,7 +1640,9 @@ final class _ReapprovalSql {
         SELECT 1 FROM legacy_outbox_handoff_items i
         JOIN legacy_outbox_handoff h ON h.origin=i.origin
         JOIN source_journal j
-          ON j.event_id = json_extract(h.value, '$.proof.journal_event_id')
+          ON CASE WHEN json_valid(h.value) THEN
+            j.event_id = json_extract(h.value, '$.proof.journal_event_id')
+          ELSE 0 END
         WHERE i.item_id=q.item_id
           AND CASE WHEN json_valid(h.value) THEN
             json_extract(h.value, '$.item_id') IS q.item_id

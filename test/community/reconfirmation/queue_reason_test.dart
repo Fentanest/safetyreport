@@ -930,6 +930,38 @@ void main() {
       await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
     });
 
+    test('a corrupt handoff JSON is rejected without an exception', () async {
+      final scope = scopeFor(_local, {
+        ...context,
+        'connection_id': _middleConnection,
+        'writer_epoch': 6,
+      });
+      await v3(scope, 'brokenHandoff', reportId: 'report-broken');
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS legacy_outbox_handoff(origin TEXT PRIMARY KEY,'
+        'value TEXT NOT NULL)',
+      );
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS legacy_outbox_handoff_items(origin TEXT PRIMARY KEY,'
+        'item_id TEXT NOT NULL,storage_scope TEXT,stage TEXT)',
+      );
+      await store.db.insert('legacy_outbox_handoff', {
+        'origin': 'origin-broken',
+        'value': '{not-json',
+      });
+      await store.db.insert('legacy_outbox_handoff_items', {
+        'origin': 'origin-broken',
+        'item_id': 'brokenHandoff',
+        'storage_scope': v3StateScope(
+          owner: _owner,
+          dataset: _dataset,
+          local: _local,
+        ),
+        'stage': 'reserved',
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
     test(
       'S20U census shape: an arbitrary historical scope with a valid link passes',
       () async {
