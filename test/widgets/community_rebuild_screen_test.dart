@@ -19,7 +19,6 @@ import '../community/fake_account.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/rebuild/community_rebuild.dart';
 import 'package:safetyreport/screens/community_rebuild_screen.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/widgets/community_server_account_card.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
@@ -312,7 +311,6 @@ void main() {
           await tester.tap(find.text('연결된 기기의 카카오 로그인'));
           await tester.pumpAndSettle();
           expect(find.byType(CommunityServerAccountCard), findsOneWidget);
-          expect(find.byType(CommunityOnboardingScreen), findsNothing);
           final card = tester.widget<CommunityServerAccountCard>(
             find.byType(CommunityServerAccountCard),
           );
@@ -362,7 +360,6 @@ void main() {
           );
           expect(find.text('카카오 로그인 화면으로 이동'), findsNothing);
           expect(find.text('다시 시도'), findsNothing);
-          expect(find.byType(CommunityOnboardingScreen), findsNothing);
           // resume원(일시정지 run 자동 이어하기)은 화면 진입 때 1회만 돌고,
           // 안내 분기에서는 더 돌지 않는다.
           expect(client.resumes, source == 'resume' ? 1 : 0);
@@ -432,7 +429,6 @@ void main() {
         );
         expect(find.byKey(const Key('rebuildRecoveryAction')), findsNothing);
         expect(find.text(rebuild.failure!.actionLabel!), findsNothing);
-        expect(find.byType(CommunityOnboardingScreen), findsNothing);
         expect(rebuild.starts, 0);
         expect(tester.takeException(), isNull);
         await tester.pumpWidget(const SizedBox());

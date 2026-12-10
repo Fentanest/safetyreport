@@ -7,6 +7,8 @@ import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
+import 'next_upload_schedule.dart'
+    show clampBlockingDue, defaultMinCooldownDelay, earliestDue;
 import 'upload_controller.dart';
 import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart'
@@ -1184,16 +1186,28 @@ class CommunityUploader {
           await auth.sessionFingerprint() != ctx['contributor_fingerprint']) {
         return null;
       }
+      final local = await store.localDatasetId();
       final state = SqlV3State.readOnly(
         store.db,
         v3StateScope(
           owner: owner,
           dataset: ctx['dataset_key'],
-          local: await store.localDatasetId(),
+          local: local,
         ),
       );
-      final now=DateTime.now().toUtc();
-      final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
+      final now = _now();
+      final journalDue = await normalJournalNextDue(
+        db: store.db,
+        scope: ShareUploadScope(
+          projectNamespace: projectNamespace(supabaseUrl),
+          ownerId: owner,
+          datasetKey: ctx['dataset_key'] as String,
+          localDatasetId: local,
+          consentGrantId: ctx['consent_grant_id'] as String,
+        ),
+        context: ctx,
+        now: now,
+      );
       final ownership = await OwnershipUploadGate.forStore(store);
       final applied = await ownership?.appliedView();
       final requestDue = await v3NextDue(state, now: now,
@@ -1202,7 +1216,12 @@ class CommunityUploader {
           'origin': supabaseUrl, 'owner': ownership.owner,
           'login': ownership.loginInstance, 'db': ownership.dbNamespace,
         });
-      return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
+      final combined = earliestDue(journalDue, requestDue);
+      return clampBlockingDue(
+        candidate: combined,
+        blockingUntil: CloudAvailability.shared?.nextAttemptAt,
+        now: now,
+      );
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
@@ -1210,16 +1229,30 @@ class CommunityUploader {
     final sealed = await readSealedScopes(store.db);
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
+    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 있으면 다음 기상 계산에서도 뺀다(과거 next_retry_at 으로 허위 즉시 기상 금지).
+    final currentLocal = await store.localDatasetId();
+    final retiredInner = <Object?>[];
+    final retiredOuter = <Object?>[];
     final rows = await store.db.rawQuery(
       "SELECT MIN(COALESCE(o.next_retry_at, '')) AS due FROM source_journal j JOIN outbox o ON o.event_id=j.event_id"
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
       '${legacyUploadStatesIn(legacyUploadLiveStates)}'
-      '${_ctxFilter.replaceAll('j.', 'j2.')}${sealedJournalExclusion(sealed, sealedInner, 'j2')} GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}${sealedJournalExclusion(sealed, sealedInner, 'j2')}'
+      '${legacyRetiredLocalSupersededExclusion('j2', retiredInner, currentLocal)} GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}$_ctxFilter'
-      '${sealedJournalExclusion(sealed, sealedOuter, 'j')}',
-      [..._ctxArgs(ctx), ...sealedInner, ..._ctxArgs(ctx), ...sealedOuter],
+      '${sealedJournalExclusion(sealed, sealedOuter, 'j')}'
+      '${legacyRetiredLocalSupersededExclusion('j', retiredOuter, currentLocal)}',
+      [
+        ..._ctxArgs(ctx),
+        ...sealedInner,
+        ...retiredInner,
+        ..._ctxArgs(ctx),
+        ...sealedOuter,
+        ...retiredOuter,
+      ],
     );
     final value = rows.isEmpty ? null : rows.first['due'] as String?;
     if (value == null) return null;
@@ -1240,6 +1273,9 @@ class CommunityUploader {
     }
 
     final store = await read(UploadStep.panelOpenStore, _openStore);
+    String? cachedLocal;
+    Future<String> localDatasetId() async =>
+        cachedLocal ??= await store.localDatasetId();
     final ctx = await read(UploadStep.panelContext, store.activeContext);
     final fingerprint = ctx?['contributor_fingerprint'];
     final v3Active = ctx != null &&
@@ -1272,7 +1308,7 @@ class CommunityUploader {
       // scope. Historical outbox rows remain evidence, never current failures.
       const panelFrom = latestUploadFrom;
       final args = <Object?>[
-        await store.localDatasetId(),
+        await localDatasetId(),
         projectNamespace(supabaseUrl),
         ctx['dataset_key'],
         fingerprint,
@@ -1363,7 +1399,7 @@ class CommunityUploader {
       final savedJson = await store.meta('v3_status:$fingerprint');
       checkCancelled();
       v3 = parseV3ActiveNumbers(savedJson: savedJson, activeCtx: ctx);
-      final local = await store.localDatasetId();
+      final local = await localDatasetId();
       final backlog = await read(
         UploadStep.panelBacklog,
         () => readNormalUploadBacklog(
@@ -1418,6 +1454,7 @@ class CommunityUploader {
                   origin: supabaseUrl,
                   authSession: authSession,
                   context: currentContext,
+                  // TOCTOU 재검증: loadForUpload 사이 local_dataset_id 회전 감지용 실시간 조회.
                   localDataset: await store.localDatasetId(),
                   dbIncarnation: await store.meta('db_incarnation'),
                 )) {
@@ -1432,7 +1469,7 @@ class CommunityUploader {
       // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
       // queue 표가 없거나(구 설치·정식 경로) scope이 다르면 0이다.
       try {
-        final localId = await store.localDatasetId();
+        final localId = await localDatasetId();
         checkCancelled();
         // 와일드카드는 접두사 1개만 쓰고, 값 부분의 LIKE 특수문자는 이스케이프한다.
         final tail = '${ctx['dataset_key']}/$localId'
@@ -1454,7 +1491,7 @@ class CommunityUploader {
     }
     var legacy = const LegacySummary();
     if (owner != null && ctx != null) {
-      final local = await store.localDatasetId();
+      final local = await localDatasetId();
       checkCancelled();
       legacy = await read(
         UploadStep.panelLegacy,
@@ -1781,7 +1818,15 @@ ORDER BY rl.source_report_id
     if (activation == V3Activation.v3 &&
         gate is BackgroundUploadGateCheck &&
         !await (gate as BackgroundUploadGateCheck).permitsV3()) {
+      final now = _now();
       state.errorCode = 'fresh_status_required';
+      state.nextAttemptAt = isoUtc(
+        clampBlockingDue(
+          candidate: now.add(defaultMinCooldownDelay),
+          blockingUntil: CloudAvailability.shared?.nextAttemptAt,
+          now: now,
+        )!,
+      );
       RuntimeDiagnostics.uploadStall(
         UploadStallPhase.v3Admission,
         code: 'fresh_status_required',
@@ -2136,6 +2181,7 @@ ORDER BY rl.source_report_id
       if (run.queue.isNotEmpty) {
         batch = run.queue.removeAt(0);
       } else {
+        final v2Ready = await _isRawV2Ready(store);
         final rows = await _frontRows(
           store,
           ctx,
@@ -2143,6 +2189,7 @@ ORDER BY rl.source_report_id
           pageRows,
           tried,
           sealed,
+          v2Ready,
         );
         if (rows.isEmpty) break;
         final single = probing || run.singleNext;
@@ -2154,6 +2201,7 @@ ORDER BY rl.source_report_id
           trigger,
           single ? 1 : maxEventsPerRequest,
           parked: parked,
+          v2Ready: v2Ready,
         );
         batch = built;
         tried.addAll(parked);
@@ -2897,17 +2945,28 @@ ORDER BY rl.source_report_id
         '$sealedOutbox',
         sealedOutboxArgs,
       );
+      // 이슈 178: 회전으로 물러난 local 의 옛 사본이 지금 local 의 같은 신고로
+      // 대체됐으면 복구에서 다시 등록하지 않고, 이미 남은 대기 행도 정리한다.
+      // journal 증적은 지우지 않는다(원인 수리 — 덮지 않고 사본만 뺀다).
+      final currentLocal = await store.localDatasetId(tx);
+      final retiredReenqueueArgs = <Object?>[];
+      final retiredReenqueue = legacyRetiredLocalSupersededExclusion(
+        'j',
+        retiredReenqueueArgs,
+        currentLocal,
+      );
       // Reissue retires the old queue entry while retaining its journal.
       // A later recovery run must not resurrect that evidence, even when the
       // current connection happens to equal the retired event's connection.
       final rows = await tx.rawQuery(
-        legacyReenqueueableQuery(sealedJ),
+        '${legacyReenqueueableQuery(sealedJ)}$retiredReenqueue',
         [
           namespace,
           context['contributor_fingerprint'],
           context['connection_id'],
           context['consent_grant_id'],
           ...sealedJArgs,
+          ...retiredReenqueueArgs,
         ],
       );
       for (final row in rows) {
@@ -2918,6 +2977,36 @@ ORDER BY rl.source_report_id
           'enqueued_trigger': trigger,
           'enqueued_at': at,
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      }
+      // 이미 대기 중인 대체된 옛 사본의 outbox 행을 정리한다(P2-A 봉인 제외).
+      // 현재 활성 context(귀속·dataset·writer epoch)의 행만 지운다. 다른 계정·
+      // 연결·dataset·epoch 의 행은 아래 context_mismatch 표시가 보존해야 하므로
+      // 여기서 먼저 지우면 안 된다.
+      final retiredOutboxArgs = <Object?>[];
+      final retiredOutbox = legacyRetiredLocalSupersededCondition(
+        'j',
+        retiredOutboxArgs,
+        currentLocal,
+      );
+      if (retiredOutbox.isNotEmpty) {
+        await tx.rawDelete(
+          'DELETE FROM outbox WHERE state IN '
+          '${legacyUploadStatesIn(legacyUploadPickStates)}'
+          ' AND event_id IN (SELECT j.event_id FROM source_journal j'
+          ' WHERE $legacyUploadScopePredicate'
+          ' AND j.dataset_key IS ? AND j.writer_epoch IS ? AND $retiredOutbox)'
+          '$sealedOutbox',
+          [
+            namespace,
+            context['contributor_fingerprint'],
+            context['connection_id'],
+            context['consent_grant_id'],
+            context['dataset_key'],
+            context['writer_epoch'],
+            ...retiredOutboxArgs,
+            ...sealedOutboxArgs,
+          ],
+        );
       }
       // 현재 context 와 다른 귀속의 대기 행은 보존·표시한다.
       // 단, sticky v3 봉인 scope의 행은 legacy가 건드리지 않는다(P2-A).
@@ -2951,6 +3040,12 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     ctx['consent_grant_id'],
   ];
 
+  Future<bool> _isRawV2Ready(CommunityStore store) async {
+    final statusText = await store.meta('ingest_status');
+    return statusText != null &&
+        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
+  }
+
   /// 신고마다 보낼 수 있는 가장 앞 revision 하나(그 행이 due 일 때만). 앞 revision 이 대기 중이면 그 신고는 건너뛴다.
   /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택에서 제외한다.
   Future<List<_Row>> _frontRows(
@@ -2960,37 +3055,48 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     int limit,
     Set<String> exclude, [
     SealedScopes sealed = const SealedScopes(),
+    bool? v2Ready,
   ]) async {
     // While the server does not accept v2, a v2 row parked for it must not hold back the newer v1 row of the
     // same report (the v2 -> v1 fallback issues that v1 event); once v2 is back the parked row is the front again.
-    final statusText = await store.meta('ingest_status');
-    final v2Ready =
-        statusText != null &&
-        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
-    final skipParked = v2Ready
+    final resolvedV2Ready = v2Ready ?? await _isRawV2Ready(store);
+    final skipParked = resolvedV2Ready
         ? ''
         : " AND COALESCE(o2.last_error_code,'')<>'v2_unavailable'";
     final sealedOuter = <Object?>[];
     final sealedInner = <Object?>[];
     final sealedOuterSql = sealedJournalExclusion(sealed, sealedOuter, 'j');
     final sealedInnerSql = sealedJournalExclusion(sealed, sealedInner, 'j2');
+    // 이슈 178: 회전으로 물러난 local 의 옛 사본은 지금 local 의 같은 신고가
+    // 있으면 후보 선택(안쪽 MIN·바깥 조인) 모두에서 뺀다. 안쪽만 빼면 같은
+    // revision 인 옛 행이 바깥 조인으로 다시 붙고, 바깥만 빼면 안쪽 MIN 이 옛
+    // revision 을 골라 지금 local 의 더 새 행을 가린다 — 둘 다 적용한다.
+    final currentLocal = await store.localDatasetId();
+    final retiredInner = <Object?>[];
+    final retiredOuter = <Object?>[];
+    final retiredInnerSql =
+        legacyRetiredLocalSupersededExclusion('j2', retiredInner, currentLocal);
+    final retiredOuterSql =
+        legacyRetiredLocalSupersededExclusion('j', retiredOuter, currentLocal);
     final rows = await store.db.rawQuery(
       'SELECT o.event_id, o.attempt_count, o.state, o.enqueued_trigger, j.source_report_id, j.source_revision, j.event_type, j.captured_at,'
       ' j.payload_sha256, j.eligible, j.writer_epoch, j.report_number FROM source_journal j JOIN outbox o ON o.event_id=j.event_id'
       ' JOIN (SELECT j2.source_report_id AS rid, MIN(j2.source_revision) AS rev FROM source_journal j2'
       ' JOIN outbox o2 ON o2.event_id=j2.event_id WHERE o2.state IN '
       '${legacyUploadStatesIn(legacyUploadLiveStates)}$skipParked'
-      '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql GROUP BY j2.source_report_id) f'
+      '${_ctxFilter.replaceAll('j.', 'j2.')}$sealedInnerSql$retiredInnerSql GROUP BY j2.source_report_id) f'
       ' ON f.rid=j.source_report_id AND f.rev=j.source_revision'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadPickStates)}'
       ' AND (o.next_retry_at IS NULL OR o.next_retry_at <= ?)'
-      '$_ctxFilter$sealedOuterSql ORDER BY j.source_revision ASC LIMIT ?',
+      '$_ctxFilter$sealedOuterSql$retiredOuterSql ORDER BY j.source_revision ASC LIMIT ?',
       [
         ..._ctxArgs(ctx),
         ...sealedInner,
+        ...retiredInner,
         now,
         ..._ctxArgs(ctx),
         ...sealedOuter,
+        ...retiredOuter,
         limit + exclude.length
       ],
     );
@@ -3009,11 +3115,16 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
   ]) async {
     final sealedArgs = <Object?>[];
     final sealedSql = sealedJournalExclusion(sealed, sealedArgs, 'j');
+    // 이슈 178: 대체된 물러난 local 행은 전송 가능 수에서도 뺀다.
+    final currentLocal = await store.localDatasetId();
+    final retiredArgs = <Object?>[];
+    final retiredSql =
+        legacyRetiredLocalSupersededExclusion('j', retiredArgs, currentLocal);
     final rows = await store.db.rawQuery(
       'SELECT COUNT(*) AS n FROM outbox o JOIN source_journal j ON j.event_id=o.event_id'
       ' WHERE o.state IN ${legacyUploadStatesIn(legacyUploadLiveStates)}$_ctxFilter'
-      '$sealedSql',
-      [..._ctxArgs(ctx), ...sealedArgs],
+      '$sealedSql$retiredSql',
+      [..._ctxArgs(ctx), ...sealedArgs, ...retiredArgs],
     );
     return (rows.first['n'] as int?) ?? 0;
   }
@@ -3078,6 +3189,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     String trigger,
     int maxEvents, {
     List<String>? parked,
+    bool? v2Ready,
   }) async {
     final base = utf8
         .encode(jsonEncode(_envelope(ctx, trigger, const [])))
@@ -3086,10 +3198,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final oversize = <_Row>[];
     var total = base;
     final reports = <String>{};
-    final statusText = await store.meta('ingest_status');
-    final v2Ready =
-        statusText != null &&
-        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
+    final resolvedV2Ready = v2Ready ?? await _isRawV2Ready(store);
     for (final row in rows) {
       if (batch.length >= maxEvents) break;
       if (reports.contains(row.reportId)) continue;
@@ -3102,7 +3211,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
       // v2 rows wait while the server does not accept v2 (status ingest.contracts lacks 2 / 503);
       // the app is back on v1 from the next status check. v1 rows (no raw) are always sendable as v1,
       // including rows queued before the switch to v2 — they are never blocked for lacking raw.
-      if (row.data['_raw_event'] != null && !v2Ready) {
+      if (row.data['_raw_event'] != null && !resolvedV2Ready) {
         await store.db.update(
           'outbox',
           {

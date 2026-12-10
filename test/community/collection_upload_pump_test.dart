@@ -361,9 +361,9 @@ void main() {
         () async => _Probe(() async {}),
         sharing: f.sharing,
         prepareSharing: () async {
-          // Busy until a permit has been handed twice: the startup attempt has
-          // none, the collection attempt has one, and only its retry proceeds.
-          return permitsHanded <= 1
+          // Startup has no permit and finishes cleanly; the first collection
+          // attempt hits a busy lease, and its retry proceeds with the permit.
+          return permitsHanded == 1
               ? const ManifestResult(ManifestStatus.busyUploadLease)
               : const ManifestResult(ManifestStatus.ok);
         },
@@ -495,8 +495,9 @@ void main() {
         controller.start(
           () async => _Probe(() async {}),
           sharing: f.sharing,
-          prepareSharing: () async =>
-              const ManifestResult(ManifestStatus.busyUploadLease),
+          prepareSharing: () async => permits.any((p) => p != null)
+              ? const ManifestResult(ManifestStatus.busyUploadLease)
+              : const ManifestResult(ManifestStatus.ok),
           buildParticipating: (permit) async {
             permits.add(permit);
             return _Probe(() async {});
@@ -573,8 +574,9 @@ void main() {
         controller.start(
           () async => _Probe(() async {}),
           sharing: f.sharing,
-          prepareSharing: () async =>
-              const ManifestResult(ManifestStatus.busyUploadLease),
+          prepareSharing: () async => permits.any((p) => p != null)
+              ? const ManifestResult(ManifestStatus.busyUploadLease)
+              : const ManifestResult(ManifestStatus.ok),
           buildParticipating: (permit) async {
             permits.add(permit);
             return _Probe(() async {});

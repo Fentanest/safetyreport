@@ -14,7 +14,6 @@ import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -88,27 +87,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MainNavigationScreen), findsOneWidget);
     expect(find.byType(CloudUnavailableScreen), findsNothing);
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     await capture('01-cloud-offline-dashboard');
     await tester.tap(find.text('신고내역').last);
     await tester.pumpAndSettle();
     expect(find.byType(MainNavigationScreen), findsOneWidget);
     await capture('02-cloud-offline-reports');
 
-    // Exercise the actual account-card retry and production PKCE URL builder.
-    await tester.pumpWidget(
-      MaterialApp(
-        home: CommunityOnboardingScreen(
-          auth: auth,
-          gate: gate,
-          accountClient: server.accountClient(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await capture('03-connected-account-retry');
-    await tester.tap(find.widgetWithText(OutlinedButton, '재시도').first);
-    await tester.pumpAndSettle();
+    // Exercise the production PKCE URL builder directly.
+    expect(await auth.startLogin(), CommunityStartOutcome.launched);
     expect(auth.launched, hasLength(1));
     final uri = auth.launched.single;
     expect(uri.host, 'proj.supabase.test');

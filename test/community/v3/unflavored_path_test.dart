@@ -34,7 +34,6 @@ void main() {
       expect(hits.map((p) => p.replaceAll('\\', '/')).toSet(), {
         'lib/community/upload/community_uploader.dart',
         'lib/community/v3/app_runtime.dart',
-        'lib/screens/community_onboarding_screen.dart',
         'lib/screens/sharing_setup_screen.dart',
       });
       final uploader = File(
@@ -45,13 +44,6 @@ void main() {
       // 업로드 lane과 nextDueAt의 분기는 활성화 판정을 통한다(직접 flavor 분기 없음).
       expect(uploader, contains('await _resolveV3Activation(ctx)'));
       expect(uploader, contains('if (await _isV3ActiveLocal(ctx))'));
-      final onboarding = File(
-        'lib/screens/community_onboarding_screen.dart',
-      ).readAsStringSync();
-      // M1b/D25: proof는 staging 분기로 가리지 않는다. 정식 fresh·reconsent 모두 생성.
-      expect(onboarding, isNot(contains('isStagingBuild')));
-      expect(onboarding, contains('consentProof'));
-      expect(onboarding, contains('isConsentProofStale'));
       final sharingSetup = File(
         'lib/screens/sharing_setup_screen.dart',
       ).readAsStringSync();

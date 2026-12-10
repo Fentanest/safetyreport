@@ -202,11 +202,6 @@ class CloudAvailability extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> ensureCooldown() async {
-    // An upper caller's generic failure is not a server wait instruction.
-    // Keep for source compatibility; callers must record an actual 429/503.
-  }
-
   Future<http.StreamedResponse> send(
     http.BaseRequest request,
     http.Client client,

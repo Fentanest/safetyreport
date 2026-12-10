@@ -1921,4 +1921,11 @@ void main() {
       await tester.pumpWidget(Container());
     },
   );
+
+  test('sharing setup falls back to the gate account client', () {
+    // 화면 조립부 회귀 방지: 공유 설정 화면이 client를 못 받으면 게이트의
+    // accountClient로 동의를 저장한다(없으면 저장할 수 없다).
+    final src = File('lib/screens/sharing_setup_screen.dart').readAsStringSync();
+    expect(src, contains('accountClient ?? gate.accountClient'));
+  });
 }

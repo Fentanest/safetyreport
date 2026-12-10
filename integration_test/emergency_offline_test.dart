@@ -18,7 +18,6 @@ import 'package:safetyreport/models/app_theme_mode.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/cloud_unavailable_screen.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
@@ -102,7 +101,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MainNavigationScreen), findsOneWidget);
     expect(find.byType(CloudUnavailableScreen), findsNothing);
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(CloudDelayBanner), findsOneWidget);
     expect(find.textContaining('후 다시 확인'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, '재시도'), findsNothing);
@@ -117,25 +115,12 @@ void main() {
     await capture('07-cloud-offline-dark');
 
     // URL-only mock launcher: no external browser or production auth traffic.
-    // Exercise the actual account-card retry and production PKCE URL builder.
-    await tester.pumpWidget(
-      MaterialApp(
-        home: CommunityOnboardingScreen(
-          auth: auth,
-          gate: gate,
-          accountClient: server.accountClient(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    await capture('03-connected-account-retry');
-    await tester.tap(find.widgetWithText(OutlinedButton, '재시도').first);
-    await tester.pumpAndSettle();
+    // Exercise the production shared-cooldown check and PKCE URL builder.
+    expect(await auth.startLogin(), CommunityStartOutcome.coolingDown);
     expect(auth.launched, isEmpty);
     debugPrint('SR_ASSERT:browser-retry-honors-shared-cooldown');
     cloudTime = cloudTime.add(const Duration(seconds: 301));
-    await tester.tap(find.widgetWithText(OutlinedButton, '재시도').first);
-    await tester.pumpAndSettle();
+    expect(await auth.startLogin(), CommunityStartOutcome.launched);
     expect(auth.launched, hasLength(1));
     final uri = auth.launched.single;
     expect(uri.host, 'proj.supabase.test');

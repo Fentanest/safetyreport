@@ -210,8 +210,11 @@ void main() {
           () async => _Probe(() async {}),
           sharing: f.sharing,
           prepareSharing: () async {
+            if (permit == null) {
+              return const ManifestResult(ManifestStatus.ok);
+            }
             attempts++;
-            // Every attempt stays contended while the collection holds the
+            // Collection attempts stay contended while the collection holds the
             // permit, so the retry timer is armed with it.
             return const ManifestResult(ManifestStatus.busyUploadLease);
           },
