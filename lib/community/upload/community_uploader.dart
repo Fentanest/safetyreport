@@ -2945,6 +2945,9 @@ ORDER BY rl.source_report_id
         }, conflictAlgorithm: ConflictAlgorithm.ignore);
       }
       // 이미 대기 중인 대체된 옛 사본의 outbox 행을 정리한다(P2-A 봉인 제외).
+      // 현재 활성 context(귀속·dataset·writer epoch)의 행만 지운다. 다른 계정·
+      // 연결·dataset·epoch 의 행은 아래 context_mismatch 표시가 보존해야 하므로
+      // 여기서 먼저 지우면 안 된다.
       final retiredOutboxArgs = <Object?>[];
       final retiredOutbox = legacyRetiredLocalSupersededCondition(
         'j',
@@ -2956,9 +2959,19 @@ ORDER BY rl.source_report_id
           'DELETE FROM outbox WHERE state IN '
           '${legacyUploadStatesIn(legacyUploadPickStates)}'
           ' AND event_id IN (SELECT j.event_id FROM source_journal j'
-          ' WHERE $retiredOutbox)'
+          ' WHERE $legacyUploadScopePredicate'
+          ' AND j.dataset_key IS ? AND j.writer_epoch IS ? AND $retiredOutbox)'
           '$sealedOutbox',
-          [...retiredOutboxArgs, ...sealedOutboxArgs],
+          [
+            namespace,
+            context['contributor_fingerprint'],
+            context['connection_id'],
+            context['consent_grant_id'],
+            context['dataset_key'],
+            context['writer_epoch'],
+            ...retiredOutboxArgs,
+            ...sealedOutboxArgs,
+          ],
         );
       }
       // 현재 context 와 다른 귀속의 대기 행은 보존·표시한다.

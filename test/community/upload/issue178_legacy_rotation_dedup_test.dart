@@ -86,6 +86,9 @@ void main() {
       String? ackStatus,
       String? blockedReason,
       String? receiptId,
+      String? fingerprint,
+      String? connectionId,
+      int? writerEpoch,
     }) => store.db.insert('source_journal', {
       'event_id': eventId,
       'project_namespace': _kNamespace,
@@ -101,9 +104,9 @@ void main() {
       'payload_json': '{"processing_status":"수용"}',
       'payload_sha256': 'a' * 64,
       'eligible': 1,
-      'contributor_fingerprint': _fingerprint,
-      'connection_id': _connection,
-      'writer_epoch': _epoch,
+      'contributor_fingerprint': fingerprint ?? _fingerprint,
+      'connection_id': connectionId ?? _connection,
+      'writer_epoch': writerEpoch ?? _epoch,
       'consent_grant_id': _grant,
       'ack_status': ackStatus,
       'receipt_id': receiptId ??
@@ -371,6 +374,75 @@ void main() {
           journal.map((r) => r['event_id']).toSet(),
           {'event_new_r1', 'event_old_pending', 'event_old_orphan'},
           reason: 'source_journal evidence must be preserved',
+        );
+      },
+    );
+
+    test(
+      'recovery does not delete another account\'s superseded retired row',
+      () async {
+        // 다른 계정(fp-other)의 옛 local 사본과 그 지금 local 대체본.
+        await seedJournal(
+          eventId: 'event_other_old',
+          local: _oldLocal,
+          reportId: 'R9',
+          revision: 5,
+          fingerprint: 'fp-other',
+        );
+        await seedOutbox('event_other_old');
+        await rotateToNewLocal();
+        await seedJournal(
+          eventId: 'event_other_new',
+          local: _newLocal,
+          reportId: 'R9',
+          revision: 5,
+          fingerprint: 'fp-other',
+          ackStatus: 'accepted',
+        );
+
+        final result = await uploader().requestCommunityUpload('recovery');
+        expect(result.result, 'no_pending');
+        expect(httpPosts, 0);
+        final row = await store.db.query(
+          'outbox',
+          where: 'event_id=?',
+          whereArgs: ['event_other_old'],
+        );
+        expect(row, hasLength(1),
+            reason: 'other account row must not be deleted');
+        expect(row.single['state'], 'blocked');
+        expect(row.single['last_error_code'], 'context_mismatch');
+      },
+    );
+
+    test(
+      'recovery keeps a same-connection retired row with another writer epoch',
+      () async {
+        await seedJournal(
+          eventId: 'event_old_epoch',
+          local: _oldLocal,
+          reportId: 'R8',
+          revision: 5,
+          writerEpoch: _epoch - 1,
+        );
+        await seedOutbox('event_old_epoch');
+        await rotateToNewLocal();
+        await seedJournal(
+          eventId: 'event_new_epoch',
+          local: _newLocal,
+          reportId: 'R8',
+          revision: 5,
+          ackStatus: 'accepted',
+        );
+
+        final result = await uploader().requestCommunityUpload('recovery');
+        expect(result.result, 'no_pending');
+        expect(httpPosts, 0);
+        final outbox = await store.db.query('outbox');
+        expect(
+          outbox.map((r) => r['event_id']),
+          contains('event_old_epoch'),
+          reason: 'other writer epoch row must not be silently deleted',
         );
       },
     );
