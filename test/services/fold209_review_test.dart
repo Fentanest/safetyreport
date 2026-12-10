@@ -227,11 +227,11 @@ void main() {
     expect(await queue(), containsAll([_old.number, _mine.number]));
   });
 
-  test('review r1: a different operation owner must not promise handover', () async {
+  test('review r1 (issue 180): a different operation owner is handed over, not dropped', () async {
     await seed(_mine);
     final entered = Completer<void>(), release = Completer<void>();
     var fetched = false;
-    StandaloneApiService.detailForTest = (id) async { fetched = true; throw const SocketException('must not be fetched'); };
+    StandaloneApiService.detailForTest = (id) async { fetched = true; throw const SocketException('must not be fetched yet'); };
     final owner = SyncOperationAdmission.run(() async {
       entered.complete(); await release.future; return true;
     }, false, openStore: () async => store);
@@ -241,12 +241,28 @@ void main() {
       final drain = StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest, prefer: {_mine.number});
       final summary = await StandaloneAutoSyncService.waitForOutcomes([_mine.number], drain);
       await drain;
-      expect(summary.handedOver, isFalse);
-      expect(summary.problem, isTrue);
-      expect(summary.message, contains('잠시 뒤 다시 눌러 주세요'));
+      // The other operation (not this drain) owns the slot: the pick is deferred to after it ends,
+      // and nothing is fetched while it runs.
+      expect(summary.handedOver, isTrue);
+      expect(summary.problem, isFalse);
+      expect(summary.message, contains('그 확인이 끝나면 고른 신고를 먼저 확인'));
       expect(fetched, isFalse);
       expect(await queue(), [_mine.number]);
-    } finally { release.complete(); await owner; }
+
+      // The handed-over pick is checked by this engine once the other operation finishes.
+      final idle = StandaloneAutoSyncService.idle;
+      StandaloneApiService.detailForTest = (id) async {
+        fetched = true;
+        final d = _detail(_mine.id, _mine.number);
+        return (result: d, envelope: {'result': d});
+      };
+      release.complete();
+      final last = await StandaloneAutoSyncService.waitForOutcomes([_mine.number], idle);
+      await idle;
+      expect(last.problem, isFalse);
+      expect(last.message, contains('신고 1건을 확인했어요'));
+      expect(fetched, isTrue);
+    } finally { if (!release.isCompleted) release.complete(); await owner; }
   });
 
 }
