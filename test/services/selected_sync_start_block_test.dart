@@ -79,6 +79,14 @@ const _redMessage =
     '이번에는 고른 신고를 확인하지 못했어요. 대기 목록에 남아 있어요. 잠시 뒤 다시 눌러 주세요.';
 const _handedOverMessage =
     '다른 확인이 진행 중이에요. 그 확인이 끝나면 고른 신고를 먼저 확인하고 결과를 알려 드릴게요.';
+const _optimizeMessage =
+    '휴대폰 자료를 정리하는 중이라 동기화를 잠시 미뤘어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
+const _otherWorkWaitingMessage =
+    '다른 확인이 진행 중이에요. 고른 신고는 대기 목록에 올려 두었고, 앱으로 돌아오면 자동으로 이어서 확인해요.';
+const _otherWorkTimedOutSameMessage =
+    '지금 확인이 길어지고 있어요. 고른 신고는 대기 목록에 올려 두었고, 그 확인이 끝나면 자동으로 이어서 확인해요.';
+const _otherWorkTimedOutOtherMessage =
+    '다른 확인이 길어지고 있어요. 고른 신고는 대기 목록에 올려 두었고, 앱으로 돌아오면 자동으로 이어서 확인해요.';
 // 이유(localAccessBlock) → (안내, WorkLog 닫힌 코드). 모두 "대기 목록에 올려 두었다"와
 // "그 이유가 풀린 뒤 앱 복귀/게이트 복구로 다시 확인한다"를 담는다.
 const _localAccessCases = <(LocalAccessBlock, String, String)>[
@@ -191,6 +199,7 @@ void main() {
     StandaloneAutoSyncService.handoverPollForTest = const Duration(
       milliseconds: 500,
     );
+    StandaloneAutoSyncService.resetHandoverForTest();
     DbOptimize.resetForTest();
     messenger.setMockMethodCallHandler(WorkLog.channel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -254,7 +263,7 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
-    expect(first.message, _handedOverMessage);
+    expect(first.message, _otherWorkWaitingMessage);
     expect(first.handedOver, isTrue);
     expect(first.problem, isFalse);
 
@@ -358,8 +367,10 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
-    expect(first.message, _handedOverMessage);
+    expect(first.message, _optimizeMessage);
+    expect(first.message, isNot(_handedOverMessage));
     expect(first.handedOver, isTrue);
+    expect(first.problem, isFalse);
 
     final idle = StandaloneAutoSyncService.idle;
     DbOptimizeState.update(state: 'idle', stage: 'idle');
@@ -392,6 +403,7 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
+    expect(first.message, _optimizeMessage);
     expect(first.handedOver, isTrue);
 
     final idle = StandaloneAutoSyncService.idle;
@@ -445,21 +457,73 @@ void main() {
       _mine.number,
     ], drain);
     await drain;
+    expect(first.message, _otherWorkWaitingMessage);
     expect(first.handedOver, isTrue);
     final idle = StandaloneAutoSyncService.idle;
     final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
       _mine.number,
     ], idle);
     await idle;
-    expect(timedOut.problem, isTrue);
-    expect(timedOut.message, contains('다른 동기화가 진행 중'));
-    // The picked report is still in the durable pending list.
+    expect(timedOut.problem, isFalse);
+    expect(timedOut.message, _otherWorkTimedOutOtherMessage);
+    expect(timedOut.message, isNot(first.message));
+    // The picked report is still in the durable pending list, and the handover state is cleared.
     expect(await queue(), [_mine.number]);
+    expect(StandaloneAutoSyncService.isRunning, isFalse);
+    expect(SyncOperationAdmission.hasOwner, isFalse);
 
     // The next automatic drain (app resume / notification) checks it without a new pick.
     await store.releaseLease('personal_sync', owner);
     await StandaloneAutoSyncService.drainIfPending(sharing: personalOnlyInTest);
     await StandaloneAutoSyncService.idle;
+    expect(await queue(), isEmpty);
+  });
+
+  test('같은 엔진 동기화가 상한을 넘겨도 끝 신호에 걸어 자동으로 이어서 확인한다', () async {
+    await seed();
+    await StandalonePendingQueueStore.append([_mine.number]);
+    answerWithDetail();
+    StandaloneAutoSyncService.handoverLimitForTest = const Duration(
+      milliseconds: 150,
+    );
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    SyncEngine.setRunningForTest(true);
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    // Same engine: the generic handover message is kept (the result can follow).
+    expect(first.message, _handedOverMessage);
+    expect(first.handedOver, isTrue);
+
+    final idle = StandaloneAutoSyncService.idle;
+    final timedOut = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(timedOut.problem, isFalse);
+    expect(timedOut.message, _otherWorkTimedOutSameMessage);
+    expect(timedOut.message, isNot(first.message));
+    expect(await queue(), [_mine.number]);
+    expect(StandaloneAutoSyncService.isRunning, isFalse);
+    expect(SyncOperationAdmission.hasOwner, isFalse);
+
+    // The long list sync ends: the run-state listener checks the picked report, no new tap.
+    SyncEngine.setRunningForTest(false);
+    final autoIdle = StandaloneAutoSyncService.idle;
+    await autoIdle;
+    final last = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], autoIdle);
+    expect(last.problem, isFalse);
+    expect(last.message, contains('신고 1건을 확인했어요'));
     expect(await queue(), isEmpty);
   });
 
