@@ -7,9 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
-import 'package:safetyreport/community/kakao_logout.dart';
 import 'package:safetyreport/community/upload_hooks.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/widgets/community_account_card.dart';
@@ -247,9 +245,9 @@ void main() {
     });
   }
 
-  testWidgets(
+  test(
     'logout clears prior manifest error and makes no new list request',
-    (tester) async {
+    () async {
       server = FakeAccountServer();
       var calls = 0;
       CommunityUploadHooks.refreshServerCompleted = () async {
@@ -257,33 +255,15 @@ void main() {
         return false;
       };
       final g = createGate();
-      await tester.runAsync(g.refreshNow);
+      await g.refreshNow();
       expect(g.manifestError, isNotNull);
       expect(calls, 1);
       final statusCalls = server.statusCalls;
-      await tester.runAsync(() async {
-        expect(
-          await KakaoLogout.run(gate: g, auth: auth, wipes: false),
-          isNull,
-        );
-        await g.refreshNow();
-      });
+      await auth.disconnect();
+      await g.refreshNow();
       expect(g.manifestError, isNull);
       expect(calls, 1);
       expect(server.statusCalls, statusCalls);
-      await tester.pumpWidget(
-        MaterialApp(
-          home: CommunityOnboardingScreen(
-            auth: auth,
-            gate: g,
-            accountClient: server.accountClient(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('꼭 필요한 설정'), findsOneWidget);
-      expect(find.textContaining('서버에 공유된 목록'), findsNothing);
-      await tester.pumpWidget(const SizedBox());
     },
   );
 

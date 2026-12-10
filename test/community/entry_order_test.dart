@@ -14,7 +14,6 @@ import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/local_owner/local_owner_identity.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
@@ -281,7 +280,6 @@ void main() {
       await tester.tap(find.text('로그인'));
       await tester.pumpAndSettle();
       expect(find.byType(PermissionScreen), findsOneWidget);
-      expect(find.byType(CommunityOnboardingScreen), findsNothing);
     },
   );
 
@@ -296,7 +294,6 @@ void main() {
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
     // 개인 접근이 막히면 공유 동의 화면이 아니라 공식 로그인·주인 확인부터 다시 한다.
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);
     expect(
       tester.widget<SetupScreen>(find.byType(SetupScreen)).accountRecovery,
@@ -317,7 +314,6 @@ void main() {
     addTearDown(gate.dispose);
     await tester.pumpWidget(_app(provider, gate));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.byType(MainNavigationScreen), findsNothing);
   });
 
@@ -425,7 +421,6 @@ void main() {
         reason: 'direct-login transition',
       );
       expect(find.byType(ClientRetirementScreen), findsOneWidget);
-      expect(find.byType(CommunityOnboardingScreen), findsNothing);
       expect(find.text('나중에 하기'), findsNothing);
       expect(find.textContaining('자료를 받아 이 앱에서'), findsNothing);
       await tester.tap(find.widgetWithText(FilledButton, '확인'));
@@ -510,7 +505,6 @@ void main() {
       await tester.pumpWidget(_app(provider, gate));
       await pumpMain(tester);
       expect(find.byType(MainNavigationScreen), findsOneWidget);
-      expect(find.byType(CommunityOnboardingScreen), findsNothing);
       expect(find.byType(CloudUnavailableScreen), findsNothing);
       expect(find.byType(PermissionScreen), findsNothing);
       expect(find.byType(SetupScreen), findsNothing);
@@ -536,7 +530,6 @@ void main() {
       gate.setEnter(false);
       await tester.pumpAndSettle();
       expect(find.text('demo detail'), findsOneWidget);
-      expect(find.byType(CommunityOnboardingScreen), findsNothing);
       await tester.pump(const Duration(seconds: 6));
       await tester.pump(const Duration(seconds: 6));
     });

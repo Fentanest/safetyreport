@@ -4,30 +4,11 @@ import 'dart:async';
 
 // ignore: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:safetyreport/community/gate/community_gate.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/app_exit.dart';
-import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/owned_control_disposal.dart'
     show OwnedControlDisposalStage;
-
-import '../community/fake_account.dart';
-
-class _Gate extends CommunityGate {
-  _Gate() : super(configStatus: () => 'ok');
-  @override
-  GateState get state => const GateState(state: 'kakao_required', canEnter: false);
-  @override
-  bool get canEnter => false;
-  @override
-  bool get clientServerCheckPending => false;
-  @override
-  Future<GateState> refreshNow({bool silent = false}) async => state;
-}
 
 void main() {
   late List<String> calls;
@@ -76,40 +57,5 @@ void main() {
     AppExit.backgroundWork = () => true;
     await AppExit.closeThenPop();
     expect(calls, ['control', 'pop']);
-  });
-
-  group('first screen (꼭 필요한 설정)', () {
-    setUp(() {
-      SharedPreferences.setMockInitialValues({});
-      setUpSecureStorage();
-    });
-    Future<void> open(WidgetTester t) async {
-      final gate = _Gate();
-      addTearDown(gate.dispose);
-      await t.pumpWidget(
-        MaterialApp(
-          home: CommunityOnboardingScreen(
-            gate: gate,
-            auth: StubAuthService()..setPhase(CommunityAccountPhase.connected),
-            accountClient: FakeAccountServer().accountClient(),
-          ),
-        ),
-      );
-      await t.pumpAndSettle();
-    }
-
-    testWidgets('Android back closes the DB before the app leaves', (t) async {
-      await open(t);
-      await t.binding.handlePopRoute();
-      await t.pumpAndSettle();
-      expect(calls, ['control', 'close', 'pop']);
-    });
-
-    testWidgets('the X (앱 종료) closes the DB before the app leaves', (t) async {
-      await open(t);
-      await t.tap(find.byIcon(Icons.close));
-      await t.pumpAndSettle();
-      expect(calls, ['control', 'close', 'pop']);
-    });
   });
 }

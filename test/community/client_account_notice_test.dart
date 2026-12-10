@@ -4,10 +4,8 @@
 // - 서버에 닿지 못함·시간 초과·5xx·형식 이상·account 키 없음·지문 빈 값/형식 틀림이면 새로 잠그지 않는다(먹통 회귀).
 // - 서버 "온보딩 필요" 거절은 지금처럼 잠금 + "서버의 커뮤니티 계정" 카드로 가는 버튼.
 // - 503 community_unconfigured 는 잠그지 않고 안내만.
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -190,64 +188,6 @@ void main() {
       addTearDown(gate.dispose);
       await gate.refreshNow();
       expect(gate.state.state, 'client_account_mismatch');
-    });
-  });
-
-  group('lock screen', () {
-    testWidgets('mismatch: message and relogin button, no consent card', (
-      tester,
-    ) async {
-      final result = await tester.runAsync(
-        () => clientGate(
-          () async => pcWith({'fingerprint': otherFp, 'display_name': '서버계정'}),
-        ),
-      );
-      final (gate, auth) = result!;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: CommunityOnboardingScreen(
-            gate: gate,
-            auth: auth,
-            accountClient: FakeAccountServer().accountClient(),
-            clientServer: (baseUrl: 'https://nas.example.test', apiKey: 'k'),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byKey(const Key('clientAccountMismatch')), findsOneWidget);
-      expect(
-        find.text('서버에 연결한 카카오 계정(서버계정)으로 다시 로그인해 주세요.'),
-        findsOneWidget,
-      );
-      expect(find.text('로그아웃 후 다시 로그인'), findsOneWidget);
-      expect(find.text('신고내용 공유 동의'), findsNothing);
-    });
-
-    testWidgets('server onboarding: button to the server account card', (
-      tester,
-    ) async {
-      final result = await tester.runAsync(
-        () => clientGate(
-          () async => CommunityGateLinkResult.parse(
-            403,
-            '{"code":"COMMUNITY_ONBOARDING_REQUIRED"}',
-          ),
-        ),
-      );
-      final (gate, auth) = result!;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: CommunityOnboardingScreen(
-            gate: gate,
-            auth: auth,
-            accountClient: FakeAccountServer().accountClient(),
-            clientServer: (baseUrl: 'https://nas.example.test', apiKey: 'k'),
-          ),
-        ),
-      );
-      await tester.pump();
-      expect(find.byKey(const Key('openServerAccountCard')), findsOneWidget);
-      expect(find.text('연결된 기기의 카카오 계정 열기'), findsOneWidget);
     });
   });
 }

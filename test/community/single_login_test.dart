@@ -9,7 +9,6 @@ import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/main.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/permission_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -257,7 +256,6 @@ void main() {
     // 첫 화면은 성공하면 다음 단계로만 나간다.
     await firstLogin(tester);
     expect(find.byType(PermissionScreen), findsOneWidget);
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
   });
 
   testWidgets('incomplete first login is rejected before the gate', (
@@ -270,7 +268,6 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '아이디'), 'user');
     await tester.tap(find.text('로그인'));
     await tester.pumpAndSettle();
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     expect(find.textContaining('모두 입력'), findsOneWidget);
   });
 
@@ -285,7 +282,6 @@ void main() {
     await tester.enterText(find.widgetWithText(TextField, '비밀번호'), 'demo');
     await tester.tap(find.text('로그인'));
     await _settle(tester);
-    expect(find.byType(CommunityOnboardingScreen), findsNothing);
     // 테스트 환경에서는 실제 데모 DB 시드가 실패할 수 있다. 그래도 데모 경로를 탔다는 증거(활성화 또는 시드 실패 안내)가 있어야 한다.
     expect(
       events.any((e) => e.endsWith('demo=true')) ||

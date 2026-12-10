@@ -1,3 +1,9 @@
+## 2026-12-11 — 공유 업로드 중복 전송·스케줄 일원화·죽은 코드 및 반복 I/O 정리(이슈 178 가·이슈 99·이슈 125)
+
+- **legacy 회전 중복 전송·rebind epoch 수리(이슈 178 가):** `community_uploader.dart`·`sendable_queue.dart`에서 로컬 데이터셋 회전으로 물러난 옛 사본이 새 `local_dataset_id` 행과 중복 전송되거나 허위 즉시 기상되지 않도록 활성 문맥 범위로 정리·제외하고, `community_gate.dart`의 rebind `writer_epoch` 반영을 보완했다(`issue178_legacy_rotation_dedup_test.dart`).
+- **다음 전송 시점 결정기 공용화(이슈 99):** `lib/community/upload/next_upload_schedule.dart`로 다음 전송·재시도 시점 계산을 일원화하고 `upload_controller.dart`, `community_uploader.dart`(V3 due·`fresh_status_required`), `community_gate.dart`(클라우드 재시도)를 공용 결정기에 연결했다(`next_upload_schedule_test.dart`).
+- **죽은 화면·빈 헬퍼 삭제 및 반복 SQLite I/O 정리(이슈 125):** 호출 0인 `lib/screens/community_onboarding_screen.dart`·`lib/community/kakao_logout.dart`와 `CloudAvailability.ensureCooldown()`을 삭제하고, 살아 있는 시험 요구 4건을 이관(`gate_state_test.dart`·`sharing_setup_screen_test.dart`·`consent_proof_runtime_test.dart`)한 뒤 전용 시험 7개 삭제·혼합 시험 9개·미진입 단언 5개를 정리했다. `CommunityUploader`의 `nextDueAt()`/`uploadStatus()` `local_dataset_id` 반복 조회(2→1회·3→1회, `includeAttestationIssue` TOCTOU 재검증 보존)와 `_runUpload` legacy 배치당 `ingest_status` 중복 조회(2→1회)를 단일화하고 `test/community/upload/issue125_io_dedup_test.dart`로 수치를 고정했다.
+
 ## 2026-12-10 — 안전신문고 계정 변경 중단 뒤 재로그인·연결 해제·공유 모드 중단 안전 재개(이슈 184)
 
 - 원인: `official_account_change.dart`의 중단 재개 경로가 (1) `phase['connected_at']`·`phase['fingerprint']` 완전 일치를 요구해 재로그인·로그아웃·206 계정 재가입(X→Y) 시 `recovery_scope`로 영구 차단했고, (2) `_verifyRecovery`가 `context` 전체 행 `mapEquals`를 요구해 재로그인(`auth_identity_transition`)·게이트 비활성화(`official_account_change_required`, `update_required`, `gate:verification_required` 등)로 `inactive_reason`만 바뀌어도 `recovery_receipt`로 차단했으며, (3) 공유 모드(`transitions.officialScope`) 중단 시 남은 자기 `auth_authority=transitioning`과 구 `<2.7.6` 레거시의 가짜 `central_released`·`refresh()` 조기 반환·`completed` 가짜 `pending` fence 기록·`not_applicable`→206 로그인 미승격 경로가 빠져 있었다.

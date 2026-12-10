@@ -1186,16 +1186,28 @@ class CommunityUploader {
           await auth.sessionFingerprint() != ctx['contributor_fingerprint']) {
         return null;
       }
+      final local = await store.localDatasetId();
       final state = SqlV3State.readOnly(
         store.db,
         v3StateScope(
           owner: owner,
           dataset: ctx['dataset_key'],
-          local: await store.localDatasetId(),
+          local: local,
         ),
       );
       final now = _now();
-      final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
+      final journalDue = await normalJournalNextDue(
+        db: store.db,
+        scope: ShareUploadScope(
+          projectNamespace: projectNamespace(supabaseUrl),
+          ownerId: owner,
+          datasetKey: ctx['dataset_key'] as String,
+          localDatasetId: local,
+          consentGrantId: ctx['consent_grant_id'] as String,
+        ),
+        context: ctx,
+        now: now,
+      );
       final ownership = await OwnershipUploadGate.forStore(store);
       final applied = await ownership?.appliedView();
       final requestDue = await v3NextDue(state, now: now,
@@ -1261,6 +1273,9 @@ class CommunityUploader {
     }
 
     final store = await read(UploadStep.panelOpenStore, _openStore);
+    String? cachedLocal;
+    Future<String> localDatasetId() async =>
+        cachedLocal ??= await store.localDatasetId();
     final ctx = await read(UploadStep.panelContext, store.activeContext);
     final fingerprint = ctx?['contributor_fingerprint'];
     final v3Active = ctx != null &&
@@ -1293,7 +1308,7 @@ class CommunityUploader {
       // scope. Historical outbox rows remain evidence, never current failures.
       const panelFrom = latestUploadFrom;
       final args = <Object?>[
-        await store.localDatasetId(),
+        await localDatasetId(),
         projectNamespace(supabaseUrl),
         ctx['dataset_key'],
         fingerprint,
@@ -1384,7 +1399,7 @@ class CommunityUploader {
       final savedJson = await store.meta('v3_status:$fingerprint');
       checkCancelled();
       v3 = parseV3ActiveNumbers(savedJson: savedJson, activeCtx: ctx);
-      final local = await store.localDatasetId();
+      final local = await localDatasetId();
       final backlog = await read(
         UploadStep.panelBacklog,
         () => readNormalUploadBacklog(
@@ -1439,6 +1454,7 @@ class CommunityUploader {
                   origin: supabaseUrl,
                   authSession: authSession,
                   context: currentContext,
+                  // TOCTOU 재검증: loadForUpload 사이 local_dataset_id 회전 감지용 실시간 조회.
                   localDataset: await store.localDatasetId(),
                   dbIncarnation: await store.meta('db_incarnation'),
                 )) {
@@ -1453,7 +1469,7 @@ class CommunityUploader {
       // v3 lane 진단(P2-C): 소진된 원문 수를 읽히는 곳으로 올린다.
       // queue 표가 없거나(구 설치·정식 경로) scope이 다르면 0이다.
       try {
-        final localId = await store.localDatasetId();
+        final localId = await localDatasetId();
         checkCancelled();
         // 와일드카드는 접두사 1개만 쓰고, 값 부분의 LIKE 특수문자는 이스케이프한다.
         final tail = '${ctx['dataset_key']}/$localId'
@@ -1475,7 +1491,7 @@ class CommunityUploader {
     }
     var legacy = const LegacySummary();
     if (owner != null && ctx != null) {
-      final local = await store.localDatasetId();
+      final local = await localDatasetId();
       checkCancelled();
       legacy = await read(
         UploadStep.panelLegacy,
@@ -2165,6 +2181,7 @@ ORDER BY rl.source_report_id
       if (run.queue.isNotEmpty) {
         batch = run.queue.removeAt(0);
       } else {
+        final v2Ready = await _isRawV2Ready(store);
         final rows = await _frontRows(
           store,
           ctx,
@@ -2172,6 +2189,7 @@ ORDER BY rl.source_report_id
           pageRows,
           tried,
           sealed,
+          v2Ready,
         );
         if (rows.isEmpty) break;
         final single = probing || run.singleNext;
@@ -2183,6 +2201,7 @@ ORDER BY rl.source_report_id
           trigger,
           single ? 1 : maxEventsPerRequest,
           parked: parked,
+          v2Ready: v2Ready,
         );
         batch = built;
         tried.addAll(parked);
@@ -3021,6 +3040,12 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     ctx['consent_grant_id'],
   ];
 
+  Future<bool> _isRawV2Ready(CommunityStore store) async {
+    final statusText = await store.meta('ingest_status');
+    return statusText != null &&
+        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
+  }
+
   /// 신고마다 보낼 수 있는 가장 앞 revision 하나(그 행이 due 일 때만). 앞 revision 이 대기 중이면 그 신고는 건너뛴다.
   /// P2-A: [sealed] dataset의 봉인 행은 legacy 선택에서 제외한다.
   Future<List<_Row>> _frontRows(
@@ -3030,14 +3055,12 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     int limit,
     Set<String> exclude, [
     SealedScopes sealed = const SealedScopes(),
+    bool? v2Ready,
   ]) async {
     // While the server does not accept v2, a v2 row parked for it must not hold back the newer v1 row of the
     // same report (the v2 -> v1 fallback issues that v1 event); once v2 is back the parked row is the front again.
-    final statusText = await store.meta('ingest_status');
-    final v2Ready =
-        statusText != null &&
-        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
-    final skipParked = v2Ready
+    final resolvedV2Ready = v2Ready ?? await _isRawV2Ready(store);
+    final skipParked = resolvedV2Ready
         ? ''
         : " AND COALESCE(o2.last_error_code,'')<>'v2_unavailable'";
     final sealedOuter = <Object?>[];
@@ -3166,6 +3189,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     String trigger,
     int maxEvents, {
     List<String>? parked,
+    bool? v2Ready,
   }) async {
     final base = utf8
         .encode(jsonEncode(_envelope(ctx, trigger, const [])))
@@ -3174,10 +3198,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
     final oversize = <_Row>[];
     var total = base;
     final reports = <String>{};
-    final statusText = await store.meta('ingest_status');
-    final v2Ready =
-        statusText != null &&
-        rawV2Ready((jsonDecode(statusText) as Map).cast<String, Object?>());
+    final resolvedV2Ready = v2Ready ?? await _isRawV2Ready(store);
     for (final row in rows) {
       if (batch.length >= maxEvents) break;
       if (reports.contains(row.reportId)) continue;
@@ -3190,7 +3211,7 @@ OR j.connection_id IS NOT ? OR j.consent_grant_id IS NOT ?)$sealedJ)
       // v2 rows wait while the server does not accept v2 (status ingest.contracts lacks 2 / 503);
       // the app is back on v1 from the next status check. v1 rows (no raw) are always sendable as v1,
       // including rows queued before the switch to v2 — they are never blocked for lacking raw.
-      if (row.data['_raw_event'] != null && !v2Ready) {
+      if (row.data['_raw_event'] != null && !resolvedV2Ready) {
         await store.db.update(
           'outbox',
           {

@@ -31,6 +31,7 @@ import 'package:safetyreport/community/upload/community_uploader.dart'
     show CommunityTokenSource;
 import 'package:safetyreport/services/file_storage.dart'
     show DatabaseStorageBusy;
+import 'package:safetyreport/services/community_auth_link_channel.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/local_database_exchange.dart';
 import 'package:safetyreport/widgets/device_sharing_status.dart';
@@ -1284,4 +1285,66 @@ void main() {
     expect(ctx?['state'], 'inactive');
     expect(ctx?['inactive_reason'], 'client_mode');
   });
+
+  test(
+    'a pass in client or demo mode does not let the real standalone DB in until its owner is checked',
+    () async {
+      var mode = 'server';
+      var owner = 'mismatch';
+      final gate = CommunityGate(
+        checkDataOwner: (_) async => owner,
+        config: testAuthConfig(),
+        auth: auth,
+        store: store,
+        accountClient: server.accountClient(),
+        configStatus: () => 'ok',
+        appMode: () => mode,
+        officialAccountId: () async => 'User@Example.com',
+      );
+      addTearDown(gate.dispose);
+      expect(
+        (await gate.refreshNow()).canEnter,
+        isTrue,
+        reason: 'Client 는 기기 DB 주인을 보지 않는다',
+      );
+      expect(gate.canEnter, isTrue);
+      mode = 'standalone';
+      expect(
+        gate.canEnter,
+        isFalse,
+        reason: '다른 모드에서 받은 통과로 들어가지 않는다(Codex 검수 P1)',
+      );
+      expect(
+        (await gate.requireFresh()).state,
+        'db_owner_mismatch',
+        reason: '새 작업 전 확인도 다시 한다',
+      );
+      mode = 'demo';
+      // 데모는 메인 UI에서 직접 허용하며 업로드용 freshness를 얻지 않는다.
+      expect((await gate.requireFresh()).state, 'demo_mode');
+      mode = 'standalone';
+      owner = 'ok';
+      gate.onAppModeChanged();
+      expect(
+        gate.isChecked,
+        isFalse,
+        reason: '다시 확인하는 동안 신고 화면을 보이지 않는다',
+      );
+      await gate.refreshNow();
+      expect(gate.canEnter, isTrue);
+    },
+  );
+
+  test(
+    'F07: OAuth callback drain works with no native handler (gate irrelevant)',
+    () async {
+      var links = 0;
+      CommunityAuthLinkChannel.start((_) async {
+        links++;
+      });
+      await CommunityAuthLinkChannel.drain();
+      await CommunityAuthLinkChannel.drainInitial();
+      expect(links, 0);
+    },
+  );
 }

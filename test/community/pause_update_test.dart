@@ -14,7 +14,6 @@ import 'package:safetyreport/community/gate/first_run_mode.dart';
 import 'package:safetyreport/community/update_requirement.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/models/app_mode.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/update_required_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/widgets/upload_pause_banner.dart';
@@ -487,43 +486,5 @@ void main() {
       expect(g.state.state, 'mode_unselected');
       expect(server.count('/status'), 0);
     });
-
-    for (final (choice, via) in [(AppMode.standalone, 'mobile_standalone'), (AppMode.server, 'mobile_client')]) {
-      testWidgets('fresh install, ${choice.name} chosen → consent via=$via', (tester) async {
-        CommunityOnboardingScreen.proofForTest = (policy) async => 'test-proof-id';
-        addTearDown(() => CommunityOnboardingScreen.proofForTest = null);
-        FirstRunMode.choice.value = choice;
-        var consented = false;
-        final server = FakeAccountServer(
-          status: () => statusJson(consentState: consented ? 'active' : 'none'),
-        )..onConsent = () => consented = true;
-        final auth = StubAuthService()..setPhase(CommunityAccountPhase.connected);
-        final g = CommunityGate(
-          checkDataOwner: ownerOk,
-          serverGate: pcGateOk,
-          config: testAuthConfig(),
-          auth: auth,
-          accountClient: server.accountClient(),
-          configStatus: () => 'ok',
-          appMode: () => FirstRunMode.gateMode(demo: false, configured: false, savedMode: AppMode.server),
-        );
-        addTearDown(g.dispose);
-        await tester.runAsync(g.refreshNow);
-        await tester.pumpWidget(MaterialApp(
-          home: CommunityOnboardingScreen(gate: g, auth: auth, accountClient: server.accountClient()),
-        ));
-        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
-        await tester.pump();
-        await tester.tap(find.text('위 내용을 모두 읽고 공유에 동의합니다.'));
-        await tester.pump();
-        await tester.runAsync(() async {
-          await tester.tap(find.text('동의하고 계속'));
-          await Future<void>.delayed(const Duration(milliseconds: 200));
-        });
-        await tester.pump();
-        final consent = server.requests.where((r) => r.url.path.endsWith('/consent')).single;
-        expect((jsonDecode(consent.body) as Map)['via'], via);
-      });
-    }
   });
 }

@@ -6,10 +6,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
-import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/upload_pause.dart';
 import 'package:safetyreport/community/update_requirement.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/update_required_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/community_server_link_service.dart';
@@ -33,11 +31,9 @@ void main() {
     'schema_invalid',
     'payload_hash_mismatch',
   ]) {
-    testWidgets(
-      'onboarding shows app Korean for $code, never the server text',
-      (tester) async {
-        final auth = StubAuthService()
-          ..setPhase(CommunityAccountPhase.connected);
+    test(
+      'account client maps $code to app Korean, never the server text',
+      () async {
         final client = MockClient(
           (_) async => http.Response(
             jsonEncode({
@@ -55,28 +51,18 @@ void main() {
           publishableKey: 'fixture',
           client: client,
         );
-        final gate = CommunityGate(
-          config: testAuthConfig(),
-          auth: auth,
-          accountClient: api,
-          configStatus: () => 'ok',
-          appMode: () => 'standalone',
-          officialAccountId: () async => null,
-          checkDataOwner: ownerOk,
-        );
-        addTearDown(gate.dispose);
-        await tester.pumpWidget(
-          MaterialApp(
-            home: CommunityOnboardingScreen(
-              gate: gate,
-              auth: auth,
-              accountClient: api,
-            ),
+        await expectLater(
+          api.policy(accessToken: 'fixture'),
+          throwsA(
+            isA<CommunityAccountError>()
+                .having((e) => e.message, 'message', serverErrorMessage(code))
+                .having(
+                  (e) => e.message,
+                  'no raw English',
+                  isNot(contains('Service is busy')),
+                ),
           ),
         );
-        await tester.pumpAndSettle();
-        expect(find.text(serverErrorMessage(code)), findsOneWidget);
-        expect(find.textContaining('Service is busy'), findsNothing);
       },
     );
   }

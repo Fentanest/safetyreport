@@ -13,13 +13,11 @@ import 'package:safetyreport/models/app_mode.dart';
 import 'package:safetyreport/providers/notification_history_provider.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/dashboard_screen.dart';
-import 'package:safetyreport/screens/community_onboarding_screen.dart';
 import 'package:safetyreport/screens/setup_screen.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/community_store.dart';
-import 'package:safetyreport/community/kakao_logout.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 
 import '../community/fake_account.dart';
@@ -61,27 +59,15 @@ void main() {
     previousAuth = CommunityAuthService.instance;
     previousKakaoId = LocalDbService.currentKakaoId;
     LocalDbService.currentKakaoId = () async => '10002';
-    // T 로그아웃 뒤 O 공유 세션이 있어도 빈 개인 DB는 주인 확인을 기다린다.
-    final t = StubAuthService()..kakaoId = '10002';
-    t.setPhase(CommunityAccountPhase.connected);
+    // 개인 DB 자료를 지운 뒤 O 공유 세션이 있어도 빈 개인 DB는 주인 확인을 기다린다.
     await LocalDbService.adoptOwnerIfEmpty('10002');
     await (await LocalDbService.db).insert('reports', {
       'ID': 'd131-synthetic',
       'category': 'traffic',
     });
-    expect(await KakaoLogout.wipesData(gate: null, auth: t), isTrue);
-    expect(
-      await KakaoLogout.run(
-        gate: null,
-        auth: t,
-        wipes: true,
-        // 명시 주입: 로그아웃 중 지우기 흐름의 community 열기를 시험 루트로 고정.
-        wipe: (r) => LocalDbService.wipeReportData(
-          r,
-          scopeRoot: '${dir.path}/scope',
-        ),
-      ),
-      isNull,
+    await LocalDbService.wipeReportData(
+      'kakao_logout',
+      scopeRoot: '${dir.path}/scope',
     );
     expect(await LocalDbService.dbOwner(), isNull);
     expect(await (await LocalDbService.db).query('reports'), isEmpty);
@@ -371,36 +357,4 @@ void main() {
       },
     );
   }
-
-  testWidgets(
-    'onboarding consent card shows Korean for the English sign-in error',
-    (tester) async {
-      final stubAuth = StubAuthService()
-        ..setPhase(CommunityAccountPhase.connected);
-      final api = CommunityAccountClient(
-        supabaseUrl: testAuthConfig().supabaseUrl,
-        publishableKey: testAuthConfig().publishableKey,
-        client: MockClient(
-          (_) async => _json({
-            'error': {
-              'code': 'auth_required',
-              'message': 'A valid community sign-in is required.',
-            },
-          }, 401),
-        ),
-      );
-      await tester.pumpWidget(
-        MaterialApp(
-          home: CommunityOnboardingScreen(
-            gate: gate,
-            auth: stubAuth,
-            accountClient: api,
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-      expect(find.text('카카오 로그인이 필요해요. 다시 로그인해 주세요.'), findsOneWidget);
-      expect(find.textContaining('A valid community sign-in'), findsNothing);
-    },
-  );
 }
