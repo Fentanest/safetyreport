@@ -14,6 +14,7 @@ import '../auth/shared_scope_assessment.dart'
 import '../reconfirmation/reconfirmation_record.dart';
 import '../reconfirmation/post_bind_reapproval.dart';
 import '../campaign/control/legacy_adoption_intake.dart';
+import '../upload/next_upload_schedule.dart' show computeCloudRetryDelay;
 import '../upload/upload_controller.dart';
 import '../v3/normal_backlog.dart' show readNormalUploadBacklog;
 import '../reconfirmation/reconfirmation_execution.dart';
@@ -2327,17 +2328,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
     }
     _assertCurrent(generation, mode);
     _retryTimer?.cancel();
-    final remaining =
-        nextCloudAttempt?.difference(DateTime.now()) ??
-        const Duration(minutes: 5);
-    _retryTimer = Timer(
-      remaining.isNegative ? const Duration(seconds: 1) : remaining,
-      () {
-        if (!_disposed && generation == _authGen && mode == appMode) {
-          unawaited(refreshNow(silent: true));
-        }
-      },
+    final delay = computeCloudRetryDelay(
+      now: DateTime.now(),
+      nextCloudAttempt: nextCloudAttempt,
     );
+    _retryTimer = Timer(delay, () {
+      if (!_disposed && generation == _authGen && mode == appMode) {
+        unawaited(refreshNow(silent: true));
+      }
+    });
   }
 
   Future<bool> readOfficialAccountNeedsReset(String username) async {

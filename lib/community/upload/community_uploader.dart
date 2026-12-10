@@ -7,6 +7,8 @@ import '../auth/auth_commit_fence.dart'
     show AuthExecutionContext, AuthFenceWait, AuthFreshSharingRequired;
 import '../diagnostics/runtime_diagnostics.dart';
 import 'share_upload_service.dart';
+import 'next_upload_schedule.dart'
+    show clampBlockingDue, defaultMinCooldownDelay, earliestDue;
 import 'upload_controller.dart';
 import '../sharing/sharing_status.dart';
 import '../../services/sync_operation_admission.dart'
@@ -1192,7 +1194,7 @@ class CommunityUploader {
           local: await store.localDatasetId(),
         ),
       );
-      final now=DateTime.now().toUtc();
+      final now = _now();
       final journalDue=await normalJournalNextDue(db:store.db,scope:ShareUploadScope(projectNamespace:projectNamespace(supabaseUrl),ownerId:owner,datasetKey:ctx['dataset_key'] as String,localDatasetId:await store.localDatasetId(),consentGrantId:ctx['consent_grant_id'] as String),context:ctx,now:now);
       final ownership = await OwnershipUploadGate.forStore(store);
       final applied = await ownership?.appliedView();
@@ -1202,7 +1204,12 @@ class CommunityUploader {
           'origin': supabaseUrl, 'owner': ownership.owner,
           'login': ownership.loginInstance, 'db': ownership.dbNamespace,
         });
-      return journalDue==null ? requestDue : requestDue==null || journalDue.isBefore(requestDue) ? journalDue : requestDue;
+      final combined = earliestDue(journalDue, requestDue);
+      return clampBlockingDue(
+        candidate: combined,
+        blockingUntil: CloudAvailability.shared?.nextAttemptAt,
+        now: now,
+      );
     }
     final (control, waitUntil, _) = await _controlGate(store, _scopes(ctx));
     if (control == 'cooldown') return waitUntil;
@@ -1795,7 +1802,15 @@ ORDER BY rl.source_report_id
     if (activation == V3Activation.v3 &&
         gate is BackgroundUploadGateCheck &&
         !await (gate as BackgroundUploadGateCheck).permitsV3()) {
+      final now = _now();
       state.errorCode = 'fresh_status_required';
+      state.nextAttemptAt = isoUtc(
+        clampBlockingDue(
+          candidate: now.add(defaultMinCooldownDelay),
+          blockingUntil: CloudAvailability.shared?.nextAttemptAt,
+          now: now,
+        )!,
+      );
       RuntimeDiagnostics.uploadStall(
         UploadStallPhase.v3Admission,
         code: 'fresh_status_required',

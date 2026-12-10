@@ -6,21 +6,28 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
+import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/manifest_result.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/community_uploader.dart';
 import 'package:safetyreport/community/upload/next_upload_schedule.dart';
 import 'package:safetyreport/community/upload/upload_controller.dart';
+import 'package:safetyreport/community/v3/normal_observation.dart'
+    show normalContributor;
 import 'package:safetyreport/models/app_mode.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/native_work_scheduler.dart';
 import 'package:safetyreport/services/sync_operation_admission.dart';
 
+import '../fake_account.dart';
 import '../sharing_fixture.dart';
 import '../v3/normal_source_fixture.dart';
 
@@ -82,6 +89,33 @@ class _OkTokens implements CommunityTokenSource {
   @override
   Future<CommunityTokenResult> getAccessTokenResult({String? rejected}) async =>
       const CommunityTokenResult(CommunityTokenStatus.ok, 'tok');
+}
+
+class _V3Auth extends StubAuthService {
+  @override
+  Future<String?> sessionFingerprint() async =>
+      normalContributor(NormalSourceFixture.owner);
+
+  @override
+  Future<String?> sessionUserId() async => NormalSourceFixture.owner;
+}
+
+class _FreshStatusRequiredBgGate
+    implements CommunityGateCheck, BackgroundUploadGateCheck {
+  @override
+  Future<bool> requireFresh() async => true;
+
+  @override
+  String? get blockedState => null;
+
+  @override
+  void invalidate(String reason) {}
+
+  @override
+  Future<bool> allowStatusFailure() async => false;
+
+  @override
+  Future<bool> permitsV3() async => false;
 }
 
 void main() {
@@ -1163,6 +1197,189 @@ void main() {
         throwsUnsupportedError,
       );
       expect(channelCalls, isEmpty);
+    });
+  });
+
+  group('Phase 2 uploader & gate wiring', () {
+    test('CommunityUploader.nextDueAt V3 path respects 30m CloudAvailability cooldown over earlier journalDue', () async {
+      final fixture = NormalSourceFixture();
+      await fixture.open();
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = _V3Auth();
+      CommunityUploader.stagingBranchForTest = true;
+      addTearDown(() async {
+        CommunityUploader.stagingBranchForTest = null;
+        CommunityAuthService.instance = previousAuth;
+        CloudAvailability.shared = null;
+        await fixture.close();
+      });
+
+      await fixture.seed(1);
+      await fixture.observe(1, 'due immediately');
+
+      final uploader = CommunityUploader(
+        sharing: AllowedSharing(),
+        gate: _AllowGate(),
+        tokens: _OkTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'k',
+        clientVersion: '2.7.24',
+        openStore: () async => fixture.store,
+        now: () => base,
+        random: Random(1),
+      );
+
+      // Without cloud cooldown, pending V3 journal row is due immediately (<= base).
+      final unclamped = await uploader.nextDueAt();
+      expect(unclamped, isNotNull);
+      expect(unclamped!.isAfter(base), isFalse);
+
+      // With a 30m CloudAvailability cooldown, V3 nextDueAt must not return an earlier wake.
+      final cloud = CloudAvailability(
+        fixture.store,
+        'https://example.supabase.co',
+        now: () => base,
+      );
+      final cloud30m = base.add(const Duration(minutes: 30));
+      cloud.nextAttemptAt = cloud30m;
+      CloudAvailability.shared = cloud;
+
+      final clamped = await uploader.nextDueAt();
+      expect(
+        clamped,
+        cloud30m,
+        reason: 'V3 nextDueAt must clamp earlier journalDue/requestDue to CloudAvailability.nextAttemptAt',
+      );
+    });
+
+    test('CommunityUploader fresh_status_required returns explicit nextAttemptAt and CommunityUploadController schedules the same instant', () async {
+      final fixture = NormalSourceFixture();
+      await fixture.open();
+      final previousAuth = CommunityAuthService.instance;
+      CommunityAuthService.instance = _V3Auth();
+      CommunityUploader.stagingBranchForTest = true;
+      addTearDown(() async {
+        CommunityUploader.stagingBranchForTest = null;
+        CommunityAuthService.instance = previousAuth;
+        CloudAvailability.shared = null;
+        await fixture.close();
+      });
+
+      await fixture.store.releaseLease('upload', 'synthetic-lease');
+
+      CommunityUploader buildUploader() => CommunityUploader(
+        sharing: AllowedSharing(),
+        gate: _FreshStatusRequiredBgGate(),
+        tokens: _OkTokens(),
+        appMode: () async => AppMode.standalone,
+        supabaseUrl: 'https://example.supabase.co',
+        publishableKey: 'k',
+        clientVersion: '2.7.24',
+        openStore: () async => fixture.store,
+        now: () => base,
+        random: Random(1),
+      );
+
+      final direct = await buildUploader().requestCommunityUpload('recovery');
+      final expectedDue = base.add(defaultMinCooldownDelay);
+      expect(direct.result, 'cooldown');
+      expect(direct.errorCode, 'fresh_status_required');
+      expect(
+        direct.nextAttemptAt,
+        isoUtc(expectedDue),
+        reason: 'fresh_status_required must emit an explicit non-null nextAttemptAt',
+      );
+
+      // Controller schedules the exact same instant from the real uploader result.
+      final timers = <_ManualTimer>[];
+      final controller = CommunityUploadController(
+        now: () => base,
+        makeTimer: (delay, callback) {
+          final timer = _ManualTimer(delay, callback);
+          timers.add(timer);
+          return timer;
+        },
+      );
+      addTearDown(controller.stop);
+
+      controller.start(
+        () async => buildUploader(),
+        sharing: AllowedSharing(),
+      );
+      await controller.idle();
+
+      expect(controller.scheduledAt, expectedDue);
+      expect(controller.nextSchedule?.reason, NextUploadWaitReason.cooldown);
+      expect(timers.single.delay, defaultMinCooldownDelay);
+    });
+
+    test('CommunityGate cloud unavailable retry timer matches computeCloudRetryDelay', () async {
+      setUpSecureStorage();
+      SharedPreferences.setMockInitialValues({});
+      final dir = await Directory.systemTemp.createTemp('gate-cloud-retry-');
+      final path = '${dir.path}/community.db';
+      final store = await CommunityStore.open(
+        scopeRoot: '$path.scope',
+        path: path,
+        factory: databaseFactoryFfiNoIsolate,
+      );
+      final cfg = testAuthConfig();
+      final cloud = CloudAvailability(store, cfg.supabaseUrl);
+      CloudAvailability.shared = cloud;
+
+      final timerDelays = <Duration>[];
+      final gate = CommunityGate(
+        checkDataOwner: ownerOk,
+        config: cfg,
+        auth: StubAuthService()..setPhase(CommunityAccountPhase.connected),
+        store: store,
+        httpClient: MockClient(
+          (_) async => http.Response(
+            '{"error":{"code":"temporarily_unavailable","retryable":true}}',
+            503,
+            headers: {'retry-after': '1800'},
+          ),
+        ),
+        configStatus: () => 'ok',
+        appMode: () => 'standalone',
+        officialAccountId: () async => 'official',
+      );
+      addTearDown(() async {
+        gate.dispose();
+        CloudAvailability.shared = null;
+        await store.db.close();
+        await CommunityStore.closeForTest(path);
+        await dir.delete(recursive: true);
+      });
+
+      await runZoned(
+        () => gate.refreshNow(),
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            if (duration >= const Duration(seconds: 1)) {
+              timerDelays.add(duration);
+            }
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+
+      expect(gate.state.state, 'cloud_unavailable');
+      final attempt = gate.nextCloudAttempt;
+      expect(attempt, isNotNull);
+      final expected = computeCloudRetryDelay(
+        now: DateTime.now(),
+        nextCloudAttempt: attempt,
+      );
+      expect(timerDelays, isNotEmpty);
+      final actual = timerDelays.last;
+      expect(
+        (actual - expected).abs(),
+        lessThanOrEqualTo(const Duration(seconds: 2)),
+        reason: 'CommunityGate retry timer must match shared computeCloudRetryDelay',
+      );
+      expect(actual, greaterThanOrEqualTo(const Duration(minutes: 29)));
     });
   });
 }
