@@ -14,15 +14,22 @@ import 'package:flutter_test/flutter_test.dart';
 // ignore: depend_on_referenced_packages
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:safetyreport/community/capture/capture_retry_store.dart';
+import 'package:safetyreport/community/capture/community_capture.dart'
+    show mobileParserVersion;
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/lease_liveness.dart';
+import 'package:safetyreport/community/sharing/sharing_assembly.dart';
+import 'package:safetyreport/community/upload_hooks.dart';
+import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/db_optimize.dart';
 import 'package:safetyreport/services/db_optimize_state.dart';
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart'
     show PhotoBackfillResult;
+import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/standalone_api_service.dart';
+import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:safetyreport/services/standalone_auto_sync_service.dart';
 import 'package:safetyreport/services/standalone_pending_queue_store.dart';
 import 'package:safetyreport/services/sync_engine.dart';
@@ -48,6 +55,23 @@ class _NoNetwork extends HttpOverrides {
   @override
   HttpClient createHttpClient(SecurityContext? context) =>
       throw StateError('Network forbidden by fixture');
+}
+
+class _PersonalOnlySharingService extends SharingStatusService {
+  @override
+  Future<bool> mayQueryServer() async => false;
+
+  @override
+  Future<SharingStatus> check() async => const SharingStatus(
+    mayQueryServer: false,
+    server: SharingServerDecision.unknown,
+  );
+
+  @override
+  Future<LocalCaptureOrigin> readLocalCaptureOrigin({
+    String? currentOwnerId,
+    String? currentLocalDatasetId,
+  }) async => const LocalCaptureOrigin.none();
 }
 
 Map<String, dynamic> _detail(
@@ -128,6 +152,8 @@ const _genericStartFailureMessage =
     '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.';
 const _optimizeTimedOutMessage =
     '휴대폰 자료 정리가 오래 걸리고 있어요. 고른 신고는 대기 목록에 올려 두었고, 정리가 끝나면 자동으로 이어서 확인해요.';
+const _dbClosedMessage =
+    '휴대폰 자료를 백업·복원하거나 정리하는 중이라 잠시 미뤘어요. 고른 신고는 대기 목록에 올려 두었고, 작업이 끝난 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -758,6 +784,113 @@ void main() {
           .map((call) => jsonEncode(call.arguments)),
       everyElement(isNot(contains('synthetic start failure'))),
     );
+  });
+
+  test('기다림 중 DB 닫힘(백업·복원)으로 종료되면 멈춤이 아니라 백업·복원 안내와 deferred를 남기고, 해제 뒤 앱 복귀(checkAutoSyncOnResume)로 자동 확인한다', () async {
+    await seed();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(AppPrefsKeys.appMode, 'standalone');
+    await prefs.setString(AppPrefsKeys.standaloneUsername, 'user1');
+    await prefs.setString('official_session_epoch', 'e1');
+    await const FlutterSecureStorage().write(
+      key: 'official_session_v1',
+      value: const OfficialSession(
+        token: 't',
+        username: 'user1',
+        epoch: 'e1',
+        cookies: {'JSESSIONID': 'j'},
+      ).encode(),
+    );
+    await DbOptimize.writeMeta({
+      'target': mobileParserVersion,
+      'cursor': '',
+      'done': true,
+    });
+    SharingScope.resetForTest();
+    SharingScope.install(_PersonalOnlySharingService());
+    ReportProvider.scheduleLoginCheckHook = () async {};
+    CommunityUploadHooks.cancelBackgroundJobs = () async {};
+    final provider = ReportProvider();
+    addTearDown(() {
+      ReportProvider.scheduleLoginCheckHook = null;
+      CommunityUploadHooks.cancelBackgroundJobs = null;
+      SharingScope.resetForTest();
+      StandaloneAuthService.stopKeepAlive();
+      provider.dispose();
+    });
+    await provider.init();
+    await provider.onGatePassed();
+
+    await StandalonePendingQueueStore.append([_mine.number]);
+    var detailFetched = 0;
+    StandaloneApiService.detailForTest = (id) async {
+      detailFetched++;
+      final d = _detail(_mine.id, _mine.number);
+      return (result: d, envelope: {'result': d});
+    };
+    StandaloneAutoSyncService.handoverPollForTest = const Duration(
+      milliseconds: 20,
+    );
+    SyncEngine.setRunningForTest(true);
+
+    // Keep closeDb() parked with closeRequested == true while _waitForSlot polls.
+    final bgEntered = Completer<void>();
+    final bgRelease = Completer<void>();
+    final bgWork = LocalDbService.runBackgroundWork(() async {
+      bgEntered.complete();
+      await bgRelease.future;
+    });
+    await bgEntered.future;
+    addTearDown(() {
+      if (!bgRelease.isCompleted) bgRelease.complete();
+    });
+
+    final drain = StandaloneAutoSyncService.drainIfPending(
+      sharing: personalOnlyInTest,
+      prefer: {_mine.number},
+    );
+    final first = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], drain);
+    await drain;
+    expect(first.message, _handedOverMessage);
+    expect(first.handedOver, isTrue);
+
+    final idle = StandaloneAutoSyncService.idle;
+    final closing = LocalDbService.closeDb();
+    expect(LocalDbService.closeRequested, isTrue);
+
+    final afterCloseReq = await StandaloneAutoSyncService.waitForOutcomes([
+      _mine.number,
+    ], idle);
+    await idle;
+    expect(afterCloseReq.message, _dbClosedMessage);
+    expect(afterCloseReq.message, isNot(contains('동기화를 멈춰서')));
+    expect(afterCloseReq.problem, isFalse);
+    expect(afterCloseReq.handedOver, isFalse);
+    expect(finishedResults(), ['deferred']);
+    expect(await queue(), [_mine.number]);
+    expect(detailFetched, 0);
+
+    // Finish DB close and release the running sync; foreground resume
+    // (ReportProvider.checkAutoSyncOnResume -> _drainAndRefresh -> drainIfPending)
+    // automatically drains the retained pending queue and saves the updated report.
+    bgRelease.complete();
+    await bgWork;
+    await closing;
+    expect(LocalDbService.closeRequested, isFalse);
+    SyncEngine.setRunningForTest(false);
+
+    await provider.checkAutoSyncOnResume();
+    await StandaloneAutoSyncService.idle;
+    expect(detailFetched, 1);
+    expect(await queue(), isEmpty);
+    final savedRows = await (await LocalDbService.db).query(
+      'reports',
+      where: 'ID = ?',
+      whereArgs: [_mine.id],
+    );
+    expect(savedRows.single['처리상태'], '수용');
   });
 
   test('수리를 빼면 이 갈래들이 다시 결과 없는 빨간 안내로 끝난다', () {

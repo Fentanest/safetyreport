@@ -1,4 +1,5 @@
 // capture 트랜잭션·event 결정·server_completed·삭제·reshare 테스트 (네트워크 없음).
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -796,6 +797,79 @@ void main() {
       expect(await CaptureRetryStore.captureRetryIds(file), equals({'R2'}));
       await dir.delete(recursive: true);
     });
+
+    test(
+      'readRetrySnapshot + resolveAbsentFromList records outcome and preserves concurrent add',
+      () async {
+        final dir = await Directory.systemTemp.createTemp('sr_t6_retry_n1_');
+        addTearDown(() async {
+          if (await dir.exists()) await dir.delete(recursive: true);
+        });
+        final file = File('${dir.path}/community_capture_retry.json');
+        await CaptureRetryStore.addIntent(file, 'MISSING-1', 'capture_pending');
+        await CaptureRetryStore.addIntent(file, 'KEEP-2', 'capture_pending');
+
+        // Take a snapshot before a concurrent add arrives for the same report.
+        final snapshot = await CaptureRetryStore.readRetrySnapshot(file);
+        expect(snapshot.keys.toSet(), equals({'MISSING-1', 'KEEP-2'}));
+        expect(snapshot['MISSING-1'], hasLength(1));
+        final oldEventId = snapshot['MISSING-1']!.single;
+
+        // Concurrent add after snapshot must NOT be retired by resolveAbsentFromList.
+        await CaptureRetryStore.addIntent(
+          file,
+          'MISSING-1',
+          'rating_confirmed_refetch',
+        );
+
+        final resolvedAt = DateTime.utc(2026, 12, 10, 12, 0, 0);
+        await CaptureRetryStore.resolveAbsentFromList(
+          file,
+          'MISSING-1',
+          observed: snapshot['MISSING-1']!,
+          now: resolvedAt,
+        );
+
+        final eventsDir = Directory('${file.path}.events-v1');
+        // The old add from the snapshot was retired.
+        expect(await File('${eventsDir.path}/$oldEventId.json').exists(), isFalse);
+
+        // An ACK receipt with outcome: absent_from_official_list is recorded on disk.
+        final records = [
+          for (final entry in eventsDir.listSync().whereType<File>())
+            if (entry.path.endsWith('.json'))
+              jsonDecode(await entry.readAsString()) as Map<String, dynamic>,
+        ];
+        final acks = records
+            .where(
+              (r) =>
+                  r['kind'] == 'ack' && r['source_report_id'] == 'MISSING-1',
+            )
+            .toList();
+        expect(acks, hasLength(1));
+        expect(acks.single['outcome'], equals('absent_from_official_list'));
+        expect(acks.single['resolved_at'], equals('2026-12-10T12:00:00.000Z'));
+        expect(acks.single['observed'], equals([oldEventId]));
+
+        // The concurrent new add for MISSING-1 and KEEP-2 remain pending.
+        final after = await CaptureRetryStore.readRetrySnapshot(file);
+        expect(after.keys.toSet(), equals({'MISSING-1', 'KEEP-2'}));
+        expect(after['MISSING-1'], hasLength(1));
+        expect(after['MISSING-1']!.single, isNot(oldEventId));
+
+        // Resolving the remaining add retires it too while keeping the store valid.
+        await CaptureRetryStore.resolveAbsentFromList(
+          file,
+          'MISSING-1',
+          observed: after['MISSING-1']!,
+          now: resolvedAt,
+        );
+        expect(
+          await CaptureRetryStore.captureRetryIds(file),
+          equals({'KEEP-2'}),
+        );
+      },
+    );
 
     for (final fault in ['repeated-cursor', 'duplicate-key', 'lost-scope']) {
       test(

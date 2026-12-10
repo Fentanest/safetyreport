@@ -275,6 +275,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   /// 다음 틱이 같은 DB를 동시에 읽지 않는다(잠금 경고·경합 누적 방지).
   bool _pollingProgress = false;
   int _flowId = 0;
+
+  /// 같은 엔진의 다른 동기화가 개인 입장을 쥐고 있어 공유 시작이 밀린 상태.
+  /// 빨간 실패가 아니라 대기 안내를 보이고, 그 동기화가 끝나면 스스로 다시 시작한다.
+  bool _waitingForSync = false;
+  VoidCallback? _waitOwnerListener;
+  VoidCallback? _waitRunListener;
+  _ShareStartWait? _pendingStartWait;
+  bool _retryingStartWait = false;
   CommunityCandidate? _checkedCandidate;
   bool _isLoginScreenMounted() => mounted;
   late final _loginScreen = _isLoginScreenMounted;
@@ -526,6 +534,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   @override
   void dispose() {
     _progressTimer?.cancel();
+    _cancelSyncWait();
     _restartGate?.removeListener(_onRestartStartupChanged);
     _auth.state.removeListener(_onAuthChanged);
     unawaited(_auth.cancelSharingRecovery(_loginScreen));
@@ -534,6 +543,14 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
   }
 
   void _onAuthChanged() {
+    if (_waitingForSync &&
+        (_pendingStartWait?.accountKey != _restartAccountKey() ||
+            _auth.state.value.phase == CommunityAccountPhase.reauthRequired ||
+            _auth.state.value.phase == CommunityAccountPhase.disconnected)) {
+      _cancelSyncWait();
+      _flowId++;
+      if (mounted) setState(() => _waitingForSync = false);
+    }
     if (_restartReadAccount != null &&
         _restartReadAccount != _restartAccountKey()) {
       _restartGeneration++;
@@ -558,7 +575,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         _ownerReauthRequired = true;
       });
     }
-    if (_entryStarted || _busy || _starting) return;
+    if (_entryStarted || _busy || _starting || _waitingForSync) return;
     if (phase == CommunityAccountPhase.connected ||
         phase == CommunityAccountPhase.reauthRequired) {
       unawaited(_startLogin(interactive: false));
@@ -715,6 +732,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       setState(() => _error = '계정을 여러 번 확인했어요. 잠시 뒤 다시 확인해 주세요.');
       return;
     }
+    _cancelSyncWait();
     final flow = ++_flowId;
     _entryStarted = true;
     final reauthenticate = interactive && _ownerReauthRequired;
@@ -722,6 +740,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     _bindingAttemptMarker = null;
     setState(() {
       _busy = true;
+      _waitingForSync = false;
       _error = null;
       _bindingConflict = null;
       _ownerChange = null;
@@ -917,11 +936,13 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       setState(() => _error = '계정을 여러 번 확인했어요. 잠시 뒤 다시 확인해 주세요.');
       return;
     }
+    _cancelSyncWait();
     final flow = ++_flowId;
     final marker = _bindingAttemptMarker;
     bool current() => mounted && flow == _flowId && identical(_bindingAttemptMarker, marker);
     setState(() {
       _busy = true;
+      _waitingForSync = false;
       _error = null;
       _retryRecoveryLogin = true;
       _retryLoginMethod = false;
@@ -1090,7 +1111,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       const SizedBox(height: 12),
       FilledButton(
         key: const Key('sharingRecoveryConfirm'),
-        onPressed: _busy || _starting ? null : _saveConsentAndStart,
+        onPressed: _busy || _starting || _waitingForSync ? null : _saveConsentAndStart,
         child: Text(_starting ? '시작하는 중...' : '확인'),
       ),
     ],
@@ -1239,15 +1260,170 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
     return taken;
   }
 
+  /// 시작 작업을 실제로 만들고 진행 화면으로 넘긴다. 실패는 호출자의 catch가
+  /// 처리한다(대기 재시도와 첫 시작이 같은 규칙을 쓰도록 한 곳에 둔다).
+  Future<void> _beginShareJob(_ShareStartWait wait) async {
+    final starter = widget.starter ?? SharingStarter.starter;
+    if (starter == null) {
+      // 전송 작업이 아직 붙지 않았다. 진행 화면을 보이지 않고 오류로 둔다.
+      // 가짜 "시작됨"·"공유하고 있어요."를 보이지 않는다.
+      if (mounted && wait.flow == _flowId) {
+        setState(() {
+          _error = '공유 시작을 준비하고 있어요. 다음 업데이트에서 이어서 할 수 있어요. 동의는 저장됐어요.';
+        });
+      }
+      return;
+    }
+    if (wait.markSelected) await SharingScope.service?.markSharingSelected();
+    final started = await starter(wait.scope, reason: wait.reason);
+    if (!mounted || wait.flow != _flowId) return;
+    if (started == null) {
+      // 전송이 시작되지 않았는데 진행 화면을 보이지 않는다(가짜 성공 금지).
+      // recovery의 failed와 같은 판정이다.
+      _showStartFailure(wait.flow, 'share_start_job', 'share_job_not_started');
+      return;
+    }
+    if (wait.confirmedStart != null) {
+      await wait.confirmedStart!.forget(wait.startStore!);
+    }
+    if (wait.existingConsent) {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted || wait.flow != _flowId) return;
+      await prefs.setString(SharingRecovery.grantKey, wait.grantId!);
+    }
+    if (!mounted || wait.flow != _flowId) return;
+    setState(() {
+      _scope = wait.scope;
+      _progress = started;
+    });
+    _startProgressPoll();
+  }
+
+  /// 같은 엔진의 동기화가 끝날 때까지 기다렸다가 시작을 다시 시도한다.
+  void _waitForSyncThenStart(_ShareStartWait wait) {
+    _cancelSyncWait();
+    _pendingStartWait = wait;
+    void check() => unawaited(_onSyncWaitTick(wait.flow));
+    _waitOwnerListener = check;
+    _waitRunListener = check;
+    SyncOperationAdmission.ownerChanges.addListener(check);
+    SyncEngine.runStateChanges.addListener(check);
+    if (mounted) {
+      setState(() {
+        _waitingForSync = true;
+        _error = null;
+      });
+    }
+    // 등록 직후 이미 풀린 경합 창도 바로 처리한다.
+    check();
+  }
+
+  Future<void> _onSyncWaitTick(int flow) async {
+    if (!mounted || flow != _flowId || _pendingStartWait == null) {
+      _cancelSyncWait();
+      if (mounted && _waitingForSync) {
+        setState(() => _waitingForSync = false);
+      }
+      return;
+    }
+    if (SyncOperationAdmission.hasOwner || SyncEngine.isRunning) return;
+    if (_retryingStartWait) return;
+    final wait = _pendingStartWait!;
+    _retryingStartWait = true;
+    var rearm = false;
+    try {
+      // 듣기만 먼저 풀고, 재시도 중에도 같은 계정 대조용 _pendingStartWait는 유지한다.
+      _detachSyncWaitListeners();
+      rearm = await _retryShareStart(wait);
+    } finally {
+      _retryingStartWait = false;
+      if (!rearm && identical(_pendingStartWait, wait)) {
+        _pendingStartWait = null;
+      }
+    }
+    if (rearm && mounted && flow == _flowId) {
+      _waitForSyncThenStart(wait);
+    }
+  }
+
+  Future<bool> _retryShareStart(_ShareStartWait wait) async {
+    try {
+      if (!await _bindingCurrent()) {
+        if (!mounted || wait.flow != _flowId) return false;
+        throw const AuthFenceWait('sharing_scope_changed');
+      }
+      if (!mounted || wait.flow != _flowId) return false;
+      await _beginShareJob(wait);
+      if (mounted && wait.flow == _flowId) {
+        setState(() => _waitingForSync = false);
+      }
+      return false;
+    } on CommunityAccountError catch (error) {
+      if (!mounted || wait.flow != _flowId) return false;
+      setState(() => _waitingForSync = false);
+      _showStartFailure(
+        wait.flow,
+        'share_start_job',
+        error.code,
+        message: error.message.isEmpty ? _startFailed : error.message,
+        error: error,
+      );
+      return false;
+    } catch (error) {
+      if (!mounted || wait.flow != _flowId) return false;
+      final code = switch (error) {
+        AuthFenceWait(:final code) || V3Failure(:final code) => code,
+        _ => null,
+      };
+      if (code == 'sharing_job_admission_busy' &&
+          (SyncOperationAdmission.hasOwner || SyncEngine.isRunning)) {
+        return true;
+      }
+      setState(() => _waitingForSync = false);
+      final gate = _gate;
+      final gateCode = code == 'sharing_not_allowed'
+          ? _shareGateFailureCode(gate)
+          : null;
+      _showStartFailure(
+        wait.flow,
+        'share_start_job',
+        gateCode ?? code,
+        message: serverErrorMessage(gateCode, fallback: _startFailed),
+        error: error,
+      );
+      return false;
+    }
+  }
+
+  /// 대기 듣기만 해제한다(_pendingStartWait는 재시도 중 계정 대조를 위해 유지).
+  void _detachSyncWaitListeners() {
+    final owner = _waitOwnerListener;
+    final run = _waitRunListener;
+    if (owner != null) SyncOperationAdmission.ownerChanges.removeListener(owner);
+    if (run != null) SyncEngine.runStateChanges.removeListener(run);
+    _waitOwnerListener = null;
+    _waitRunListener = null;
+  }
+
+  /// 대기 듣기와 보류 중인 대기 정보를 모두 해제한다. 대기 표시는 부르는 쪽이 상황에 맞게 지운다.
+  void _cancelSyncWait() {
+    _detachSyncWaitListeners();
+    _pendingStartWait = null;
+  }
+
   /// 최종 동의: 기기 확인 → 동의 저장 → 서버 확인 → 공유 시작.
   Future<void> _saveConsentAndStart() async {
     final gate = _gate;
     final client = widget.accountClient ?? gate.accountClient;
     final existing = _existingConsent;
-    if (_busy || _starting || (existing == null && !_consentChecked)) return;
+    if (_busy || _starting || _waitingForSync || (existing == null && !_consentChecked)) {
+      return;
+    }
+    _cancelSyncWait();
     final flow = ++_flowId;
     setState(() {
       _starting = true;
+      _waitingForSync = false;
       _error = null;
     });
     final candidate = _checkedCandidate;
@@ -1310,6 +1486,9 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
       }
     }
     var stage = 'share_start_session';
+    ShareUploadScope? jobScope;
+    String? jobGrantId;
+    final jobMarkSelected = candidate == null;
     CommunityAccountStatus? verifiedConsent;
     try {
       if (!await _bindingCurrent()) throw const AuthFenceWait('sharing_scope_changed');
@@ -1584,43 +1763,23 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         return;
       }
       stage = 'share_start_job';
-      final starter = widget.starter ?? SharingStarter.starter;
-      if (starter == null) {
-        // 전송 작업이 아직 붙지 않았다. 진행 화면을 보이지 않고 오류로 둔다.
-        // 가짜 "시작됨"·"공유하고 있어요."를 보이지 않는다.
-        if (mounted && flow == _flowId) {
-          setState(() {
-            _error = '공유 시작을 준비하고 있어요. 다음 업데이트에서 이어서 할 수 있어요. 동의는 저장됐어요.';
-          });
-        }
-        return;
-      }
-      if (candidate == null) await SharingScope.service?.markSharingSelected();
-      final started = await starter(
-        scope,
-        reason: existing == null
-            ? ShareUploadStartReason.consentGranted
-            : ShareUploadStartReason.existingConsentRecoveryConfirmed,
+      jobScope = scope;
+      jobGrantId = grantId;
+      await _beginShareJob(
+        _ShareStartWait(
+          flow: flow,
+          accountKey: _restartAccountKey(),
+          scope: scope,
+          reason: existing == null
+              ? ShareUploadStartReason.consentGranted
+              : ShareUploadStartReason.existingConsentRecoveryConfirmed,
+          markSelected: jobMarkSelected,
+          confirmedStart: confirmedStart,
+          startStore: startStore,
+          grantId: grantId,
+          existingConsent: existing != null,
+        ),
       );
-      if (!mounted || flow != _flowId) return;
-      if (started == null) {
-        // 전송이 시작되지 않았는데 진행 화면을 보이지 않는다(가짜 성공 금지).
-        // recovery의 failed와 같은 판정이다.
-        _showStartFailure(flow, stage, 'share_job_not_started');
-        return;
-      }
-      if (confirmedStart != null) await confirmedStart!.forget(startStore!);
-      if (existing != null) {
-        final prefs = await SharedPreferences.getInstance();
-        if (!mounted || flow != _flowId) return;
-        await prefs.setString(SharingRecovery.grantKey, grantId);
-      }
-      if (!mounted || flow != _flowId) return;
-      setState(() {
-        _scope = scope;
-        _progress = started;
-      });
-      _startProgressPoll();
     } on CommunityAccountError catch (error) {
       if (stage == 'share_start_gate' && _registrationConflict(gate)) {
         try {
@@ -1640,15 +1799,38 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         error: error,
       );
     } catch (error) {
+      final code = switch (error) {
+        AuthFenceWait(:final code) || V3Failure(:final code) => code,
+        _ => null,
+      };
+      // 같은 엔진의 다른 동기화가 개인 입장을 쥐고 있으면, 시작은 그 동기화에
+      // 밀린 것뿐이다. 빨간 실패가 아니라 대기 안내를 보이고 끝나면 다시 시작한다.
+      if (stage == 'share_start_job' &&
+          code == 'sharing_job_admission_busy' &&
+          jobScope != null &&
+          (SyncOperationAdmission.hasOwner || SyncEngine.isRunning)) {
+        _waitForSyncThenStart(
+          _ShareStartWait(
+            flow: flow,
+            accountKey: _restartAccountKey(),
+            scope: jobScope,
+            reason: existing == null
+                ? ShareUploadStartReason.consentGranted
+                : ShareUploadStartReason.existingConsentRecoveryConfirmed,
+            markSelected: jobMarkSelected,
+            confirmedStart: confirmedStart,
+            startStore: startStore,
+            grantId: jobGrantId,
+            existingConsent: existing != null,
+          ),
+        );
+        return;
+      }
       final syncBlocked = stage == 'share_start_session' &&
           candidate != null &&
           error is AuthTransitionRequired &&
           error.blockedByLocalAdmission &&
           _syncOwnsAdmission;
-      final code = switch (error) {
-        AuthFenceWait(:final code) || V3Failure(:final code) => code,
-        _ => null,
-      };
       final gateCode =
           stage == 'share_start_job' && code == 'sharing_not_allowed'
           ? _shareGateFailureCode(gate)
@@ -1882,6 +2064,18 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
                   ),
                 ),
               ],
+              if (_waitingForSync) ...[
+                const SizedBox(height: 16),
+                Text(
+                  '동기화가 끝나면 이어서 공유를 시작해요.',
+                  key: const Key('sharingSetupSyncWait'),
+                  style: TextStyle(
+                    color: Theme.of(context).colorScheme.primary,
+                    fontSize: 13,
+                    height: 1.5,
+                  ),
+                ),
+              ],
               if (_ownerReauthRequired) ...[
                 const SizedBox(height: 16),
                 const Text('로그인한 지 오래되었거나 연결이 끊겼어요. 이 휴대폰에 연결된 카카오 계정으로 다시 로그인해 주세요.'),
@@ -2035,7 +2229,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         CheckboxListTile(
           value: _consentChecked,
-          onChanged: _busy || _starting
+          onChanged: _busy || _starting || _waitingForSync
               ? null
               : (v) => setState(() => _consentChecked = v ?? false),
           title: const Text(
@@ -2048,7 +2242,7 @@ class _SharingSetupScreenState extends State<SharingSetupScreen> {
         const SizedBox(height: 12),
         FilledButton(
           key: const Key('sharingSetupConsent'),
-          onPressed: (_consentChecked && !_busy && !_starting && _policy != null)
+          onPressed: (_consentChecked && !_busy && !_starting && !_waitingForSync && _policy != null)
               ? _saveConsentAndStart
               : null,
           child: Text(_starting ? '공유를 시작하는 중...' : '최종 동의하고 공유 시작'),
@@ -2262,3 +2456,28 @@ List<String> sharingProgressCountLines(ShareUploadProgress progress) => [
   if (progress.cannotSendReports > 0)
     '확인 필요 ${progress.cannotSendReports}건',
 ];
+
+/// 대기 뒤 다시 시작할 때 필요한 값. 동기화가 끝나면 이 값 그대로 시작을 재시도한다.
+class _ShareStartWait {
+  const _ShareStartWait({
+    required this.flow,
+    required this.accountKey,
+    required this.scope,
+    required this.reason,
+    required this.markSelected,
+    required this.confirmedStart,
+    required this.startStore,
+    required this.grantId,
+    required this.existingConsent,
+  });
+
+  final int flow;
+  final Object accountKey;
+  final ShareUploadScope scope;
+  final ShareUploadStartReason reason;
+  final bool markSelected;
+  final FirstShareConfirmation? confirmedStart;
+  final CommunityStore? startStore;
+  final String? grantId;
+  final bool existingConsent;
+}

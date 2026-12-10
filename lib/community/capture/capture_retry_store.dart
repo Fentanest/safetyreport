@@ -86,22 +86,38 @@ class CaptureRetryStore {
 
   /// Immutable add/ACK records avoid read-modify-write across isolates and
   /// processes. Linux advisory file locks alone do not serialize isolates.
-  static Future<Set<String>> captureRetryIds(File file) async {
+  ///
+  /// Returns unacknowledged intent keys (`event_id` or `legacy:<sha256>`) per
+  /// `source_report_id` observed in this snapshot.
+  static Future<Map<String, List<String>>> readRetrySnapshot(File file) async {
     final legacy = await _legacy(file);
     final records = await _records(file);
     final acknowledged = <String>{
       for (final r in records.where((r) => r['kind'] == 'ack'))
         ...(r['observed'] as List).cast<String>(),
     };
+    final snapshot = <String, Set<String>>{};
+    for (final row in legacy) {
+      final key = _legacyKey(row);
+      if (!acknowledged.contains(key)) {
+        (snapshot[row['source_report_id'] as String] ??= <String>{}).add(key);
+      }
+    }
+    for (final row in records.where((r) => r['kind'] == 'add')) {
+      final id = row['event_id'] as String;
+      if (!acknowledged.contains(id)) {
+        (snapshot[row['source_report_id'] as String] ??= <String>{}).add(id);
+      }
+    }
     return {
-      for (final row in legacy)
-        if (!acknowledged.contains(_legacyKey(row)))
-          row['source_report_id'] as String,
-      for (final row in records.where((r) => r['kind'] == 'add'))
-        if (!acknowledged.contains(row['event_id']))
-          row['source_report_id'] as String,
+      for (final entry in snapshot.entries) entry.key: entry.value.toList(),
     };
   }
+
+  /// Immutable add/ACK records avoid read-modify-write across isolates and
+  /// processes. Linux advisory file locks alone do not serialize isolates.
+  static Future<Set<String>> captureRetryIds(File file) async =>
+      (await readRetrySnapshot(file)).keys.toSet();
 
   static Future<void> addIntent(
     File file,
@@ -146,6 +162,45 @@ class CaptureRetryStore {
     }
   }
 
+  /// Records that a retry snapshot's report ID was absent from a complete
+  /// official list traversal and retires only the [observed] intent keys from
+  /// that snapshot, preserving any concurrent `add` written afterwards.
+  static Future<void> resolveAbsentFromList(
+    File file,
+    String sourceReportId, {
+    required List<String> observed,
+    DateTime? now,
+  }) async {
+    if (sourceReportId.isEmpty) {
+      throw const FormatException('empty capture source ID');
+    }
+    if (observed.isEmpty) return;
+    final uniqueObserved = observed.toSet().toList();
+    final legacy = await _legacy(file);
+    final records = await _records(file);
+    final owners = <String, String>{
+      for (final row in records.where((r) => r['kind'] == 'add'))
+        row['event_id'] as String: row['source_report_id'] as String,
+      for (final row in legacy)
+        _legacyKey(row): row['source_report_id'] as String,
+    };
+    for (final id in uniqueObserved) {
+      if (!(RegExp(r'^[a-f0-9-]{36}$').hasMatch(id) ||
+              RegExp(r'^legacy:[a-f0-9]{64}$').hasMatch(id)) ||
+          (owners.containsKey(id) && owners[id] != sourceReportId)) {
+        throw const FormatException('capture ACK source mismatch');
+      }
+    }
+    final ack = await _append(file, {
+      'kind': 'ack',
+      'source_report_id': sourceReportId,
+      'outcome': 'absent_from_official_list',
+      'resolved_at': isoUtc(now ?? DateTime.now()),
+      'observed': uniqueObserved,
+    });
+    await _retireAcknowledged(file, [ack]);
+  }
+
   static Future<void> _retireAcknowledged(
     File file,
     List<Map<String, Object?>> records,
@@ -171,8 +226,10 @@ class CaptureRetryStore {
         }
       }
       // A crash before this point leaves an ACK, so unfinished retirement can
-      // resume. Legacy receipts remain while their immutable input is retained.
-      if (!observed.any((id) => id.startsWith('legacy:'))) {
+      // resume. Legacy receipts remain while their immutable input is retained,
+      // and ACKs with an explicit resolution outcome remain as diagnostic evidence.
+      if (ack['outcome'] == null &&
+          !observed.any((id) => id.startsWith('legacy:'))) {
         final receipt = File('${_events(file).path}/${ack['event_id']}.json');
         try {
           await PrivateFiles.remove(receipt);

@@ -1908,7 +1908,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#6bb8cf86edf4",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#50194e7137e5",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1918,7 +1918,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#6bb8cf86edf4",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#50194e7137e5",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1928,7 +1928,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#6bb8cf86edf4",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#50194e7137e5",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1938,7 +1938,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#cbc8df0a67d0",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#39ae2cdca794",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1948,7 +1948,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#22522f3cb511",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#96987632c3d9",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1958,7 +1958,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#22522f3cb511",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#96987632c3d9",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1968,7 +1968,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#22522f3cb511",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#96987632c3d9",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1978,7 +1978,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#39fa1dedcf73",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#ad9f138a4009",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1988,7 +1988,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#39fa1dedcf73",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#ad9f138a4009",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1998,7 +1998,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#39fa1dedcf73",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#ad9f138a4009",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -2008,7 +2008,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#39fa1dedcf73",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#ad9f138a4009",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -2266,7 +2266,7 @@
     "test": "iOS official refresh failure during owner capture preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#a0ed2c426478",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#catch#0#6e1654185e7b",
     "disposition": "reviewed_owner",
     "reason": "변경 검토와 커밋에 쓰이는 공식 세션을 갱신하다 실패하면 공식 iOS 안내를 표시하고 변경을 멈춘다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",
@@ -2274,7 +2274,7 @@
     "test": "iOS official refresh failure during owner review preserves its notice and owner"
   },
   {
-    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#a0ed2c426478",
+    "id": "lib/screens/sharing_setup_screen.dart#_SharingSetupScreenState._startOwnerRecovery#finally#0#6e1654185e7b",
     "disposition": "reviewed_owner",
     "reason": "성공과 실패 모두 공유 복구 후보를 정리하고 현재 화면 잠금을 해제한다. 공식 iOS 안내는 catch에서 소유한다.",
     "owner": "_SharingSetupScreenState._startOwnerRecovery",
@@ -2322,7 +2322,7 @@
     "test": "D422 S20 waits for a competing creation hold then reaches Ready and uploads"
   },
   {
-    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#0#c48923ab9a6c",
+    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#0#92774e414e68",
     "disposition": "reviewed_owner",
     "reason": "후속 접근 재승인에서 401·403은 계정 안내로, 서비스 장애는 확인 대기로 올린다. 기존 세션과 연결은 그대로 둔다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",
@@ -2330,7 +2330,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#1#c48923ab9a6c",
+    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#1#92774e414e68",
     "disposition": "reviewed_owner",
     "reason": "실제 재인증과 지정 연결 상태 확인 실패는 안내로 되돌리고, 세션이나 거절 개정이 달라졌으면 기존 공유는 계속 차단한다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",

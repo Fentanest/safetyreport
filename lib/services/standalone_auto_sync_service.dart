@@ -232,7 +232,7 @@ class SingleSyncSummary {
 }
 
 /// 드레인이 시작하지 못한 이유. 사용자가 고른 동기화를 이어서 넘길지, 실제 이유를 보일지 가른다.
-enum _DrainBlock { none, optimize, otherWork, localAccess, failure }
+enum _DrainBlock { none, optimize, otherWork, dbClosed, localAccess, failure }
 
 /// 개인 접근이 막힌 이유. 화면 문구와 WorkLog 코드를 가른다.
 /// 값은 `CommunityGate.personalStatus`(개인 접근 판정)와 필수 업데이트·필수 안내에서 온다.
@@ -272,11 +272,11 @@ class _DrainAttempt {
   /// [block]이 localAccess 일 때 막힌 이유. 모르면 null(일반 문구).
   final LocalAccessBlock? localAccess;
 
-  /// 빨간 실패로 보일지. null이면 block으로 정한다(optimize만 정보 안내).
+  /// 빨간 실패로 보일지. null이면 block으로 정한다(optimize·dbClosed는 정보 안내).
   final bool? problem;
 }
 
-enum _WaitResult { free, stopped, timedOut }
+enum _WaitResult { free, stopped, dbClosed, timedOut }
 
 /// 시작하지 못한 이유를 사용자에게 보일 때 쓰는 문장. 승인 전에는 이 상수만 고치면 된다.
 class _StartBlockText {
@@ -317,6 +317,9 @@ class _StartBlockText {
   // 다른 엔진 임대가 5분을 넘겼을 때. 이 프로세스에 끝 신호가 없어 앱 복귀/알림 drain 이 이어 간다.
   static const otherWorkTimedOutOther =
       '다른 확인이 길어지고 있어요. 고른 신고는 대기 목록에 올려 두었고, 앱으로 돌아오면 자동으로 이어서 확인해요.';
+  // 기다리는 도중 백업·복원 등으로 DB 연결을 닫아야 해서 이번 확인을 미뤘을 때.
+  static const dbClosed =
+      '휴대폰 자료를 백업·복원하거나 정리하는 중이라 잠시 미뤘어요. 고른 신고는 대기 목록에 올려 두었고, 작업이 끝난 뒤 앱으로 돌아오면 자동으로 이어서 확인해요.';
 }
 
 /// Standalone 모드 자동 동기화 드레인.
@@ -686,6 +689,7 @@ class StandaloneAutoSyncService {
     return switch (attempt.block) {
       _DrainBlock.optimize => _StartBlockText.optimize,
       _DrainBlock.otherWork => SyncOperationAdmission.busyMessage(null),
+      _DrainBlock.dbClosed => _StartBlockText.dbClosed,
       _DrainBlock.localAccess => _localAccessMessage(attempt.localAccess),
       _DrainBlock.failure => attempt.error == null
           ? _genericStartFailureMessage
@@ -712,7 +716,10 @@ class StandaloneAutoSyncService {
   static void _blockRequests(_DrainAttempt attempt) {
     final message = _startBlockMessage(attempt);
     SyncEngine.emitLog(message);
-    final problem = attempt.problem ?? attempt.block != _DrainBlock.optimize;
+    final problem =
+        attempt.problem ??
+        (attempt.block != _DrainBlock.optimize &&
+            attempt.block != _DrainBlock.dbClosed);
     for (final n in _requested.toList()) {
       _record(n, SingleSyncOutcome.blocked(message, startProblem: problem));
     }
@@ -752,6 +759,12 @@ class StandaloneAutoSyncService {
           } else {
             stoppedWithoutRun = true;
           }
+        } else if (wait == _WaitResult.dbClosed) {
+          attempt = const _DrainAttempt.blocked(
+            _DrainBlock.dbClosed,
+            notice: _StartBlockText.dbClosed,
+            problem: false,
+          );
         } else if (wait == _WaitResult.timedOut) {
           final sameEngineNow =
               SyncEngine.isRunning || SyncOperationAdmission.hasOwner;
@@ -931,7 +944,7 @@ class StandaloneAutoSyncService {
             SyncOperationAdmission.ownerChanges,
           ]);
     while (DateTime.now().isBefore(deadline)) {
-      if (LocalDbService.closeRequested) return _WaitResult.stopped;
+      if (LocalDbService.closeRequested) return _WaitResult.dbClosed;
       if (SyncEngine.sharingStartupBlock != null) {
         // 시작할 수 없는 상태로 바뀌었다 — 이유는 호출부가 그 블록의 문구로 알린다.
         return _WaitResult.stopped;
@@ -997,6 +1010,7 @@ class StandaloneAutoSyncService {
     switch (attempt.block) {
       case _DrainBlock.optimize:
       case _DrainBlock.otherWork:
+      case _DrainBlock.dbClosed:
       case _DrainBlock.none:
         return WorkResult.deferred;
       case _DrainBlock.localAccess:

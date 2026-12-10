@@ -986,7 +986,7 @@ class SyncEngine {
     // 이 실행이 개인 목록 전체에 대해 「끝까지 읽음」 표시를 관리하는가.
     // 연도 한정(알림) 읽기와 다시 불러오기는 자기 상태를 따로 쓴다.
     final touchesFullListState = listYears == null && !isRebuild;
-    final fullListWasComplete = touchesFullListState
+    final fullListWasComplete = !isRebuild
         ? await _isFullListCompleted()
         : false;
     if (touchesFullListState && fullListWasComplete) {
@@ -1081,10 +1081,13 @@ class SyncEngine {
       var listPageErrors = 0;
       // 재캡처 의도는 목록을 읽기 전에 한 번 읽어, 아직 목록에서 만나지 못한 의도가 있으면
       // 멈추지 않는 데 쓴다. 상세 선택도 같은 스냅숏을 쓴다.
-      final retryIds = await CaptureRetryStore.captureRetryIds(
+      final retrySnapshot = await CaptureRetryStore.readRetrySnapshot(
         community.retryFile,
       );
-      final remainingRetryIds = Set<String>.of(retryIds);
+      final retryIds = retrySnapshot.keys.toSet();
+      final remainingRetryIds = listYears == null
+          ? Set<String>.of(retryIds)
+          : await _retryIdsForListYears(retryIds, listYears);
       final foundTargets = <String>{};
       // 기본(체크 안 함)은 처리 중인 신고가 더 없으면 여기서 멈춘다. 전체 재동기화·다시 불러오기·
       // 사용자가 「끝난 신고까지 모두 확인」을 고른 경우는 지금처럼 끝까지 읽는다.
@@ -1312,6 +1315,15 @@ class SyncEngine {
       _log('상세 내용을 받을 신고: $todoCount건');
       if (todoCount > 30) {
         _log('안전신문고 요청 제한 때문에 상세 내용은 천천히 받아요. 중간에 멈춰도 다음 동기화 때 이어서 받아요.');
+      }
+      if (!touchesFullListState &&
+          !isRebuild &&
+          todoCount > 0 &&
+          fullListWasComplete) {
+        // 연도 한정 읽기가 상세를 일부만 저장한 채 강제 종료되면 다음 기본 동기화가
+        // 위쪽 완료 페이지만 보고 일찍 멈출 수 있다. 상세 받기 직전 먼저 지우고(write-ahead),
+        // 빠짐없이 마쳤을 때만 끝에서 다시 표시한다.
+        await _clearFullListCompleted();
       }
 
       int done = 0;
@@ -1562,13 +1574,42 @@ class SyncEngine {
           done == todoCount;
       final fullTraversal =
           !reachedFinishedPages && inventory.listComplete && listPageErrors == 0;
+      if (listYears == null &&
+          fullTraversal &&
+          !_stopping &&
+          remainingRetryIds.isNotEmpty) {
+        final missingRetryIds = remainingRetryIds.toList();
+        for (final id in missingRetryIds) {
+          final observed = retrySnapshot[id];
+          if (observed != null && observed.isNotEmpty) {
+            await CaptureRetryStore.resolveAbsentFromList(
+              community.retryFile,
+              id,
+              observed: observed,
+            );
+            RuntimeDiagnostics.emit(
+              RuntimeDiagEvent.channel,
+              RuntimeDiagStage.result,
+              phase: 'capture_retry_resolution',
+              code: 'absent_from_official_list',
+            );
+          }
+        }
+      }
       if (touchesFullListState) {
         if (noMissed && (fullTraversal || reachedFinishedPages)) {
           await _markFullListCompleted();
         }
-      } else if (!isRebuild && !noMissed) {
-        // 연도 한정(알림) 읽기가 받지 못한 것을 남겼으면 다음 기본 동기화가 끝까지 읽는다.
-        await _clearFullListCompleted();
+      } else if (!isRebuild) {
+        if (fullListWasComplete &&
+            noMissed &&
+            listPageErrors == 0 &&
+            (inventory.listComplete || reachedFinishedPages)) {
+          await _markFullListCompleted();
+        } else {
+          // 연도 한정(알림) 읽기가 받지 못한 것을 남겼으면 다음 기본 동기화가 끝까지 읽는다.
+          await _clearFullListCompleted();
+        }
       }
 
       // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다(M-20).
@@ -2005,6 +2046,45 @@ class SyncEngine {
       return null;
     }
     return '${match.group(1)}-${match.group(2)}-${match.group(3)}';
+  }
+
+  /// 연도 한정([listYears]) 목록 읽기에서 멈춤을 보류할 재캡처 대기 ID만 남긴다.
+  /// 로컬 DB의 `신고일` 연도가 명확히 [listYears] 밖인 ID만 제외하고,
+  /// 로컬 DB에 없거나 신고일을 읽을 수 없는 ID는 보수적으로 유지한다.
+  static Future<Set<String>> _retryIdsForListYears(
+    Set<String> retryIds,
+    Set<int> listYears,
+  ) async {
+    if (retryIds.isEmpty) return <String>{};
+    final db = await LocalDbService.db;
+    final idList = retryIds.toList();
+    final reportDates = <String, Object?>{};
+    const chunk = 400;
+    for (var start = 0; start < idList.length; start += chunk) {
+      final end = start + chunk > idList.length ? idList.length : start + chunk;
+      final part = idList.sublist(start, end);
+      final rows = await db.rawQuery(
+        'SELECT ID, 신고일 FROM reports '
+        'WHERE ID IN (${List.filled(part.length, '?').join(',')})',
+        part,
+      );
+      for (final row in rows) {
+        reportDates[row['ID'].toString()] = row['신고일'];
+      }
+    }
+    final filtered = <String>{};
+    for (final id in retryIds) {
+      final normalized = _normalizeReportDate(reportDates[id]);
+      if (normalized == null) {
+        filtered.add(id);
+        continue;
+      }
+      final year = int.tryParse(normalized.substring(0, 4));
+      if (year == null || listYears.contains(year)) {
+        filtered.add(id);
+      }
+    }
+    return filtered;
   }
 
   /// 폰에 처리 중(종결여부 != 'Y')으로 남은 신고 가운데 가장 오래된 신고일.

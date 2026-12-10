@@ -150,6 +150,8 @@ class D422HostFixture {
   bool statusWithoutConnection = false;
   Future<http.Response> Function(http.Request)? connectionRegistration;
   Future<http.Response> Function(http.Request)? accountChangeRoute;
+  Future<http.Response> Function(http.Request)? ownershipStatusRoute;
+  DateTime Function()? serverClock;
   bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
@@ -191,6 +193,10 @@ class D422HostFixture {
     if (path == '/functions/v1/community-account/connections' &&
         connectionRegistration != null) {
       return connectionRegistration!(request);
+    }
+    if (path == '/functions/v1/community-ingest-v3/ownership-status' &&
+        ownershipStatusRoute != null) {
+      return ownershipStatusRoute!(request);
     }
     expect(path, '/functions/v1/community-account/status');
     expect(request.method, 'POST');
@@ -254,7 +260,7 @@ class D422HostFixture {
           'eligibility_revision': '0',
           'consent_epoch': 1,
         },
-        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'server_time': (serverClock ?? DateTime.now)().toUtc().toIso8601String(),
         if (statusNotice != null) ...{
           'client_notice': statusNotice,
           'client_requirement': {
