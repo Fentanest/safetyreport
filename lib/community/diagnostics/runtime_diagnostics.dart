@@ -1924,6 +1924,10 @@ class RuntimeDiagnostics {
         value('trigger', callerTag['trigger'] as String, _triggers);
         count('run', callerTag['run'] as int);
       }
+      const channelCaptureCodes = {
+        'capture_retry_resolution',
+        'absent_from_official_list',
+      };
       value('code', code, switch (event) {
         RuntimeDiagEvent.reconfirmation => _reconfirmationCodes,
         RuntimeDiagEvent.uploadStall ||
@@ -1932,6 +1936,9 @@ class RuntimeDiagnostics {
           isIosApp
               ? {..._authStartupCodes, 'native_Unsupported'}
               : _authStartupCodes,
+        RuntimeDiagEvent.channel => isIosApp
+            ? {..._codes, ...channelCaptureCodes, 'native_Unsupported'}
+            : {..._codes, ...channelCaptureCodes},
         _ => isIosApp ? {..._codes, 'native_Unsupported'} : _codes,
       });
       value('target', target, _codes);
@@ -1940,6 +1947,7 @@ class RuntimeDiagnostics {
         RuntimeDiagEvent.reconfirmation => _reconfirmationPhases,
         RuntimeDiagEvent.uploadStall => _stallPhases,
         RuntimeDiagEvent.uploadStep => _uploadStepPhases,
+        RuntimeDiagEvent.channel => {..._codes, ...channelCaptureCodes},
         _ => _codes,
       });
       value('unit', unit, _units);

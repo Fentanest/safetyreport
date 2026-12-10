@@ -13,6 +13,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/capture/capture_retry_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/sharing/sharing_assembly.dart'
     show backgroundCaptureJudge;
 import 'package:safetyreport/community/sharing/sharing_status.dart'
@@ -623,6 +624,16 @@ void main() {
   test(
     'n1: absent recapture intent is resolved after full list traversal so next default sync stops early',
     () async {
+      final diagLines = <String>[];
+      final previousEnabled = RuntimeDiagnostics.enabled;
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = diagLines.add;
+      addTearDown(() {
+        RuntimeDiagnostics.enabled = previousEnabled;
+        RuntimeDiagnostics.sink = previousSink;
+      });
+
       serverItems = [
         for (var i = 0; i < 120; i++)
           _item('ABS${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
@@ -635,8 +646,31 @@ void main() {
       expect(first.failed, isFalse, reason: first.errorMessage);
       expect(pageCalls, ['1-50', '51-100', '101-120']);
       expect(logs, isNot(contains(_stopLine)));
-      expect(logs, contains('목록에 없는 재캡처 대기 신고 1건은 확인을 마쳤어요.'));
+      expect(
+        logs.any((l) => l.contains('재캡처') || l.contains('목록에 없는')),
+        isFalse,
+      );
       expect(logs.any((l) => l.contains('MISSING-999')), isFalse);
+      final resolutionLines = diagLines.where((line) {
+        if (!line.startsWith('${RuntimeDiagnostics.tag} ')) return false;
+        final payload =
+            jsonDecode(line.substring('${RuntimeDiagnostics.tag} '.length))
+                as Map<String, dynamic>;
+        return payload['event'] == 'channel' &&
+            payload['stage'] == 'result' &&
+            payload['phase'] == 'capture_retry_resolution' &&
+            payload['code'] == 'absent_from_official_list';
+      }).toList();
+      expect(resolutionLines, hasLength(1));
+      expect(resolutionLines.single.contains('MISSING-999'), isFalse);
+      expect(
+        RuntimeDiagnostics.knownShareStartCode('capture_retry_resolution'),
+        isNull,
+      );
+      expect(
+        RuntimeDiagnostics.knownShareStartCode('absent_from_official_list'),
+        isNull,
+      );
       expect(
         await CaptureRetryStore.captureRetryIds(SyncEngine.retryFileForTest!),
         isEmpty,
@@ -665,6 +699,16 @@ void main() {
   test(
     'n1: list page failure preserves absent recapture intent without resolving it',
     () async {
+      final diagLines = <String>[];
+      final previousEnabled = RuntimeDiagnostics.enabled;
+      final previousSink = RuntimeDiagnostics.sink;
+      RuntimeDiagnostics.enabled = true;
+      RuntimeDiagnostics.sink = diagLines.add;
+      addTearDown(() {
+        RuntimeDiagnostics.enabled = previousEnabled;
+        RuntimeDiagnostics.sink = previousSink;
+      });
+
       serverItems = [
         for (var i = 0; i < 120; i++)
           _item('LPF${i.toString().padLeft(4, '0')}', 10, _dateFor(i)),
@@ -693,7 +737,18 @@ void main() {
         await CaptureRetryStore.captureRetryIds(SyncEngine.retryFileForTest!),
         contains('MISSING-999'),
       );
-      expect(logs.any((l) => l.contains('목록에 없는 재캡처 대기 신고')), isFalse);
+      expect(
+        logs.any((l) => l.contains('재캡처') || l.contains('목록에 없는')),
+        isFalse,
+      );
+      final resolutionLines = diagLines.where((line) {
+        if (!line.startsWith('${RuntimeDiagnostics.tag} ')) return false;
+        final payload =
+            jsonDecode(line.substring('${RuntimeDiagnostics.tag} '.length))
+                as Map<String, dynamic>;
+        return payload['phase'] == 'capture_retry_resolution';
+      }).toList();
+      expect(resolutionLines, isEmpty);
     },
   );
 
