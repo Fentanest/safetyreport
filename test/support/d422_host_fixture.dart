@@ -151,6 +151,7 @@ class D422HostFixture {
   Future<http.Response> Function(http.Request)? connectionRegistration;
   Future<http.Response> Function(http.Request)? accountChangeRoute;
   Future<http.Response> Function(http.Request)? ownershipStatusRoute;
+  DateTime Function()? serverClock;
   bool requireFreshStatusHeader = true;
   bool currentSessionBound = true;
   bool consentRevoked = false;
@@ -259,7 +260,7 @@ class D422HostFixture {
           'eligibility_revision': '0',
           'consent_epoch': 1,
         },
-        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'server_time': (serverClock ?? DateTime.now)().toUtc().toIso8601String(),
         if (statusNotice != null) ...{
           'client_notice': statusNotice,
           'client_requirement': {

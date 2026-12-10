@@ -58,7 +58,9 @@ final class ReconfirmationStatusReader {
     http.Client? client,
     Duration timeout = const Duration(seconds: 30),
     void Function(Future<http.Response>)? onActualRequest,
-  }) : _client = CommunityAccountClient(
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now,
+       _client = CommunityAccountClient(
          supabaseUrl: origin,
          publishableKey: publicKey,
          client: client,
@@ -67,6 +69,7 @@ final class ReconfirmationStatusReader {
          statusReads: null,
        );
 
+  final DateTime Function() _now;
   final CommunityAccountClient _client;
 
   Future<ReconfirmationStatus> read({
@@ -99,7 +102,7 @@ final class ReconfirmationStatusReader {
       followRedirects: false,
       current: current,
     );
-    final receivedAt = DateTime.now().toUtc();
+    final receivedAt = _now().toUtc();
     Never reject(ReconfirmationStatusFailure reason) =>
         throw ReconfirmationStatusRejected(reason);
     const unavailable = ReconfirmationStatusFailure.unavailable;

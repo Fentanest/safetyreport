@@ -71,22 +71,24 @@ Future<CloudWriterRecovery?> recoverRetainedCloudWriter(
   CommunityStore store, {
   required CommunityAuthService auth,
   required bool Function() live,
+  DateTime Function()? now,
 }) async {
   if (!_retainedCloudContext(await store.context())) return null;
   final record = await retainedReconfirmation(store);
   if (record == null) return null;
-  return _recoverWriter(store, auth, record, live, officialSave: false);
+  return _recoverWriter(store, auth, record, live, officialSave: false, now: now);
 }
 
 Future<CloudWriterRecovery?> recoverOfficialSaveWriter(
   CommunityStore store, {
   required CommunityAuthService auth,
   required bool Function() live,
+  DateTime Function()? now,
 }) async {
   if (await store.activeContext() == null) return null;
   final record = await retainedReconfirmation(store);
   if (record == null) return null;
-  return _recoverWriter(store, auth, record, live, officialSave: true);
+  return _recoverWriter(store, auth, record, live, officialSave: true, now: now);
 }
 
 Future<CloudWriterRecovery?> _recoverWriter(
@@ -95,7 +97,9 @@ Future<CloudWriterRecovery?> _recoverWriter(
   ReconfirmationRecord record,
   bool Function() live, {
   required bool officialSave,
+  DateTime Function()? now,
 }) async {
+  final clock = now ?? DateTime.now;
   const wait = (status: null, retry: true);
   const blocked = (status: null, retry: false);
   Future<PostBindReapproval?> read() =>
@@ -149,6 +153,7 @@ Future<CloudWriterRecovery?> _recoverWriter(
       postBindApproval: candidate,
       binding: candidate.binding,
       current: current,
+      now: clock,
     );
     final status = permission.status;
     Future<bool> verified() async =>
@@ -156,7 +161,7 @@ Future<CloudWriterRecovery?> _recoverWriter(
         reconfirmationEvidenceIsFresh(
           age: status.age,
           expiresAt: permission.expiresAt,
-          now: DateTime.now(),
+          now: clock(),
         ) &&
         await permission.sessionCurrent() &&
         live();
@@ -253,7 +258,7 @@ Future<CloudWriterRecovery?> _recoverWriter(
       if (!saved ||
           !await verified() ||
           !await hasReconfirmedAccess(store, record, auth: auth) ||
-          await evidence.valid(active, DateTime.now(), upload: true) == null) {
+          await evidence.valid(active, clock(), upload: true) == null) {
         return wait;
       }
       RuntimeDiagnostics.reconfirmation(

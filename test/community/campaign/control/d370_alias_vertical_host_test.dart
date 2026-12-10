@@ -5144,104 +5144,75 @@ void main() {
             final snapshotAtMs = (jsonDecode(
               (await store.meta('$ownershipKey:snapshot_meta'))!,
             ) as Map)['at_ms'] as int;
-            DateTime Function()? clockOverride;
-            reopened = await reopen(
-              statusClock: () => clockOverride?.call() ?? DateTime.now(),
-            );
-            // A fresh process binds cloud bookkeeping to its own open store.
-            final oldCloud = CloudAvailability.shared;
-            CloudAvailability.shared = CloudAvailability(store, d422.config.supabaseUrl);
-            addTearDown(() {
-              CloudAvailability.shared?.dispose();
-              CloudAvailability.shared = oldCloud;
-            });
-            final appQuery = d422.requests.length;
-            expect((await reopened.requireFreshSharing()).canEnter, isTrue);
-            final verifiedWallNow = DateTime.now();
-            expect(d422.requests.skip(appQuery), [
-              '/auth/v1/user', '/functions/v1/community-account/status',
-            ]);
-            expect(await hasReconfirmedAccess(store, approval.record), isTrue);
-            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000007');
-            final front = assembleSharingStatus(store: store,
-              requireFreshSharing: reopened.requireFreshSharing,
-            );
-            expect(await front.isSharingActive(), isTrue);
+            final snapshotAt = DateTime.fromMillisecondsSinceEpoch(snapshotAtMs);
+            var gateNow = snapshotAt.add(const Duration(seconds: 10));
             final widget = tester!;
-            widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-            addTearDown(() => widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
-            final complete = Completer<void>();
-            var runs = 0;
-            var staleRequests = 0;
-            final freshCandidate = DateTime.fromMillisecondsSinceEpoch(snapshotAtMs)
-                .add(const Duration(seconds: 71));
-            var gateNow = freshCandidate.isBefore(verifiedWallNow)
-                ? freshCandidate
-                : verifiedWallNow.add(
+            d422.serverClock = () => gateNow;
+            try {
+              reopened = await reopen(statusClock: () => gateNow);
+              // A fresh process binds cloud bookkeeping to its own open store.
+              final oldCloud = CloudAvailability.shared;
+              CloudAvailability.shared = CloudAvailability(store, d422.config.supabaseUrl);
+              addTearDown(() {
+                CloudAvailability.shared?.dispose();
+                CloudAvailability.shared = oldCloud;
+              });
+              final appQuery = d422.requests.length;
+              expect((await reopened.requireFreshSharing()).canEnter, isTrue);
+              expect(d422.requests.skip(appQuery), [
+                '/auth/v1/user', '/functions/v1/community-account/status',
+              ]);
+              expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+              await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000007');
+              final front = assembleSharingStatus(store: store,
+                requireFreshSharing: reopened.requireFreshSharing,
+              );
+              expect(await front.isSharingActive(), isTrue);
+              widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+              addTearDown(() => widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed));
+              final complete = Completer<void>();
+              var runs = 0;
+              var staleRequests = 0;
+              final uploader = _D422TestUploader(() async {
+                runs++;
+                if (runs == 1) {
+                  final before = d422.requests.length;
+                  gateNow = gateNow.add(
                     communityGateFreshMaxAge + const Duration(seconds: 1),
                   );
-            final uploader = _D422TestUploader(() async {
-              runs++;
-              if (runs == 1) {
-                final before = d422.requests.length;
-                clockOverride = () => gateNow;
-                Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
-                await expectLater(
-                  CloudAvailability.withWriteExecutor(write, reopened.requireFreshSharing),
-                  throwsA(isA<AuthFreshSharingRequired>()),
-                );
-                expect(d422.requests, hasLength(before));
-                staleRequests = d422.requests.length;
-              } else {
-                try {
-                  expect(d422.requests.skip(staleRequests),
-                      ['/functions/v1/community-account/status']);
-                  await d422.uploadRetainedSource(store, reopened, initialOwnership: true);
-                  complete.complete();
-                } catch (error, stack) {
-                  complete.completeError(error, stack);
-                  rethrow;
+                  Future<T> write<T>(Future<T> Function(Transaction tx) body) => store.transaction(body);
+                  await expectLater(
+                    CloudAvailability.withWriteExecutor(write, reopened.requireFreshSharing),
+                    throwsA(isA<AuthFreshSharingRequired>()),
+                  );
+                  expect(d422.requests, hasLength(before));
+                  staleRequests = d422.requests.length;
+                } else {
+                  try {
+                    expect(d422.requests.skip(staleRequests),
+                        ['/functions/v1/community-account/status']);
+                    await d422.uploadRetainedSource(store, reopened, initialOwnership: true);
+                    complete.complete();
+                  } catch (error, stack) {
+                    complete.completeError(error, stack);
+                    rethrow;
+                  }
                 }
+              }, result: () => runs == 1
+                  ? const UploadRunResult(runId: '', result: 'more_pending',
+                      errorCode: 'fresh_status_required')
+                  : const UploadRunResult(runId: '', result: 'sent'));
+              controller.start(() async => uploader, sharing: front);
+              try {
+                await complete.future.timeout(const Duration(minutes: 2));
+                await controller.idle();
+              } finally {
+                controller.stop();
               }
-            }, result: () => runs == 1
-                ? const UploadRunResult(runId: '', result: 'more_pending',
-                    errorCode: 'fresh_status_required')
-                : const UploadRunResult(runId: '', result: 'sent'));
-            controller.start(() async => uploader, sharing: front);
-            try {
-              await complete.future.timeout(const Duration(minutes: 2));
-              await controller.idle();
+              expect(runs, 2);
+              expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
             } finally {
-              controller.stop();
-            }
-            expect(runs, 2);
-            expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
-            d422.ownershipStatusRoute = (_) async => http.Response(
-              jsonEncode(ownwire.page(rev: '0', account: ownwire.allowedCtl('0'))),
-              200,
-            );
-            try {
-              gateNow = DateTime.fromMillisecondsSinceEpoch(snapshotAtMs)
-                  .add(const Duration(minutes: 5));
-              final dueRequests = d422.requests.length;
-              expect((await reopened.refreshNow()).canEnter, isTrue);
-              expect(
-                d422.requests
-                    .skip(dueRequests)
-                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
-                hasLength(1),
-              );
-              gateNow = gateNow.add(communityGateFreshMaxAge + const Duration(seconds: 1));
-              final freshAfterRefresh = d422.requests.length;
-              expect((await reopened.refreshNow()).canEnter, isTrue);
-              expect(
-                d422.requests
-                    .skip(freshAfterRefresh)
-                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
-                isEmpty,
-              );
-            } finally {
-              d422.ownershipStatusRoute = null;
+              d422.serverClock = null;
             }
 
             // The earlier UI engines are detached. The test harness keeps one
@@ -5593,6 +5564,47 @@ void main() {
             expect(await store.meta(reconfirmationFenceKey), rawFence);
             expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
             expect(await pin.readAsBytes(), original);
+            final endOwnershipKey = ownershipUploadKey(
+              (await store.meta('db_incarnation'))!,
+              D422HostFixture.owner,
+            );
+            final endSnapshotAtMs = (jsonDecode(
+              (await store.meta('$endOwnershipKey:snapshot_meta'))!,
+            ) as Map)['at_ms'] as int;
+            var boundaryNow = DateTime.fromMillisecondsSinceEpoch(endSnapshotAtMs)
+                .add(const Duration(minutes: 5));
+            final boundaryGate = makeGate(
+              auth: restored,
+              statusClock: () => boundaryNow,
+            );
+            addTearDown(boundaryGate.dispose);
+            d422.ownershipStatusRoute = (_) async => http.Response(
+              jsonEncode(ownwire.page(rev: '0', account: ownwire.allowedCtl('0'))),
+              200,
+            );
+            try {
+              final dueRequests = d422.requests.length;
+              expect((await boundaryGate.refreshNow()).canEnter, isTrue);
+              expect(
+                d422.requests
+                    .skip(dueRequests)
+                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
+                hasLength(1),
+              );
+              boundaryNow = boundaryNow.add(
+                communityGateFreshMaxAge + const Duration(seconds: 1),
+              );
+              final freshAfterRefresh = d422.requests.length;
+              expect((await boundaryGate.refreshNow()).canEnter, isTrue);
+              expect(
+                d422.requests
+                    .skip(freshAfterRefresh)
+                    .where((p) => p == '/functions/v1/community-ingest-v3/ownership-status'),
+                isEmpty,
+              );
+            } finally {
+              d422.ownershipStatusRoute = null;
+            }
             return;
           }
           if (after271) {

@@ -2322,7 +2322,7 @@
     "test": "D422 S20 waits for a competing creation hold then reaches Ready and uploads"
   },
   {
-    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#0#c48923ab9a6c",
+    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#0#92774e414e68",
     "disposition": "reviewed_owner",
     "reason": "후속 접근 재승인에서 401·403은 계정 안내로, 서비스 장애는 확인 대기로 올린다. 기존 세션과 연결은 그대로 둔다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",
@@ -2330,7 +2330,7 @@
     "test": "D422 S20 live context keeps the pin and D across a new process"
   },
   {
-    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#1#c48923ab9a6c",
+    "id": "lib/community/gate/reconfirmation_gate.dart#<library>.refreshPostBindReapprovedWriter#reach-catch#1#92774e414e68",
     "disposition": "reviewed_owner",
     "reason": "실제 재인증과 지정 연결 상태 확인 실패는 안내로 되돌리고, 세션이나 거절 개정이 달라졌으면 기존 공유는 계속 차단한다.",
     "owner": "ReconfirmationGate.refreshPostBindReapprovedWriter",
