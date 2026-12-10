@@ -1738,6 +1738,173 @@ void main() {
       expect(cPersonal, isNot(contains('transferRestartBeginHistory')));
     });
 
+    test('R1 (D6): cold-start rejects with sourceReasonChanged when snapshot shifts between Reason 1 and Reason 2 under identical sourceRef (0 beginHistory, 0 bytes moved)', () async {
+      final caseDir = await tempDir.createTemp('d6-reason-shift-');
+      final reason1Dir = Directory(
+        p.join(caseDir.path, 'r1', 'sharing-restart-reads', _captureId),
+      )..createSync(recursive: true);
+      final reason2Dir = Directory(
+        p.join(caseDir.path, 'r2', 'sharing-restart-reads', _captureId),
+      )..createSync(recursive: true);
+      final reason1Snapshot = await _createCommunityDb(
+        reason1Dir,
+        fileName: 'community.db',
+        includeAuthorityTable: true,
+        authorityRows: [_validAuthorityRow()],
+        contextRows: [_neutralContextRow('mode_unselected')],
+      );
+      final reason2Snapshot = await _createCommunityDb(
+        reason2Dir,
+        fileName: 'community.db',
+        includeAuthorityTable: false,
+        contextRows: [_nonNeutralContextRow()],
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(_storageChannel, null),
+      );
+
+      for (final shift in [
+        (
+          label: 'Reason 1 request -> Reason 2 snapshot under same sourceRef',
+          requestedReason:
+              UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+          snapshotPath: reason2Snapshot,
+          snapshotHasAuthority: false,
+        ),
+        (
+          label: 'Reason 2 request -> Reason 1 snapshot under same sourceRef',
+          requestedReason:
+              UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+          snapshotPath: reason1Snapshot,
+          snapshotHasAuthority: true,
+        ),
+      ]) {
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: p.join(
+            caseDir.path,
+            'no_backup_${shift.requestedReason.wire}',
+          ),
+        );
+        await requests.write(
+          SharingRestartRecord.requestedUnboundLegacy(
+            restartId: _restartId,
+            sourceRef: _refA,
+            sourceReason: shift.requestedReason,
+            requestedAtSec: 1794880000,
+          ),
+        );
+        FlutterSecureStorage.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: 'official_user_1',
+        });
+
+        final snapshotBefore = File(shift.snapshotPath).readAsBytesSync();
+        String? manifest;
+        var beginCalls = 0;
+        var moveCalls = 0;
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(_storageChannel, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'transferEvidence':
+              return _coldStartEvidenceWire(
+                manifest: manifest,
+                hasAuthority: shift.snapshotHasAuthority,
+              );
+            case 'transferRestartInspectHistory':
+              return {
+                'original': {
+                  'verdict': 'not_eligible',
+                  'reason': 'healthy',
+                  'planPhase': null,
+                  'planBound': null,
+                },
+                'status': 'unbound_fresh',
+                'kind': 'unbound_fresh',
+                'sourceRef': _refA,
+                'captureId': _captureId,
+                'snapshotPath': shift.snapshotPath,
+                'captureRetryPath': null,
+              };
+            case 'transferRestartBeginHistory':
+              beginCalls++;
+              manifest = 'moving';
+              return 'started';
+            case 'transferQuarantineMove':
+              moveCalls++;
+            case 'transferQuarantineRecordKeys':
+              manifest = 'keysRecorded';
+            case 'transferQuarantineComplete':
+              manifest = 'complete';
+            case 'transferRestartUpdateHistory':
+              final args = call.arguments as Map;
+              await requests.write(
+                SharingRestartRecord.fromWire(
+                  jsonDecode(args['request'] as String),
+                ),
+              );
+          }
+          return null;
+        });
+
+        final outcome = await TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          authConfig: _testConfig,
+          readPersonalChange: () async => TransferRead.absent,
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+          sharedHistoryWriterFence: <T>(Future<T> Function() body) => body(),
+        ).run();
+
+        expect(
+          outcome.restart,
+          isA<RestartStepNotApplied>().having(
+            (s) => s.reason,
+            'reason',
+            SharingRestartRefusal.sourceReasonChanged,
+          ),
+          reason: shift.label,
+        );
+        expect(beginCalls, 0, reason: shift.label);
+        expect(moveCalls, 0, reason: shift.label);
+        expect(
+          calls,
+          isNot(contains('transferRestartBeginHistory')),
+          reason: shift.label,
+        );
+        expect(
+          calls,
+          isNot(contains('transferQuarantineMove')),
+          reason: shift.label,
+        );
+        expect(
+          File(shift.snapshotPath).readAsBytesSync(),
+          snapshotBefore,
+          reason: '${shift.label}: 0 bytes moved',
+        );
+        final updated =
+            (await requests.read() as RestartRequestPresent).record;
+        expect(
+          updated.state,
+          SharingRestartRequestState.notApplied,
+          reason: shift.label,
+        );
+        expect(
+          updated.outcome,
+          SharedHistoryRestartRefusal.sourceChanged.wire,
+          reason: shift.label,
+        );
+        expect(
+          updated.unboundSourceReason,
+          shift.requestedReason,
+          reason: shift.label,
+        );
+      }
+    });
+
     test('setupBlockedByObligations reflects C4 outstanding vs unreadable/reauth_required', () async {
       final dbOut = await _createCommunityDb(
         tempDir,
@@ -2241,10 +2408,11 @@ void main() {
         ..createSync(recursive: true);
       final prevDbPath = await databaseFactory.getDatabasesPath();
       final ledger = NativeLedger()..attached.add('foreground');
-      var drainCalls = 0;
       var exchangeCalls = 0;
       var lockHeld = false;
       var latchHeld = false;
+      var latchAcquireCalls = 0;
+      var latchReleaseCalls = 0;
       var forceDrainBusy = false;
 
       final prevDiagEnabled = RuntimeDiagnostics.enabled;
@@ -2278,9 +2446,11 @@ void main() {
           case 'authLockSessionAcquire':
             if (latchHeld) return false;
             latchHeld = true;
+            latchAcquireCalls++;
             return true;
           case 'authLockSessionRelease':
             latchHeld = false;
+            latchReleaseCalls++;
             return null;
           default:
             throw StateError('unexpected latch call: ${call.method}');
@@ -2313,7 +2483,6 @@ void main() {
             ledger.release(token!);
             return null;
           case 'dbDrain':
-            drainCalls++;
             if (forceDrainBusy) {
               throw PlatformException(
                 code: 'DATABASE_BUSY',
@@ -2418,30 +2587,44 @@ void main() {
       expect(latchHeld, isFalse);
       LocalDbService.beforeOpenForTest = null;
 
-      // (c) Real non-pending_open DatabaseStorageBusy: NO backoff retry loop,
-      // emits RuntimeDiagnostics.localDb with detail, and rethrows fail-closed.
+      // (c) Real non-pending_open DatabaseStorageBusy (N3 contract):
+      // (1) rethrows DatabaseStorageBusy fail-closed,
+      // (2) body executes 0 times,
+      // (3) emits RuntimeDiagnostics.localDb('shared_history_writer_fence', ...)
+      //     record (step normalized to 'other' by _localDbSteps whitelist),
+      // (4) enters AuthSessionWriterLatch exactly once (no fence-level retry loop,
+      //     independent of internal _drainAndroid reclaim retries).
       forceDrainBusy = true;
       diagLines.clear();
-      final drainBefore = drainCalls;
+      var bodyCallsC = 0;
+      final latchAcquireBeforeC = latchAcquireCalls;
+      final latchReleaseBeforeC = latchReleaseCalls;
       await expectLater(
-        TransferIntakeRunner.withSharedHistoryWriterFenceForTest(
-          () async => 'unreachable',
-        ),
+        TransferIntakeRunner.withSharedHistoryWriterFenceForTest(() async {
+          bodyCallsC++;
+          return 'unreachable';
+        }),
         throwsA(isA<DatabaseStorageBusy>()),
       );
+      expect(bodyCallsC, 0);
+      expect(latchAcquireCalls - latchAcquireBeforeC, 1);
+      expect(latchReleaseCalls - latchReleaseBeforeC, 1);
       expect(latchHeld, isFalse);
-      // _drainAndroid tries dbDrain twice (initial + 1 reclaim retry); fence must NOT add extra backoff loops.
-      expect(drainCalls - drainBefore, lessThanOrEqualTo(2));
+      final fenceDiagLines = diagLines
+          .where(
+            (line) =>
+                line.contains('"event":"localDb"') &&
+                line.contains('"stage":"error"') &&
+                line.contains('"step":"other"') &&
+                line.contains('"error":"busy"') &&
+                line.contains('"method":"dbDrain"') &&
+                line.contains('"exchange_other":1'),
+          )
+          .toList();
       expect(
-        diagLines.any(
-          (line) =>
-              line.contains('"event":"localDb"') &&
-              line.contains('"error":"busy"') &&
-              line.contains('"method":"dbDrain"') &&
-              line.contains('"exchange_other":1'),
-        ),
-        isTrue,
-        reason: 'expected RuntimeDiagnostics.localDb record with busy detail; got $diagLines',
+        fenceDiagLines,
+        hasLength(1),
+        reason: 'expected 1 RuntimeDiagnostics.localDb record from shared_history_writer_fence with busy detail; got $diagLines',
       );
     });
 

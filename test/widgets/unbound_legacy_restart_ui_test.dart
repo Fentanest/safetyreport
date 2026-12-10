@@ -777,5 +777,181 @@ void main() {
       expect(find.text(controlUnfinishedSharedHistoryText), findsNothing);
       expect(find.textContaining('다시 시도해 주세요'), findsNothing);
     });
+
+    testWidgets('R1 (D14): previously visible _error text is hidden once restartNotice becomes active', (
+      tester,
+    ) async {
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_d14'),
+      );
+      var allowOffer = false;
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => allowOffer
+            ? SharedHistoryCapture(
+                kind: SharedHistoryEvidenceKind.unboundFresh,
+                sourceRef: _refA,
+                captureId: _captureId,
+                snapshotPath: snapshotPath,
+              )
+            : const SharedHistoryNotApplicable(
+                NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+              ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.idle,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.connected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient())
+        ..throwOnRefreshForStart = const AuthControlInstallationWait(
+          'legacy_trace_present',
+          'test_cause',
+        );
+      addTearDown(gate.dispose);
+
+      await pumpToConsent(tester, auth: auth, gate: gate, restart: restart);
+
+      // Step 1: Produce a real visible _error on SharingSetupScreen while restartNotice is null.
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sharingSetupConsent')));
+      await pumpUntil(
+        tester,
+        () => find.text(controlUnverifiableText).evaluate().isNotEmpty,
+        reason: '_error becomes visible before restartNotice activates',
+      );
+      expect(find.text(controlUnverifiableText), findsOneWidget);
+      expect(find.byType(SharingSetupRestartNotice), findsNothing);
+      expect(find.byType(SharingRestartNotice), findsNothing);
+
+      // Step 2: Activate V4 setup offer without clearing _error (via startup phase transition).
+      allowOffer = true;
+      gate.publishSharingStartup(SharingStartupPhase.preparing);
+      gate.publishSharingStartup(SharingStartupPhase.ready);
+      await pumpUntil(
+        tester,
+        () => find.byKey(const Key('sharingSetupRestart')).evaluate().isNotEmpty,
+        reason: 'V4 SharingSetupRestartNotice activates while _error is non-null',
+      );
+      expect(find.byType(SharingSetupRestartNotice), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final consentButtonWithOffer = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupConsent')),
+      );
+      expect(consentButtonWithOffer.onPressed, isNull);
+
+      // Step 3: Activate CommunityRestartPendingRelaunch while _error is still non-null.
+      restart.state.value = const CommunityRestartPendingRelaunch();
+      await tester.pumpAndSettle();
+      expect(find.byType(SharingRestartNotice), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final consentButtonPending = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupConsent')),
+      );
+      expect(consentButtonPending.onPressed, isNull);
+    });
+
+    testWidgets('R4: user-decided C4 copy matches exact literal string in constant and rendered widget tree', (
+      tester,
+    ) async {
+      const expectedLiteral =
+          '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+          "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";
+      expect(controlUnfinishedSharedHistoryText, expectedLiteral);
+
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_r4_literal'),
+      );
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => SharedHistoryCapture(
+          kind: SharedHistoryEvidenceKind.unboundFresh,
+          sourceRef: _refA,
+          captureId: _captureId,
+          snapshotPath: snapshotPath,
+        ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.outstanding,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.disconnected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient());
+      addTearDown(gate.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SharingSetupScreen(
+            auth: auth,
+            gate: gate,
+            restart: restart,
+            officialUsername: 'official_user_1',
+          ),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => find
+            .text(
+              '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+              "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
+            )
+            .evaluate()
+            .isNotEmpty,
+        reason: 'exact user-decided literal text rendered in SharingSetupScreen',
+      );
+      expect(
+        find.text(
+          '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+          "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
+        ),
+        findsOneWidget,
+      );
+    });
   });
 }
