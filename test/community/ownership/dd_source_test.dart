@@ -13,6 +13,7 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/persistence.dart';
@@ -46,6 +47,18 @@ void main() {
   OwnershipSnapshot snapshot({String control='9', bool excluded=true, String? requiredRevision}) => OwnershipSnapshot('1',c.allowedCtl(control),[if(excluded) OwnershipExclusion.parse(c.exJson(c.e1,v3SourceKey('r')))],[if(requiredRevision!=null) OwnershipReupload.parse({...reFor('r','1',c.r1),'content_revision':requiredRevision})]);
   V3Upload lane(V3State state,f.Api api,{Future<OwnershipLocalRules?> Function()? rules})=>V3Upload(runId:()async=>'11111111-1111-4111-8111-111111111111',state:state,api:api,session:()async=>f.issued(),sequence:(_)async=>1,sign:(_)async=>Uint8List.fromList([0x30,6,2,1,1,2,1,1]),current:()async=>true,ownershipRules:rules);
   Future<V3OutboxDrain> drain(V3SourceQueue q)=>collectV3OutboxInputs(source:V3StoredSource(db:store.db,current:()async=>true,load:(id)async=>RawSnapshotLoad(RawSnapshotState.ready,f.input(id))),queue:q);
+
+  final reuploadScope = ShareUploadScope(
+    projectNamespace: 'test-ns',
+    ownerId: '33333333-3333-4333-8333-333333333333',
+    datasetKey: 'a' * 64,
+    localDatasetId: 'local-1',
+    consentGrantId: 'grant-1',
+  );
+  const reuploadContext = <String, Object?>{
+    'connection_id': 'conn-1',
+    'writer_epoch': 1,
+  };
 
   test('B UI refresh fallback must keep a block when complete snapshot is unavailable', () async {
     await gate.accept({'account_upload':blocked()},OwnershipControlSource.status);
@@ -83,7 +96,7 @@ void main() {
     expect(api.sent,hasLength(1));
     await gate.acceptSnapshot(snapshot(excluded:false,requiredRevision:'1'));
     final q=V3SourceQueue(store.db,'scope',current:(_)async=>true);await q.initialize();
-    expect(await requeueOwnershipReuploads(gate:gate,queue:q,db:store.db),1);
+    expect(await requeueOwnershipReuploads(gate:gate,queue:q,db:store.db,scope:reuploadScope,fingerprint:'fp-1',context:reuploadContext),1);
     final d=await drain(q);
     final result=await lane(state,api,rules:gate.localRules).run(inputs:d.inputs,observations:d.observations,version:'2.7.0',trigger:'recovery',datasetKey:'a'*64);
     final settled=await q.acknowledgeSettlements(result.settlements,state:state);
@@ -117,7 +130,7 @@ void main() {
     // Exact DB argument passed in V3AppRuntime.upload; its V3StoredSource
     // correctly reads LocalDbService.db instead, so these DBs are separate.
     final source=V3StoredSource(db:personal,current:()async=>true);
-    expect(await requeueOwnershipReuploads(gate:gate,queue:q,db:source.db),1);
+    expect(await requeueOwnershipReuploads(gate:gate,queue:q,db:source.db,scope:reuploadScope,fingerprint:'fp-1',context:reuploadContext),1);
   });
 
   test('H default ordinary lane must use the snapshot on its actual HTTP ownership gate', ()async{

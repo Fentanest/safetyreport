@@ -8,6 +8,7 @@ import 'package:safetyreport/community/capture/raw_capture_source.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/ownership/common_status.dart';
 import 'package:safetyreport/community/ownership/upload_gate.dart';
+import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';
 import 'package:safetyreport/community/v3/source_queue.dart';
 import 'package:safetyreport/community/v3/upload.dart';
@@ -162,6 +163,18 @@ void main() {
   });
 
   group('(2) reupload_required', () {
+    final reuploadScope = ShareUploadScope(
+      projectNamespace: 'test-ns',
+      ownerId: 'owner-b',
+      datasetKey: 'a' * 64,
+      localDatasetId: 'local-1',
+      consentGrantId: 'grant-1',
+    );
+    const reuploadContext = <String, Object?>{
+      'connection_id': 'conn-1',
+      'writer_epoch': 1,
+    };
+
     Future<void> apply(
       String rev,
       String control, {
@@ -179,6 +192,9 @@ void main() {
             gate: gate,
             queue: queue,
             db: store.db,
+            scope: reuploadScope,
+            fingerprint: 'fp-1',
+            context: reuploadContext,
           ),
           1,
         );
@@ -187,6 +203,9 @@ void main() {
             gate: gate,
             queue: queue,
             db: store.db,
+            scope: reuploadScope,
+            fingerprint: 'fp-1',
+            context: reuploadContext,
           ),
           0,
         );
@@ -209,6 +228,9 @@ void main() {
             gate: gate,
             queue: queue,
             db: store.db,
+            scope: reuploadScope,
+            fingerprint: 'fp-1',
+            context: reuploadContext,
           ),
           0,
         );
@@ -219,6 +241,9 @@ void main() {
             gate: gate,
             queue: queue,
             db: store.db,
+            scope: reuploadScope,
+            fingerprint: 'fp-1',
+            context: reuploadContext,
           ),
           1,
         );
@@ -237,6 +262,9 @@ void main() {
             gate: gate,
             queue: queue,
             db: store.db,
+            scope: reuploadScope,
+            fingerprint: 'fp-1',
+            context: reuploadContext,
           ),
           0,
         );
