@@ -175,10 +175,20 @@ class RestartGenesisTest {
         val unfinished = restart(finish = false)
         assertThrows("unfinished", IllegalArgumentException::class.java) { TransferQuarantine.markRestartGenesisStarted(app, unfinished) }
         clean()
-        File(root, "databases/community.db").writeText("x")
         val t2 = UUID.randomUUID().toString()
-        TransferQuarantine.begin(app, t2, "decisiveAbsent", "sharedFiles", shared)
-        TransferQuarantine.move(app, t2); TransferQuarantine.recordKeys(app, t2, keys(t2)); TransferQuarantine.complete(app, t2)
+        val t2Dir = q(t2).apply { mkdirs() }
+        val archived = File(t2Dir, "files/databases/community.db").apply { parentFile!!.mkdirs(); writeText("x") }
+        val keysFile = File(t2Dir, "keys.json").apply { writeBytes(keys(t2)) }
+        fun shaHex(f: File) = java.security.MessageDigest.getInstance("SHA-256").digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+        File(t2Dir, "manifest.json").writeText(
+            JSONObject().put("formatVersion", 1).put("quarantineId", t2).put("route", "decisiveAbsent")
+                .put("content", "sharedFiles").put("reason", "transferred_in_T2").put("state", "complete")
+                .put("files", org.json.JSONArray().put(JSONObject().put("path", "databases/community.db")
+                    .put("bytes", archived.length()).put("sha256", shaHex(archived)).put("moveAs", "databases/community.db")))
+                .put("sharedDbIncarnation", JSONObject().put("state", "absent").put("value", JSONObject.NULL).put("reason", "read"))
+                .put("keys", JSONObject().put("file", "keys.json").put("sha256", shaHex(keysFile)))
+                .put("createdAtMs", 1L).toString(),
+        )
         assertThrows("T2 quarantine", IllegalArgumentException::class.java) { TransferQuarantine.markRestartGenesisStarted(app, t2) }
         assertThrows("unknown id", Exception::class.java) { TransferQuarantine.restartGenesisState(app, UUID.randomUUID().toString()) }
         assertThrows("not an id", IllegalArgumentException::class.java) { TransferQuarantine.restartGenesisState(app, "../x") }

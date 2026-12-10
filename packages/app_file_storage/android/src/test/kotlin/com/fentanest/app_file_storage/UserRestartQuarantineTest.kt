@@ -292,7 +292,8 @@ class UserRestartQuarantineTest {
         assertThrows("no_backup from Dart", Exception::class.java) {
             TransferQuarantine.begin(app, UUID.randomUUID().toString(), TransferQuarantine.ROUTE_USER_RESTART, "sharedFiles", shared + "no_backup/campaign_owner.lock", communityKey)
         }
-        assertThrows("key without userRestart", Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", shared, communityKey) }
+        assertThrows("key without userRestart", IllegalArgumentException::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", shared, communityKey) }
+            .also { assertEquals("transfer_quarantine_removed", it.message) }
         assertThrows("userRestart without key", Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), TransferQuarantine.ROUTE_USER_RESTART, "sharedFiles", shared) }
         assertThrows("prefs-only content", Exception::class.java) { TransferQuarantine.begin(app, UUID.randomUUID().toString(), TransferQuarantine.ROUTE_USER_RESTART, "sharedPrefsKeysOnly", shared, communityKey) }
         RestartControl.port = null
@@ -361,15 +362,38 @@ class UserRestartQuarantineTest {
         TransferQuarantine.move(app, id); TransferQuarantine.recordKeys(app, id, keysV2(id)); TransferQuarantine.complete(app, id)
         val done = TransferQuarantine.evidence(app, shared)
         assertEquals(listOf("complete", id), listOf(done.getJSONObject("userRestart").getString("state"), done.getJSONObject("userRestart").getString("id")))
-        // A T2 quarantine alone is no user restart.
+        // A completed legacy T2 quarantine on disk is excluded from active quarantine/userRestart reporting.
         clean(); damagedPhone()
         val t2 = UUID.randomUUID().toString()
-        TransferQuarantine.begin(app, t2, "decisiveAbsent", "sharedFiles", shared)
-        TransferQuarantine.move(app, t2); TransferQuarantine.recordKeys(app, t2, keysV2(t2)); TransferQuarantine.complete(app, t2)
+        writeLegacyTransferFixture(t2, state = "complete")
         val transfer = TransferQuarantine.evidence(app, shared)
-        assertEquals(listOf("complete", "none"), listOf(transfer.getJSONObject("quarantine").getString("state"), transfer.getJSONObject("userRestart").getString("state")))
+        assertEquals(listOf("none", "none"), listOf(transfer.getJSONObject("quarantine").getString("state"), transfer.getJSONObject("userRestart").getString("state")))
         assertFalse(TransferQuarantine.completeUserRestart(app))
+        assertFalse(TransferQuarantine.hasUserRestartHistory(app))
+        assertTrue(TransferQuarantine.noRestartOrTransferHistory(app))
         assertTrue(File(nb, "campaign_control_v1.db").exists())
+    }
+
+    private fun writeLegacyTransferFixture(id: String, route: String = "decisiveAbsent", state: String = "moving") {
+        val dir = q(id).apply { mkdirs() }
+        val db = at("databases/community.db")
+        val entry = JSONObject().put("path", "databases/community.db").put("bytes", db.length())
+            .put("sha256", sha(db)).put("moveAs", "databases/community.db")
+        if (state != "moving") {
+            val archived = File(dir, "files/databases/community.db").apply { parentFile!!.mkdirs() }
+            db.copyTo(archived, overwrite = true)
+        }
+        val keysField: Any = if (state == "moving") JSONObject.NULL else {
+            val keysFile = File(dir, "keys.json").apply { writeBytes(keysV2(id)) }
+            JSONObject().put("file", "keys.json").put("sha256", sha(keysFile))
+        }
+        File(dir, "manifest.json").writeText(
+            JSONObject().put("formatVersion", 1).put("quarantineId", id).put("route", route)
+                .put("content", "sharedFiles").put("reason", "transferred_in_T2").put("state", state)
+                .put("files", org.json.JSONArray().put(entry))
+                .put("sharedDbIncarnation", JSONObject().put("state", "present").put("value", oldD).put("reason", "read"))
+                .put("keys", keysField).put("createdAtMs", 1L).toString(),
+        )
     }
 
     @Test fun completeUserRestartNeedsTheControlFamilyAndReadFailuresAreNotFolded() {
@@ -386,7 +410,7 @@ class UserRestartQuarantineTest {
 
     @Test fun anUnfinishedTransferQuarantineDoesNotBlockTheControlOpen() {
         damagedPhone()
-        TransferQuarantine.begin(app, UUID.randomUUID().toString(), "decisiveAbsent", "sharedFiles", shared)
+        writeLegacyTransferFixture(UUID.randomUUID().toString(), state = "moving")
         assertTrue(TransferQuarantine.controlOpenAllowed(app))
         assertFalse(TransferQuarantine.communityOpenAllowed(app))
     }

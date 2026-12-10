@@ -82,6 +82,31 @@ class OwnedCommunityWorkerTest {
         assertTrue(result.get(10, TimeUnit.SECONDS) is ListenableWorker.Result.Retry)
     }
 
+    private fun writeLegacyMovingManifest(
+        id: String,
+        content: String,
+        files: List<Pair<String, File>> = emptyList(),
+    ) {
+        val directory = File(app.noBackupFilesDir, "transfer-quarantine/$id").apply { mkdirs() }
+        val entries = org.json.JSONArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for ((rel, file) in files) {
+            val sha = digest.digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+            entries.put(
+                JSONObject().put("path", rel).put("bytes", file.length()).put("sha256", sha).put("moveAs", rel),
+            )
+        }
+        File(directory, "manifest.json").writeText(
+            JSONObject()
+                .put("formatVersion", 1).put("quarantineId", id)
+                .put("route", "decisiveAbsent").put("content", content)
+                .put("reason", "transferred_in_T2").put("state", "moving")
+                .put("files", entries)
+                .put("sharedDbIncarnation", JSONObject().put("state", "absent").put("value", JSONObject.NULL).put("reason", "noSharedDb"))
+                .put("keys", JSONObject.NULL).put("createdAtMs", 1L).toString(),
+        )
+    }
+
     @Test fun coldSharedWorkersCannotRecreateXmlWhileTheSameQuarantineIsMoving() {
         val path = PersonalLoginWork.LEGACY_PATH
         val active = File(app.applicationInfo.dataDir, path)
@@ -89,7 +114,7 @@ class OwnedCommunityWorkerTest {
         assertTrue(prefs.edit().putString("old-shared-definition", "preserved").commit())
         val original = active.readBytes()
         val id = uuid()
-        TransferQuarantine.begin(app, id, "decisiveAbsent", "sharedFiles", listOf(path))
+        writeLegacyMovingManifest(id, "sharedFiles", listOf(path to active))
         TransferQuarantine.move(app, id)
         val directory = File(app.noBackupFilesDir, "transfer-quarantine/$id")
         val manifest = File(directory, "manifest.json")
@@ -212,13 +237,23 @@ class OwnedCommunityWorkerTest {
                 transfer("transferReleaseCommunityFence", "allowSharedWork" to true)
             }
             assertEquals("changedFamily", open.kind.name)
-            val stale = assertThrows(com.fentanest.app_file_storage.RecoverySourceFailure::class.java) { begin() }
-            assertEquals("changedFamily", stale.kind.name)
+            val removed = assertThrows(IllegalArgumentException::class.java) { begin() }
+            assertEquals("transfer_quarantine_removed", removed.message)
             assertFalse(File(app.noBackupFilesDir, "transfer-quarantine/$id").exists())
+
+            // Resuming an existing in-progress legacy T2 quarantine keeps shared work fenced until completion
+            // and still rejects a stale observation before mutating.
+            active.writeBytes(original)
+            writeLegacyMovingManifest(id, "sharedPrefsKeysOnly")
+            assertNotNull(evidence())
+            active.writeText("""<map><string name="since-evidence">changed</string></map>""")
+            val staleMove = assertThrows(com.fentanest.app_file_storage.RecoverySourceFailure::class.java) {
+                transfer("transferQuarantineMove", "id" to id)
+            }
+            assertEquals("changedFamily", staleMove.kind.name)
 
             active.writeBytes(original)
             assertNotNull(evidence())
-            begin()
             transfer("transferQuarantineMove", "id" to id)
             assertClosed()
             val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
