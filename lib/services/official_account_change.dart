@@ -643,16 +643,22 @@ class _OfficialAccountChange {
                         phase?['stage'] == 'completed' &&
                         phase?['target'] == target);
                 if (recovering && phase != null) {
+                  final backupPath = phase['backup'] as String;
+                  final backupFile = File(backupPath);
+                  final ownsPrivateBackup = await AccountRecoveryFiles.ownsPath(
+                    backupFile,
+                    rootOverride: privateRoot,
+                  );
+                  final legacyPublicBackup =
+                      !ownsPrivateBackup && backupPath.startsWith('/storage/');
                   if (phase['owner'] != kakao ||
                       phase['target'] != target ||
                       phase['fingerprint'] != identity.fingerprint ||
                       phase['connected_at'] != identity.connectedAt ||
-                      (phase['stage'] != 'completed' ||
-                              !await AccountRecoveryFiles.ownsPath(
-                                File(phase['backup'] as String),
-                                rootOverride: privateRoot,
-                              )) &&
-                          !await File(phase['backup'] as String).exists()) {
+                      (!legacyPublicBackup &&
+                          (phase['stage'] != 'completed' ||
+                              !ownsPrivateBackup) &&
+                          !await backupFile.exists())) {
                     throw const AccountChangeFailure('recovery_scope');
                   }
                   await _verifyRecovery(guard, phase);

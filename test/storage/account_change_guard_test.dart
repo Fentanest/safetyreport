@@ -1382,42 +1382,156 @@ void main() {
       },
     );
 
+    Future<Map<String, dynamic>> buildLegacyPhase({
+      required String stage,
+      String backup =
+          '/storage/emulated/0/Documents/mysafetyreport/standalone_backup_legacy.db',
+      String? owner,
+      String? connectedAt,
+      String operationId = 'legacy-op-1',
+      String toDataset = '22222222-2222-4222-8222-222222222222',
+      Map<String, Object?>? contextBefore,
+    }) async {
+      final ctx =
+          contextBefore ??
+          (await store.db.query('context', where: 'id=1')).single;
+      return {
+        'v': 1,
+        'stage': stage,
+        'fingerprint': 'synthetic-fingerprint',
+        'connected_at': connectedAt ?? 'synthetic-session',
+        'context_before': ctx,
+        'owner': owner ?? kakao,
+        'target': sha256.convert(utf8.encode('account-b')).toString(),
+        'operation_id': operationId,
+        'receipt_key': 'official_account_change_receipt:$operationId',
+        'receipt_owner': 'legacy-owner',
+        'receipt_generation': '0',
+        'backup': backup,
+        'from_dataset': dataset,
+        'to_dataset': toDataset,
+      };
+    }
+
+    Future<void> installLegacyInflightPhase(Map<String, dynamic> p) async {
+      // 구버전(fence 도입 전) 중단 상태를 그대로 재현해 legacyInflight 경로로 진입한다.
+      await store.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: const [sharedScopeChangeRecordKey],
+      );
+      await LocalDbService.setMeta(
+        LocalDbService.officialChangePendingKey,
+        'true',
+      );
+      await LocalDbService.setMeta(
+        LocalDbService.officialChangePhaseKey,
+        jsonEncode(p),
+      );
+    }
+
     test(
-      'Android SDK 28 with storage permission denied never asks for storage permission on legacy /storage/ phase',
+      'Android SDK 28 with storage permission denied completes legacy /storage/ prepared phase without touching external user files',
       () async {
         LocalDbService.onAccountChangePrepared = null;
         installDeniedAndroid28();
-        final legacyPhase = {
-          'v': 1,
-          'stage': 'prepared',
-          'fingerprint': 'synthetic-fingerprint',
-          'connected_at': 'synthetic-session',
-          'owner': kakao,
-          'target': sha256.convert(utf8.encode('account-b')).toString(),
-          'operation_id': 'legacy-op-1',
-          'receipt_key': 'official_account_change_receipt:legacy-op-1',
-          'receipt_owner': 'legacy-owner',
-          'receipt_generation': '0',
-          'backup':
-              '/storage/emulated/0/Documents/mysafetyreport/standalone_backup_legacy.db',
-          'from_dataset': dataset,
-          'to_dataset': '22222222-2222-4222-8222-222222222222',
-        };
-        // 구버전(fence 도입 전) 중단 상태를 그대로 재현해 legacyInflight 경로로 진입한다.
-        await store.db.delete(
-          'meta',
-          where: 'key = ?',
-          whereArgs: const [sharedScopeChangeRecordKey],
+        final legacyUserDir = await Directory.systemTemp.createTemp(
+          'sr-d633-legacy-user-',
         );
-        await LocalDbService.setMeta(
-          LocalDbService.officialChangePendingKey,
-          'true',
+        addTearDown(() async {
+          if (legacyUserDir.existsSync()) {
+            await legacyUserDir.delete(recursive: true);
+          }
+        });
+        final legacyUserFile = File(
+          '${legacyUserDir.path}/standalone_backup_legacy.db',
         );
-        await LocalDbService.setMeta(
-          LocalDbService.officialChangePhaseKey,
-          jsonEncode(legacyPhase),
+        final legacyUserBytes = utf8.encode(
+          'legacy-user-backup-bytes-0123456789',
+        );
+        legacyUserFile.writeAsBytesSync(legacyUserBytes);
+        expect(
+          await AccountRecoveryFiles.ownsPath(
+            legacyUserFile,
+            rootOverride: dir,
+          ),
+          isFalse,
         );
 
+        const toDataset = '22222222-2222-4222-8222-222222222222';
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(stage: 'prepared', toDataset: toDataset),
+        );
+
+        expect(await prepare(), isTrue);
+
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        final donePhase = (await phase())!;
+        expect(donePhase['stage'], 'completed');
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        expect(await (await LocalDbService.db).query('reports'), isEmpty);
+        expect(await store.localDatasetId(), toDataset);
+        expect(await store.localDatasetId(), isNot(dataset));
+        await expectLater(
+          LocalDbService.requireAccountChangeComplete(),
+          throwsA(isA<ForeignDatabaseException>()),
+        );
+        final prefs = await SharedPreferences.getInstance();
+        expect(prefs.getBool(ExportStorageAccess.pendingKey), isNull);
+        await prefs.setString(AppPrefsKeys.standaloneUsername, 'account-b');
+        await LocalDbService.requireAccountChangeComplete();
+
+        expect(legacyUserFile.existsSync(), isTrue);
+        expect(legacyUserFile.readAsBytesSync(), legacyUserBytes);
+        await AccountRecoveryFiles.removeCompleted(
+          legacyUserFile,
+          rootOverride: dir,
+        );
+        expect(legacyUserFile.existsSync(), isTrue);
+        expect(legacyUserFile.readAsBytesSync(), legacyUserBytes);
+      },
+    );
+
+    test(
+      'missing private recovery backup or non-/storage/ external backup still fails with recovery_scope',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+
+        final attempt = await AccountRecoveryFiles.beginAttempt(
+          rootOverride: dir,
+        );
+        late final String privatePath;
+        try {
+          await attempt.file.writeAsBytes(utf8.encode('private-backup'));
+          privatePath = await AccountRecoveryFiles.phasePath(
+            attempt.file,
+            rootOverride: dir,
+          );
+        } finally {
+          await attempt.close();
+        }
+        await File(privatePath).delete();
+        expect(File(privatePath).existsSync(), isFalse);
+        expect(
+          await AccountRecoveryFiles.ownsPath(
+            File(privatePath),
+            rootOverride: dir,
+          ),
+          isTrue,
+        );
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(stage: 'prepared', backup: privatePath),
+        );
         await expectLater(
           prepare(),
           throwsA(
@@ -1430,8 +1544,205 @@ void main() {
         );
         expect(storageCalls, isEmpty);
         expect(permissionCalls, isEmpty);
-        final prefs = await SharedPreferences.getInstance();
-        expect(prefs.getBool(ExportStorageAccess.pendingKey), isNull);
+        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+
+        final externalDir = await Directory.systemTemp.createTemp(
+          'sr-d633-external-',
+        );
+        addTearDown(() async {
+          if (externalDir.existsSync()) {
+            await externalDir.delete(recursive: true);
+          }
+        });
+        final externalMissingPath =
+            '${externalDir.path}/standalone_backup_external.db';
+        expect(externalMissingPath.startsWith('/storage/'), isFalse);
+        expect(File(externalMissingPath).existsSync(), isFalse);
+        expect(
+          await AccountRecoveryFiles.ownsPath(
+            File(externalMissingPath),
+            rootOverride: dir,
+          ),
+          isFalse,
+        );
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(
+            stage: 'prepared',
+            backup: externalMissingPath,
+          ),
+        );
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<AccountChangeFailure>().having(
+              (e) => e.reason,
+              'reason',
+              'recovery_scope',
+            ),
+          ),
+        );
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+      },
+    );
+
+    test(
+      'legacy /storage/ phase still rejects connected_at and owner mismatch with recovery_scope',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(
+            stage: 'prepared',
+            connectedAt: 'other-session',
+          ),
+        );
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<AccountChangeFailure>().having(
+              (e) => e.reason,
+              'reason',
+              'recovery_scope',
+            ),
+          ),
+        );
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(stage: 'prepared', owner: '999999'),
+        );
+        await expectLater(
+          prepare(),
+          throwsA(
+            isA<AccountChangeFailure>().having(
+              (e) => e.reason,
+              'reason',
+              'recovery_scope',
+            ),
+          ),
+        );
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        expect(await (await LocalDbService.db).query('reports'), hasLength(1));
+      },
+    );
+
+    test(
+      'Android SDK 28 with storage permission denied completes legacy /storage/ central_released phase',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+
+        const toDataset = '33333333-3333-4333-8333-333333333333';
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(
+            stage: 'central_released',
+            operationId: 'legacy-op-cr',
+            toDataset: toDataset,
+          ),
+        );
+
+        expect(await prepare(), isTrue);
+
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        final donePhase = (await phase())!;
+        expect(donePhase['stage'], 'completed');
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        expect(await (await LocalDbService.db).query('reports'), isEmpty);
+        expect(await store.localDatasetId(), toDataset);
+      },
+    );
+
+    test(
+      'Android SDK 28 with storage permission denied completes legacy /storage/ personal_reset phase',
+      () async {
+        LocalDbService.onAccountChangePrepared = null;
+        installDeniedAndroid28();
+
+        const toDataset = '44444444-4444-4444-8444-444444444444';
+        const opId = 'legacy-op-pr';
+        const receiptKey = 'official_account_change_receipt:$opId';
+        final contextBefore = (await store.db.query(
+          'context',
+          where: 'id=1',
+        )).single;
+        await store.deactivateContext('official_account_change');
+        await store.rotateDataset(
+          'official_account_change',
+          newDatasetId: toDataset,
+        );
+        final contextAfter = (await store.db.query(
+          'context',
+          where: 'id=1',
+        )).single;
+        await store.setMeta(
+          receiptKey,
+          jsonEncode({
+            'v': 1,
+            'operation_id': opId,
+            'owner': 'legacy-owner',
+            'generation': '0',
+            'effects': [
+              {
+                'effect': 'dataset_rotated',
+                'before': contextBefore,
+                'after': contextAfter,
+                'before_dataset': dataset,
+                'after_dataset': toDataset,
+              },
+            ],
+          }),
+        );
+        final db = await LocalDbService.db;
+        await db.delete('reports');
+        await db.delete('report_raw');
+        await db.delete('report_override');
+        await db.delete('duplicate_decision');
+        await db.delete(
+          'sync_meta',
+          where: 'key = ?',
+          whereArgs: const ['watchlist'],
+        );
+
+        await installLegacyInflightPhase(
+          await buildLegacyPhase(
+            stage: 'personal_reset',
+            operationId: opId,
+            toDataset: toDataset,
+            contextBefore: contextBefore,
+          ),
+        );
+
+        expect(await prepare(), isTrue);
+
+        expect(storageCalls, isEmpty);
+        expect(permissionCalls, isEmpty);
+        final donePhase = (await phase())!;
+        expect(donePhase['stage'], 'completed');
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialRestartKey),
+          'true',
+        );
+        expect(
+          await LocalDbService.getMeta(LocalDbService.officialChangePendingKey),
+          isNull,
+        );
+        expect(await (await LocalDbService.db).query('reports'), isEmpty);
+        expect(await store.localDatasetId(), toDataset);
       },
     );
   });
