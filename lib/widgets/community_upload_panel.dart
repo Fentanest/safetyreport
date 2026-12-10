@@ -484,6 +484,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   static Future<void>? _activeRead;
   CommunityPanelData? _data;
   var _running = false;
+  var _setupRestartConfirming = false;
   String? _notice;
   Timer? _refresh;
   bool _signalQueued = false;
@@ -891,6 +892,27 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
     }
   }
 
+  Future<void> _confirmSetupRestart(SharingSetupRestartOffer offer) async {
+    if (_setupRestartConfirming) return;
+    bool current() =>
+        mounted &&
+        _restart.state.value == null &&
+        _restart.setupOffer.value == offer;
+    setState(() => _setupRestartConfirming = true);
+    try {
+      if (await SharingSetupRestartNotice.ask(context) == true && current()) {
+        await _restart.confirmSharedHistory(offer, current: current);
+        if (mounted &&
+            _restart.state.value == null &&
+            _restart.setupOffer.value == offer) {
+          await _restart.evaluateForSharingSetup();
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _setupRestartConfirming = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final data = _data;
@@ -923,33 +945,42 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
         ),
       );
     }
-    return Column(
-      children: [
-        if (!data.clientMode) const DeletionRetryNoticeHost(),
-        // D274: 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
-        ValueListenableBuilder<CommunityRestartState?>(
-          valueListenable: _restart.state,
-          builder: (context, restart, _) => restart == null
-              ? const SizedBox.shrink()
-              : SharingRestartNotice(
-                  state: restart,
-                  onConfirmRestart: _restart.confirm,
-                ),
-        ),
-        if (!data.clientMode) const OwnershipUploadCardHost(),
-        CommunityUploadPanel(
-          data: data,
-          running: _running,
-          notice: _notice,
-          attestationIssue: widget.showAttestationIssue &&
-                  _loadedAttestationRevision == _attestationRevision
-              ? data.attestationIssue
-              : null,
-          onUploadNow: _uploadNow,
-          onRetryRaw: () => unawaited(_retryRaw()),
-          sharingEnabled: _sharing is UploadPanelSharingReady,
-        ),
-      ],
+    return ListenableBuilder(
+      listenable: Listenable.merge([_restart.state, _restart.setupOffer]),
+      builder: (context, _) {
+        final restart = _restart.state.value;
+        final setupOffer = restart == null ? _restart.setupOffer.value : null;
+        return Column(
+          children: [
+            if (!data.clientMode) const DeletionRetryNoticeHost(),
+            // D274: 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
+            if (restart != null)
+              SharingRestartNotice(
+                state: restart,
+                onConfirmRestart: _restart.confirm,
+              )
+            else if (setupOffer != null)
+              SharingSetupRestartNotice(
+                onPressed: _setupRestartConfirming
+                    ? null
+                    : () => unawaited(_confirmSetupRestart(setupOffer)),
+              ),
+            if (!data.clientMode) const OwnershipUploadCardHost(),
+            CommunityUploadPanel(
+              data: data,
+              running: _running,
+              notice: restart != null || setupOffer != null ? null : _notice,
+              attestationIssue: widget.showAttestationIssue &&
+                      _loadedAttestationRevision == _attestationRevision
+                  ? data.attestationIssue
+                  : null,
+              onUploadNow: _uploadNow,
+              onRetryRaw: () => unawaited(_retryRaw()),
+              sharingEnabled: _sharing is UploadPanelSharingReady,
+            ),
+          ],
+        );
+      },
     );
   }
 }

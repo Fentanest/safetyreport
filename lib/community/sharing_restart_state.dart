@@ -151,10 +151,45 @@ final class RestartNeedsUnlinkHandling extends SharingRestartOffer {
   const RestartNeedsUnlinkHandling();
 }
 
+/// V4 `unbound_legacy_store_blocked`의 영구 원천 사유(formatVersion 2, 10키 전용).
+/// v1 [SharingRestartSourceReason]과 교차 허용하지 않는다.
+enum UnboundLegacySourceReason {
+  /// `auth_authority` 정상 1행이 남아 있으나 세션이 없거나(`raw == null`) `login_instance`가 일치하지 않아
+  /// 채택 전 DB에서 `adoptUnrecordedStore()`가 영구 거절하는 상태.
+  permanentAuthorityInstanceLost('permanent_authority_instance_lost'),
+
+  /// `auth_authority` 0행 + `DirectKakaoOwner` 부재 + 비-중립 `context` 또는 귀속 `source_journal` 존재로
+  /// 채택 전 DB에서 `adoptUnrecordedStore()`가 영구 거절하는 상태.
+  permanentPreAuthorityTraceUnadoptable(
+    'permanent_pre_authority_trace_unadoptable',
+  );
+
+  const UnboundLegacySourceReason(this.wire);
+  final String wire;
+
+  static UnboundLegacySourceReason? fromWire(Object? wire) {
+    for (final v in values) {
+      if (v.wire == wire) return v;
+    }
+    return null;
+  }
+}
+
 /// Only the sharing setup route keeps this offer. Existing restart verdicts retain their wire values.
 final class SharingSetupRestartOffer {
-  const SharingSetupRestartOffer(this.sourceRef);
+  const SharingSetupRestartOffer(this.sourceRef, {this.unboundReason});
   final String sourceRef;
+  final UnboundLegacySourceReason? unboundReason;
+  bool get isUnboundLegacy => unboundReason != null;
+
+  @override
+  bool operator ==(Object other) =>
+      other is SharingSetupRestartOffer &&
+      other.sourceRef == sourceRef &&
+      other.unboundReason == unboundReason;
+
+  @override
+  int get hashCode => Object.hash(sourceRef, unboundReason);
 }
 
 /// 화면이 그리는 공유 새로 시작 상태(FLOW). R2가 정하고 F2가 그린다. 정상으로 돌아간 경우

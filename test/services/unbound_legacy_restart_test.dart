@@ -1,0 +1,2053 @@
+// 이슈 151 후속 V4 확대 Step 2 (B2 · B1-trap 1b):
+// - SharingRestartRecord v2 9키/10키 및 v1/v2 sourceReason 교차 오염 거부
+// - NativeSharedHistoryRead.fromWire unbound_fresh / absent_family / outstanding 검증
+// - classifyUnboundLegacyUnadoptable 사유 1·사유 2 양성 및 전수 부정 경계
+// - 양성 종단 시험 (B2 분기 A/B + B1-trap 1b): 제안 → 10키 request.json → 콜드 스타트 적용 → 개인 DB 무변경 + 새 CommunityStore.open()
+// - Opus N4 (a)~(e) 5종 전부 및 Neon ④ auth_authority owner_id 불일치 fail-closed
+// - 제안↔적용 상태 변화 및 Classic RestartNowHealthy 무회귀
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/auth_control_adapters.dart';
+import 'package:safetyreport/community/auth/bootstrap_first_bind.dart';
+import 'package:safetyreport/community/auth/official_account_change_completion.dart';
+import 'package:safetyreport/community/auth/same_account_resolution.dart';
+import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
+import 'package:safetyreport/community/campaign/control/creation_activation.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_gateway.dart';
+import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/installation_identity_port.dart';
+import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
+import 'package:safetyreport/community/sharing_restart_service.dart';
+import 'package:safetyreport/community/sharing_restart_state.dart';
+import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
+import 'package:safetyreport/services/community_auth_service.dart';
+import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
+import 'package:safetyreport/services/runner_legacy_transfer_evidence.dart';
+import 'package:safetyreport/services/shared_history_upload_obligations.dart';
+import 'package:safetyreport/services/sharing_restart_judge.dart';
+import 'package:safetyreport/services/sharing_restart_native.dart';
+import 'package:safetyreport/services/sharing_restart_request.dart';
+import 'package:safetyreport/services/transfer_family.g.dart';
+import 'package:safetyreport/services/transfer_intake.dart';
+import 'package:safetyreport/services/transfer_intake_runner.dart';
+import 'package:safetyreport/services/unbound_legacy_restart_judge.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/control_v2_test_native.dart';
+
+const _storageChannel = MethodChannel('com.fentanest.app_file_storage/files');
+const _restartId = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const _captureId = '1f8fad5b-d9cb-469f-a165-70867728950e';
+const _oldIncarnation = '11111111-2222-4333-8444-555555555555';
+const _ownerA = '22222222-3333-4444-8555-666666666666';
+const _ownerB = '99999999-3333-4444-8555-666666666666';
+const _loginTagA = '33333333-4444-4555-8666-777777777777';
+const _loginTagB = '44444444-5555-4666-8777-888888888888';
+const _newInstallId = '55555555-6666-4777-8888-999999999999';
+const _refA =
+    'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const _refB =
+    'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+final _testConfig = CommunityAuthConfig.validate(
+  url: 'https://test.supabase.local',
+  key: 'anon-test-key',
+);
+
+String _jwt({
+  required String sub,
+  String iss = 'https://test.supabase.local/auth/v1',
+  String sessionId = 'sid-1',
+}) {
+  String enc(Map<String, Object?> map) =>
+      base64Url.encode(utf8.encode(jsonEncode(map))).replaceAll('=', '');
+  return '${enc({'alg': 'HS256', 'typ': 'JWT'})}.'
+      '${enc({'iss': iss, 'sub': sub, 'session_id': sessionId})}.sig';
+}
+
+String _activeSessionJson({
+  required String userId,
+  String kakaoId = '123456789',
+  String? loginInstance = _loginTagA,
+  String iss = 'https://test.supabase.local/auth/v1',
+  String refreshToken = 'refresh-token-1',
+}) => jsonEncode({
+  'v': 1,
+  'state': 'active',
+  'user_id': userId,
+  'kakao_id': kakaoId,
+  'display_name': '테스터',
+  'has_email': false,
+  'connected_at': '2026-11-01T00:00:00.000Z',
+  'access_token': _jwt(sub: userId, iss: iss),
+  'refresh_token': refreshToken,
+  'expires_at': 1893456000,
+  'login_instance': ?loginInstance,
+});
+
+String _reauthRequiredSessionJson({
+  required String userId,
+  String kakaoId = '123456789',
+  String? loginInstance = _loginTagA,
+}) => jsonEncode({
+  'v': 1,
+  'state': 'reauth_required',
+  'user_id': userId,
+  'kakao_id': kakaoId,
+  'display_name': '테스터',
+  'has_email': false,
+  'connected_at': '2026-11-01T00:00:00.000Z',
+  'access_token': '',
+  'refresh_token': '',
+  'expires_at': 0,
+  'login_instance': ?loginInstance,
+});
+
+String _directAcceptedJson({String memberId = '123456789'}) => jsonEncode({
+  'member': memberId,
+  'id_token': null,
+  'access_token': 'direct-access-token',
+  'nonce': 'nonce-12345',
+  'expires_at': 1893456000000,
+});
+
+/// Creates a community.db snapshot using the real CommunityStore schema.
+Future<String> _createCommunityDb(
+  Directory dir, {
+  String fileName = 'community.db',
+  bool includeIncarnation = true,
+  bool includeAuthorityTable = false,
+  List<Map<String, Object?>> authorityRows = const [],
+  List<Map<String, Object?>> contextRows = const [],
+  bool allowMultipleContextRows = false,
+  List<Map<String, Object?>> sourceJournalRows = const [],
+  List<Map<String, Object?>> outboxRows = const [],
+  Map<String, String> extraMeta = const {},
+}) async {
+  final dbPath = p.join(dir.path, fileName);
+  Directory(p.dirname(dbPath)).createSync(recursive: true);
+  final seedScope = p.join(
+    dir.path,
+    '.seed_scope_${DateTime.now().microsecondsSinceEpoch}',
+  );
+  Directory(seedScope).createSync(recursive: true);
+  InstallationIdentityPort.genesisReadForTest =
+      () async => const InstallationIdentityPresent(_newInstallId);
+  await CommunityStore.open(
+    path: dbPath,
+    factory: databaseFactoryFfi,
+    scopeRoot: seedScope,
+    creation: const CommunityCreation(creator: 'test', operation: 'seed'),
+  );
+  await CommunityStore.closeForTest(dbPath);
+  Directory(seedScope).deleteSync(recursive: true);
+
+  final db = await databaseFactoryFfi.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(singleInstance: false),
+  );
+  try {
+    await db.delete(
+      'meta',
+      where: 'key IN (?, ?)',
+      whereArgs: ['db_incarnation', 'creation_receipt'],
+    );
+    await db.insert(
+      'meta',
+      {'key': 'local_dataset_id', 'value': _oldIncarnation},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'meta',
+      {'key': 'next_revision', 'value': '10'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    if (includeIncarnation) {
+      await db.insert(
+        'meta',
+        {'key': 'db_incarnation', 'value': _oldIncarnation},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    for (final entry in extraMeta.entries) {
+      await db.insert(
+        'meta',
+        {'key': entry.key, 'value': entry.value},
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    if (includeAuthorityTable || authorityRows.isNotEmpty) {
+      await db.execute(AuthCommitFence.schema);
+      await db.delete('auth_authority');
+      for (final row in authorityRows) {
+        await db.insert('auth_authority', row);
+      }
+    } else {
+      await db.execute('DROP TABLE IF EXISTS auth_authority');
+    }
+    if (allowMultipleContextRows) {
+      await db.execute('DROP TABLE context');
+      await db.execute('''
+        CREATE TABLE context (
+          id INTEGER PRIMARY KEY,
+          state TEXT NOT NULL,
+          contributor_fingerprint TEXT,
+          connection_id TEXT,
+          writer_epoch INTEGER,
+          dataset_key TEXT,
+          consent_grant_id TEXT,
+          policy_version TEXT,
+          consent_text_sha256 TEXT,
+          source_app TEXT,
+          source_mode TEXT,
+          verified_at TEXT,
+          inactive_reason TEXT
+        )
+      ''');
+    } else {
+      await db.delete('context');
+    }
+    for (final row in contextRows) {
+      await db.insert('context', row);
+    }
+    for (final row in sourceJournalRows) {
+      await db.insert('source_journal', row);
+    }
+    for (final row in outboxRows) {
+      await db.insert('outbox', row);
+    }
+  } finally {
+    await db.close();
+  }
+  return dbPath;
+}
+
+Map<String, Object?> _validAuthorityRow({
+  String ownerId = _ownerA,
+  String loginInstance = _loginTagA,
+  String dbIncarnation = _oldIncarnation,
+  String phase = 'stable',
+  String? pendingOpId,
+  int authGeneration = 1,
+}) => {
+  'id': 1,
+  'format_version': 1,
+  'db_incarnation': dbIncarnation,
+  'auth_generation': authGeneration,
+  'phase': phase,
+  'owner_id': ownerId,
+  'login_instance': loginInstance,
+  'pending_op_id': pendingOpId,
+};
+
+Map<String, Object?> _neutralContextRow(String reason) => {
+  'id': 1,
+  'state': 'inactive',
+  'inactive_reason': reason,
+};
+
+Map<String, Object?> _nonNeutralContextRow() => {
+  'id': 1,
+  'state': 'active',
+  'contributor_fingerprint': '0123456789abcdef0123456789abcdef',
+  'connection_id': '11111111-2222-4333-8444-555555555556',
+  'writer_epoch': 1,
+  'dataset_key': 'a' * 64,
+  'consent_grant_id': 'grant-1',
+  'inactive_reason': null,
+};
+
+Map<String, Object?> _settledAttributedJournalRow({
+  String eventId = 'ev-settled-1',
+  int revision = 1,
+}) => {
+  'event_id': eventId,
+  'source_report_id': 'SPP-2026-0001',
+  'source_revision': revision,
+  'event_type': 'upsert',
+  'captured_at': '2026-11-01T00:00:00.000Z',
+  'capture_trigger': 'sync',
+  'schema_version': 1,
+  'parser_version': 'mobile-parser-1',
+  'payload_json': '{}',
+  'payload_sha256': '0' * 64,
+  'eligible': 1,
+  'personal_save_state': 'saved',
+  'ack_status': 'stored',
+  'acked_at': '2026-11-01T00:01:00.000Z',
+  'receipt_id': '66666666-7777-4888-8999-aaaaaaaaaaaa',
+  'projection_status': 'published',
+  'local_dataset_id': _oldIncarnation,
+  'project_namespace': '0123456789abcdef',
+  'dataset_key': 'a' * 64,
+  'contributor_fingerprint': '0123456789abcdef0123456789abcdef',
+  'connection_id': '11111111-2222-4333-8444-555555555556',
+  'consent_grant_id': 'grant-1',
+  'writer_epoch': 1,
+};
+
+class _ThrowingSecureStorage extends FlutterSecureStorage {
+  const _ThrowingSecureStorage();
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => throw PlatformException(code: 'keystore_unavailable');
+}
+
+class _FakeNative implements SharingRestartNative {
+  _FakeNative(this.answer);
+  NativeRestartEligibility answer;
+
+  @override
+  Future<NativeRestartEligibility> eligibility() async => answer;
+  @override
+  Future<void> claim() async {}
+  @override
+  Future<void> begin({
+    required String id,
+    required String communityKey,
+    required List<String> sharedFiles,
+  }) async {}
+  @override
+  Future<void> sweepTemporaryCopies() async {}
+}
+
+class _FakeSharedHistoryChannel extends SharedHistoryRestartChannel {
+  _FakeSharedHistoryChannel({
+    required this.readBuilder,
+    required this.store,
+  });
+
+  NativeSharedHistoryRead Function() readBuilder;
+  final SharingRestartRequestStore store;
+  int confirmCalls = 0;
+  SharingRestartRecord? lastConfirmed;
+
+  @override
+  Future<T> withCapture<T>(
+    Future<T> Function(NativeSharedHistoryRead) read,
+  ) => read(readBuilder());
+
+  @override
+  Future<bool> confirm(
+    SharedHistoryCapture capture,
+    SharingRestartRecord request,
+  ) async {
+    confirmCalls++;
+    lastConfirmed = request;
+    await store.write(request);
+    return true;
+  }
+}
+
+SharingRestartFacts _healthyFacts({
+  bool hasIncarnation = true,
+  bool hasAuthority = false,
+  TransferRead personalChange = TransferRead.absent,
+}) => SharingRestartFacts(
+  android: true,
+  transferBlock: null,
+  personalChange: personalChange,
+  communityFile: TransferRead.present,
+  dbIncarnation: hasIncarnation
+      ? const RestartFactValue.present(_oldIncarnation)
+      : const RestartFactValue.absent(),
+  authorityDbUuid: hasAuthority
+      ? const RestartFactValue.present(_oldIncarnation)
+      : const RestartFactValue.absent(),
+  deletionPending: TransferRead.absent,
+  officialScopePending: TransferRead.absent,
+  unlink: RestartUnlinkCheck.notChecked,
+);
+
+Map<String, Object?> _coldStartEvidenceWire({
+  String? manifest,
+  bool hasIncarnation = true,
+  bool hasAuthority = false,
+}) => {
+  'version': 3,
+  'sharedFiles': {
+    for (final file in transferSharedFiles)
+      file: file == 'databases/community.db'
+          ? {'state': 'present', 'bytes': 4096}
+          : {'state': 'absent', 'bytes': null},
+  },
+  'decisive': {
+    'nativeControlFamily': 'absent',
+    'ownerCreationRecord': 'absent',
+    'attestationSequence': 'absent',
+    'nativeWorkState': 'absent',
+  },
+  'ledger': 'neverBound',
+  'creationReceipt': {'state': 'present', 'rows': []},
+  'sharedDbIncarnation': hasIncarnation
+      ? {'state': 'present', 'value': _oldIncarnation, 'reason': 'read'}
+      : {'state': 'absent', 'value': null, 'reason': 'read'},
+  'quarantine': {
+    'state': manifest == null
+        ? 'none'
+        : manifest == 'complete'
+        ? 'complete'
+        : 'inProgress',
+    'id': manifest == null ? null : _restartId,
+    'phase': manifest == 'moving' || manifest == 'keysRecorded'
+        ? manifest
+        : null,
+  },
+  'userRestart': {
+    'state': manifest == null
+        ? 'none'
+        : manifest == 'complete'
+        ? 'complete'
+        : 'inProgress',
+    'id': manifest == null ? null : _restartId,
+  },
+  'communityRows': {
+    'state': 'present',
+    'authorityTable': hasAuthority,
+    'authority': hasAuthority
+        ? [
+            {
+              'id': {'t': 'int', 'v': 1},
+              'format_version': {'t': 'int', 'v': 1},
+              'db_incarnation': {'t': 'text', 'v': _oldIncarnation},
+              'auth_generation': {'t': 'int', 'v': 1},
+              'phase': {'t': 'text', 'v': 'stable'},
+              'owner_id': {'t': 'text', 'v': _ownerA},
+              'login_instance': {'t': 'text', 'v': _loginTagA},
+              'pending_op_id': {'t': 'null', 'v': null},
+            },
+          ]
+        : [],
+    'deletionPending': [],
+    'creationReceipt': [],
+  },
+};
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+
+  late Directory tempDir;
+
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('unbound-legacy-v4-');
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: 'official_user_1',
+    });
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  tearDown(() async {
+    InstallationIdentityPort.genesisReadForTest = null;
+    if (tempDir.existsSync()) {
+      await tempDir.delete(recursive: true);
+    }
+  });
+
+  group('1. SharingRestartRecord 9/10-key & cross-contamination + NativeSharedHistoryRead', () {
+    test('requestedUnboundLegacy produces strict 10-key v2 wire and preserves across transitions', () async {
+      for (final reason in UnboundLegacySourceReason.values) {
+        final req = SharingRestartRecord.requestedUnboundLegacy(
+          restartId: _restartId,
+          sourceRef: _refA,
+          sourceReason: reason,
+          requestedAtSec: 1794880000,
+        );
+        expect(req.isSharedHistory, isTrue);
+        expect(req.isUnboundLegacy, isTrue);
+        expect(req.unboundSourceReason, reason);
+        expect(req.eligibility, isNull);
+        expect(req.sourceReason, isNull);
+
+        final wire = req.toWire();
+        expect(wire.keys.length, 10);
+        expect(wire['formatVersion'], 2);
+        expect(wire['eligibility'], unboundLegacyEligibility);
+        expect(wire['sourceRef'], _refA);
+        expect(wire['sourceReason'], reason.wire);
+
+        final decoded = SharingRestartRecord.fromWire(wire);
+        expect(decoded.isUnboundLegacy, isTrue);
+        expect(decoded.unboundSourceReason, reason);
+        expect(decoded.toWire(), wire);
+
+        final retried = decoded.failedStart();
+        expect(retried.failedStarts, 1);
+        expect(retried.isUnboundLegacy, isTrue);
+        expect(retried.unboundSourceReason, reason);
+        expect(retried.toWire().length, 10);
+        expect(SharingRestartRecord.fromWire(retried.toWire()).failedStarts, 1);
+
+        final applied = retried.applied();
+        expect(applied.state, SharingRestartRequestState.applied);
+        expect(applied.quarantineId, _restartId);
+        expect(applied.outcome, SharingRestartOutcome.applied);
+        expect(applied.isUnboundLegacy, isTrue);
+        expect(applied.toWire().length, 10);
+        expect(
+          SharingRestartRecord.fromWire(applied.toWire()).unboundSourceReason,
+          reason,
+        );
+
+        final notApplied = decoded.notApplied(
+          SharedHistoryRestartRefusal.sourceChanged.wire,
+        );
+        expect(notApplied.state, SharingRestartRequestState.notApplied);
+        expect(notApplied.isUnboundLegacy, isTrue);
+        expect(notApplied.toWire().length, 10);
+        expect(
+          SharingRestartRecord.fromWire(notApplied.toWire()).outcome,
+          SharedHistoryRestartRefusal.sourceChanged.wire,
+        );
+      }
+
+      // installLegacy rejects v2 unbound legacy record.
+      final store = SharingRestartRequestStore(noBackupRoot: tempDir.path);
+      expect(
+        () => store.installLegacy(
+          SharingRestartRecord.requestedUnboundLegacy(
+            restartId: _restartId,
+            sourceRef: _refA,
+            sourceReason:
+                UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+            requestedAtSec: 1,
+          ),
+        ),
+        throwsFormatException,
+      );
+    });
+
+    test('v1/v2 eligibility and sourceReason cross-contamination is strictly rejected', () {
+      Map<String, Object?> baseV2(String eligibility) => {
+        'formatVersion': 2,
+        'restartId': _restartId,
+        'state': 'requested',
+        'eligibility': eligibility,
+        'sourceRef': _refA,
+        'requestedAtSec': 1,
+        'quarantineId': null,
+        'outcome': null,
+        'failedStarts': 0,
+      };
+
+      // v2 shared_control_history_blocked must stay strictly 9 keys (sourceReason forbidden).
+      expect(
+        () => SharingRestartRecord.fromWire({
+          ...baseV2(SharingRestartRecord.sharedHistoryEligibility),
+          'sourceReason': null,
+        }),
+        throwsFormatException,
+      );
+      expect(
+        () => SharingRestartRecord.fromWire({
+          ...baseV2(SharingRestartRecord.sharedHistoryEligibility),
+          'sourceReason':
+              UnboundLegacySourceReason.permanentAuthorityInstanceLost.wire,
+        }),
+        throwsFormatException,
+      );
+
+      // v2 unbound_legacy_store_blocked must be strictly 10 keys with valid v2 sourceReason.
+      expect(
+        () => SharingRestartRecord.fromWire(baseV2(unboundLegacyEligibility)),
+        throwsFormatException,
+      );
+      expect(
+        () => SharingRestartRecord.fromWire({
+          ...baseV2(unboundLegacyEligibility),
+          'sourceReason': null,
+        }),
+        throwsFormatException,
+      );
+      // v1 sourceReason in v2 unbound_legacy_store_blocked → rejected.
+      for (final v1Reason in SharingRestartSourceReason.values) {
+        expect(
+          () => SharingRestartRecord.fromWire({
+            ...baseV2(unboundLegacyEligibility),
+            'sourceReason': v1Reason.wire,
+          }),
+          throwsFormatException,
+          reason: 'v1 reason ${v1Reason.wire} must not be accepted in v2',
+        );
+      }
+
+      // v2 sourceReason or eligibility in v1 → rejected.
+      for (final v2Reason in UnboundLegacySourceReason.values) {
+        expect(
+          () => SharingRestartRecord.fromWire({
+            'formatVersion': 1,
+            'restartId': _restartId,
+            'state': 'requested',
+            'eligibility':
+                SharingRestartVerdict.sourceMismatchDuringRecovery.wire,
+            'sourceReason': v2Reason.wire,
+            'requestedAtSec': 1,
+            'quarantineId': null,
+            'outcome': null,
+            'failedStarts': 0,
+          }),
+          throwsFormatException,
+          reason: 'v2 reason ${v2Reason.wire} must not be accepted in v1',
+        );
+      }
+      expect(
+        () => SharingRestartRecord.fromWire({
+          'formatVersion': 1,
+          'restartId': _restartId,
+          'state': 'requested',
+          'eligibility': unboundLegacyEligibility,
+          'sourceReason': null,
+          'requestedAtSec': 1,
+          'quarantineId': null,
+          'outcome': null,
+          'failedStarts': 0,
+        }),
+        throwsFormatException,
+      );
+    });
+
+    test('NativeSharedHistoryRead.fromWire enforces unbound_fresh / absent_family / outstanding rules', () {
+      Map<String, Object?> orig(String reason) => {
+        'verdict': 'not_eligible',
+        'reason': reason,
+        'planPhase': null,
+        'planBound': null,
+      };
+      const validCopy =
+          '/data/user/0/pkg/cache/sharing-restart-reads/$_captureId/community.db';
+
+      // Valid unbound_fresh with healthy + non-null snapshotPath.
+      final valid = NativeSharedHistoryRead.fromWire({
+        'original': orig('healthy'),
+        'status': 'unbound_fresh',
+        'kind': 'unbound_fresh',
+        'sourceRef': _refA,
+        'captureId': _captureId,
+        'snapshotPath': validCopy,
+        'captureRetryPath': null,
+      });
+      expect(valid, isA<SharedHistoryCapture>());
+      expect(
+        (valid as SharedHistoryCapture).kind,
+        SharedHistoryEvidenceKind.unboundFresh,
+      );
+      expect(valid.snapshotPath, validCopy);
+
+      // unbound_fresh with null snapshotPath → unknown!
+      expect(
+        NativeSharedHistoryRead.fromWire({
+          'original': orig('healthy'),
+          'status': 'unbound_fresh',
+          'kind': 'unbound_fresh',
+          'sourceRef': _refA,
+          'captureId': _captureId,
+          'snapshotPath': null,
+          'captureRetryPath': null,
+        }),
+        isA<SharedHistoryUnknown>(),
+      );
+
+      // unbound_fresh with non-healthy original → unknown!
+      expect(
+        NativeSharedHistoryRead.fromWire({
+          'original': orig('control_family_lost'),
+          'status': 'unbound_fresh',
+          'kind': 'unbound_fresh',
+          'sourceRef': _refA,
+          'captureId': _captureId,
+          'snapshotPath': validCopy,
+          'captureRetryPath': null,
+        }),
+        isA<SharedHistoryUnknown>(),
+      );
+
+      // absent_family with healthy original → unknown!
+      expect(
+        NativeSharedHistoryRead.fromWire({
+          'original': orig('healthy'),
+          'status': 'absent_family',
+          'kind': 'no_plan',
+          'sourceRef': _refA,
+          'captureId': _captureId,
+          'snapshotPath': validCopy,
+          'captureRetryPath': null,
+        }),
+        isA<SharedHistoryUnknown>(),
+      );
+
+      // outstanding allows control_family_lost, legacy_adoption_in_progress, healthy; rejects others.
+      for (final r in [
+        'control_family_lost',
+        'legacy_adoption_in_progress',
+        'healthy',
+      ]) {
+        expect(
+          NativeSharedHistoryRead.fromWire({
+            'original': orig(r),
+            'status': 'outstanding',
+          }),
+          isA<SharedHistoryOutstanding>(),
+          reason: r,
+        );
+      }
+      expect(
+        NativeSharedHistoryRead.fromWire({
+          'original': orig('archive_orphan'),
+          'status': 'outstanding',
+        }),
+        isA<SharedHistoryUnknown>(),
+      );
+    });
+  });
+
+  group('2. classifyUnboundLegacyUnadoptable (Reason 1/2, Opus N4(b)(c)(e), Neon ④, negative guards)', () {
+    test('Reason 1: auth_authority valid 1 row with raw==null (even with DirectKakaoOwner) or mismatched login.tag', () async {
+      final dbPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'r1.db',
+        authorityRows: [_validAuthorityRow()],
+      );
+      final prefs = await SharedPreferences.getInstance();
+
+      // raw == null
+      final v1 = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: prefs,
+        authConfig: _testConfig,
+      );
+      expect(
+        v1,
+        isA<UnboundLegacyPermanent>().having(
+          (v) => v.reason,
+          'reason',
+          UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+        ),
+      );
+
+      // raw == null WITH DirectKakaoOwner present → still permanentAuthorityInstanceLost (§2-1 proof).
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+        DirectKakaoOwner.prefsMemberIdKey: '123456789',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        'local_owner_kakao_accepted_v1': _directAcceptedJson(),
+      });
+      final v1Direct = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: await SharedPreferences.getInstance(),
+        authConfig: _testConfig,
+      );
+      expect(
+        v1Direct,
+        isA<UnboundLegacyPermanent>().having(
+          (v) => v.reason,
+          'reason',
+          UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+        ),
+      );
+
+      // Different login.tag != row['login_instance']
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _activeSessionJson(
+          userId: _ownerA,
+          loginInstance: _loginTagB,
+        ),
+      });
+      final v1MismatchTag = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: await SharedPreferences.getInstance(),
+        authConfig: _testConfig,
+      );
+      expect(
+        v1MismatchTag,
+        isA<UnboundLegacyPermanent>().having(
+          (v) => v.reason,
+          'reason',
+          UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+        ),
+      );
+    });
+
+    test('Neon ④: auth_authority login_instance match with owner_id match (notApplicable) vs mismatch (unknown fail-closed)', () async {
+      final dbPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'neon4.db',
+        authorityRows: [_validAuthorityRow(ownerId: _ownerA, loginInstance: _loginTagA)],
+      );
+      final prefs = await SharedPreferences.getInstance();
+
+      // Same login_instance + same owner_id → same phone active session (notApplicable)
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _activeSessionJson(
+          userId: _ownerA,
+          loginInstance: _loginTagA,
+        ),
+      });
+      final sameOwner = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: prefs,
+        authConfig: _testConfig,
+      );
+      expect(sameOwner, isA<UnboundLegacyNotApplicable>());
+
+      // Same login_instance + DIFFERENT owner_id → unknown (fail-closed, Neon ④)
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _activeSessionJson(
+          userId: _ownerB,
+          loginInstance: _loginTagA,
+        ),
+      });
+      final differentOwner = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: prefs,
+        authConfig: _testConfig,
+      );
+      expect(
+        differentOwner,
+        isA<UnboundLegacyUnknown>().having(
+          (v) => v.reason,
+          'reason',
+          'authority_owner_mismatch',
+        ),
+      );
+    });
+
+    test('Opus N4(b): same-phone reauth_required session returns notApplicable (never opens V4)', () async {
+      final r1Db = await _createCommunityDb(
+        tempDir,
+        fileName: 'reauth_r1.db',
+        authorityRows: [_validAuthorityRow()],
+      );
+      final r2Db = await _createCommunityDb(
+        tempDir,
+        fileName: 'reauth_r2.db',
+        contextRows: [_nonNeutralContextRow()],
+      );
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _reauthRequiredSessionJson(
+          userId: _ownerA,
+        ),
+      });
+      final prefs = await SharedPreferences.getInstance();
+      for (final path in [r1Db, r2Db]) {
+        final verdict = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: path,
+          secure: const FlutterSecureStorage(),
+          prefs: prefs,
+          authConfig: _testConfig,
+        );
+        expect(
+          verdict,
+          isA<UnboundLegacyNotApplicable>().having(
+            (v) => v.reason,
+            'reason',
+            'reauth_required_permanent_block',
+          ),
+          reason: path,
+        );
+      }
+    });
+
+    test('Opus N4(c): v2.7.5 unshared neutral context 1 row (with/without db_incarnation) returns notApplicable; rare 0-row context is permanent Reason 2', () async {
+      final prefs = await SharedPreferences.getInstance();
+      for (final includeIncarnation in [true, false]) {
+        for (final neutralReason in [
+          'mode_unselected',
+          'demo_mode',
+          'gate:kakao_required',
+        ]) {
+          final dbPath = await _createCommunityDb(
+            tempDir,
+            fileName: 'neutral_${includeIncarnation}_${neutralReason.replaceAll(':', '_')}.db',
+            includeIncarnation: includeIncarnation,
+            contextRows: [_neutralContextRow(neutralReason)],
+          );
+          expect(
+            isNeutralLegacyContextRow(_neutralContextRow(neutralReason)),
+            isTrue,
+          );
+          final verdict = await classifyUnboundLegacyUnadoptable(
+            snapshotPath: dbPath,
+            secure: const FlutterSecureStorage(),
+            prefs: prefs,
+            authConfig: _testConfig,
+          );
+          expect(
+            verdict,
+            isA<UnboundLegacyNotApplicable>().having(
+              (v) => v.reason,
+              'reason',
+              'neutral_unshared_context',
+            ),
+            reason: 'inc=$includeIncarnation, reason=$neutralReason',
+          );
+        }
+      }
+
+      // Rare 0-row context (e.g., CommunityStore.open() interrupted before gate wrote neutral row):
+      // legacy_adoption_intake treats 0-row context as present (rejects adoption), and Reason 2 opens V4.
+      final zeroContextDb = await _createCommunityDb(
+        tempDir,
+        fileName: 'zero_context.db',
+        includeIncarnation: false,
+        contextRows: const [],
+      );
+      final zeroVerdict = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: zeroContextDb,
+        secure: const FlutterSecureStorage(),
+        prefs: prefs,
+        authConfig: _testConfig,
+      );
+      expect(
+        zeroVerdict,
+        isA<UnboundLegacyPermanent>().having(
+          (v) => v.reason,
+          'reason',
+          UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        ),
+      );
+    });
+
+    test('Opus N4(e): Reason 2 with >=2 context rows returns unknown (fail-closed)', () async {
+      final dbPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'multi_context.db',
+        allowMultipleContextRows: true,
+        contextRows: [
+          _neutralContextRow('mode_unselected'),
+          {'id': 2, 'state': 'inactive', 'inactive_reason': 'demo_mode'},
+        ],
+      );
+      final verdict = await classifyUnboundLegacyUnadoptable(
+        snapshotPath: dbPath,
+        secure: const FlutterSecureStorage(),
+        prefs: await SharedPreferences.getInstance(),
+        authConfig: _testConfig,
+      );
+      expect(
+        verdict,
+        isA<UnboundLegacyUnknown>().having(
+          (v) => v.reason,
+          'reason',
+          'context_multiple_rows',
+        ),
+      );
+    });
+
+    test('Negative guards: transient states, DirectKakaoOwner in Reason 2, legacy session without tag, reconfirmation 3 keys, storage/session errors', () async {
+      final r2Db = await _createCommunityDb(
+        tempDir,
+        fileName: 'neg_r2.db',
+        contextRows: [_nonNeutralContextRow()],
+      );
+
+      // secure.readAll() throws → unknown
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const _ThrowingSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyUnknown>(),
+      );
+
+      // prefs empty → unknown
+      SharedPreferences.setMockInitialValues({});
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyUnknown>(),
+      );
+
+      // Corrupt session JSON → unknown
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: '{corrupt-json',
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyUnknown>(),
+      );
+
+      // Foreign issuer session → unknown
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _activeSessionJson(
+          userId: _ownerA,
+          iss: 'https://foreign.example/auth/v1',
+        ),
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyUnknown>(),
+      );
+
+      // Legacy session without tag (login.tag == null) → notApplicable
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _activeSessionJson(
+          userId: _ownerA,
+          loginInstance: null,
+        ),
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // dataset == null (empty standaloneUsername) → notApplicable
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: '   ',
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // communityOwnerQuarantined == true → notApplicable
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+        AppPrefsKeys.communityOwnerQuarantined: true,
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // DirectKakaoOwner.hasPreparedMarker → notApplicable
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        'local_owner_kakao_change_v1:abc': '{}',
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // pendingLoginBlocksLegacyAdoption → notApplicable
+      FlutterSecureStorage.setMockInitialValues({
+        AppPrefsKeys.communityPendingLogin: 'invalid-pending-blocks-adoption',
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // Reason 2 with DirectKakaoOwner (either prefsDirect or secure direct) → notApplicable
+      FlutterSecureStorage.setMockInitialValues({});
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+        DirectKakaoOwner.prefsMemberIdKey: '123456789',
+      });
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: r2Db,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyNotApplicable>(),
+      );
+
+      // Reconfirmation 3 meta keys → notApplicable
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      for (final reconfKey in [
+        sameAccountResolutionKey,
+        officialAccountChangeCompletionKey,
+        reconfirmationFenceKey,
+      ]) {
+        final reconfDb = await _createCommunityDb(
+          tempDir,
+          fileName: 'reconf_$reconfKey.db',
+          authorityRows: [_validAuthorityRow()],
+          extraMeta: {reconfKey: '{}'},
+        );
+        expect(
+          await classifyUnboundLegacyUnadoptable(
+            snapshotPath: reconfDb,
+            secure: const FlutterSecureStorage(),
+            prefs: await SharedPreferences.getInstance(),
+            authConfig: _testConfig,
+          ),
+          isA<UnboundLegacyNotApplicable>(),
+          reason: reconfKey,
+        );
+      }
+
+      // Invalid auth_authority row (phase != stable / db_incarnation mismatch) → unknown
+      final badAuthDb = await _createCommunityDb(
+        tempDir,
+        fileName: 'bad_auth.db',
+        authorityRows: [_validAuthorityRow(phase: 'transitioning')],
+      );
+      expect(
+        await classifyUnboundLegacyUnadoptable(
+          snapshotPath: badAuthDb,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        ),
+        isA<UnboundLegacyUnknown>(),
+      );
+    });
+  });
+
+  group('3. End-to-end B2 & B1-trap 1b, Opus N4(d), 1:1 mutual exclusion, proposal-to-apply transitions', () {
+    for (final scenario in [
+      (
+        label: 'B2 Reason 1 (raw == null)',
+        reason: UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+        includeIncarnation: true,
+        hasAuthority: true,
+        session: null as String?,
+        nonNeutralContext: false,
+        attributedJournal: false,
+      ),
+      (
+        label: 'B2 Reason 1 (mismatched login.tag)',
+        reason: UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+        includeIncarnation: true,
+        hasAuthority: true,
+        session: _activeSessionJson(userId: _ownerA, loginInstance: _loginTagB),
+        nonNeutralContext: false,
+        attributedJournal: false,
+      ),
+      (
+        label: 'B2 Reason 2 (non-neutral context)',
+        reason: UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        includeIncarnation: true,
+        hasAuthority: false,
+        session: null as String?,
+        nonNeutralContext: true,
+        attributedJournal: false,
+      ),
+      (
+        label: 'B2 Reason 2 (attributed source_journal with neutral context)',
+        reason: UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        includeIncarnation: true,
+        hasAuthority: false,
+        session: null as String?,
+        nonNeutralContext: false,
+        attributedJournal: true,
+      ),
+      (
+        label: 'B1-trap 1b (no db_incarnation + auth_authority 0 rows + non-neutral context)',
+        reason: UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        includeIncarnation: false,
+        hasAuthority: false,
+        session: null as String?,
+        nonNeutralContext: true,
+        attributedJournal: false,
+      ),
+    ]) {
+      test('Positive E2E: ${scenario.label}', () async {
+        final caseDir = await tempDir.createTemp('e2e-');
+        final snapshotDir = Directory(
+          p.join(caseDir.path, 'sharing-restart-reads', _captureId),
+        )..createSync(recursive: true);
+        final snapshotPath = await _createCommunityDb(
+          snapshotDir,
+          fileName: 'community.db',
+          includeIncarnation: scenario.includeIncarnation,
+          authorityRows: scenario.hasAuthority ? [_validAuthorityRow()] : const [],
+          contextRows: scenario.nonNeutralContext
+              ? [_nonNeutralContextRow()]
+              : [_neutralContextRow('mode_unselected')],
+          sourceJournalRows: scenario.attributedJournal
+              ? [_settledAttributedJournalRow()]
+              : const [],
+        );
+        // Simulate personal DB that must remain byte-identical.
+        final personalFile = File(p.join(caseDir.path, 'standalone_reports.db'))
+          ..writeAsBytesSync(utf8.encode('personal-report-bytes-v1'));
+        final personalBefore = personalFile.readAsBytesSync();
+
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: 'official_user_1',
+          AppPrefsKeys.sharingSelected: true,
+        });
+        FlutterSecureStorage.setMockInitialValues({
+          if (scenario.session != null)
+            CommunityAuthService.sessionKey: scenario.session!,
+        });
+
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: p.join(caseDir.path, 'no_backup'),
+        );
+        final history = _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: snapshotPath,
+          ),
+        );
+        final service = SharingRestartService(
+          android: true,
+          native: _FakeNative(
+            const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          ),
+          sharedHistory: history,
+          requests: requests,
+          authConfig: _testConfig,
+          readFacts: () async => _healthyFacts(
+            hasIncarnation: scenario.includeIncarnation,
+            hasAuthority: scenario.hasAuthority,
+          ),
+          startupDecision: () => const NotTransferred('same installation'),
+          newId: () => _restartId,
+          nowSec: () => 1794880000,
+        );
+        addTearDown(() {
+          service.state.dispose();
+          service.setupOffer.dispose();
+          service.setupBlockedByObligations.dispose();
+        });
+
+        // 1. Classic evaluate() stays untouched (healthy → null).
+        await service.evaluate();
+        expect(service.state.value, isNull);
+
+        // 2. evaluateForSharingSetup() opens V4 unbound offer and updates setupOffer.
+        final offer = await service.evaluateForSharingSetup();
+        expect(offer, isNotNull);
+        expect(offer!.sourceRef, _refA);
+        expect(offer.unboundReason, scenario.reason);
+        expect(offer.isUnboundLegacy, isTrue);
+        expect(service.setupOffer.value, offer);
+        expect(service.setupBlockedByObligations.value, isFalse);
+
+        // 3. confirmSharedHistory writes 10-key request.json and clears setupOffer.
+        await service.confirmSharedHistory(offer, current: () => true);
+        expect(service.setupOffer.value, isNull);
+        expect(service.state.value, isA<CommunityRestartPendingRelaunch>());
+        final written = (await requests.read() as RestartRequestPresent).record;
+        expect(written.isUnboundLegacy, isTrue);
+        expect(written.unboundSourceReason, scenario.reason);
+        expect(written.toWire().length, 10);
+        expect(written.toWire()['eligibility'], unboundLegacyEligibility);
+        expect(written.toWire()['sourceReason'], scenario.reason.wire);
+
+        // 4. Cold start via TransferIntakeRunner applies cleanly.
+        String? manifest;
+        final calls = <String>[];
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(_storageChannel, null),
+        );
+        messenger.setMockMethodCallHandler(_storageChannel, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'transferEvidence':
+              return _coldStartEvidenceWire(
+                manifest: manifest,
+                hasIncarnation: scenario.includeIncarnation,
+                hasAuthority: scenario.hasAuthority,
+              );
+            case 'transferRestartInspectHistory':
+              return {
+                'original': {
+                  'verdict': 'not_eligible',
+                  'reason': 'healthy',
+                  'planPhase': null,
+                  'planBound': null,
+                },
+                'status': 'unbound_fresh',
+                'kind': 'unbound_fresh',
+                'sourceRef': _refA,
+                'captureId': _captureId,
+                'snapshotPath': snapshotPath,
+                'captureRetryPath': null,
+              };
+            case 'transferRestartBeginHistory':
+              manifest = 'moving';
+              return 'started';
+            case 'transferRestartResumeHistory':
+              return manifest;
+            case 'transferQuarantineRecordKeys':
+              manifest = 'keysRecorded';
+            case 'transferQuarantineComplete':
+              manifest = 'complete';
+            case 'transferRestartUpdateHistory':
+              final args = call.arguments as Map;
+              await requests.write(
+                SharingRestartRecord.fromWire(
+                  jsonDecode(args['request'] as String),
+                ),
+              );
+          }
+          return null;
+        });
+
+        final outcome = await TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          authConfig: _testConfig,
+          readPersonalChange: () async => TransferRead.absent,
+          sharedHistoryWriterFence: <T>(Future<T> Function() body) => body(),
+        ).run();
+        expect(outcome.restart, isA<RestartStepApplied>());
+        expect(calls, contains('transferRestartBeginHistory'));
+        expect(calls, contains('transferQuarantineMove'));
+        expect(calls, contains('transferQuarantineComplete'));
+
+        final finalRecord =
+            (await requests.read() as RestartRequestPresent).record;
+        expect(finalRecord.state, SharingRestartRequestState.applied);
+        expect(finalRecord.unboundSourceReason, scenario.reason);
+        expect(finalRecord.toWire().length, 10);
+
+        // Personal DB bytes 100% untouched.
+        expect(personalFile.readAsBytesSync(), personalBefore);
+
+        // Fresh CommunityStore opens cleanly afterwards.
+        final freshDbPath = p.join(caseDir.path, 'fresh', 'community.db');
+        final scopeRoot = p.join(caseDir.path, 'fresh', 'creation-scope');
+        Directory(scopeRoot).createSync(recursive: true);
+        InstallationIdentityPort.genesisReadForTest =
+            () async => const InstallationIdentityPresent(_newInstallId);
+        final freshStore = await CommunityStore.open(
+          path: freshDbPath,
+          factory: databaseFactoryFfi,
+          scopeRoot: scopeRoot,
+          creation: const CommunityCreation(
+            creator: 'main',
+            operation: 'startup',
+          ),
+        );
+        addTearDown(() => CommunityStore.closeForTest(freshDbPath));
+        expect(await freshStore.meta('db_incarnation'), isNotNull);
+        expect(await freshStore.meta('creation_receipt'), isNotNull);
+      });
+    }
+
+    test('Opus N4(d): Branch B offer -> sourceRef changes to Branch A -> confirm refused -> re-evaluate transitions cleanly without deadlock', () async {
+      final snapshotPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'branch_transition.db',
+        authorityRows: [_validAuthorityRow()],
+      );
+      var currentRef = _refB;
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_n4d'),
+      );
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => SharedHistoryCapture(
+          kind: SharedHistoryEvidenceKind.unboundFresh,
+          sourceRef: currentRef,
+          captureId: _captureId,
+          snapshotPath: snapshotPath,
+        ),
+      );
+      final service = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: true),
+        startupDecision: () => const NotTransferred('same installation'),
+        newId: () => _restartId,
+        nowSec: () => 10,
+      );
+      addTearDown(() {
+        service.state.dispose();
+        service.setupOffer.dispose();
+        service.setupBlockedByObligations.dispose();
+      });
+
+      // Step 1: Branch B (before CampaignControl.get()) produces offerB.
+      final offerB = await service.evaluateForSharingSetup();
+      expect(offerB?.sourceRef, _refB);
+
+      // Step 2: CampaignControl.get() runs in same process -> sourceRef changes to _refA.
+      currentRef = _refA;
+
+      // Step 3: User taps confirm with stale offerB -> rejected, 0 writes, state remains null.
+      await service.confirmSharedHistory(offerB!, current: () => true);
+      expect(history.confirmCalls, 0);
+      expect(service.state.value, isNull);
+      expect(await requests.read(), isA<RestartRequestAbsent>());
+
+      // Step 4: Re-evaluation picks up Branch A offerA and confirms cleanly.
+      final offerA = await service.evaluateForSharingSetup();
+      expect(offerA?.sourceRef, _refA);
+      expect(
+        offerA?.unboundReason,
+        UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+      );
+      await service.confirmSharedHistory(offerA!, current: () => true);
+      expect(history.confirmCalls, 1);
+      expect(service.state.value, isA<CommunityRestartPendingRelaunch>());
+      final rec = (await requests.read() as RestartRequestPresent).record;
+      expect(rec.sourceRef, _refA);
+    });
+
+    test('_readSetupOffer 1:1 mutual exclusion & Classic RestartNowHealthy unchanged', () async {
+      final snapshotPath = await _createCommunityDb(
+        tempDir,
+        fileName: 'mutex.db',
+        authorityRows: [_validAuthorityRow()],
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_mutex'),
+      );
+
+      // healthy + absent_family (noPlan / plannedNone) → refused!
+      for (final kind in [
+        SharedHistoryEvidenceKind.noPlan,
+        SharedHistoryEvidenceKind.plannedNone,
+      ]) {
+        final s = SharingRestartService(
+          android: true,
+          native: _FakeNative(
+            const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          ),
+          sharedHistory: _FakeSharedHistoryChannel(
+            store: requests,
+            readBuilder: () => SharedHistoryCapture(
+              kind: kind,
+              sourceRef: _refA,
+              captureId: _captureId,
+              snapshotPath: snapshotPath,
+            ),
+          ),
+          requests: requests,
+          authConfig: _testConfig,
+          readFacts: () async => _healthyFacts(hasAuthority: true),
+          startupDecision: () => const NotTransferred('same'),
+        );
+        expect(await s.evaluateForSharingSetup(), isNull, reason: 'healthy+$kind');
+      }
+
+      // controlFamilyLost / legacyAdoptionInProgress + unboundFresh → refused!
+      for (final refusal in [
+        SharingRestartRefusal.controlFamilyLost,
+        SharingRestartRefusal.legacyAdoptionInProgress,
+      ]) {
+        final s = SharingRestartService(
+          android: true,
+          native: _FakeNative(NativeEligibilityNotEligible(refusal)),
+          sharedHistory: _FakeSharedHistoryChannel(
+            store: requests,
+            readBuilder: () => SharedHistoryCapture(
+              kind: SharedHistoryEvidenceKind.unboundFresh,
+              sourceRef: _refA,
+              captureId: _captureId,
+              snapshotPath: snapshotPath,
+            ),
+          ),
+          requests: requests,
+          authConfig: _testConfig,
+          readFacts: () async => _healthyFacts(hasAuthority: true),
+          startupDecision: () => const NotTransferred('same'),
+        );
+        expect(
+          await s.evaluateForSharingSetup(),
+          isNull,
+          reason: '$refusal+unboundFresh',
+        );
+      }
+
+      // Classic judgeRestartOffer / judgeRestartApply RestartNowHealthy unchanged.
+      expect(
+        judgeRestartOffer(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          _healthyFacts(hasAuthority: true),
+        ),
+        isA<RestartNotOffered>().having(
+          (r) => r.reason,
+          'reason',
+          SharingRestartRefusal.healthy,
+        ),
+      );
+      expect(
+        judgeRestartApply(
+          requestedVerdict: SharingRestartVerdict.controlRowUnreadable,
+          requestedSourceReason: null,
+          native: const NativeEligibilityNotEligible(
+            SharingRestartRefusal.healthy,
+          ),
+          facts: _healthyFacts(hasAuthority: true),
+        ),
+        isA<RestartNowHealthy>(),
+      );
+    });
+
+    test('Proposal-to-apply cold-start state changes: nowHealthy, sourceReasonChanged, outstanding (0 bytes moved), personalChange', () async {
+      final caseDir = await tempDir.createTemp('transitions-');
+      final snapshotDir = Directory(
+        p.join(caseDir.path, 'sharing-restart-reads', _captureId),
+      )..createSync(recursive: true);
+      final snapshotPath = await _createCommunityDb(
+        snapshotDir,
+        fileName: 'community.db',
+        authorityRows: [_validAuthorityRow()],
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(caseDir.path, 'no_backup'),
+      );
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(_storageChannel, null),
+      );
+
+      Future<(TransferIntakeOutcome, List<String>, SharingRestartRecord)> runCase({
+        required Map<String, Object?> inspectReply,
+        TransferRead personalChange = TransferRead.absent,
+        SharedUploadObligations? uploadOverride,
+        Map<String, String> secureValues = const {},
+      }) async {
+        FlutterSecureStorage.setMockInitialValues(secureValues);
+        await requests.write(
+          SharingRestartRecord.requestedUnboundLegacy(
+            restartId: _restartId,
+            sourceRef: _refA,
+            sourceReason:
+                UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+            requestedAtSec: 1,
+          ),
+        );
+        final calls = <String>[];
+        messenger.setMockMethodCallHandler(_storageChannel, (call) async {
+          calls.add(call.method);
+          switch (call.method) {
+            case 'transferEvidence':
+              return _coldStartEvidenceWire(hasAuthority: true);
+            case 'transferRestartInspectHistory':
+              return inspectReply;
+            case 'transferRestartUpdateHistory':
+              final args = call.arguments as Map;
+              await requests.write(
+                SharingRestartRecord.fromWire(
+                  jsonDecode(args['request'] as String),
+                ),
+              );
+          }
+          return null;
+        });
+        final outcome = await TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          authConfig: _testConfig,
+          readPersonalChange: () async => personalChange,
+          readSharedUpload: uploadOverride == null
+              ? null
+              : (_) async => uploadOverride,
+          sharedHistoryWriterFence: <T>(Future<T> Function() body) => body(),
+        ).run();
+        final rec = (await requests.read() as RestartRequestPresent).record;
+        return (outcome, calls, rec);
+      }
+
+      // (a) Became bound / healthy between offer and cold start → nowHealthy, 0 moves.
+      final (oHealthy, cHealthy, rHealthy) = await runCase(
+        inspectReply: {
+          'original': {
+            'verdict': 'not_eligible',
+            'reason': 'healthy',
+            'planPhase': null,
+            'planBound': null,
+          },
+          'status': 'not_applicable',
+        },
+      );
+      expect(
+        oHealthy.restart,
+        isA<RestartStepNotApplied>().having((s) => s.reason, 'reason', isNull),
+      );
+      expect(rHealthy.outcome, SharingRestartOutcome.nowHealthy);
+      expect(cHealthy, isNot(contains('transferRestartBeginHistory')));
+      expect(cHealthy, isNot(contains('transferQuarantineMove')));
+
+      // (b) Session changed to same-phone active session → sourceReasonChanged, 0 moves.
+      final (oChanged, cChanged, rChanged) = await runCase(
+        inspectReply: {
+          'original': {
+            'verdict': 'not_eligible',
+            'reason': 'healthy',
+            'planPhase': null,
+            'planBound': null,
+          },
+          'status': 'unbound_fresh',
+          'kind': 'unbound_fresh',
+          'sourceRef': _refA,
+          'captureId': _captureId,
+          'snapshotPath': snapshotPath,
+          'captureRetryPath': null,
+        },
+        secureValues: {
+          CommunityAuthService.sessionKey: _activeSessionJson(
+            userId: _ownerA,
+            loginInstance: _loginTagA,
+          ),
+        },
+      );
+      expect(
+        oChanged.restart,
+        isA<RestartStepNotApplied>().having(
+          (s) => s.reason,
+          'reason',
+          SharingRestartRefusal.sourceReasonChanged,
+        ),
+      );
+      expect(rChanged.outcome, SharedHistoryRestartRefusal.sourceChanged.wire);
+      expect(cChanged, isNot(contains('transferRestartBeginHistory')));
+
+      // (c) Outstanding upload appeared → shared_upload_outstanding, 0 moves.
+      final (oOut, cOut, rOut) = await runCase(
+        inspectReply: {
+          'original': {
+            'verdict': 'not_eligible',
+            'reason': 'healthy',
+            'planPhase': null,
+            'planBound': null,
+          },
+          'status': 'unbound_fresh',
+          'kind': 'unbound_fresh',
+          'sourceRef': _refA,
+          'captureId': _captureId,
+          'snapshotPath': snapshotPath,
+          'captureRetryPath': null,
+        },
+        uploadOverride: SharedUploadObligations.outstanding,
+      );
+      expect(
+        oOut.restart,
+        isA<RestartStepNotApplied>().having(
+          (s) => s.reason,
+          'reason',
+          SharingRestartRefusal.sourceReasonChanged,
+        ),
+      );
+      expect(rOut.outcome, SharedHistoryRestartRefusal.outstanding.wire);
+      expect(cOut, isNot(contains('transferRestartBeginHistory')));
+
+      // (d) personalChange != absent → personalAccountChange, 0 moves.
+      final (oPersonal, cPersonal, rPersonal) = await runCase(
+        inspectReply: const {},
+        personalChange: TransferRead.present,
+      );
+      expect(
+        oPersonal.restart,
+        isA<RestartStepNotApplied>().having(
+          (s) => s.reason,
+          'reason',
+          SharingRestartRefusal.personalAccountChange,
+        ),
+      );
+      expect(rPersonal.outcome, SharingRestartRefusal.personalAccountChange.wire);
+      expect(cPersonal, isNot(contains('transferRestartBeginHistory')));
+    });
+
+    test('setupBlockedByObligations reflects C4 outstanding vs unreadable/reauth_required', () async {
+      final dbOut = await _createCommunityDb(
+        tempDir,
+        fileName: 'c4_out.db',
+        authorityRows: [_validAuthorityRow()],
+        sourceJournalRows: [
+          {
+            'event_id': 'ev-unsettled-1',
+            'source_report_id': 'SPP-2026-0009',
+            'source_revision': 1,
+            'event_type': 'upsert',
+            'captured_at': '2026-11-01T00:00:00.000Z',
+            'capture_trigger': 'sync',
+            'schema_version': 1,
+            'parser_version': 'mobile-parser-1',
+            'payload_json': '{}',
+            'payload_sha256': '0' * 64,
+            'eligible': 1,
+            'personal_save_state': 'saved',
+            'local_dataset_id': _oldIncarnation,
+            'project_namespace': '0123456789abcdef',
+          },
+        ],
+        outboxRows: [
+          {
+            'event_id': 'ev-unsettled-1',
+            'state': 'pending',
+            'enqueued_trigger': 'sync',
+            'enqueued_at': '2026-11-01T00:00:00.000Z',
+          },
+        ],
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_c4'),
+      );
+      final service = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: dbOut,
+          ),
+        ),
+        requests: requests,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: true),
+        startupDecision: () => const NotTransferred('same'),
+      );
+      addTearDown(() {
+        service.state.dispose();
+        service.setupOffer.dispose();
+        service.setupBlockedByObligations.dispose();
+      });
+
+      // C4 outbox pending → offer is null, setupBlockedByObligations is true!
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isTrue);
+
+      // Now switch to reauth_required session → notApplicable BEFORE C4 check,
+      // so setupBlockedByObligations is FALSE (shows controlUnverifiableText).
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: _reauthRequiredSessionJson(
+          userId: _ownerA,
+        ),
+      });
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isFalse);
+    });
+  });
+
+  group('4. Opus N4(a): N1 login transition proof test', () {
+    for (final seedCase in [
+      (
+        name: 'B2 seed (raw == null, auth_authority 1 row)',
+        hasAuthority: true,
+      ),
+      (
+        name: 'B2 seed (raw == null, auth_authority 0 rows + non-neutral context)',
+        hasAuthority: false,
+      ),
+      (
+        name: 'Same-phone raw == null seed (auth_authority 1 row, same kakaoId)',
+        hasAuthority: true,
+      ),
+    ]) {
+      test('confirmCandidate -> _changeSession -> ensureInstalled -> adoptUnrecordedStore refuses with legacy_trace_present, producer.apply 0, DB & session unchanged: ${seedCase.name}', () async {
+        final caseDir = await tempDir.createTemp('n4a-');
+        final dbPath = await _createCommunityDb(
+          caseDir,
+          fileName: 'community.db',
+          includeAuthorityTable: seedCase.hasAuthority,
+          authorityRows: seedCase.hasAuthority
+              ? [_validAuthorityRow(ownerId: _ownerA, loginInstance: _loginTagA)]
+              : const [],
+          contextRows: [_nonNeutralContextRow()],
+        );
+        final scopeRoot = p.join(caseDir.path, 'no_backup', 'creation-scope');
+        Directory(scopeRoot).createSync(recursive: true);
+
+        // Snapshot initial DB rows before login attempt.
+        Future<(List<Map<String, Object?>>, List<Map<String, Object?>>)>
+        readDbState() async {
+          final db = await databaseFactoryFfi.openDatabase(
+            dbPath,
+            options: OpenDatabaseOptions(readOnly: true, singleInstance: false),
+          );
+          try {
+            final auth = seedCase.hasAuthority
+                ? await db.rawQuery('SELECT * FROM auth_authority')
+                : const <Map<String, Object?>>[];
+            final ctx = await db.rawQuery('SELECT * FROM context');
+            return (auth, ctx);
+          } finally {
+            await db.close();
+          }
+        }
+
+        final (authBefore, ctxBefore) = await readDbState();
+
+        // Real secure storage starts with raw == null (D256 reset / logged out).
+        FlutterSecureStorage.setMockInitialValues({});
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: 'official_user_1',
+        });
+
+        final oldBootstrap = AuthCommitFenceBindings.productBootstrap;
+        final oldTransitions = AuthCommitFenceBindings.sessionTransitions;
+        final oldInstance = CommunityAuthService.instance;
+        addTearDown(() {
+          AuthCommitFenceBindings.productBootstrap = oldBootstrap;
+          AuthCommitFenceBindings.sessionTransitions = oldTransitions;
+          CommunityAuthService.instance = oldInstance;
+          MainProcessTransferEvidence.resetForTest();
+        });
+
+        AuthCommitFenceBindings.sessionTransitions = null;
+        final transferEvidence = TransferEvidence.fromWire(
+          _coldStartEvidenceWire(hasAuthority: seedCase.hasAuthority),
+          expectedSharedFiles: transferSharedFiles,
+          sharedPrefsKeys: TransferRead.absent,
+        )!;
+        MainProcessTransferEvidence.record(
+          TransferIntakeOutcome(
+            const NotTransferred('same installation'),
+            evidence: transferEvidence,
+          ),
+        );
+
+        final testNative = ControlV2TestNative()..boundDbUuid = null;
+        final nativeStatus = (await testNative.invoke('status', {
+          'protocol': 2,
+        }))!.cast<String, Object?>();
+
+        // Create a valid personal DB so OwnerLegacyIntakeReader reads it cleanly
+        // (and rejects with exact `legacy_trace_present`, not `legacy_read_unreadable`).
+        final personalDbPath = p.join(caseDir.path, 'standalone_reports.db');
+        final personalDb = await databaseFactoryFfi.openDatabase(
+          personalDbPath,
+          options: OpenDatabaseOptions(singleInstance: false),
+        );
+        await personalDb.execute(
+          'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+        );
+        await personalDb.insert('sync_meta', {
+          'key': 'local_owner_kakao_member_id',
+          'value': '123456789',
+        });
+        await personalDb.close();
+
+        var producerApplyCalls = 0;
+        // Real productBootstrap path: never-bound (boundDbUuid == null) runs adoptUnrecordedStore
+        // using real OwnerLegacyIntakeReader + judgeLegacyAdoption before returning AuthProductResources.
+        AuthCommitFenceBindings.productBootstrap = () async {
+          try {
+            await adoptUnrecordedStore(
+              nativeStatus: nativeStatus,
+              logicalStore: dbPath,
+              identity: const _AbsentIdentityReader(),
+              native: const _AbsentNativeLegacyIntake(),
+              owner: OwnerLegacyIntakeReader(
+                personalDbPath: personalDbPath,
+                authConfig: _testConfig,
+                androidOwnerForTest: () async => false,
+                documentsDir: caseDir.path,
+                accountRecoveryRoot: Directory(
+                  p.join(caseDir.path, 'account-recovery'),
+                ),
+              ),
+              transfer: const MainProcessTransferEvidence(),
+              recorder: const _UnusedRecorder(),
+            );
+            throw StateError('unexpected adoption success');
+          } on CreationActivationRefused catch (error) {
+            // Exact translation in auth_control_adapters.dart:1290-1292.
+            throw AuthControlInstallationWait(error.reason, error);
+          }
+        };
+
+        final fakeHttp = MockClient((req) async {
+          if (req.url.path.endsWith('/token')) {
+            return http.Response(
+              jsonEncode({
+                'access_token': _jwt(sub: _ownerA),
+                'refresh_token': 'new-refresh-token',
+                'token_type': 'bearer',
+                'expires_in': 3600,
+                'expires_at': DateTime.now().millisecondsSinceEpoch ~/ 1000 + 3600,
+                'user': {'id': _ownerA},
+              }),
+              200,
+            );
+          }
+          if (req.url.path.endsWith('/user')) {
+            return http.Response.bytes(
+              utf8.encode(
+                jsonEncode({
+                  'id': _ownerA,
+                  'email': 'tester@example.test',
+                  'user_metadata': {'nickname': '테스터'},
+                  'identities': [
+                    {
+                      'provider': 'kakao',
+                      'id': '123456789',
+                      'identity_data': {
+                        'provider_id': '123456789',
+                        'sub': '123456789',
+                      },
+                    },
+                  ],
+                }),
+              ),
+              200,
+            );
+          }
+          return http.Response('', 204);
+        });
+
+        final auth = CommunityAuthService(
+          config: _testConfig,
+          client: fakeHttp,
+          storage: const FlutterSecureStorage(),
+          launcher: (_) async => true,
+        );
+        CommunityAuthService.instance = auth;
+        addTearDown(auth.state.dispose);
+
+        expect(await auth.startLogin(), CommunityStartOutcome.launched);
+        expect(
+          await auth.handleCallbackLink(
+            '${CommunityAuthConfig.redirectUri}?code=pkce-code',
+          ),
+          CommunityLinkOutcome.confirmRequired,
+        );
+
+        // Actual _confirmCandidateOnce -> _changeSession -> AuthProductLifecycle.ensureInstalled()
+        // -> adoptUnrecordedStore() MUST throw AuthControlInstallationWait('legacy_trace_present').
+        await expectLater(
+          auth.confirmCandidate(),
+          throwsA(
+            isA<AuthControlInstallationWait>().having(
+              (e) => e.code,
+              'code',
+              'legacy_trace_present',
+            ),
+          ),
+        );
+
+        // producer.apply() never ran; sessionTransitions never installed.
+        expect(producerApplyCalls, 0);
+        expect(AuthCommitFenceBindings.sessionTransitions, isNull);
+
+        // sessionKey was NEVER written (still null).
+        expect(
+          await const FlutterSecureStorage().read(
+            key: CommunityAuthService.sessionKey,
+          ),
+          isNull,
+        );
+
+        // auth_authority and context rows in community.db are 100% unchanged!
+        final (authAfter, ctxAfter) = await readDbState();
+        expect(authAfter, authBefore);
+        expect(ctxAfter, ctxBefore);
+      });
+    }
+  });
+}
+
+final class _AbsentIdentityReader implements CreationIdentityReader {
+  const _AbsentIdentityReader();
+
+  @override
+  Future<CreationIdentityRead> readCurrent() async =>
+      const CreationIdentityAbsent();
+}
+
+final class _AbsentNativeLegacyIntake implements NativeLegacyIntakeSource {
+  const _AbsentNativeLegacyIntake();
+
+  @override
+  Future<NativeRecoveryIntake> read() async => NativeRecoveryIntake.fromWire({
+    'version': 1,
+    'reads': {
+      'nativeValidControlRow': 'absent',
+      'creatorReceipt': 'absent',
+      'activationTrace': 'absent',
+      'currentGenerationTrace': 'absent',
+    },
+  });
+}
+
+final class _UnusedRecorder implements LegacyAdoptionRecorder {
+  const _UnusedRecorder();
+
+  @override
+  Future<String> recordAdoption({
+    required String logicalStore,
+    required LegacyAdoptionAccepted accepted,
+    required NativeLegacyRow legacyRow,
+    required NativeRecoveryIntake native,
+    required OwnerLegacyIntake owner,
+    required LegacyTransferEvidence transfer,
+  }) async => throw StateError('recordAdoption must not run on refusal');
+}

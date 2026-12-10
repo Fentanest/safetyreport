@@ -1,0 +1,267 @@
+// 이슈 151 후속 V4 확대 Step 2 (B2 · B1-trap 1b): 채택 전 never-bound 구판 `community.db`가
+// `adoptUnrecordedStore()`에서 영구 거절되는 두 사유를 로컬 읽기 전용으로 판정한다.
+//
+// Opus M1 (설계 3판 §2-1·§2-2·§2-4):
+// 채택 전 DB에서는 새 카카오 로그인의 `_changeSession` → `AuthProductLifecycle.ensureInstalled()` →
+// `adoptUnrecordedStore()`가 `producer.apply()` 및 `_storage.write(sessionKey)`보다 선행한다.
+// 따라서 다음 두 상태는 「일시」가 아니라 **이 판(2.8.0)에서 풀릴 길이 없는 영구 막힘이며, 안전상 V4를 열지 않는다**:
+//   1. `values[CommunityAuthService.sessionKey]` 원문이 `raw != null`이고 JSON `state == 'reauth_required'`인 경우
+//      → `UnboundLegacyNotApplicable('reauth_required_permanent_block')` (토큰 갱신·새 로그인 저장 모두 불가).
+//   2. `raw != null`인데 `LegacyOwnerLogin.read`가 읽지 못하는 손상/형식 이상/발급자 불일치 세션인 경우
+//      → `UnboundLegacyUnknown('session_unreadable')` (fail-closed).
+//
+// 선행 관문: `files.exchange` / `pendingExchange`는 호출 전 `sharedHistoryRestartBlock(facts)`
+// (`facts.personalChange != TransferRead.absent`)가 제안·콜드스타트 양쪽에서 이미 차단한다.
+// `personal.member`(`LocalDbService.kakaoMemberMetaKey`)는 v2.7.5 DB에 없을 수 있으므로 차단 조건에 쓰지 않는다(Opus N3).
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite/sqflite.dart' show Database;
+
+import '../community/auth/official_account_change_completion.dart'
+    show officialAccountChangeCompletionKey;
+import '../community/auth/same_account_resolution.dart'
+    show sameAccountResolutionKey;
+import '../community/campaign/control/control_recovery_types.dart'
+    show RecoveryIntakeReadStatus;
+import '../community/campaign/control/legacy_adoption_intake.dart'
+    show classifyLegacyContextRow;
+import '../community/campaign/control/legacy_owner_scope.dart'
+    show LegacyOwnerLogin, isLegacyKakaoMember;
+import '../community/reconfirmation/reconfirmation_record.dart'
+    show reconfirmationFenceKey;
+import 'app_prefs_keys.dart';
+import 'community_auth_config.dart';
+import 'community_auth_service.dart';
+import 'local_owner/direct_kakao_owner.dart';
+import 'sharing_restart_request.dart' show UnboundLegacySourceReason;
+import 'sqlite_connection.dart' show openAppDatabase;
+
+sealed class UnboundLegacyVerdict {
+  const UnboundLegacyVerdict();
+}
+
+final class UnboundLegacyPermanent extends UnboundLegacyVerdict {
+  const UnboundLegacyPermanent(this.reason);
+  final UnboundLegacySourceReason reason;
+}
+
+final class UnboundLegacyNotApplicable extends UnboundLegacyVerdict {
+  const UnboundLegacyNotApplicable(this.reason);
+  final String reason;
+}
+
+final class UnboundLegacyUnknown extends UnboundLegacyVerdict {
+  const UnboundLegacyUnknown(this.reason);
+  final String reason;
+}
+
+/// OWNER가 만든 개인 읽기 전용 `community.db` 스냅샷과 로컬 저장소를 판독해
+/// 채택 전 구판 저장소가 두 영구 거절 사유 중 하나에 해당하는지 판정한다(서버 호출 0회).
+Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
+  required String snapshotPath,
+  required FlutterSecureStorage secure,
+  required SharedPreferences prefs,
+  CommunityAuthConfig? authConfig,
+}) async {
+  // 1. 보안 저장소 및 SharedPreferences 읽기.
+  final Map<String, String> values;
+  try {
+    await prefs.reload();
+    values = await secure.readAll();
+  } catch (_) {
+    return const UnboundLegacyUnknown('storage_read_failed');
+  }
+  if (prefs.getKeys().isEmpty) {
+    return const UnboundLegacyUnknown('prefs_empty');
+  }
+
+  // 2. DirectKakaoOwner / standaloneUsername 형식·일치 검증.
+  final Object? prefsDirect = prefs.get(DirectKakaoOwner.prefsMemberIdKey);
+  final ({String member, String nonce})? direct;
+  try {
+    direct = DirectKakaoOwner.acceptedMarker(values);
+  } on FormatException {
+    return const UnboundLegacyUnknown('direct_marker_malformed');
+  }
+  final Object? username = prefs.get(AppPrefsKeys.standaloneUsername);
+  if ((prefsDirect != null && !isLegacyKakaoMember(prefsDirect)) ||
+      (direct != null && prefsDirect != null && direct.member != prefsDirect) ||
+      (username != null && username is! String)) {
+    return const UnboundLegacyUnknown('owner_prefs_malformed');
+  }
+
+  // 3. 일시 상태 차단(notApplicable).
+  if (prefs.get(AppPrefsKeys.communityOwnerQuarantined) == true) {
+    return const UnboundLegacyNotApplicable('community_owner_quarantined');
+  }
+  if (DirectKakaoOwner.hasPreparedMarker(values)) {
+    return const UnboundLegacyNotApplicable('direct_owner_change_prepared');
+  }
+  if (CommunityAuthService.pendingLoginBlocksLegacyAdoption(
+    values[AppPrefsKeys.communityPendingLogin],
+  )) {
+    return const UnboundLegacyNotApplicable('pending_login_in_progress');
+  }
+  if (username == null || (username as String).trim().isEmpty) {
+    return const UnboundLegacyNotApplicable('official_account_absent');
+  }
+
+  // 4. 세션 원문 검사 (Opus N1 · M1).
+  // `reauth_required`와 읽을 수 없는 손상 세션(`raw != null`)은 일시가 아니라
+  // 이 판(2.8.0)에서 풀릴 길이 없는 영구 막힘이며, 안전상 V4를 열지 않는다.
+  final effectiveConfig =
+      authConfig ??
+      CommunityAuthService.configuredProvider?.config ??
+      CommunityAuthConfig.fromEnvironment;
+  final String? raw = values[CommunityAuthService.sessionKey];
+  LegacyOwnerLogin? login;
+  if (raw != null) {
+    login = LegacyOwnerLogin.read(raw, effectiveConfig);
+    if (login == null) {
+      Object? decoded;
+      try {
+        decoded = jsonDecode(raw);
+      } on FormatException {
+        return const UnboundLegacyUnknown('session_unreadable');
+      }
+      if (decoded is Map && decoded['state'] == 'reauth_required') {
+        return const UnboundLegacyNotApplicable(
+          'reauth_required_permanent_block',
+        );
+      }
+      return const UnboundLegacyUnknown('session_unreadable');
+    }
+    if (login.tag == null) {
+      return const UnboundLegacyNotApplicable('legacy_session_without_tag');
+    }
+  }
+
+  // 5. snapshotPath SQLite 읽기 전용 오픈 및 사유 1 / 사유 2 판정.
+  Database? db;
+  try {
+    db = await openAppDatabase(
+      snapshotPath,
+      readOnly: true,
+      singleInstance: false,
+    );
+    final tables = <String>{
+      for (final row in await db.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      ))
+        if (row['name'] is String) row['name'] as String,
+    };
+    if (!tables.contains('meta')) {
+      return const UnboundLegacyUnknown('meta_table_missing');
+    }
+    final metaRows = await db.query(
+      'meta',
+      columns: ['key', 'value'],
+      where: 'key IN (?, ?, ?, ?)',
+      whereArgs: [
+        'db_incarnation',
+        sameAccountResolutionKey,
+        officialAccountChangeCompletionKey,
+        reconfirmationFenceKey,
+      ],
+    );
+    final meta = <String, Object?>{};
+    for (final row in metaRows) {
+      final key = row['key'];
+      if (key is! String) {
+        return const UnboundLegacyUnknown('meta_key_invalid');
+      }
+      meta[key] = row['value'];
+    }
+    if (meta.containsKey(sameAccountResolutionKey) ||
+        meta.containsKey(officialAccountChangeCompletionKey) ||
+        meta.containsKey(reconfirmationFenceKey)) {
+      return const UnboundLegacyNotApplicable('reconfirmation_recovery_present');
+    }
+
+    final authRows = tables.contains('auth_authority')
+        ? await db.rawQuery('SELECT * FROM auth_authority')
+        : const <Map<String, Object?>>[];
+    if (authRows.length > 1) {
+      return const UnboundLegacyUnknown('auth_authority_multiple_rows');
+    }
+    if (authRows.length == 1) {
+      // 사유 1 분기 (auth_authority 정상 1행).
+      final row = authRows.single;
+      final incarnation = meta['db_incarnation'];
+      final authGeneration = row['auth_generation'];
+      final ownerId = row['owner_id'];
+      final loginInstance = row['login_instance'];
+      final validRow =
+          row['id'] == 1 &&
+          row['format_version'] == 1 &&
+          authGeneration is int &&
+          authGeneration >= 1 &&
+          row['phase'] == 'stable' &&
+          row['pending_op_id'] == null &&
+          ownerId is String &&
+          ownerId.isNotEmpty &&
+          loginInstance is String &&
+          loginInstance.isNotEmpty &&
+          incarnation is String &&
+          incarnation.isNotEmpty &&
+          row['db_incarnation'] == incarnation;
+      if (!validRow) {
+        return const UnboundLegacyUnknown('auth_authority_invalid');
+      }
+      if (login != null && login.tag != null && loginInstance == login.tag) {
+        if (ownerId == login.owner) {
+          return const UnboundLegacyNotApplicable('same_phone_active_session');
+        }
+        // Neon ④: login_instance 일치·owner_id 불일치는 불일치/손상 DB → fail-closed.
+        return const UnboundLegacyUnknown('authority_owner_mismatch');
+      }
+      // raw == null 또는 login.tag != row['login_instance'].
+      // 사유 1에서는 DirectKakaoOwner 유무와 무관하게 채택 불가(설계 3판 §2-1).
+      return const UnboundLegacyPermanent(
+        UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+      );
+    }
+
+    // 사유 2 분기 (auth_authority 0행 또는 테이블 부재).
+    if (direct != null || prefsDirect != null) {
+      return const UnboundLegacyNotApplicable('direct_kakao_owner_present');
+    }
+    if (!tables.contains('context')) {
+      return const UnboundLegacyUnknown('context_table_missing');
+    }
+    final contextRows = await db.rawQuery('SELECT * FROM context');
+    if (contextRows.length > 1) {
+      // Opus N4(e): CHECK (id = 1) 스키마 위반 손상 DB → fail-closed.
+      return const UnboundLegacyUnknown('context_multiple_rows');
+    }
+    if (!tables.contains('source_journal')) {
+      return const UnboundLegacyUnknown('source_journal_table_missing');
+    }
+    final hasAttributedJournal = (await db.rawQuery(
+      'SELECT 1 FROM source_journal WHERE contributor_fingerprint IS NOT NULL LIMIT 1',
+    )).isNotEmpty;
+    if (contextRows.length == 1) {
+      final contextStatus = classifyLegacyContextRow(contextRows.single);
+      if (contextStatus == RecoveryIntakeReadStatus.unreadable) {
+        return const UnboundLegacyUnknown('context_columns_missing');
+      }
+      if (contextStatus == RecoveryIntakeReadStatus.absent &&
+          !hasAttributedJournal) {
+        return const UnboundLegacyNotApplicable('neutral_unshared_context');
+      }
+    }
+    return const UnboundLegacyPermanent(
+      UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+    );
+  } catch (_) {
+    return const UnboundLegacyUnknown('snapshot_read_failed');
+  } finally {
+    if (db != null) {
+      try {
+        await db.close();
+      } catch (_) {}
+    }
+  }
+}

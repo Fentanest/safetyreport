@@ -1025,41 +1025,7 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     // Q1: 행 자체가 없으면 철회 신호 → 흔적. virgin absent가 아니다.
     if (rows.isEmpty) return RecoveryIntakeReadStatus.present;
     if (rows.length != 1) return RecoveryIntakeReadStatus.present;
-    final row = rows.single;
-    if (!row.containsKey('id') ||
-        !row.containsKey('state') ||
-        !row.containsKey('inactive_reason')) {
-      return RecoveryIntakeReadStatus.unreadable;
-    }
-    if (row['id'] != 1 || row['state'] != 'inactive') {
-      return RecoveryIntakeReadStatus.present;
-    }
-    const identity = [
-      'contributor_fingerprint',
-      'connection_id',
-      'writer_epoch',
-      'dataset_key',
-      'consent_grant_id',
-      'policy_version',
-      'consent_text_sha256',
-      'source_app',
-      'source_mode',
-      'verified_at',
-    ];
-    for (final c in identity) {
-      // v2.7.5 스키마에 없는 컬럼은 NULL과 같다(값이 있을 수 없으므로).
-      if (row.containsKey(c) && row[c] != null) {
-        return RecoveryIntakeReadStatus.present;
-      }
-    }
-    const neutralReasons = {
-      'mode_unselected',
-      'demo_mode',
-      'gate:kakao_required',
-    };
-    return neutralReasons.contains(row['inactive_reason'])
-        ? RecoveryIntakeReadStatus.absent
-        : RecoveryIntakeReadStatus.present;
+    return classifyLegacyContextRow(rows.single);
   }
 
   RecoveryIntakeReadStatus _combineMetaAccess(
@@ -1945,6 +1911,53 @@ final class OwnerLegacyIntakeReader implements OwnerLegacyIntakeSource {
     );
   }
 }
+
+/// `context` 1행이 공유 흔적이 없는 중립 상태인지 판정한다.
+///
+/// `legacy_adoption_intake.dart`와 `unbound_legacy_restart_judge.dart`가 단일 해석기를 공유한다.
+/// - 필수 컬럼(`id`, `state`, `inactive_reason`) 부재 → [RecoveryIntakeReadStatus.unreadable]
+/// - 중립 1행(`id == 1`, `state == 'inactive'`, 모든 identity 컬럼 null,
+///   `inactive_reason` ∈ `{'mode_unselected', 'demo_mode', 'gate:kakao_required'}`) → [RecoveryIntakeReadStatus.absent]
+/// - 그 밖의 비-중립 흔적 → [RecoveryIntakeReadStatus.present]
+RecoveryIntakeReadStatus classifyLegacyContextRow(Map<String, Object?> row) {
+  if (!row.containsKey('id') ||
+      !row.containsKey('state') ||
+      !row.containsKey('inactive_reason')) {
+    return RecoveryIntakeReadStatus.unreadable;
+  }
+  if (row['id'] != 1 || row['state'] != 'inactive') {
+    return RecoveryIntakeReadStatus.present;
+  }
+  const identity = [
+    'contributor_fingerprint',
+    'connection_id',
+    'writer_epoch',
+    'dataset_key',
+    'consent_grant_id',
+    'policy_version',
+    'consent_text_sha256',
+    'source_app',
+    'source_mode',
+    'verified_at',
+  ];
+  for (final c in identity) {
+    // v2.7.5 스키마에 없는 컬럼은 NULL과 같다(값이 있을 수 없으므로).
+    if (row.containsKey(c) && row[c] != null) {
+      return RecoveryIntakeReadStatus.present;
+    }
+  }
+  const neutralReasons = {
+    'mode_unselected',
+    'demo_mode',
+    'gate:kakao_required',
+  };
+  return neutralReasons.contains(row['inactive_reason'])
+      ? RecoveryIntakeReadStatus.absent
+      : RecoveryIntakeReadStatus.present;
+}
+
+bool isNeutralLegacyContextRow(Map<String, Object?> row) =>
+    classifyLegacyContextRow(row) == RecoveryIntakeReadStatus.absent;
 
 // -- 내부 결과 묶음 ------------------------------------------------------------
 
