@@ -936,6 +936,10 @@ void main() {
         'connection_id': _middleConnection,
         'writer_epoch': 6,
       });
+      // Seed at least one source_journal row so SQLite evaluates the handoff
+      // JOIN predicate against `h.value`; removing the `json_valid` guard then
+      // fails with a malformed JSON SQLite exception.
+      await journal('brokenHandoffJ', reportId: 'report-broken');
       await v3(scope, 'brokenHandoff', reportId: 'report-broken');
       await store.db.execute(
         'CREATE TABLE IF NOT EXISTS legacy_outbox_handoff(origin TEXT PRIMARY KEY,'
@@ -1221,6 +1225,88 @@ void main() {
             'writer_epoch': 6,
           }),
         );
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
+      'requeueForReupload followed by setIdentity still explains the item',
+      () async {
+        final scope = scopeFor(_local, {
+          ...context,
+          'connection_id': _middleConnection,
+          'writer_epoch': 6,
+        });
+        final queue = V3SourceQueue(
+          store.db,
+          scope,
+          current: (_) async => true,
+        );
+        await queue.initialize();
+        expect(
+          await queue.requeueForReupload(
+            'report-resolved',
+            'reupload:r:1',
+            (tx) async {},
+            attribution: {
+              'project_namespace': _namespace,
+              'owner': _owner,
+              'contributor_fingerprint': _fingerprint,
+              'local_dataset_id': _local,
+              'dataset_key': _dataset,
+              'consent_grant_id': _grant,
+              'connection_id': _middleConnection,
+              'writer_epoch': 6,
+            },
+          ),
+          isTrue,
+        );
+        final itemId = (await queue.pending()).single['item_id'] as String;
+        await expectPass(verdict());
+        await queue.setIdentity(itemId, 'f' * 64, 'ready');
+        await expectPass(verdict());
+      },
+    );
+
+    test(
+      'a reupload_source record whose resolved_identity disagrees does not explain',
+      () async {
+        final scope = scopeFor(_local, {
+          ...context,
+          'connection_id': _middleConnection,
+          'writer_epoch': 6,
+        });
+        final queue = V3SourceQueue(
+          store.db,
+          scope,
+          current: (_) async => true,
+        );
+        await queue.initialize();
+        expect(
+          await queue.requeueForReupload(
+            'report-resolved-bad',
+            'reupload:r:2',
+            (tx) async {},
+            attribution: {
+              'project_namespace': _namespace,
+              'owner': _owner,
+              'contributor_fingerprint': _fingerprint,
+              'local_dataset_id': _local,
+              'dataset_key': _dataset,
+              'consent_grant_id': _grant,
+              'connection_id': _middleConnection,
+              'writer_epoch': 6,
+            },
+          ),
+          isTrue,
+        );
+        final itemId = (await queue.pending()).single['item_id'] as String;
+        await queue.setIdentity(itemId, 'f' * 64, 'ready');
+        final key = v3ReuploadSourceKey(scope, itemId);
+        final stored =
+            jsonDecode((await store.meta(key))!) as Map<String, Object?>;
+        stored['resolved_identity'] = 'e' * 64;
+        await store.setMeta(key, jsonEncode(stored));
         await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
       },
     );

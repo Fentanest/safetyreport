@@ -1353,11 +1353,11 @@ community.db 스키마 4는 source_journal.raw_event_json을 추가한다. 개�
 |---|---|---|
 | P1: 보낼 수 있는 행 | legacy L1 pickable·L2 426 되살림·L3 outbox 없는 미ACK 재등록(`lib/community/upload/sendable_queue.dart`) 중 지금 writer가 고를 수 있는 행 | 그 행이 지금 epoch·dataset이 아니면 거절 |
 | P2: outbox 귀속 | 현재 local: journal이 있고 ns·fp·dataset이 같으며 (connection, epoch, grant)가 현재·fence 원래·사이(현재/원래 grant) 계보 | 설명되면 통과, 아니면 거절 |
-| P2: 물러난 local outbox | `dataset_history`의 물러난 local이고 ns·fp가 같음 | 통과. 모르는 local은 거절 |
+| P2: 물러난 local outbox | `dataset_history`의 물러난 local이고 ns·fp가 같으며, epoch가 NULL 또는 정수 ≤ 지금이고 지금 연결이면 지금 epoch만 | 통과. 모르는 local·손상 epoch/연결은 거절 |
 | P2: v3 pending | scope가 현재·fence 원래·물러난 local의 현재/원래 context scope, 또는 capture_link·legacy handoff·`reupload_source` 기록으로 설명 | 설명되면 통과, 아니면 거절 |
 | 연결이 다름 | fence 원래 epoch | 지금 epoch보다 작아야 한다(모든 모드) |
 
 - capture_link는 링크의 state scope(`v3StateScope(owner, journal dataset, journal local)`), obligation scope(그 journal grant의 `normalObligationScope`), `queue_item_id`, journal의 ns·fp·dataset·local·grant가 모두 맞을 때만 근거다. 링크만 있으면 통과하지 않는다.
 - 이슈 179: 계정 변경(`applyPreviousOfficialAccountDeletionIn`·`rotateDataset`)으로 물러난 옛 dataset_key·local scope의 v3 pending도 위 세 기록(링크·handoff·reupload)이 있으면 통과하고, 없으면 거절한다.
-- `requeueForReupload`는 enqueue와 같은 트랜잭션에서 meta `reupload_source:<queue_scope>:<item_id>`(`source_id`·`identity`)를 남긴다. 기존 `reupload_done`은 requirement id·revision만 있어 scope·item_id를 특정하지 못한다.
+- `requeueForReupload`는 enqueue와 같은 트랜잭션에서 meta `reupload_source:<queue_scope>:<item_id>`(`source_id`·`initial_identity`·`resolved_identity`와 귀속 필드 8개: `project_namespace`·`owner`·`contributor_fingerprint`·`local_dataset_id`·`dataset_key`·`consent_grant_id`·`connection_id`·`writer_epoch`)를 남기고, `setIdentity`가 같은 트랜잭션에서 `resolved_identity`를 갱신한다. 기존 `reupload_done`은 requirement id·revision만 있어 scope·item_id를 특정하지 못한다.
 - **앞선 writer 행은 남고 판정을 막지 않는다.** 요구 변경: 사용자 결정 D614(U1) — 판정은 행을 바꾸지 않으므로, 보낼 수 없는 앞선 writer의 retained outbox·journal·v3 행이 남아 있어도 일반 maintenance를 통과시킨다. 변조·귀속 불명 행은 계속 거절하고, 승인·업로드 뒤에도 retained 행은 바이트 그대로다(d370 repeated takeover).
