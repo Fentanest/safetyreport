@@ -1,16 +1,29 @@
 package com.fentanest.community_attestation
 
+import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
+import com.fentanest.app_file_storage.AppFileStoragePlugin
+import com.fentanest.app_file_storage.OwnerTransfer
+import com.fentanest.app_file_storage.PrivateFiles
 import com.fentanest.app_file_storage.RestartVerdict
 import com.fentanest.app_file_storage.SharedHistoryCandidate
+import com.fentanest.app_file_storage.TransferQuarantine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.StandardMethodCodec
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.SQLiteMode
 import java.io.File
+import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -197,5 +210,360 @@ class SharedHistoryRestartCandidateTest {
             assertEquals(SharedHistoryCandidate.NotApplicable, callbackResult)
             val answer = world.candidate()
             assertEquals(SharedHistoryCandidate.NotApplicable, answer.candidate)
+        }
+
+    private class StoragePluginHarness(private val world: RestartControlPortTest.World) : AutoCloseable {
+        var handler: BinaryMessenger.BinaryMessageHandler? = null
+        val messenger = object : BinaryMessenger {
+            override fun send(channel: String, message: ByteBuffer?) = Unit
+            override fun send(channel: String, message: ByteBuffer?, callback: BinaryMessenger.BinaryReply?) = Unit
+            override fun setMessageHandler(channel: String, handler: BinaryMessenger.BinaryMessageHandler?) {
+                if (channel == "com.fentanest.app_file_storage/files") this@StoragePluginHarness.handler = handler
+            }
+        }
+        val plugin = AppFileStoragePlugin()
+        private val binding: FlutterPlugin.FlutterPluginBinding
+
+        init {
+            val ctor = FlutterPlugin.FlutterPluginBinding::class.java.constructors.single { it.parameterCount == 7 }
+            binding = ctor.newInstance(world.app, null, messenger, null, null, null, null) as FlutterPlugin.FlutterPluginBinding
+            plugin.onAttachedToEngine(binding)
+        }
+
+        fun invoke(method: String, args: Any? = null): Any? {
+            var reply: ByteBuffer? = null
+            var replied = false
+            val message = StandardMethodCodec.INSTANCE.encodeMethodCall(MethodCall(method, args)).apply { flip() }
+            checkNotNull(handler).onMessage(message) { reply = it; replied = true }
+            val deadline = System.currentTimeMillis() + 10_000
+            while (!replied && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue("$method replied", replied)
+            return StandardMethodCodec.INSTANCE.decodeEnvelope(reply!!.apply { rewind() })
+        }
+
+        override fun close() {
+            plugin.onDetachedFromEngine(binding)
+            shadowOf(Looper.getMainLooper()).idle()
+            OwnerTransfer.reader = null
+        }
+    }
+
+    private fun createCommunityDbAt(file: File, dbIncarnation: String?) {
+        file.parentFile!!.mkdirs()
+        SQLiteDatabase.openDatabase(
+            file.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            if (dbIncarnation != null) {
+                sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(dbIncarnation))
+            } else {
+                sql.execSQL("INSERT INTO meta VALUES ('schema_version', '5')")
+            }
+        }
+    }
+
+    private fun unboundRequestJson(
+        restartId: String,
+        sourceRef: String,
+        reason: String = "permanent_authority_instance_lost",
+        state: String = "requested",
+        quarantineId: String? = null,
+        outcome: String? = null,
+    ): String = JSONObject()
+        .put("formatVersion", 2)
+        .put("restartId", restartId)
+        .put("state", state)
+        .put("eligibility", "unbound_legacy_store_blocked")
+        .put("sourceReason", reason)
+        .put("sourceRef", sourceRef)
+        .put("requestedAtSec", 10)
+        .put("failedStarts", 0)
+        .put("quarantineId", quarantineId ?: JSONObject.NULL)
+        .put("outcome", outcome ?: JSONObject.NULL)
+        .toString()
+
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    // Positive: Branch B (before get()), Branch A (fromOpenLedger & fromFiles:155-162),
+    // Opus N4(d) transition (Branch B capture invalidated by get() -> Branch A re-inspect succeeds),
+    // and full quarantine lifecycle moving campaign_control_v1.db* + PIN + community.db while keeping standalone_reports.db untouched.
+    @Test fun unboundFreshBranchBAndBranchAEndToEndAndTransitionFromBranchBToBranchA() {
+        for (runBranchA in listOf(false, true)) RestartControlPortTest.World().use { world ->
+            StoragePluginHarness(world).use { harness ->
+                val lease = UUID.randomUUID().toString()
+                val session = CampaignControl.sessionFor(harness.messenger)
+                try {
+                    val db = File(world.data, "databases/community.db")
+                    val personal = File(world.data, "databases/standalone_reports.db").apply {
+                        parentFile!!.mkdirs()
+                        writeText("standalone personal data")
+                    }
+                    val personalBytes = personal.readBytes()
+                    val restartId = UUID.randomUUID().toString()
+                    createCommunityDbAt(db, if (runBranchA) UUID.randomUUID().toString() else null)
+                    val dbBytes = db.readBytes()
+
+                    // Step 1: Branch B (before get(), fromFiles:149)
+                    val beforeGet = world.candidate()
+                    assertEquals(RestartVerdict.NOT_ELIGIBLE, beforeGet.original.verdict)
+                    assertEquals("healthy", beforeGet.original.reason)
+                    val branchBCandidate = beforeGet.candidate as SharedHistoryCandidate.UnboundFreshFamily
+                    assertTrue(branchBCandidate.lineage.isEmpty())
+
+                    val captureB = harness.invoke("transferRestartInspectHistory") as Map<*, *>
+                    assertEquals("unbound_fresh", captureB["status"])
+                    assertEquals("unbound_fresh", captureB["kind"])
+                    assertTrue(File(captureB["snapshotPath"] as String).isFile)
+                    val sourceRefB = captureB["sourceRef"] as String
+
+                    val activeCapture: Map<*, *>
+                    val activeSourceRef: String
+                    val reason: String
+                    if (runBranchA) {
+                        reason = "permanent_authority_instance_lost"
+                        // Step 2: get() creates campaign_control_v1.db + PIN (fromOpenLedger)
+                        world.get()
+                        val openRead = world.candidate()
+                        assertEquals(RestartVerdict.NOT_ELIGIBLE, openRead.original.verdict)
+                        assertEquals("healthy", openRead.original.reason)
+                        val openCandidate = openRead.candidate as SharedHistoryCandidate.UnboundFreshFamily
+                        assertTrue(openCandidate.lineage.contains("no_backup/campaign_control_v1.db"))
+                        assertNotEquals(branchBCandidate.nativeRef, openCandidate.nativeRef)
+
+                        // Opus N4(d): stale Branch B captureId must be rejected after get() created ledger+pin
+                        assertEquals(false, harness.invoke(
+                            "transferRestartConfirmHistory",
+                            mapOf("captureId" to captureB["captureId"], "request" to unboundRequestJson(restartId, sourceRefB, reason)),
+                        ))
+                        assertFalse(File(world.root, "sharing-restart/request.json").exists())
+                        harness.invoke("transferRestartReleaseHistory", mapOf("captureId" to captureB["captureId"]))
+
+                        // Re-inspect under Branch A (fromOpenLedger) -> confirm succeeds
+                        val captureA = harness.invoke("transferRestartInspectHistory") as Map<*, *>
+                        assertEquals("unbound_fresh", captureA["status"])
+                        assertNotEquals(sourceRefB, captureA["sourceRef"])
+                        val sourceRefA = captureA["sourceRef"] as String
+                        assertEquals(true, harness.invoke(
+                            "transferRestartConfirmHistory",
+                            mapOf("captureId" to captureA["captureId"], "request" to unboundRequestJson(restartId, sourceRefA, reason)),
+                        ))
+                        harness.invoke("transferRestartReleaseHistory", mapOf("captureId" to captureA["captureId"]))
+
+                        // Cold restart -> fromFiles:155-162 must produce identical nativeRef & sourceRef
+                        world.restart()
+                        val coldRead = world.candidate()
+                        assertEquals("healthy", coldRead.original.reason)
+                        val coldCandidate = coldRead.candidate as SharedHistoryCandidate.UnboundFreshFamily
+                        assertEquals(openCandidate.nativeRef, coldCandidate.nativeRef)
+                        world.restart()
+
+                        activeCapture = harness.invoke("transferRestartInspectHistory") as Map<*, *>
+                        assertEquals(sourceRefA, activeCapture["sourceRef"])
+                        activeSourceRef = sourceRefA
+                    } else {
+                        reason = "permanent_pre_authority_trace_unadoptable"
+                        assertEquals(true, harness.invoke(
+                            "transferRestartConfirmHistory",
+                            mapOf("captureId" to captureB["captureId"], "request" to unboundRequestJson(restartId, sourceRefB, reason)),
+                        ))
+                        harness.invoke("transferRestartReleaseHistory", mapOf("captureId" to captureB["captureId"]))
+                        world.restart()
+                        activeCapture = harness.invoke("transferRestartInspectHistory") as Map<*, *>
+                        assertEquals(sourceRefB, activeCapture["sourceRef"])
+                        activeSourceRef = sourceRefB
+                    }
+
+                    // Cold-start fenced quarantine apply
+                    world.restart()
+                    val coldSession = CampaignControl.sessionFor(harness.messenger)
+                    assertTrue(SessionOperationFence.acquire(world.root, lease, coldSession.engineId))
+                    harness.invoke("transferFenceCommunity")
+                    val drain = harness.invoke("dbDrain", mapOf("path" to personal.path))
+                    val exchange = harness.invoke("dbExchange", mapOf("token" to drain))
+                    val communityKey = sha256Hex(File(File(world.data, "databases").canonicalPath, "community.db").path.toByteArray())
+                    val scopeDir = File(world.root, "creation-scope").apply { mkdirs() }
+                    val hold = PrivateFiles.holdExclusive(world.app, File(scopeDir, "$communityKey.creation-record.json.lock").path, harness.messenger)
+                    val controlBytesBefore = if (runBranchA) world.control.readBytes() else null
+                    val pinBytesBefore = if (runBranchA) world.pin().readBytes() else null
+                    val qDir = File(world.root, "${TransferQuarantine.NAMESPACE}/$restartId")
+                    try {
+                        harness.invoke("transferRestartClaim")
+                        assertEquals("started", harness.invoke(
+                            "transferRestartBeginHistory",
+                            mapOf("id" to restartId, "captureId" to activeCapture["captureId"]),
+                        ))
+                        val manifest = JSONObject(File(qDir, "manifest.json").readText())
+                        assertEquals(TransferQuarantine.UNBOUND_LEGACY_RESTART, manifest.getString("reason"))
+                        harness.invoke("transferQuarantineMove", mapOf("id" to restartId))
+                        val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+                        harness.invoke("transferQuarantineRecordKeys", mapOf("id" to restartId, "keys" to keys))
+                        harness.invoke("transferQuarantineComplete", mapOf("id" to restartId))
+                        harness.invoke(
+                            "transferRestartUpdateHistory",
+                            mapOf("request" to unboundRequestJson(restartId, activeSourceRef, reason, state = "applied", quarantineId = restartId, outcome = "applied")),
+                        )
+                    } finally {
+                        PrivateFiles.releaseHold(hold)
+                        harness.invoke("dbRelease", mapOf("token" to exchange))
+                        harness.invoke("dbRelease", mapOf("token" to drain))
+                        harness.invoke("transferReleaseCommunityFence", mapOf("allowSharedWork" to false))
+                        SessionOperationFence.release(world.root, lease)
+                    }
+
+                    assertFalse(db.exists())
+                    assertArrayEquals(dbBytes, File(qDir, "files/databases/community.db").readBytes())
+                    if (runBranchA) {
+                        assertFalse(world.control.exists())
+                        assertFalse(world.pin().exists())
+                        assertArrayEquals(controlBytesBefore, File(qDir, "files/no_backup/campaign_control_v1.db").readBytes())
+                        assertArrayEquals(pinBytesBefore, File(qDir, "files/no_backup/native_origin_audit_v1.json").readBytes())
+                    }
+                    assertArrayEquals(personalBytes, personal.readBytes())
+                    assertEquals(restartId, TransferQuarantine.restartGenesisTarget(world.app))
+                } finally {
+                    session.serial.shutdownNow()
+                }
+            }
+        }
+    }
+
+    @Test fun unboundFreshRejectsBoundLedgerAndInProgressResetState() =
+        RestartControlPortTest.World().use { world ->
+            // 1) boundDbUuid != null -> NotApplicable (both fromOpenLedger and fromFiles)
+            val ledger = world.get()
+            assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
+            val attachment = ledger.v2.attach(uuid())
+            try {
+                val boot = ledger.v2.nativeRequest(attachment, "beginBootstrap", JSONObject())
+                ledger.v2.nativeRequest(attachment, "bootstrapDbVerified", obj("capability" to boot.text("capability"), "dbUuid" to uuid()))
+            } finally {
+                attachment.completionSession.serial.shutdownNow()
+            }
+            assertEquals("healthy", world.candidate().original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.restart()
+            assertEquals("healthy", world.candidate().original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+
+            // 2) Unbound ledger with resetState == "InProgress" and resetTargetUuid != null -> ne("healthy") + NotApplicable
+            world.controlBody {
+                remove("boundDbUuid")
+                put("resetState", "InProgress")
+                put("resetTargetUuid", uuid())
+            }
+            // fromFiles:155-162
+            val filesRead = world.candidate()
+            assertEquals("healthy", filesRead.original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, filesRead.candidate)
+            // fromOpenLedger
+            world.restart()
+            world.get()
+            val openRead = world.candidate()
+            assertEquals("healthy", openRead.original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, openRead.candidate)
+        }
+
+    @Test fun unboundFreshRejectsNonCleanPinAuditProducerWorkLogsFormat1LegacyRowAndMissingPin() =
+        RestartControlPortTest.World().use { world ->
+            world.get()
+            assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
+            val originalPin = world.pin().readText()
+
+            // 1) pin.audit non-absent (e.g. native.sequence_inventory == "present")
+            val nonAbsentPin = JSONObject(originalPin).apply {
+                getJSONObject("audit").getJSONObject("sources").put("native.sequence_inventory", "present")
+            }
+            world.pin().writeText(canonical(nonAbsentPin))
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.restart()
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+
+            // 2) pin.producerWorkLogs == PRESENT
+            val presentWorkLogsPin = JSONObject(originalPin).apply {
+                getJSONObject("producerEvidence").put("native.shared_worklogs", "present")
+            }
+            world.pin().writeText(canonical(presentWorkLogsPin))
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.get()
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.restart()
+
+            // 3) format-1 pin (producerWorkLogs == null)
+            val format1Pin = JSONObject(originalPin).apply {
+                put("format", 1)
+                remove("readerRevision")
+                remove("producerEvidence")
+            }
+            world.pin().writeText(canonical(format1Pin))
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+
+            // 4) pin.legacyRow == "v275_never_bound"
+            val legacyRowPin = JSONObject(originalPin).apply {
+                put("legacyRow", "v275_never_bound")
+            }
+            world.pin().writeText(canonical(legacyRowPin))
+            val legacyRead = world.candidate()
+            assertEquals("legacy_adoption_in_progress", legacyRead.original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, legacyRead.candidate)
+
+            // 5) Missing pin with existing control DB
+            assertTrue(world.pin().delete())
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+        }
+
+    @Test fun unboundFreshRejectsD370AliasReceiptAndPriorUserRestartHistory() =
+        RestartControlPortTest.World().use { world ->
+            world.get()
+            assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
+
+            // 1) D370AliasReceipt file present -> blocked by historyNamePresent (and lineage)
+            val receipt = File(world.root, D370AliasReceipt.FILE_NAME).apply { writeText("{}") }
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.restart()
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            assertTrue(receipt.delete())
+
+            // 2) After a completed user restart -> hasUserRestartHistory == true -> blocked
+            world.restartApplied()
+            world.get()
+            assertEquals("healthy", world.candidate().original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+            world.restart()
+            assertEquals("healthy", world.candidate().original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
+        }
+
+    @Test fun fromOpenLedgerRejectsUnfinishedUserRestartWithQuarantineUnfinished() =
+        RestartControlPortTest.World().use { world ->
+            // Open ordinary ledger (instance != null && !recoveryInstance)
+            world.get()
+            assertEquals("healthy", world.candidate().original.reason)
+            assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
+
+            // Place an unfinished userRestart manifest on disk -> controlOpenAllowed(app) == false
+            val qId = UUID.randomUUID().toString()
+            val qDir = File(world.root, "${TransferQuarantine.NAMESPACE}/$qId").apply { mkdirs() }
+            val manifest = JSONObject()
+                .put("formatVersion", 1)
+                .put("quarantineId", qId)
+                .put("route", TransferQuarantine.ROUTE_USER_RESTART)
+                .put("content", "sharedFiles")
+                .put("reason", "user_confirmed_restart")
+                .put("state", "moving")
+                .put("files", JSONArray())
+                .put("sharedDbIncarnation", JSONObject())
+                .put("keys", JSONObject.NULL)
+                .put("createdAtMs", 1L)
+            File(qDir, "manifest.json").writeText(manifest.toString())
+
+            val read = world.candidate()
+            assertEquals(RestartVerdict.NOT_ELIGIBLE, read.original.verdict)
+            assertEquals("quarantine_unfinished", read.original.reason)
+            assertEquals(SharedHistoryCandidate.NotApplicable, read.candidate)
+            assertEquals("quarantine_unfinished", world.eligibility().getString("reason"))
         }
 }

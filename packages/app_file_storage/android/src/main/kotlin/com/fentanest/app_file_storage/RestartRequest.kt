@@ -19,6 +19,7 @@ internal object RestartRequest {
     const val DIRECTORY = "sharing-restart"
     const val FILE = "request.json"
     const val SHARED_HISTORY = "shared_control_history_blocked"
+    const val UNBOUND_LEGACY = "unbound_legacy_store_blocked"
     val sourceRefPattern = Regex("[0-9a-f]{64}")
     @Volatile internal var writeStepForTest: ((String) -> Unit)? = null
     data class Record(
@@ -119,6 +120,7 @@ internal object RestartRequest {
     private val states = setOf("requested", "applied", "not_applied")
     private val verdicts = setOf("reset_without_workflow", "unbound_damage", "damaged_after_recovery", "control_row_unreadable", "source_mismatch_during_recovery")
     private val sourceReasons = setOf("source_community_absent", "source_uuid_absent", "auth_scope_inconsistent", "bound_incarnation_mismatch")
+    private val unboundLegacyReasons = setOf("permanent_authority_instance_lost", "permanent_pre_authority_trace_unadoptable")
     /** R2 `SharingRestartRefusal` wires (517f9e80) + the I0-3 values of D274-R1-BLANKS-DECISION (§A·§D·§E D320):
      * `outcome` of a `not_applied` record may be any closed reason wire. */
     private val refusals = setOf(
@@ -143,25 +145,39 @@ internal object RestartRequest {
         val version = w["formatVersion"]
         if (version !is Long || version !in 1L..2L) return null
         val sharedHistory = version == 2L
-        if (w.keys != (if (sharedHistory) keys - "sourceReason" + "sourceRef" else keys)) return null
+        val verdict = w["eligibility"] as? String ?: return null
+        val sourceRef: String?
+        val rawReason: String?
+        if (sharedHistory) {
+            when (verdict) {
+                SHARED_HISTORY -> {
+                    if (w.keys != keys - "sourceReason" + "sourceRef") return null
+                    sourceRef = (w["sourceRef"] as? String)?.takeIf(sourceRefPattern::matches) ?: return null
+                    rawReason = null
+                }
+                UNBOUND_LEGACY -> {
+                    if (w.keys != keys + "sourceRef") return null
+                    sourceRef = (w["sourceRef"] as? String)?.takeIf(sourceRefPattern::matches) ?: return null
+                    rawReason = (w["sourceReason"] as? String)?.takeIf { it in unboundLegacyReasons } ?: return null
+                }
+                else -> return null
+            }
+        } else {
+            if (w.keys != keys) return null
+            if (verdict !in verdicts) return null
+            sourceRef = null
+            val reason = w["sourceReason"]
+            if (reason != null && !(reason is String && reason in sourceReasons)) return null
+            if ((verdict == "source_mismatch_during_recovery") != (reason != null)) return null
+            rawReason = reason
+        }
         val id = w["restartId"] as? String ?: return null
         val at = w["requestedAtSec"] as? Long ?: return null
         val state = (w["state"] as? String)?.takeIf { it in states } ?: return null
-        val verdict = w["eligibility"] as? String ?: return null
-        val sourceRef = if (sharedHistory) {
-            if (verdict != SHARED_HISTORY) return null
-            (w["sourceRef"] as? String)?.takeIf(sourceRefPattern::matches) ?: return null
-        } else {
-            if (verdict !in verdicts) return null
-            null
-        }
-        val rawReason = w["sourceReason"]
-        if (rawReason != null && !(rawReason is String && rawReason in sourceReasons)) return null
         val q = w["quarantineId"]; val o = w["outcome"]
         if ((q != null && q !is String) || (o != null && o !is String)) return null
         val failed = w["failedStarts"] as? Long ?: return null
         if (!uuidV4.matches(id) || at < 0 || failed < 0) return null
-        if ((verdict == "source_mismatch_during_recovery") != (rawReason != null)) return null
         val ok = when (state) {
             "requested" -> q == null && o == null
             "applied" -> q == id && o == "applied"

@@ -171,7 +171,19 @@ internal object CampaignControl {
         supportedProcess(context)
         val app=context.applicationContext
         instance?.let {ledger ->
-            if(!recoveryInstance)return RestartControlPortImpl.fromOpenLedger(ledger)
+            if(!recoveryInstance) {
+                if(!com.fentanest.app_file_storage.TransferQuarantine.controlOpenAllowed(app)) {
+                    return com.fentanest.app_file_storage.RestartEligibility(
+                        com.fentanest.app_file_storage.RestartVerdict.NOT_ELIGIBLE,
+                        "quarantine_unfinished",
+                        null,
+                        null,
+                    )
+                }
+                val held=owner ?: throw ControlError("Fault")
+                val io=ControlRecoveryIo(app,app.noBackupFilesDir){held.storageProof().check()}
+                return RestartControlPortImpl.fromOpenLedger(app,io,ledger,sharedHistory)
+            }
             val held=owner ?: throw ControlError("Fault")
             return RestartControlPortImpl.fromRecoveryInstance(ControlRecoveryIo(app,app.noBackupFilesDir){held.storageProof().check()})
         }

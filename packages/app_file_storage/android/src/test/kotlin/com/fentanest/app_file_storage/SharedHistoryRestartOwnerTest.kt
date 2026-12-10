@@ -73,13 +73,23 @@ class SharedHistoryRestartOwnerTest {
         if (TransferQuarantine.processFence) TransferQuarantine.processFence = false
         DatabaseBridge.detach(owner)
         RestartControl.port = null
+        OwnerTransfer.reader = null
         RestartRequest.writeStepForTest = null
         TransferQuarantine.beginStepForTest = null
         TransferQuarantine.moveStepForTest = null
         NativeStorage.systemCallsForTest = null
         PrivateFiles.pathIdentityForTest = null
         File(noBackup, "sharing-restart").deleteRecursively()
+        File(noBackup, "creation-scope").deleteRecursively()
+        File(noBackup, "native_origin_audit_v1.json").delete()
+        for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+            File(noBackup, "campaign_control_v1.db$suffix").delete()
+        }
+        for (suffix in listOf("", ".new", ".bak")) {
+            File(noBackup, "campaign_control_recovery_v1.json$suffix").delete()
+        }
         TransferQuarantine.namespace(app).deleteRecursively()
+        File(app.cacheDir, "sharing-restart-reads").deleteRecursively()
     }
 
     private fun call(method: String, vararg args: Pair<String, Any?>, binding: Any = engine): Any? =
@@ -589,5 +599,508 @@ class SharedHistoryRestartOwnerTest {
         val good = historyManifest(listOf("no_backup/campaign_control_recovery_v1.json", "databases/community.db"))
         TransferQuarantine.parse(good.toString(), id)
         TransferQuarantine.validateHistoryMovePaths(app, good)
+    }
+
+    private fun unboundRequest(
+        ref: String,
+        reason: String = "permanent_authority_instance_lost",
+    ) = JSONObject().put("formatVersion", 2).put("restartId", id)
+        .put("state", "requested").put("eligibility", RestartRequest.UNBOUND_LEGACY)
+        .put("sourceReason", reason).put("sourceRef", ref)
+        .put("requestedAtSec", 2).put("failedStarts", 0)
+        .put("quarantineId", JSONObject.NULL).put("outcome", JSONObject.NULL)
+
+    private fun createCommunityDb(withIncarnation: Boolean = true) {
+        deleteDbFamily()
+        SQLiteDatabase.openDatabase(
+            db.path, null, SQLiteDatabase.CREATE_IF_NECESSARY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+        ).use { sql ->
+            sql.execSQL("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            if (withIncarnation) {
+                sql.execSQL("INSERT INTO meta VALUES ('db_incarnation', ?)", arrayOf(id))
+            } else {
+                sql.execSQL("INSERT INTO meta VALUES ('schema_version', '5')")
+            }
+        }
+    }
+
+    private fun installUnboundPort(
+        lineageProvider: () -> List<String>,
+        familyProvider: () -> List<String> = { listOf("databases/community.db", PersonalLoginWork.LEGACY_PATH) },
+    ) {
+        RestartControl.port = object : RestartControlPort {
+            override fun eligibility(context: Context) =
+                RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "healthy", null, null)
+            override fun controlLineage(context: Context) = lineageProvider()
+            override fun claimColdOwner(context: Context) { claim = true }
+            override fun sharedFamilyForRestart() = familyProvider()
+            override fun <T> withSharedHistoryRead(
+                context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+            ): T {
+                check(coldEngine == null || (claim && coldEngine === engine))
+                return read(SharedHistoryControlRead(
+                    eligibility(context),
+                    SharedHistoryCandidate.UnboundFreshFamily(lineageProvider(), nativeRef),
+                    { check(claim && coldEngine === engine) },
+                ))
+            }
+        }
+    }
+
+    @Test fun unboundFreshEndToEndBranchBAndBranchAMoveControlPinAndCommunityDbWithoutTouchingPersonalDb() {
+        OwnerTransferEvidence.install()
+        val personal = File(root, "databases/standalone_reports.db").apply { writeText("personal records stay untouched") }
+        val personalBytes = personal.readBytes()
+
+        for ((branchA, reason) in listOf(
+            false to "permanent_pre_authority_trace_unadoptable",
+            true to "permanent_authority_instance_lost",
+        )) {
+            record.parentFile!!.deleteRecursively()
+            TransferQuarantine.namespace(app).deleteRecursively()
+            File(noBackup, "native_origin_audit_v1.json").delete()
+            for (suffix in listOf("", "-wal", "-shm", "-journal")) {
+                File(noBackup, "campaign_control_v1.db$suffix").delete()
+            }
+            createCommunityDb(withIncarnation = branchA)
+            val dbBytes = db.readBytes()
+
+            val controlDb = File(noBackup, "campaign_control_v1.db")
+            val controlWal = File(noBackup, "campaign_control_v1.db-wal")
+            val pinFile = File(noBackup, "native_origin_audit_v1.json")
+            val lineage = if (branchA) {
+                controlDb.writeText("control-ledger-bytes")
+                controlWal.writeText("control-wal-bytes")
+                pinFile.writeText("""{"format":2}""")
+                listOf("no_backup/campaign_control_v1.db", "no_backup/campaign_control_v1.db-wal")
+            } else {
+                emptyList()
+            }
+            val controlBytes = if (branchA) controlDb.readBytes() else null
+            val walBytes = if (branchA) controlWal.readBytes() else null
+            val pinBytes = if (branchA) pinFile.readBytes() else null
+
+            installUnboundPort(lineageProvider = { lineage })
+
+            val baseIdentity = RecoveryReadStorage(app).sqlite(RecoveryReadStorage.Root.DATABASES, "community.db") {
+                checkNotNull(it).baseIdentity
+            }
+            val incText = if (branchA) id else "absent"
+            val expectedRef = sha256Text(JSONArray(listOf("unbound-legacy-v2", nativeRef, "$baseIdentity:$incText")).toString())
+            val absentDomainRef = sha256Text(JSONArray(listOf("shared-history-v2", nativeRef, "$baseIdentity:$incText")).toString())
+            assertNotEquals("domain tags must separate sourceRef", absentDomainRef, expectedRef)
+
+            val captured = capture()
+            assertEquals("branchA=$branchA", setOf("original", "status", "kind", "sourceRef", "captureId", "snapshotPath", "captureRetryPath"), captured.keys)
+            assertEquals("unbound_fresh", captured["status"])
+            assertEquals("unbound_fresh", captured["kind"])
+            assertEquals(expectedRef, captured["sourceRef"])
+            assertNotNull(captured["snapshotPath"])
+            assertTrue(File(captured["snapshotPath"] as String).isFile)
+
+            val reqJson = unboundRequest(expectedRef, reason)
+            assertEquals(true, call(
+                "transferRestartConfirmHistory",
+                "captureId" to captured["captureId"],
+                "request" to reqJson.toString(),
+            ))
+            val stored = JSONObject(record.readText())
+            assertEquals(10, stored.length())
+            assertEquals(RestartRequest.UNBOUND_LEGACY, stored.getString("eligibility"))
+            assertEquals(reason, stored.getString("sourceReason"))
+
+            withFences {
+                assertEquals("started", begin(captured))
+                val manifest = JSONObject(File(quarantine, "manifest.json").readText())
+                assertEquals(TransferQuarantine.UNBOUND_LEGACY_RESTART, manifest.getString("reason"))
+                assertEquals(expectedRef, manifest.getString("sourceRef"))
+                assertEquals("moving", call("transferRestartResumeHistory", "id" to id))
+                call("transferQuarantineMove", "id" to id)
+                val keys = """{"formatVersion":2,"prefs":{},"secure":{}}""".toByteArray()
+                call("transferQuarantineRecordKeys", "id" to id, "keys" to keys)
+                assertEquals("keysRecorded", call("transferRestartResumeHistory", "id" to id))
+                call("transferQuarantineComplete", "id" to id)
+                assertEquals("complete", call("transferRestartResumeHistory", "id" to id))
+                val applied = unboundRequest(expectedRef, reason)
+                    .put("state", "applied").put("outcome", "applied").put("quarantineId", id)
+                call("transferRestartUpdateHistory", "request" to applied.toString())
+            }
+
+            assertFalse(db.exists())
+            assertArrayEquals(dbBytes, File(quarantine, "files/databases/community.db").readBytes())
+            if (branchA) {
+                assertFalse(controlDb.exists())
+                assertFalse(controlWal.exists())
+                assertFalse(pinFile.exists())
+                assertArrayEquals(controlBytes, File(quarantine, "files/no_backup/campaign_control_v1.db").readBytes())
+                assertArrayEquals(walBytes, File(quarantine, "files/no_backup/campaign_control_v1.db-wal").readBytes())
+                assertArrayEquals(pinBytes, File(quarantine, "files/no_backup/native_origin_audit_v1.json").readBytes())
+            }
+            assertArrayEquals(personalBytes, personal.readBytes())
+            assertEquals("branchA=$branchA must be a genesis target", id, TransferQuarantine.restartGenesisTarget(app))
+            TransferQuarantine.markRestartGenesisStarted(app, id)
+            TransferQuarantine.markRestartGenesisConsumed(app, id)
+            assertNull(TransferQuarantine.restartGenesisTarget(app))
+            assertFalse(TransferQuarantine.restartRequestPending(app))
+            call("transferRestartReleaseHistory", "captureId" to captured["captureId"])
+        }
+    }
+
+    @Test fun unboundFreshAbsentCommunityDbReturnsNotApplicableWithoutCreatingSnapshotDir() {
+        OwnerTransferEvidence.install()
+        deleteDbFamily()
+        val snapshotRoot = File(app.cacheDir, "sharing-restart-reads").apply { deleteRecursively() }
+        installUnboundPort(lineageProvider = { emptyList() })
+
+        val result = capture()
+        assertEquals("not_applicable", result["status"])
+        assertNull(result["snapshotPath"])
+        assertNull(result["captureId"])
+        assertFalse("must not create snapshot directory when community.db is absent", snapshotRoot.exists())
+    }
+
+    @Test fun unboundFreshOwnerCreationRecordBoundariesPresentUnreadableNullAndRemnants() {
+        createCommunityDb()
+        installUnboundPort(lineageProvider = { emptyList() })
+        val snapshotRoot = File(app.cacheDir, "sharing-restart-reads").apply { deleteRecursively() }
+
+        // 1) OwnerTransfer.reader == null -> fail-closed unknown
+        OwnerTransfer.reader = null
+        assertEquals("unknown", capture()["status"])
+        assertFalse(snapshotRoot.exists())
+
+        // 2) OwnerTransfer.reader returns UNREADABLE -> unknown
+        OwnerTransfer.reader = object : OwnerTransferReader {
+            override fun creationRecordFamily(context: Context) = TransferRead.UNREADABLE
+        }
+        assertEquals("unknown", capture()["status"])
+
+        // 3) OwnerTransfer.reader returns PRESENT -> not_applicable
+        OwnerTransfer.reader = object : OwnerTransferReader {
+            override fun creationRecordFamily(context: Context) = TransferRead.PRESENT
+        }
+        assertEquals("not_applicable", capture()["status"])
+
+        // 4) Real OwnerTransferEvidence with .creation-record.json -> not_applicable; .tmp/.bak remnant -> unknown
+        OwnerTransferEvidence.install()
+        val scope = File(noBackup, "creation-scope").apply { mkdirs() }
+        val key = CreationScopeRecord.keyFor(CreationScopeRecord.canonicalize(db.path))
+        val recFile = File(scope, "$key.creation-record.json").apply { writeText("{}") }
+        assertEquals("not_applicable", capture()["status"])
+        assertTrue(recFile.delete())
+
+        for (remnant in listOf(".creation-record.json.tmp", ".creation-record.json.bak")) {
+            val f = File(scope, "$key$remnant").apply { writeText("{}") }
+            assertEquals("remnant $remnant must be unknown", "unknown", capture()["status"])
+            assertTrue(f.delete())
+        }
+
+        // 5) Clean ABSENT captures, then creation record appears before confirm -> false; before begin -> source_changed
+        val captured = capture()
+        assertEquals("unbound_fresh", captured["status"])
+        val reqText = unboundRequest(captured["sourceRef"] as String).toString()
+        recFile.writeText("{}")
+        assertEquals(false, call("transferRestartConfirmHistory", "captureId" to captured["captureId"], "request" to reqText))
+        assertFalse(record.exists())
+        assertTrue(recFile.delete())
+
+        assertEquals(true, call("transferRestartConfirmHistory", "captureId" to captured["captureId"], "request" to reqText))
+        withFences {
+            recFile.writeText("{}")
+            assertEquals("source_changed", begin(captured))
+            assertFalse(quarantine.exists())
+            assertTrue(recFile.delete())
+
+            val tmpFile = File(scope, "$key.creation-record.json.tmp").apply { writeText("{}") }
+            assertThrows(IllegalStateException::class.java) { begin(captured) }
+            assertFalse(quarantine.exists())
+            assertTrue(tmpFile.delete())
+        }
+        call("transferRestartReleaseHistory", "captureId" to captured["captureId"])
+    }
+
+    @Test fun requestV2NineKeyVsTenKeyAndCrossVocabularyStrictnessAndWriteV2Immutability() {
+        val ref = "cd".repeat(32)
+        // Valid 10-key UNBOUND_LEGACY for both reasons and all states/outcomes
+        for (reason in listOf("permanent_authority_instance_lost", "permanent_pre_authority_trace_unadoptable")) {
+            val req = unboundRequest(ref, reason)
+            val parsed = checkNotNull(RestartRequest.parseRecord(req.toString().toByteArray()))
+            assertEquals("requested", parsed.state)
+            assertEquals(RestartRequest.UNBOUND_LEGACY, parsed.eligibility)
+            assertEquals(reason, parsed.sourceReason)
+            assertEquals(ref, parsed.sourceRef)
+
+            val applied = unboundRequest(ref, reason).put("state", "applied").put("outcome", "applied").put("quarantineId", id)
+            assertEquals("applied", RestartRequest.parse(applied.toString().toByteArray()))
+
+            for (outcome in listOf("now_healthy", "shared_history_source_changed", "shared_upload_outstanding")) {
+                val notApplied = unboundRequest(ref, reason).put("state", "not_applied").put("outcome", outcome)
+                assertEquals("not_applied", RestartRequest.parse(notApplied.toString().toByteArray()))
+            }
+        }
+
+        // Cross-contamination rejections:
+        // (a) SHARED_HISTORY (v2) with sourceReason key (null or string)
+        assertNull(RestartRequest.parseRecord(request(ref).put("sourceReason", JSONObject.NULL).toString().toByteArray()))
+        assertNull(RestartRequest.parseRecord(request(ref).put("sourceReason", "permanent_authority_instance_lost").toString().toByteArray()))
+
+        // (b) UNBOUND_LEGACY (v2) missing sourceReason (9 keys) or null sourceReason
+        val missingReason = unboundRequest(ref).apply { remove("sourceReason") }
+        assertNull(RestartRequest.parseRecord(missingReason.toString().toByteArray()))
+        assertNull(RestartRequest.parseRecord(unboundRequest(ref).put("sourceReason", JSONObject.NULL).toString().toByteArray()))
+
+        // (c) UNBOUND_LEGACY (v2) using v1 sourceReasons vocabulary
+        for (v1Reason in listOf("source_community_absent", "source_uuid_absent", "auth_scope_inconsistent", "bound_incarnation_mismatch")) {
+            assertNull(v1Reason, RestartRequest.parseRecord(unboundRequest(ref, v1Reason).toString().toByteArray()))
+        }
+
+        // (d) v1 using v2 eligibility or v2 sourceReason vocabulary
+        val v1WithV2Eligibility = """{"formatVersion":1,"restartId":"$id","state":"requested","eligibility":"unbound_legacy_store_blocked","sourceReason":"permanent_authority_instance_lost","requestedAtSec":10,"quarantineId":null,"outcome":null,"failedStarts":0}"""
+        assertNull(RestartRequest.parseRecord(v1WithV2Eligibility.toByteArray()))
+        for (v2Reason in listOf("permanent_authority_instance_lost", "permanent_pre_authority_trace_unadoptable")) {
+            val v1WithV2Reason = """{"formatVersion":1,"restartId":"$id","state":"requested","eligibility":"source_mismatch_during_recovery","sourceReason":"$v2Reason","requestedAtSec":10,"quarantineId":null,"outcome":null,"failedStarts":0}"""
+            assertNull(v2Reason, RestartRequest.parseRecord(v1WithV2Reason.toByteArray()))
+        }
+
+        // (e) writeV2 immutability on UNBOUND_LEGACY
+        val initial = unboundRequest(ref, "permanent_authority_instance_lost")
+        assertEquals("installed", RestartRequest.installInitial(app, initial.toString().toByteArray()))
+        val current = (RestartRequest.read(app) as RestartRequest.Read.Present).record
+        val beforeDisk = record.readBytes()
+
+        val switchedReason = unboundRequest(ref, "permanent_pre_authority_trace_unadoptable")
+            .put("state", "applied").put("outcome", "applied").put("quarantineId", id).toString().toByteArray()
+        assertThrows(IllegalStateException::class.java) {
+            RestartRequest.writeV2(app, switchedReason, current)
+        }
+        assertArrayEquals(beforeDisk, record.readBytes())
+
+        val switchedEligibility = request(ref)
+            .put("state", "applied").put("outcome", "applied").put("quarantineId", id).toString().toByteArray()
+        assertThrows(IllegalStateException::class.java) {
+            RestartRequest.writeV2(app, switchedEligibility, current)
+        }
+        assertArrayEquals(beforeDisk, record.readBytes())
+
+        // Valid writeV2 progression succeeds
+        val retry = unboundRequest(ref, "permanent_authority_instance_lost").put("failedStarts", 1).toString().toByteArray()
+        RestartRequest.writeV2(app, retry, current)
+        val afterRetry = (RestartRequest.read(app) as RestartRequest.Read.Present).record
+        assertEquals(1L, afterRetry.failedStarts)
+        assertEquals(RestartRequest.UNBOUND_LEGACY, afterRetry.eligibility)
+        assertEquals("permanent_authority_instance_lost", afterRetry.sourceReason)
+    }
+
+    @Test fun confirmAndBeginRejectCandidateEligibilityAndKindMismatchesAndRecoveryJournalPresence() {
+        OwnerTransferEvidence.install()
+        createCommunityDb()
+
+        // 1) UnboundFreshFamily candidate rejects SHARED_HISTORY request in confirmHistory & beginHistory
+        var currentLineage = emptyList<String>()
+        installUnboundPort(lineageProvider = { currentLineage })
+        val unboundCapture = capture()
+        assertEquals("unbound_fresh", unboundCapture["status"])
+        val unboundRef = unboundCapture["sourceRef"] as String
+
+        assertEquals(false, call(
+            "transferRestartConfirmHistory",
+            "captureId" to unboundCapture["captureId"],
+            "request" to request(unboundRef).toString(),
+        ))
+        assertFalse(record.exists())
+
+        // Install a SHARED_HISTORY request directly on disk with unboundRef -> beginHistory must return source_changed
+        assertEquals("installed", RestartRequest.installInitial(app, request(unboundRef).toString().toByteArray()))
+        withFences {
+            assertEquals("source_changed", begin(unboundCapture))
+            assertFalse(quarantine.exists())
+        }
+        record.delete()
+
+        // 2) Install valid UNBOUND_LEGACY request, then check recovery journal & lineage mismatch guards in beginHistory
+        assertEquals(true, call(
+            "transferRestartConfirmHistory",
+            "captureId" to unboundCapture["captureId"],
+            "request" to unboundRequest(unboundRef).toString(),
+        ))
+        val journal = File(noBackup, "campaign_control_recovery_v1.json").apply { writeText("{}") }
+        withFences {
+            assertEquals("source_changed", begin(unboundCapture))
+            assertFalse(quarantine.exists())
+        }
+        assertTrue(journal.delete())
+
+        // Lineage mismatch between candidate.lineage and RestartControl.controlLineage
+        RestartControl.port = object : RestartControlPort {
+            override fun eligibility(context: Context) =
+                RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "healthy", null, null)
+            override fun controlLineage(context: Context) = listOf("no_backup/campaign_control_v1.db")
+            override fun claimColdOwner(context: Context) { claim = true }
+            override fun sharedFamilyForRestart() = listOf("databases/community.db", PersonalLoginWork.LEGACY_PATH)
+            override fun <T> withSharedHistoryRead(
+                context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+            ): T = read(SharedHistoryControlRead(
+                eligibility(context),
+                SharedHistoryCandidate.UnboundFreshFamily(emptyList(), nativeRef),
+                { check(claim && coldEngine === engine) },
+            ))
+        }
+        withFences {
+            assertEquals("source_changed", begin(unboundCapture))
+            assertFalse(quarantine.exists())
+        }
+        record.delete()
+
+        // 3) AbsentFamily candidate rejects UNBOUND_LEGACY request AND rejects unbound_fresh capture
+        RestartControl.port = object : RestartControlPort {
+            override fun eligibility(context: Context) =
+                RestartEligibility(RestartVerdict.NOT_ELIGIBLE, "control_family_lost", null, null)
+            override fun controlLineage(context: Context) = emptyList<String>()
+            override fun claimColdOwner(context: Context) { claim = true }
+            override fun sharedFamilyForRestart() = listOf("databases/community.db", PersonalLoginWork.LEGACY_PATH)
+            override fun <T> withSharedHistoryRead(
+                context: Context, coldEngine: Any?, read: (SharedHistoryControlRead) -> T,
+            ): T = read(SharedHistoryControlRead(
+                eligibility(context),
+                SharedHistoryCandidate.AbsentFamily(SharedHistoryCandidate.AbsentFamily.Kind.NO_PLAN, emptyList(), nativeRef),
+                { check(claim && coldEngine === engine) },
+            ))
+        }
+        val absentCapture = capture()
+        assertEquals("absent_family", absentCapture["status"])
+        val absentRef = absentCapture["sourceRef"] as String
+
+        // AbsentFamily rejects UNBOUND_LEGACY request
+        assertEquals(false, call(
+            "transferRestartConfirmHistory",
+            "captureId" to absentCapture["captureId"],
+            "request" to unboundRequest(absentRef).toString(),
+        ))
+        // AbsentFamily rejects unbound_fresh captureId even with SHARED_HISTORY request
+        assertEquals(false, call(
+            "transferRestartConfirmHistory",
+            "captureId" to unboundCapture["captureId"],
+            "request" to request(unboundRef).toString(),
+        ))
+        // AbsentFamily beginHistory returns source_changed for UNBOUND_LEGACY request
+        assertEquals("installed", RestartRequest.installInitial(app, unboundRequest(absentRef).toString().toByteArray()))
+        withFences {
+            assertEquals("source_changed", begin(absentCapture))
+            assertFalse(quarantine.exists())
+        }
+        call("transferRestartReleaseHistory", "captureId" to unboundCapture["captureId"])
+        call("transferRestartReleaseHistory", "captureId" to absentCapture["captureId"])
+    }
+
+    @Test fun unboundLegacyManifestEnforcesOneToOneMutualExclusionInParseValidateAndVerify() {
+        val ref = "ab".repeat(32)
+        fun manifestFor(reason: String, paths: List<String>, state: String = "moving"): JSONObject = JSONObject()
+            .put("formatVersion", 2)
+            .put("quarantineId", id)
+            .put("route", "userRestart")
+            .put("content", "sharedFiles")
+            .put("reason", reason)
+            .put("state", state)
+            .put("sourceRef", ref)
+            .put("files", JSONArray().apply {
+                paths.forEach { path ->
+                    put(JSONObject().put("path", path).put("bytes", 1).put("sha256", "0".repeat(64)).put("moveAs", path))
+                }
+            })
+            .put("sharedDbIncarnation", JSONObject())
+            .put("keys", JSONObject.NULL)
+            .put("createdAtMs", 1L)
+
+        // 1) UNBOUND_LEGACY_RESTART accepts campaign_control_v1.db*, PIN, community.db, and empty rank-0 (branch B)
+        val goodBranchA = manifestFor(
+            TransferQuarantine.UNBOUND_LEGACY_RESTART,
+            listOf(
+                "no_backup/campaign_control_v1.db",
+                "no_backup/campaign_control_v1.db-journal",
+                "no_backup/campaign_control_v1.db-shm",
+                "no_backup/campaign_control_v1.db-wal",
+                TransferQuarantine.PIN,
+                "databases/community.db",
+            ),
+        )
+        TransferQuarantine.parse(goodBranchA.toString(), id)
+        TransferQuarantine.validateHistoryMovePaths(app, goodBranchA)
+
+        val goodBranchB = manifestFor(TransferQuarantine.UNBOUND_LEGACY_RESTART, listOf("databases/community.db"))
+        TransferQuarantine.parse(goodBranchB.toString(), id)
+        TransferQuarantine.validateHistoryMovePaths(app, goodBranchB)
+
+        // 2) UNBOUND_LEGACY_RESTART rejects campaign_control_recovery_v1.json (alone OR combined with control db) and other rank-0 names
+        for (badPaths in listOf(
+            listOf("no_backup/campaign_control_recovery_v1.json"),
+            listOf("no_backup/campaign_control_v1.db", "no_backup/campaign_control_recovery_v1.json"),
+            listOf("no_backup/campaign_control_recovery_v1.json", "no_backup/campaign_control_v1.db"),
+            listOf("no_backup/${TransferQuarantine.ALIAS_RECEIPT}"),
+            listOf("no_backup/campaign_control_v1.db.stage-$id"),
+        )) {
+            val bad = manifestFor(TransferQuarantine.UNBOUND_LEGACY_RESTART, badPaths)
+            assertThrows("parse must reject $badPaths", IllegalArgumentException::class.java) {
+                TransferQuarantine.parse(bad.toString(), id)
+            }
+            assertThrows("validateHistoryMovePaths must reject $badPaths", IllegalArgumentException::class.java) {
+                TransferQuarantine.validateHistoryMovePaths(app, bad)
+            }
+        }
+
+        // 3) verifyHistoryManifest 1:1 check via resumeHistory: mismatched request.eligibility vs manifest.reason
+        // (a) UNBOUND_LEGACY request + HISTORY_RESTART manifest -> rejected
+        quarantine.mkdirs()
+        File(quarantine, "manifest.json").writeText(
+            manifestFor("user_confirmed_shared_control_history_restart", listOf("databases/community.db")).toString(),
+        )
+        assertEquals("installed", RestartRequest.installInitial(app, unboundRequest(ref).toString().toByteArray()))
+        withFences {
+            assertThrows(IllegalArgumentException::class.java) {
+                call("transferRestartResumeHistory", "id" to id)
+            }
+        }
+
+        // (b) SHARED_HISTORY request + UNBOUND_LEGACY_RESTART manifest -> rejected
+        record.delete()
+        File(quarantine, "manifest.json").writeText(
+            manifestFor(TransferQuarantine.UNBOUND_LEGACY_RESTART, listOf("databases/community.db")).toString(),
+        )
+        assertEquals("installed", RestartRequest.installInitial(app, request(ref).toString().toByteArray()))
+        withFences {
+            assertThrows(IllegalArgumentException::class.java) {
+                call("transferRestartResumeHistory", "id" to id)
+            }
+        }
+    }
+
+    @Test fun unboundFreshAuxiliaryFileOutsideAllowlistFailsClosedAsUnknown() {
+        OwnerTransferEvidence.install()
+        createCommunityDb()
+        val spike = File(root, "files/attestation_spike.token").apply {
+            parentFile!!.mkdirs()
+            writeText("token-bytes")
+        }
+        try {
+            installUnboundPort(
+                lineageProvider = { emptyList() },
+                familyProvider = {
+                    listOf(
+                        "databases/community.db",
+                        PersonalLoginWork.LEGACY_PATH,
+                        "files/attestation_spike.token",
+                    )
+                },
+            )
+            val blocked = capture()
+            assertEquals("unknown", blocked["status"])
+            assertNull(blocked["sourceRef"])
+
+            assertTrue(spike.delete())
+            val allowed = capture()
+            assertEquals("unbound_fresh", allowed["status"])
+            call("transferRestartReleaseHistory", "captureId" to allowed["captureId"])
+        } finally {
+            spike.delete()
+        }
     }
 }
