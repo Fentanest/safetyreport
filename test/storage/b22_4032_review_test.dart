@@ -68,20 +68,25 @@ List<String> _fds(String path) {
 /// A raw reader that holds the file open for [args][1] ms in a Dart loop (interruptible by kill), then closes.
 Map<String, Object?> _slowRawEntry(Object? a) {
   final args = a as List;
+  final donePort = args.length > 2 ? args[2] as SendPort? : null;
   final db = sqlite.sqlite3.open(
     args[0] as String,
     mode: sqlite.OpenMode.readOnly,
   );
-  final rows = db.select('SELECT COUNT(*) AS n FROM sync_meta');
-  final sw = Stopwatch()..start();
-  while (sw.elapsedMilliseconds < (args[1] as int)) {}
-  db.close();
-  return {
-    'rows': [
-      {'n': rows.single['n']},
-    ],
-    'closed': true,
-  };
+  try {
+    final rows = db.select('SELECT COUNT(*) AS n FROM sync_meta');
+    final sw = Stopwatch()..start();
+    while (sw.elapsedMilliseconds < (args[1] as int)) {}
+    return {
+      'rows': [
+        {'n': rows.single['n']},
+      ],
+      'closed': true,
+    };
+  } finally {
+    db.close();
+    donePort?.send(true);
+  }
 }
 
 typedef _Dead = ({String host, int workerId, int? writerId});
@@ -94,6 +99,7 @@ Future<_Dead> _engine(
   required bool start,
   int holdMs = 1500,
   bool writer = false,
+  SendPort? donePort,
 }) async {
   final ready = ReceivePort(), exited = ReceivePort();
   await Isolate.spawn(_deadEngine, [
@@ -103,6 +109,7 @@ Future<_Dead> _engine(
     start,
     holdMs,
     writer,
+    donePort,
   ], onExit: exited.sendPort);
   final r = await ready.first as List;
   await exited.first;
@@ -111,9 +118,10 @@ Future<_Dead> _engine(
   return (host: r[0] as String, workerId: r[1] as int, writerId: r[2] as int?);
 }
 
-Future<void> _deadEngine(List<Object> a) async {
+Future<void> _deadEngine(List<Object?> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, owner = a[2] as String;
   final start = a[3] as bool, holdMs = a[4] as int, writer = a[5] as bool;
+  final donePort = a.length > 6 ? a[6] as SendPort? : null;
   configureDarwinHostForTest();
   sqfliteFfiInit();
   final factory = createDatabaseFactoryFfi(
@@ -145,7 +153,7 @@ Future<void> _deadEngine(List<Object> a) async {
               'workerId': reg['workerId'],
               'path': path,
               'entry': _slowRawEntry,
-              'args': [path, holdMs],
+              'args': [path, holdMs, donePort],
             }),
           )
           .catchError((_) => null),
@@ -408,46 +416,53 @@ void main() {
     'review helper exit proves its writer but never its live raw worker',
     () async {
       final owner = 'review-mixed-exit';
-      final d = await _engine(
-        path,
-        owner,
-        start: true,
-        writer: true,
-        holdMs: 7000,
-      );
-      final c =
-          await _helper(owner).handle(const FfiMethodCall('srControl')) as List;
-      final exit = ReceivePort();
-      final helper = Isolate(
-        c[0] as SendPort,
-        terminateCapability: c[1] as Capability,
-      );
-      helper.addOnExitListener(exit.sendPort);
-      helper.kill(priority: Isolate.immediate);
-      await exit.first.timeout(const Duration(seconds: 3));
-      exit.close();
-      for (
-        var i = 0;
-        i < 50 && await HelperExitObserver.state(d.host) != 'exited';
-        i++
-      ) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
+      final workerDone = ReceivePort();
+      try {
+        final d = await _engine(
+          path,
+          owner,
+          start: true,
+          writer: true,
+          holdMs: 7000,
+          donePort: workerDone.sendPort,
+        );
+        final c =
+            await _helper(owner).handle(const FfiMethodCall('srControl'))
+                as List;
+        final exit = ReceivePort();
+        final helper = Isolate(
+          c[0] as SendPort,
+          terminateCapability: c[1] as Capability,
+        );
+        helper.addOnExitListener(exit.sendPort);
+        helper.kill(priority: Isolate.immediate);
+        await exit.first.timeout(const Duration(seconds: 3));
+        exit.close();
+        for (
+          var i = 0;
+          i < 50 && await HelperExitObserver.state(d.host) != 'exited';
+          i++
+        ) {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+        final src = _Receipts([workerRow(owner, d)]);
+        OrphanDbRecovery.source = src;
+        expect(await OrphanDbRecovery.reclaim(path), isTrue);
+        print(
+          'REVIEW helper exited, raw remains: finish=${src.finished} fd=${_fds(path).length}',
+        );
+        expect(src.finished.single.handles, [d.writerId]);
+        expect(src.finished.single.workers, isEmpty);
+        expect(
+          _fds(path),
+          isNotEmpty,
+          reason: 'helper exit did not close the separate raw isolate',
+        );
+        await workerDone.first.timeout(const Duration(seconds: 20));
+        expect(_fds(path), isEmpty);
+      } finally {
+        workerDone.close();
       }
-      final src = _Receipts([workerRow(owner, d)]);
-      OrphanDbRecovery.source = src;
-      expect(await OrphanDbRecovery.reclaim(path), isTrue);
-      print(
-        'REVIEW helper exited, raw remains: finish=${src.finished} fd=${_fds(path).length}',
-      );
-      expect(src.finished.single.handles, [d.writerId]);
-      expect(src.finished.single.workers, isEmpty);
-      expect(
-        _fds(path),
-        isNotEmpty,
-        reason: 'helper exit did not close the separate raw isolate',
-      );
-      await Future<void>.delayed(const Duration(seconds: 7));
-      expect(_fds(path), isEmpty);
     },
   );
 
