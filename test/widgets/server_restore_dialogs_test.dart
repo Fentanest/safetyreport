@@ -117,6 +117,125 @@ void main() {
     expect(confirmed, isTrue);
   });
 
+  testWidgets('overwrite confirmation shows N server reports without empty warning', (
+    tester,
+  ) async {
+    bool? confirmed;
+    await tester.pumpWidget(
+      _host(
+        (context) => Center(
+          child: TextButton(
+            onPressed: () async {
+              confirmed = await showServerRestoreOverwriteConfirm(
+                context,
+                const ServerRestorePreview(
+                  watchlistCount: 2,
+                  overrideCount: 3,
+                  duplicateDecisionCount: 4,
+                  localOnlyReportCount: 5,
+                  unsentReportCount: 6,
+                  serverReportCount: 12,
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('서버에서 복원할 신고: 12건'), findsOneWidget);
+    expect(
+      find.text('서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.'),
+      findsNothing,
+    );
+    expect(find.text('서버에서 복원할 신고 건수를 확인하지 못했어요.'), findsNothing);
+    expect(find.text('• 감시 목록: 2건'), findsOneWidget);
+    await tester.tap(find.text('덮어쓰기'));
+    await tester.pumpAndSettle();
+    expect(confirmed, isTrue);
+  });
+
+  testWidgets('overwrite confirmation warns when server backup has 0 reports', (
+    tester,
+  ) async {
+    bool? confirmed;
+    await tester.pumpWidget(
+      _host(
+        (context) => Center(
+          child: TextButton(
+            onPressed: () async {
+              confirmed = await showServerRestoreOverwriteConfirm(
+                context,
+                const ServerRestorePreview(
+                  watchlistCount: 1,
+                  overrideCount: 0,
+                  duplicateDecisionCount: 0,
+                  localOnlyReportCount: 7,
+                  unsentReportCount: 0,
+                  serverReportCount: 0,
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('서버에서 복원할 신고: 0건'), findsOneWidget);
+    expect(
+      find.text('서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.'),
+      findsOneWidget,
+    );
+    expect(find.text('서버에서 복원할 신고 건수를 확인하지 못했어요.'), findsNothing);
+    expect(find.text('• 서버에 없는 신고: 7건'), findsOneWidget);
+    await tester.tap(find.text('취소'));
+    await tester.pumpAndSettle();
+    expect(confirmed, isFalse);
+  });
+
+  testWidgets('overwrite confirmation shows unknown notice when server count is null', (
+    tester,
+  ) async {
+    bool? confirmed;
+    await tester.pumpWidget(
+      _host(
+        (context) => Center(
+          child: TextButton(
+            onPressed: () async {
+              confirmed = await showServerRestoreOverwriteConfirm(
+                context,
+                const ServerRestorePreview(
+                  watchlistCount: 1,
+                  overrideCount: 2,
+                  duplicateDecisionCount: 3,
+                  localOnlyReportCount: 4,
+                  unsentReportCount: 5,
+                ),
+              );
+            },
+            child: const Text('open'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.text('서버에서 복원할 신고 건수를 확인하지 못했어요.'), findsOneWidget);
+    expect(find.textContaining('서버에서 복원할 신고:'), findsNothing);
+    expect(find.text('0건'), findsNothing);
+    expect(
+      find.text('서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.'),
+      findsNothing,
+    );
+    await tester.tap(find.text('취소'));
+    await tester.pumpAndSettle();
+    expect(confirmed, isFalse);
+  });
+
   test('progress text never shows a negative or unknown total', () {
     expect(restoreProgressText(0, null), '서버 백업에서 받아오는 중이에요 (0건)');
     expect(restoreProgressText(5, 9), '서버 백업에서 받아오는 중이에요 (5/9건)');

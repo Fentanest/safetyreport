@@ -621,10 +621,14 @@ void main() {
   );
 
   group('path B: server backup overwrite', () {
-    Future<void> startRestore(WidgetTester t) async {
+    Future<void> startRestore(
+      WidgetTester t, {
+      List<Map<String, Object?>>? serverItems,
+    }) async {
+      final items = serverItems ?? [_item('R-1')];
       SetupScreen.restoreClientOverride = () => _restoreClient((request) async {
         if (request.url.path.endsWith('/nonce')) return _nonceResponse();
-        return _pageResponse([_item('R-1')]);
+        return _pageResponse(items, total: items.length);
       });
       final owner = DirectKakaoOwner(
         backend: FakeDirectKakaoBackend(memberId: 910001),
@@ -671,6 +675,11 @@ void main() {
       );
       // 방식 선택(「없는 신고만 채우기」) 창은 뜨지 않는다.
       expect(find.text('없는 신고만 채우기 (추천)'), findsNothing);
+      expect(find.text('서버에서 복원할 신고: 1건'), findsOneWidget);
+      expect(
+        find.text('서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.'),
+        findsNothing,
+      );
       expect(find.text('• 감시 목록: 0건'), findsOneWidget);
       await t.runAsync(() => t.tap(find.text('덮어쓰기')));
       await _waitFor(
@@ -717,6 +726,49 @@ void main() {
       expect(access!.status, PersonalAccessStatus.ok);
       expect(dbPath, contains('standalone_reports.db'));
     });
+
+    recoveryTest(
+      'empty server backup shows 0 count and wipe warning before overwrite',
+      (t) async {
+        await _seedPersonal(t);
+        await _saveOfficialSession('user1');
+        await startRestore(t, serverItems: const []);
+        await _waitFor(
+          t,
+          () => find.text('통째로 덮어쓰기 전에 확인해 주세요').evaluate().isNotEmpty,
+          reason: '0건 덮어쓰기 확인 창',
+        );
+        expect(find.text('서버에서 복원할 신고: 0건'), findsOneWidget);
+        expect(
+          find.text('서버에 백업된 신고가 없어 이 휴대폰의 신고가 모두 비워져요.'),
+          findsOneWidget,
+        );
+        expect(find.text('• 서버에 없는 신고: 1건'), findsOneWidget);
+
+        await t.runAsync(() => t.tap(find.text('취소')));
+        await _pumpIdle(t);
+        final dbPath = await t.runAsync(LocalDbService.getDbPath);
+        await _waitFor(
+          t,
+          () => !File('$dbPath.restore-stage.db').existsSync(),
+          reason: '0건 확인 취소 후 스테이징 정리',
+        );
+        await _waitFor(
+          t,
+          () =>
+              !LocalDbService.serverRestoreInProgress &&
+              !LocalDbService.fileOperationInProgress,
+          reason: '0건 확인 취소 후 복원 잠금 해제',
+        );
+        expect(File('$dbPath.restore-stage.db').existsSync(), isFalse);
+        expect(await t.runAsync(_reportCount), 1);
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getBool(AppPrefsKeys.communityOwnerQuarantined),
+          isTrue,
+        );
+      },
+    );
 
     recoveryTest('cancelling the Kakao confirmation changes nothing', (t) async {
       await _seedPersonal(t);
