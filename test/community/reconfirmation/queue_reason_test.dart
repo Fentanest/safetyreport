@@ -457,6 +457,211 @@ void main() {
     });
 
     test(
+      'S20U census shape: an arbitrary historical scope with a valid link passes',
+      () async {
+        const historicalScope =
+            'v2:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff';
+        await journal(
+          's20uJ',
+          connection: _middleConnection,
+          epoch: 6,
+          grant: _oldGrant,
+          reportId: 'report-s20u',
+        );
+        await v3(
+          historicalScope,
+          's20uItem',
+          reportId: 'report-s20u',
+          identity: 's20uIdentity',
+        );
+        await store.db.execute(
+          'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+          'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+        );
+        await store.db.insert('v3_client_state', {
+          'scope': v3StateScope(
+            owner: _owner,
+            dataset: _dataset,
+            local: _local,
+          ),
+          'key': 'capture_link:$historicalScope:s20uJ',
+          'value': jsonEncode({
+            'scope': normalObligationScope(
+              ShareUploadScope(
+                projectNamespace: _namespace,
+                ownerId: _owner,
+                datasetKey: _dataset,
+                localDatasetId: _local,
+                consentGrantId: _oldGrant,
+              ),
+            ),
+            'queue_item_id': 's20uItem',
+          }),
+        });
+        // The census can only hash context/fence/known-lineage connections, so
+        // a real historical writer scope shows as "other". A valid link still
+        // explains it. The journal must be one of the lineage grants and the
+        // link must name the same obligation.
+        await expectPass(verdict());
+      },
+    );
+
+    test('a link with another obligation scope does not explain', () async {
+      const historicalScope =
+          'v2:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee';
+      await journal(
+        's20uWrongObligation',
+        connection: _middleConnection,
+        epoch: 6,
+        grant: _oldGrant,
+        reportId: 'report-s20u-wrong',
+      );
+      await v3(historicalScope, 's20uWrongItem', reportId: 'report-s20u-wrong');
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(owner: _owner, dataset: _dataset, local: _local),
+        'key': 'capture_link:$historicalScope:s20uWrongObligation',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _local,
+              consentGrantId: _grant,
+            ),
+          ),
+          'queue_item_id': 's20uWrongItem',
+        }),
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a link with another queue item does not explain', () async {
+      const historicalScope =
+          'v2:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+      await journal(
+        's20uWrongItemJ',
+        connection: _middleConnection,
+        epoch: 6,
+        grant: _oldGrant,
+        reportId: 'report-s20u-item',
+      );
+      await v3(historicalScope, 's20uRightItem', reportId: 'report-s20u-item');
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(owner: _owner, dataset: _dataset, local: _local),
+        'key': 'capture_link:$historicalScope:s20uWrongItemJ',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _local,
+              consentGrantId: _oldGrant,
+            ),
+          ),
+          'queue_item_id': 's20uOtherItem',
+        }),
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test('a link under another state scope does not explain', () async {
+      const historicalScope =
+          'v2:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+      await journal(
+        's20uWrongStateJ',
+        connection: _middleConnection,
+        epoch: 6,
+        grant: _oldGrant,
+        reportId: 'report-s20u-state',
+      );
+      await v3(
+        historicalScope,
+        's20uWrongStateItem',
+        reportId: 'report-s20u-state',
+      );
+      await store.db.execute(
+        'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+        'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+      );
+      await store.db.insert('v3_client_state', {
+        'scope': v3StateScope(
+          owner: _owner,
+          dataset: _dataset,
+          local: _retired,
+        ),
+        'key': 'capture_link:$historicalScope:s20uWrongStateJ',
+        'value': jsonEncode({
+          'scope': normalObligationScope(
+            ShareUploadScope(
+              projectNamespace: _namespace,
+              ownerId: _owner,
+              datasetKey: _dataset,
+              localDatasetId: _local,
+              consentGrantId: _oldGrant,
+            ),
+          ),
+          'queue_item_id': 's20uWrongStateItem',
+        }),
+      });
+      await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+    });
+
+    test(
+      'a link whose journal names a stranger grant does not explain',
+      () async {
+        const historicalScope =
+            'v2:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+        await journal(
+          's20uStrangerJ',
+          connection: _middleConnection,
+          epoch: 6,
+          grant: _strangerGrant,
+          reportId: 'report-s20u-stranger',
+        );
+        await v3(
+          historicalScope,
+          's20uStrangerItem',
+          reportId: 'report-s20u-stranger',
+        );
+        await store.db.execute(
+          'CREATE TABLE IF NOT EXISTS v3_client_state(scope TEXT NOT NULL,'
+          'key TEXT NOT NULL,value TEXT NOT NULL,PRIMARY KEY(scope,key))',
+        );
+        await store.db.insert('v3_client_state', {
+          'scope': v3StateScope(
+            owner: _owner,
+            dataset: _dataset,
+            local: _local,
+          ),
+          'key': 'capture_link:$historicalScope:s20uStrangerJ',
+          'value': jsonEncode({
+            'scope': normalObligationScope(
+              ShareUploadScope(
+                projectNamespace: _namespace,
+                ownerId: _owner,
+                datasetKey: _dataset,
+                localDatasetId: _local,
+                consentGrantId: _strangerGrant,
+              ),
+            ),
+            'queue_item_id': 's20uStrangerItem',
+          }),
+        });
+        await expectReject(verdict(), ReconfirmationQueueReason.v3Unexplained);
+      },
+    );
+
+    test(
       'a reupload_source record explains an intermediate v3 scope',
       () async {
         final scope = scopeFor(_local, {

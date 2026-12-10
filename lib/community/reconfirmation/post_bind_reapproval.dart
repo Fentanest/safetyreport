@@ -1544,6 +1544,7 @@ final class _ReapprovalSql {
         )).length ==
         2;
     final grant = context['consent_grant_id'] as String;
+    final originalGrant = originalTuple['consent_grant_id'] as String;
     final dataset = context['dataset_key'] as String;
     final explanation = <String>[];
     final explanationArgs = <Object?>[];
@@ -1555,9 +1556,12 @@ final class _ReapprovalSql {
           AND s.key='capture_link:' || q.scope || ':' || j.event_id
         WHERE j.project_namespace IS ? AND j.local_dataset_id IS ?
           AND j.contributor_fingerprint IS ? AND j.dataset_key IS ?
-          AND j.consent_grant_id IS ? AND j.source_report_id IS q.source_id
+          AND j.source_report_id IS q.source_id
           AND CASE WHEN json_valid(s.value) THEN
-            json_extract(s.value, '$.scope') IS ?
+            ((j.consent_grant_id IS ?
+                AND json_extract(s.value, '$.scope') IS ?)
+              OR (j.consent_grant_id IS ?
+                AND json_extract(s.value, '$.scope') IS ?))
             AND json_extract(s.value, '$.queue_item_id') IS q.item_id
           ELSE 0 END
       )''');
@@ -1575,6 +1579,16 @@ final class _ReapprovalSql {
             datasetKey: dataset,
             localDatasetId: local,
             consentGrantId: grant,
+          ),
+        ),
+        originalGrant,
+        normalObligationScope(
+          ShareUploadScope(
+            projectNamespace: namespace,
+            ownerId: owner,
+            datasetKey: dataset,
+            localDatasetId: local,
+            consentGrantId: originalGrant,
           ),
         ),
       ]);
