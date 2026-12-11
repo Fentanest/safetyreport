@@ -502,13 +502,19 @@ void main() {
 
   testWidgets('비동기 lookup 없는 필터의 지도 집계는 FakeAsync 트랜잭션과 교착하지 않는다', (tester) async {
     await tester.runAsync(seed);
-    // testWidgets 본문(FakeAsync)에서 지도 집계를 시작해 pump 로 진행시킨다.
-    // 비동기 lookup 이 없는 필터는 트랜잭션 안에서 동기로 질의를 완성해야 하고,
-    // 완료된 Future 를 await 하면 아래 runAsync 트랜잭션이 sqflite 락을
-    // 영원히 기다린다.
     Map<String, dynamic>? result;
+    final enteredTxn = Completer<void>();
+    var cancelChecks = 0;
+    // 첫 취소 확인은 트랜잭션 밖, 두 번째가 트랜잭션 안(필터 준비 직전)이다.
+    // 두 번째에서 지도 집계가 sqflite 트랜잭션을 잡았음을 표시한다.
     final stats = LocalDbService.computeReportMapStats(
       filter: const ReportFilter(statuses: ['수용']),
+      isCancelled: () {
+        if (++cancelChecks == 2 && !enteredTxn.isCompleted) {
+          enteredTxn.complete();
+        }
+        return false;
+      },
     );
     unawaited(stats.then((value) => result = value));
     await pumpUntil(
@@ -516,6 +522,12 @@ void main() {
       () => result != null,
       reason: 'map stats completed',
     );
+    expect(
+      enteredTxn.isCompleted,
+      isTrue,
+      reason: 'map stats transaction entered',
+    );
+    // 지도 집계 트랜잭션이 끝난 뒤 다른 트랜잭션이 락을 기다리지 않고 끝나야 한다.
     await tester.runAsync(() async {
       final db = await LocalDbService.db;
       await db.transaction((_) async {});
