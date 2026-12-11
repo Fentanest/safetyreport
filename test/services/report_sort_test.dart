@@ -154,6 +154,28 @@ void main() {
     },
   );
 
+  test('보완요청일 정렬은 supplement 플래그가 있을 때만 복원한다', () {
+    expect(
+      ReportSort.restore('supplementRequestedAt:asc'),
+      ReportSort.defaults,
+      reason: '일반 목록은 보완요청일 정렬을 고를 수 없다',
+    );
+    expect(
+      ReportSort.restore('supplementRequestedAt:asc', supplement: true),
+      const ReportSort(
+        field: ReportSortField.supplementRequestedAt,
+        ascending: true,
+      ),
+    );
+    expect(
+      ReportSort.restore('supplementRequestedAt:desc', supplement: true),
+      const ReportSort(
+        field: ReportSortField.supplementRequestedAt,
+        ascending: false,
+      ),
+    );
+  });
+
   test('saved rating changes invalidate the sorted lookup', () async {
     await seed(rows);
     const sort = ReportSort(field: ReportSortField.rating);

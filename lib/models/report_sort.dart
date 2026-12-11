@@ -36,8 +36,10 @@ class ReportSort {
   String get semantics =>
       '정렬: ${field.label}, ${field.date ? (ascending ? '오래된순' : '최신순') : (ascending ? '오름차순' : '내림차순')}';
   String get stored => '${field.name}:${ascending ? 'asc' : 'desc'}';
+
   /// [duplicates] 는 중복차량 탭, [supplement] 는 보완요청 탭이 저장한 값을 복원할 때 준다.
-  /// 보완요청일은 일반 목록도 같은 로컬 정렬 열을 채우므로 어느 목록에서든 복원해도 안전하다.
+  /// 보완요청일 정렬은 보완요청 목록에서만 고를 수 있으므로 `supplement` 가 없으면
+  /// 저장 값이 남아 있어도 기본 정렬로 돌린다.
   static ReportSort restore(
     String? value, {
     bool duplicates = false,
@@ -45,6 +47,9 @@ class ReportSort {
   }) {
     for (final field in ReportSortField.values) {
       if (field == ReportSortField.duplicateCount && !duplicates) continue;
+      if (field == ReportSortField.supplementRequestedAt && !supplement) {
+        continue;
+      }
       if (value == '${field.name}:asc' || value == '${field.name}:desc') {
         return ReportSort(field: field, ascending: value!.endsWith(':asc'));
       }

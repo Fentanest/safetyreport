@@ -102,7 +102,20 @@ void main() {
           final tiles = tester.widgetList<RadioListTile<ReportSortField>>(
             find.byType(RadioListTile<ReportSortField>),
           );
-          expect(tiles.map((t) => t.value), ReportSortField.values.skip(1));
+          expect(
+            tiles.map((t) => t.value),
+            ReportSortField.values.where(
+              (field) =>
+                  field != ReportSortField.duplicateCount &&
+                  field != ReportSortField.supplementRequestedAt,
+            ),
+            reason: '일반 신고내역 정렬은 중복횟수·보완요청일을 숨긴다',
+          );
+          expect(
+            find.text('보완요청일'),
+            findsNothing,
+            reason: '보완요청일은 보완요청 정렬에서만 고른다',
+          );
           await tester.ensureVisible(find.text('답변일'));
           await tester.tap(find.text('답변일'));
           await tester.pump();
@@ -127,6 +140,62 @@ void main() {
       );
     }
   }
+  testWidgets('보완요청 정렬 시트는 보완요청일과 오래된 요청부터를 보여 준다', (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    var selected = ReportSort.defaults;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(Brightness.light),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) => Align(
+              alignment: Alignment.topRight,
+              child: ReportSortButton(
+                sort: selected,
+                supplementMode: true,
+                onChanged: (v) => setState(() => selected = v),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.byKey(const Key('reportSortButton')));
+    await tester.pumpAndSettle();
+    final tiles = tester.widgetList<RadioListTile<ReportSortField>>(
+      find.byType(RadioListTile<ReportSortField>),
+    );
+    expect(
+      tiles.map((t) => t.value),
+      contains(ReportSortField.supplementRequestedAt),
+    );
+    expect(
+      tiles.map((t) => t.value),
+      isNot(contains(ReportSortField.duplicateCount)),
+    );
+    expect(find.text('보완요청일'), findsOneWidget);
+    expect(find.text('오래된 요청부터'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('오래된 요청부터'));
+    await tester.tap(find.text('오래된 요청부터'));
+    await tester.pump();
+    expect(find.text('오래된순'), findsOneWidget);
+    expect(find.text('최신순'), findsOneWidget);
+    await tester.ensureVisible(find.text('적용'));
+    await tester.tap(find.text('적용'));
+    await tester.pumpAndSettle();
+    expect(
+      selected,
+      const ReportSort(
+        field: ReportSortField.supplementRequestedAt,
+        ascending: true,
+      ),
+    );
+    expect(find.text('오래된 요청부터'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets(
     'duplicate count first; screen persists and restores choice by mode and tab',
     (tester) async {
