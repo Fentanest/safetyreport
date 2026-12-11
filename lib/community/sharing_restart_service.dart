@@ -47,6 +47,7 @@ final class SharingRestartService {
     FlutterSecureStorage? secure,
     CommunityAuthConfig? authConfig,
     this.unlinkProbe,
+    Future<String?> Function()? readPersonalMember,
     String Function()? newId,
     int Function()? nowSec,
     bool? android,
@@ -63,6 +64,8 @@ final class SharingRestartService {
              iOptions: appIosSecureStorageOptions,
            ),
        _authConfig = authConfig,
+       _readPersonalMember =
+           readPersonalMember ?? readPersonalKakaoMemberForRestart,
        _newId = newId,
        _nowSec =
            nowSec ??
@@ -82,6 +85,7 @@ final class SharingRestartService {
   final Future<SharingRestartFacts> Function()? _readFactsOverride;
   final FlutterSecureStorage _secure;
   final CommunityAuthConfig? _authConfig;
+  final Future<String?> Function() _readPersonalMember;
   RestartUnlinkProbe? unlinkProbe;
   final String Function()? _newId;
   final int Function() _nowSec;
@@ -248,6 +252,7 @@ final class SharingRestartService {
           secure: _secure,
           prefs: await SharedPreferences.getInstance(),
           authConfig: _authConfig,
+          readPersonalMember: _readPersonalMember,
         );
         if (verdict is UnboundLegacyUnknown) {
           _setupReadFailed('sharing_restart_setup_unbound_unreadable');

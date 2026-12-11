@@ -1463,7 +1463,10 @@ class _Snapshot {
         if (job == null) {
           throw const FormatException('shared_history_rebuild_manifest');
         }
-        // 끝나지 않은 run 의 진단 스냅숏은 남은 일, 완료된 run 은 중립이다.
+        // 열린 rebuild job은 이미 상위 `_journalAndRuns()`의 rebuild_jobs 검사
+        // (`:739`의 `if (!finished) _outstanding()`)와 `_backfill()`의 job 검사
+        // (`:1384`)가 outstanding으로 판정한다. 이 줄은 그 판정과 방어적으로
+        // 겹치는 가드일 뿐 판정 근거가 아니다.
         if (!job.finished) _outstanding();
       } else {
         _readStoreMeta(key, value, database: _meta['db_incarnation']);

@@ -4190,6 +4190,357 @@ void main() {
       expect(service.setupBlockedByObligations.value, isFalse);
     });
   });
+
+  group('8. Opus 2nd review A-1/A-2: revoke_pending C4 block & operational personal-member read', () {
+    const currentOfficialId = 'official_user_1';
+    const sessionMember = '999999999';
+    const personalOwnerMember = '123456789';
+    final currentDataset = datasetKeyForOfficialId(currentOfficialId);
+    final sessionFingerprint = sha256
+        .convert(utf8.encode('sr-community-account|v1|$_ownerA'))
+        .toString()
+        .substring(0, 32);
+
+    Map<String, Object?> attributedJournalRow() => {
+      ..._settledAttributedJournalRow(),
+      'dataset_key': currentDataset,
+      'contributor_fingerprint': sessionFingerprint,
+      'project_namespace': projectNamespace(_testConfig.supabaseUrl),
+    };
+
+    Future<String> createPersonalDb(
+      Directory dir, {
+      required String member,
+    }) async {
+      final personalDbPath = p.join(dir.path, 'safetyreport.db');
+      final db = await databaseFactoryFfi.openDatabase(
+        personalDbPath,
+        options: OpenDatabaseOptions(singleInstance: false),
+      );
+      try {
+        await db.execute(
+          'CREATE TABLE sync_meta (key TEXT PRIMARY KEY, value TEXT)',
+        );
+        await db.insert('sync_meta', {
+          'key': LocalDbService.kakaoMemberMetaKey,
+          'value': member,
+        });
+      } finally {
+        await db.close();
+      }
+      return personalDbPath;
+    }
+
+    SharingRestartService serviceFor({
+      required Directory caseDir,
+      required String name,
+      required String dbPath,
+      required String personalDbPath,
+      Future<SharedUploadObligations> Function(String?)? readSharedUpload,
+    }) {
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(caseDir.path, 'nb_$name'),
+      );
+      final service = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: dbPath,
+          ),
+        ),
+        requests: requests,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(
+          hasIncarnation: false,
+          hasAuthority: false,
+        ),
+        startupDecision: () => const NotTransferred('same installation'),
+        readSharedUpload: readSharedUpload,
+        readPersonalMember: () => readPersonalKakaoMemberForRestart(
+          personalDbPath: personalDbPath,
+        ),
+      );
+      addTearDown(() {
+        service.state.dispose();
+        service.setupOffer.dispose();
+        service.setupBlockedByObligations.dispose();
+      });
+      return service;
+    }
+
+    test(
+      'A-1: revoke_pending is Permanent and the real obligation read blocks setup with C4 (setupBlockedByObligations true)',
+      () async {
+        final caseDir = await tempDir.createTemp('a1-revoke-');
+        final dbPath = await _createCommunityDb(
+          caseDir,
+          fileName: 'community.db',
+          includeIncarnation: false,
+          includeAuthorityTable: false,
+          extraMeta: {
+            'revoke_pending': jsonEncode({
+              'grant_id': null,
+              'account': sessionFingerprint,
+              'attempts': 0,
+              'next_attempt_at': 0,
+            }),
+          },
+        );
+        final personalDbPath = await createPersonalDb(
+          caseDir,
+          member: personalOwnerMember,
+        );
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: currentOfficialId,
+        });
+        FlutterSecureStorage.setMockInitialValues({});
+
+        final verdict = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: dbPath,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+        );
+        expect(
+          verdict,
+          isA<UnboundLegacyPermanent>().having(
+            (v) => v.reason,
+            'reason',
+            UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+          ),
+        );
+
+        // 실제 readSharedHistoryRestartEvidence 를 쓴다(스텁 금지). revoke_pending
+        // 이 outstanding 이므로 V4 offer 는 열리지 않고 C4 안내 차단 경로에 닿는다.
+        final service = serviceFor(
+          caseDir: caseDir,
+          name: 'a1',
+          dbPath: dbPath,
+          personalDbPath: personalDbPath,
+        );
+        final offer = await service.evaluateForSharingSetup();
+        expect(offer, isNull);
+        expect(service.setupOffer.value, isNull);
+        expect(service.setupBlockedByObligations.value, isTrue);
+      },
+    );
+
+    test(
+      'A-2: tagged session member != personal DB owner -> operational Permanent offer & cold-start RestartStepApplied',
+      () async {
+        final caseDir = await tempDir.createTemp('a2-mismatch-');
+        final snapshotDir = Directory(
+          p.join(caseDir.path, 'sharing-restart-reads', _captureId),
+        )..createSync(recursive: true);
+        final dbPath = await _createCommunityDb(
+          snapshotDir,
+          fileName: 'community.db',
+          includeIncarnation: false,
+          includeAuthorityTable: false,
+          sourceJournalRows: [attributedJournalRow()],
+        );
+        final personalDbPath = await createPersonalDb(
+          caseDir,
+          member: personalOwnerMember,
+        );
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: currentOfficialId,
+        });
+        FlutterSecureStorage.setMockInitialValues({
+          CommunityAuthService.sessionKey: _activeSessionJson(
+            userId: _ownerA,
+            kakaoId: sessionMember,
+          ),
+        });
+
+        final service = serviceFor(
+          caseDir: caseDir,
+          name: 'a2',
+          dbPath: dbPath,
+          personalDbPath: personalDbPath,
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+        );
+        final offer = await service.evaluateForSharingSetup();
+        expect(offer, isA<SharingSetupRestartOffer>());
+        expect(
+          offer!.unboundReason,
+          UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        );
+
+        // 콜드 스타트도 같은 readPersonalKakaoMemberForRestart 경로로 재판정한다.
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: p.join(caseDir.path, 'nb_a2_cold'),
+        );
+        await requests.write(
+          SharingRestartRecord.requestedUnboundLegacy(
+            restartId: _restartId,
+            sourceRef: _refA,
+            sourceReason:
+                UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+            requestedAtSec: 1,
+          ),
+        );
+        final messenger = TestDefaultBinaryMessengerBinding
+            .instance
+            .defaultBinaryMessenger;
+        String? manifest;
+        Future<Object?> mock(MethodCall call) async {
+          switch (call.method) {
+            case TransferChannel.communityOpenAllowed:
+              return false;
+            case 'transferEvidence':
+              return _coldStartEvidenceWire(
+                manifest: manifest,
+                hasAuthority: false,
+              );
+            case 'transferRestartInspectHistory':
+              return {
+                'original': {
+                  'verdict': 'not_eligible',
+                  'reason': 'healthy',
+                  'planPhase': null,
+                  'planBound': null,
+                },
+                'status': 'unbound_fresh',
+                'kind': 'unbound_fresh',
+                'sourceRef': _refA,
+                'captureId': _captureId,
+                'snapshotPath': dbPath,
+                'captureRetryPath': null,
+              };
+            case 'transferRestartBeginHistory':
+              manifest = 'moving';
+              return 'started';
+            case 'transferRestartResumeHistory':
+              return manifest;
+            case 'transferQuarantineRecordKeys':
+              manifest = 'keysRecorded';
+              return null;
+            case 'transferQuarantineComplete':
+              manifest = 'complete';
+              return null;
+            case 'transferRestartUpdateHistory':
+              final args = call.arguments as Map;
+              await requests.write(
+                SharingRestartRecord.fromWire(
+                  jsonDecode(args['request'] as String),
+                ),
+              );
+              return null;
+            default:
+              return null;
+          }
+        }
+
+        DatabaseStorage.debugNativeBridge = true;
+        addTearDown(() => DatabaseStorage.debugNativeBridge = false);
+        addTearDown(
+          () => messenger.setMockMethodCallHandler(_storageChannel, null),
+        );
+        messenger.setMockMethodCallHandler(_storageChannel, mock);
+
+        final outcome = await TransferIntakeRunner(
+          android: true,
+          restartRequests: requests,
+          authConfig: _testConfig,
+          readPersonalChange: () async => TransferRead.absent,
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+          readPersonalMember: () => readPersonalKakaoMemberForRestart(
+            personalDbPath: personalDbPath,
+          ),
+          sharedHistoryWriterFence: <T>(Future<T> Function() body) => body(),
+          installationIdentity: () async => const InstallationIdentityAbsent(),
+          creationRecord: () async => const CreationRecordAbsent(),
+        ).run();
+        expect(outcome.restart, isA<RestartStepApplied>());
+        final applied =
+            (await requests.read() as RestartRequestPresent).record;
+        expect(applied.state, SharingRestartRequestState.applied);
+      },
+    );
+
+    test(
+      'A-2 contrast: matching personal DB owner stays adoptable (setup null) and malformed owner fails closed',
+      () async {
+        final caseDir = await tempDir.createTemp('a2-match-');
+        final dbPath = await _createCommunityDb(
+          caseDir,
+          fileName: 'community.db',
+          includeIncarnation: false,
+          includeAuthorityTable: false,
+          sourceJournalRows: [attributedJournalRow()],
+        );
+        final personalDbPath = await createPersonalDb(
+          caseDir,
+          member: sessionMember,
+        );
+        SharedPreferences.setMockInitialValues({
+          AppPrefsKeys.appMode: 'standalone',
+          AppPrefsKeys.standaloneUsername: currentOfficialId,
+        });
+        FlutterSecureStorage.setMockInitialValues({
+          CommunityAuthService.sessionKey: _activeSessionJson(
+            userId: _ownerA,
+            kakaoId: sessionMember,
+          ),
+        });
+
+        final verdict = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: dbPath,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+          readPersonalMember: () => readPersonalKakaoMemberForRestart(
+            personalDbPath: personalDbPath,
+          ),
+        );
+        expect(
+          verdict,
+          isA<UnboundLegacyNotApplicable>().having(
+            (v) => v.reason,
+            'reason',
+            'adoptable_after_kakao_login',
+          ),
+        );
+        final service = serviceFor(
+          caseDir: caseDir,
+          name: 'a2_match',
+          dbPath: dbPath,
+          personalDbPath: personalDbPath,
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+        );
+        expect(await service.evaluateForSharingSetup(), isNull);
+        expect(service.setupOffer.value, isNull);
+        expect(service.setupBlockedByObligations.value, isFalse);
+
+        // 손상된 개인 DB 주인 값은 형식 이상이므로 fail-closed(Unknown)다.
+        final malformedDir = await tempDir.createTemp('a2-malformed-');
+        final malformedDbPath = await createPersonalDb(
+          malformedDir,
+          member: 'not-a-member',
+        );
+        final malformed = await classifyUnboundLegacyUnadoptable(
+          snapshotPath: dbPath,
+          secure: const FlutterSecureStorage(),
+          prefs: await SharedPreferences.getInstance(),
+          authConfig: _testConfig,
+          readPersonalMember: () => readPersonalKakaoMemberForRestart(
+            personalDbPath: malformedDbPath,
+          ),
+        );
+        expect(malformed, isA<UnboundLegacyUnknown>());
+      },
+    );
+  });
 }
 
 final class _AbsentIdentityReader implements CreationIdentityReader {

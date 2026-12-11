@@ -14,10 +14,11 @@
 // (`facts.personalChange != TransferRead.absent`)가 제안·콜드스타트 양쪽에서 이미 차단한다.
 // `personal.member`(`LocalDbService.kakaoMemberMetaKey`)는 v2.7.5 DB에 없을 수 있으므로 차단 조건에 쓰지 않는다(Opus N3).
 import 'dart:convert';
+import 'dart:io' show File;
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite/sqflite.dart' show Database;
+import 'package:sqflite/sqflite.dart' show Database, openReadOnlyDatabase;
 
 import '../community/auth/official_account_change_completion.dart'
     show officialAccountChangeCompletionKey;
@@ -35,6 +36,7 @@ import '../community/reconfirmation/reconfirmation_record.dart'
 import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_service.dart';
+import 'local_db_service.dart' show LocalDbService;
 import 'local_owner/direct_kakao_owner.dart';
 import 'shared_history_upload_obligations.dart'
     show openSharedHistorySnapshotReadOnly;
@@ -59,6 +61,40 @@ final class UnboundLegacyUnknown extends UnboundLegacyVerdict {
   final String reason;
 }
 
+/// 개인(안전신고) DB의 주인 카카오 회원번호(`sync_meta.kakao_member_id`)를 읽기
+/// 전용으로 읽는다(A-2). 개인 DB 파일이 없으면 만들지 않고 `null`을 돌려준다.
+///
+/// 콜드 스타트의 `LocalDbService._db` 싱글톤은 절대 열지 않는다. 파일만 있으면
+/// `openReadOnlyDatabase(singleInstance: false)`로 읽기 전용·비싱글톤으로 열어
+/// `_withSharedHistoryWriterFence`의 개인 DB 교환/대기와 충돌하지 않는다.
+/// 값이 있는데 카카오 회원번호 형식이 아니면(손상) `FormatException`으로
+/// fail-closed 한다.
+Future<String?> readPersonalKakaoMemberForRestart({
+  String? personalDbPath,
+}) async {
+  final path = personalDbPath ?? await LocalDbService.getDbPath();
+  if (!await File(path).exists()) return null;
+  final db = await openReadOnlyDatabase(path, singleInstance: false);
+  try {
+    final hasTable = await db.rawQuery(
+      "SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_meta' LIMIT 1",
+    );
+    if (hasTable.isEmpty) return null;
+    final rows = await db.query(
+      'sync_meta',
+      columns: ['value'],
+      where: 'key = ?',
+      whereArgs: [LocalDbService.kakaoMemberMetaKey],
+    );
+    if (rows.isEmpty) return null;
+    final value = rows.single['value'];
+    if (value is String && isLegacyKakaoMember(value)) return value;
+    throw const FormatException('personal_member_malformed');
+  } finally {
+    await db.close();
+  }
+}
+
 /// OWNER가 만든 개인 읽기 전용 `community.db` 스냅샷과 로컬 저장소를 판독해
 /// 채택 전 구판 저장소가 두 영구 거절 사유 중 하나에 해당하는지 판정한다(서버 호출 0회).
 Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
@@ -67,6 +103,7 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
   required SharedPreferences prefs,
   CommunityAuthConfig? authConfig,
   String? personalMember,
+  Future<String?> Function()? readPersonalMember,
 }) async {
   // 1. 보안 저장소 및 SharedPreferences 읽기.
   final Map<String, String> values;
@@ -259,27 +296,39 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
         requirePositive: false,
         bindLegacyLogin: false,
       );
-      if (login != null &&
-          ((direct != null && login.member != direct.member) ||
-              (prefsDirect != null && login.member != prefsDirect) ||
-              (personalMember != null && login.member != personalMember))) {
-        return const UnboundLegacyPermanent(
-          UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
-        );
+      if (login != null) {
+        String? resolvedPersonalMember = personalMember;
+        if (resolvedPersonalMember == null && readPersonalMember != null) {
+          try {
+            resolvedPersonalMember = await readPersonalMember();
+          } catch (_) {
+            // 개인 DB 주인을 읽지 못하면 채택 여부를 판정할 수 없다(fail-closed).
+            return const UnboundLegacyUnknown('personal_member_unreadable');
+          }
+        }
+        if ((direct != null && login.member != direct.member) ||
+            (prefsDirect != null && login.member != prefsDirect) ||
+            (resolvedPersonalMember != null &&
+                login.member != resolvedPersonalMember)) {
+          return const UnboundLegacyPermanent(
+            UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+          );
+        }
       }
       // 로그인(또는 재인증)하면 정상 채택될 수 있다 → V4를 열지 않는다.
       return const UnboundLegacyNotApplicable('adoptable_after_kakao_login');
     } on FormatException catch (e) {
-      if (e.message == 'legacy_scope_conflict') {
-        // 실제 dataset/fingerprint/project 충돌 — 로그인해도 채택 영구 거절.
+      if (e.message == 'legacy_scope_conflict' ||
+          e.message == 'legacy_scope_pending') {
+        // 실제 dataset/fingerprint/project 충돌(`legacy_scope_conflict`)과
+        // 채택이 확정 거절되는 pending(`legacy_scope_pending`)은 로그인해도
+        // 채택이 영구 거절된다. 재확인 3키는 바로 위 재확인 검사에서 이미
+        // 걸러졌고 `deletion_pending:*`은 sharedHistoryRestartBlock이 판정 전에
+        // 막으므로, 여기 도달하는 pending은 `revoke_pending`(C4 선행 의무)뿐이다.
+        // Permanent로 넘겨 뒤따르는 의무 판독(shared_history_upload_obligations.dart
+        // :1311의 revoke_pending → outstanding)이 V4를 막고 C4 안내를 보이게 한다.
         return const UnboundLegacyPermanent(
           UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
-        );
-      }
-      if (e.message == 'legacy_scope_pending') {
-        // revoke_pending·deletion_pending:*·reconfirmationFenceKey — C4 의무/재확인.
-        return const UnboundLegacyNotApplicable(
-          'reconfirmation_recovery_present',
         );
       }
       // 그 밖(형식 이상·손상 DB)은 fail-closed.

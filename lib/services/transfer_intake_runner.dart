@@ -156,6 +156,7 @@ class TransferIntakeRunner {
     SharingRestartNative? restartNative,
     SharedHistoryRestartChannel? sharedHistory,
     Future<SharedUploadObligations> Function(String?)? readSharedUpload,
+    Future<String?> Function()? readPersonalMember,
     Future<T> Function<T>(Future<T> Function())? sharedHistoryWriterFence,
     Future<TransferRead> Function()? readPersonalChange,
     Future<String> Function()? communityKey,
@@ -179,6 +180,8 @@ class TransferIntakeRunner {
        _sharedHistory =
            sharedHistory ?? SharedHistoryRestartChannel(channel: channel),
        _readSharedUpload = readSharedUpload,
+       _readPersonalMember =
+           readPersonalMember ?? readPersonalKakaoMemberForRestart,
        _sharedHistoryWriterFence =
            sharedHistoryWriterFence ?? _withSharedHistoryWriterFence,
        _readPersonalChange =
@@ -197,6 +200,7 @@ class TransferIntakeRunner {
   final SharingRestartNative _restartNative;
   final SharedHistoryRestartChannel _sharedHistory;
   final Future<SharedUploadObligations> Function(String?)? _readSharedUpload;
+  final Future<String?> Function() _readPersonalMember;
   final Future<T> Function<T>(Future<T> Function()) _sharedHistoryWriterFence;
   final Future<TransferRead> Function() _readPersonalChange;
   final Future<String> Function() _communityKey;
@@ -660,6 +664,7 @@ class TransferIntakeRunner {
           secure: _secure,
           prefs: prefs,
           authConfig: _authConfig,
+          readPersonalMember: _readPersonalMember,
         );
         if (verdict is UnboundLegacyUnknown) {
           throw const FormatException('shared_history_unbound_unreadable');
