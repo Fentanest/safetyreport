@@ -264,7 +264,7 @@ void main() {
     (
       error: const DatabaseStorageBusy(),
       code: 'StorageWait',
-      kind: 'other',
+      kind: 'sqlite_busy',
       message:
           '다른 작업이 자료를 사용 중이라 개별 확인을 시작하지 못했어요. 그 작업이 끝난 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.',
     ),

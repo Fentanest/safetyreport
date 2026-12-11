@@ -300,7 +300,7 @@ extension ReconfirmationGate on CommunityGate {
         postBindApproval: candidate,
         binding: candidate.binding,
         current: currentOfficialAndSharing,
-        now: _statusClock,
+        now: _injectedStatusClock,
       );
       final proof = permission.status;
       Future<bool> confirmedNow() async =>

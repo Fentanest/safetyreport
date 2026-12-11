@@ -1,3 +1,11 @@
+## 2026-12-11 — d370 시험 시계 주입·`T_begin` 전 대기 삼킴 수리·진단 코드 복원·메타 인벤토리 속도 개선
+
+- **재확인 60초 시계 주입 및 A6 포그라운드 시계 통일:** `ReconfirmationStatusReader`·`ReconfirmationExecution`에 선택 시험 시계(`now`)를 추가하되 제품 실행(`now == null`)의 단조 `Stopwatch` 경과 측정은 그대로 보존했다. `d370_alias_vertical_host_test.dart`의 재확인 구간(`recheckNow`)과 A6 포그라운드 구간(`a6Now` + `statusClock`)에 제어 시계를 주입해 부하로 인한 60초·300초 경계 흔들림을 제거했다(기존 300초 경계 단언은 유지).
+- **레거시 입양 `T_begin` 전 `AuthFenceWait` 삼킴 수리:** `CommunityAuthService._bindAdoptedLegacySession`에서 `T_begin` 이전(`authority == null`)에 발생한 `AuthFenceWait`를 삼키고 `null`을 돌려보내 바인딩이 커밋되지 않았는데도 `connected`·`notice: null`을 내보내던 결함을 `rethrowUncommittedLegacyWait`로 올려 `_loadPreparation`의 `authRecovery.observed` 진단과 `preparing` 안내(`연결 준비를 확인하지 못했어요. 다시 확인해 주세요.`)를 거치도록 수리했다(`reconfirmation_clock_and_diag_test.dart` end-to-end 회귀 시험 및 대조 시험 추가).
+- **진단 코드 마스킹 해소:** `RuntimeDiagnostics`의 닫힌 코드 목록에 `AuthFenceWait` 코드 19종(`reconfirmation_changed`, `session_latch_busy` 등)을 등록하고, `DatabaseStorageBusy`→`sqlite_busy`·`FileSystemException`→`io`·`TimeoutException`→`timeout` 분류 및 `error` 단계의 정제된 `error_type`(비식별 식별자만 허용)을 추가했다(`community_assembly_recovery_test.dart` 기대값 `io` 반영).
+- **메타 인벤토리 시험 속도 개선:** `test/tool/community_meta_inventory_test.dart`의 검사 로직과 검출 집합(`checked=108`, `(file, line, key)` 전 행 동치)을 유지한 채 `parseString` AST 사전 필터와 `getResolvedLibrary` 단위·라이브러리 공유 캐시, `OverlayResourceProvider` 단일 `AnalysisContext` 가상 오버레이를 도입해 불필요한 재해석과 2차 컨텍스트 생성을 없애고 직접·별칭·간접 상수·getter shadow 검출 및 오탐 부재 대조 시험을 추가했다.
+- **운영 재확인 증거 나이 단조 시계 보존·`T_begin` 전 경계 정교화:** `CommunityGate`가 시험 주입 시계만 `_injectedStatusClock`으로 보관해 운영에서는 `reconfirmation_gate`·`cloud_writer_recovery`의 상태 읽기에 `null`을 넘겨 증거 나이가 벽시계가 아닌 단조 `Stopwatch`로 계산되게 했고, `_bindAdoptedLegacySession`은 프로듀서 교체·세션 소멸·브라우저 로그인 시작 시 `T_begin` 전 대기를 `preparing`으로 올리지 않고 `_loadPreparation`의 로그아웃/`awaitingBrowser`/기존 세션 처리로 넘긴다.
+
 ## 2026-12-11 — 공유 업로드 중복 전송·스케줄 일원화·죽은 코드 및 반복 I/O 정리(이슈 178 가·이슈 99·이슈 125)
 
 - **legacy 회전 중복 전송·rebind epoch 수리(이슈 178 가):** `community_uploader.dart`·`sendable_queue.dart`에서 로컬 데이터셋 회전으로 물러난 옛 사본이 새 `local_dataset_id` 행과 중복 전송되거나 허위 즉시 기상되지 않도록 활성 문맥 범위로 정리·제외하고, `community_gate.dart`의 rebind `writer_epoch` 반영을 보완했다(`issue178_legacy_rotation_dedup_test.dart`).

@@ -1012,6 +1012,18 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
   }
 
+  /// A fence wait that happened before `T_begin` (for example an expired
+  /// reconfirmation proof or a busy session latch) leaves no authority row.
+  /// `_loadPreparation` must surface it as the retryable preparing wait instead
+  /// of publishing a connected session for a binding that never committed.
+  @visibleForTesting
+  static void rethrowUncommittedLegacyWait(
+    AuthFenceWait? wait, {
+    required bool hasAuthority,
+  }) {
+    if (wait != null && !hasAuthority) throw wait;
+  }
+
   Future<_StoredSession?> _bindAdoptedLegacySession(
     ControllerSessionTransitions producer,
     bool Function() current,
@@ -1088,6 +1100,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
       latest = _StoredSession.decode(currentRaw!);
       return latest != null;
     }
+    AuthFenceWait? wait;
     try {
       await producer.apply(
         AuthSessionChange(
@@ -1108,16 +1121,21 @@ class CommunityAuthService implements SharedScopeSessionReader {
         },
         readSession: externalAuthSession,
       );
-    } on AuthFenceWait {
+    } on AuthFenceWait catch (error) {
       // A concurrent producer or a lost finish response can have committed a
-      // binding. Only observe the current authority and session here.
+      // binding. Observe the current authority and session below; the wait is
+      // surfaced only when no transition row exists at all (see the return
+      // guard), never swallowed into a "connected" session.
+      wait = error;
     }
     final reboundRaw = await strictRaw();
     final rebound = LegacyOwnerLogin.read(reboundRaw, config);
     final authority = await fence.readAuthority();
-    if (!current() ||
-        !identical(sessionTransitions, producer) ||
-        rebound == null ||
+    // A producer swap or a session change during `apply` invalidates this
+    // candidate entirely. Return without surfacing a startup wait so that
+    // `_loadPreparation` handles the new producer/session consistently.
+    if (!current() || !identical(sessionTransitions, producer)) return null;
+    if (rebound == null ||
         rebound.tag == null ||
         rebound.owner != first.owner ||
         rebound.member != first.member ||
@@ -1127,6 +1145,17 @@ class CommunityAuthService implements SharedScopeSessionReader {
         authority?.ownerId != rebound.owner ||
         authority?.loginInstance != rebound.tag ||
         authority?.dbUuid != fence.dbUuid) {
+      // A fence wait before `T_begin` (for example an expired reconfirmation
+      // proof or a busy session latch) leaves no authority row. Reporting null
+      // here would let the caller emit a connected session for a legacy
+      // binding that never happened. Surface the retryable "preparing" wait
+      // only while the same untagged candidate is still current and no
+      // browser login is in progress. A vanished session (`rebound == null`),
+      // a new tag or a login that started meanwhile must fall through to
+      // `_loadPreparation`'s logout/awaiting-browser/existing-session handling.
+      if (rebound != null && rebound.tag == null && !await _loginBusy()) {
+        rethrowUncommittedLegacyWait(wait, hasAuthority: authority != null);
+      }
       return null;
     }
     return _StoredSession.decode(reboundRaw!);
