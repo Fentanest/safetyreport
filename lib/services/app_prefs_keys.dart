@@ -12,6 +12,9 @@ class AppPrefsKeys {
   static const iosSmsRecognitionEnabled = 'iosSmsRecognitionEnabledV1';
   static const themeMode = 'themeMode';
   static const showMapAddressLabels = 'showMapAddressLabels';
+
+  /// 상세검색 시트의 "주요 검색"에 올린 항목 이름 목록(순서 포함).
+  static const searchFilterPrimarySlots = 'searchFilterPrimarySlotsV1';
   static const baseUrl = 'baseUrl';
   static const apiKey = 'apiKey';
   static const standaloneUsername = 'standaloneUsername';
