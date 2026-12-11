@@ -91,8 +91,11 @@ class ReportSortButton extends StatelessWidget {
                       child: Column(
                         children: [
                           for (final field in ReportSortField.values)
-                            if (duplicates ||
-                                field != ReportSortField.duplicateCount)
+                            if ((duplicates ||
+                                    field != ReportSortField.duplicateCount) &&
+                                (supplementMode ||
+                                    field !=
+                                        ReportSortField.supplementRequestedAt))
                               RadioListTile<ReportSortField>(
                                 value: field,
                                 title: Text(field.label),
