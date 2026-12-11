@@ -500,7 +500,11 @@ void main() {
     expect(find.textContaining('표시할 공식 좌표가 없습니다'), findsNothing);
   });
 
-  testWidgets('비동기 lookup 없는 필터의 지도 집계는 FakeAsync 트랜잭션과 교착하지 않는다', (tester) async {
+  // 지도 집계는 내부 `_ensureStatsMapEffective` 다단계 조회 때문에 트랜잭션 락
+  // 보유 중 경쟁 교착 검증은 목록(`report_sort_paging_test`)에서 맡는다. 여기서는
+  // 비동기 lookup 없는 필터가 트랜잭션을 정상 완료해 결과 건수(4)를 돌려주고
+  // 락을 해제하는지 확인한다.
+  testWidgets('비동기 lookup 없는 필터의 지도 집계가 트랜잭션을 마치고 결과를 돌려준다', (tester) async {
     await tester.runAsync(seed);
     Map<String, dynamic>? result;
     final enteredTxn = Completer<void>();
@@ -527,7 +531,8 @@ void main() {
       isTrue,
       reason: 'map stats transaction entered',
     );
-    // 지도 집계 트랜잭션이 끝난 뒤 다른 트랜잭션이 락을 기다리지 않고 끝나야 한다.
+    // 지도 집계 트랜잭션이 정상 완료된 뒤 다른 트랜잭션이 락을 기다리지 않고
+    // 끝나야 한다.
     await tester.runAsync(() async {
       final db = await LocalDbService.db;
       await db.transaction((_) async {});
