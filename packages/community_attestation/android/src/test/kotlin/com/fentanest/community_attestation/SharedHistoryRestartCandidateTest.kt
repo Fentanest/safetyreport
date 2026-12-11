@@ -523,8 +523,9 @@ class SharedHistoryRestartCandidateTest {
             world.get()
             assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
 
-            // 1) D370AliasReceipt file present -> blocked by controlFamilyPattern lineage check
-            //    (together with the defensive redundant historyNamePresent guard, R2/K5).
+            // 1) D370AliasReceipt file present -> historyNamePresent (which includes
+            //    D370AliasReceipt.FILE_NAME) blocks first at RestartControlPortImpl.kt:263;
+            //    controlFamilyPattern (:269) is the defensive redundant guard (R2/K5).
             val receipt = File(world.root, D370AliasReceipt.FILE_NAME).apply { writeText("{}") }
             assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
             world.restart()

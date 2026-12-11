@@ -687,6 +687,45 @@ void main() {
     );
 
     test(
+      'Android deterministic WholeStore reset failure propagates StateError (not swallowed as AuthStorageWait) and records no marker',
+      () async {
+        final probe = _UndecryptableProbe(
+          undecryptable: {AppPrefsKeys.standalonePassword},
+          upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+          upgradeReason: SecureStorageUpgradeReason.removedCipher,
+          initializes: false,
+        );
+        var cleared = 0;
+        await expectLater(
+          SecureStorageMigration.resetForReauthentication(
+            storage: probe,
+            isAndroid: true,
+            keyNames: () async => probe.keyNames,
+            keyMaterial: () async => 'unknown',
+            clearAndroidStorage: () async {
+              cleared++;
+              return false;
+            },
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'secure_storage_reset_failed',
+            ),
+          ),
+        );
+        expect(cleared, 1);
+        expect(probe.deletedKeys, isEmpty);
+        expect(
+          probe.undecryptable,
+          {AppPrefsKeys.standalonePassword},
+        );
+        expect(await SecureStorageMigration.isDone(), isFalse);
+      },
+    );
+
+    test(
       'non-Android PlatformException still waits without wiping or marking',
       () async {
         final probe = _UndecryptableProbe(

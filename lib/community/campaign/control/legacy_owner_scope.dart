@@ -210,11 +210,17 @@ Future<LegacyOwnerScope> readLegacyOwnerScope(
     final owner = row['contributor_fingerprint'];
     final ds = row['dataset_key'];
     final project = row['project_namespace'];
+    // 형식 이상(손상/비정상 값)과 실제 값 충돌(정상 값끼리 어긋남)을 구분한다.
+    // 채택 경로(legacy_adoption_intake.dart:306,415)는 on FormatException으로
+    // 받으므로 두 경우 모두 채택 거절 동작은 같다. 판정(V4) 경로만 다르게
+    // 쓴다: 형식 이상은 손상 DB fail-closed(Unknown), 실제 충돌만 영구 거절.
     if ((owner != null &&
             (owner is! String || !_fingerprint.hasMatch(owner))) ||
         (ds != null && (ds is! String || !_dataset.hasMatch(ds))) ||
-        (project != null && (project is! String || project.isEmpty)) ||
-        (owner != null &&
+        (project != null && (project is! String || project.isEmpty))) {
+      throw const FormatException('legacy_scope_malformed');
+    }
+    if ((owner != null &&
             ((fp != null && owner != fp) ||
                 (observedFp != null && owner != observedFp))) ||
         (ds != null &&

@@ -17,7 +17,8 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite/sqflite.dart' show Database;
+import 'package:sqflite/sqflite.dart'
+    show Database, openReadOnlyDatabase;
 
 import '../community/auth/official_account_change_completion.dart'
     show officialAccountChangeCompletionKey;
@@ -28,7 +29,8 @@ import '../community/campaign/control/control_recovery_types.dart'
 import '../community/campaign/control/legacy_adoption_intake.dart'
     show classifyLegacyContextRow;
 import '../community/campaign/control/legacy_owner_scope.dart'
-    show LegacyOwnerLogin, isLegacyKakaoMember;
+    show LegacyOwnerLogin, isLegacyKakaoMember, readLegacyOwnerScope;
+import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
 import '../community/reconfirmation/reconfirmation_record.dart'
     show reconfirmationFenceKey;
 import 'app_prefs_keys.dart';
@@ -36,7 +38,6 @@ import 'community_auth_config.dart';
 import 'community_auth_service.dart';
 import 'local_owner/direct_kakao_owner.dart';
 import 'sharing_restart_request.dart' show UnboundLegacySourceReason;
-import 'sqlite_connection.dart' show openAppDatabase;
 
 sealed class UnboundLegacyVerdict {
   const UnboundLegacyVerdict();
@@ -64,6 +65,7 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
   required FlutterSecureStorage secure,
   required SharedPreferences prefs,
   CommunityAuthConfig? authConfig,
+  String? personalMember,
 }) async {
   // 1. 보안 저장소 및 SharedPreferences 읽기.
   final Map<String, String> values;
@@ -141,11 +143,10 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
   // 5. snapshotPath SQLite 읽기 전용 오픈 및 사유 1 / 사유 2 판정.
   Database? db;
   try {
-    db = await openAppDatabase(
-      snapshotPath,
-      readOnly: true,
-      singleInstance: false,
-    );
+    // shared_history_upload_obligations.dart:91과 같은 이유로 OWNER 읽기 전용
+    // 스냅샷은 community fence를 거치지 않고 연다. 이 스냅샷은 격리 대상
+    // 원본이 아니라 OWNER가 만든 개인 사본이므로, 병합 직후 공용 헬퍼로 묶는다.
+    db = await openReadOnlyDatabase(snapshotPath, singleInstance: false);
     final tables = <String>{
       for (final row in await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
@@ -225,9 +226,12 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
     }
 
     // 사유 2 분기 (auth_authority 0행 또는 테이블 부재).
-    if (direct != null || prefsDirect != null) {
-      return const UnboundLegacyNotApplicable('direct_kakao_owner_present');
-    }
+    //
+    // 설계 3판 §2-2 정정: 원칙은 「로그인해도 채택이 실제로 거절되는 경우에만
+    // V4(영구 거절)」다. DirectKakaoOwner 부재는 영구 상태가 아니다 — 이 화면의
+    // 「카카오로 로그인」이 채택보다 먼저 DirectKakaoOwner를 기록하므로, 흔적이
+    // 지금 계정과 맞으면 V4를 열지 않고 로그인 후 정상 채택으로 둔다. 정본
+    // readLegacyOwnerScope로 지금 dataset 기준 충돌만 영구 거절로 판정한다.
     if (!tables.contains('context')) {
       return const UnboundLegacyUnknown('context_table_missing');
     }
@@ -236,39 +240,49 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
       // Opus N4(e): CHECK (id = 1) 스키마 위반 손상 DB → fail-closed.
       return const UnboundLegacyUnknown('context_multiple_rows');
     }
+    if (contextRows.length == 1 &&
+        classifyLegacyContextRow(contextRows.single) ==
+            RecoveryIntakeReadStatus.unreadable) {
+      return const UnboundLegacyUnknown('context_columns_missing');
+    }
     if (!tables.contains('source_journal')) {
       return const UnboundLegacyUnknown('source_journal_table_missing');
     }
-    final hasAttributedJournal = (await db.rawQuery(
-      'SELECT 1 FROM source_journal WHERE contributor_fingerprint IS NOT NULL LIMIT 1',
-    )).isNotEmpty;
-    if (contextRows.isEmpty) {
-      // Seed 3 정정:
-      // (a) v2.7.5 community_store.dart:23은 공유 화면을 열지 않은 사용자에게
-      //     context 0행 DB를 남기며, 콜드 스타트에서는 personal.member==null
-      //     (legacy_adoption_intake.dart:209) + context 0행(:1026)으로
-      //     legacy_trace_present가 발생한다.
-      // (b) 사용자가 「카카오로 로그인」을 누르면 sharing_setup_screen.dart:708,713이
-      //     DirectKakaoOwner + adoptOwnerIfEmpty를 기록하고, legacy_owner_scope.dart:196,240-303
-      //     및 legacy_adoption.dart:292-296을 거쳐 정상 채택(LegacyAdoptionAccepted)된다.
-      // 따라서 무귀속 0행 context에서는 V4 배너로 로그인 버튼을 막지 않고
-      // 중립 미공유와 동일하게 제외한다(귀속 source_journal이 있으면 사유 2 영구 유지).
-      if (!hasAttributedJournal) {
-        return const UnboundLegacyNotApplicable('neutral_unshared_context');
+    final dataset = datasetKeyForOfficialId(username);
+    try {
+      await readLegacyOwnerScope(
+        db,
+        login: login,
+        dataset: dataset,
+        requirePositive: false,
+        bindLegacyLogin: false,
+      );
+      if (login != null &&
+          ((direct != null && login.member != direct.member) ||
+              (prefsDirect != null && login.member != prefsDirect) ||
+              (personalMember != null && login.member != personalMember))) {
+        return const UnboundLegacyPermanent(
+          UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        );
       }
-    } else if (contextRows.length == 1) {
-      final contextStatus = classifyLegacyContextRow(contextRows.single);
-      if (contextStatus == RecoveryIntakeReadStatus.unreadable) {
-        return const UnboundLegacyUnknown('context_columns_missing');
+      // 로그인(또는 재인증)하면 정상 채택될 수 있다 → V4를 열지 않는다.
+      return const UnboundLegacyNotApplicable('adoptable_after_kakao_login');
+    } on FormatException catch (e) {
+      if (e.message == 'legacy_scope_conflict') {
+        // 실제 dataset/fingerprint/project 충돌 — 로그인해도 채택 영구 거절.
+        return const UnboundLegacyPermanent(
+          UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
+        );
       }
-      if (contextStatus == RecoveryIntakeReadStatus.absent &&
-          !hasAttributedJournal) {
-        return const UnboundLegacyNotApplicable('neutral_unshared_context');
+      if (e.message == 'legacy_scope_pending') {
+        // revoke_pending·deletion_pending:*·reconfirmationFenceKey — C4 의무/재확인.
+        return const UnboundLegacyNotApplicable(
+          'reconfirmation_recovery_present',
+        );
       }
+      // 그 밖(형식 이상·손상 DB)은 fail-closed.
+      return UnboundLegacyUnknown(e.message);
     }
-    return const UnboundLegacyPermanent(
-      UnboundLegacySourceReason.permanentPreAuthorityTraceUnadoptable,
-    );
   } catch (_) {
     return const UnboundLegacyUnknown('snapshot_read_failed');
   } finally {
