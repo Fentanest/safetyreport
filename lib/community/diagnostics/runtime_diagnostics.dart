@@ -963,6 +963,28 @@ class RuntimeDiagnostics {
     'transition_pending',
     'transition_admission_busy',
     'transition_protection_unavailable',
+    // Closed `AuthFenceWait.code` values raised by the transition, session
+    // latch and reconfirmation guards. Kept here so a real fence wait is not
+    // masked as `other` in the diagnostic record.
+    'reconfirmation_changed',
+    'reconfirmation_status_changed',
+    'reconfirmation_native_not_ready',
+    'transition_ownership_lost',
+    'transition_admission_required',
+    'stale_transition_base',
+    'stale_transition',
+    'stale_recovery',
+    'auth_bootstrap_conflict',
+    'auth_bootstrap_required',
+    'auth_target_invalid',
+    'login_instance_reused',
+    'operation_invalid',
+    'operation_reused',
+    'pending_descriptor_unknown',
+    'preparation_declined',
+    'scope_transition_identity_changed',
+    'session_latch_busy',
+    'session_latch_unsupported_platform',
     'native_cleanup_pending',
     'bootstrap_unavailable',
     'bootstrap_observed',
@@ -1686,6 +1708,9 @@ class RuntimeDiagnostics {
       'h:${sha256.convert(utf8.encode(value)).toString().substring(0, 16)}';
 
   static String _error(Object error) => switch (error) {
+    DatabaseStorageBusy() => 'sqlite_busy',
+    FileSystemException() => 'io',
+    TimeoutException() => 'timeout',
     DatabaseException() => 'sqlite',
     PlatformException() => 'platform',
     MissingPluginException() => 'missing_plugin',
@@ -2022,6 +2047,13 @@ class RuntimeDiagnostics {
         record['error'] = event == RuntimeDiagEvent.uploadStall
             ? _uploadError(error)
             : _error(error);
+        // Class name only (no message, no stack); the closed shape mirrors
+        // failureLocation/localDb so a real failure is classifiable without
+        // guessing it from a single closed `error` group.
+        if (stage == RuntimeDiagStage.error) {
+          final type = error.runtimeType.toString();
+          record['error_type'] = _typeName.hasMatch(type) ? type : 'other';
+        }
       }
       _write(record);
     } catch (_) {

@@ -2465,120 +2465,129 @@ void main() {
         expect(prefs.getBool(AppPrefsKeys.sharingSelected), isTrue);
         expect(prefs.containsKey(AppPrefsKeys.sharingHadValidConsent), isFalse);
         expect(recorded?.denialReason, d422.denialReason);
+        final recheckNow = DateTime.now().toUtc();
+        d422.serverClock = () => recheckNow;
+        late final String activatedDb;
         final approval = await ReconfirmationExecution.open(
           shared: path,
           record: recorded!,
           reader: owner,
           scopeRoot: scope,
+          now: () => recheckNow,
         );
-        final key = d422.key;
-        d422.key = List.filled(32, 7);
-        await expectLater(
-          approval.validate(requireFresh: false),
-          throwsA(isA<AuthFenceWait>()),
-        );
-        d422.key = key;
-        final transferred = await ReconfirmationExecution.open(
-          shared: path,
-          record: approval.record,
-          scopeRoot: scope,
-          reader: owner,
-          transfer: _Transferred(),
-        );
-        await expectLater(
-          transferred.validate(requireFresh: false),
-          throwsA(isA<AuthFenceWait>()),
-        );
-        final local = await approval.validate(requireFresh: false);
-        await approval.readFresh(d422.auth, local, isCurrent: () async => true);
-        final otherDenial = d422.immediateDenial
-            ? 'kakao_required'
-            : 'reauth_required';
-        await expectLater(
-          store.db.transaction((tx) async {
-            await store.setMeta('access_explicit_denial_v1', otherDenial, tx);
-            await tx.update('context', {
-              'inactive_reason': reconfirmationInactiveReason(otherDenial),
-            });
-            await approval.requireOriginalContext(tx);
-          }),
-          throwsA(isA<AuthFenceWait>()),
-        );
-        expect(
-          await store.meta('access_explicit_denial_v1'),
-          d422.denialReason,
-        );
-        final accepted = await approval.ownerReader.read(path);
-        expect(accepted.reads['personalAccountChangePending']!.name, 'present');
-        expect(
-          accepted.d370Reads['personalAccountChangePending']!.name,
-          'absent',
-        );
-        AuthControlWiring.invoker = host.invoke;
-        AuthControlSharing.bind(
-          service: d422,
-          mayQueryServer: () async => true,
-          isSharingActive: () async => true,
-        );
-        addTearDown(() {
-          AuthControlWiring.invoker = null;
-          AuthCommitFenceBindings.productBootstrap = null;
-          AuthCommitFenceBindings.sessionTransitions = null;
-          AuthCommitFenceBindings.businessUnits = null;
-          AuthControlSharing.unbind();
-        });
-        registerM1fAuthProduct(openStore: () async => store);
-        d422.storage.stopAfterTag = interruptLogin;
-        await d422.auth.recheckReconfirmedPreparation(approval);
-        final activatedDb = (await store.meta('db_incarnation'))!;
-        if (reportedS20) {
-          expect(approval.record.subject['db_incarnation'], isNull);
-          final receipt = jsonDecode((await store.meta('creation_receipt'))!) as Map;
-          expect(receipt['operation'], 'legacy_empty_exception');
-          expect(receipt['dbUuid'], activatedDb);
-        } else {
-          expect(activatedDb, _d);
-        }
-        if (interruptLogin) {
-          final inProgress = await AuthCommitFence(
-            store: store,
-            dbUuid: activatedDb,
-          ).readAuthority();
-          expect(inProgress?.phase, AuthPhase.transitioning);
-          expect(inProgress?.pendingOpId, approval.record.confirmationId);
-          final saved = (await d422.auth.externalAuthSession())?.loginInstance;
-          expect(saved, isNotNull);
-          await CommunityStore.closeForTest(path);
-          await restart();
-          await host.command({'op': 'storage_attach'});
-          await startupF6();
-          store = await CommunityStore.open(path: path, scopeRoot: scope);
-          AuthCommitFenceBindings.sessionTransitions = null;
-          AuthCommitFenceBindings.businessUnits = null;
-          AuthControlWiring.invoker = host.invoke;
-          await d422.auth.recheckPreparation();
-          expect(
-            (await AuthCommitFence(
-              store: store,
-              dbUuid: activatedDb,
-            ).readAuthority())?.phase,
-            AuthPhase.transitioning,
+        try {
+          final key = d422.key;
+          d422.key = List.filled(32, 7);
+          await expectLater(
+            approval.validate(requireFresh: false),
+            throwsA(isA<AuthFenceWait>()),
           );
-          final recovered = await ReconfirmationExecution.open(
+          d422.key = key;
+          final transferred = await ReconfirmationExecution.open(
             shared: path,
             record: approval.record,
             scopeRoot: scope,
             reader: owner,
+            transfer: _Transferred(),
           );
-          final awaiting = await recovered.validate(requireFresh: false);
-          expect(awaiting.sql.loginTransitionPending, isTrue);
-          await recovered.readFresh(
-            d422.auth,
-            awaiting,
-            isCurrent: () async => true,
+          await expectLater(
+            transferred.validate(requireFresh: false),
+            throwsA(isA<AuthFenceWait>()),
           );
-          await d422.auth.recheckReconfirmedPreparation(recovered);
-          expect((await d422.auth.externalAuthSession())?.loginInstance, saved);
+          final local = await approval.validate(requireFresh: false);
+          await approval.readFresh(d422.auth, local, isCurrent: () async => true);
+          final otherDenial = d422.immediateDenial
+              ? 'kakao_required'
+              : 'reauth_required';
+          await expectLater(
+            store.db.transaction((tx) async {
+              await store.setMeta('access_explicit_denial_v1', otherDenial, tx);
+              await tx.update('context', {
+                'inactive_reason': reconfirmationInactiveReason(otherDenial),
+              });
+              await approval.requireOriginalContext(tx);
+            }),
+            throwsA(isA<AuthFenceWait>()),
+          );
+          expect(
+            await store.meta('access_explicit_denial_v1'),
+            d422.denialReason,
+          );
+          final accepted = await approval.ownerReader.read(path);
+          expect(accepted.reads['personalAccountChangePending']!.name, 'present');
+          expect(
+            accepted.d370Reads['personalAccountChangePending']!.name,
+            'absent',
+          );
+          AuthControlWiring.invoker = host.invoke;
+          AuthControlSharing.bind(
+            service: d422,
+            mayQueryServer: () async => true,
+            isSharingActive: () async => true,
+          );
+          addTearDown(() {
+            AuthControlWiring.invoker = null;
+            AuthCommitFenceBindings.productBootstrap = null;
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+            AuthControlSharing.unbind();
+          });
+          registerM1fAuthProduct(openStore: () async => store);
+          d422.storage.stopAfterTag = interruptLogin;
+          await d422.auth.recheckReconfirmedPreparation(approval);
+          activatedDb = (await store.meta('db_incarnation'))!;
+          if (reportedS20) {
+            expect(approval.record.subject['db_incarnation'], isNull);
+            final receipt = jsonDecode((await store.meta('creation_receipt'))!) as Map;
+            expect(receipt['operation'], 'legacy_empty_exception');
+            expect(receipt['dbUuid'], activatedDb);
+          } else {
+            expect(activatedDb, _d);
+          }
+          if (interruptLogin) {
+            final inProgress = await AuthCommitFence(
+              store: store,
+              dbUuid: activatedDb,
+            ).readAuthority();
+            expect(inProgress?.phase, AuthPhase.transitioning);
+            expect(inProgress?.pendingOpId, approval.record.confirmationId);
+            final saved = (await d422.auth.externalAuthSession())?.loginInstance;
+            expect(saved, isNotNull);
+            await CommunityStore.closeForTest(path);
+            await restart();
+            await host.command({'op': 'storage_attach'});
+            await startupF6();
+            store = await CommunityStore.open(path: path, scopeRoot: scope);
+            AuthCommitFenceBindings.sessionTransitions = null;
+            AuthCommitFenceBindings.businessUnits = null;
+            AuthControlWiring.invoker = host.invoke;
+            await d422.auth.recheckPreparation();
+            expect(
+              (await AuthCommitFence(
+                store: store,
+                dbUuid: activatedDb,
+              ).readAuthority())?.phase,
+              AuthPhase.transitioning,
+            );
+            final recovered = await ReconfirmationExecution.open(
+              shared: path,
+              record: approval.record,
+              scopeRoot: scope,
+              reader: owner,
+              now: () => recheckNow,
+            );
+            final awaiting = await recovered.validate(requireFresh: false);
+            expect(awaiting.sql.loginTransitionPending, isTrue);
+            await recovered.readFresh(
+              d422.auth,
+              awaiting,
+              isCurrent: () async => true,
+            );
+            await d422.auth.recheckReconfirmedPreparation(recovered);
+            expect((await d422.auth.externalAuthSession())?.loginInstance, saved);
+          }
+        } finally {
+          d422.serverClock = null;
         }
         final native = await client.status();
         expect(native.code, 'Ready');
@@ -5220,355 +5229,369 @@ void main() {
               d422.serverClock = null;
             }
 
-            // The earlier UI engines are detached. The test harness keeps one
-            // Dart isolate, so their old lifecycle listeners need detaching too.
-            for (final old in foregroundGates) {
-              widget.binding.removeObserver(old);
-              old.stopPolling();
-            }
-
-            // Continue on the same SQLite family after the paused-screen ACK.
-            var foregroundEntries = 0;
-            Future<void> usePersonalApp(String session, Stopwatch entry) async {
-              final widget = tester;
-              final beforeRequests = d422.requests.length;
-              final beforeChecks = foregroundSharedChecks;
-              await LocalDbService.closeDb();
-              debugPrint('A6 personal DB prepared for the foreground engine');
-              foregroundStorage = session;
-              final personalProvider = ReportProvider();
-              final personalGate = CommunityGate(
-                auth: d422.auth,
-                appMode: () => 'standalone',
-                officialAccountId: () async => personalProvider.standaloneUsername,
-                datasetGeneration: () => personalProvider.accountConfigEpoch,
-                sharingStartup: SharingStartupPhase.waitingForWorker,
-              );
-              Future<void> until(Finder finder) async {
-                while (finder.evaluate().isEmpty && entry.elapsed < const Duration(seconds: 30)) {
-                  await widget.pump(const Duration(milliseconds: 80));
-                  await Future<void>.delayed(const Duration(milliseconds: 20));
-                }
-                expect(finder, findsWidgets);
+            // A6 runs for minutes. Freeze the gate clock at entry so the
+            // 300-second ownership refresh boundary and the 60-second status
+            // age stay deterministic regardless of test duration. Entry time
+            // is used (not the earlier +60s gate) so every proof written before
+            // A6 stays non-negative and non-stale for this fixed clock.
+            final a6Now = DateTime.now().toUtc();
+            d422.serverClock = () => a6Now;
+            late final CommunityAuthService restored;
+            try {
+              // The earlier UI engines are detached. The test harness keeps one
+              // Dart isolate, so their old lifecycle listeners need detaching too.
+              for (final old in foregroundGates) {
+                widget.binding.removeObserver(old);
+                old.stopPolling();
               }
-              final report = find.byWidgetPredicate((widget) => widget is ReportListCard && widget.report.id == 'SPP-2611-0000020');
-              try {
-                widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-                await widget.pumpWidget(const StartupLoadingApp());
-                expect(find.byType(StartupLoadingScreen), findsOneWidget);
-                final firstFrameMs = entry.elapsedMilliseconds;
-                expect(entry.elapsed, lessThan(const Duration(seconds: 5)));
-                await personalProvider.init();
-                debugPrint('A6 personal provider initialized');
-                expect(personalProvider.isConfigured, isTrue);
-                expect(personalProvider.appMode, AppMode.standalone);
-                await widget.pumpWidget(MultiProvider(
-                  providers: [
-                    ChangeNotifierProvider<ReportProvider>.value(value: personalProvider),
-                    ChangeNotifierProvider<CommunityGate>.value(value: personalGate),
-                    ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
-                  ],
-                  child: const SafetyReportApp(),
-                ));
-                await personalGate.refreshPersonal();
-                expect(personalGate.personalAllowed, isTrue,
-                  reason: 'Personal startup reported ${personalGate.personalStatus.name}');
-                await until(find.byType(MainNavigationScreen));
-                debugPrint('A6 personal home visible');
-                await widget.tap(find.text('신고내역'));
-                await until(report);
-                await widget.tap(report.first);
-                await until(find.byType(ReportDetailSheet));
-                final detailMs = entry.elapsedMilliseconds;
-                expect(entry.elapsed, lessThan(const Duration(seconds: 30)));
-                expect(personalGate.isChecked, isFalse);
-                expect(personalGate.canEnter, isFalse);
-                expect(personalGate.readySharedStore, isNull);
-                expect(foregroundSharedChecks, beforeChecks);
-                expect(d422.requests, hasLength(beforeRequests));
-                expect(await host.command({'op': 'storage_call', 'sessionId': session,
-                  'method': 'transferCommunityOpenAllowed', 'args': <String, Object?>{},
-                }), {'value': false});
-                foregroundEntries++;
-                debugPrint('A6 personal entry $foregroundEntries: frame ${firstFrameMs}ms, detail ${detailMs}ms');
-              } finally {
-                await widget.pumpWidget(const SizedBox.shrink());
-                personalGate.dispose();
-                // Dashboard startup owns a real summary read in this test isolate.
-                await personalProvider.fetchSummary();
+
+              // Continue on the same SQLite family after the paused-screen ACK.
+              var foregroundEntries = 0;
+              Future<void> usePersonalApp(String session, Stopwatch entry) async {
+                final widget = tester;
+                final beforeRequests = d422.requests.length;
+                final beforeChecks = foregroundSharedChecks;
                 await LocalDbService.closeDb();
-                personalProvider.dispose();
-                foregroundStorage = null;
-              }
-            }
-
-            Future<({bool ran, int acks})> sendFromNewWorker({required bool cold}) async {
-              final beforeDetach = await host.command({'op': 'snapshot'});
-              await LocalDbService.closeDb();
-              await CommunityStore.closeForTest(path);
-              if (cold) {
-                await restart();
-              } else {
-                expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
-              }
-              final background = await host.command({
-                'op': 'new_session', 'kind': 'worker', 'task': communityRecoveryTaskName,
-              });
-              expect(background['hostPid'] == beforeDetach['hostPid'], !cold);
-              await host.command({'op': 'worker.ready'});
-              await host.command({'op': 'storage_attach'});
-              await startupF6();
-              final workerSession = (background['currentSession'] as Map)['sessionId'];
-              String? frontSession;
-              Future<void>? foregroundStartup;
-              Stopwatch? foregroundElapsed;
-              Map<String, Object?>? foregroundFenceRequest;
-              final workerDrained = Completer<void>();
-              if (cold) {
-                expect(await host.command({'op': 'transfer_admit_worker'}), {'admitted': true});
-              }
-              store = await CommunityStore.open(path: path, scopeRoot: scope);
-              freshEngine();
-              OwnershipBroker.resetEngineForTest();
-              AuthCommitFenceBindings.businessUnits = null;
-              AuthCommitFenceBindings.sessionTransitions = null;
-              AuthControlSharing.unbind();
-              AuthControlWiring.invoker = host.invoke;
-              observation = null;
-              var acks = 0;
-              final personalZone = Zone.current;
-              final firstReopen = cold && foregroundEntries == 0;
-              Future<void> beginForeground() async {
-                foregroundElapsed = Stopwatch()..start();
-                expect(frontSession, isNull);
-                final front = await host.command({'op': 'new_session', 'kind': 'engine'});
-                expect(front['hostPid'], background['hostPid']);
-                frontSession = (front['currentSession'] as Map)['sessionId'] as String;
-                await host.command({'op': 'storage_attach'});
-                await host.command({'op': 'use_session', 'sessionId': workerSession});
-                final testedFence = Completer<void>();
-                foregroundFence = (call) async {
-                  try {
-                    if (call.method == 'transferFenceCommunity') {
-                      final reply = await host.command({
-                        'op': 'storage_call', 'sessionId': frontSession,
-                        'method': call.method, 'args': <String, Object?>{},
-                      });
-                      final value = reply.containsKey('value') ? reply['value'] : reply;
-                      if (!workerDrained.isCompleted) expect(value, contains('ticket'));
-                      return value;
-                    }
-                    final sent = await host.command({
-                      'op': 'storage_async_send', 'sessionId': frontSession,
-                      'method': call.method, 'args': call.arguments,
-                    });
-                    final request = {'sessionId': frontSession, 'id': sent['id']};
-                    foregroundFenceRequest = request;
-                    final beforeDrain = await host.command({
-                      'op': 'storage_async_result', ...request,
-                    });
-                          expect(beforeDrain, {'pending': true}, reason: 'the cold worker still owns its input admission');
-                    expect(await host.command({
-                      'op': 'storage_call',
-                      'method': 'transferCommunityOpenAllowed',
-                      'args': <String, Object?>{},
-                    }), {'value': true});
-                    testedFence.complete();
-                    await workerDrained.future;
-                    final reply = await host.command({'op': 'storage_async_await', ...request});
-                    expect(reply, {'value': 'ready'});
-                    return reply['value'];
-                  } catch (error, stack) {
-                    if (!testedFence.isCompleted) testedFence.completeError(error, stack);
-                    rethrow;
+                debugPrint('A6 personal DB prepared for the foreground engine');
+                foregroundStorage = session;
+                final personalProvider = ReportProvider();
+                final personalGate = CommunityGate(
+                  auth: d422.auth,
+                  appMode: () => 'standalone',
+                  officialAccountId: () async => personalProvider.standaloneUsername,
+                  datasetGeneration: () => personalProvider.accountConfigEpoch,
+                  sharingStartup: SharingStartupPhase.waitingForWorker,
+                  statusClock: () => a6Now,
+                );
+                Future<void> until(Finder finder) async {
+                  while (finder.evaluate().isEmpty && entry.elapsed < const Duration(seconds: 30)) {
+                    await widget.pump(const Duration(milliseconds: 80));
+                    await Future<void>.delayed(const Duration(milliseconds: 20));
                   }
-                };
-                foregroundStartup = startupF6();
-                unawaited(foregroundStartup!.then<void>((_) {}, onError: (Object _) {}));
-                await testedFence.future;
+                  expect(finder, findsWidgets);
+                }
+                final report = find.byWidgetPredicate((widget) => widget is ReportListCard && widget.report.id == 'SPP-2611-0000020');
+                try {
+                  widget.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+                  await widget.pumpWidget(const StartupLoadingApp());
+                  expect(find.byType(StartupLoadingScreen), findsOneWidget);
+                  final firstFrameMs = entry.elapsedMilliseconds;
+                  expect(entry.elapsed, lessThan(const Duration(seconds: 5)));
+                  await personalProvider.init();
+                  debugPrint('A6 personal provider initialized');
+                  expect(personalProvider.isConfigured, isTrue);
+                  expect(personalProvider.appMode, AppMode.standalone);
+                  await widget.pumpWidget(MultiProvider(
+                    providers: [
+                      ChangeNotifierProvider<ReportProvider>.value(value: personalProvider),
+                      ChangeNotifierProvider<CommunityGate>.value(value: personalGate),
+                      ChangeNotifierProvider(create: (_) => NotificationHistoryProvider()),
+                    ],
+                    child: const SafetyReportApp(),
+                  ));
+                  await personalGate.refreshPersonal();
+                  expect(personalGate.personalAllowed, isTrue,
+                    reason: 'Personal startup reported ${personalGate.personalStatus.name}');
+                  await until(find.byType(MainNavigationScreen));
+                  debugPrint('A6 personal home visible');
+                  await widget.tap(find.text('신고내역'));
+                  await until(report);
+                  await widget.tap(report.first);
+                  await until(find.byType(ReportDetailSheet));
+                  final detailMs = entry.elapsedMilliseconds;
+                  expect(entry.elapsed, lessThan(const Duration(seconds: 30)));
+                  expect(personalGate.isChecked, isFalse);
+                  expect(personalGate.canEnter, isFalse);
+                  expect(personalGate.readySharedStore, isNull);
+                  expect(foregroundSharedChecks, beforeChecks);
+                  expect(d422.requests, hasLength(beforeRequests));
+                  expect(await host.command({'op': 'storage_call', 'sessionId': session,
+                    'method': 'transferCommunityOpenAllowed', 'args': <String, Object?>{},
+                  }), {'value': false});
+                  foregroundEntries++;
+                  debugPrint('A6 personal entry $foregroundEntries: frame ${firstFrameMs}ms, detail ${detailMs}ms');
+                } finally {
+                  await widget.pumpWidget(const SizedBox.shrink());
+                  personalGate.dispose();
+                  // Dashboard startup owns a real summary read in this test isolate.
+                  await personalProvider.fetchSummary();
+                  await LocalDbService.closeDb();
+                  personalProvider.dispose();
+                  foregroundStorage = null;
+                }
               }
 
-              final ran = await runCommunityUploadTask(
-                communityRecoveryTaskName,
-                openStore: () async => store,
-                verifyGate: verify,
-                recoveryCheck: (_, {now}) async => acks == 0,
-                protectedUpload: (_, sharing) async {
-                  if (firstReopen) {
-                    await beginForeground();
-                    await personalZone.run(() => usePersonalApp(frontSession!, foregroundElapsed!));
-                  }
-                  await d422.uploadRetainedSource(
-                    store, reopened, initialOwnership: true, workerSharing: sharing,
-                    beforeSubmit: cold && !firstReopen ? beginForeground : null,
-                  );
-                  acks++;
-                  return const UploadRunResult(
-                    runId: '', result: 'sent', runIdKeyed: false,
-                  );
-                },
-              );
-              expect(observation?.httpStatus, 200);
-              expect(AuthCommitFenceBindings.businessUnits, isNull);
-              expect(await store.meta('access_explicit_denial_v1'), isNull);
-              expect(await store.meta('access_denial_revision_v1'), revision);
-              expect(await hasReconfirmedAccess(store, approval.record), isTrue);
-              if (cold) {
-                if (!firstReopen) {
-                  await personalZone.run(() => usePersonalApp(frontSession!, foregroundElapsed!));
-                }
-                if (firstReopen) {
-                  // Keep the original DB/worker admission open for the long UI test.
-                  // The real HTTP request and ACK keep their normal time budgets.
-                  final elapsed = foregroundElapsed!;
-                  final remaining = const Duration(seconds: 31) - elapsed.elapsed;
-                  if (remaining > Duration.zero) await Future<void>.delayed(remaining);
-                  expect(await host.command({
-                    'op': 'storage_async_result', ...foregroundFenceRequest!,
-                  }), {'pending': true});
-                  expect(elapsed.elapsed, greaterThan(const Duration(seconds: 30)));
-                  debugPrint('A6 worker admission still held after ${elapsed.elapsedMilliseconds}ms');
-                }
+              Future<({bool ran, int acks})> sendFromNewWorker({required bool cold}) async {
+                final beforeDetach = await host.command({'op': 'snapshot'});
                 await LocalDbService.closeDb();
                 await CommunityStore.closeForTest(path);
-                await host.command({'op': 'storage_detach'});
-                expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
-                expect(await host.command({'op': 'transfer_worker_drained'}), {'drained': true});
-                await host.command({'op': 'use_session', 'sessionId': frontSession});
-                workerDrained.complete();
-                await foregroundStartup;
-                foregroundFence = null;
-                store = await CommunityStore.open(path: path, scopeRoot: scope);
-              }
-              return (ran: ran, acks: acks);
-            }
-
-            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000008');
-            expect(await sendFromNewWorker(cold: false), (ran: true, acks: 1));
-
-            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000009');
-            // The synthetic account is also signed into the personal portal.
-            await prefs.setString(AppPrefsKeys.officialSessionEpoch, 'fixture-epoch');
-            await d422.storage.write(
-              key: StandaloneAuthService.sessionStorageKey,
-              value: const OfficialSession(
-                username: D422HostFixture.user, token: 'fixture',
-                cookies: {'JSESSIONID': 'fixture'}, epoch: 'fixture-epoch',
-              ).encode(),
-            );
-            expect(await StandaloneAuthService.storedSession(), isNotNull);
-            await LocalDbService.requireAccountChangeComplete();
-            final personalReportDb = await LocalDbService.db;
-            await personalReportDb.insert('reports', {
-              'ID': 'SPP-2611-0000020',
-              'category': 'traffic',
-              '신고번호': 'SPP-2611-0000020',
-              '신고명': '개인 시작 시험',
-            });
-            await LocalDbService.closeDb();
-            expect(await sendFromNewWorker(cold: true), (ran: true, acks: 1));
-            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000011');
-            expect(await sendFromNewWorker(cold: true), (ran: true, acks: 1));
-            expect(foregroundEntries, 2);
-
-            final activeBeforeReopen = await store.activeContext();
-            expect(activeBeforeReopen, isNotNull);
-            freshEngine();
-            await CommunityStore.closeForTest(path);
-            expect(await host.command({'op': 'transfer_touch_community_during_copy'}), {'armed': true});
-            MainProcessTransferEvidence.resetForTest();
-            var openAttempts = 0;
-            Future<CommunityStore> openStore() async {
-              openAttempts++;
-              return store = await CommunityStore.open(path: path, scopeRoot: scope);
-            }
-            OwnershipBroker.resetEngineForTest();
-            CommunityAssembly.resetForTest();
-            addTearDown(CommunityAssembly.resetForTest);
-            AuthControlWiring.invoker = host.invoke;
-            final restored = CommunityAuthService(
-              config: d422.config, client: d422.client, storage: d422.storage,
-            );
-            CommunityAuthService.instance = restored;
-            var startupChecks = 0;
-            var startedWork = 0;
-            final newFront = makeGate(
-              auth: restored,
-              withStore: false,
-              sharingStartup: SharingStartupPhase.preparing,
-            );
-            addTearDown(newFront.dispose);
-            expect(newFront.hasStore, isFalse);
-            expect(SharingScope.service, isNull);
-            final began = Completer<void>();
-            final restoreRead = Completer<void>();
-            d422.storage.beforeSessionRead = () async {
-              if (began.isCompleted) return;
-              began.complete();
-              await restoreRead.future;
-            };
-            final assembling = CommunityAssembly.startForeground(
-              gate: newFront,
-              startSharingWork: () async { startedWork++; },
-              open: openStore,
-              runTransfer: (_) async {
-                startupChecks++;
-                final outcome = await readStartupF6();
-                if (startupChecks == 1) {
-                  expect(outcome.failure, isA<PlatformException>()
-                    .having((error) => error.code, 'code', 'RECOVERY_SOURCE')
-                    .having((error) => error.details, 'details', 'changedFamily'));
-                  expect(openAttempts, 0);
+                if (cold) {
+                  await restart();
+                } else {
+                  expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
                 }
-                return outcome;
-              },
-            );
-            await Future.any<void>([
-              began.future,
-              assembling.then<void>((_) {
-                expect(began.isCompleted, isTrue,
-                  reason: 'the first gate check must reach authentication recovery');
-              }),
-            ]);
-            try {
-              expect(MainProcessTransferEvidence.outcome?.decision, isA<NotTransferred>());
-              expect((await newFront.refreshNow()).state, 'verification_required');
-              expect((await newFront.requireFreshSharing()).canEnter, isFalse);
-              expect(await store.context(), activeBeforeReopen);
+                final background = await host.command({
+                  'op': 'new_session', 'kind': 'worker', 'task': communityRecoveryTaskName,
+                });
+                expect(background['hostPid'] == beforeDetach['hostPid'], !cold);
+                await host.command({'op': 'worker.ready'});
+                await host.command({'op': 'storage_attach'});
+                await startupF6();
+                final workerSession = (background['currentSession'] as Map)['sessionId'];
+                String? frontSession;
+                Future<void>? foregroundStartup;
+                Stopwatch? foregroundElapsed;
+                Map<String, Object?>? foregroundFenceRequest;
+                final workerDrained = Completer<void>();
+                if (cold) {
+                  expect(await host.command({'op': 'transfer_admit_worker'}), {'admitted': true});
+                }
+                store = await CommunityStore.open(path: path, scopeRoot: scope);
+                freshEngine();
+                OwnershipBroker.resetEngineForTest();
+                AuthCommitFenceBindings.businessUnits = null;
+                AuthCommitFenceBindings.sessionTransitions = null;
+                AuthControlSharing.unbind();
+                AuthControlWiring.invoker = host.invoke;
+                observation = null;
+                var acks = 0;
+                final personalZone = Zone.current;
+                final firstReopen = cold && foregroundEntries == 0;
+                Future<void> beginForeground() async {
+                  foregroundElapsed = Stopwatch()..start();
+                  expect(frontSession, isNull);
+                  final front = await host.command({'op': 'new_session', 'kind': 'engine'});
+                  expect(front['hostPid'], background['hostPid']);
+                  frontSession = (front['currentSession'] as Map)['sessionId'] as String;
+                  await host.command({'op': 'storage_attach'});
+                  await host.command({'op': 'use_session', 'sessionId': workerSession});
+                  final testedFence = Completer<void>();
+                  foregroundFence = (call) async {
+                    try {
+                      if (call.method == 'transferFenceCommunity') {
+                        final reply = await host.command({
+                          'op': 'storage_call', 'sessionId': frontSession,
+                          'method': call.method, 'args': <String, Object?>{},
+                        });
+                        final value = reply.containsKey('value') ? reply['value'] : reply;
+                        if (!workerDrained.isCompleted) expect(value, contains('ticket'));
+                        return value;
+                      }
+                      final sent = await host.command({
+                        'op': 'storage_async_send', 'sessionId': frontSession,
+                        'method': call.method, 'args': call.arguments,
+                      });
+                      final request = {'sessionId': frontSession, 'id': sent['id']};
+                      foregroundFenceRequest = request;
+                      final beforeDrain = await host.command({
+                        'op': 'storage_async_result', ...request,
+                      });
+                            expect(beforeDrain, {'pending': true}, reason: 'the cold worker still owns its input admission');
+                      expect(await host.command({
+                        'op': 'storage_call',
+                        'method': 'transferCommunityOpenAllowed',
+                        'args': <String, Object?>{},
+                      }), {'value': true});
+                      testedFence.complete();
+                      await workerDrained.future;
+                      final reply = await host.command({'op': 'storage_async_await', ...request});
+                      expect(reply, {'value': 'ready'});
+                      return reply['value'];
+                    } catch (error, stack) {
+                      if (!testedFence.isCompleted) testedFence.completeError(error, stack);
+                      rethrow;
+                    }
+                  };
+                  foregroundStartup = startupF6();
+                  unawaited(foregroundStartup!.then<void>((_) {}, onError: (Object _) {}));
+                  await testedFence.future;
+                }
+
+                final ran = await runCommunityUploadTask(
+                  communityRecoveryTaskName,
+                  openStore: () async => store,
+                  verifyGate: verify,
+                  recoveryCheck: (_, {now}) async => acks == 0,
+                  protectedUpload: (_, sharing) async {
+                    if (firstReopen) {
+                      await beginForeground();
+                      await personalZone.run(() => usePersonalApp(frontSession!, foregroundElapsed!));
+                    }
+                    await d422.uploadRetainedSource(
+                      store, reopened, initialOwnership: true, workerSharing: sharing,
+                      beforeSubmit: cold && !firstReopen ? beginForeground : null,
+                    );
+                    acks++;
+                    return const UploadRunResult(
+                      runId: '', result: 'sent', runIdKeyed: false,
+                    );
+                  },
+                );
+                expect(observation?.httpStatus, 200);
+                expect(AuthCommitFenceBindings.businessUnits, isNull);
+                expect(await store.meta('access_explicit_denial_v1'), isNull);
+                expect(await store.meta('access_denial_revision_v1'), revision);
+                expect(await hasReconfirmedAccess(store, approval.record), isTrue);
+                if (cold) {
+                  if (!firstReopen) {
+                    await personalZone.run(() => usePersonalApp(frontSession!, foregroundElapsed!));
+                  }
+                  if (firstReopen) {
+                    // Keep the original DB/worker admission open for the long UI test.
+                    // The real HTTP request and ACK keep their normal time budgets.
+                    final elapsed = foregroundElapsed!;
+                    final remaining = const Duration(seconds: 31) - elapsed.elapsed;
+                    if (remaining > Duration.zero) await Future<void>.delayed(remaining);
+                    expect(await host.command({
+                      'op': 'storage_async_result', ...foregroundFenceRequest!,
+                    }), {'pending': true});
+                    expect(elapsed.elapsed, greaterThan(const Duration(seconds: 30)));
+                    debugPrint('A6 worker admission still held after ${elapsed.elapsedMilliseconds}ms');
+                  }
+                  await LocalDbService.closeDb();
+                  await CommunityStore.closeForTest(path);
+                  await host.command({'op': 'storage_detach'});
+                  expect((await host.command({'op': 'detach'}))['sessionDetached'], isTrue);
+                  expect(await host.command({'op': 'transfer_worker_drained'}), {'drained': true});
+                  await host.command({'op': 'use_session', 'sessionId': frontSession});
+                  workerDrained.complete();
+                  await foregroundStartup;
+                  foregroundFence = null;
+                  store = await CommunityStore.open(path: path, scopeRoot: scope);
+                }
+                return (ran: ran, acks: acks);
+              }
+
+              await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000008');
+              expect(await sendFromNewWorker(cold: false), (ran: true, acks: 1));
+
+              await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000009');
+              // The synthetic account is also signed into the personal portal.
+              await prefs.setString(AppPrefsKeys.officialSessionEpoch, 'fixture-epoch');
+              await d422.storage.write(
+                key: StandaloneAuthService.sessionStorageKey,
+                value: const OfficialSession(
+                  username: D422HostFixture.user, token: 'fixture',
+                  cookies: {'JSESSIONID': 'fixture'}, epoch: 'fixture-epoch',
+                ).encode(),
+              );
+              expect(await StandaloneAuthService.storedSession(), isNotNull);
+              await LocalDbService.requireAccountChangeComplete();
+              final personalReportDb = await LocalDbService.db;
+              await personalReportDb.insert('reports', {
+                'ID': 'SPP-2611-0000020',
+                'category': 'traffic',
+                '신고번호': 'SPP-2611-0000020',
+                '신고명': '개인 시작 시험',
+              });
+              await LocalDbService.closeDb();
+              expect(await sendFromNewWorker(cold: true), (ran: true, acks: 1));
+              await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000011');
+              expect(await sendFromNewWorker(cold: true), (ran: true, acks: 1));
+              expect(foregroundEntries, 2);
+
+              final activeBeforeReopen = await store.activeContext();
+              expect(activeBeforeReopen, isNotNull);
+              freshEngine();
+              await CommunityStore.closeForTest(path);
+              expect(await host.command({'op': 'transfer_touch_community_during_copy'}), {'armed': true});
+              MainProcessTransferEvidence.resetForTest();
+              var openAttempts = 0;
+              Future<CommunityStore> openStore() async {
+                openAttempts++;
+                return store = await CommunityStore.open(path: path, scopeRoot: scope);
+              }
+              OwnershipBroker.resetEngineForTest();
+              CommunityAssembly.resetForTest();
+              addTearDown(CommunityAssembly.resetForTest);
+              AuthControlWiring.invoker = host.invoke;
+              restored = CommunityAuthService(
+                config: d422.config, client: d422.client, storage: d422.storage,
+              );
+              CommunityAuthService.instance = restored;
+              var startupChecks = 0;
+              var startedWork = 0;
+              final newFront = makeGate(
+                auth: restored,
+                withStore: false,
+                sharingStartup: SharingStartupPhase.preparing,
+                statusClock: () => a6Now,
+              );
+              addTearDown(newFront.dispose);
+              expect(newFront.hasStore, isFalse);
+              expect(SharingScope.service, isNull);
+              final began = Completer<void>();
+              final restoreRead = Completer<void>();
+              d422.storage.beforeSessionRead = () async {
+                if (began.isCompleted) return;
+                began.complete();
+                await restoreRead.future;
+              };
+              final assembling = CommunityAssembly.startForeground(
+                gate: newFront,
+                startSharingWork: () async { startedWork++; },
+                open: openStore,
+                runTransfer: (_) async {
+                  startupChecks++;
+                  final outcome = await readStartupF6();
+                  if (startupChecks == 1) {
+                    expect(outcome.failure, isA<PlatformException>()
+                      .having((error) => error.code, 'code', 'RECOVERY_SOURCE')
+                      .having((error) => error.details, 'details', 'changedFamily'));
+                    expect(openAttempts, 0);
+                  }
+                  return outcome;
+                },
+              );
+              await Future.any<void>([
+                began.future,
+                assembling.then<void>((_) {
+                  expect(began.isCompleted, isTrue,
+                    reason: 'the first gate check must reach authentication recovery');
+                }),
+              ]);
+              try {
+                expect(MainProcessTransferEvidence.outcome?.decision, isA<NotTransferred>());
+                expect((await newFront.refreshNow()).state, 'verification_required');
+                expect((await newFront.requireFreshSharing()).canEnter, isFalse);
+                expect(await store.context(), activeBeforeReopen);
+                expect(await store.meta('access_explicit_denial_v1'), isNull);
+                expect(await store.meta('access_denial_revision_v1'), revision);
+              } finally {
+                d422.storage.beforeSessionRead = null;
+                restoreRead.complete();
+                await assembling;
+              }
+              expect(restored.verifiedGateSession?.phase, CommunityAccountPhase.connected);
+              expect(AuthCommitFenceBindings.businessUnits, isNotNull);
+              expect(newFront.isChecked, isTrue);
+              expect(startedWork, 1);
+              expect(startupChecks, 2);
+              expect(openAttempts, 1);
+              final freshAfterStartup = await newFront.requireFreshSharing();
+              final retainedAccess = await hasReconfirmedAccess(
+                store, approval.record, auth: restored,
+              );
+              expect(freshAfterStartup.canEnter, isTrue,
+                reason: 'Startup sharing ${freshAfterStartup.state} ${freshAfterStartup.reasons}; '
+                    'gate ${newFront.state.state}, retained access $retainedAccess, '
+                    'active context ${await store.activeContext() != null}, '
+                    'query ${await newFront.mayQuerySharingResult()}');
+              expect(await confirmationFlow.candidate(), isNull);
+              await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000010');
+              await d422.uploadRetainedSource(
+                store, newFront, initialOwnership: true,
+              );
+              expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
               expect(await store.meta('access_explicit_denial_v1'), isNull);
               expect(await store.meta('access_denial_revision_v1'), revision);
+              expect(await store.meta(reconfirmationKey), approval.record.encoded);
+              expect(await store.meta(reconfirmationFenceKey), rawFence);
+              expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
+              expect(await pin.readAsBytes(), original);
             } finally {
-              d422.storage.beforeSessionRead = null;
-              restoreRead.complete();
-              await assembling;
+              d422.serverClock = null;
             }
-            expect(restored.verifiedGateSession?.phase, CommunityAccountPhase.connected);
-            expect(AuthCommitFenceBindings.businessUnits, isNotNull);
-            expect(newFront.isChecked, isTrue);
-            expect(startedWork, 1);
-            expect(startupChecks, 2);
-            expect(openAttempts, 1);
-            final freshAfterStartup = await newFront.requireFreshSharing();
-            final retainedAccess = await hasReconfirmedAccess(
-              store, approval.record, auth: restored,
-            );
-            expect(freshAfterStartup.canEnter, isTrue,
-              reason: 'Startup sharing ${freshAfterStartup.state} ${freshAfterStartup.reasons}; '
-                  'gate ${newFront.state.state}, retained access $retainedAccess, '
-                  'active context ${await store.activeContext() != null}, '
-                  'query ${await newFront.mayQuerySharingResult()}');
-            expect(await confirmationFlow.candidate(), isNull);
-            await d422.seedPersonalSource(store, newReport: 'SPP-2611-0000010');
-            await d422.uploadRetainedSource(
-              store, newFront, initialOwnership: true,
-            );
-            expect(await store.db.query('v3_source_queue', where: "delivery='pending'"), isEmpty);
-            expect(await store.meta('access_explicit_denial_v1'), isNull);
-            expect(await store.meta('access_denial_revision_v1'), revision);
-            expect(await store.meta(reconfirmationKey), approval.record.encoded);
-            expect(await store.meta(reconfirmationFenceKey), rawFence);
-            expect(await store.meta(D422HostFixture.receiptKey), rawReceipt);
-            expect(await pin.readAsBytes(), original);
             final endOwnershipKey = ownershipUploadKey(
               (await store.meta('db_incarnation'))!,
               D422HostFixture.owner,

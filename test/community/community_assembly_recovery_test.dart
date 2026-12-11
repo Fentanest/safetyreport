@@ -595,7 +595,7 @@ void main() {
     expect(result, isA<CommunityStoreStillUnavailable>());
     final failed = errorsWithCode('community_db_open_failed').toList();
     expect(failed, hasLength(1));
-    expect(failed.single, contains('"error":"other"'));
+    expect(failed.single, contains('"error":"io"'));
     expect(gate.hasStore, isFalse);
     expect(SharingScope.service, isNull);
     expect(works, 0);
