@@ -31,8 +31,7 @@ import 'package:safetyreport/community/creation_identity_reader.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
-import 'package:safetyreport/community/gate/gate_state.dart'
-    show datasetKeyForOfficialId;
+import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
@@ -259,6 +258,52 @@ void main() {
       status.receivedAt.difference(DateTime.now().toUtc()).abs(),
       lessThan(const Duration(seconds: 5)),
     );
+  });
+
+  test('production gate forwards no wall clock to the status reader', () async {
+    final config = CommunityAuthConfig.validate(
+      url: 'https://proj.supabase.test',
+      key: 'sb_publishable_test',
+    );
+    CommunityAuthService service() => CommunityAuthService(
+      config: config,
+      client: MockClient((_) async => http.Response('{}', 200)),
+    );
+
+    final production = CommunityGate(
+      config: config,
+      auth: service(),
+      configStatus: () => 'ok',
+      appMode: () => 'demo',
+    );
+    addTearDown(production.dispose);
+    expect(
+      production.reconfirmationClockForTest,
+      isNull,
+      reason: 'storage-free production gate must not inject a wall clock',
+    );
+
+    DateTime injected() => DateTime.utc(2026, 12, 11, 12);
+    final testing = CommunityGate(
+      config: config,
+      auth: service(),
+      configStatus: () => 'ok',
+      appMode: () => 'demo',
+      statusClock: injected,
+    );
+    addTearDown(testing.dispose);
+    expect(testing.reconfirmationClockForTest, same(injected));
+
+    // The production `null` reaches the reader unchanged: the age stays on the
+    // monotonic Stopwatch instead of a wall-clock gap from the server
+    // timestamp, which would be days and expire the evidence immediately.
+    final status = await _reader(production.reconfirmationClockForTest).read(
+      bearer: 'fixture-bearer',
+      binding: _binding,
+      current: () async => true,
+    );
+    expect(status.age.isNegative, isFalse);
+    expect(status.age, lessThan(const Duration(seconds: 5)));
   });
 
   test('61s refuses validate() with reconfirmation_changed', () async {
@@ -650,6 +695,298 @@ void main() {
       expect(bound?.ownerId, _binding.owner);
       expect(bound?.loginInstance, isNotNull);
     },
+  );
+
+  test(
+    'a vanished legacy session does not surface a pre-T_begin startup wait',
+    () async {
+      final fixture = await _openLegacyPrepFixture(temp);
+      fixture.latch.onAcquired = () async {
+        await const FlutterSecureStorage().delete(
+          key: CommunityAuthService.sessionKey,
+        );
+      };
+      await fixture.auth.recheckPreparation();
+      final decoded = lines.map(record).toList();
+      expect(
+        decoded.any(
+          (row) =>
+              row['event'] == 'authRecovery' &&
+              row['stage'] == 'observed' &&
+              row['code'] == 'auth_transition_cancelled',
+        ),
+        isFalse,
+        reason:
+            'a session that disappeared during T_begin must fall through to '
+            'the logout path instead of emitting the startup wait',
+      );
+      expect(
+        fixture.auth.state.value.phase,
+        isNot(CommunityAccountPhase.preparing),
+      );
+    },
+  );
+
+  test(
+    'a producer swap does not surface a pre-T_begin startup wait',
+    () async {
+      final fixture = await _openLegacyPrepFixture(temp);
+      fixture.latch.onAcquired = () async {
+        AuthCommitFenceBindings.sessionTransitions =
+            ControllerSessionTransitions(fixture.controller);
+      };
+      await fixture.auth.recheckPreparation();
+      final decoded = lines.map(record).toList();
+      expect(
+        decoded.any(
+          (row) =>
+              row['event'] == 'authRecovery' &&
+              row['stage'] == 'observed' &&
+              row['code'] == 'auth_transition_cancelled',
+        ),
+        isFalse,
+        reason: 'a replaced producer must not surface the startup wait',
+      );
+      expect(
+        fixture.auth.state.value.phase,
+        isNot(CommunityAccountPhase.preparing),
+      );
+    },
+  );
+}
+
+class _LegacyPrepLatch {
+  bool busy = false;
+  String? heldLease;
+  Future<void> Function()? onAcquired;
+
+  Future<void> acquired() async {
+    final callback = onAcquired;
+    onAcquired = null;
+    if (callback != null) await callback();
+  }
+}
+
+typedef _LegacyPrepFixture = ({
+  CommunityStore store,
+  CommunityAuthService auth,
+  AuthCommitFence fence,
+  AuthTransitionController controller,
+  _LegacyPrepLatch latch,
+});
+
+Future<_LegacyPrepFixture> _openLegacyPrepFixture(Directory temp) async {
+  const dbUuid = '11111111-1111-4111-8111-111111111111';
+  const opUuid = '22222222-2222-4222-8222-222222222222';
+  const installUuid = '33333333-3333-4333-8333-333333333333';
+  const ledgerEpoch = '44444444-4444-4444-8444-444444444444';
+  const localDatasetId = '55555555-5555-4555-8555-555555555555';
+  const username = 'tester';
+  const kakaoMember = '910001';
+  final datasetKey = datasetKeyForOfficialId(username);
+  final fingerprint = normalContributor(_binding.owner);
+  final config = CommunityAuthConfig.validate(
+    url: 'https://proj.supabase.test',
+    key: 'sb_publishable_test',
+  );
+  final dbDir = Directory(p.join(temp.path, 'databases'))..createSync();
+  final scopeRoot = p.join(temp.path, 'creation-scope');
+  Directory(scopeRoot).createSync();
+  final docsDir = Directory(p.join(temp.path, 'docs'))..createSync();
+
+  final previousPathProvider = PathProviderPlatform.instance;
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  const attestation = MethodChannel(
+    'com.fentanest.mysafetyreport/attestation',
+  );
+  final latch = _LegacyPrepLatch();
+  CommunityStore? openStore;
+  CommunityAuthService? openAuth;
+  addTearDown(() async {
+    openAuth?.state.dispose();
+    await LocalDbService.closeDb();
+    if (openStore != null) await CommunityStore.closeForTest(openStore.path);
+    AuthCommitFenceBindings.productBootstrap = null;
+    AuthCommitFenceBindings.sessionTransitions = null;
+    AuthCommitFenceBindings.businessUnits = null;
+    debugDefaultTargetPlatformOverride = null;
+    messenger.setMockMethodCallHandler(attestation, null);
+    messenger.setMockMethodCallHandler(AuthSessionWriterLatch.channel, null);
+    PathProviderPlatform.instance = previousPathProvider;
+  });
+
+  PathProviderPlatform.instance = _TestPathProvider(docsDir.path);
+  sqfliteFfiInit();
+  databaseFactory = databaseFactoryFfi;
+  await databaseFactory.setDatabasesPath(dbDir.path);
+
+  // Personal DB with matching Kakao member and no account-change trace.
+  final personalPath = p.join(dbDir.path, 'standalone_reports.db');
+  final personalDb = await databaseFactory.openDatabase(
+    personalPath,
+    options: OpenDatabaseOptions(
+      version: 1,
+      onCreate: (db, _) async {
+        await db.execute(
+          'CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT)',
+        );
+      },
+    ),
+  );
+  await personalDb.insert('sync_meta', {
+    'key': LocalDbService.kakaoMemberMetaKey,
+    'value': kakaoMember,
+  });
+  await personalDb.close();
+
+  // Legacy-adopted community.db with no auth_authority row yet.
+  final storePath = p.join(dbDir.path, communityStoreFileName);
+  final store = await CommunityStore.open(path: storePath, scopeRoot: scopeRoot);
+  openStore = store;
+  final canonicalStore = await CreationScopeRecord.canonicalize(storePath);
+  final activationJson = jsonEncode({
+    'kind': 'never_bound_ledger',
+    'ledgerEpoch': ledgerEpoch,
+    'creationOperationId': opUuid,
+    'dbUuid': dbUuid,
+  });
+  await store.setMeta('db_incarnation', dbUuid);
+  await store.setMeta('local_dataset_id', localDatasetId);
+  await store.setMeta(
+    'creation_receipt',
+    jsonEncode({
+      'v': 2,
+      'creator': 'legacy-adoption',
+      'operation': 'legacy_empty_exception',
+      'created_at': '2026-12-11T00:00:00.000Z',
+      'creationOperationId': opUuid,
+      'installationId': installUuid,
+      'dbUuid': dbUuid,
+      'logicalStore': canonicalStore,
+      'phase': 'activated',
+      'revision': 1,
+      'activation': activationJson,
+    }),
+  );
+  await store.db.insert('context', {
+    'id': 1,
+    'state': 'active',
+    'dataset_key': datasetKey,
+    'connection_id': _binding.connection,
+    'consent_grant_id': _binding.grant,
+    'contributor_fingerprint': fingerprint,
+    'writer_epoch': _binding.epoch,
+    'policy_version': _binding.policy,
+    'consent_text_sha256': _binding.policyHash,
+    'source_app': _binding.sourceApp,
+    'source_mode': _binding.sourceMode,
+    'verified_at': '2026-12-11T00:00:00.000Z',
+    'inactive_reason': null,
+  }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+  final recordFile = await CreationScopeRecord.fileFor(
+    canonicalStore,
+    scopeRoot: scopeRoot,
+  );
+  await recordFile.writeAsString(
+    CreationScopeRecord.encode(
+      creationOperationId: opUuid,
+      logicalStore: canonicalStore,
+      stage: 'COMMITTED',
+      dbUuid: dbUuid,
+      creator: 'legacy-adoption',
+      operation: 'legacy_empty_exception',
+      installationId: installUuid,
+      origin: 'legacy_empty_exception',
+      phase: 'ACTIVATED',
+      activation: activationJson,
+    ),
+  );
+
+  SharedPreferences.setMockInitialValues({
+    AppPrefsKeys.standaloneUsername: username,
+  });
+  final jwtPayload = base64Url
+      .encode(
+        utf8.encode(
+          jsonEncode({
+            'iss': '${config.supabaseUrl}/auth/v1',
+            'sub': _binding.owner,
+            'session_id': '66666666-6666-4666-8666-666666666666',
+          }),
+        ),
+      )
+      .replaceAll('=', '');
+  final legacyJwt = 'eyJhbGciOiJIUzI1NiJ9.$jwtPayload.sig';
+  FlutterSecureStorage.setMockInitialValues({
+    CommunityAuthService.sessionKey: jsonEncode({
+      'v': 1,
+      'user_id': _binding.owner,
+      'access_token': legacyJwt,
+      'refresh_token': 'synthetic-refresh',
+      'expires_at': 4102444800,
+      'state': 'active',
+      'display_name': 'fixture',
+      'kakao_id': kakaoMember,
+      'connected_at': '2026-10-01T00:00:00Z',
+    }),
+  });
+  messenger.setMockMethodCallHandler(attestation, (call) async {
+    if (call.method == 'inspectExistingInstallation') {
+      return {'status': 'present', 'installId': installUuid};
+    }
+    if (call.method == 'authLockSessionAcquire') {
+      final id = (call.arguments as Map)['lease_id'] as String;
+      if (latch.busy) return false;
+      if (latch.heldLease != null && latch.heldLease != id) return false;
+      latch.heldLease = id;
+      await latch.acquired();
+      return true;
+    }
+    if (call.method == 'authLockSessionRelease') {
+      final id = (call.arguments as Map)['lease_id'] as String;
+      if (latch.heldLease == id) latch.heldLease = null;
+      return null;
+    }
+    return null;
+  });
+
+  final fence = AuthCommitFence(store: store, dbUuid: dbUuid);
+  final protection = ProtectionPort();
+  final controller = AuthTransitionController(
+    fence: fence,
+    protection: protection,
+    sessionLatch: AuthSessionWriterLatch(
+      waitLimit: const Duration(milliseconds: 50),
+    ),
+  );
+  debugDefaultTargetPlatformOverride = TargetPlatform.android;
+  AuthCommitFenceBindings.sessionTransitions = ControllerSessionTransitions(
+    controller,
+  );
+  final auth = CommunityAuthService(
+    config: config,
+    client: MockClient((_) async => http.Response('{}', 200)),
+  );
+  openAuth = auth;
+
+  final identity = FileCreationIdentityReader(
+    logicalStore: store.path,
+    scopeRoot: store.creationScopeRoot,
+  );
+  expect(await identity.readActivatedLegacy(dbUuid), isNotNull);
+  final intake = await OwnerLegacyIntakeReader(
+    authConfig: config,
+  ).read(store.path, forLoginBinding: true);
+  expect(intake.ownerEvidence, isNotNull);
+
+  return (
+    store: store,
+    auth: auth,
+    fence: fence,
+    controller: controller,
+    latch: latch,
   );
 }
 

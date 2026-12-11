@@ -153,7 +153,7 @@ Future<CloudWriterRecovery?> _recoverWriter(
       postBindApproval: candidate,
       binding: candidate.binding,
       current: current,
-      now: clock,
+      now: now,
     );
     final status = permission.status;
     Future<bool> verified() async =>

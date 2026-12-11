@@ -84,25 +84,15 @@ Expression? _returned(FunctionBody body) {
 
 // Mirror _MetaWrites without an element model. Any file this accepts is a
 // superset of the files that can contain a write site, so resolving only
-// these files loses no checks.
+// these files loses no checks. A bare `setMeta` call is accepted even when the
+// receiver spells `LocalDbService`: a getter/inherited field/pattern/catch
+// binding with that name can still resolve to `CommunityStore.setMeta`, so
+// excluding it here silently skipped real write sites. `_MetaWrites` resolves
+// the element and drops the genuinely static `LocalDbService.setMeta` call.
 class _PotentialWrite extends RecursiveAstVisitor<void> {
   bool found = false;
-  bool _hasLocalDbShadow = false;
-  bool _hasLocalDbStaticSetMeta = false;
 
-  bool get mayWrite => found || (_hasLocalDbShadow && _hasLocalDbStaticSetMeta);
-
-  @override
-  void visitVariableDeclaration(VariableDeclaration node) {
-    if (node.name.lexeme == 'LocalDbService') _hasLocalDbShadow = true;
-    super.visitVariableDeclaration(node);
-  }
-
-  @override
-  void visitSimpleFormalParameter(SimpleFormalParameter node) {
-    if (node.name?.lexeme == 'LocalDbService') _hasLocalDbShadow = true;
-    super.visitSimpleFormalParameter(node);
-  }
+  bool get mayWrite => found;
 
   @override
   void visitMethodInvocation(MethodInvocation node) {
@@ -110,14 +100,8 @@ class _PotentialWrite extends RecursiveAstVisitor<void> {
     final method = node.methodName.name;
     final args = node.argumentList.arguments;
     final first = args.firstOrNull;
-    if (method == 'setMeta') {
-      final target = node.target;
-      if (target is SimpleIdentifier && target.name == 'LocalDbService') {
-        _hasLocalDbStaticSetMeta = true;
-      } else {
-        found = true;
-      }
-    } else if ((const {'rawInsert', 'rawUpdate', 'execute'}.contains(method) &&
+    if (method == 'setMeta' ||
+        (const {'rawInsert', 'rawUpdate', 'execute'}.contains(method) &&
             first is StringLiteral &&
             _rawWrite.hasMatch(first.stringValue ?? first.toSource())) ||
         ((method == 'insert' || method == 'update') &&
@@ -353,6 +337,18 @@ import 'package:safetyreport/services/local_db_service.dart';
 
 const indirectKey = 'unclassified_indirect';
 
+class StoreScope {
+  StoreScope(this._s);
+  final CommunityStore _s;
+  CommunityStore get LocalDbService => _s;
+
+  Future<void> write() async {
+    // A bare `LocalDbService` resolving to this instance getter was skipped by
+    // the removed static-name prefilter exclusion.
+    await LocalDbService.setMeta('unclassified_getter_shadow', 'v');
+  }
+}
+
 Future<void> run(
   CommunityStore store,
   DatabaseExecutor db,
@@ -367,6 +363,7 @@ Future<void> run(
     ['unclassified_raw', 'v'],
   );
   await LocalDbService.setMeta('unclassified_localdb', 'v');
+  await StoreScope(store).write();
 }
 ''';
 
@@ -537,12 +534,22 @@ void main() {
     unit!.unit.accept(writes);
 
     // 3x CommunityStore.setMeta (direct, alias receiver, indirect constant),
-    // insert('meta', ...) and rawInsert('INSERT INTO meta ...').
-    expect(writes.sites, hasLength(5));
-    // LocalDbService.setMeta is not a CommunityStore write.
+    // a getter-shadow `LocalDbService.setMeta`, insert('meta', ...) and
+    // rawInsert('INSERT INTO meta ...').
+    expect(writes.sites, hasLength(6));
+    // The genuinely static `LocalDbService.setMeta` is not a CommunityStore
+    // write, but the getter shadow that resolves to CommunityStore must be.
     expect(
-      writes.sites.where((site) => site.$1.toSource().contains('LocalDbService')),
+      writes.sites.where(
+        (site) => site.$1.toSource().contains('unclassified_localdb'),
+      ),
       isEmpty,
+    );
+    expect(
+      writes.sites.where(
+        (site) => site.$1.toSource().contains('unclassified_getter_shadow'),
+      ),
+      hasLength(1),
     );
 
     final source = _KeySource(session, _libraryCache);
@@ -555,6 +562,7 @@ void main() {
       'unclassified_alias',
       'unclassified_indirect',
       'unclassified_insert',
+      'unclassified_getter_shadow',
       null,
     });
     // Each unclassified key would become a failure row in the main scan.
@@ -566,11 +574,32 @@ void main() {
       expect(_wouldFail(key), isTrue, reason: '$key');
     }
     expect(keys, isNot(contains('unclassified_localdb')));
+    // A bare LocalDbService.setMeta is now accepted by the prefilter: a
+    // getter/inherited field/pattern/catch binding may resolve it to a
+    // CommunityStore write, so only the element-aware scan may drop it.
     expect(
       _mayWriteMeta(
         "Future<void> f() async { await LocalDbService.setMeta('k', 'v'); }",
       ),
-      isFalse,
+      isTrue,
+    );
+    expect(
+      _mayWriteMeta(
+        "class H { H(this._s); final CommunityStore _s; CommunityStore get LocalDbService => _s; }\n"
+        "Future<void> f(H h) async { await h.LocalDbService.setMeta('k', 'v'); }",
+      ),
+      isTrue,
+    );
+    expect(
+      _mayWriteMeta(
+        "class H {\n"
+        "  H(this._s);\n"
+        "  final CommunityStore _s;\n"
+        "  CommunityStore get LocalDbService => _s;\n"
+        "  Future<void> f() async { await LocalDbService.setMeta('k', 'v'); }\n"
+        "}",
+      ),
+      isTrue,
     );
     expect(
       _mayWriteMeta(

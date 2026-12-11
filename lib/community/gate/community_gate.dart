@@ -199,6 +199,7 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   }) : _config = config ?? CommunityAuthConfig.fromEnvironment,
        _authOverride = auth,
        _storeSlot = store,
+       _injectedStatusClock = statusClock,
        _statusClock = statusClock ?? DateTime.now,
        _takeoverProofForTest = takeoverProofForTest,
        _sharingStartup = sharingStartup,
@@ -1806,7 +1807,18 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
   Future<GateState>? _inFlight;
   bool _inFlightBypassesCache = false;
   final DateTime Function() _statusClock;
+  /// The clock injected by a test, or `null` in production. Reconfirmation
+  /// evidence freshness must stay on the status reader's monotonic
+  /// [Stopwatch] unless a test explicitly supplies a clock, so this is
+  /// forwarded unchanged instead of the non-null [_statusClock] that still
+  /// drives snapshot wall-clock comparisons.
+  final DateTime Function()? _injectedStatusClock;
   bool _firstPassFired = false;
+
+  /// Test seam: `null` proves the production gate never forwards a wall clock
+  /// to the reconfirmation status reader.
+  @visibleForTesting
+  DateTime Function()? get reconfirmationClockForTest => _injectedStatusClock;
   final List<FutureOr<void> Function()> _onFirstPassed = [];
 
   /// 게이트가 ok 로 처음 바뀔 때 1회 실행 (`ReportProvider.onGatePassed` 연결).
@@ -2920,9 +2932,15 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
               authGen == _authGen && checkedMode == appMode &&
               identical(currentStore, _storeSlot);
           final recovered = await recoverRetainedCloudWriter(
-            currentStore, auth: _auth, live: currentRecovery, now: _statusClock,
+            currentStore,
+            auth: _auth,
+            live: currentRecovery,
+            now: _injectedStatusClock,
           ) ?? await recoverOfficialSaveWriter(
-            currentStore, auth: _auth, live: currentRecovery, now: _statusClock,
+            currentStore,
+            auth: _auth,
+            live: currentRecovery,
+            now: _injectedStatusClock,
           );
           _assertCurrent(authGen, checkedMode);
           if (recovered?.status case final restored?) {
