@@ -3181,25 +3181,26 @@ class LocalDbService {
     );
   });
 
-  /// 목록·지도가 함께 쓰는 필터 SQL 준비. 기관 lookup(temp.sr_agencies)·법규/담당자
-  /// 정규화 값·표시문구 검색(ReportDisplaySearch)을 준비하고 [ReportQuery] 를 돌려준다.
-  /// 호출자의 읽기 트랜잭션 안에서 실행해야 TEMP 표가 같은 연결에 남는다.
-  static Future<ReportQuery> _prepareFilterQuery(
+  /// 필터 하나가 어떤 DB lookup 을 필요로 하는지 트랜잭션 밖에서 미리 판정한다.
+  /// lookup 이 하나도 없으면 트랜잭션 안에서 `await` 없이 [buildQuery] 로
+  /// 동기 완성한다. 완료된 Future 라도 `await` 하면 Dart 가 재개를 microtask 로
+  /// 미루므로, FakeAsync 안에서 트랜잭션 락을 잡은 채 microtask 를 기다리는
+  /// 교착을 만들지 않기 위해서다.
+  static Future<ReportQuery> _resolveFilterQuery(
     Database connection,
     DatabaseExecutor d,
-    ReportFilter filter, {
+    _FilterQueryPlan plan, {
     bool Function()? isCancelled,
   }) async {
+    assert(plan.needsDbLookup);
+    final filter = plan.filter;
     var agencyExpression = "trim(IFNULL(처리기관,''))";
-    if (filter.agencyKey.isNotEmpty ||
-        filter.agency.isNotEmpty ||
-        filter.onlyPolice ||
-        filter.excludePolice) {
+    if (plan.needsAgency) {
       await _ensureAgencyLookup(connection, executor: d);
       agencyExpression = "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
     }
     List<String>? lawValues;
-    if (filter.law.isNotEmpty) {
+    if (plan.needsLaw) {
       // Resolve inside the count/page read transaction. No persistent index,
       // no schema migration, and no filtering after LIMIT.
       final distinct = await d.rawQuery(
@@ -3215,7 +3216,7 @@ class LocalDbService {
           .toList();
     }
     List<String>? managerValues;
-    if (filter.managerExact) {
+    if (plan.needsManager) {
       final distinct = await d.rawQuery(
         'SELECT DISTINCT CAST(담당자 AS BLOB) AS value FROM $effectiveReportsView',
       );
@@ -3227,18 +3228,17 @@ class LocalDbService {
           )
           .toList();
     }
-    final displaySearch = ReportDisplaySearch(filter);
     final q = ReportQuery(
-      displaySearch.rawFilter,
+      plan.displaySearch.rawFilter,
       agencyExpression: agencyExpression,
       lawValues: lawValues,
       managerValues: managerValues,
     );
-    if (displaySearch.isActive) {
+    if (plan.needsDisplaySearch) {
       await _ensureDisplaySearchLookup(
         connection,
         d,
-        displaySearch,
+        plan.displaySearch,
         isCancelled: isCancelled,
       );
       q.clauses.add(
@@ -3269,15 +3269,18 @@ class LocalDbService {
     }
     if (isCancelled?.call() == true) throw const QueryCancelled();
     final connection = await db;
+    final filterPlan = _FilterQueryPlan(filter);
     return connection
         .transaction((d) async {
           if (isCancelled?.call() == true) throw const QueryCancelled();
-          final q = await _prepareFilterQuery(
-            connection,
-            d,
-            filter,
-            isCancelled: isCancelled,
-          );
+          final q = filterPlan.needsDbLookup
+              ? await _resolveFilterQuery(
+                  connection,
+                  d,
+                  filterPlan,
+                  isCancelled: isCancelled,
+                )
+              : filterPlan.buildQuery();
           if (answerYear != null && answerYear != 'all') {
             q.clauses.add('r.답변일 LIKE ?');
             q.args.add('$answerYear%');
@@ -4798,6 +4801,7 @@ class LocalDbService {
       throw const QueryCancelled();
     }
     final basis = normalizeMapPinBasis(pinBasis);
+    final filterPlan = _FilterQueryPlan(filter);
     final filterKey = filter.isEmpty ? '' : jsonEncode(filter.toSearchJson());
     final revision = await _readRevision(d);
     final metaKey =
@@ -4815,14 +4819,17 @@ class LocalDbService {
           throw const QueryCancelled();
         }
         final normalizedCategory = _normalizeMapCategory(category);
-        final filterQuery = filter.isEmpty
-            ? null
-            : await _prepareFilterQuery(
-                database,
-                d,
-                filter,
-                isCancelled: isCancelled,
-              );
+        ReportQuery? filterQuery;
+        if (!filter.isEmpty) {
+          filterQuery = filterPlan.needsDbLookup
+              ? await _resolveFilterQuery(
+                  database,
+                  d,
+                  filterPlan,
+                  isCancelled: isCancelled,
+                )
+              : filterPlan.buildQuery();
+        }
         final (:scope, :args) = _mapScope(
           normalizedCategory,
           year,
@@ -5089,13 +5096,19 @@ class LocalDbService {
   }) => runBackgroundWork(() async {
     if (page < 0) throw ArgumentError('잘못된 페이지');
     final basis = normalizeMapPinBasis(pinBasis);
+    final filterPlan = _FilterQueryPlan(filter);
     final filterKey = filter.isEmpty ? '' : jsonEncode(filter.toSearchJson());
     final connection = await db;
     return connection.transaction((d) async {
       await _ensureMissingLookup(connection, executor: d);
-      final q = filter.isEmpty
-          ? ReportQuery(const ReportFilter(), agencyExpression: '처리기관')
-          : await _prepareFilterQuery(connection, d, filter);
+      final ReportQuery q;
+      if (filter.isEmpty) {
+        q = ReportQuery(const ReportFilter(), agencyExpression: '처리기관');
+      } else if (filterPlan.needsDbLookup) {
+        q = await _resolveFilterQuery(connection, d, filterPlan);
+      } else {
+        q = filterPlan.buildQuery();
+      }
       q.clauses.add(_representativeWhere(useRepresentativeRecords));
       if (category != 'all') {
         q.clauses.add('r.category = ?');
@@ -6512,6 +6525,37 @@ class LocalDbService {
       supplementRequest: r['보완_요청_내용'] as String? ?? '',
       supplementOpinion: r['보완_신고자_의견'] as String? ?? '',
       detailLoaded: detailLoaded,
+    );
+  }
+}
+
+/// [LocalDbService] 트랜잭션 안에서 DB lookup 없이 완성할 수 있는지 미리 판정한다.
+/// 생성은 트랜잭션 밖(동기)에서 하고, `needsDbLookup` 이 거짓이면 트랜잭션 안에서
+/// `await` 없이 [buildQuery] 로 즉시 질의를 만든다.
+class _FilterQueryPlan {
+  _FilterQueryPlan(this.filter) : displaySearch = ReportDisplaySearch(filter);
+
+  final ReportFilter filter;
+  final ReportDisplaySearch displaySearch;
+
+  bool get needsAgency =>
+      filter.agencyKey.isNotEmpty ||
+      filter.agency.isNotEmpty ||
+      filter.onlyPolice ||
+      filter.excludePolice;
+  bool get needsLaw => filter.law.isNotEmpty;
+  bool get needsManager => filter.managerExact;
+  bool get needsDisplaySearch => displaySearch.isActive;
+  bool get needsDbLookup =>
+      needsAgency || needsLaw || needsManager || needsDisplaySearch;
+
+  ReportQuery buildQuery({
+    String agencyExpression = "trim(IFNULL(처리기관,''))",
+  }) {
+    assert(!needsDbLookup);
+    return ReportQuery(
+      displaySearch.rawFilter,
+      agencyExpression: agencyExpression,
     );
   }
 }

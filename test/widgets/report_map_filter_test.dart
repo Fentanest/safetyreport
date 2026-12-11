@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -17,6 +18,8 @@ import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/widgets/search_filter_sheet.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+import '../support/pump_until.dart';
 
 class _NoLocation extends ReportMapLocationGateway {
   @override
@@ -495,5 +498,231 @@ void main() {
     await _settle(tester);
     expect(find.text('강남구'), findsWidgets);
     expect(find.textContaining('표시할 공식 좌표가 없습니다'), findsNothing);
+  });
+
+  testWidgets('비동기 lookup 없는 필터의 지도 집계는 FakeAsync 트랜잭션과 교착하지 않는다', (tester) async {
+    await tester.runAsync(seed);
+    // testWidgets 본문(FakeAsync)에서 지도 집계를 시작해 pump 로 진행시킨다.
+    // 비동기 lookup 이 없는 필터는 트랜잭션 안에서 동기로 질의를 완성해야 하고,
+    // 완료된 Future 를 await 하면 아래 runAsync 트랜잭션이 sqflite 락을
+    // 영원히 기다린다.
+    Map<String, dynamic>? result;
+    final stats = LocalDbService.computeReportMapStats(
+      filter: const ReportFilter(statuses: ['수용']),
+    );
+    unawaited(stats.then((value) => result = value));
+    await pumpUntil(
+      tester,
+      () => result != null,
+      reason: 'map stats completed',
+    );
+    await tester.runAsync(() async {
+      final db = await LocalDbService.db;
+      await db.transaction((_) async {});
+    });
+    expect(result!['meta']['total_reports'], 4);
+  });
+
+  test('비동기 lookup 필터는 지도 전체 건수와 목록 전체 건수가 같다', () async {
+    await seed();
+    final db = await LocalDbService.db;
+    await db.update(
+      'reports',
+      {'위반법규': '도로교통법'},
+      where: "ID IN ('a','c')",
+    );
+    await db.update(
+      'reports',
+      {'위반법규': '주차장법'},
+      where: "ID IN ('b','d')",
+    );
+
+    const filters = <String, (ReportFilter, int)>{
+      'agency': (ReportFilter(agency: '서울특별시'), 4),
+      'managerExact': (ReportFilter(manager: '김', managerExact: true), 3),
+      'law': (ReportFilter(law: '도로교통법'), 2),
+      'displaySearch': (ReportFilter(reportContent: "현장'확인"), 1),
+    };
+    for (final entry in filters.entries) {
+      final map = await LocalDbService.computeReportMapStats(
+        filter: entry.value.$1,
+      );
+      final page = await LocalDbService.getReportPage(
+        filter: entry.value.$1,
+        pageSize: 200,
+      );
+      expect(
+        map['meta']['total_reports'],
+        entry.value.$2,
+        reason: '${entry.key} 지도 건수',
+      );
+      expect(
+        page.total,
+        map['meta']['total_reports'],
+        reason: '${entry.key} 지도·목록 건수 일치',
+      );
+    }
+  });
+
+  testWidgets('지도 위젯은 비동기 lookup 필터를 적용해도 멈추지 않고 갱신된다', (tester) async {
+    tester.view.physicalSize = const Size(500, 2600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({
+      'appMode': 'standalone',
+      'standaloneUsername': 'fixture',
+      'standalonePhoneNumber': 'fixture',
+    });
+    final provider = ReportProvider();
+    addTearDown(provider.dispose);
+    await tester.runAsync(() async {
+      await provider.init();
+      await seed();
+      final db = await LocalDbService.db;
+      await db.update(
+        'reports',
+        {'위반법규': '도로교통법'},
+        where: "ID IN ('a','c')",
+      );
+    });
+
+    final applied = <ReportFilter>[];
+    Future<ReportMapPayload> realLoader({
+      List<double>? bounds,
+      required double zoom,
+      String? year,
+      required String category,
+      required String pinBasis,
+      required ReportFilter filter,
+    }) async {
+      applied.add(filter);
+      return ReportMapPayload.fromJson(
+        await LocalDbService.computeReportMapStats(
+          bounds: bounds,
+          zoom: zoom,
+          year: year,
+          category: category,
+          pinBasis: pinBasis,
+          filter: filter,
+        ),
+      );
+    }
+
+    await tester.pumpWidget(
+      ChangeNotifierProvider<ReportProvider>.value(
+        value: provider,
+        child: MaterialApp(
+          theme: AppTheme.build(Brightness.light),
+          home: ReportMapScreen(
+            locationGateway: _NoLocation(),
+            tileProvider: _BlankTiles(),
+            communityPanelLoader: ({serverClient}) async => CommunityPanelData(
+              clientMode: true,
+              rawBackfill: const {},
+              lastProjection: 'published',
+            ),
+            filteredPayloadLoader: realLoader,
+          ),
+        ),
+      ),
+    );
+    Future<void> mapReady() => pumpUntil(
+      tester,
+      () =>
+          find.byType(FlutterMap).evaluate().isNotEmpty &&
+          find.byType(CircularProgressIndicator).evaluate().isEmpty,
+      reason: 'map loaded',
+    );
+
+    await mapReady();
+    expect(applied, isNotEmpty);
+
+    Future<void> expandMore() async {
+      if (find.byKey(const ValueKey('search-filter-more')).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(const ValueKey('search-filter-more')));
+        await tester.pumpAndSettle();
+      }
+    }
+
+    Future<void> clearFilter() async {
+      await tester.tap(find.byKey(const ValueKey('filter-chips-clear')));
+      await tester.pump();
+      await mapReady();
+    }
+
+    // 기관 lookup
+    await tester.tap(find.byKey(const ValueKey('appbar-filter')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('search-input-처리기관')),
+      '서울특별시',
+    );
+    await tester.ensureVisible(find.text('검색 적용'));
+    await tester.tap(find.text('검색 적용'));
+    await tester.pump();
+    await mapReady();
+    expect(applied.last.agency, '서울특별시');
+    await clearFilter();
+
+    // 표시문구 검색 lookup(인용부호)
+    await tester.tap(find.byKey(const ValueKey('appbar-filter')));
+    await tester.pumpAndSettle();
+    await expandMore();
+    await tester.enterText(
+      find.byKey(const ValueKey('search-input-신고내용')),
+      "현장'확인",
+    );
+    await tester.ensureVisible(find.text('검색 적용'));
+    await tester.tap(find.text('검색 적용'));
+    await tester.pump();
+    await mapReady();
+    expect(applied.last.reportContent, "현장'확인");
+    await clearFilter();
+
+    // 법규 lookup
+    await tester.tap(find.byKey(const ValueKey('appbar-filter')));
+    await tester.pumpAndSettle();
+    await expandMore();
+    await pumpUntil(
+      tester,
+      () => provider.availableLaws.contains('도로교통법'),
+      reason: 'law options loaded',
+    );
+    final lawDropdown = find
+        .descendant(
+          of: find.byType(SearchFilterSheet),
+          matching: find.byType(DropdownButton<String>),
+        )
+        .first;
+    await tester.ensureVisible(lawDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(lawDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('도로교통법').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('검색 적용'));
+    await tester.tap(find.text('검색 적용'));
+    await tester.pump();
+    await mapReady();
+    expect(applied.last.law, '도로교통법');
+    // 지도 화면의 viewport debounce 와 늦게 도착하는 무음 조회를 비운 뒤
+    // 위젯을 dispose 한다.
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump(const Duration(milliseconds: 400));
+    }
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 100)),
+    );
+    await tester.pump(const Duration(seconds: 1));
+    await pumpUntil(
+      tester,
+      () => !LocalDbService.hasBackgroundWork,
+      reason: 'map background work drained',
+    );
   });
 }
