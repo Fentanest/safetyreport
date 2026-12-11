@@ -614,6 +614,7 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
   bool legacyOnly = false,
   bool replaceUnboundOrigin = false,
   bool allowGrantAdvance = false,
+  bool allowWriterAdvance = false,
   CaptureConsentAttempt? consent,
   FirstShareConfirmation? firstShare,
   bool Function()? flowCurrent,
@@ -783,6 +784,16 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
     } else if (allowGrantAdvance && !known) {
       return CaptureOriginRecordResult.refused;
     }
+    if (allowWriterAdvance &&
+        (!known ||
+            previous!.dbIncarnation == null ||
+            previous.consentGrantId != grantId ||
+            previous.contributorFingerprint != fingerprint)) {
+      // A later writer may only replace the connection of an already sealed
+      // origin for the same grant. A missing, tombstoned, foreign or
+      // different-grant row refuses even with the opt-in flag.
+      return CaptureOriginRecordResult.refused;
+    }
     // Bind only after origin replacement and revocation checks passed.
     if (approvedStart != null &&
         (!await current() ||
@@ -794,9 +805,19 @@ Future<CaptureOriginRecordResult> recordLocalCaptureOrigin({
         previous.contributorFingerprint == fingerprint) {
       if (!await current()) return CaptureOriginRecordResult.refused;
       if (previous.dbIncarnation != null) {
-        return CaptureOriginRecordResult.alreadyValid;
-      }
-      if (!replaceUnboundOrigin) {
+        final writerChanged =
+            previous.connectionId != connection ||
+            previous.writerEpoch != epoch;
+        if (!allowWriterAdvance || !writerChanged) {
+          return CaptureOriginRecordResult.alreadyValid;
+        }
+        // Only a strictly later writer generation may replace the same sealed
+        // grant; an equal or older generation is a replay/forgery.
+        if (previous.writerEpoch is! int ||
+            previous.writerEpoch! >= epoch) {
+          return CaptureOriginRecordResult.refused;
+        }
+      } else if (!replaceUnboundOrigin) {
         final count = await tx.update(
           'meta',
           {'value': jsonEncode(row!..['db_incarnation'] = binding.database)},

@@ -3748,15 +3748,25 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                       grant != workAdmission!.retainedWriter!.grant) ||
                   (workAdmission?.retainedConsentRenewal != null &&
                       grant != workAdmission!.retainedConsentRenewal!.grant);
+              final advanceRetainedWriter =
+                  workAdmission?.retainedWriter != null &&
+                  workAdmission!.retainedWriter == _registeredRetainedWriter &&
+                  _registeredRetainedWriterGrant == grant &&
+                  grant == workAdmission.retainedWriter!.grant &&
+                  grant != workAdmission.retainedWriter!.originalGrant;
               if (!sameAccount || startSharing) {
                 try {
                   await recordLocalCaptureOrigin(
                     store: currentStore,
                     confirmation: proof,
                     grantId: grant,
-                    legacyOnly: !sameAccount && !advanceRetainedGrant,
+                    legacyOnly:
+                        !sameAccount &&
+                        !advanceRetainedGrant &&
+                        !advanceRetainedWriter,
                     replaceUnboundOrigin: sameAccount,
                     allowGrantAdvance: advanceRetainedGrant,
+                    allowWriterAdvance: advanceRetainedWriter,
                   );
                 } catch (error) {
                   RuntimeDiagnostics.emit(

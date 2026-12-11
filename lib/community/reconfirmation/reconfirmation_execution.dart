@@ -479,9 +479,12 @@ Future<_CompletedReconfirmation?> _readCompletedReconfirmation(
 /// Identity of a completed D422 writer held for reconnect. `grant` is the grant
 /// recorded locally for the hold; the reconnect outbox is prepared with the
 /// fresh grant from the live status (`_prepareWriterReconnect`,
-/// community_gate.dart), not with this value.
+/// community_gate.dart), not with this value. `originalGrant` is the grant
+/// sealed with the initial D422 approval; when the live grant stays at that
+/// first value a reconnect must not move the local capture origin.
 typedef RetainedWriterReconnect = ({
   String grant,
+  String originalGrant,
   String dataset,
   String fingerprint,
   String confirmationId,
@@ -524,6 +527,7 @@ Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
     }
     final dataset = record.subject['dataset'] as String;
     final fingerprint = identity.oldContext['contributor_fingerprint'];
+    final originalGrant = identity.oldContext['consent_grant_id'];
     final currentGrant = context?['consent_grant_id'];
     final grant =
         context?['dataset_key'] == dataset &&
@@ -534,10 +538,13 @@ Future<RetainedWriterReconnect?> readRetainedWriterReconnect(
         : identity.oldContext['consent_grant_id'];
     return grant is String &&
             grant.trim().isNotEmpty &&
+            originalGrant is String &&
+            originalGrant.trim().isNotEmpty &&
             fingerprint is String &&
             fingerprint.trim().isNotEmpty
         ? (
             grant: grant,
+            originalGrant: originalGrant,
             dataset: dataset,
             fingerprint: fingerprint,
             confirmationId: record.confirmationId,
@@ -591,6 +598,7 @@ Future<RetainedWriterReconnect?> readRetainedConsentRenewal(
     }
     final dataset = record.subject['dataset'] as String;
     final fingerprint = identity.oldContext['contributor_fingerprint'];
+    final originalGrant = identity.oldContext['consent_grant_id'];
     final currentGrant = context?['consent_grant_id'];
     final grant =
         context?['dataset_key'] == dataset &&
@@ -601,10 +609,13 @@ Future<RetainedWriterReconnect?> readRetainedConsentRenewal(
         : identity.oldContext['consent_grant_id'];
     return grant is String &&
             grant.trim().isNotEmpty &&
+            originalGrant is String &&
+            originalGrant.trim().isNotEmpty &&
             fingerprint is String &&
             fingerprint.trim().isNotEmpty
         ? (
             grant: grant,
+            originalGrant: originalGrant,
             dataset: dataset,
             fingerprint: fingerprint,
             confirmationId: record.confirmationId,

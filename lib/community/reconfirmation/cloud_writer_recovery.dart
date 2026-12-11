@@ -12,6 +12,7 @@ import '../diagnostics/runtime_diagnostics.dart';
 import '../gate/access_evidence.dart';
 import '../gate/community_account_client.dart';
 import '../gate/gate_state.dart';
+import '../sharing/sharing_assembly.dart';
 import 'post_bind_reapproval.dart';
 import 'reconfirmation_execution.dart';
 import 'reconfirmation_record.dart';
@@ -255,9 +256,28 @@ Future<CloudWriterRecovery?> _recoverWriter(
                 );
               },
       );
-      if (!saved ||
-          !await verified() ||
-          !await hasReconfirmedAccess(store, record, auth: auth) ||
+      if (!saved || !await verified()) {
+        return wait;
+      }
+      if (candidate.needsOriginWriterAdvance) {
+        final advanced = await recordLocalCaptureOrigin(
+          store: store,
+          confirmation: CaptureOriginConfirmation(
+            binding: active,
+            attempt: attempt,
+            owner: candidate.login.owner,
+            current: () async =>
+                await verified() &&
+                await candidate.maintenanceFilesCurrent(reader) &&
+                await verified(),
+          ),
+          grantId: candidate.binding.grant,
+          legacyOnly: true,
+          allowWriterAdvance: true,
+        );
+        if (advanced == CaptureOriginRecordResult.refused) return wait;
+      }
+      if (!await hasReconfirmedAccess(store, record, auth: auth) ||
           await evidence.valid(active, clock(), upload: true) == null) {
         return wait;
       }

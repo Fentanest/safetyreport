@@ -189,6 +189,107 @@ void main() {
     );
 
     test(
+      'a later writer advances the same sealed grant origin only when it is strictly newer',
+      () async {
+        final proof = await confirmed();
+        Map<String, Object?> prior({Object? epoch = 7, Object? db = d}) => {
+          'grant_id': 'grant-1',
+          'owner_id': owner,
+          'dataset_key': dataset,
+          'local_dataset_id': local,
+          'db_incarnation': db,
+          'contributor_fingerprint': fp,
+          'recorded_at': '2026-10-15T03:04:05Z',
+          'revocation_revision': 4,
+          'connection_id': 'prior-connection',
+          'writer_epoch': epoch,
+        };
+        Future<CaptureOriginRecordResult> write({
+          bool allowWriterAdvance = false,
+          String grantId = 'grant-1',
+        }) => recordLocalCaptureOrigin(
+          store: store,
+          confirmation: proof,
+          grantId: grantId,
+          allowWriterAdvance: allowWriterAdvance,
+        );
+
+        // Same grant, newer generation: the connection is replaced and the
+        // revocation revision is preserved.
+        await store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode(prior()),
+        );
+        expect(await write(), CaptureOriginRecordResult.alreadyValid);
+        expect(
+          jsonDecode((await store.meta(localCaptureOriginMetaKey))!) as Map,
+          prior(),
+        );
+        expect(
+          await write(allowWriterAdvance: true),
+          CaptureOriginRecordResult.inserted,
+        );
+        final advanced =
+            jsonDecode((await store.meta(localCaptureOriginMetaKey))!) as Map;
+        expect(advanced['grant_id'], 'grant-1');
+        expect(advanced['connection_id'], 'current-connection');
+        expect(advanced['writer_epoch'], 8);
+        expect(advanced['revocation_revision'], 4);
+        // An identical writer performs no write.
+        final stable = jsonEncode(advanced);
+        expect(
+          await write(allowWriterAdvance: true),
+          CaptureOriginRecordResult.alreadyValid,
+        );
+        expect(await store.meta(localCaptureOriginMetaKey), stable);
+
+        // Equal or older generations are refused.
+        for (final epoch in [8, 9]) {
+          final raw = jsonEncode(prior(epoch: epoch));
+          await store.setMeta(localCaptureOriginMetaKey, raw);
+          expect(
+            await write(allowWriterAdvance: true),
+            CaptureOriginRecordResult.refused,
+            reason: 'epoch $epoch',
+          );
+          expect(await store.meta(localCaptureOriginMetaKey), raw);
+        }
+
+        // A different grant needs allowGrantAdvance; writer advance refuses.
+        final otherGrant = jsonEncode(prior()..['grant_id'] = 'old-grant');
+        await store.setMeta(localCaptureOriginMetaKey, otherGrant);
+        expect(
+          await write(allowWriterAdvance: true),
+          CaptureOriginRecordResult.refused,
+        );
+        expect(await store.meta(localCaptureOriginMetaKey), otherGrant);
+
+        // Missing, tombstoned, foreign and unsealed rows are refused.
+        for (final row in [
+          null,
+          {'revocation_revision': 4},
+          prior(db: null),
+          prior()..['owner_id'] = '11111111-1111-4111-8111-111111111111',
+          prior(db: 'other'),
+        ]) {
+          if (row == null) {
+            await store.db.delete(
+              'meta',
+              where: 'key=?',
+              whereArgs: [localCaptureOriginMetaKey],
+            );
+          } else {
+            await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+          }
+          expect(
+            await write(allowWriterAdvance: true),
+            CaptureOriginRecordResult.refused,
+          );
+        }
+      },
+    );
+
+    test(
       'a normal confirm without upload verification cannot record the origin',
       () async {
         final proof = await confirmed(uploadVerified: false);

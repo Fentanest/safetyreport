@@ -78,6 +78,7 @@ final class PostBindReapproval {
     required this.prefs,
     required this.auth,
     required this.storageDigest,
+    required this.needsOriginWriterAdvance,
     required _ReapprovalSql sql,
   }) : _sql = sql;
 
@@ -95,6 +96,10 @@ final class PostBindReapproval {
   final String queueOwner;
   final String? notificationScope;
   final int credentials;
+
+  /// The sealed origin records an intermediate writer for a newer grant. The
+  /// caller must advance it to the live writer before local access passes.
+  final bool needsOriginWriterAdvance;
   final _ReapprovalSql _sql;
 
   bool get isMaintenance => kind != PostBindReapprovalKind.kakaoDenial;
@@ -463,6 +468,30 @@ final class PostBindReapproval {
       final origin = LocalCaptureOrigin.tryParse(
         jsonDecode(sql.meta[_origin] ?? 'null'),
       );
+      // A phone that sealed the first D422 grant can later move to a newer
+      // grant and a newer writer. Its capture origin then records an
+      // intermediate writer that is neither the original D422 connection nor
+      // the live one. Accept only that exact monotonic chain.
+      final originAdvancedGrantPriorWriter =
+          maintenance &&
+          !originalWriter &&
+          origin != null &&
+          origin.isKnownGrant &&
+          origin.ownerId == login.owner &&
+          origin.dbIncarnation == database &&
+          origin.localDatasetId == local &&
+          origin.contributorFingerprint == fingerprint &&
+          origin.datasetKey == dataset &&
+          origin.consentGrantId == binding.grant &&
+          origin.consentGrantId != oldContext['consent_grant_id'] &&
+          origin.connectionId is String &&
+          reconfirmationUuid.hasMatch(origin.connectionId!) &&
+          origin.connectionId != oldContext['connection_id'] &&
+          origin.connectionId != binding.connection &&
+          origin.writerEpoch is int &&
+          oldContext['writer_epoch'] is int &&
+          origin.writerEpoch! > (oldContext['writer_epoch'] as int) &&
+          origin.writerEpoch! < binding.epoch;
       if (origin?.isKnownGrant != true ||
           origin?.ownerId != login.owner ||
           origin?.dbIncarnation != database ||
@@ -474,7 +503,8 @@ final class PostBindReapproval {
                   origin?.writerEpoch == binding.epoch) ||
               (!originalWriter &&
                   origin?.connectionId == oldContext['connection_id'] &&
-                  origin?.writerEpoch == oldContext['writer_epoch']))) {
+                  origin?.writerEpoch == oldContext['writer_epoch']) ||
+              originAdvancedGrantPriorWriter)) {
         return null;
       }
       final ctx = sql.context;
@@ -686,6 +716,7 @@ final class PostBindReapproval {
           }
           final valid =
               progress == null &&
+              !originAdvancedGrantPriorWriter &&
               proof?['reconfirmation_id'] == record.confirmationId &&
               proof?['reconfirmation_denial'] == rev &&
               proof?['upload_verified'] == true;
@@ -765,6 +796,7 @@ final class PostBindReapproval {
         prefs: prefs,
         auth: auth,
         storageDigest: session.storageDigest,
+        needsOriginWriterAdvance: originAdvancedGrantPriorWriter,
         sql: sql,
       );
     } on FormatException {

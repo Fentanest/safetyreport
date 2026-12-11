@@ -27,6 +27,7 @@ import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
@@ -47,6 +48,7 @@ import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/local_owner/direct_kakao_owner.dart';
 import 'package:safetyreport/services/official_session.dart';
 import 'package:safetyreport/services/server_error_message.dart';
+import 'package:safetyreport/services/standalone_api_service.dart';
 import 'package:safetyreport/services/standalone_auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -66,6 +68,9 @@ const _ledgerEpoch = '22222222-2222-4222-8222-222222222222';
 const _local = '8f0cb022-70e1-43c5-8425-121609431017';
 const _oldConnection = '2ae9cc75-a4eb-41f1-a7ec-cc5ed80d88c8';
 const _newConnection = '70000000-0000-4000-8000-000000000012';
+const _priorConnection = '70000000-0000-4000-8000-000000000021';
+const _secondConnection = '70000000-0000-4000-8000-000000000022';
+const _thirdConnection = '70000000-0000-4000-8000-000000000023';
 const _oldGrant = '8149eddd-04ae-49b3-8ab0-1be4b4738152';
 const _newGrant = 'c57e8446-9f2c-4c34-a311-9be4b4738222';
 const _change = '4fbe1e31-4043-4efd-ae9a-01ae6cbfca11';
@@ -146,6 +151,8 @@ final class _D422PolicyFixture {
   String? serverDataset = _dataset;
   String activeConnection = _oldConnection;
   int activeEpoch = 5;
+  String takeoverConnection = _newConnection;
+  int takeoverEpoch = 7;
   bool otherDeviceActive = true;
   String? minMobileVersion;
   int registrations = 0;
@@ -171,8 +178,8 @@ final class _D422PolicyFixture {
       registrations++;
       final body = jsonDecode(request.body) as Map;
       if (body['takeover'] == true) {
-        activeConnection = _newConnection;
-        activeEpoch = 7;
+        activeConnection = takeoverConnection;
+        activeEpoch = takeoverEpoch;
         otherDeviceActive = false;
       }
       return http.Response(
@@ -809,6 +816,160 @@ final class _D422PolicyFixture {
   }
 }
 
+/// Exact S20 Ultra shape: the origin records a prior writer for the updated
+/// grant, while the live context already uses a newer writer and the proof was
+/// published by that live writer.
+Map<String, Object?> _advancedOrigin(
+  String liveDatabase, {
+  Object? grant,
+  Object? connection,
+  Object? epoch,
+  Object? owner,
+  Object? dataset,
+  Object? local,
+  Object? fingerprint,
+}) => {
+  'grant_id': grant ?? _newGrant,
+  'owner_id': owner ?? _owner,
+  'dataset_key': dataset ?? _dataset,
+  'local_dataset_id': local ?? _local,
+  'db_incarnation': liveDatabase,
+  'revocation_revision': 0,
+  'recorded_at': _at,
+  'contributor_fingerprint': fingerprint ?? _fp,
+  'connection_id': connection ?? _priorConnection,
+  'writer_epoch': epoch ?? 6,
+};
+
+Future<String> _seedAdvancedOriginStuckState(
+  _D422PolicyFixture fx, {
+  Map<String, Object?>? origin,
+}) async {
+  fx
+    ..otherDeviceActive = false
+    ..activeConnection = _secondConnection
+    ..activeEpoch = 7;
+  await fx.store.db.update('context', {
+    'state': 'active',
+    'inactive_reason': null,
+    'consent_grant_id': _newGrant,
+    'connection_id': _secondConnection,
+    'writer_epoch': 7,
+    'policy_version': _newPolicy,
+    'consent_text_sha256': _newPolicyHash,
+  });
+  await fx.store.setMeta(
+    localCaptureOriginMetaKey,
+    jsonEncode(origin ?? _advancedOrigin(fx.dbUuid)),
+  );
+  await fx.storage.write(
+    key: CommunityGate.connectionStorageKey,
+    value: jsonEncode({
+      'v': 1,
+      'connection_id': _secondConnection,
+      'connection_secret': 'live-secret',
+      'dataset_key': _dataset,
+      'project_namespace': _namespace,
+      'writer_epoch': 7,
+    }),
+  );
+  await fx.storage.write(
+    key: 'community_consent_history_v1:$_fp',
+    value: jsonEncode({
+      'grant_id': _newGrant,
+      'last_g1': {'member': _member, 'dataset': _dataset},
+    }),
+  );
+  await fx.auth.load();
+
+  await fx.store.setMeta('access_denial_revision_v1', '10');
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
+  await prefs.setString(accessRevisionKey, '10');
+  final context = (await fx.store.context())!;
+  final proofContext = {...context, 'state': 'active', 'inactive_reason': null};
+  final binding = AccessBinding(
+    namespace: _namespace,
+    owner: _fp,
+    memberKey: sha256.convert(utf8.encode(jsonEncode(_member))).toString(),
+    dataset: _dataset,
+    local: _local,
+    database: fx.dbUuid,
+    login: _loginTag,
+    configuration: prefs.getInt('native_config_generation') ?? 0,
+    context: proofContext,
+  );
+  await prefs.setString(
+    processingIdentityKey,
+    jsonEncode({
+      'version': 1,
+      'access_revision': '10',
+      'namespace': binding.namespace,
+      'owner': binding.owner,
+      'queue_owner': binding.owner,
+      'identity': binding.identity,
+      'member_key': binding.memberKey,
+      'dataset': binding.dataset,
+      'local': binding.local,
+      'database': binding.database,
+      'login': binding.login,
+      'native_generation': binding.configuration,
+      'last_success_at': DateTime.now().millisecondsSinceEpoch,
+      'context': proofContext,
+      'upload_verified': true,
+      'reconfirmation_id': fx.record.confirmationId,
+      'reconfirmation_denial': '10',
+    }),
+  );
+
+  MainProcessTransferEvidence.record(
+    TransferIntakeOutcome(
+      const NotTransferred('decisive_present'),
+      evidence: TransferEvidence(
+        sharedFiles: const {'databases/community.db': TransferRead.present},
+        sharedPrefsKeys: TransferRead.absent,
+        nativeControlFamily: TransferRead.present,
+        ownerCreationRecord: TransferRead.present,
+        attestationSequence: TransferRead.absent,
+        nativeWorkState: TransferRead.absent,
+        ledger: TransferLedger.bound,
+        cRowMismatch: TransferRead.absent,
+        personalAccountChange: TransferRead.absent,
+        quarantine: TransferQuarantineState.none,
+        sharedDbIncarnation: TransferIncarnation(
+          TransferRead.present,
+          fx.dbUuid,
+          'read',
+        ),
+      ),
+    ),
+  );
+  OwnershipBroker.resetEngineForTest();
+  final controlNative = ControlV2TestNative()..boundDbUuid = fx.dbUuid;
+  OwnershipBroker.engine.controlTransport(invoke: controlNative.invoke);
+  StandaloneAuthService.passwordReaderOverride =
+      () async => 'fixture-password';
+  StandaloneApiService.httpClientFactoryForTest = () => MockClient(
+    (_) async => http.Response(
+      jsonEncode({
+        'totalCnt': 1,
+        'result': [
+          {'C_NO': 'fixture-report'},
+        ],
+      }),
+      200,
+    ),
+  );
+  addTearDown(() {
+    MainProcessTransferEvidence.resetForTest();
+    OwnershipBroker.resetEngineForTest();
+    StandaloneAuthService.passwordReaderOverride = null;
+    StandaloneApiService.httpClientFactoryForTest = null;
+  });
+
+  return CreationScopeRecord.canonicalizeOwnerDb(fx.personalPath);
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -887,6 +1048,279 @@ void main() {
             fx.requests.skip(afterTakeoverReq),
             contains('/functions/v1/community-account/status'),
           );
+        },
+      );
+
+      test(
+        '(a4) Issue 176: a second reconnect on the same advanced grant moves the origin to the live writer in one pass',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+          final first = await gate.prepareTakeoverTarget();
+          expect(first, isNotNull, reason: gate.notice);
+          expect(
+            await gate.requestTakeoverOutcome(expected: first!),
+            TakeoverOutcome.succeeded,
+            reason: gate.notice,
+          );
+          expect(gate.canEnter, isTrue);
+
+          var origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
+          expect(origin['connection_id'], _newConnection);
+          expect(origin['writer_epoch'], 7);
+
+          // Another phone takes over the same grant. This phone is superseded
+          // again, and reconnects while the grant stays at the updated value.
+          fx
+            ..otherDeviceActive = true
+            ..activeConnection = _secondConnection
+            ..activeEpoch = 9
+            ..takeoverConnection = _thirdConnection
+            ..takeoverEpoch = 11;
+          await fx.store.db.update('context', {
+            'state': 'inactive',
+            'inactive_reason': 'gate:writer_superseded',
+          });
+          await fx.store.setMeta(
+            'access_explicit_denial_v1',
+            'writer_superseded',
+          );
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.reload();
+          await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, true);
+
+          final reconnect = await readRetainedWriterReconnect(
+            fx.store,
+            fx.record,
+            auth: fx.auth,
+          );
+          expect(reconnect, isNotNull);
+          expect(reconnect!.grant, _newGrant);
+          expect(reconnect.originalGrant, _oldGrant);
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isFalse,
+          );
+
+          final second = fx.makeGate();
+          addTearDown(second.dispose);
+          await second.refreshNow();
+          expect(second.canEnter, isFalse);
+          final target = await second.prepareTakeoverTarget();
+          expect(target, isNotNull, reason: second.notice);
+          expect(
+            await second.requestTakeoverOutcome(expected: target!),
+            TakeoverOutcome.succeeded,
+            reason: second.notice,
+          );
+          expect(second.canEnter, isTrue);
+
+          origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
+          expect(origin['connection_id'], _thirdConnection);
+          expect(origin['writer_epoch'], 11);
+          expect(origin['revocation_revision'], 0);
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+          expect(await SharingWorkAdmission.read(fx.store), isNotNull);
+        },
+      );
+
+      test(
+        '(a5) Issue 176: an unchanged original grant keeps the original origin across a reconnect',
+        () async {
+          final fx = _D422PolicyFixture()
+            ..consentGrant = _oldGrant
+            ..consentPolicy = _oldPolicy
+            ..consentPolicyHash = _oldPolicyHash
+            ..requiredPolicy = _oldPolicy
+            ..requiredPolicyHash = _oldPolicyHash;
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: 'writer_superseded',
+            prefsSuperseded: true,
+          );
+          addTearDown(fx.tearDown);
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          await gate.refreshNow();
+          final target = await gate.prepareTakeoverTarget();
+          expect(target, isNotNull, reason: gate.notice);
+          expect(
+            await gate.requestTakeoverOutcome(expected: target!),
+            TakeoverOutcome.succeeded,
+            reason: gate.notice,
+          );
+
+          final origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _oldGrant);
+          expect(origin['connection_id'], _oldConnection);
+          expect(origin['writer_epoch'], 5);
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+        },
+      );
+
+      test(
+        '(d) Issue 176: the stuck advanced-origin state recovers through one live writer refresh',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final personal = await _seedAdvancedOriginStuckState(fx);
+          final reader = OwnerLegacyIntakeReader(
+            personalDbPath: personal,
+            authConfig: fx.config,
+            documentsDir: fx.dir.path,
+            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+          );
+          Future<PostBindReapproval?> read() => PostBindReapproval.read(
+            store: fx.store,
+            auth: fx.auth,
+            record: fx.record,
+            username: _user,
+            personal: personal,
+            reader: reader,
+          );
+
+          // The local no-HTTP door must stay closed for this state.
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isFalse,
+          );
+          final candidate = await read();
+          expect(candidate, isNotNull);
+          expect(candidate!.kind, PostBindReapprovalKind.maintenance);
+          expect(candidate.needsOriginWriterAdvance, isTrue);
+
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          final result = await gate.refreshPostBindReapprovedWriter(
+            candidate,
+            attemptId: 'issue-176-advanced-origin',
+            reader: reader,
+            currentView: () => true,
+          );
+          expect(result.outcome, ReconfirmationOutcome.saved);
+
+          final origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
+          expect(origin['connection_id'], _secondConnection);
+          expect(origin['writer_epoch'], 7);
+          expect(origin['revocation_revision'], 0);
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+          expect(await read(), isNull);
+        },
+      );
+
+      test(
+        '(e) Issue 176: a corrupted advanced-origin chain is rejected by the maintenance reader',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final personal = await _seedAdvancedOriginStuckState(fx);
+          final reader = OwnerLegacyIntakeReader(
+            personalDbPath: personal,
+            authConfig: fx.config,
+            documentsDir: fx.dir.path,
+            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+          );
+          Future<PostBindReapproval?> read() => PostBindReapproval.read(
+            store: fx.store,
+            auth: fx.auth,
+            record: fx.record,
+            username: _user,
+            personal: personal,
+            reader: reader,
+          );
+
+          expect(await read(), isNotNull);
+          final base = _advancedOrigin(fx.dbUuid);
+          final variants = <String, Map<String, Object?>>{
+            'original grant': _advancedOrigin(fx.dbUuid, grant: _oldGrant),
+            'origin grant differs': _advancedOrigin(
+              fx.dbUuid,
+              grant: 'other-grant',
+            ),
+            'epoch equals old': _advancedOrigin(fx.dbUuid, epoch: 5),
+            'epoch older than old': _advancedOrigin(fx.dbUuid, epoch: 4),
+            'epoch equals live': _advancedOrigin(fx.dbUuid, epoch: 7),
+            'epoch beyond live': _advancedOrigin(fx.dbUuid, epoch: 8),
+            'connection not a uuid': _advancedOrigin(
+              fx.dbUuid,
+              connection: 'prior',
+            ),
+            'connection is original': _advancedOrigin(
+              fx.dbUuid,
+              connection: _oldConnection,
+            ),
+            'connection is live': _advancedOrigin(
+              fx.dbUuid,
+              connection: _secondConnection,
+            ),
+            'foreign owner': _advancedOrigin(
+              fx.dbUuid,
+              owner: '11111111-1111-4111-8111-111111111111',
+            ),
+            'foreign database': {...base, 'db_incarnation': 'other'},
+            'foreign dataset': _advancedOrigin(fx.dbUuid, dataset: 'other'),
+            'foreign local': _advancedOrigin(fx.dbUuid, local: 'other'),
+            'foreign fingerprint': _advancedOrigin(
+              fx.dbUuid,
+              fingerprint: 'other',
+            ),
+          };
+          for (final entry in variants.entries) {
+            await fx.store.setMeta(
+              localCaptureOriginMetaKey,
+              jsonEncode(entry.value),
+            );
+            expect(
+              await read(),
+              isNull,
+              reason: '${entry.key}: ${jsonEncode(entry.value)}',
+            );
+          }
+          await fx.store.setMeta(
+            localCaptureOriginMetaKey,
+            jsonEncode(_advancedOrigin(fx.dbUuid)),
+          );
+          expect(await read(), isNotNull);
         },
       );
 

@@ -409,8 +409,25 @@ extension ReconfirmationGate on CommunityGate {
             );
             if (installed?['reconfirmation_id'] !=
                     candidate.record.confirmationId ||
-                installed?['queue_owner'] != candidate.queueOwner ||
-                !await hasReconfirmedAccess(
+                installed?['queue_owner'] != candidate.queueOwner) {
+              throw stale;
+            }
+            if (candidate.needsOriginWriterAdvance) {
+              final advanced = await recordLocalCaptureOrigin(
+                store: store,
+                confirmation: CaptureOriginConfirmation(
+                  binding: binding,
+                  attempt: candidate.attempt,
+                  owner: candidate.login.owner,
+                  current: publishingCurrent,
+                ),
+                grantId: candidate.binding.grant,
+                legacyOnly: true,
+                allowWriterAdvance: true,
+              );
+              if (advanced == CaptureOriginRecordResult.refused) throw stale;
+            }
+            if (!await hasReconfirmedAccess(
                   store,
                   candidate.record,
                   auth: _auth,
