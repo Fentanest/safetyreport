@@ -36,6 +36,7 @@ import '../community/gate/gate_state.dart' show datasetKeyForOfficialId;
 import '../community/rebuild/community_rebuild.dart';
 import '../models/report.dart';
 import 'app_prefs_keys.dart';
+import 'auto_rating_service.dart';
 import 'db_optimize.dart';
 import 'db_optimize_state.dart';
 import 'performance_trace.dart';
@@ -484,6 +485,8 @@ class SyncEngine {
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
+    bool runAutoRating = false,
+    bool isStandaloneDemo = false,
   }) => WorkLog.track(
     WorkCategory.sync,
     WorkStage.prepareRaw,
@@ -500,6 +503,8 @@ class SyncEngine {
       continueCollection: continueCollection,
       collectionSaved: collectionSaved,
       stopCollection: stopCollection,
+      runAutoRating: runAutoRating,
+      isStandaloneDemo: isStandaloneDemo,
     ),
     personalProducer: true,
     result: (r) => r.cancelled
@@ -529,6 +534,8 @@ class SyncEngine {
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
+    bool runAutoRating = false,
+    bool isStandaloneDemo = false,
   }) async {
     final startupBlock = sharingStartupBlock;
     if (startupBlock != null) {
@@ -589,6 +596,8 @@ class SyncEngine {
             continueCollection: continueCollection,
             collectionSaved: collectionSaved,
             stopCollection: stopCollection,
+            runAutoRating: runAutoRating,
+            isStandaloneDemo: isStandaloneDemo,
           ),
           sharing: sharing,
         ),
@@ -732,6 +741,8 @@ class SyncEngine {
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
+    bool runAutoRating = false,
+    bool isStandaloneDemo = false,
   }) async {
     if (localAccessAllowed != null && !await localAccessAllowed!()) {
       return const SyncRunResult(
@@ -845,6 +856,8 @@ class SyncEngine {
             continueCollection: continueCollection,
             collectionSaved: collectionSaved,
             stopCollection: stopCollection,
+            runAutoRating: runAutoRating,
+            isStandaloneDemo: isStandaloneDemo,
             errorStatuses: errorStatuses,
             failureKinds: failureKinds,
           ),
@@ -914,6 +927,8 @@ class SyncEngine {
     Future<bool> Function()? continueCollection,
     Future<void> Function(String sourceId, SavedDetail detail)? collectionSaved,
     bool Function()? stopCollection,
+    bool runAutoRating = false,
+    bool isStandaloneDemo = false,
     required Set<int> errorStatuses,
     required Set<SyncFailureKind> failureKinds,
   }) async {
@@ -1666,6 +1681,31 @@ class SyncEngine {
         await finishCollectionUpload(isRebuild: isRebuild);
       }
       await reportProgress();
+      // 자동 별점은 사용자가 직접 누른 동기화가 오류 없이 끝까지 읽었을 때만 실행한다.
+      // 백그라운드·다시 불러오기·중단·미완료 실행에서는 절대 제출하지 않는다.
+      if (runAutoRating &&
+          !backgroundWorker &&
+          !isRebuild &&
+          !_stopping &&
+          !rebuildDetailRetriesPaused &&
+          errors == 0 &&
+          listPageErrors == 0 &&
+          inventory.listComplete) {
+        try {
+          await AutoRatingService.runAfterSync(
+            isStandaloneDemo: isStandaloneDemo,
+            onLog: _log,
+            shouldStop: () => _stopping,
+          );
+        } catch (error) {
+          // 공식 연결 실패는 실행 중단 신호다. 자동 별점 로그로 덮지 않는다.
+          if (stopsOfficialIosRun(error)) rethrow;
+          _log(
+            '자동 별점을 실행하지 못했어요: '
+            '${officialFailureMessage(error, fallback: '알 수 없는 오류예요')}',
+          );
+        }
+      }
       _log(msg);
       _emit(
         SyncEvent(

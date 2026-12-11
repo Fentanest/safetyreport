@@ -874,6 +874,9 @@ class StandaloneApiService {
     );
     try {
       final res = await _getPublicWithRetry(uri);
+      if (res != null && res.statusCode == 429) {
+        throw const OfficialRateLimitedException(httpStatus: 429);
+      }
       if (res == null || res.statusCode != 200) {
         return (score: null, cause: '', confirmed: false, exists: false);
       }
@@ -895,6 +898,9 @@ class StandaloneApiService {
           '$_base/html/common/popup/comptSatisfaction.html?seq=$spp&pn=$normalizedPhone',
         );
         final popupRes = await _getPublicWithRetry(popupUri);
+        if (popupRes != null && popupRes.statusCode == 429) {
+          throw const OfficialRateLimitedException(httpStatus: 429);
+        }
         if (popupRes != null && popupRes.statusCode == 200) {
           cause = _extractCauseFromPopupHtml(popupRes.body);
         }
@@ -907,15 +913,22 @@ class StandaloneApiService {
       );
     } catch (error) {
       if (isOfficialIosFailure(error)) rethrow;
+      // 429 는 '확인하지 못함'으로 바꾸지 않고 호출부가 중단을 판별하게 올린다.
+      if (error is OfficialRateLimitedException) rethrow;
       return (score: null, cause: '', confirmed: false, exists: false);
     }
   }
 
   static Future<void> warmUpSatisfaction() async {
     try {
-      await _getPublicWithRetry(Uri.parse(_base));
+      final res = await _getPublicWithRetry(Uri.parse(_base));
+      if (res != null && res.statusCode == 429) {
+        throw const OfficialRateLimitedException(httpStatus: 429);
+      }
     } catch (error) {
       if (isOfficialIosFailure(error)) rethrow;
+      // 429 는 데우기 실패로 삼키지 않고 별점 제출을 멈추게 올린다.
+      if (error is OfficialRateLimitedException) rethrow;
     }
   }
 
@@ -950,6 +963,9 @@ class StandaloneApiService {
         'STSFDG_CAUSE': cause, // 공통 사유(선택) — 서버 star_rating_service 와 같은 필드
       },
     );
+    if (response.statusCode == 429) {
+      throw const OfficialRateLimitedException(httpStatus: 429);
+    }
     if (response.statusCode != 200) {
       throw Exception('별점을 제출하지 못했어요 (${response.statusCode})');
     }

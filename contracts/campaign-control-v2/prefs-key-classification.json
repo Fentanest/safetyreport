@@ -62,6 +62,15 @@
       ]
     },
     {
+      "key": "autoRatingConfigV1",
+      "match": "exact",
+      "class": "personal",
+      "reason": "자동 별점 규칙(개인 설정)",
+      "sites": [
+        "lib/services/app_prefs_keys.dart@worktree"
+      ]
+    },
+    {
       "key": "auto_enqueue_count",
       "match": "exact",
       "class": "personal",

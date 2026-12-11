@@ -34,6 +34,7 @@ import 'permission_screen.dart';
 
 import '../navigation/app_routes.dart';
 import '../widgets/auth_status_notice.dart';
+import '../widgets/auto_rating_settings_card.dart';
 import '../community/gate/community_gate.dart';
 import '../community/rebuild/standalone_rebuild_runner.dart';
 import '../widgets/community_account_card.dart';
@@ -1286,6 +1287,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ],
                 ),
               ),
+            ),
+            const SizedBox(height: 24),
+            const _SettingsSectionHeader(
+              key: ValueKey('settings-section-auto-rating'),
+              title: '자동 별점',
+            ),
+            AutoRatingSettingsCard(
+              isStandaloneDemo: provider.isStandaloneDemo,
+              onRefresh: () => context.read<ReportProvider>().refreshAll(),
             ),
             const SizedBox(height: 24),
             const _SettingsSectionHeader(
