@@ -1293,10 +1293,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               key: ValueKey('settings-section-auto-rating'),
               title: '자동 별점',
             ),
-            AutoRatingSettingsCard(
-              isStandaloneDemo: provider.isStandaloneDemo,
-              onRefresh: () => context.read<ReportProvider>().refreshAll(),
-            ),
+            const AutoRatingSettingsCard(),
             const SizedBox(height: 24),
             const _SettingsSectionHeader(
               key: ValueKey('settings-section-permissions'),

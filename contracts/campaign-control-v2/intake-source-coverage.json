@@ -1708,7 +1708,7 @@
       },
       "prefsClassification": {
         "file": "prefs-key-classification.json",
-        "sha256": "8c3cac58fa4c82f7b350c1d24ba29b745b63f1b131dd0ad7f8e4687d5f8cb66d",
+        "sha256": "4c1431053cb6469dc1f2fb7be4eeb4184469e1434439c93a15b2b1f91b023bb0",
         "scanner": "tool/prefs_key_inventory.py",
         "axes": "class (quarantine on transfer: shared → D248) and intakeTrace (D249/D250 trace axis) are independent",
         "decisionNeeded": [],

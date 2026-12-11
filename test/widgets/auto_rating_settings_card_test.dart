@@ -10,20 +10,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> _pumpCard(
   WidgetTester tester, {
-  bool isStandaloneDemo = false,
   Future<List<String>> Function()? loadManagers,
-  AutoRatingBatchRunner? runBatch,
-  Future<void> Function()? onRefresh,
 }) async {
   await tester.pumpWidget(
     MaterialApp(
       home: Scaffold(
         body: SingleChildScrollView(
           child: AutoRatingSettingsCard(
-            isStandaloneDemo: isStandaloneDemo,
             loadManagers: loadManagers ?? () async => const [],
-            runBatch: runBatch,
-            onRefresh: onRefresh,
           ),
         ),
       ),
@@ -69,12 +63,8 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('규칙 추가'), findsOneWidget);
-    expect(find.text('자동 별점 제출하기'), findsOneWidget);
-
-    final button = tester.widget<FilledButton>(
-      find.byKey(const ValueKey('auto-rating-submit')),
-    );
-    expect(button.onPressed, isNull, reason: '규칙이 없으면 눌러도 보낼 수 없다');
+    expect(find.text('자동 별점 제출하기'), findsNothing);
+    expect(find.byKey(const ValueKey('auto-rating-submit')), findsNothing);
   });
 
   testWidgets('스위치를 켜면 저장하고 켜짐 안내로 바뀐다', (tester) async {
@@ -92,7 +82,7 @@ void main() {
     );
   });
 
-  testWidgets('규칙을 추가하면 정해진 모양으로 보여 준다', (tester) async {
+  testWidgets('규칙을 추가하면 정해진 모양과 새 우선순위 안내를 보여 준다', (tester) async {
     await _pumpCard(tester);
 
     await tester.tap(find.byKey(const ValueKey('auto-rating-add-rule')));
@@ -106,7 +96,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('모두 · 과태료 → 5점'), findsOneWidget);
-    expect(find.text("담당자를 정한 규칙이 '모두' 규칙보다 먼저 적용돼요."), findsOneWidget);
+    expect(find.text('위에 있는 규칙이 먼저 적용돼요. 순서는 화살표로 바꿀 수 있어요.'), findsOneWidget);
     final saved = await AutoRatingConfig.load();
     expect(saved.rules, hasLength(1));
     expect(saved.rules.single.managerKey, '');
@@ -124,7 +114,6 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('같은 담당자와 처분 결과 규칙이 이미 있어요.'), findsOneWidget);
-    expect(await AutoRatingConfig.load(), isA<AutoRatingConfig>());
     expect((await AutoRatingConfig.load()).rules, hasLength(1));
   });
 
@@ -168,34 +157,56 @@ void main() {
     expect((await AutoRatingConfig.load()).rules.single.managerKey, '김담당');
   });
 
-  testWidgets('자동 별점 제출하기는 결과를 보여 주고 새로 고침을 부른다', (tester) async {
+  testWidgets('새 특정 담당자 규칙은 모두 규칙 위에 들어간다', (tester) async {
     _mockConfig(_oneRule);
-    var refreshed = 0;
-    var demos = <bool>[];
-    await _pumpCard(
-      tester,
-      runBatch: ({required bool isStandaloneDemo}) async {
-        demos.add(isStandaloneDemo);
-        return const AutoRatingRunSummary(sent: 2);
-      },
-      onRefresh: () async => refreshed++,
-    );
+    await _pumpCard(tester, loadManagers: () async => ['김담당']);
 
-    await tester.tap(find.byKey(const ValueKey('auto-rating-submit')));
+    await tester.tap(find.byKey(const ValueKey('auto-rating-add-rule')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('auto-rating-sheet-manager')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('김담당').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('auto-rating-sheet-save')));
     await tester.pumpAndSettle();
 
-    expect(demos, [false]);
-    expect(refreshed, 1);
-    expect(find.text('자동 별점: 2건 보냈어요.'), findsOneWidget);
+    final rules = (await AutoRatingConfig.load()).rules;
+    expect(rules.map((rule) => rule.managerKey), ['김담당', '']);
+    expect(find.text('김담당 · 과태료 → 5점'), findsOneWidget);
   });
 
-  testWidgets('데모 모드에서는 제출 버튼이 비활성이다', (tester) async {
-    _mockConfig(_oneRule);
-    await _pumpCard(tester, isStandaloneDemo: true);
-
-    final button = tester.widget<FilledButton>(
-      find.byKey(const ValueKey('auto-rating-submit')),
+  testWidgets('위·아래 화살표로 규칙 순서를 바꾸고 저장한다', (tester) async {
+    _mockConfig(
+      const AutoRatingConfig(
+        enabled: true,
+        rules: [
+          AutoRatingRule(
+            manager: '김담당',
+            disposition: AutoRatingDisposition.fine,
+            score: 4,
+          ),
+          AutoRatingRule(disposition: AutoRatingDisposition.fine, score: 5),
+        ],
+      ),
     );
-    expect(button.onPressed, isNull);
+    await _pumpCard(tester);
+
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const ValueKey('auto-rating-up-0')))
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.byKey(const ValueKey('auto-rating-down-0')));
+    await tester.pumpAndSettle();
+
+    final rules = (await AutoRatingConfig.load()).rules;
+    expect(rules.map((rule) => rule.managerKey), ['', '김담당']);
+    expect(
+      tester
+          .widget<IconButton>(find.byKey(const ValueKey('auto-rating-down-1')))
+          .onPressed,
+      isNull,
+    );
   });
 }

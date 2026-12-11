@@ -629,6 +629,7 @@ internal data class NativeRecoveryAudit(val encoded:String) {
             "44c60612cb10f04ffe2ab5ef6a627013447b6c90efe75c28a1488594372b9d03",
             "a99ffbeca96d79c4646faba87b6ac5990ce672daef2defd4a5ce2ab01b7067e1",
             "6a4af4b4e7f1befafbce4f4bef7b7a4342e130f8bb709e57e6042d7e3ab1e37e", // 2.7.18–2.7.19 shipped catalog (only documentSha256 differs)
+            "88e173d0d49c18a361b30354d63a28fd4b5d880f7ead4e2b5fffe45c1ffad3c6", // 2.7.20–2.7.24 shipped catalog (only prefsClassification.sha256 differs)
         )
         fun fromStatuses(values:Map<String,NativeHistoryRead>):NativeRecoveryAudit {
             val coverage=controlV2SourceEvidenceRules.getJSONObject("coverage")

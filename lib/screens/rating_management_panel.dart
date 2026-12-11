@@ -5,6 +5,8 @@ import 'package:provider/provider.dart';
 
 import '../models/report.dart';
 import '../providers/report_provider.dart';
+import '../services/auto_rating_service.dart';
+import '../services/official_ios_failure.dart';
 import '../theme/sr_colors.dart';
 import '../widgets/report_detail_sheet.dart';
 import '../widgets/report_list_card.dart';
@@ -13,7 +15,9 @@ import '../widgets/selection_action_bar.dart';
 import '../widgets/selection_back_scope.dart';
 import '../widgets/sr_app_bar_actions.dart';
 import '../widgets/sr_empty_state.dart';
+import '../widgets/sr_snack_bar.dart';
 import '../theme/sr_tokens.dart';
+import 'settings_screen.dart';
 
 /// 별점 탭의 상세 검색(별점 상태 조건은 빼고 연다). 신고관리 앱바의 검색/필터 아이콘이 부른다(SQ-U16).
 void openRatingFilterSheet(BuildContext context) {
@@ -51,6 +55,7 @@ class RatingManagementPanel extends StatefulWidget {
 
 class _RatingManagementPanelState extends State<RatingManagementPanel> {
   final Set<String> _selected = <String>{};
+  List<Report> _pageSelected = const [];
 
   bool get _selectionMode => _selected.isNotEmpty;
 
@@ -82,6 +87,85 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
     );
   }
 
+  Future<void> _applyAutoRules(
+    ReportProvider provider,
+    ReportFilter effectiveFilter,
+  ) async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final plan = await AutoRatingService.planBatch(
+        isStandaloneDemo: provider.isStandaloneDemo,
+        selectedReports: _pageSelected.isEmpty ? null : _pageSelected,
+        filter: effectiveFilter,
+        excludeWithdraw: provider.excludeWithdraw,
+        useRepresentativeRecords: provider.useRepresentativeRecords,
+      );
+      if (!mounted) return;
+      if (plan.isEmpty) {
+        final goSettings = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('규칙대로 별점 주기'),
+            content: const Text('규칙에 맞는 신고가 없어요.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext, false),
+                child: const Text('닫기'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(dialogContext, true),
+                child: const Text('규칙 설정'),
+              ),
+            ],
+          ),
+        );
+        if (goSettings == true && mounted) {
+          await Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => const SettingsScreen()),
+          );
+        }
+        return;
+      }
+
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('규칙대로 별점 주기'),
+          content: Text('규칙대로 별점을 보낼까요?\n${plan.summaryText}'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: const Text('취소'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: const Text('보내기'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+
+      final summary = await AutoRatingService.executePlan(
+        plan,
+        isStandaloneDemo: provider.isStandaloneDemo,
+      );
+      if (!mounted) return;
+      await provider.refreshAll();
+      if (mounted && messenger != null) {
+        showSrSnackOn(messenger, summary.message);
+      }
+    } catch (error) {
+      if (!mounted) return;
+      final message = officialFailureMessage(
+        error,
+        fallback: '자동 별점을 실행하는 중에 문제가 생겼어요',
+      );
+      if (messenger != null) showSrSnackOn(messenger, message);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // 두 모드 모두 페이지 목록(LocalPagedReportList)을 쓴다. 조건·모드만 구독한다(SQ-P07).
@@ -93,10 +177,25 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
       return Column(
         children: [
           _RatingFilterChips(filter: provider.filter),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                key: const ValueKey('rating-apply-auto-rules'),
+                icon: const Icon(Icons.auto_awesome),
+                label: const Text('규칙대로 별점 주기'),
+                onPressed: () => _applyAutoRules(provider, effectiveFilter),
+              ),
+            ),
+          ),
           Expanded(
             child: LocalPagedReportList(
               scope: 'rating',
               filter: effectiveFilter,
+              onSelectionChanged: (reports) {
+                if (mounted) setState(() => _pageSelected = reports);
+              },
             ),
           ),
         ],

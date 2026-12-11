@@ -38,6 +38,9 @@ class LocalPagedReportList extends StatefulWidget {
 
   /// 조회가 끝날 때마다 전체 건수를 알린다(오류면 null). 앱바 건수 배지가 쓴다(SQ-U01).
   final ValueChanged<PagedReportTotal?>? onTotalChanged;
+
+  /// 길게 눌러 선택한 신고 목록이 바뀔 때마다 알린다.
+  final ValueChanged<List<Report>>? onSelectionChanged;
   const LocalPagedReportList({
     super.key,
     this.category = 'all',
@@ -52,6 +55,7 @@ class LocalPagedReportList extends StatefulWidget {
     this.onRemove,
     this.itemBuilder,
     this.onTotalChanged,
+    this.onSelectionChanged,
   });
   @override
   State<LocalPagedReportList> createState() => _LocalPagedReportListState();
@@ -109,6 +113,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
   String? _error;
   bool _candidateCount = false;
   final _selected = <String>{};
+  String _lastSelectionKey = '';
   int _generation = 0;
   // Per visible list: current/previous/next. Normal pages hold at most 600 reports;
   // duplicate pages retain complete groups.
@@ -387,7 +392,23 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
   Widget build(BuildContext context) {
     super.build(context);
     _watchDataset(context);
+    _scheduleSelectionChanged();
     return _buildList(context);
+  }
+
+  void _scheduleSelectionChanged() {
+    final callback = widget.onSelectionChanged;
+    if (callback == null) return;
+    final selected = _reports
+        .where((report) => _selected.contains(report.reportNumber))
+        .toList(growable: false);
+    final key = selected.map((report) => report.reportNumber).join('\u0000');
+    if (key == _lastSelectionKey) return;
+    _lastSelectionKey = key;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      callback(selected);
+    });
   }
 
   Widget _buildList(BuildContext context) => SelectionBackScope(

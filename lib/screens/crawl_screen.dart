@@ -1,6 +1,8 @@
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+
 import '../providers/report_provider.dart';
 import '../services/auto_rating_service.dart';
 import '../services/local_db_service.dart';
@@ -18,7 +20,7 @@ import '../theme/sr_tokens.dart';
 import '../widgets/sr_snack_bar.dart';
 
 class CrawlScreen extends StatefulWidget {
-  const CrawlScreen({super.key, this.startSync});
+  const CrawlScreen({super.key, this.startSync, this.startSyncWithAutoRating});
 
   @visibleForTesting
   final Future<SyncRunResult> Function({
@@ -27,6 +29,17 @@ class CrawlScreen extends StatefulWidget {
     bool readAllFinished,
   })?
   startSync;
+
+  /// 직접 동기화가 자동 별점 실행을 요청하는지 시험에서 직접 확인한다.
+  @visibleForTesting
+  final Future<SyncRunResult> Function({
+    required bool fullSync,
+    required LocalCaptureJudge sharing,
+    bool readAllFinished,
+    bool runAutoRating,
+    bool isStandaloneDemo,
+  })?
+  startSyncWithAutoRating;
 
   @override
   State<CrawlScreen> createState() => CrawlScreenState();
@@ -251,7 +264,15 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
           ? context.read<ReportProvider>().isStandaloneDemo
           : false;
       // 사용자가 직접 누른 동기화만 자동 별점을 실행한다(백그라운드·알림 동기화 제외).
-      final result = widget.startSync != null
+      final result = widget.startSyncWithAutoRating != null
+          ? await widget.startSyncWithAutoRating!(
+              fullSync: fullSync,
+              sharing: judge,
+              readAllFinished: readAllFinished,
+              runAutoRating: true,
+              isStandaloneDemo: isDemo,
+            )
+          : widget.startSync != null
           ? await widget.startSync!(
               fullSync: fullSync,
               sharing: judge,
@@ -349,8 +370,6 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
                   SizedBox(height: 16),
                 ],
                 _syncButtons(),
-                const SizedBox(height: 8),
-                _autoRatingSubmitButton(isDemo),
               ],
             ),
           ),
@@ -393,44 +412,6 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
         );
       },
     );
-  }
-
-  Widget _autoRatingSubmitButton(bool isDemo) {
-    return ValueListenableBuilder<bool>(
-      valueListenable: AutoRatingService.isRunning,
-      builder: (context, running, _) => SizedBox(
-        width: double.infinity,
-        child: OutlinedButton.icon(
-          key: const Key('crawl-auto-rating-submit'),
-          icon: const Icon(Icons.star_outline),
-          label: const Text('자동 별점 제출하기'),
-          onPressed: _isRunning || running || isDemo ? null : _submitAutoRating,
-        ),
-      ),
-    );
-  }
-
-  Future<void> _submitAutoRating() async {
-    final messenger = ScaffoldMessenger.maybeOf(context);
-    final summary = await AutoRatingService.runManualBatch(
-      isStandaloneDemo: context.read<ReportProvider>().isStandaloneDemo,
-      onLog: (message) {
-        if (!mounted) return;
-        setState(() {
-          _logLines.add(message);
-          if (_logLines.length > 300) {
-            _logLines.removeRange(0, _logLines.length - 300);
-          }
-        });
-      },
-    );
-    if (!mounted || summary == null) return;
-    if (summary.didRun) {
-      await context.read<ReportProvider>().refreshAll();
-    }
-    if (mounted && messenger != null) {
-      showSrSnackOn(messenger, summary.message);
-    }
   }
 
   /// 상단 제어 영역 + 로그 창. 상단은 내용 높이만 차지하되 [topMaxFraction] 을 넘으면 스크롤되고,
