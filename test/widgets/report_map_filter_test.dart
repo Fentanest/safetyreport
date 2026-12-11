@@ -11,6 +11,7 @@ import 'package:safetyreport/models/search_filter_layout.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/report_map_screen.dart';
 import 'package:safetyreport/services/local_db_service.dart';
+import 'package:safetyreport/services/performance_trace.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:safetyreport/widgets/community_upload_panel.dart';
 import 'package:safetyreport/widgets/search_filter_sheet.dart';
@@ -129,6 +130,8 @@ void main() {
         '처리기관': '서울특별시',
         '위반장소': '서울 강남구',
         '담당자': '김',
+        // 표시문구 검색(인용부호 포함) 회귀용.
+        '신고내용': "현장'확인",
         '위도': 37.5,
         '경도': 127.0,
         'category': 'traffic',
@@ -282,6 +285,67 @@ void main() {
     // 좌표 기준으로 되돌아가면 주소 기준 캐시와 섞이지 않는다.
     final backToCoords = await LocalDbService.computeReportMapMissingGroups();
     expect(backToCoords['meta']['report_count'], 2);
+  });
+
+  test('누락 묶음도 id 필터가 coords·address 두 기준에서 모호하지 않다', () async {
+    await seed();
+
+    for (final basis in ['coords', 'address']) {
+      final byId = await LocalDbService.computeReportMapMissingGroups(
+        pinBasis: basis,
+        filter: const ReportFilter(id: 'e'),
+      );
+      expect(byId['meta']['report_count'], 1, reason: basis);
+      expect(byId['meta']['group_count'], 1, reason: basis);
+    }
+
+    final none = await LocalDbService.computeReportMapMissingGroups(
+      filter: const ReportFilter(id: '없는ID'),
+    );
+    expect(none['meta']['report_count'], 0);
+
+    final all = await LocalDbService.computeReportMapMissingGroups();
+    expect(all['meta']['report_count'], 2);
+  });
+
+  test('표시문구 검색이 취소로 롤백돼도 같은 필터 재조회가 정상 결과를 낸다', () async {
+    await seed();
+    const filter = ReportFilter(reportContent: "현장'확인");
+
+    // 같은 데이터에서 성공 조회의 취소 확인 횟수를 재어, 마지막 확인에서 취소한다.
+    // 그 시점에는 표시문구 검색 TEMP 표와 effective 표가 이미 만들어진 뒤다.
+    var probe = 0;
+    final succeeded = await LocalDbService.computeReportMapStats(
+      filter: filter,
+      isCancelled: () {
+        probe++;
+        return false;
+      },
+    );
+    expect(succeeded['meta']['total_reports'], 1);
+    expect(probe, greaterThan(0));
+
+    await LocalDbService.closeDb();
+    await deleteDatabase(await LocalDbService.getDbPath());
+    await seed();
+
+    var calls = 0;
+    await expectLater(
+      LocalDbService.computeReportMapStats(
+        filter: filter,
+        isCancelled: () {
+          calls++;
+          return calls >= probe;
+        },
+      ),
+      throwsA(isA<QueryCancelled>()),
+    );
+    expect(calls, probe);
+
+    // 롤백으로 TEMP 표가 사라졌으므로 같은 필터는 표를 다시 만들어야 한다.
+    final retried = await LocalDbService.computeReportMapStats(filter: filter);
+    expect(retried['meta']['total_reports'], 1);
+    expect(pointTotal(retried), 1);
   });
 
   testWidgets('지도 필터 버튼은 상세검색 시트를 열고 적용·해제·초기화가 지도에 반영된다', (tester) async {

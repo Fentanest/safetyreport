@@ -4991,6 +4991,10 @@ class LocalDbService {
     } catch (_) {
       // 되돌려진 트랜잭션은 temp 표 내용도 되돌린다. 다음 조회가 다시 만들게 한다.
       _mapEffectiveKeys.remove(_mapEffectiveTable);
+      // 필터 준비가 만든 temp 표(표시문구 검색·기관 lookup)도 함께 되돌아가므로
+      // 완료 표시를 버려야 다음 같은 필터가 빈/없는 표를 재사용하지 않는다.
+      _displaySearchLookupKey = null;
+      _agencyLookupKey = null;
       rethrow;
     }
   });
@@ -5106,8 +5110,9 @@ class LocalDbService {
       }
       // 핀 기준이 address 면 같은 주소에 유효 좌표가 있는 신고는
       // effective 좌표가 생겨 목록에서 빠진다(지도 표와 같은 계산, ID 로 조인).
+      // 조인 쪽 ID 는 다른 별칭으로 내보내 ReportFilter(id:) 가 모호해지지 않게 한다.
       var source =
-          '$effectiveReportsView r JOIN temp.sr_missing_addresses m ON m.ID=r.ID WHERE ${q.where}';
+          '$effectiveReportsView r JOIN (SELECT ID AS missing_id, address_key FROM temp.sr_missing_addresses) m ON m.missing_id=r.ID WHERE ${q.where}';
       var groupKey = 'm.address_key';
       try {
         if (basis == 'address') {
@@ -5122,10 +5127,10 @@ class LocalDbService {
           );
           // 묶음 기준도 지도와 같은 주소키(e.addr_key, strip 만)로 한다. coords 목록의 기존 키
           // (sr_missing_addresses, 내부 공백 합침)와 다르다(Sol 2차 중간3).
-          // e 는 ID·addr_key 만 노출해 필터 조건(신고 열)이 r 로만 풀리게 한다.
+          // e 는 ID·addr_key 만 노출하되 ID 는 eff_id 로 내보내 필터 열(r.ID)과 겹치지 않게 한다.
           source =
-              '$effectiveReportsView r JOIN (SELECT ID, addr_key FROM temp.$_mapEffectiveMissingTable '
-              "WHERE lat IS NULL AND addr_key != '') e ON e.ID=r.ID "
+              '$effectiveReportsView r JOIN (SELECT ID AS eff_id, addr_key FROM temp.$_mapEffectiveMissingTable '
+              "WHERE lat IS NULL AND addr_key != '') e ON e.eff_id=r.ID "
               'WHERE ${q.where}';
           groupKey = 'e.addr_key';
         }
@@ -5171,6 +5176,10 @@ class LocalDbService {
         };
       } catch (_) {
         _mapEffectiveKeys.remove(_mapEffectiveMissingTable);
+        // 필터 준비·누락 lookup 이 만든 temp 표도 롤백되므로 완료 표시를 모두 버린다.
+        _displaySearchLookupKey = null;
+        _agencyLookupKey = null;
+        _missingLookupKey = null;
         rethrow;
       }
     }, exclusive: false);
