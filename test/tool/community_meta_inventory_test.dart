@@ -9,6 +9,8 @@ import 'package:analyzer/dart/analysis/utilities.dart';
 import 'package:analyzer/dart/ast/ast.dart';
 import 'package:analyzer/dart/ast/visitor.dart';
 import 'package:analyzer/dart/element/element.dart';
+import 'package:analyzer/file_system/overlay_file_system.dart';
+import 'package:analyzer/file_system/physical_file_system.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:safetyreport/community/campaign/control/control_recovery_types.dart';
@@ -85,6 +87,22 @@ Expression? _returned(FunctionBody body) {
 // these files loses no checks.
 class _PotentialWrite extends RecursiveAstVisitor<void> {
   bool found = false;
+  bool _hasLocalDbShadow = false;
+  bool _hasLocalDbStaticSetMeta = false;
+
+  bool get mayWrite => found || (_hasLocalDbShadow && _hasLocalDbStaticSetMeta);
+
+  @override
+  void visitVariableDeclaration(VariableDeclaration node) {
+    if (node.name.lexeme == 'LocalDbService') _hasLocalDbShadow = true;
+    super.visitVariableDeclaration(node);
+  }
+
+  @override
+  void visitSimpleFormalParameter(SimpleFormalParameter node) {
+    if (node.name?.lexeme == 'LocalDbService') _hasLocalDbShadow = true;
+    super.visitSimpleFormalParameter(node);
+  }
 
   @override
   void visitMethodInvocation(MethodInvocation node) {
@@ -92,8 +110,14 @@ class _PotentialWrite extends RecursiveAstVisitor<void> {
     final method = node.methodName.name;
     final args = node.argumentList.arguments;
     final first = args.firstOrNull;
-    if (method == 'setMeta' ||
-        (const {'rawInsert', 'rawUpdate', 'execute'}.contains(method) &&
+    if (method == 'setMeta') {
+      final target = node.target;
+      if (target is SimpleIdentifier && target.name == 'LocalDbService') {
+        _hasLocalDbStaticSetMeta = true;
+      } else {
+        found = true;
+      }
+    } else if ((const {'rawInsert', 'rawUpdate', 'execute'}.contains(method) &&
             first is StringLiteral &&
             _rawWrite.hasMatch(first.stringValue ?? first.toSource())) ||
         ((method == 'insert' || method == 'update') &&
@@ -109,7 +133,7 @@ bool _mayWriteMeta(String content) {
   final unit = parseString(content: content, throwIfDiagnostics: false).unit;
   final potential = _PotentialWrite();
   unit.accept(potential);
-  return potential.found;
+  return potential.mayWrite;
 }
 
 class _KeySource {
@@ -347,30 +371,53 @@ Future<void> run(
 ''';
 
 late final String _root;
-late final Directory _negativeControlDir;
+late final String _negativeControlPath;
 late final AnalysisContextCollection _analysis;
 final _libraryCache = <LibraryElement, Future<ResolvedLibraryResult?>>{};
+final _unitCache = <String, ResolvedUnitResult>{};
+
+Future<ResolvedUnitResult?> _resolveUnit(
+  AnalysisSession session,
+  String path,
+) async {
+  final cached = _unitCache[path];
+  if (cached != null) return cached;
+  final lib = await session.getResolvedLibrary(path);
+  if (lib is ResolvedLibraryResult) {
+    _libraryCache.putIfAbsent(lib.element, () => Future.value(lib));
+    for (final unit in lib.units) {
+      _unitCache[unit.path] = unit;
+    }
+    return _unitCache[path] ?? lib.unitWithPath(path);
+  }
+  final unit = await session.getResolvedUnit(path);
+  if (unit is ResolvedUnitResult) {
+    _unitCache[path] = unit;
+    return unit;
+  }
+  return null;
+}
 
 void main() {
   setUpAll(() {
     _root = Directory.current.absolute.path;
-    _negativeControlDir =
-        Directory('$_root/.dart_tool/meta_inventory_negative_control')
-          ..createSync(recursive: true);
-    File(
-      '${_negativeControlDir.path}/negative_control.dart',
-    ).writeAsStringSync(_negativeControlSource);
+    _negativeControlPath =
+        '$_root/lib/__meta_inventory_negative_control_virtual.dart';
+    final overlay = OverlayResourceProvider(PhysicalResourceProvider.INSTANCE);
+    overlay.setOverlay(
+      _negativeControlPath,
+      content: _negativeControlSource,
+      modificationStamp: 0,
+    );
     _analysis = AnalysisContextCollection(
-      includedPaths: ['$_root/lib', _negativeControlDir.path],
+      includedPaths: ['$_root/lib'],
+      resourceProvider: overlay,
       sdkPath: _dartSdkPath(_root),
     );
   });
 
   tearDownAll(() async {
     await _analysis.dispose();
-    if (_negativeControlDir.existsSync()) {
-      _negativeControlDir.deleteSync(recursive: true);
-    }
   });
 
   test('community meta writers belong to the legacy intake inventory', () async {
@@ -417,11 +464,10 @@ void main() {
       if (!_mayWriteMeta(source)) continue;
       resolved++;
       final session = _analysis.contextFor(file.path).currentSession;
-      final result = await session.getResolvedUnit(file.path);
-      expect(result, isA<ResolvedUnitResult>(), reason: file.path);
-      final unit = result as ResolvedUnitResult;
+      final unit = await _resolveUnit(session, file.path);
+      expect(unit, isA<ResolvedUnitResult>(), reason: file.path);
       final writes = _MetaWrites();
-      unit.unit.accept(writes);
+      unit!.unit.accept(writes);
       final keySource = _KeySource(session, _libraryCache);
       for (final (call, expression) in writes.sites) {
         checked++;
@@ -483,13 +529,12 @@ void main() {
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('negative control: every unclassified writer form is detected', () async {
-    final path = '${_negativeControlDir.path}/negative_control.dart';
+    final path = _negativeControlPath;
     final session = _analysis.contextFor(path).currentSession;
-    final result = await session.getResolvedUnit(path);
-    expect(result, isA<ResolvedUnitResult>(), reason: path);
-    final unit = result as ResolvedUnitResult;
+    final unit = await _resolveUnit(session, path);
+    expect(unit, isA<ResolvedUnitResult>(), reason: path);
     final writes = _MetaWrites();
-    unit.unit.accept(writes);
+    unit!.unit.accept(writes);
 
     // 3x CommunityStore.setMeta (direct, alias receiver, indirect constant),
     // insert('meta', ...) and rawInsert('INSERT INTO meta ...').
@@ -521,5 +566,17 @@ void main() {
       expect(_wouldFail(key), isTrue, reason: '$key');
     }
     expect(keys, isNot(contains('unclassified_localdb')));
+    expect(
+      _mayWriteMeta(
+        "Future<void> f() async { await LocalDbService.setMeta('k', 'v'); }",
+      ),
+      isFalse,
+    );
+    expect(
+      _mayWriteMeta(
+        "Future<void> f(CommunityStore s) async { final LocalDbService = s; await LocalDbService.setMeta('k', 'v'); }",
+      ),
+      isTrue,
+    );
   }, timeout: const Timeout(Duration(minutes: 2)));
 }
