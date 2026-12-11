@@ -32,15 +32,22 @@ final class ReconfirmationStatus {
     this.serverTime,
     this.receivedAt,
     this._clock,
+    this._now,
     this.accountStatus,
   );
 
   final String origin, connection, digest;
   final DateTime serverTime, receivedAt;
   final Stopwatch _clock;
+
+  /// Test seam only. Production readers pass `null` and the age stays on the
+  /// monotonic [Stopwatch]: a wall clock that steps backwards (or forwards)
+  /// must never extend or cut the lifetime of evidence that was not re-read.
+  final DateTime Function()? _now;
   final CommunityAccountStatus accountStatus;
 
-  Duration get age => _clock.elapsed;
+  Duration get age =>
+      _now == null ? _clock.elapsed : _now().toUtc().difference(receivedAt);
 }
 
 bool reconfirmationEvidenceIsFresh({
@@ -59,7 +66,7 @@ final class ReconfirmationStatusReader {
     Duration timeout = const Duration(seconds: 30),
     void Function(Future<http.Response>)? onActualRequest,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now,
+  }) : _now = now,
        _client = CommunityAccountClient(
          supabaseUrl: origin,
          publishableKey: publicKey,
@@ -69,7 +76,7 @@ final class ReconfirmationStatusReader {
          statusReads: null,
        );
 
-  final DateTime Function() _now;
+  final DateTime Function()? _now;
   final CommunityAccountClient _client;
 
   Future<ReconfirmationStatus> read({
@@ -102,7 +109,7 @@ final class ReconfirmationStatusReader {
       followRedirects: false,
       current: current,
     );
-    final receivedAt = _now().toUtc();
+    final receivedAt = (_now ?? DateTime.now)().toUtc();
     Never reject(ReconfirmationStatusFailure reason) =>
         throw ReconfirmationStatusRejected(reason);
     const unavailable = ReconfirmationStatusFailure.unavailable;
@@ -259,6 +266,7 @@ final class ReconfirmationStatusReader {
       parsed,
       receivedAt,
       clock,
+      _now,
       CommunityAccountStatus.parse(raw),
     );
   }

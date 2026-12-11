@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -26,6 +27,21 @@ import '../notify/user_action_notifier.dart';
 import '../installation_identity_port.dart';
 import 'reconfirmation_record.dart';
 
+/// The 60-second freshness decision of [ReconfirmationExecution.fresh], kept
+/// as a free function so the injected-clock boundary is testable without a
+/// live execution. Production callers pass `DateTime.now` and the status age
+/// stays on the reader's monotonic `Stopwatch`.
+@visibleForTesting
+bool reconfirmationExecutionIsFresh({
+  required ReconfirmationAuthProof? proof,
+  required DateTime Function() now,
+}) => proof != null &&
+    reconfirmationEvidenceIsFresh(
+      age: proof.status.age,
+      expiresAt: proof.expiresAt,
+      now: now(),
+    );
+
 /// Authority to recheck one confirmed attempt. Neither the row nor the
 /// result of a network call independently grants a native or upload permit.
 final class ReconfirmationExecution {
@@ -38,7 +54,8 @@ final class ReconfirmationExecution {
     required this.reader,
     required this.transfer,
     required this.scopeRoot,
-  });
+    DateTime Function()? now,
+  }) : _now = now;
 
   static final _zone = Object();
   static ReconfirmationExecution? get current =>
@@ -49,17 +66,19 @@ final class ReconfirmationExecution {
   final OwnerLegacyIntakeReader reader;
   final LegacyTransferEvidenceSource transfer;
   final String? scopeRoot;
+
+  /// Test seam only. `null` keeps production freshness on the status reader's
+  /// monotonic clock. A test that injects a clock controls both the 60-second
+  /// evidence age and the server `server_time` comparison.
+  final DateTime Function()? _now;
+
+  @visibleForTesting
+  set proofForTest(ReconfirmationAuthProof? proof) => _proof = proof;
+
   ReconfirmationAuthProof? _proof;
 
-  bool get fresh {
-    final proof = _proof;
-    return proof != null &&
-        reconfirmationEvidenceIsFresh(
-          age: proof.status.age,
-          expiresAt: proof.expiresAt,
-          now: DateTime.now(),
-        );
-  }
+  bool get fresh =>
+      reconfirmationExecutionIsFresh(proof: _proof, now: _now ?? DateTime.now);
 
   /// Read the real original slot and key before a restart can reuse it.
   static Future<ReconfirmationExecution> open({
@@ -68,6 +87,7 @@ final class ReconfirmationExecution {
     String? scopeRoot,
     OwnerLegacyIntakeReader reader = const OwnerLegacyIntakeReader(),
     LegacyTransferEvidenceSource transfer = const MainProcessTransferEvidence(),
+    DateTime Function()? now,
   }) async {
     final path = await CreationScopeRecord.canonicalizeOwnerDb(shared);
     final personal = await CreationScopeRecord.canonicalizeOwnerDb(
@@ -88,6 +108,7 @@ final class ReconfirmationExecution {
       reader: reader,
       transfer: transfer,
       scopeRoot: scopeRoot,
+      now: now,
     );
   }
 
@@ -264,6 +285,7 @@ final class ReconfirmationExecution {
       existingApproval: this,
       binding: snapshot.sql.binding,
       current: isCurrent,
+      now: _now,
     );
     final stored = record.fields['server'] as Map;
     if (stored['origin'] !=
