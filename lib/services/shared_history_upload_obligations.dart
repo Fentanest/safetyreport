@@ -9,6 +9,7 @@ import '../community/attestation/session_contract.dart';
 import '../community/auth/auth_commit_fence.dart';
 import '../community/auth/shared_scope_assessment.dart'
     show isPreparationSupersededByCompletedOfficialScope;
+import '../community/campaign/control/legacy_producer_inventory.dart';
 import '../community/capture/capture_retry_store.dart';
 import '../community/capture/raw_ingest.dart' show rawEventContentProjection;
 import '../community/client_notice.dart';
@@ -44,6 +45,11 @@ typedef SharedHistoryRestartEvidence = ({
   SharedUploadObligations obligations,
   bool unlinkNoticePending,
 });
+
+/// OWNER가 복사한 개인 읽기 전용 `community.db` 스냅샷을 community fence 없이 연다.
+/// 원본 공유 DB의 `DatabaseStorage._requireCommunityOpenAllowed` 검사는 그대로 유지된다.
+Future<Database> openSharedHistorySnapshotReadOnly(String snapshotPath) =>
+    openReadOnlyDatabase(snapshotPath, singleInstance: false);
 
 Future<SharedUploadObligations> readSharedUploadObligations(
   String? snapshotPath,
@@ -88,10 +94,7 @@ Future<SharedHistoryRestartEvidence> readSharedHistoryRestartEvidence(
     if (snapshotPath == null) {
       sqlResult = SharedUploadObligations.idle;
     } else {
-      final db = await openReadOnlyDatabase(
-        snapshotPath,
-        singleInstance: false,
-      );
+      final db = await openSharedHistorySnapshotReadOnly(snapshotPath);
       try {
         sqlResult = await db.transaction(
           (tx) => _Snapshot(tx, secureSlots).read(),
@@ -190,6 +193,24 @@ final _connectionId = RegExp(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$');
 final _resendVersion = RegExp(
   r'^\d{4}-\d{2}-\d{2}\.\d+\|mobile-parser-\d+(?:\|v3:[0-9a-f]{64})?$',
 );
+final _catchupPassId = RegExp(r'^[0-9a-f]{32}#[1-9][0-9]*$');
+final _catchupMarkerRevision = RegExp(r'^rr[1-9][0-9]*$');
+final _catchupSourceReport = RegExp(r'^[0-9A-Za-z_-]{1,40}$');
+
+// v2.7.5 `ccm:<passId>:<sourceReportId>:<payloadSha256|rr<revision>>` 중복 방지
+// 마커. 실제 미전송 이벤트는 source_journal/outbox/v3_source_queue 가 추적한다.
+void _readCatchupMarker(String key, String value) {
+  final parts = key.split(':');
+  if (parts.length != 4 ||
+      parts[0] != 'ccm' ||
+      !_catchupPassId.hasMatch(parts[1]) ||
+      !_catchupSourceReport.hasMatch(parts[2]) ||
+      !(_digest.hasMatch(parts[3]) ||
+          _catchupMarkerRevision.hasMatch(parts[3])) ||
+      !_connectionId.hasMatch(value)) {
+    throw const FormatException('shared_history_catchup_marker');
+  }
+}
 
 SharedUploadObligations _secureObligations(
   Map<String, String> secure,
@@ -1397,6 +1418,53 @@ class _Snapshot {
               _counter(_meta['access_denial_revision_v1'] ?? '', min: 1),
           'access_denial_binding',
         );
+      } else if (key == 'consent_record_pending' ||
+          key == 'consent_record_pending_v1') {
+        // v2.7.5 가 서버 동의 저장 직후 로컬 기록 전에 남기는 지문. 기록이 아직
+        // 남지 않았으므로 남은 일이다. 지문 형식 손상만 unknown.
+        if (!_fingerprint.hasMatch(value)) {
+          throw const FormatException('shared_history_consent_pending');
+        }
+        _outstanding();
+      } else if (key.startsWith('v3_activation:')) {
+        // 완료된 활성화 스탬프. 실제 미전송 항목은 outbox/v3_source_queue/
+        // v3_client_state 가 따로 추적하므로 형식이 맞으면 중립이다.
+        if (!validV3ActivationMeta(key, value)) {
+          throw const FormatException('shared_history_v3_activation');
+        }
+      } else if (key.startsWith('official_account_change_receipt:')) {
+        // 기록을 마친 변경 영수증. 진행 중 변경은
+        // `official_account_change_shared_scope_v1` 이 따로 남은 일로 판정한다.
+        if (!validLegacyOfficialChangeReceipt(key, value)) {
+          throw const FormatException('shared_history_official_receipt');
+        }
+      } else if (key.startsWith('ccpass:')) {
+        if (!validOldCatchupMeta(key, value, _meta)) {
+          throw const FormatException('shared_history_catchup_pass');
+        }
+        // `done`·`superseded` 는 끝난 pass, 나머지는 아직 남은 일이다.
+        if (isOldCatchupPassPending(value)) _outstanding();
+      } else if (key.startsWith('ccjobx:') ||
+          key.startsWith('ccpassk:') ||
+          key.startsWith('ccjobp:') ||
+          key.startsWith('ccrate:')) {
+        // 종결 오버레이·포인터·목록·속도제한 창. 실제 진행 여부는 참조되는
+        // `ccpass:` 가 결정하므로 형식이 맞으면 중립이다.
+        if (!validOldCatchupMeta(key, value, _meta)) {
+          throw const FormatException('shared_history_catchup_overlay');
+        }
+      } else if (key.startsWith('ccm:')) {
+        // 중복 방지 마커. 실제 미전송 이벤트는 다른 표가 추적한다.
+        _readCatchupMarker(key, value);
+      } else if (key.startsWith('rebuild_manifest:')) {
+        final run = key.substring('rebuild_manifest:'.length);
+        final job = _rebuilds[run];
+        _object(value); // 진단 스냅숏은 JSON 객체여야 한다.
+        if (job == null) {
+          throw const FormatException('shared_history_rebuild_manifest');
+        }
+        // 끝나지 않은 run 의 진단 스냅숏은 남은 일, 완료된 run 은 중립이다.
+        if (!job.finished) _outstanding();
       } else {
         _readStoreMeta(key, value, database: _meta['db_incarnation']);
       }
