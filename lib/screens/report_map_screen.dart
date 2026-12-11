@@ -26,6 +26,8 @@ import '../services/local_db_service.dart';
 import '../services/permission_service.dart';
 import '../widgets/report_detail_sheet.dart';
 import '../widgets/report_list_card.dart';
+import '../widgets/search_filter_sheet.dart';
+import '../widgets/sr_app_bar_actions.dart';
 import '../widgets/status_badge.dart';
 import '../widgets/community_upload_panel.dart';
 import '../widgets/report_map_overlays.dart';
@@ -81,6 +83,17 @@ typedef ReportMapPayloadLoader =
       required String pinBasis,
     });
 
+/// 테스트 전용: 상세검색 필터까지 받아 지도 집계를 바꿔 끼운다. 필터 전달을 검증한다.
+typedef ReportMapFilteredPayloadLoader =
+    Future<ReportMapPayload> Function({
+      List<double>? bounds,
+      required double zoom,
+      String? year,
+      required String category,
+      required String pinBasis,
+      required ReportFilter filter,
+    });
+
 class ReportMapScreen extends StatefulWidget {
   final String initialYear;
   final String initialCategory;
@@ -92,6 +105,10 @@ class ReportMapScreen extends StatefulWidget {
   /// 테스트 전용: 지도 집계 조회를 바꿔 끼운다.
   @visibleForTesting
   final ReportMapPayloadLoader? payloadLoader;
+
+  /// 테스트 전용: 상세검색 필터까지 받는 지도 집계 조회.
+  @visibleForTesting
+  final ReportMapFilteredPayloadLoader? filteredPayloadLoader;
 
   /// 테스트 전용: 타일을 네트워크 없이 그린다. null 이면 flutter_map 기본(네트워크) 타일.
   @visibleForTesting
@@ -111,6 +128,7 @@ class ReportMapScreen extends StatefulWidget {
     this.initialPinBasis = 'coords',
     this.locationGateway = const ReportMapLocationGateway(),
     this.payloadLoader,
+    this.filteredPayloadLoader,
     this.tileProvider,
     this.communityPanelLoader,
   });
@@ -142,6 +160,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
 
   /// 핀 기준. 'coords'(위도·경도) 또는 'address'(주소). 분류 선택과 같이 화면 상태로 유지한다.
   String _selectedPinBasis = 'coords';
+
+  /// 이 화면만의 상세검색 조건. 하단 신고내역 탭의 공용 필터(provider.filter)는 건드리지 않는다(SQ-U02).
+  ReportFilter _filter = const ReportFilter();
 
   /// 서버가 주소 기준을 지원하지 않을 때의 안내(토글을 다시 누르면 지운다).
   String? _pinBasisNotice;
@@ -231,8 +252,18 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     final epoch = provider.datasetEpoch;
     try {
       ReportMapPayload payload;
+      final filteredLoader = widget.filteredPayloadLoader;
       final loader = widget.payloadLoader;
-      if (loader != null) {
+      if (filteredLoader != null) {
+        payload = await filteredLoader(
+          bounds: _viewport,
+          zoom: _viewportZoom,
+          year: _selectedYear == 'all' ? null : _selectedYear,
+          category: _selectedCategory,
+          pinBasis: _selectedPinBasis,
+          filter: _filter,
+        );
+      } else if (loader != null) {
         payload = await loader(
           bounds: _viewport,
           zoom: _viewportZoom,
@@ -252,6 +283,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
             excludeWithdraw: provider.excludeWithdraw,
             useRepresentativeRecords: provider.useRepresentativeRecords,
             pinBasis: _selectedPinBasis,
+            filter: _filter,
           ),
         );
       } else {
@@ -501,6 +533,10 @@ class _ReportMapScreenState extends State<ReportMapScreen>
       appBar: AppBar(
         title: const Text('신고 지도'),
         actions: [
+          FilterActionButton(
+            active: !_filter.isEmpty,
+            onPressed: _openFilterSheet,
+          ),
           IconButton(
             icon: const Icon(Icons.list_alt_outlined),
             tooltip: '공식 좌표 없는 신고 보기',
@@ -544,6 +580,11 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       child: Column(
                         children: [
                           _buildFilterBar(cs),
+                          ActiveFilterChipBar(
+                            conditions: _filter.activeConditions,
+                            onRemove: _removeFilterField,
+                            onClear: _clearFilter,
+                          ),
                           if (_error != null)
                             Padding(
                               padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
@@ -699,6 +740,39 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     );
   }
 
+  Future<void> _openFilterSheet() async {
+    final provider = context.read<ReportProvider>();
+    await showSearchFilterSheet(
+      context,
+      provider: provider,
+      initialFilter: _filter,
+      onApply: (next) {
+        if (!mounted) return;
+        setState(() {
+          _filter = next;
+          _viewport = null;
+        });
+        _loadMap();
+      },
+    );
+  }
+
+  void _removeFilterField(ReportFilterField field) {
+    setState(() {
+      _filter = _filter.without(field);
+      _viewport = null;
+    });
+    _loadMap();
+  }
+
+  void _clearFilter() {
+    setState(() {
+      _filter = const ReportFilter();
+      _viewport = null;
+    });
+    _loadMap();
+  }
+
   Future<ReportMapMissingPayload> _loadMissingAddressGroups({
     int page = 0,
   }) async {
@@ -712,6 +786,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           excludeWithdraw: provider.excludeWithdraw,
           useRepresentativeRecords: provider.useRepresentativeRecords,
           pinBasis: _selectedPinBasis,
+          filter: _filter,
         ),
       );
     }
@@ -843,6 +918,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                       missingAddress: group.normalizedAddress,
                       category: _selectedCategory,
                       answerYear: _selectedYear,
+                      filter: _filter,
                     ),
                   ),
                 ),
@@ -1019,7 +1095,9 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   }
 
   Widget _buildEmptyState({required bool compactCommunityButton}) {
-    const message = '표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.';
+    final message = _filter.isEmpty
+        ? '표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.'
+        : '설정한 검색 조건에 맞는 공식 좌표가 없어요.\n조건을 바꾸거나 초기화해 보세요.';
     // 공유 시작 버튼은 지도가 없을 때도 보여야 한다(S20-MAP-ENTRY). 좌표가 아직 없는 사용자
     // (새 설치 직후 동기화 전 등)도 지도 탭에서 공유를 시작할 수 있다. 큰 글꼴에서 넘치지 않게 스크롤한다.
     return Card(
@@ -1124,7 +1202,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         children: [
           FlutterMap(
             key: ValueKey(
-              '${_selectedYear}_${_selectedCategory}_$_selectedPinBasis',
+              '${_selectedYear}_${_selectedCategory}_${_selectedPinBasis}_${_filter.hashCode}',
             ),
             mapController: _mapController,
             options: MapOptions(
@@ -1647,11 +1725,13 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     final provider = context.read<ReportProvider>();
     final tabIndex = provider.categoryToTabIndex(preferredCategory);
     // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
+    // 지도에 걸린 상세검색 조건(_filter)에 핀의 좌표 또는 주소를 더한다.
+    final drillDownFilter = coordinates == null
+        ? _filter.copyWith(location: normalizedAddress)
+        : _filter.copyWith(coordinates: coordinates);
     pushReportDrillDown(
       Navigator.of(context),
-      filter: coordinates == null
-          ? ReportFilter(location: normalizedAddress)
-          : ReportFilter(coordinates: coordinates),
+      filter: drillDownFilter,
       title: '${normalizedAddress.isEmpty ? '선택한 좌표' : normalizedAddress} · 신고',
       initialTabIndex: tabIndex,
     );

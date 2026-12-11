@@ -489,6 +489,16 @@
       ]
     },
     {
+      "key": "searchFilterPrimarySlotsV1",
+      "match": "exact",
+      "class": "app",
+      "reason": "상세검색 시트의 주요 검색 항목 배치. 기기 안 화면 설정이며 공유·인증 값이 아니다.",
+      "sites": [
+        "lib/models/search_filter_layout.dart:145@worktree",
+        "lib/models/search_filter_layout.dart:162@worktree"
+      ]
+    },
+    {
       "key": "secureStorageV10Migrated",
       "match": "exact",
       "class": "app",

@@ -3181,6 +3181,73 @@ class LocalDbService {
     );
   });
 
+  /// 목록·지도가 함께 쓰는 필터 SQL 준비. 기관 lookup(temp.sr_agencies)·법규/담당자
+  /// 정규화 값·표시문구 검색(ReportDisplaySearch)을 준비하고 [ReportQuery] 를 돌려준다.
+  /// 호출자의 읽기 트랜잭션 안에서 실행해야 TEMP 표가 같은 연결에 남는다.
+  static Future<ReportQuery> _prepareFilterQuery(
+    Database connection,
+    DatabaseExecutor d,
+    ReportFilter filter, {
+    bool Function()? isCancelled,
+  }) async {
+    var agencyExpression = "trim(IFNULL(처리기관,''))";
+    if (filter.agencyKey.isNotEmpty ||
+        filter.agency.isNotEmpty ||
+        filter.onlyPolice ||
+        filter.excludePolice) {
+      await _ensureAgencyLookup(connection, executor: d);
+      agencyExpression = "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
+    }
+    List<String>? lawValues;
+    if (filter.law.isNotEmpty) {
+      // Resolve inside the count/page read transaction. No persistent index,
+      // no schema migration, and no filtering after LIMIT.
+      final distinct = await d.rawQuery(
+        'SELECT DISTINCT CAST(위반법규 AS BLOB) AS value FROM $effectiveReportsView',
+      );
+      lawValues = distinct
+          .map((r) => lawSqlRawValue(r['value']))
+          .where(
+            (value) => filter.lawExact
+                ? matchesLawKeys(value, filter.law)
+                : matchesLaws(value, filter.law),
+          )
+          .toList();
+    }
+    List<String>? managerValues;
+    if (filter.managerExact) {
+      final distinct = await d.rawQuery(
+        'SELECT DISTINCT CAST(담당자 AS BLOB) AS value FROM $effectiveReportsView',
+      );
+      managerValues = distinct
+          .map((r) => lawSqlRawValue(r['value']))
+          .where(
+            (value) =>
+                ReportFilterSpec.matchesExactText(value, filter.manager),
+          )
+          .toList();
+    }
+    final displaySearch = ReportDisplaySearch(filter);
+    final q = ReportQuery(
+      displaySearch.rawFilter,
+      agencyExpression: agencyExpression,
+      lawValues: lawValues,
+      managerValues: managerValues,
+    );
+    if (displaySearch.isActive) {
+      await _ensureDisplaySearchLookup(
+        connection,
+        d,
+        displaySearch,
+        isCancelled: isCancelled,
+      );
+      q.clauses.add(
+        'EXISTS (SELECT 1 FROM temp.sr_display_search_match m WHERE m.id=r.ID)',
+      );
+    }
+    return q;
+  }
+
   static Future<({List<Report> reports, int total})> getReportPage({
     String category = 'all',
     String scope = '',
@@ -3205,61 +3272,12 @@ class LocalDbService {
     return connection
         .transaction((d) async {
           if (isCancelled?.call() == true) throw const QueryCancelled();
-          var agencyExpression = "trim(IFNULL(처리기관,''))";
-          if (filter.agencyKey.isNotEmpty ||
-              filter.agency.isNotEmpty ||
-              filter.onlyPolice ||
-              filter.excludePolice) {
-            await _ensureAgencyLookup(connection, executor: d);
-            agencyExpression = "(SELECT display FROM temp.sr_agencies a WHERE a.code = IFNULL(r.처리기관코드,'') AND a.raw = IFNULL(r.처리기관,''))";
-          }
-          List<String>? lawValues;
-          if (filter.law.isNotEmpty) {
-            // Resolve inside the count/page read transaction. No persistent index,
-            // no schema migration, and no filtering after LIMIT.
-            final distinct = await d.rawQuery(
-              'SELECT DISTINCT CAST(위반법규 AS BLOB) AS value FROM $effectiveReportsView',
-            );
-            lawValues = distinct
-                .map((r) => lawSqlRawValue(r['value']))
-                .where(
-                  (value) => filter.lawExact
-                      ? matchesLawKeys(value, filter.law)
-                      : matchesLaws(value, filter.law),
-                )
-                .toList();
-          }
-          List<String>? managerValues;
-          if (filter.managerExact) {
-            final distinct = await d.rawQuery(
-              'SELECT DISTINCT CAST(담당자 AS BLOB) AS value FROM $effectiveReportsView',
-            );
-            managerValues = distinct
-                .map((r) => lawSqlRawValue(r['value']))
-                .where(
-                  (value) =>
-                      ReportFilterSpec.matchesExactText(value, filter.manager),
-                )
-                .toList();
-          }
-          final displaySearch = ReportDisplaySearch(filter);
-          final q = ReportQuery(
-            displaySearch.rawFilter,
-            agencyExpression: agencyExpression,
-            lawValues: lawValues,
-            managerValues: managerValues,
+          final q = await _prepareFilterQuery(
+            connection,
+            d,
+            filter,
+            isCancelled: isCancelled,
           );
-          if (displaySearch.isActive) {
-            await _ensureDisplaySearchLookup(
-              connection,
-              d,
-              displaySearch,
-              isCancelled: isCancelled,
-            );
-            q.clauses.add(
-              'EXISTS (SELECT 1 FROM temp.sr_display_search_match m WHERE m.id=r.ID)',
-            );
-          }
           if (answerYear != null && answerYear != 'all') {
             q.clauses.add('r.답변일 LIKE ?');
             q.args.add('$answerYear%');
@@ -4652,13 +4670,14 @@ class LocalDbService {
     }
   }
 
-  /// 지도 집계 모집단 조건(연도·분류·중복 대표·철회 제외).
+  /// 지도 집계 모집단 조건(연도·분류·중복 대표·철회 제외 + 상세검색 필터).
   static ({String scope, List<Object?> args}) _mapScope(
     String normalizedCategory,
     String? year,
     bool excludeWithdraw,
-    bool useRepresentativeRecords,
-  ) {
+    bool useRepresentativeRecords, {
+    ReportQuery? filterQuery,
+  }) {
     final args = <Object?>[];
     final clauses = [_representativeWhere(useRepresentativeRecords)];
     if (normalizedCategory != 'all') {
@@ -4670,6 +4689,10 @@ class LocalDbService {
       args.add('$year%');
     }
     if (excludeWithdraw) clauses.add(ReportPolicy.sqlNotWithdrawn('처리상태'));
+    if (filterQuery != null && filterQuery.clauses.isNotEmpty) {
+      clauses.addAll(filterQuery.clauses);
+      args.addAll(filterQuery.args);
+    }
     return (scope: clauses.join(' AND '), args: args);
   }
 
@@ -4681,19 +4704,22 @@ class LocalDbService {
     bool excludeWithdraw,
     bool useRepresentativeRecords,
     String basis,
-    bool Function()? isCancelled,
-  ) async {
+    bool Function()? isCancelled, {
+    ReportQuery? filterQuery,
+    String filterKey = '',
+  }) async {
     final (:scope, :args) = _mapScope(
       normalizedCategory,
       year,
       excludeWithdraw,
       useRepresentativeRecords,
+      filterQuery: filterQuery,
     );
     await _ensureMapEffective(
       d,
       table: _mapEffectiveTable,
       cacheKey:
-          '${identityHashCode(database)}:${await _readRevision(d)}:$normalizedCategory:$year:$excludeWithdraw:$useRepresentativeRecords:$basis',
+          '${identityHashCode(database)}:${await _readRevision(d)}:$normalizedCategory:$year:$excludeWithdraw:$useRepresentativeRecords:$basis:$filterKey',
       scope: scope,
       args: args,
       basis: basis,
@@ -4764,6 +4790,7 @@ class LocalDbService {
     List<double>? bounds,
     double zoom = 7,
     String pinBasis = 'coords',
+    ReportFilter filter = const ReportFilter(),
     bool Function()? isCancelled,
   }) => runBackgroundWork(() async {
     final d = await db;
@@ -4771,9 +4798,10 @@ class LocalDbService {
       throw const QueryCancelled();
     }
     final basis = normalizeMapPinBasis(pinBasis);
+    final filterKey = filter.isEmpty ? '' : jsonEncode(filter.toSearchJson());
     final revision = await _readRevision(d);
     final metaKey =
-        '${identityHashCode(d)}:$revision:${identityHashCode(AgencyRegistry.cacheVersion)}:$year:$category:$excludeWithdraw:$useRepresentativeRecords:$basis';
+        '${identityHashCode(d)}:$revision:${identityHashCode(AgencyRegistry.cacheVersion)}:$year:$category:$excludeWithdraw:$useRepresentativeRecords:$basis:$filterKey';
     final cacheKey = '$metaKey:${bounds?.join(',')}:$zoom';
     final cached = _mapCache[cacheKey];
     if (cached != null) return cached;
@@ -4787,11 +4815,20 @@ class LocalDbService {
           throw const QueryCancelled();
         }
         final normalizedCategory = _normalizeMapCategory(category);
+        final filterQuery = filter.isEmpty
+            ? null
+            : await _prepareFilterQuery(
+                database,
+                d,
+                filter,
+                isCancelled: isCancelled,
+              );
         final (:scope, :args) = _mapScope(
           normalizedCategory,
           year,
           excludeWithdraw,
           useRepresentativeRecords,
+          filterQuery: filterQuery,
         );
         // 신고별 effective 좌표 표(핀 기준 적용, 주소키는 Dart trim). coords 면 좌표는 원값 그대로다.
         // revision·모집단·핀 기준이 같으면 다시 만들지 않는다(Sol 1차 M1·M6).
@@ -4805,6 +4842,8 @@ class LocalDbService {
           useRepresentativeRecords,
           basis,
           isCancelled,
+          filterQuery: filterQuery,
+          filterKey: filterKey,
         );
         // Full population metadata is independent of the viewport. Retain this
         // small result even if a later viewport read is abandoned.
@@ -5042,13 +5081,17 @@ class LocalDbService {
     bool useRepresentativeRecords = false,
     int page = 0,
     String pinBasis = 'coords',
+    ReportFilter filter = const ReportFilter(),
   }) => runBackgroundWork(() async {
     if (page < 0) throw ArgumentError('잘못된 페이지');
     final basis = normalizeMapPinBasis(pinBasis);
+    final filterKey = filter.isEmpty ? '' : jsonEncode(filter.toSearchJson());
     final connection = await db;
     return connection.transaction((d) async {
       await _ensureMissingLookup(connection, executor: d);
-      final q = ReportQuery(const ReportFilter(), agencyExpression: '처리기관');
+      final q = filter.isEmpty
+          ? ReportQuery(const ReportFilter(), agencyExpression: '처리기관')
+          : await _prepareFilterQuery(connection, d, filter);
       q.clauses.add(_representativeWhere(useRepresentativeRecords));
       if (category != 'all') {
         q.clauses.add('r.category = ?');
@@ -5072,16 +5115,18 @@ class LocalDbService {
             d,
             table: _mapEffectiveMissingTable,
             cacheKey:
-                '${identityHashCode(connection)}:${await _readRevision(d)}:$category:$year:$excludeWithdraw:$useRepresentativeRecords:$basis',
+                '${identityHashCode(connection)}:${await _readRevision(d)}:$category:$year:$excludeWithdraw:$useRepresentativeRecords:$basis:$filterKey',
             scope: q.where,
             args: q.args,
             basis: basis,
           );
           // 묶음 기준도 지도와 같은 주소키(e.addr_key, strip 만)로 한다. coords 목록의 기존 키
           // (sr_missing_addresses, 내부 공백 합침)와 다르다(Sol 2차 중간3).
+          // e 는 ID·addr_key 만 노출해 필터 조건(신고 열)이 r 로만 풀리게 한다.
           source =
-              '$effectiveReportsView r JOIN temp.$_mapEffectiveMissingTable e ON e.ID=r.ID '
-              "WHERE ${q.where} AND e.lat IS NULL AND e.addr_key != ''";
+              '$effectiveReportsView r JOIN (SELECT ID, addr_key FROM temp.$_mapEffectiveMissingTable '
+              "WHERE lat IS NULL AND addr_key != '') e ON e.ID=r.ID "
+              'WHERE ${q.where}';
           groupKey = 'e.addr_key';
         }
         final totals = await d.rawQuery(

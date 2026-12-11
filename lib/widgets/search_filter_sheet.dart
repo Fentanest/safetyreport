@@ -2,6 +2,7 @@ import '../services/law_values.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../models/search_filter_layout.dart';
 import '../providers/report_provider.dart';
 
 import '../theme/sr_colors.dart';
@@ -16,17 +17,22 @@ Future<void> showSearchFilterSheet(
   bool ratingManagementMode = false,
   ReportFilter? initialFilter,
   ValueChanged<ReportFilter>? onApply,
-}) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  builder: (_) => SearchFilterSheet(
-    provider: provider,
-    ratingManagementMode: ratingManagementMode,
-    initialFilter: initialFilter,
-    onApply: onApply,
-  ),
-);
+}) {
+  // 저장된 주요 검색 배치를 미리 읽어 캐시를 데운다. 시트는 캐시/기본값으로 바로 열고,
+  // 읽기가 끝나면 initState 의 setState 로 반영하므로 열기 자체를 막지 않는다.
+  unawaited(SearchFilterLayoutStore.ensureLoaded());
+  return showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    useSafeArea: true,
+    builder: (_) => SearchFilterSheet(
+      provider: provider,
+      ratingManagementMode: ratingManagementMode,
+      initialFilter: initialFilter,
+      onApply: onApply,
+    ),
+  );
+}
 
 class SearchFilterSheet extends StatefulWidget {
   final ReportProvider provider;
@@ -86,6 +92,10 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
 
   /// "조건 더 보기" 펼침(SQ-U27). 접힌 칸에 값이 있으면 처음부터 펼친다.
   late bool _moreExpanded;
+
+  /// 주요 검색 / 조건 더 보기 배치(저장된 구성). 시트가 열린 동안 즉시 반영된다.
+  late SearchFilterLayout _layout;
+
   final FocusNode _selectionSubmitFocusNode = FocusNode();
 
   static const _fallbackStatusOptions = [
@@ -122,6 +132,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
   @override
   void initState() {
     super.initState();
+    _layout = SearchFilterLayoutStore.current;
     final f = widget.initialFilter ?? widget.provider.filter;
     _initialFilter = f;
     _nameCtrl = TextEditingController(text: f.name);
@@ -166,38 +177,96 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
     _moreExpanded = _hasHiddenValue;
     widget.provider.addListener(_metadataChanged);
     unawaited(widget.provider.fetchFilterOptions().catchError((Object _) {}));
+    // showSearchFilterSheet 가 미리 읽지 못한 경우(직접 띄운 시험·다른 경로)에도 저장 구성을 반영한다.
+    unawaited(
+      SearchFilterLayoutStore.ensureLoaded().then((layout) {
+        if (!mounted || layout == _layout) return;
+        setState(() {
+          _layout = layout;
+          if (_hasHiddenValue) _moreExpanded = true;
+        });
+      }),
+    );
   }
 
-  /// 기본으로 접혀 있는 칸(주요 4칸: 차량번호·신고번호·처리상태·처리기관 밖) 중 값이 있는 것이 있는지.
-  bool get _hasHiddenValue {
-    final rating = widget.ratingManagementMode;
-    return [
-          _idCtrl,
-          _managerCtrl,
-          _fineCtrl,
-          _nameCtrl,
-          _locationCtrl,
-          _reportContentCtrl,
-          _processContentCtrl,
-          _supplementCountCtrl,
-          _occurTimeStartCtrl,
-          _occurTimeEndCtrl,
-          if (!rating) _ratingCauseCtrl,
-        ].any((c) => c.text.trim().isNotEmpty) ||
-        (!rating && _selectedRatings.isNotEmpty) ||
-        (!rating && _pollStatus.isNotEmpty) ||
-        _selectedLaw.isNotEmpty ||
-        _excludePolice ||
-        _onlyPolice ||
-        [
-          _reportDateStart,
-          _reportDateEnd,
-          _occurDateStart,
-          _occurDateEnd,
-          _responseDateStart,
-          _responseDateEnd,
-        ].any((v) => v.isNotEmpty);
+  /// 주요 검색에 보이는 항목(별점 관리 모드에서는 별점 관련 3항목을 숨긴다).
+  List<SearchFilterSlot> get _primarySlots => [
+    for (final slot in _layout.primary)
+      if (_isSlotVisible(slot)) slot,
+  ];
+
+  /// "조건 더 보기"에 보이는 항목.
+  List<SearchFilterSlot> get _moreSlots => [
+    for (final slot in _layout.more)
+      if (_isSlotVisible(slot)) slot,
+  ];
+
+  static const _ratingOnlySlots = <SearchFilterSlot>{
+    SearchFilterSlot.ratings,
+    SearchFilterSlot.pollStatus,
+    SearchFilterSlot.ratingCause,
+  };
+
+  bool _isSlotVisible(SearchFilterSlot slot) =>
+      !widget.ratingManagementMode || !_ratingOnlySlots.contains(slot);
+
+  /// 지금 "조건 더 보기"에 배치된 항목 중 값이 있는 것이 있는지.
+  bool get _hasHiddenValue => _moreSlots.any(_slotHasValue);
+
+  bool _slotHasValue(SearchFilterSlot slot) {
+    switch (slot) {
+      case SearchFilterSlot.carNumber:
+        return _carCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.reportNumber:
+        return _numCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.statuses:
+        return _selectedStatuses.isNotEmpty;
+      case SearchFilterSlot.agency:
+        return _agencyCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.id:
+        return _idCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.manager:
+        return _managerCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.fine:
+        return _fineCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.ratings:
+        return !widget.ratingManagementMode && _selectedRatings.isNotEmpty;
+      case SearchFilterSlot.name:
+        return _nameCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.law:
+        return _selectedLaw.isNotEmpty;
+      case SearchFilterSlot.location:
+        return _locationCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.reportContent:
+        return _reportContentCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.processContent:
+        return _processContentCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.supplementCount:
+        return _supplementCountCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.pollStatus:
+        return !widget.ratingManagementMode && _pollStatus.isNotEmpty;
+      case SearchFilterSlot.ratingCause:
+        return !widget.ratingManagementMode &&
+            _ratingCauseCtrl.text.trim().isNotEmpty;
+      case SearchFilterSlot.policeFilter:
+        return _excludePolice || _onlyPolice;
+      case SearchFilterSlot.reportDate:
+        return _reportDateStart.isNotEmpty || _reportDateEnd.isNotEmpty;
+      case SearchFilterSlot.occurDate:
+        return _occurDateStart.isNotEmpty || _occurDateEnd.isNotEmpty;
+      case SearchFilterSlot.responseDate:
+        return _responseDateStart.isNotEmpty || _responseDateEnd.isNotEmpty;
+      case SearchFilterSlot.occurTime:
+        return _occurTimeStartCtrl.text.trim().isNotEmpty ||
+            _occurTimeEndCtrl.text.trim().isNotEmpty;
+    }
   }
+
+  static bool _isDateSlot(SearchFilterSlot slot) =>
+      slot == SearchFilterSlot.reportDate ||
+      slot == SearchFilterSlot.occurDate ||
+      slot == SearchFilterSlot.responseDate ||
+      slot == SearchFilterSlot.occurTime;
 
   void _metadataChanged() {
     if (mounted) setState(() {});
@@ -364,6 +433,28 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
   Widget build(BuildContext context) {
     final statusOptions = _statusOptions;
     final lawOptions = _lawOptions;
+    var dateSectionShown = false;
+    List<Widget> slotWidgets(List<SearchFilterSlot> slots) {
+      final widgets = <Widget>[];
+      for (final slot in slots) {
+        if (_isDateSlot(slot) && !dateSectionShown) {
+          widgets.add(_sectionLabel(context, '날짜 / 시각 범위'));
+          widgets.add(const SizedBox(height: 8));
+          dateSectionShown = true;
+        }
+        widgets.add(
+          _slotWidget(
+            context,
+            slot,
+            statusOptions: statusOptions,
+            lawOptions: lawOptions,
+          ),
+        );
+        widgets.add(const SizedBox(height: 8));
+      }
+      return widgets;
+    }
+
     return Focus(
       focusNode: _selectionSubmitFocusNode,
       skipTraversal: true,
@@ -421,256 +512,26 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
               ),
               const SizedBox(height: 12),
 
-              // 자주 쓰는 4칸만 펼쳐 두고 나머지는 "조건 더 보기"에 접는다(SQ-U27).
-              _sectionLabel(context, '주요 검색'),
-              _input(_carCtrl, '차량번호', Icons.directions_car_outlined),
-              const SizedBox(height: 8),
-              _input(_numCtrl, '신고번호', Icons.tag),
-              const SizedBox(height: 8),
-              _multiSelectDropdown(
-                context: context,
-                label: '처리상태',
-                icon: Icons.checklist_outlined,
-                options: statusOptions,
-                selectedValues: _selectedStatuses,
-                expanded: _statusExpanded,
-                onToggleExpanded: () => setState(() {
-                  _statusExpanded = !_statusExpanded;
-                  if (_statusExpanded) _ratingExpanded = false;
-                }),
-                onToggleValue: (value) {
-                  setState(() {
-                    _toggleSelection(_selectedStatuses, value, statusOptions);
-                  });
-                  _selectionSubmitFocusNode.requestFocus();
-                },
-                onClear: () {
-                  setState(() => _selectedStatuses.clear());
-                  _selectionSubmitFocusNode.requestFocus();
-                },
+              // 자주 쓰는 4칸을 펼쳐 두고 나머지는 "조건 더 보기"에 접는다(SQ-U27).
+              // 실제 배치는 저장된 주요 검색 구성(SearchFilterLayout)을 따른다.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Expanded(child: _sectionLabel(context, '주요 검색')),
+                  TextButton.icon(
+                    key: const ValueKey('search-filter-edit-layout'),
+                    onPressed: _editLayout,
+                    icon: const Icon(Icons.tune, size: 16),
+                    label: const Text('주요 검색 편집'),
+                  ),
+                ],
               ),
-              const SizedBox(height: 8),
-              _input(_agencyCtrl, '처리기관', Icons.business_outlined),
-              const SizedBox(height: 4),
+              ...slotWidgets(_primarySlots),
               _moreToggle(context),
               if (_moreExpanded) ...[
-                const SizedBox(height: 8),
-                // PC main 통계표의 공통 열 순서: 기관 → 담당자 → 과태료 → 처분 → 별점.
+                const SizedBox(height: 4),
                 _sectionLabel(context, '추가 조건'),
-                // 신고번호(#)와 구분되는 아이콘(SQ-U27).
-                _input(_idCtrl, 'ID', Icons.fingerprint),
-                const SizedBox(height: 8),
-                _input(_managerCtrl, '담당자', Icons.person_outline),
-                const SizedBox(height: 8),
-                _input(_fineCtrl, '과태료/범칙금', Icons.monetization_on_outlined),
-                if (!widget.ratingManagementMode) ...[
-                  const SizedBox(height: 8),
-                  _multiSelectDropdown(
-                    context: context,
-                    label: '별점',
-                    icon: Icons.star_outline,
-                    options: _ratingOptions,
-                    selectedValues: _selectedRatings,
-                    expanded: _ratingExpanded,
-                    onToggleExpanded: () => setState(() {
-                      _ratingExpanded = !_ratingExpanded;
-                      if (_ratingExpanded) _statusExpanded = false;
-                    }),
-                    onToggleValue: (value) {
-                      setState(() {
-                        _toggleSelection(
-                          _selectedRatings,
-                          value,
-                          _ratingOptions,
-                        );
-                      });
-                      _selectionSubmitFocusNode.requestFocus();
-                    },
-                    onClear: () {
-                      setState(() => _selectedRatings.clear());
-                      _selectionSubmitFocusNode.requestFocus();
-                    },
-                  ),
-                ],
-
-                const SizedBox(height: 8),
-                _input(
-                  _nameCtrl,
-                  '신고명',
-                  Icons.description_outlined,
-                  preserveNewlines: true,
-                ),
-                const SizedBox(height: 8),
-                _singleSelectDropdown(
-                  context: context,
-                  label: '위반법규',
-                  icon: Icons.gavel_outlined,
-                  options: lawOptions,
-                  currentValue: _selectedLaw,
-                  onChanged: (value) {
-                    setState(() => _selectedLaw = value);
-                    _selectionSubmitFocusNode.requestFocus();
-                  },
-                ),
-                const SizedBox(height: 8),
-                _input(_locationCtrl, '위반장소', Icons.location_on_outlined),
-                const SizedBox(height: 8),
-                _input(
-                  _reportContentCtrl,
-                  '신고내용',
-                  Icons.article_outlined,
-                  preserveNewlines: true,
-                ),
-                const SizedBox(height: 8),
-                _input(
-                  _processContentCtrl,
-                  '처리내용',
-                  Icons.task_alt_outlined,
-                  preserveNewlines: true,
-                ),
-                const SizedBox(height: 8),
-                _input(
-                  _supplementCountCtrl,
-                  '보완횟수',
-                  Icons.history_edu_outlined,
-                ),
-                if (!widget.ratingManagementMode) ...[
-                  const SizedBox(height: 8),
-                  _singleSelectDropdown(
-                    context: context,
-                    label: '만족도 조사 여부',
-                    icon: Icons.poll_outlined,
-                    options: _pollStatusOptions,
-                    currentValue: _pollStatus,
-                    onChanged: (v) {
-                      setState(() => _pollStatus = v);
-                      _selectionSubmitFocusNode.requestFocus();
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  _input(
-                    _ratingCauseCtrl,
-                    '별점사유',
-                    Icons.comment_outlined,
-                    preserveNewlines: true,
-                  ),
-                ],
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: _toggleChip(
-                        context,
-                        '경찰기관 제외',
-                        _excludePolice,
-                        () {
-                          setState(() {
-                            _excludePolice = !_excludePolice;
-                            if (_excludePolice) _onlyPolice = false;
-                          });
-                          _selectionSubmitFocusNode.requestFocus();
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: _toggleChip(context, '경찰기관만', _onlyPolice, () {
-                        setState(() {
-                          _onlyPolice = !_onlyPolice;
-                          if (_onlyPolice) _excludePolice = false;
-                        });
-                        _selectionSubmitFocusNode.requestFocus();
-                      }),
-                    ),
-                  ],
-                ),
-
-                const SizedBox(height: 16),
-
-                // ── 날짜/시각 범위 ───────────────────────────
-                _sectionLabel(context, '날짜 / 시각 범위'),
-                _dateRange(
-                  context,
-                  '신고일',
-                  _reportDateStart,
-                  _reportDateEnd,
-                  Theme.of(context).colorScheme.primary,
-                  (d) => setState(() => _reportDateStart = d),
-                  (d) => setState(() => _reportDateEnd = d),
-                ),
-                const SizedBox(height: 8),
-                _dateRange(
-                  context,
-                  '발생일',
-                  _occurDateStart,
-                  _occurDateEnd,
-                  Theme.of(context).colorScheme.secondary,
-                  (d) => setState(() => _occurDateStart = d),
-                  (d) => setState(() => _occurDateEnd = d),
-                ),
-                const SizedBox(height: 8),
-                _dateRange(
-                  context,
-                  '답변일',
-                  _responseDateStart,
-                  _responseDateEnd,
-                  Theme.of(context).colorScheme.tertiary,
-                  (d) => setState(() => _responseDateStart = d),
-                  (d) => setState(() => _responseDateEnd = d),
-                ),
-                const SizedBox(height: 8),
-                // 발생시각
-                Row(
-                  children: [
-                    Container(
-                      width: 56,
-                      padding: const EdgeInsets.only(right: 8),
-                      child: Text(
-                        '발생시각',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: context.sr.textSecondary,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _occurTimeStartCtrl,
-                        textInputAction: TextInputAction.next,
-                        decoration: const InputDecoration(
-                          hintText: '14:30',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 6),
-                      child: Text('~'),
-                    ),
-                    Expanded(
-                      child: TextField(
-                        controller: _occurTimeEndCtrl,
-                        textInputAction: TextInputAction.search,
-                        onSubmitted: (_) => _apply(),
-                        decoration: const InputDecoration(
-                          hintText: '15:00',
-                          border: OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 10,
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
+                ...slotWidgets(_moreSlots),
               ],
               const SizedBox(height: 20),
               FilledButton.icon(
@@ -711,6 +572,263 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
         ),
       ),
     );
+  }
+
+  /// 현재 배치(slot) 하나를 기존 입력 위젯 그대로 그린다.
+  Widget _slotWidget(
+    BuildContext context,
+    SearchFilterSlot slot, {
+    required List<MapEntry<String, String>> statusOptions,
+    required List<String> lawOptions,
+  }) {
+    switch (slot) {
+      case SearchFilterSlot.carNumber:
+        return _input(_carCtrl, '차량번호', Icons.directions_car_outlined);
+      case SearchFilterSlot.reportNumber:
+        return _input(_numCtrl, '신고번호', Icons.tag);
+      case SearchFilterSlot.statuses:
+        return _multiSelectDropdown(
+          context: context,
+          label: '처리상태',
+          icon: Icons.checklist_outlined,
+          options: statusOptions,
+          selectedValues: _selectedStatuses,
+          expanded: _statusExpanded,
+          onToggleExpanded: () => setState(() {
+            _statusExpanded = !_statusExpanded;
+            if (_statusExpanded) _ratingExpanded = false;
+          }),
+          onToggleValue: (value) {
+            setState(() {
+              _toggleSelection(_selectedStatuses, value, statusOptions);
+            });
+            _selectionSubmitFocusNode.requestFocus();
+          },
+          onClear: () {
+            setState(() => _selectedStatuses.clear());
+            _selectionSubmitFocusNode.requestFocus();
+          },
+        );
+      case SearchFilterSlot.agency:
+        return _input(_agencyCtrl, '처리기관', Icons.business_outlined);
+      case SearchFilterSlot.id:
+        // 신고번호(#)와 구분되는 아이콘(SQ-U27).
+        return _input(_idCtrl, 'ID', Icons.fingerprint);
+      case SearchFilterSlot.manager:
+        return _input(_managerCtrl, '담당자', Icons.person_outline);
+      case SearchFilterSlot.fine:
+        return _input(_fineCtrl, '과태료/범칙금', Icons.monetization_on_outlined);
+      case SearchFilterSlot.ratings:
+        return _multiSelectDropdown(
+          context: context,
+          label: '별점',
+          icon: Icons.star_outline,
+          options: _ratingOptions,
+          selectedValues: _selectedRatings,
+          expanded: _ratingExpanded,
+          onToggleExpanded: () => setState(() {
+            _ratingExpanded = !_ratingExpanded;
+            if (_ratingExpanded) _statusExpanded = false;
+          }),
+          onToggleValue: (value) {
+            setState(() {
+              _toggleSelection(_selectedRatings, value, _ratingOptions);
+            });
+            _selectionSubmitFocusNode.requestFocus();
+          },
+          onClear: () {
+            setState(() => _selectedRatings.clear());
+            _selectionSubmitFocusNode.requestFocus();
+          },
+        );
+      case SearchFilterSlot.name:
+        return _input(
+          _nameCtrl,
+          '신고명',
+          Icons.description_outlined,
+          preserveNewlines: true,
+        );
+      case SearchFilterSlot.law:
+        return _singleSelectDropdown(
+          context: context,
+          label: '위반법규',
+          icon: Icons.gavel_outlined,
+          options: lawOptions,
+          currentValue: _selectedLaw,
+          onChanged: (value) {
+            setState(() => _selectedLaw = value);
+            _selectionSubmitFocusNode.requestFocus();
+          },
+        );
+      case SearchFilterSlot.location:
+        return _input(_locationCtrl, '위반장소', Icons.location_on_outlined);
+      case SearchFilterSlot.reportContent:
+        return _input(
+          _reportContentCtrl,
+          '신고내용',
+          Icons.article_outlined,
+          preserveNewlines: true,
+        );
+      case SearchFilterSlot.processContent:
+        return _input(
+          _processContentCtrl,
+          '처리내용',
+          Icons.task_alt_outlined,
+          preserveNewlines: true,
+        );
+      case SearchFilterSlot.supplementCount:
+        return _input(_supplementCountCtrl, '보완횟수', Icons.history_edu_outlined);
+      case SearchFilterSlot.pollStatus:
+        return _singleSelectDropdown(
+          context: context,
+          label: '만족도 조사 여부',
+          icon: Icons.poll_outlined,
+          options: _pollStatusOptions,
+          currentValue: _pollStatus,
+          onChanged: (value) {
+            setState(() => _pollStatus = value);
+            _selectionSubmitFocusNode.requestFocus();
+          },
+        );
+      case SearchFilterSlot.ratingCause:
+        return _input(
+          _ratingCauseCtrl,
+          '별점사유',
+          Icons.comment_outlined,
+          preserveNewlines: true,
+        );
+      case SearchFilterSlot.policeFilter:
+        return _policeFilterRow(context);
+      case SearchFilterSlot.reportDate:
+        return _dateRange(
+          context,
+          '신고일',
+          _reportDateStart,
+          _reportDateEnd,
+          Theme.of(context).colorScheme.primary,
+          (d) => setState(() => _reportDateStart = d),
+          (d) => setState(() => _reportDateEnd = d),
+        );
+      case SearchFilterSlot.occurDate:
+        return _dateRange(
+          context,
+          '발생일',
+          _occurDateStart,
+          _occurDateEnd,
+          Theme.of(context).colorScheme.secondary,
+          (d) => setState(() => _occurDateStart = d),
+          (d) => setState(() => _occurDateEnd = d),
+        );
+      case SearchFilterSlot.responseDate:
+        return _dateRange(
+          context,
+          '답변일',
+          _responseDateStart,
+          _responseDateEnd,
+          Theme.of(context).colorScheme.tertiary,
+          (d) => setState(() => _responseDateStart = d),
+          (d) => setState(() => _responseDateEnd = d),
+        );
+      case SearchFilterSlot.occurTime:
+        return _occurTimeRow(context);
+    }
+  }
+
+  Widget _policeFilterRow(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: _toggleChip(context, '경찰기관 제외', _excludePolice, () {
+            setState(() {
+              _excludePolice = !_excludePolice;
+              if (_excludePolice) _onlyPolice = false;
+            });
+            _selectionSubmitFocusNode.requestFocus();
+          }),
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: _toggleChip(context, '경찰기관만', _onlyPolice, () {
+            setState(() {
+              _onlyPolice = !_onlyPolice;
+              if (_onlyPolice) _excludePolice = false;
+            });
+            _selectionSubmitFocusNode.requestFocus();
+          }),
+        ),
+      ],
+    );
+  }
+
+  Widget _occurTimeRow(BuildContext context) {
+    return Row(
+      children: [
+        Container(
+          width: 56,
+          padding: const EdgeInsets.only(right: 8),
+          child: Text(
+            '발생시각',
+            style: TextStyle(
+              fontSize: 12,
+              color: context.sr.textSecondary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Expanded(
+          child: TextField(
+            controller: _occurTimeStartCtrl,
+            textInputAction: TextInputAction.next,
+            decoration: const InputDecoration(
+              hintText: '14:30',
+              border: OutlineInputBorder(),
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 10,
+              ),
+            ),
+          ),
+        ),
+        const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 6),
+          child: Text('~'),
+        ),
+        Expanded(
+          child: TextField(
+            controller: _occurTimeEndCtrl,
+            textInputAction: TextInputAction.search,
+            onSubmitted: (_) => _apply(),
+            decoration: const InputDecoration(
+              hintText: '15:00',
+              border: OutlineInputBorder(),
+              isDense: true,
+              contentPadding: EdgeInsets.symmetric(
+                horizontal: 10,
+                vertical: 10,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _editLayout() async {
+    final next = await showModalBottomSheet<SearchFilterLayout>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => _SearchFilterLayoutEditor(initial: _layout),
+    );
+    if (next == null || !mounted) return;
+    await SearchFilterLayoutStore.save(next);
+    if (!mounted) return;
+    setState(() {
+      _layout = next;
+      if (_hasHiddenValue) _moreExpanded = true;
+    });
   }
 
   Widget _sectionLabel(BuildContext context, String label) {
@@ -1043,6 +1161,186 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
               child: Icon(Icons.close, size: 14, color: color),
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// 주요 검색 항목을 체크·해제하고 순서를 바꾸는 편집 시트.
+///
+/// 체크한 항목은 주요 검색에, 해제한 항목은 조건 더 보기에 둔다. 저장하면
+/// [SearchFilterLayoutStore] 가 SharedPreferences 에 기록하고 열린 시트에 바로 반영한다.
+class _SearchFilterLayoutEditor extends StatefulWidget {
+  const _SearchFilterLayoutEditor({required this.initial});
+
+  final SearchFilterLayout initial;
+
+  @override
+  State<_SearchFilterLayoutEditor> createState() =>
+      _SearchFilterLayoutEditorState();
+}
+
+class _SearchFilterLayoutEditorState extends State<_SearchFilterLayoutEditor> {
+  late List<SearchFilterSlot> _primary;
+  String? _notice;
+
+  @override
+  void initState() {
+    super.initState();
+    _primary = List<SearchFilterSlot>.of(widget.initial.primary);
+  }
+
+  void _toggle(SearchFilterSlot slot, bool checked) {
+    if (checked) {
+      if (_primary.contains(slot)) return;
+      setState(() {
+        _primary.add(slot);
+        _notice = null;
+      });
+      return;
+    }
+    if (_primary.length <= 1) {
+      setState(() => _notice = '주요 검색 항목은 1개 이상 남겨 주세요.');
+      return;
+    }
+    setState(() {
+      _primary.remove(slot);
+      _notice = null;
+    });
+  }
+
+  void _move(int index, int delta) {
+    final target = index + delta;
+    if (target < 0 || target >= _primary.length) return;
+    setState(() {
+      final slot = _primary.removeAt(index);
+      _primary.insert(target, slot);
+    });
+  }
+
+  void _resetDefaults() {
+    setState(() {
+      _primary = List<SearchFilterSlot>.of(defaultPrimarySlots);
+      _notice = null;
+    });
+  }
+
+  void _save() {
+    Navigator.pop(context, SearchFilterLayout.fromPrimary(_primary));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = <SearchFilterSlot>[
+      for (final slot in SearchFilterSlot.values)
+        if (!_primary.contains(slot)) slot,
+    ];
+    final ordered = <SearchFilterSlot>[..._primary, ...remaining];
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      height: MediaQuery.sizeOf(context).height * 0.8,
+      child: SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '주요 검색 편집',
+                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              Text(
+                '체크한 항목은 주요 검색에 바로 보이고, 체크를 풀면 조건 더 보기에 들어가요. '
+                '위아래 버튼으로 순서도 바꿀 수 있어요.',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: context.sr.textSecondary,
+                ),
+              ),
+              if (_notice != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: Text(
+                    _notice!,
+                    key: const ValueKey('search-filter-layout-notice'),
+                    style: TextStyle(fontSize: 12.5, color: scheme.error),
+                  ),
+                ),
+              const SizedBox(height: 8),
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: ordered.length,
+                  itemBuilder: (context, index) {
+                    final slot = ordered[index];
+                    final primaryIndex = _primary.indexOf(slot);
+                    final checked = primaryIndex >= 0;
+                    return Row(
+                      children: [
+                        Checkbox(
+                          key: ValueKey(
+                            'search-filter-layout-check-${slot.name}',
+                          ),
+                          value: checked,
+                          onChanged: (value) => _toggle(slot, value ?? false),
+                        ),
+                        Expanded(
+                          child: Text(
+                            slot.label,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                        if (checked)
+                          IconButton(
+                            key: ValueKey(
+                              'search-filter-layout-up-${slot.name}',
+                            ),
+                            tooltip: '위로 이동',
+                            icon: const Icon(Icons.keyboard_arrow_up),
+                            onPressed: primaryIndex > 0
+                                ? () => _move(primaryIndex, -1)
+                                : null,
+                          ),
+                        if (checked)
+                          IconButton(
+                            key: ValueKey(
+                              'search-filter-layout-down-${slot.name}',
+                            ),
+                            tooltip: '아래로 이동',
+                            icon: const Icon(Icons.keyboard_arrow_down),
+                            onPressed: primaryIndex < _primary.length - 1
+                                ? () => _move(primaryIndex, 1)
+                                : null,
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: _resetDefaults,
+                      child: const Text('기본 구성으로'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: _save,
+                      child: const Text('저장'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
