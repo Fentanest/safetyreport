@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../providers/report_provider.dart';
+import '../services/auto_rating_service.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_engine.dart';
 import '../community/sharing/sharing_assembly.dart';
@@ -246,12 +247,23 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
       // 판정은 이 isolate의 판정(D235) — 판정을 얻지 못하면 이유를 가진 개인 전용 값.
       // 판정부터 try 안에 둔다: 판정이 예외로 끝나도 진행 표시를 풀고 안내한다.
       final judge = await collectionCaptureJudge();
-      final start = widget.startSync ?? SyncEngine.start;
-      final result = await start(
-        fullSync: fullSync,
-        sharing: judge,
-        readAllFinished: readAllFinished,
-      );
+      final isDemo = mounted
+          ? context.read<ReportProvider>().isStandaloneDemo
+          : false;
+      // 사용자가 직접 누른 동기화만 자동 별점을 실행한다(백그라운드·알림 동기화 제외).
+      final result = widget.startSync != null
+          ? await widget.startSync!(
+              fullSync: fullSync,
+              sharing: judge,
+              readAllFinished: readAllFinished,
+            )
+          : await SyncEngine.start(
+              fullSync: fullSync,
+              sharing: judge,
+              readAllFinished: readAllFinished,
+              runAutoRating: true,
+              isStandaloneDemo: isDemo,
+            );
       if (!mounted) return;
       // 다른 요청이 이미 실제 엔진을 돌리는 중이면 그 엔진의 종료 이벤트를 기다린다.
       if (result.busy && SyncEngine.isRunning) return;
@@ -326,6 +338,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
               children: [
                 const ReloginRequiredBanner(),
                 const RebuildProgressCard(),
+                _autoRatingSummaryCard(),
                 _infoCard(),
                 if (isDemo) ...[SizedBox(height: 12), _demoInfoCard()],
                 SizedBox(height: 8),
@@ -336,12 +349,88 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
                   SizedBox(height: 16),
                 ],
                 _syncButtons(),
+                const SizedBox(height: 8),
+                _autoRatingSubmitButton(isDemo),
               ],
             ),
           ),
         ),
       ),
     );
+  }
+
+  Widget _autoRatingSummaryCard() {
+    return ValueListenableBuilder<AutoRatingRunSummary?>(
+      valueListenable: AutoRatingService.lastSummary,
+      builder: (context, summary, _) {
+        if (summary == null) return const SizedBox.shrink();
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Card(
+            key: const Key('crawl-auto-rating-summary'),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    summary.stoppedByRateLimit || summary.stoppedByError
+                        ? Icons.error_outline
+                        : Icons.star_outline,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      summary.message,
+                      style: const TextStyle(height: 1.5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _autoRatingSubmitButton(bool isDemo) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: AutoRatingService.isRunning,
+      builder: (context, running, _) => SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          key: const Key('crawl-auto-rating-submit'),
+          icon: const Icon(Icons.star_outline),
+          label: const Text('자동 별점 제출하기'),
+          onPressed: _isRunning || running || isDemo ? null : _submitAutoRating,
+        ),
+      ),
+    );
+  }
+
+  Future<void> _submitAutoRating() async {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final summary = await AutoRatingService.runManualBatch(
+      isStandaloneDemo: context.read<ReportProvider>().isStandaloneDemo,
+      onLog: (message) {
+        if (!mounted) return;
+        setState(() {
+          _logLines.add(message);
+          if (_logLines.length > 300) {
+            _logLines.removeRange(0, _logLines.length - 300);
+          }
+        });
+      },
+    );
+    if (!mounted || summary == null) return;
+    if (summary.didRun) {
+      await context.read<ReportProvider>().refreshAll();
+    }
+    if (mounted && messenger != null) {
+      showSrSnackOn(messenger, summary.message);
+    }
   }
 
   /// 상단 제어 영역 + 로그 창. 상단은 내용 높이만 차지하되 [topMaxFraction] 을 넘으면 스크롤되고,

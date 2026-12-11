@@ -13,6 +13,7 @@ import 'api_service.dart';
 import 'local_db_service.dart';
 import 'report_policy.dart';
 import 'standalone_api_service.dart';
+import 'standalone_auth_service.dart';
 import 'sync_engine.dart';
 
 class RatingService {
@@ -54,6 +55,13 @@ class RatingService {
         : null;
   }
 
+  /// 429(요청 제한)로 제출을 멈췄을 때 별점 결과에 남기는 문구. AutoRatingService 가 이 표시로 중단을 판별한다.
+  static const rateLimitedMessage = '요청이 많아 잠시 막혔어요 (429)';
+
+  static bool isRateLimitedItem(RatingBatchItem item) =>
+      item.status == RatingBatchItemStatus.failure &&
+      item.message.contains('429');
+
   static Future<RatingBatchResult> submit({
     required AppMode appMode,
     required List<Report> selectedReports,
@@ -61,6 +69,7 @@ class RatingService {
     String cause = '',
     ApiService? api,
     required bool isStandaloneDemo,
+    bool stopOnFailure = false,
   }) => WorkLog.track(
     WorkCategory.rating,
     WorkStage.upload,
@@ -71,6 +80,7 @@ class RatingService {
       cause: cause,
       api: api,
       isStandaloneDemo: isStandaloneDemo,
+      stopOnFailure: stopOnFailure,
     ),
     personalProducer: true,
     result: (r) =>
@@ -89,6 +99,7 @@ class RatingService {
     String cause = '',
     ApiService? api,
     required bool isStandaloneDemo,
+    bool stopOnFailure = false,
   }) async {
     final timestamp = _timestamp();
     cause = normalizeCause(cause);
@@ -133,7 +144,12 @@ class RatingService {
     }
 
     final remoteItems = appMode == AppMode.standalone
-        ? await _submitStandalone(eligibleReports, score, cause)
+        ? await _submitStandalone(
+            eligibleReports,
+            score,
+            cause,
+            stopOnFailure: stopOnFailure,
+          )
         : await _submitServer(
             api: api,
             eligibleReports: eligibleReports,
@@ -186,6 +202,7 @@ class RatingService {
     )?
     lookup,
     Future<void> Function(String spp, int score, String cause)? post,
+    bool stopOnFailure = false,
     Duration retryDelay = const Duration(seconds: 1),
     Duration pause = const Duration(seconds: 1),
   }) async {
@@ -201,6 +218,8 @@ class RatingService {
         try {
           await StandaloneApiService.warmUpSatisfaction();
         } catch (error) {
+          // 429 는 재시도하지 않고 바로 멈춘다(호출부가 중단 여부를 판별한다).
+          if (error is OfficialRateLimitedException) rethrow;
           if (!isOfficialIosItemFailure(error)) rethrow;
           SyncEngine.emitOfficialFailure(error);
         }
@@ -208,6 +227,7 @@ class RatingService {
       for (final report in reports) {
         final reportNumber = report.reportNumber;
         var posted = false;
+        var rateLimited = false;
         RatingBatchItem? outcome;
         Object? lastError;
         for (var attempt = 0; attempt < _standaloneAttempts; attempt++) {
@@ -246,6 +266,12 @@ class RatingService {
             throw Exception('제출한 뒤 안전신문고에서 점수를 확인하지 못했어요');
           } catch (e) {
             if (stopsOfficialIosRun(e)) rethrow;
+            if (e is OfficialRateLimitedException) {
+              // 수동·자동 모두 429 에서는 재시도도, 다음 신고도 시도하지 않는다.
+              outcome = _failureItem(report, rateLimitedMessage);
+              rateLimited = true;
+              break;
+            }
             if (isOfficialIosItemFailure(e)) {
               SyncEngine.emitOfficialFailure(e);
               outcome = _failureItem(
@@ -255,9 +281,19 @@ class RatingService {
               break;
             }
             lastError = e;
+            if (stopOnFailure) {
+              // 자동 별점은 어떤 실패에서도 재시도 없이 즉시 멈춘다.
+              outcome = _failureItem(report, _easyError(e));
+              break;
+            }
           }
         }
-        results.add(outcome ?? _failureItem(report, '$lastError'));
+        final item = outcome ?? _failureItem(report, _easyError(lastError));
+        results.add(item);
+        if (rateLimited) break;
+        if (stopOnFailure && item.status == RatingBatchItemStatus.failure) {
+          break;
+        }
         if (pause > Duration.zero) await Future<void>.delayed(pause);
       }
     } finally {
@@ -309,15 +345,26 @@ class RatingService {
     )?
     lookup,
     Future<void> Function(String spp, int score, String cause)? post,
+    bool stopOnFailure = false,
   }) => _submitStandalone(
     reports,
     score,
     normalizeCause(cause),
     lookup: lookup,
     post: post,
+    stopOnFailure: stopOnFailure,
     retryDelay: Duration.zero,
     pause: Duration.zero,
   );
+
+  static String _easyError(Object? error) {
+    if (error == null) return '알 수 없는 오류예요';
+    var text = error.toString().trim();
+    if (text.startsWith('Exception: ')) {
+      text = text.substring('Exception: '.length).trim();
+    }
+    return text.isEmpty ? '알 수 없는 오류예요' : text;
+  }
 
   static Future<List<RatingBatchItem>> _submitServer({
     required ApiService? api,

@@ -111,4 +111,7 @@ class AppPrefsKeys {
   static const reviewLastActiveDay = 'review_last_active_day';
   static const reviewRequestCount = 'review_request_count';
   static const reviewLastRequestAt = 'review_last_request_at';
+
+  // 자동 별점 규칙(JSON 문자열). 기능 제안 32-1.
+  static const autoRatingConfig = 'autoRatingConfigV1';
 }
