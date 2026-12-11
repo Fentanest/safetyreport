@@ -17,8 +17,7 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:sqflite/sqflite.dart'
-    show Database, openReadOnlyDatabase;
+import 'package:sqflite/sqflite.dart' show Database;
 
 import '../community/auth/official_account_change_completion.dart'
     show officialAccountChangeCompletionKey;
@@ -37,6 +36,8 @@ import 'app_prefs_keys.dart';
 import 'community_auth_config.dart';
 import 'community_auth_service.dart';
 import 'local_owner/direct_kakao_owner.dart';
+import 'shared_history_upload_obligations.dart'
+    show openSharedHistorySnapshotReadOnly;
 import 'sharing_restart_request.dart' show UnboundLegacySourceReason;
 
 sealed class UnboundLegacyVerdict {
@@ -144,9 +145,10 @@ Future<UnboundLegacyVerdict> classifyUnboundLegacyUnadoptable({
   Database? db;
   try {
     // shared_history_upload_obligations.dart:91과 같은 이유로 OWNER 읽기 전용
-    // 스냅샷은 community fence를 거치지 않고 연다. 이 스냅샷은 격리 대상
-    // 원본이 아니라 OWNER가 만든 개인 사본이므로, 병합 직후 공용 헬퍼로 묶는다.
-    db = await openReadOnlyDatabase(snapshotPath, singleInstance: false);
+    // 스냅샷은 community fence를 거치지 않고 공용 헬퍼
+    // `openSharedHistorySnapshotReadOnly`를 통해 연다. 이 스냅샷은 격리 대상
+    // 원본이 아니라 OWNER가 만든 개인 사본이다.
+    db = await openSharedHistorySnapshotReadOnly(snapshotPath);
     final tables = <String>{
       for (final row in await db.rawQuery(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",

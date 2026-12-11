@@ -377,8 +377,7 @@ bool _validWriterMeta(String key, Object? raw, Map<String, Object?> meta) {
         return false;
       }
     case 'last_status_work_at':
-      return validCaptureOriginUtc(raw) &&
-          DateTime.parse(raw as String).toIso8601String() == raw;
+      return validLastStatusWorkAt(raw);
     case 'capture_preparation_failure_v1':
       final row = _decode(raw);
       return row is Map &&

@@ -9,6 +9,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -3934,6 +3935,261 @@ void main() {
       );
     },
   );
+
+  group('6. v2.7.5 v3 shared end-to-end SharingRestartService.evaluateForSharingSetup (P0-4)', () {
+    final dataset = 'a' * 64;
+    const prepOpId = '77777777-8888-4999-8aaa-bbbbbbbbbbbb';
+    const time = '2026-12-02T00:00:00.000Z';
+
+    String fingerprint(String owner) => sha256
+        .convert(utf8.encode('sr-community-account|v1|$owner'))
+        .toString()
+        .substring(0, 32);
+
+    Future<String> seedRealV275Db({
+      required String passPhase,
+      bool consentPending = false,
+      Map<String, String> extraMeta = const {},
+    }) async {
+      final caseDir = await tempDir.createTemp('p04-e2e-');
+      final snapshotDir = Directory(
+        p.join(caseDir.path, 'sharing-restart-reads', _captureId),
+      )..createSync(recursive: true);
+
+      const local = _oldIncarnation;
+      const connection = 'conn-p04';
+      const grant = 'grant-p04';
+      const epoch = 1;
+      final fp = fingerprint(_ownerA);
+      final base = sha256
+          .convert(
+            utf8.encode(
+              [_ownerA, fp, dataset, local, connection, epoch, grant].join(
+                '␟',
+              ),
+            ),
+          )
+          .toString()
+          .substring(0, 32);
+      final passId = '$base#1';
+      final job = 'consent_catchup:$fp:$grant:$dataset';
+      final jobpSuffix = sha256
+          .convert(utf8.encode(job))
+          .toString()
+          .substring(0, 32);
+      final descriptor = AuthTransitionTarget.login(
+        _ownerA,
+        _loginTagA,
+      ).descriptor;
+
+      final meta = <String, String>{
+        'last_status_work_at': '2026-12-10T23:01:52.296466Z',
+        'raw_backfill_pace': jsonEncode({
+          'day': '2026-12-10',
+          'fg': 3,
+          'bg': 1,
+        }),
+        'raw_backfill_progress_call': jsonEncode({
+          'day': '2026-12-10',
+          'at': 17,
+          'key': jsonEncode([
+            'uploading',
+            null,
+            null,
+            'ok',
+            true,
+            false,
+            false,
+          ]),
+        }),
+        'upload_pause': jsonEncode({
+          'paused': true,
+          'resume_at': null,
+          'wake_at': null,
+          'message': '점검 중',
+          'source': 'status',
+          'saved_at': 123,
+        }),
+        'cloud_availability:0123456789abcdef': time,
+        'cloud_availability:0123456789abcdef:failures': '2',
+        'v3_activation:$_ownerA/$dataset': jsonEncode({
+          'since': time,
+          'contributor_fingerprint': fp,
+        }),
+        'ccpass:$passId': jsonEncode({
+          'v': 3,
+          'ver': 1,
+          'binding': {
+            'owner_id': _ownerA,
+            'fp': fp,
+            'dataset': dataset,
+            'local': local,
+            'connection': connection,
+            'epoch': epoch,
+            'grant': grant,
+          },
+          'job': job,
+          'phase': passPhase,
+          'cursor': '',
+          'count': 0,
+          'rebind_done': false,
+          'created_at': time,
+        }),
+        'ccpassk:$base': '1',
+        'ccjobp:$jobpSuffix': jsonEncode([passId]),
+        'ccrate:${'c' * 64}': jsonEncode({
+          'rolls': [0, 1],
+        }),
+        'ccm:$passId:SPP-2026-0001:${'d' * 64}': _restartId,
+        ...extraMeta,
+      };
+      if (consentPending) meta['consent_record_pending_v1'] = 'a' * 32;
+
+      return _createCommunityDb(
+        snapshotDir,
+        fileName: 'community.db',
+        authorityRows: [
+          {
+            ..._validAuthorityRow(),
+            'last_completed_op_id': prepOpId,
+            'last_completed_descriptor': descriptor,
+            'last_completed_generation': 1,
+            'last_completed_phase': 'stable',
+          },
+        ],
+        preparationRows: [
+          {
+            'id': 1,
+            'producer_version': 1,
+            'db_incarnation': _oldIncarnation,
+            'auth_generation': 1,
+            'operation_id': prepOpId,
+            'descriptor': descriptor,
+          },
+        ],
+        extraMeta: meta,
+      );
+    }
+
+    Future<SharingRestartService> serviceWith(String snapshotPath) async {
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(
+          tempDir.path,
+          'nb-p04-${DateTime.now().microsecondsSinceEpoch}',
+        ),
+      );
+      final service = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: snapshotPath,
+          ),
+        ),
+        requests: requests,
+        authConfig: _testConfig,
+        readFacts: () async => _healthyFacts(hasAuthority: true),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        service.state.dispose();
+        service.setupOffer.dispose();
+        service.setupBlockedByObligations.dispose();
+      });
+      return service;
+    }
+
+    test('all obligations complete opens V4 offer and unblocks setup', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      final service = await serviceWith(await seedRealV275Db(passPhase: 'done'));
+
+      final offer = await service.evaluateForSharingSetup();
+      expect(offer, isA<SharingSetupRestartOffer>());
+      expect(
+        offer!.unboundReason,
+        UnboundLegacySourceReason.permanentAuthorityInstanceLost,
+      );
+      expect(offer.isUnboundLegacy, isTrue);
+      expect(service.setupOffer.value, offer);
+      expect(service.setupBlockedByObligations.value, isFalse);
+    });
+
+    test('unfinished ccpass keeps C4 blocked', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      final service = await serviceWith(
+        await seedRealV275Db(passPhase: 'rebinding'),
+      );
+
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isTrue);
+    });
+
+    test('pending consent record keeps C4 blocked', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      final service = await serviceWith(
+        await seedRealV275Db(passPhase: 'done', consentPending: true),
+      );
+
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isTrue);
+    });
+
+    test('damaged v3_activation fails closed without C4 block', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      final service = await serviceWith(
+        await seedRealV275Db(
+          passPhase: 'done',
+          extraMeta: {'v3_activation:$_ownerA/$dataset': jsonEncode({'since': 'broken'})},
+        ),
+      );
+
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isFalse);
+    });
+
+    test('damaged last_status_work_at fails closed without C4 block', () async {
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.appMode: 'standalone',
+        AppPrefsKeys.standaloneUsername: 'official_user_1',
+      });
+      FlutterSecureStorage.setMockInitialValues({});
+      final service = await serviceWith(
+        await seedRealV275Db(
+          passPhase: 'done',
+          extraMeta: {'last_status_work_at': 'not-a-time'},
+        ),
+      );
+
+      expect(await service.evaluateForSharingSetup(), isNull);
+      expect(service.setupOffer.value, isNull);
+      expect(service.setupBlockedByObligations.value, isFalse);
+    });
+  });
 }
 
 final class _AbsentIdentityReader implements CreationIdentityReader {
