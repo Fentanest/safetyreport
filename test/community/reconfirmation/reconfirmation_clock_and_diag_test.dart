@@ -1,4 +1,4 @@
-// #175/#370 clock seam and diagnostic masking regressions.
+// 이슈 175 및 d370 시험 시계 주입·진단 마스킹·미커밋 대기 회귀 시험.
 //
 // 1) The 60-second reconfirmation freshness decision must follow the injected
 //    test clock, while production keeps the status reader's monotonic
@@ -12,20 +12,37 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show debugDefaultTargetPlatformOverride, TargetPlatform;
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:path/path.dart' as p;
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption_intake.dart';
+import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/creation_identity_reader.dart';
+import 'package:safetyreport/community/creation_scope_record.dart';
 import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
+import 'package:safetyreport/community/gate/gate_state.dart'
+    show datasetKeyForOfficialId;
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
+import 'package:safetyreport/services/community_auth_config.dart';
 import 'package:safetyreport/services/community_auth_service.dart';
 import 'package:safetyreport/services/file_storage.dart';
+import 'package:safetyreport/services/local_db_service.dart';
+
+import '../auth/auth_fence_fixture.dart' show ProtectionPort;
 
 const _binding = (
   owner: '550e8400-e29b-41d4-a716-446655440000',
@@ -374,4 +391,278 @@ void main() {
       returnsNormally,
     );
   });
+
+  test(
+    'CommunityAuthService surfaces pre-T_begin legacy AuthFenceWait as preparing wait with diagnostics',
+    () async {
+      const dbUuid = '11111111-1111-4111-8111-111111111111';
+      const opUuid = '22222222-2222-4222-8222-222222222222';
+      const installUuid = '33333333-3333-4333-8333-333333333333';
+      const ledgerEpoch = '44444444-4444-4444-8444-444444444444';
+      const localDatasetId = '55555555-5555-4555-8555-555555555555';
+      const username = 'tester';
+      const kakaoMember = '910001';
+      final datasetKey = datasetKeyForOfficialId(username);
+      final fingerprint = normalContributor(_binding.owner);
+      final config = CommunityAuthConfig.validate(
+        url: 'https://proj.supabase.test',
+        key: 'sb_publishable_test',
+      );
+      final dbDir = Directory(p.join(temp.path, 'databases'))..createSync();
+      final scopeRoot = p.join(temp.path, 'creation-scope');
+      Directory(scopeRoot).createSync();
+      final docsDir = Directory(p.join(temp.path, 'docs'))..createSync();
+
+      final previousPathProvider = PathProviderPlatform.instance;
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const attestation = MethodChannel(
+        'com.fentanest.mysafetyreport/attestation',
+      );
+      var latchBusy = true;
+      CommunityStore? store;
+      CommunityAuthService? auth;
+      addTearDown(() async {
+        auth?.state.dispose();
+        await LocalDbService.closeDb();
+        if (store != null) {
+          await CommunityStore.closeForTest(store.path);
+        }
+        AuthCommitFenceBindings.productBootstrap = null;
+        AuthCommitFenceBindings.sessionTransitions = null;
+        AuthCommitFenceBindings.businessUnits = null;
+        debugDefaultTargetPlatformOverride = null;
+        messenger.setMockMethodCallHandler(attestation, null);
+        messenger.setMockMethodCallHandler(
+          AuthSessionWriterLatch.channel,
+          null,
+        );
+        PathProviderPlatform.instance = previousPathProvider;
+      });
+
+      PathProviderPlatform.instance = _TestPathProvider(docsDir.path);
+      sqfliteFfiInit();
+      databaseFactory = databaseFactoryFfi;
+      await databaseFactory.setDatabasesPath(dbDir.path);
+
+      // Personal DB with matching Kakao member and no account-change trace.
+      final personalPath = p.join(dbDir.path, 'standalone_reports.db');
+      final personalDb = await databaseFactory.openDatabase(
+        personalPath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (db, _) async {
+            await db.execute(
+              'CREATE TABLE sync_meta(key TEXT PRIMARY KEY, value TEXT)',
+            );
+          },
+        ),
+      );
+      await personalDb.insert('sync_meta', {
+        'key': LocalDbService.kakaoMemberMetaKey,
+        'value': kakaoMember,
+      });
+      await personalDb.close();
+
+      // Legacy-adopted community.db with no auth_authority row yet.
+      final storePath = p.join(dbDir.path, communityStoreFileName);
+      store = await CommunityStore.open(path: storePath, scopeRoot: scopeRoot);
+      final canonicalStore = await CreationScopeRecord.canonicalize(storePath);
+      final activationJson = jsonEncode({
+        'kind': 'never_bound_ledger',
+        'ledgerEpoch': ledgerEpoch,
+        'creationOperationId': opUuid,
+        'dbUuid': dbUuid,
+      });
+      await store.setMeta('db_incarnation', dbUuid);
+      await store.setMeta('local_dataset_id', localDatasetId);
+      await store.setMeta(
+        'creation_receipt',
+        jsonEncode({
+          'v': 2,
+          'creator': 'legacy-adoption',
+          'operation': 'legacy_empty_exception',
+          'created_at': '2026-12-11T00:00:00.000Z',
+          'creationOperationId': opUuid,
+          'installationId': installUuid,
+          'dbUuid': dbUuid,
+          'logicalStore': canonicalStore,
+          'phase': 'activated',
+          'revision': 1,
+          'activation': activationJson,
+        }),
+      );
+      await store.db.insert('context', {
+        'id': 1,
+        'state': 'active',
+        'dataset_key': datasetKey,
+        'connection_id': _binding.connection,
+        'consent_grant_id': _binding.grant,
+        'contributor_fingerprint': fingerprint,
+        'writer_epoch': _binding.epoch,
+        'policy_version': _binding.policy,
+        'consent_text_sha256': _binding.policyHash,
+        'source_app': _binding.sourceApp,
+        'source_mode': _binding.sourceMode,
+        'verified_at': '2026-12-11T00:00:00.000Z',
+        'inactive_reason': null,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+      final recordFile = await CreationScopeRecord.fileFor(
+        canonicalStore,
+        scopeRoot: scopeRoot,
+      );
+      await recordFile.writeAsString(
+        CreationScopeRecord.encode(
+          creationOperationId: opUuid,
+          logicalStore: canonicalStore,
+          stage: 'COMMITTED',
+          dbUuid: dbUuid,
+          creator: 'legacy-adoption',
+          operation: 'legacy_empty_exception',
+          installationId: installUuid,
+          origin: 'legacy_empty_exception',
+          phase: 'ACTIVATED',
+          activation: activationJson,
+        ),
+      );
+
+      SharedPreferences.setMockInitialValues({
+        AppPrefsKeys.standaloneUsername: username,
+      });
+      final jwtPayload = base64Url
+          .encode(
+            utf8.encode(
+              jsonEncode({
+                'iss': '${config.supabaseUrl}/auth/v1',
+                'sub': _binding.owner,
+                'session_id': '66666666-6666-4666-8666-666666666666',
+              }),
+            ),
+          )
+          .replaceAll('=', '');
+      final legacyJwt = 'eyJhbGciOiJIUzI1NiJ9.$jwtPayload.sig';
+      FlutterSecureStorage.setMockInitialValues({
+        CommunityAuthService.sessionKey: jsonEncode({
+          'v': 1,
+          'user_id': _binding.owner,
+          'access_token': legacyJwt,
+          'refresh_token': 'synthetic-refresh',
+          'expires_at': 4102444800,
+          'state': 'active',
+          'display_name': 'fixture',
+          'kakao_id': kakaoMember,
+          'connected_at': '2026-10-01T00:00:00Z',
+        }),
+      });
+      String? heldLease;
+      messenger.setMockMethodCallHandler(attestation, (call) async {
+        if (call.method == 'inspectExistingInstallation') {
+          return {'status': 'present', 'installId': installUuid};
+        }
+        if (call.method == 'authLockSessionAcquire') {
+          final id = (call.arguments as Map)['lease_id'] as String;
+          if (latchBusy) return false;
+          if (heldLease != null && heldLease != id) return false;
+          heldLease = id;
+          return true;
+        }
+        if (call.method == 'authLockSessionRelease') {
+          final id = (call.arguments as Map)['lease_id'] as String;
+          if (heldLease == id) heldLease = null;
+          return null;
+        }
+        return null;
+      });
+
+      final fence = AuthCommitFence(store: store, dbUuid: dbUuid);
+      final protection = ProtectionPort();
+      final controller = AuthTransitionController(
+        fence: fence,
+        protection: protection,
+        sessionLatch: AuthSessionWriterLatch(
+          waitLimit: const Duration(milliseconds: 50),
+        ),
+      );
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      AuthCommitFenceBindings.sessionTransitions = ControllerSessionTransitions(
+        controller,
+      );
+      auth = CommunityAuthService(
+        config: config,
+        client: MockClient((_) async => http.Response('{}', 200)),
+      );
+
+      final identity = FileCreationIdentityReader(
+        logicalStore: store.path,
+        scopeRoot: store.creationScopeRoot,
+      );
+      expect(await identity.readActivatedLegacy(dbUuid), isNotNull);
+      final intake = await OwnerLegacyIntakeReader(
+        authConfig: config,
+      ).read(store.path, forLoginBinding: true);
+      expect(
+        intake.ownerEvidence,
+        isNotNull,
+        reason: 'reads=${intake.adoptionReads}',
+      );
+
+      await auth.recheckPreparation();
+
+      expect(auth.state.value.phase, CommunityAccountPhase.preparing);
+      expect(
+        auth.state.value.notice,
+        '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
+      );
+      expect(auth.verifiedGateSession, isNull);
+      expect(await fence.readAuthority(), isNull);
+      final decoded = lines.map(record).toList();
+      expect(
+        decoded.any(
+          (row) =>
+              row['event'] == 'authTransition' &&
+              row['stage'] == 'error' &&
+              row['code'] == 'session_latch_busy' &&
+              row['error_type'] == 'AuthFenceWait',
+        ),
+        isTrue,
+        reason: 'pre-T_begin wait must preserve its closed fence code',
+      );
+      expect(
+        decoded.any(
+          (row) =>
+              row['event'] == 'authRecovery' &&
+              row['stage'] == 'observed' &&
+              row['code'] == 'session_latch_busy',
+        ),
+        isTrue,
+        reason: 'recheckPreparation must emit authRecovery.observed for the wait',
+      );
+
+      // Once the latch clears, retrying preparation commits the legacy binding
+      // and transitions to connected.
+      latchBusy = false;
+      await auth.recheckPreparation();
+      expect(auth.state.value.phase, CommunityAccountPhase.connected);
+      expect(auth.state.value.notice, isNull);
+      final bound = await fence.readAuthority();
+      expect(bound?.phase, AuthPhase.stable);
+      expect(bound?.ownerId, _binding.owner);
+      expect(bound?.loginInstance, isNotNull);
+    },
+  );
+}
+
+class _TestPathProvider extends PathProviderPlatform {
+  _TestPathProvider(this._dir);
+  final String _dir;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => _dir;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => _dir;
+
+  @override
+  Future<String?> getTemporaryPath() async => _dir;
 }
