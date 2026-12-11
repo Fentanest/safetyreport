@@ -917,6 +917,71 @@ void main() {
   );
 
   test(
+    'the production gate refresh forwards no wall clock on official save recovery',
+    () async {
+      // Active context skips the retained cloud path, so the only recovery the
+      // gate can enter is `recoverOfficialSaveWriter`. A stored proof one
+      // generation behind the settings is exactly the completed official save
+      // shape: the reader accepts it, but the old proof no longer counts as
+      // current access, so the refresh must fall through to the recovery block.
+      final fixture = await _openCompletedPostBind(
+        inactiveReason: 'gate:kakao_required',
+      );
+      final session = await fixture.auth.readPostBindReapprovalSession(
+        checkPending: true,
+      );
+      expect(session, isNotNull);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.reload();
+      await prefs.setInt('native_config_generation', 1);
+      await _writePostBindProof(fixture, session!);
+      await prefs.setInt('native_config_generation', 2);
+      expect(
+        await mayRecoverRetainedCloudWriter(fixture.store),
+        isFalse,
+        reason: lines.join('\n'),
+      );
+      expect(
+        await readOfficialSaveCandidate(fixture.store, auth: fixture.auth),
+        isNotNull,
+        reason: lines.join('\n'),
+      );
+
+      final production = _postBindGate(fixture);
+      addTearDown(production.dispose);
+      expect(
+        production.reconfirmationClockForTest,
+        isNull,
+        reason: 'the storage-backed gate must keep the production clock null',
+      );
+      fixture.auth.recordedNows.clear();
+      await production.refreshNow();
+      expect(
+        fixture.auth.recordedNows,
+        hasLength(1),
+        reason: lines.join('\n'),
+      );
+      expect(
+        fixture.auth.recordedNows.single,
+        isNull,
+        reason: 'official save recovery must forward no wall clock',
+      );
+
+      DateTime injected() => DateTime.utc(2026, 12, 11, 13, 15);
+      final testing = _postBindGate(fixture, statusClock: injected);
+      addTearDown(testing.dispose);
+      fixture.auth.recordedNows.clear();
+      await testing.refreshNow();
+      expect(fixture.auth.recordedNows, hasLength(1));
+      expect(
+        identical(fixture.auth.recordedNows.single, injected),
+        isTrue,
+        reason: 'the injected clock must reach official save recovery',
+      );
+    },
+  );
+
+  test(
     'a live pending login keeps preparation out of the pre-T_begin wait',
     () async {
       final fixture = await _openLegacyPrepFixture(temp);
