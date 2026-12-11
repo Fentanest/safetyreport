@@ -7,6 +7,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+// ignore: depend_on_referenced_packages
+import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
@@ -25,8 +27,10 @@ import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/gate/access_evidence.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/gate/community_gate.dart';
+import 'package:safetyreport/community/gate/status_verification.dart';
 import 'package:safetyreport/community/installation_identity_port.dart';
 import 'package:safetyreport/community/notify/user_action_notifier.dart';
+import 'package:safetyreport/community/reconfirmation/cloud_writer_recovery.dart';
 import 'package:safetyreport/community/reconfirmation/official_account_reconfirmation.dart';
 import 'package:safetyreport/community/reconfirmation/post_bind_reapproval.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_execution.dart';
@@ -157,6 +161,14 @@ final class _D422PolicyFixture {
   String? minMobileVersion;
   int registrations = 0;
 
+  /// When set, `/status` answers with this HTTP status and no body.
+  int? statusHttpStatus;
+
+  /// Runs synchronously while `/status` is being answered. Lets a test make
+  /// the foreground view or the recovery liveness answer change only after a
+  /// real status read was submitted.
+  void Function()? onStatusRequest;
+
   late final MockClient httpClient = MockClient((request) async {
     final path = request.url.path;
     requests.add(path);
@@ -214,6 +226,11 @@ final class _D422PolicyFixture {
       );
     }
     if (path == '/functions/v1/community-account/status') {
+      onStatusRequest?.call();
+      final failure = statusHttpStatus;
+      if (failure != null) {
+        return http.Response('{"error":"unavailable"}', failure);
+      }
       final consentValid =
           consentState == 'active' &&
           consentPolicy == requiredPolicy &&
@@ -970,6 +987,42 @@ Future<String> _seedAdvancedOriginStuckState(
   return CreationScopeRecord.canonicalizeOwnerDb(fx.personalPath);
 }
 
+/// Same advanced-origin chain as [_seedAdvancedOriginStuckState], but the
+/// retained writer was paused by the cloud and carries the offline capture the
+/// recovery reader expects. Returns the active-shaped context the capture
+/// recorded.
+Future<Map<String, Object?>> _seedCloudRecoveryStuckState(
+  _D422PolicyFixture fx,
+) async {
+  await _seedAdvancedOriginStuckState(fx);
+  await fx.store.db.update('context', {
+    'state': 'inactive',
+    'inactive_reason': 'cloud_unavailable',
+  });
+  final context = (await fx.store.context())!;
+  final originalContext = <String, Object?>{
+    ...context,
+    'state': 'active',
+    'inactive_reason': null,
+  };
+  await fx.store.setMeta(
+    'offline_capture',
+    jsonEncode({
+      'account': _fp,
+      'dataset_key': _dataset,
+      'local_dataset_id': _local,
+      'context': originalContext,
+      'blocked_reason': null,
+    }),
+  );
+  // The cloud recovery publish barrier needs a pending status generation.
+  await fx.store.setMeta(
+    statusVerificationKey,
+    'pending:519293a1-22f0-4b6e-8a39-0f3e3a5bf001',
+  );
+  return originalContext;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -1271,6 +1324,9 @@ void main() {
 
           expect(await read(), isNotNull);
           final base = _advancedOrigin(fx.dbUuid);
+          final lines = <String>[];
+          RuntimeDiagnostics.sink = lines.add;
+          addTearDown(() => RuntimeDiagnostics.sink = null);
           final variants = <String, Map<String, Object?>>{
             'original grant': _advancedOrigin(fx.dbUuid, grant: _oldGrant),
             'origin grant differs': _advancedOrigin(
@@ -1310,10 +1366,30 @@ void main() {
               localCaptureOriginMetaKey,
               jsonEncode(entry.value),
             );
+            lines.clear();
+            final reason = '${entry.key}: ${jsonEncode(entry.value)}';
+            expect(await read(), isNull, reason: reason);
             expect(
-              await read(),
-              isNull,
-              reason: '${entry.key}: ${jsonEncode(entry.value)}',
+              await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+              isFalse,
+              reason: reason,
+            );
+            final records = lines
+                .map(
+                  (line) => jsonDecode(
+                    line.substring(RuntimeDiagnostics.tag.length + 1),
+                  ) as Map,
+                )
+                .toList();
+            expect(
+              records.any(
+                (record) =>
+                    record['event'] == 'reconfirmation' &&
+                    record['phase'] == 'maintenanceOrigin' &&
+                    record['code'] == 'maintenance_mismatch',
+              ),
+              isTrue,
+              reason: reason,
             );
           }
           await fx.store.setMeta(
@@ -1321,6 +1397,337 @@ void main() {
             jsonEncode(_advancedOrigin(fx.dbUuid)),
           );
           expect(await read(), isNotNull);
+        },
+      );
+
+      test(
+        '(a6) Issue 176: the maintenance writer refresh stays blocked when the live status cannot confirm this writer',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final personal = await _seedAdvancedOriginStuckState(fx);
+          final reader = OwnerLegacyIntakeReader(
+            personalDbPath: personal,
+            authConfig: fx.config,
+            documentsDir: fx.dir.path,
+            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+          );
+          Future<PostBindReapproval?> read() => PostBindReapproval.read(
+            store: fx.store,
+            auth: fx.auth,
+            record: fx.record,
+            username: _user,
+            personal: personal,
+            reader: reader,
+          );
+          final expectedOrigin = _advancedOrigin(fx.dbUuid);
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+
+          Future<void> expectUnchanged() async {
+            expect(
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!),
+              expectedOrigin,
+            );
+            expect(
+              await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+              isFalse,
+            );
+            expect(gate.canEnter, isFalse);
+            expect(await SharingWorkAdmission.read(fx.store), isNull);
+          }
+
+          final failedCandidate = await read();
+          expect(failedCandidate, isNotNull);
+          expect(failedCandidate!.needsOriginWriterAdvance, isTrue);
+
+          // The server cannot confirm the writer: no local origin move.
+          fx.statusHttpStatus = 503;
+          final failed = await gate.refreshPostBindReapprovedWriter(
+            failedCandidate,
+            attemptId: 'issue-176-status-failure',
+            reader: reader,
+            currentView: () => true,
+          );
+          expect(failed.outcome, isNot(ReconfirmationOutcome.saved));
+          await expectUnchanged();
+
+          // The status read succeeds, then the foreground view drops before the
+          // evidence commit can publish this writer.
+          fx.statusHttpStatus = null;
+          var statusSubmitted = false;
+          fx.onStatusRequest = () => statusSubmitted = true;
+          addTearDown(() => fx.onStatusRequest = null);
+          final liveCandidate = await read();
+          expect(liveCandidate, isNotNull);
+          final dropped = await gate.refreshPostBindReapprovedWriter(
+            liveCandidate!,
+            attemptId: 'issue-176-view-drop',
+            reader: reader,
+            currentView: () => !statusSubmitted,
+          );
+          expect(statusSubmitted, isTrue);
+          expect(dropped.outcome, isNot(ReconfirmationOutcome.saved));
+          await expectUnchanged();
+        },
+      );
+
+      test(
+        '(a7) Issue 176: the maintenance writer refresh ignores a different live writer or a superseded connection',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final personal = await _seedAdvancedOriginStuckState(fx);
+          final reader = OwnerLegacyIntakeReader(
+            personalDbPath: personal,
+            authConfig: fx.config,
+            documentsDir: fx.dir.path,
+            accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+          );
+          Future<PostBindReapproval?> read() => PostBindReapproval.read(
+            store: fx.store,
+            auth: fx.auth,
+            record: fx.record,
+            username: _user,
+            personal: personal,
+            reader: reader,
+          );
+          final expectedOrigin = _advancedOrigin(fx.dbUuid);
+          final candidate = await read();
+          expect(candidate, isNotNull);
+          expect(candidate!.needsOriginWriterAdvance, isTrue);
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+
+          final variants = <String, void Function()>{
+            'different connection': () {
+              fx
+                ..activeConnection = _thirdConnection
+                ..activeEpoch = 7
+                ..otherDeviceActive = false;
+            },
+            'different writer epoch': () {
+              fx
+                ..activeConnection = _secondConnection
+                ..activeEpoch = 8
+                ..otherDeviceActive = false;
+            },
+            'superseded': () {
+              fx
+                ..activeConnection = _secondConnection
+                ..activeEpoch = 7
+                ..otherDeviceActive = true;
+            },
+          };
+          for (final entry in variants.entries) {
+            entry.value();
+            final result = await gate.refreshPostBindReapprovedWriter(
+              candidate,
+              attemptId: 'issue-176-other-writer',
+              reader: reader,
+              currentView: () => true,
+            );
+            final reason = entry.key;
+            expect(
+              result.outcome,
+              isNot(ReconfirmationOutcome.saved),
+              reason: reason,
+            );
+            expect(
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!),
+              expectedOrigin,
+              reason: reason,
+            );
+            expect(
+              await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+              isFalse,
+              reason: reason,
+            );
+            expect(gate.canEnter, isFalse, reason: reason);
+            expect(
+              await SharingWorkAdmission.read(fx.store),
+              isNull,
+              reason: reason,
+            );
+          }
+        },
+      );
+
+      test(
+        '(a8) Issue 176: retained cloud writer recovery stays blocked when the live status cannot confirm this writer',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final previousPathProvider = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422TestPathProvider(fx.dir.path);
+          addTearDown(() => PathProviderPlatform.instance = previousPathProvider);
+          await _seedCloudRecoveryStuckState(fx);
+          final expectedOrigin = _advancedOrigin(fx.dbUuid);
+
+          // The recovery candidate must be a real, cloud-shaped advance.
+          final personal = await CreationScopeRecord.canonicalizeOwnerDb(
+            await LocalDbService.getDbPath(),
+          );
+          final probe = await PostBindReapproval.read(
+            store: fx.store,
+            auth: fx.auth,
+            record: fx.record,
+            username: _user,
+            personal: personal,
+            reader: OwnerLegacyIntakeReader(personalDbPath: personal),
+            cloudRecovery: true,
+          );
+          expect(probe, isNotNull);
+          expect(probe!.needsOriginWriterAdvance, isTrue);
+          expect(probe.isCloudRecovery, isTrue);
+
+          Future<void> expectUnchanged(String reason) async {
+            expect(
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!),
+              expectedOrigin,
+              reason: reason,
+            );
+            expect(
+              await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+              isFalse,
+              reason: reason,
+            );
+            expect(await SharingWorkAdmission.read(fx.store), isNull);
+          }
+
+          fx.statusHttpStatus = 503;
+          final failed = await recoverRetainedCloudWriter(
+            fx.store,
+            auth: fx.auth,
+            live: () => true,
+          );
+          expect(failed, isNotNull);
+          expect(failed!.status, isNull);
+          await expectUnchanged('status failure');
+
+          // A real status read is submitted, then recovery liveness drops, so
+          // the evidence is not fresh enough to publish the writer advance.
+          fx.statusHttpStatus = null;
+          var statusSubmitted = false;
+          fx.onStatusRequest = () => statusSubmitted = true;
+          addTearDown(() => fx.onStatusRequest = null);
+          final dropped = await recoverRetainedCloudWriter(
+            fx.store,
+            auth: fx.auth,
+            live: () => !statusSubmitted,
+          );
+          expect(statusSubmitted, isTrue);
+          expect(dropped, isNotNull);
+          expect(dropped!.status, isNull);
+          await expectUnchanged('live drop');
+        },
+      );
+
+      test(
+        '(a9) Issue 176: retained cloud writer recovery advances the origin only after a matching live status',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final previousPathProvider = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422TestPathProvider(fx.dir.path);
+          addTearDown(() => PathProviderPlatform.instance = previousPathProvider);
+          await _seedCloudRecoveryStuckState(fx);
+
+          final recovered = await recoverRetainedCloudWriter(
+            fx.store,
+            auth: fx.auth,
+            live: () => true,
+          );
+          expect(recovered, isNotNull);
+          expect(recovered!.status, isNotNull);
+          expect(recovered.retry, isFalse);
+
+          final origin =
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!)
+                  as Map;
+          expect(origin['grant_id'], _newGrant);
+          expect(origin['connection_id'], _secondConnection);
+          expect(origin['writer_epoch'], 7);
+          expect(origin['revocation_revision'], 0);
+          expect(
+            await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+            isTrue,
+          );
+          expect(await SharingWorkAdmission.read(fx.store), isNotNull);
+        },
+      );
+
+      test(
+        '(a10) Issue 176: retained cloud writer recovery ignores a different live writer',
+        () async {
+          final fx = _D422PolicyFixture();
+          await fx.setUp(
+            inactiveReason: 'gate:writer_superseded',
+            explicitDenial: null,
+            prefsSuperseded: false,
+          );
+          addTearDown(fx.tearDown);
+          final previousPathProvider = PathProviderPlatform.instance;
+          PathProviderPlatform.instance = _D422TestPathProvider(fx.dir.path);
+          addTearDown(() => PathProviderPlatform.instance = previousPathProvider);
+          await _seedCloudRecoveryStuckState(fx);
+          final expectedOrigin = _advancedOrigin(fx.dbUuid);
+
+          final variants = <String, void Function()>{
+            'different connection': () {
+              fx
+                ..activeConnection = _thirdConnection
+                ..activeEpoch = 7
+                ..otherDeviceActive = false;
+            },
+            'different writer epoch': () {
+              fx
+                ..activeConnection = _secondConnection
+                ..activeEpoch = 8
+                ..otherDeviceActive = false;
+            },
+          };
+          for (final entry in variants.entries) {
+            entry.value();
+            final result = await recoverRetainedCloudWriter(
+              fx.store,
+              auth: fx.auth,
+              live: () => true,
+            );
+            final reason = entry.key;
+            expect(result, isNotNull, reason: reason);
+            expect(result!.status, isNull, reason: reason);
+            expect(
+              jsonDecode((await fx.store.meta(localCaptureOriginMetaKey))!),
+              expectedOrigin,
+              reason: reason,
+            );
+            expect(
+              await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+              isFalse,
+              reason: reason,
+            );
+          }
         },
       );
 
@@ -2627,4 +3034,20 @@ void main() {
       );
     },
   );
+}
+
+/// Minimal path_provider stand-in for the retained cloud reader, which resolves
+/// the documents directory inside `OwnerLegacyIntakeReader`.
+class _D422TestPathProvider extends PathProviderPlatform {
+  _D422TestPathProvider(this._dir);
+  final String _dir;
+
+  @override
+  Future<String?> getApplicationDocumentsPath() async => _dir;
+
+  @override
+  Future<String?> getApplicationSupportPath() async => _dir;
+
+  @override
+  Future<String?> getTemporaryPath() async => _dir;
 }

@@ -192,13 +192,19 @@ void main() {
       'a later writer advances the same sealed grant origin only when it is strictly newer',
       () async {
         final proof = await confirmed();
-        Map<String, Object?> prior({Object? epoch = 7, Object? db = d}) => {
+        Map<String, Object?> prior({
+          Object? epoch = 7,
+          Object? db = d,
+          Object? datasetKey = dataset,
+          Object? localDataset = local,
+          Object? fingerprint,
+        }) => {
           'grant_id': 'grant-1',
           'owner_id': owner,
-          'dataset_key': dataset,
-          'local_dataset_id': local,
+          'dataset_key': datasetKey,
+          'local_dataset_id': localDataset,
           'db_incarnation': db,
-          'contributor_fingerprint': fp,
+          'contributor_fingerprint': fingerprint ?? fp,
           'recorded_at': '2026-10-15T03:04:05Z',
           'revocation_revision': 4,
           'connection_id': 'prior-connection',
@@ -271,7 +277,11 @@ void main() {
           prior(db: null),
           prior()..['owner_id'] = '11111111-1111-4111-8111-111111111111',
           prior(db: 'other'),
+          prior(datasetKey: 'other-dataset'),
+          prior(localDataset: 'other-local'),
+          prior(fingerprint: 'other-fingerprint'),
         ]) {
+          String? stored;
           if (row == null) {
             await store.db.delete(
               'meta',
@@ -279,12 +289,14 @@ void main() {
               whereArgs: [localCaptureOriginMetaKey],
             );
           } else {
-            await store.setMeta(localCaptureOriginMetaKey, jsonEncode(row));
+            stored = jsonEncode(row);
+            await store.setMeta(localCaptureOriginMetaKey, stored);
           }
           expect(
             await write(allowWriterAdvance: true),
             CaptureOriginRecordResult.refused,
           );
+          expect(await store.meta(localCaptureOriginMetaKey), stored);
         }
       },
     );
