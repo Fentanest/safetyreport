@@ -148,9 +148,31 @@ class AutoRatingConfig {
         replaceIndex >= 0 &&
         replaceIndex < next.length) {
       next[replaceIndex] = rule;
-    } else {
-      next.add(rule);
+      return copyWith(rules: next);
     }
+    if (!rule.isAllManagers) {
+      final allIndex = next.indexWhere((item) => item.isAllManagers);
+      if (allIndex >= 0) {
+        next.insert(allIndex, rule);
+        return copyWith(rules: next);
+      }
+    }
+    next.add(rule);
+    return copyWith(rules: next);
+  }
+
+  /// 규칙을 위(-1)·아래(+1)로 한 칸 옮긴다.
+  AutoRatingConfig moveRule(int index, int delta) {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= rules.length ||
+        target < 0 ||
+        target >= rules.length) {
+      return this;
+    }
+    final next = List<AutoRatingRule>.of(rules);
+    final rule = next.removeAt(index);
+    next.insert(target, rule);
     return copyWith(rules: next);
   }
 
@@ -160,18 +182,12 @@ class AutoRatingConfig {
     return copyWith(rules: next);
   }
 
-  /// 특정 담당자 규칙이 '모두' 규칙보다 먼저 적용된다.
-  /// 같은 담당자에 처분 결과가 다른 규칙이 여럿이면 그 처분에 맞는 규칙을 고른다.
+  /// 목록 위에서 아래 순서로 검사해 처음 일치하는 규칙 하나를 쓴다.
   AutoRatingRule? ruleFor(Report report, AutoRatingDisposition disposition) {
     for (final rule in rules) {
-      if (!rule.isAllManagers &&
-          rule.disposition == disposition &&
-          rule.matchesManager(report)) {
+      if (rule.disposition == disposition && rule.matchesManager(report)) {
         return rule;
       }
-    }
-    for (final rule in rules) {
-      if (rule.isAllManagers && rule.disposition == disposition) return rule;
     }
     return null;
   }

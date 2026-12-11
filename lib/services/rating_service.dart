@@ -58,9 +58,19 @@ class RatingService {
   /// 429(요청 제한)로 제출을 멈췄을 때 별점 결과에 남기는 문구. AutoRatingService 가 이 표시로 중단을 판별한다.
   static const rateLimitedMessage = '요청이 많아 잠시 막혔어요 (429)';
 
+  /// 429로 멈춰 아직 시도하지 못한 수동 별점 대상에 남기는 문구.
+  static const rateLimitedNotAttemptedMessage = '요청이 많아 보내지 않았어요 (429)';
+
+  /// 안전신문고에서 이 신고·휴대폰 조합을 찾지 못한 확정 실패 문구.
+  static const notFoundMessage = '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.';
+
   static bool isRateLimitedItem(RatingBatchItem item) =>
       item.status == RatingBatchItemStatus.failure &&
       item.message.contains('429');
+
+  static bool isNotFoundItem(RatingBatchItem item) =>
+      item.status == RatingBatchItemStatus.failure &&
+      item.message == notFoundMessage;
 
   static Future<RatingBatchResult> submit({
     required AppMode appMode,
@@ -223,19 +233,30 @@ class RatingService {
         try {
           await StandaloneApiService.warmUpSatisfaction();
         } on OfficialRateLimitedException {
-          // 데우기에서 429 가 나도 수동·자동 모두 같은 실패 결과로 돌려준다.
-          results.add(_failureItem(reports.first, rateLimitedMessage));
+          // 데우기에서 429 가 나도 수동·자동 모두 429 실패 결과로 돌려준다.
+          if (stopOnFailure) {
+            results.add(_failureItem(reports.first, rateLimitedMessage));
+          } else {
+            results.addAll(
+              reports.map(
+                (report) =>
+                    _failureItem(report, rateLimitedNotAttemptedMessage),
+              ),
+            );
+          }
           return results;
         } catch (error) {
           if (!isOfficialIosItemFailure(error)) rethrow;
           SyncEngine.emitOfficialFailure(error);
         }
       }
-      for (final report in reports) {
+      for (var index = 0; index < reports.length; index++) {
+        final report = reports[index];
         if (shouldStop?.call() ?? false) break;
         final reportNumber = report.reportNumber;
         var posted = false;
         var rateLimited = false;
+        var notFound = false;
         RatingBatchItem? outcome;
         Object? lastError;
         for (var attempt = 0; attempt < _standaloneAttempts; attempt++) {
@@ -245,10 +266,8 @@ class RatingService {
             if (!site.confirmed) throw Exception('만족도 조사 상태를 확인하지 못했어요');
             if (!site.exists) {
               // 서버와 같음: 대상이 없으면 제출하지 않고 실패(재시도 의미 없음)
-              outcome = _failureItem(
-                report,
-                '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.',
-              );
+              notFound = true;
+              outcome = _failureItem(report, notFoundMessage);
               break;
             }
             if (site.score != null && site.score! > 0) {
@@ -289,7 +308,9 @@ class RatingService {
               break;
             }
             lastError = e;
-            if (stopOnFailure) {
+            // POST 는 이미 보냈으면 확인(fetch)만 다시 한다. 자동 별점도 이 확인 지연은
+            // 중복 제출이 아니므로 재확인 횟수를 허용한다.
+            if (stopOnFailure && !posted) {
               // 자동 별점은 어떤 실패에서도 재시도 없이 즉시 멈춘다.
               outcome = _failureItem(report, _easyError(e));
               break;
@@ -298,8 +319,21 @@ class RatingService {
         }
         final item = outcome ?? _failureItem(report, _easyError(lastError));
         results.add(item);
-        if (rateLimited) break;
-        if (stopOnFailure && item.status == RatingBatchItemStatus.failure) {
+        if (rateLimited) {
+          if (!stopOnFailure) {
+            // 수동 별점은 아직 시도하지 못한 신고도 429 실패로 채워
+            // 스낵바·알림 기록에서 건수가 빠지지 않게 한다.
+            for (final remaining in reports.skip(index + 1)) {
+              results.add(
+                _failureItem(remaining, rateLimitedNotAttemptedMessage),
+              );
+            }
+          }
+          break;
+        }
+        if (stopOnFailure &&
+            item.status == RatingBatchItemStatus.failure &&
+            !notFound) {
           break;
         }
         if (pause > Duration.zero) await Future<void>.delayed(pause);

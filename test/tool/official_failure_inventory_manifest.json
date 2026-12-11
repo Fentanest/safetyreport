@@ -1122,7 +1122,7 @@
     "test": "EXIF retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#5c99838944e7",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#f02ace44e739",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1130,7 +1130,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#4e022995d90b",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#3d5b638db78b",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1138,7 +1138,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#4e022995d90b",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#3d5b638db78b",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1146,12 +1146,12 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#0ffd4d74b59e",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#236b6f4ec8b0",
     "disposition": "reviewed_owner",
     "reason": "별점 루프의 429·일반 오류를 재시도 없이 실패 항목으로 바꾸되 iOS 실행 중단은 rethrow한다. 429는 남은 신고를 시도하지 않는다.",
     "owner": "RatingService._submitStandalone",
     "testFile": "test/services/auto_rating_service_test.dart",
-    "test": "RatingService 수동 별점 429·중지·오류 문구 429 에서는 재시도도 다음 신고도 시도하지 않는다"
+    "test": "RatingService 수동 별점 429·중지·오류 문구 429 에서는 재시도 없이 멈추고 시도하지 않은 신고도 결과에 채운다"
   },
   {
     "id": "lib/services/repositories/sunwi_repository.dart#_StandaloneSunwiRepository._writeLatestCsvs#reach-catch#0#156a18b5eed0",
@@ -1508,10 +1508,12 @@
   {
     "id": "lib/services/standalone_api_service.dart#StandaloneApiService._fetchSatisfactionDetailed#catch#0#e41d36e73ce5",
     "disposition": "reviewed_owner",
-    "reason": "공용 GET/POST 원래 typed 오류 전파 및 timeout primary 보존. 공개 별점/warmup도 T/P를 올림. fetchReportDetail의 기관코드 학습 catch는 로컬 Preferences만.",
+    "reason": "공용 GET/POST 원래 typed 오류 전파 및 timeout primary 보존. 공개 별점 조회·사유 팝업·warmup의 429는 OfficialRateLimitedException으로 다시 던져 동기화와 별점 제출을 모두 멈춘다. fetchReportDetail의 기관코드 학습 catch는 로컬 Preferences만.",
     "owner": "StandaloneApiService._fetchSatisfactionDetailed",
     "testFile": "test/native/ios_campaign/error_surface.dart",
-    "test": "portal GET retains timeout plus cleanup failure"
+    "test": "portal GET retains timeout plus cleanup failure",
+    "testFile2": "test/services/auto_rating_service_test.dart",
+    "test2": "동기화 뒤 자동 별점 실행 시점 상세 저장 중 만족도 조회 429 는 동기화를 멈추고 다음 신고를 받지 않는다"
   },
   {
     "id": "lib/services/standalone_api_service.dart#StandaloneApiService.warmUpSatisfaction#catch#0#cba2a8e814e3",
@@ -1916,7 +1918,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#1b018df9d956",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#0#2be97292b832",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1926,7 +1928,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#1b018df9d956",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#1#2be97292b832",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1936,7 +1938,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#1b018df9d956",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#2#2be97292b832",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1946,7 +1948,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#6786f2d61130",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#finally#0#4164cb737d58",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1956,7 +1958,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#c7d5f16d2575",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#3#f35702539100",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1966,7 +1968,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#c7d5f16d2575",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#4#f35702539100",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1976,7 +1978,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#c7d5f16d2575",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#5#f35702539100",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1986,7 +1988,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#c5e6a14108c5",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#6#1081e12265f8",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -1996,7 +1998,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#c5e6a14108c5",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#7#1081e12265f8",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -2006,7 +2008,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#c5e6a14108c5",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#8#1081e12265f8",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -2016,7 +2018,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#c5e6a14108c5",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#9#1081e12265f8",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._run",
@@ -2026,7 +2028,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#10#f6cfb81ee684",
+    "id": "lib/services/sync_engine.dart#SyncEngine._run#catch#10#eb9b12e93e4a",
     "disposition": "reviewed_owner",
     "reason": "자동 별점 실행 실패는 동기화 결과를 바꾸지 않고 로그로만 남기되 공식 연결 실행 중단(stopsOfficialIosRun)은 rethrow로 올린다.",
     "owner": "SyncEngine._run",
@@ -2440,5 +2442,29 @@
     "owner": "ServerRestoreClient._post",
     "testFile": "test/services/server_restore_client_test.dart",
     "test": "contract error codes keep their meaning"
+  },
+  {
+    "id": "lib/screens/rating_management_panel.dart#_RatingManagementPanelState._applyAutoRules#catch#0#8266e4d12c4b",
+    "disposition": "reviewed_owner",
+    "reason": "별점 탭의 계획 계산·확인·제출 예외를 officialFailureMessage로 쉬운 안내로 바꾼다. iOS 실행 중단도 같은 안내 경로로 끝낸다.",
+    "owner": "_RatingManagementPanelState._applyAutoRules",
+    "testFile": "test/widgets/rating_management_auto_rating_test.dart",
+    "test": "계획 계산 예외는 쉬운 말로 안내한다"
+  },
+  {
+    "id": "lib/services/auto_rating_service.dart#AutoRatingService._executeGroups#catch#0#521270078ca0",
+    "disposition": "reviewed_owner",
+    "reason": "자동 별점 제출 예외를 쉬운 요약으로 바꾸되 iOS 실행 중단(stopsOfficialIosRun)은 rethrow해 동기화 실패 경계까지 전파한다.",
+    "owner": "AutoRatingService._executeGroups",
+    "testFile": "test/services/auto_rating_service_test.dart",
+    "test": "AutoRatingService.runAfterSync 원시 네트워크 예외는 영문 내부 문자열 없이 쉬운 말로 보여 준다"
+  },
+  {
+    "id": "lib/screens/rating_management_panel.dart#_RatingManagementPanelState._applyAutoRules#finally#0#8266e4d12c4b",
+    "disposition": "reviewed_owner",
+    "reason": "별점 탭 규칙 실행이 끝나면 planning 표시를 반드시 해제해 버튼이 다시 눌리게 한다. 제출·계획 예외는 catch에서 쉬운 안내로 끝낸다.",
+    "owner": "_RatingManagementPanelState._applyAutoRules",
+    "testFile": "test/widgets/rating_management_auto_rating_test.dart",
+    "test": "계획 계산 예외는 쉬운 말로 안내한다"
   }
 ]

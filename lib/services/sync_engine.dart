@@ -1668,11 +1668,6 @@ class SyncEngine {
         await emitChanges(_lastChanges);
       }
 
-      final msg = httpStatusMessage(
-        '${_stopping || rebuildDetailRetriesPaused ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
-        null,
-        statuses: errorStatuses,
-      );
       if ((await LocalCaptureDraft.beforeFetch(
         sharing: collectionSharing,
         store: community.store,
@@ -1706,6 +1701,12 @@ class SyncEngine {
           );
         }
       }
+      // 자동 별점 도중 사용자가 멈췄을 수 있으므로 완료 문구는 그 뒤에 만든다.
+      final msg = httpStatusMessage(
+        '${_stopping || rebuildDetailRetriesPaused ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
+        null,
+        statuses: errorStatuses,
+      );
       _log(msg);
       _emit(
         SyncEvent(

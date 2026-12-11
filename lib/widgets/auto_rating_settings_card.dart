@@ -3,22 +3,10 @@ import 'package:flutter/material.dart';
 import '../models/auto_rating_config.dart';
 import '../services/auto_rating_service.dart';
 
-typedef AutoRatingBatchRunner =
-    Future<AutoRatingRunSummary?> Function({required bool isStandaloneDemo});
-
 class AutoRatingSettingsCard extends StatefulWidget {
-  const AutoRatingSettingsCard({
-    super.key,
-    this.isStandaloneDemo = false,
-    this.onRefresh,
-    this.loadManagers,
-    this.runBatch,
-  });
+  const AutoRatingSettingsCard({super.key, this.loadManagers});
 
-  final bool isStandaloneDemo;
-  final Future<void> Function()? onRefresh;
   final Future<List<String>> Function()? loadManagers;
-  final AutoRatingBatchRunner? runBatch;
 
   @override
   State<AutoRatingSettingsCard> createState() => _AutoRatingSettingsCardState();
@@ -28,7 +16,6 @@ class _AutoRatingSettingsCardState extends State<AutoRatingSettingsCard> {
   AutoRatingConfig _config = const AutoRatingConfig();
   List<String> _managers = const [];
   bool _loading = true;
-  String? _resultMessage;
 
   @override
   void initState() {
@@ -98,18 +85,8 @@ class _AutoRatingSettingsCardState extends State<AutoRatingSettingsCard> {
     await _save(_config.removeRuleAt(index));
   }
 
-  Future<void> _submitBatch() async {
-    final runner =
-        widget.runBatch ??
-        ({required bool isStandaloneDemo}) => AutoRatingService.runManualBatch(
-          isStandaloneDemo: isStandaloneDemo,
-        );
-    final summary = await runner(isStandaloneDemo: widget.isStandaloneDemo);
-    if (!mounted) return;
-    setState(() => _resultMessage = summary?.message);
-    if (summary != null && summary.didRun) {
-      await widget.onRefresh?.call();
-    }
+  Future<void> _moveRule(int index, int delta) async {
+    await _save(_config.moveRule(index, delta));
   }
 
   String get _subtitle {
@@ -168,37 +145,55 @@ class _AutoRatingSettingsCardState extends State<AutoRatingSettingsCard> {
               Padding(
                 padding: const EdgeInsets.only(top: 4, bottom: 4),
                 child: Text(
-                  "담당자를 정한 규칙이 '모두' 규칙보다 먼저 적용돼요.",
+                  '위에 있는 규칙이 먼저 적용돼요. 순서는 화살표로 바꿀 수 있어요.',
                   style: TextStyle(fontSize: 12, color: muted),
                 ),
               ),
               for (var i = 0; i < _config.rules.length; i++)
-                ListTile(
+                Column(
                   key: ValueKey('auto-rating-rule-$i'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(
-                    '${_config.rules[i].managerLabel} · '
-                    '${_config.rules[i].disposition.label} → '
-                    '${_config.rules[i].clampedScore}점',
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        key: ValueKey('auto-rating-edit-$i'),
-                        icon: const Icon(Icons.edit_outlined, size: 20),
-                        tooltip: '규칙 수정',
-                        onPressed: () => _openRuleSheet(index: i),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '${_config.rules[i].managerLabel} · '
+                        '${_config.rules[i].disposition.label} → '
+                        '${_config.rules[i].clampedScore}점',
                       ),
-                      IconButton(
-                        key: ValueKey('auto-rating-delete-$i'),
-                        icon: const Icon(Icons.delete_outline, size: 20),
-                        tooltip: '규칙 삭제',
-                        onPressed: () => _deleteRule(i),
-                      ),
-                    ],
-                  ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        IconButton(
+                          key: ValueKey('auto-rating-up-$i'),
+                          icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+                          tooltip: '위로 이동',
+                          onPressed: i == 0 ? null : () => _moveRule(i, -1),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-down-$i'),
+                          icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                          tooltip: '아래로 이동',
+                          onPressed: i == _config.rules.length - 1
+                              ? null
+                              : () => _moveRule(i, 1),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-edit-$i'),
+                          icon: const Icon(Icons.edit_outlined, size: 20),
+                          tooltip: '규칙 수정',
+                          onPressed: () => _openRuleSheet(index: i),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-delete-$i'),
+                          icon: const Icon(Icons.delete_outline, size: 20),
+                          tooltip: '규칙 삭제',
+                          onPressed: () => _deleteRule(i),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
             ],
             const SizedBox(height: 8),
@@ -211,32 +206,6 @@ class _AutoRatingSettingsCardState extends State<AutoRatingSettingsCard> {
                 onPressed: () => _openRuleSheet(),
               ),
             ),
-            const SizedBox(height: 8),
-            ValueListenableBuilder<bool>(
-              valueListenable: AutoRatingService.isRunning,
-              builder: (context, running, _) => Align(
-                alignment: Alignment.centerLeft,
-                child: FilledButton.icon(
-                  key: const ValueKey('auto-rating-submit'),
-                  icon: const Icon(Icons.star_outline),
-                  label: const Text('자동 별점 제출하기'),
-                  onPressed:
-                      widget.isStandaloneDemo ||
-                          running ||
-                          _config.rules.isEmpty
-                      ? null
-                      : _submitBatch,
-                ),
-              ),
-            ),
-            if (_resultMessage != null) ...[
-              const SizedBox(height: 8),
-              Text(
-                _resultMessage!,
-                key: const ValueKey('auto-rating-result'),
-                style: TextStyle(fontSize: 12, color: muted),
-              ),
-            ],
           ],
         ),
       ),
