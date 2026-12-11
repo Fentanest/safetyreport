@@ -40,6 +40,7 @@ void main() {
       '신고일': '2026-01-03',
       '발생일자': '2026-01-02',
       '답변일': '2026-01-01',
+      '보완_요청일시': '2026-01-03',
     },
     {
       'ID': 'b',
@@ -50,6 +51,7 @@ void main() {
       '신고일': '2026-01-01',
       '발생일자': '2026-01-03',
       '답변일': '2026-01-02',
+      '보완_요청일시': '2026-01-01',
       '처리상태': '수용',
     },
     {
@@ -61,6 +63,7 @@ void main() {
       '신고일': '2026-01-01',
       '발생일자': '2026-01-03',
       '답변일': '2026-01-02',
+      '보완_요청일시': '2026-01-01',
     },
     {
       'ID': 'd',
@@ -71,6 +74,7 @@ void main() {
       '신고일': null,
       '발생일자': '',
       '답변일': '-',
+      '보완_요청일시': null,
     },
     {
       'ID': 'e',
@@ -81,6 +85,7 @@ void main() {
       '신고일': '2026-01-04',
       '발생일자': '2026-01-01',
       '답변일': '2026-01-03',
+      '보완_요청일시': '2026-01-04',
     },
   ];
   const orders = {
@@ -91,6 +96,7 @@ void main() {
     ReportSortField.reportDate: ['bcaed', 'eabcd'],
     ReportSortField.occurrenceDate: ['eabcd', 'bcaed'],
     ReportSortField.responseDate: ['abced', 'ebcad'],
+    ReportSortField.supplementRequestedAt: ['bcaed', 'eabcd'],
   };
   for (final field in orders.keys) {
     for (final asc in [true, false]) {
@@ -189,7 +195,7 @@ void main() {
                 '범칙금_과태료': v == null ? null : '과태료: ${v * 10000}원',
                 '별점': v,
                 '보완횟수': v,
-                for (final col in ['신고일', '발생일자', '답변일'])
+                for (final col in ['신고일', '발생일자', '답변일', '보완_요청일시'])
                   col: v == null ? null : '2026-01-0$v',
               });
             }

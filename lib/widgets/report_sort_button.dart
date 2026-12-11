@@ -7,10 +7,20 @@ class ReportSortButton extends StatelessWidget {
     required this.sort,
     required this.onChanged,
     this.duplicates = false,
+    this.supplementMode = false,
   });
   final ReportSort sort;
   final bool duplicates;
+
+  /// 보완요청 목록: 보완요청일 정렬과 `오래된 요청부터` 빠른 선택을 쓴다.
+  final bool supplementMode;
   final ValueChanged<ReportSort> onChanged;
+  String get _label =>
+      supplementMode &&
+          sort.field == ReportSortField.supplementRequestedAt &&
+          sort.ascending
+      ? '오래된 요청부터'
+      : sort.description;
   @override
   Widget build(BuildContext context) => Semantics(
     label: sort.semantics,
@@ -21,7 +31,7 @@ class ReportSortButton extends StatelessWidget {
       key: const Key('reportSortButton'),
       onPressed: () => _choose(context),
       icon: const Icon(Icons.sort, size: 18),
-      label: Text(sort.description, style: const TextStyle(fontSize: 13)),
+      label: Text(_label, style: const TextStyle(fontSize: 13)),
     ),
   );
   Future<void> _choose(BuildContext context) async {
@@ -43,10 +53,29 @@ class ReportSortButton extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Text(
-                      '신고내역 정렬',
+                      supplementMode ? '보완요청 정렬' : '신고내역 정렬',
                       style: Theme.of(sheet).textTheme.titleLarge,
                     ),
                     const SizedBox(height: 8),
+                    if (supplementMode) ...[
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: ChoiceChip(
+                          label: const Text('오래된 요청부터'),
+                          selected:
+                              selected.field ==
+                                  ReportSortField.supplementRequestedAt &&
+                              selected.ascending,
+                          onSelected: (_) => setSheetState(
+                            () => selected = const ReportSort(
+                              field: ReportSortField.supplementRequestedAt,
+                              ascending: true,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                    ],
                     RadioGroup<ReportSortField>(
                       groupValue: selected.field,
                       onChanged: (field) {
@@ -78,7 +107,11 @@ class ReportSortButton extends StatelessWidget {
                       children: [
                         for (final ascending in [true, false])
                           ChoiceChip(
-                            label: Text(ascending ? '오름차순' : '내림차순'),
+                            label: Text(
+                              supplementMode && selected.field.date
+                                  ? (ascending ? '오래된순' : '최신순')
+                                  : (ascending ? '오름차순' : '내림차순'),
+                            ),
                             selected: selected.ascending == ascending,
                             onSelected: (_) => setSheetState(
                               () => selected = ReportSort(

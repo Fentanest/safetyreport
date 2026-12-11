@@ -2,10 +2,13 @@ import '../models/app_mode.dart';
 import '../widgets/local_paged_report_list.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/report_provider.dart';
 import '../models/report.dart';
+import '../models/report_sort.dart';
 import '../widgets/report_detail_sheet.dart';
 import '../widgets/report_list_card.dart';
+import '../widgets/report_sort_button.dart';
 import '../widgets/selection_action_bar.dart';
 import '../widgets/sr_empty_state.dart';
 import '../widgets/sr_page_padding.dart';
@@ -17,9 +20,11 @@ class FilteredListScreen extends StatefulWidget {
 
   /// 'all', 'traffic', 'parking', 'safety', 'living', 'other' (2026-10-11 5분류)
   final String category;
+
   /// 조회 뒤 거르는 Dart 조건(대시보드 지표). null 이면 [reportFilter] 만으로 조회한다 —
   /// 페이지 나눔·건수·서버 검색이 조회 조건 그대로 맞는다(통계 전체 탭 drilldown).
   final bool Function(Report)? filter;
+
   /// 전체 통계 드릴다운의 연도·법규·기관 조건. 공용 목록 필터와 독립적이다.
   final ReportFilter reportFilter;
 
@@ -39,6 +44,38 @@ class FilteredListScreen extends StatefulWidget {
 class _FilteredListScreenState extends State<FilteredListScreen> {
   final Set<String> _selected = {};
   bool get _selectionMode => _selected.isNotEmpty;
+
+  /// 보완요청 탭은 보완요청일 정렬(오래된 요청부터)을 고를 수 있고, 고른 값을 기억한다.
+  bool get _supplementMode => widget.metric == '보완 요청';
+  ReportSort _sort = ReportSort.defaults;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadSort();
+  }
+
+  Future<void> _loadSort() async {
+    if (!_supplementMode) return;
+    final prefs = await SharedPreferences.getInstance();
+    final scope = 'supplement';
+    final restored = ReportSort.restore(
+      prefs.getString('report_sort:$scope'),
+      supplement: true,
+    );
+    if (!mounted) return;
+    setState(() => _sort = restored);
+  }
+
+  Future<void> _changeSort(ReportSort sort) async {
+    final scope = 'supplement';
+    setState(() {
+      _sort = sort;
+      _selected.clear();
+    });
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('report_sort:$scope', sort.stored);
+  }
 
   void _toggleSelect(String rn) => setState(() {
     _selected.contains(rn) ? _selected.remove(rn) : _selected.add(rn);
@@ -78,14 +115,34 @@ class _FilteredListScreenState extends State<FilteredListScreen> {
         provider.appMode == AppMode.server) {
       return Scaffold(
         appBar: AppBar(title: Text(widget.title)),
-        body: LocalPagedReportList(
-          category: widget.category,
-          filter: widget.reportFilter,
-          metric: widget.metric,
-          predicate:
-              (provider.appMode == AppMode.server || widget.metric == null)
-              ? widget.filter
-              : null,
+        body: Column(
+          children: [
+            if (_supplementMode)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: ReportSortButton(
+                    sort: _sort,
+                    supplementMode: true,
+                    onChanged: _changeSort,
+                  ),
+                ),
+              ),
+            Expanded(
+              child: LocalPagedReportList(
+                category: widget.category,
+                filter: widget.reportFilter,
+                metric: widget.metric,
+                sort: _sort,
+                predicate:
+                    (provider.appMode == AppMode.server ||
+                        widget.metric == null)
+                    ? widget.filter
+                    : null,
+              ),
+            ),
+          ],
         ),
       );
     }

@@ -10,7 +10,7 @@ Future<void> createReportSortTable(
 }) => d.execute(
   'CREATE ${temporary ? 'TEMP' : ''} TABLE IF NOT EXISTS $table('
   'sort_id TEXT PRIMARY KEY,report_no TEXT,fine INTEGER,rating INTEGER,supplement INTEGER,'
-  'report_date TEXT,occurrence_date TEXT,response_date TEXT${payload ? ', payload TEXT NOT NULL' : ''})',
+  'report_date TEXT,occurrence_date TEXT,response_date TEXT,supplement_requested_at TEXT${payload ? ', payload TEXT NOT NULL' : ''})',
 );
 Future<void> indexReportSortTable(
   DatabaseExecutor d,

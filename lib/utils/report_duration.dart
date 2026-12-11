@@ -24,6 +24,26 @@ bool canTrackReportElapsedDays(Report report) =>
     ReportPolicy.isProcessing(report.status) &&
     _parseCalendarDate(report.date) != null;
 
+/// 보완요청 상태이면서 보완요청 일시가 유효한 건만 날짜 변화를 구독한다.
+bool canTrackSupplementElapsedDays(Report report) =>
+    ReportPolicy.norm(report.status) == ReportPolicy.supplementStatus &&
+    _parseCalendarDate(report.supplementRequestedAt) != null;
+
+/// 보완요청 온 날을 1일째로 세어 오늘까지의 일수를 표시한다.
+/// 보완요청이 아닌 상태, 결측·잘못된 일시, 미래 날짜는 추측하지 않고 null 이다.
+String? supplementElapsedLabel(Report report, {DateTime? today}) {
+  if (ReportPolicy.norm(report.status) != ReportPolicy.supplementStatus) {
+    return null;
+  }
+  final requested = _parseCalendarDate(report.supplementRequestedAt);
+  if (requested == null) return null;
+  final now = today ?? DateTime.now();
+  final end = DateTime.utc(now.year, now.month, now.day);
+  final days = end.difference(requested).inDays;
+  if (days < 0) return null;
+  return '보완요청 온 지 ${days + 1}일째';
+}
+
 /// 완료 건은 답변까지의 소요일, 처리중 건은 오늘까지의 경과일을 표시한다.
 /// 취하·이송·보완요청·미상 상태는 진행 여부를 추측하지 않는다.
 String? reportDurationLabel(Report report, {DateTime? today}) {

@@ -68,7 +68,7 @@ Color reportStatusColor(String status) {
 
 /// 신고 카드 공용 UI (`report_list`/`search`/`filtered_list`/지도 미변환 목록).
 ///
-/// 표시 필드: 신고명, 처리상태, headerSuffix, 신고번호, 보완횟수/보완 요청자, 메타 행, 차량번호.
+/// 표시 필드: 신고명, 처리상태, headerSuffix, 신고번호, 보완횟수/보완 요청 경과일/보완 요청자, 메타 행, 차량번호.
 /// 긴 신고명·기관명·차량번호가 다른 정보를 밀어내지 않도록 모든 가로 요소가 줄어들 수 있다.
 class ReportListCard extends StatelessWidget {
   final Report report;
@@ -110,6 +110,12 @@ class ReportListCard extends StatelessWidget {
     final durationLabel = reportDurationLabel(
       report,
       today: durationToday ?? (trackDay ? daySignal.value : null),
+    );
+    final trackSupplement =
+        durationToday == null && canTrackSupplementElapsedDays(report);
+    final supplementElapsed = supplementElapsedLabel(
+      report,
+      today: durationToday ?? (trackSupplement ? daySignal.value : null),
     );
     final supplementRequester = reportDisplayText(
       report.supplementRequester.trim(),
@@ -224,6 +230,29 @@ class ReportListCard extends StatelessWidget {
                         ],
                       ],
                     ),
+                    if (trackSupplement)
+                      ValueListenableBuilder<DateTime>(
+                        valueListenable: daySignal,
+                        builder: (context, today, _) {
+                          final label = supplementElapsedLabel(
+                            report,
+                            today: today,
+                          );
+                          return label == null
+                              ? const SizedBox.shrink()
+                              : _buildSupplementElapsed(
+                                  context,
+                                  label,
+                                  supplementTone,
+                                );
+                        },
+                      )
+                    else if (supplementElapsed != null)
+                      _buildSupplementElapsed(
+                        context,
+                        supplementElapsed,
+                        supplementTone,
+                      ),
                     if (report.supplementCount > 0 &&
                         supplementRequester.isNotEmpty) ...[
                       const SizedBox(height: 4),
@@ -263,6 +292,32 @@ class ReportListCard extends StatelessWidget {
       ),
     );
   }
+
+  Widget _buildSupplementElapsed(
+    BuildContext context,
+    String label,
+    StatusTone tone,
+  ) => Padding(
+    padding: const EdgeInsets.only(top: 4),
+    child: Row(
+      children: [
+        Icon(Icons.schedule_outlined, size: 12, color: tone.foreground),
+        const SizedBox(width: 4),
+        Expanded(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: tone.foreground,
+              fontSize: SrFontSize.caption,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 
   Widget _buildStatus(BuildContext context, String? durationLabel) => Column(
     mainAxisSize: MainAxisSize.min,

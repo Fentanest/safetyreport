@@ -10,11 +10,17 @@ enum ReportSortField {
   supplementCount('보완횟수', 'supplement'),
   reportDate('신고일', 'report_date'),
   occurrenceDate('발생일', 'occurrence_date'),
-  responseDate('답변일', 'response_date');
+  responseDate('답변일', 'response_date'),
+  supplementRequestedAt('보완요청일', 'supplement_requested_at');
 
   const ReportSortField(this.label, this.column);
   final String label, column;
-  bool get date => [reportDate, occurrenceDate, responseDate].contains(this);
+  bool get date => [
+    reportDate,
+    occurrenceDate,
+    responseDate,
+    supplementRequestedAt,
+  ].contains(this);
 }
 
 class ReportSort {
@@ -30,7 +36,13 @@ class ReportSort {
   String get semantics =>
       '정렬: ${field.label}, ${field.date ? (ascending ? '오래된순' : '최신순') : (ascending ? '오름차순' : '내림차순')}';
   String get stored => '${field.name}:${ascending ? 'asc' : 'desc'}';
-  static ReportSort restore(String? value, {bool duplicates = false}) {
+  /// [duplicates] 는 중복차량 탭, [supplement] 는 보완요청 탭이 저장한 값을 복원할 때 준다.
+  /// 보완요청일은 일반 목록도 같은 로컬 정렬 열을 채우므로 어느 목록에서든 복원해도 안전하다.
+  static ReportSort restore(
+    String? value, {
+    bool duplicates = false,
+    bool supplement = false,
+  }) {
     for (final field in ReportSortField.values) {
       if (field == ReportSortField.duplicateCount && !duplicates) continue;
       if (value == '${field.name}:asc' || value == '${field.name}:desc') {
@@ -66,6 +78,10 @@ String? _sortDate(Object? x) {
       : null;
 }
 
+/// 보완요청 일시는 `YYYY-MM-DD` 뒤의 시·분·초까지 보존해 같은 날 안에서도
+/// 정확한 순서로 정렬한다. 형식이 아니면 null 로 두어 SQL NULL(맨 아래)로 보낸다.
+String? _sortDateTime(Object? x) => _sortDate(x);
+
 int? _sortInt(Object? x) => int.tryParse('${x ?? ''}');
 
 Map<String, Object?> reportSortValues(Map<String, Object?> row) {
@@ -82,6 +98,7 @@ Map<String, Object?> reportSortValues(Map<String, Object?> row) {
     'report_date': _sortDate(row['신고일']),
     'occurrence_date': _sortDate(row['발생일자']),
     'response_date': _sortDate(row['답변일']),
+    'supplement_requested_at': _sortDateTime(row['보완_요청일시']),
   };
 }
 
@@ -147,6 +164,9 @@ List<Report> sortDuplicateReports(
       ReportSortField.reportDate => _sortDate(r.date),
       ReportSortField.occurrenceDate => _sortDate(r.occurrenceDate),
       ReportSortField.responseDate => _sortDate(r.responseDate),
+      ReportSortField.supplementRequestedAt => _sortDateTime(
+        r.supplementRequestedAt,
+      ),
       ReportSortField.duplicateCount => null,
     };
   }
