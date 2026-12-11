@@ -1695,9 +1695,15 @@ class SyncEngine {
           await AutoRatingService.runAfterSync(
             isStandaloneDemo: isStandaloneDemo,
             onLog: _log,
+            shouldStop: () => _stopping,
           );
         } catch (error) {
-          _log('자동 별점을 실행하지 못했어요: ${error.toString()}');
+          // 공식 연결 실패는 실행 중단 신호다. 자동 별점 로그로 덮지 않는다.
+          if (stopsOfficialIosRun(error)) rethrow;
+          _log(
+            '자동 별점을 실행하지 못했어요: '
+            '${officialFailureMessage(error, fallback: '알 수 없는 오류예요')}',
+          );
         }
       }
       _log(msg);

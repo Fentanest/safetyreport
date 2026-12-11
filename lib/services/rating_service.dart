@@ -70,6 +70,7 @@ class RatingService {
     ApiService? api,
     required bool isStandaloneDemo,
     bool stopOnFailure = false,
+    bool Function()? shouldStop,
   }) => WorkLog.track(
     WorkCategory.rating,
     WorkStage.upload,
@@ -81,6 +82,7 @@ class RatingService {
       api: api,
       isStandaloneDemo: isStandaloneDemo,
       stopOnFailure: stopOnFailure,
+      shouldStop: shouldStop,
     ),
     personalProducer: true,
     result: (r) =>
@@ -100,6 +102,7 @@ class RatingService {
     ApiService? api,
     required bool isStandaloneDemo,
     bool stopOnFailure = false,
+    bool Function()? shouldStop,
   }) async {
     final timestamp = _timestamp();
     cause = normalizeCause(cause);
@@ -149,6 +152,7 @@ class RatingService {
             score,
             cause,
             stopOnFailure: stopOnFailure,
+            shouldStop: shouldStop,
           )
         : await _submitServer(
             api: api,
@@ -203,6 +207,7 @@ class RatingService {
     lookup,
     Future<void> Function(String spp, int score, String cause)? post,
     bool stopOnFailure = false,
+    bool Function()? shouldStop,
     Duration retryDelay = const Duration(seconds: 1),
     Duration pause = const Duration(seconds: 1),
   }) async {
@@ -217,14 +222,17 @@ class RatingService {
       if (lookup == null) {
         try {
           await StandaloneApiService.warmUpSatisfaction();
+        } on OfficialRateLimitedException {
+          // 데우기에서 429 가 나도 수동·자동 모두 같은 실패 결과로 돌려준다.
+          results.add(_failureItem(reports.first, rateLimitedMessage));
+          return results;
         } catch (error) {
-          // 429 는 재시도하지 않고 바로 멈춘다(호출부가 중단 여부를 판별한다).
-          if (error is OfficialRateLimitedException) rethrow;
           if (!isOfficialIosItemFailure(error)) rethrow;
           SyncEngine.emitOfficialFailure(error);
         }
       }
       for (final report in reports) {
+        if (shouldStop?.call() ?? false) break;
         final reportNumber = report.reportNumber;
         var posted = false;
         var rateLimited = false;
@@ -346,6 +354,7 @@ class RatingService {
     lookup,
     Future<void> Function(String spp, int score, String cause)? post,
     bool stopOnFailure = false,
+    bool Function()? shouldStop,
   }) => _submitStandalone(
     reports,
     score,
@@ -353,16 +362,14 @@ class RatingService {
     lookup: lookup,
     post: post,
     stopOnFailure: stopOnFailure,
+    shouldStop: shouldStop,
     retryDelay: Duration.zero,
     pause: Duration.zero,
   );
 
   static String _easyError(Object? error) {
     if (error == null) return '알 수 없는 오류예요';
-    var text = error.toString().trim();
-    if (text.startsWith('Exception: ')) {
-      text = text.substring('Exception: '.length).trim();
-    }
+    final text = officialFailureMessage(error, fallback: '알 수 없는 오류예요').trim();
     return text.isEmpty ? '알 수 없는 오류예요' : text;
   }
 

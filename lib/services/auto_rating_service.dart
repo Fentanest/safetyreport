@@ -5,6 +5,7 @@ import '../models/auto_rating_config.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
 import 'local_db_service.dart';
+import 'official_ios_failure.dart';
 import 'rating_service.dart';
 import 'report_policy.dart';
 import 'standalone_auth_service.dart';
@@ -31,6 +32,7 @@ class AutoRatingRunSummary {
     this.excluded = 0,
     this.stoppedByRateLimit = false,
     this.stoppedByError = false,
+    this.stoppedByRequest = false,
     this.errorReason,
     this.notice,
     this.at,
@@ -40,6 +42,7 @@ class AutoRatingRunSummary {
   final int excluded;
   final bool stoppedByRateLimit;
   final bool stoppedByError;
+  final bool stoppedByRequest;
   final String? errorReason;
   final String? notice;
   final DateTime? at;
@@ -48,6 +51,11 @@ class AutoRatingRunSummary {
 
   String get message {
     if (notice != null) return notice!;
+    if (stoppedByRequest) {
+      return sent > 0
+          ? "자동 별점: 동기화를 멈춰서 $sent건 보낸 뒤 멈췄어요. 남은 신고는 나중에 '자동 별점 제출하기'를 누르면 이어서 보내요."
+          : "자동 별점: 동기화를 멈춰서 자동 별점도 멈췄어요. 남은 신고는 나중에 '자동 별점 제출하기'를 누르면 이어서 보내요.";
+    }
     if (stoppedByRateLimit) {
       return sent > 0
           ? "자동 별점: $sent건 보낸 뒤 요청이 많아 멈췄어요 (429). 남은 신고는 나중에 '자동 별점 제출하기'를 누르면 이어서 보내요."
@@ -119,6 +127,7 @@ class AutoRatingService {
   static Future<AutoRatingRunSummary?> runAfterSync({
     required bool isStandaloneDemo,
     void Function(String message)? onLog,
+    bool Function()? shouldStop,
   }) async {
     if (_running) return null;
     _running = true;
@@ -131,6 +140,7 @@ class AutoRatingService {
         config,
         isStandaloneDemo: isStandaloneDemo,
         onLog: onLog,
+        shouldStop: shouldStop,
       );
     } finally {
       _running = false;
@@ -171,13 +181,25 @@ class AutoRatingService {
     AutoRatingConfig config, {
     required bool isStandaloneDemo,
     void Function(String message)? onLog,
+    bool Function()? shouldStop,
   }) async {
     var sent = 0;
     var stoppedByRateLimit = false;
     var stoppedByError = false;
+    var stoppedByRequest = shouldStop?.call() ?? false;
     String? errorReason;
 
-    final candidates = await _loadCandidates(config);
+    if (stoppedByRequest) {
+      final summary = AutoRatingRunSummary(
+        stoppedByRequest: true,
+        at: DateTime.now(),
+      );
+      lastSummary.value = summary;
+      onLog?.call(summary.message);
+      return summary;
+    }
+
+    final candidates = await _loadCandidates(config, shouldStop: shouldStop);
     var excluded = candidates.excluded;
 
     // 같은 점수는 한 번에 보낸다(규칙 순서를 지키며 처음 만난 순서대로 묶는다).
@@ -188,17 +210,30 @@ class AutoRatingService {
           .add(candidate.report);
     }
 
-    final submit = submitForTest ?? _defaultSubmit;
+    final injectedSubmit = submitForTest;
     for (final entry in groups.entries) {
+      if (shouldStop?.call() ?? false) {
+        stoppedByRequest = true;
+        break;
+      }
       RatingBatchResult result;
       try {
-        result = await submit(
-          appMode: AppMode.standalone,
-          selectedReports: entry.value,
-          score: entry.key,
-          isStandaloneDemo: isStandaloneDemo,
-          stopOnFailure: true,
-        );
+        result = injectedSubmit != null
+            ? await injectedSubmit(
+                appMode: AppMode.standalone,
+                selectedReports: entry.value,
+                score: entry.key,
+                isStandaloneDemo: isStandaloneDemo,
+                stopOnFailure: true,
+              )
+            : await _defaultSubmit(
+                appMode: AppMode.standalone,
+                selectedReports: entry.value,
+                score: entry.key,
+                isStandaloneDemo: isStandaloneDemo,
+                stopOnFailure: true,
+                shouldStop: shouldStop,
+              );
       } on OfficialRateLimitedException {
         stoppedByRateLimit = true;
         break;
@@ -217,8 +252,14 @@ class AutoRatingService {
           stoppedByRateLimit = true;
         } else {
           stoppedByError = true;
-          errorReason = _easyError(failure.message);
+          // 별점 결과의 문구는 이미 쉬운 한국어 안내다(내부 예외 문자열이 아니다).
+          final message = failure.message.trim();
+          errorReason = message.isEmpty ? '알 수 없는 오류예요' : message;
         }
+        break;
+      }
+      if (shouldStop?.call() ?? false) {
+        stoppedByRequest = true;
         break;
       }
     }
@@ -228,6 +269,7 @@ class AutoRatingService {
       excluded: excluded,
       stoppedByRateLimit: stoppedByRateLimit,
       stoppedByError: stoppedByError,
+      stoppedByRequest: stoppedByRequest,
       errorReason: errorReason,
       at: DateTime.now(),
     );
@@ -242,23 +284,27 @@ class AutoRatingService {
     required int score,
     required bool isStandaloneDemo,
     required bool stopOnFailure,
+    bool Function()? shouldStop,
   }) => RatingService.submit(
     appMode: appMode,
     selectedReports: selectedReports,
     score: score,
     isStandaloneDemo: isStandaloneDemo,
     stopOnFailure: stopOnFailure,
+    shouldStop: shouldStop,
   );
 
   static Future<({List<_Candidate> items, int excluded})> _loadCandidates(
-    AutoRatingConfig config,
-  ) async {
+    AutoRatingConfig config, {
+    bool Function()? shouldStop,
+  }) async {
     final loader = reportPageLoaderForTest ?? _defaultPageLoader;
     final items = <_Candidate>[];
     final seen = <String>{};
     var excluded = 0;
     var page = 0;
     while (true) {
+      if (shouldStop?.call() ?? false) break;
       final result = await loader(page: page, pageSize: 200);
       for (final report in result.reports) {
         final score = config.matchScore(report);
@@ -290,10 +336,7 @@ class AutoRatingService {
 
   static String _easyError(Object? error) {
     if (error == null) return '알 수 없는 오류예요';
-    var text = error.toString().trim();
-    if (text.startsWith('Exception: ')) {
-      text = text.substring('Exception: '.length).trim();
-    }
+    final text = officialFailureMessage(error, fallback: '알 수 없는 오류예요').trim();
     return text.isEmpty ? '알 수 없는 오류예요' : text;
   }
 }

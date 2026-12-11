@@ -898,6 +898,9 @@ class StandaloneApiService {
           '$_base/html/common/popup/comptSatisfaction.html?seq=$spp&pn=$normalizedPhone',
         );
         final popupRes = await _getPublicWithRetry(popupUri);
+        if (popupRes != null && popupRes.statusCode == 429) {
+          throw const OfficialRateLimitedException(httpStatus: 429);
+        }
         if (popupRes != null && popupRes.statusCode == 200) {
           cause = _extractCauseFromPopupHtml(popupRes.body);
         }
@@ -918,7 +921,10 @@ class StandaloneApiService {
 
   static Future<void> warmUpSatisfaction() async {
     try {
-      await _getPublicWithRetry(Uri.parse(_base));
+      final res = await _getPublicWithRetry(Uri.parse(_base));
+      if (res != null && res.statusCode == 429) {
+        throw const OfficialRateLimitedException(httpStatus: 429);
+      }
     } catch (error) {
       if (isOfficialIosFailure(error)) rethrow;
       // 429 는 데우기 실패로 삼키지 않고 별점 제출을 멈추게 올린다.

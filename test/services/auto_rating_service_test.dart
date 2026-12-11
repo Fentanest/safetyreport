@@ -1,7 +1,10 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/models/auto_rating_config.dart';
 import 'package:safetyreport/models/rating_batch_result.dart';
@@ -347,6 +350,90 @@ void main() {
       );
     });
 
+    test('원시 네트워크 예외는 영문 내부 문자열 없이 쉬운 말로 보여 준다', () async {
+      await _saveConfig(
+        const AutoRatingConfig(
+          enabled: true,
+          rules: [
+            AutoRatingRule(disposition: AutoRatingDisposition.fine, score: 5),
+          ],
+        ),
+      );
+      AutoRatingService.reportPageLoaderForTest =
+          ({required page, required pageSize}) async =>
+              (reports: [_report('SPP-NET')], total: 1);
+      AutoRatingService.submitForTest =
+          ({
+            required appMode,
+            required selectedReports,
+            required score,
+            required isStandaloneDemo,
+            required stopOnFailure,
+          }) async => throw const SocketException(
+            'Failed host lookup: www.safetyreport.go.kr',
+          );
+
+      final summary = await AutoRatingService.runAfterSync(
+        isStandaloneDemo: false,
+      );
+
+      expect(summary!.stoppedByError, isTrue);
+      expect(summary.message, contains('알 수 없는 오류예요'));
+      expect(summary.message, isNot(contains('SocketException')));
+      expect(summary.message, isNot(contains('Failed host lookup')));
+    });
+
+    test('동기화 중지 요청이 있으면 남은 점수 묶음을 보내지 않는다', () async {
+      await _saveConfig(
+        const AutoRatingConfig(
+          enabled: true,
+          rules: [
+            AutoRatingRule(
+              manager: '가담당',
+              disposition: AutoRatingDisposition.fine,
+              score: 5,
+            ),
+            AutoRatingRule(
+              manager: '나담당',
+              disposition: AutoRatingDisposition.warning,
+              score: 4,
+            ),
+          ],
+        ),
+      );
+      AutoRatingService.reportPageLoaderForTest =
+          ({required page, required pageSize}) async => (
+            reports: [
+              _report('SPP-STOP-1', manager: '가담당'),
+              _report('SPP-STOP-2', manager: '나담당', fineInfo: '경고'),
+            ],
+            total: 2,
+          );
+      var stop = false;
+      var submits = 0;
+      AutoRatingService.submitForTest =
+          ({
+            required appMode,
+            required selectedReports,
+            required score,
+            required isStandaloneDemo,
+            required stopOnFailure,
+          }) async {
+            submits++;
+            stop = true;
+            return _result(selectedReports, successes: selectedReports.length);
+          };
+
+      final summary = await AutoRatingService.runAfterSync(
+        isStandaloneDemo: false,
+        shouldStop: () => stop,
+      );
+
+      expect(submits, 1);
+      expect(summary!.stoppedByRequest, isTrue);
+      expect(summary.sent, 1);
+    });
+
     test('별점 결과의 429 실패 항목도 중단으로 판별한다', () async {
       await _saveConfig(
         const AutoRatingConfig(
@@ -433,7 +520,7 @@ void main() {
     });
   });
 
-  group('RatingService 수동 별점 429', () {
+  group('RatingService 수동 별점 429·중지·오류 문구', () {
     test('429 에서는 재시도도 다음 신고도 시도하지 않는다', () async {
       final reports = [_report('SPP-12'), _report('SPP-13')];
       var lookups = 0;
@@ -454,6 +541,112 @@ void main() {
       expect(items, hasLength(1));
       expect(items.single.status, RatingBatchItemStatus.failure);
       expect(items.single.message, RatingService.rateLimitedMessage);
+    });
+
+    test('원시 네트워크 예외도 실패 항목에 영문 내부 문자열을 남기지 않는다', () async {
+      final items = await RatingService.submitStandaloneForTest(
+        [_report('SPP-14')],
+        5,
+        '',
+        lookup: (_) async =>
+            (score: null, cause: '', confirmed: true, exists: true),
+        post: (_, _, _) async => throw const SocketException(
+          'Failed host lookup: www.safetyreport.go.kr',
+        ),
+        stopOnFailure: true,
+      );
+
+      expect(items, hasLength(1));
+      expect(items.single.status, RatingBatchItemStatus.failure);
+      expect(items.single.message, contains('알 수 없는 오류예요'));
+      expect(items.single.message, isNot(contains('SocketException')));
+      expect(items.single.message, isNot(contains('Failed host lookup')));
+    });
+
+    test('중지 요청이 있으면 다음 신고를 제출하지 않는다', () async {
+      final reports = [_report('SPP-15'), _report('SPP-16')];
+      var stop = false;
+      var lookups = 0;
+      var posts = 0;
+      final items = await RatingService.submitStandaloneForTest(
+        reports,
+        5,
+        '',
+        lookup: (_) async {
+          lookups++;
+          return lookups == 1
+              ? (score: null, cause: '', confirmed: true, exists: true)
+              : (score: 5, cause: '', confirmed: true, exists: true);
+        },
+        post: (_, _, _) async {
+          posts++;
+          stop = true;
+        },
+        shouldStop: () => stop,
+        stopOnFailure: true,
+      );
+
+      expect(lookups, 2);
+      expect(posts, 1);
+      expect(items, hasLength(1));
+      expect(items.single.reportNumber, 'SPP-15');
+    });
+  });
+
+  group('StandaloneApiService 만족도 429', () {
+    tearDown(() {
+      StandaloneApiService.httpClientFactoryForTest = null;
+    });
+
+    test('warmUpSatisfaction 이 429 응답을 삼키지 않는다', () async {
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((_) async => http.Response('', 429));
+
+      await expectLater(
+        StandaloneApiService.warmUpSatisfaction(),
+        throwsA(isA<OfficialRateLimitedException>()),
+      );
+    });
+
+    test('RatingService 는 warmUp 429 를 예외 대신 실패 결과로 돌려준다', () async {
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((_) async => http.Response('', 429));
+
+      final items = await RatingService.submitStandaloneForTest(
+        [_report('SPP-WARM')],
+        5,
+        '',
+      );
+
+      expect(items, hasLength(1));
+      expect(items.single.status, RatingBatchItemStatus.failure);
+      expect(items.single.message, RatingService.rateLimitedMessage);
+    });
+
+    test('점수 조회 뒤 사유 팝업 429 도 중단으로 올린다', () async {
+      StandaloneApiService.httpClientFactoryForTest = () =>
+          MockClient((request) async {
+            if (request.url.path.contains(
+              '/statistics/satisfactionstatistics/score/',
+            )) {
+              return http.Response(
+                jsonEncode({
+                  'result': {'STSFDG_SCORE': 5, 'STSFDG_CAUSE': ''},
+                }),
+                200,
+                headers: {'content-type': 'application/json'},
+              );
+            }
+            if (request.url.path.contains('comptSatisfaction.html')) {
+              return http.Response('', 429);
+            }
+            return http.Response('', 200);
+          });
+
+      await expectLater(
+        StandaloneApiService.fetchSatisfaction('SPP-429', '01012345678'),
+        throwsA(isA<OfficialRateLimitedException>()),
+      );
     });
   });
 
