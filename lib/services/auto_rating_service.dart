@@ -17,14 +17,13 @@ typedef AutoRatingPageLoader =
       required int pageSize,
     });
 
-typedef AutoRatingSubmitter =
-    Future<RatingBatchResult> Function({
-      required AppMode appMode,
-      required List<Report> selectedReports,
-      required int score,
-      required bool isStandaloneDemo,
-      required bool stopOnFailure,
-    });
+typedef AutoRatingSubmitter = Future<RatingBatchResult> Function({
+  required AppMode appMode,
+  required List<Report> selectedReports,
+  required int score,
+  required bool isStandaloneDemo,
+  required bool stopOnFailure,
+});
 
 /// 자동 별점 실행 결과. 화면·로그에 같은 문구를 쓴다.
 class AutoRatingRunSummary {
@@ -231,13 +230,25 @@ class AutoRatingService {
     required bool isStandaloneDemo,
     void Function(String message)? onLog,
     bool Function()? shouldStop,
-  }) => _executeGroups(
-    {for (final group in plan.groups) group.score: group.reports},
-    isStandaloneDemo: isStandaloneDemo,
-    onLog: onLog,
-    shouldStop: shouldStop,
-    excluded: plan.excluded,
-  );
+  }) async {
+    if (_running) {
+      return const AutoRatingRunSummary(notice: '자동 별점이 이미 실행 중이에요.');
+    }
+    _running = true;
+    isRunning.value = true;
+    try {
+      return await _executeGroups(
+        {for (final group in plan.groups) group.score: group.reports},
+        isStandaloneDemo: isStandaloneDemo,
+        onLog: onLog,
+        shouldStop: shouldStop,
+        excluded: plan.excluded,
+      );
+    } finally {
+      _running = false;
+      isRunning.value = false;
+    }
+  }
 
   static Future<AutoRatingRunSummary> _executeGroups(
     Map<int, List<Report>> groups, {

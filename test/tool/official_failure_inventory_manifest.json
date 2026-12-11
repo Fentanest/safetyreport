@@ -2444,7 +2444,7 @@
     "test": "contract error codes keep their meaning"
   },
   {
-    "id": "lib/screens/rating_management_panel.dart#_RatingManagementPanelState._applyAutoRules#catch#0#b4466685a812",
+    "id": "lib/screens/rating_management_panel.dart#_RatingManagementPanelState._applyAutoRules#catch#0#8266e4d12c4b",
     "disposition": "reviewed_owner",
     "reason": "별점 탭의 계획 계산·확인·제출 예외를 officialFailureMessage로 쉬운 안내로 바꾼다. iOS 실행 중단도 같은 안내 경로로 끝낸다.",
     "owner": "_RatingManagementPanelState._applyAutoRules",
@@ -2458,5 +2458,13 @@
     "owner": "AutoRatingService._executeGroups",
     "testFile": "test/services/auto_rating_service_test.dart",
     "test": "AutoRatingService.runAfterSync 원시 네트워크 예외는 영문 내부 문자열 없이 쉬운 말로 보여 준다"
+  },
+  {
+    "id": "lib/screens/rating_management_panel.dart#_RatingManagementPanelState._applyAutoRules#finally#0#8266e4d12c4b",
+    "disposition": "reviewed_owner",
+    "reason": "별점 탭 규칙 실행이 끝나면 planning 표시를 반드시 해제해 버튼이 다시 눌리게 한다. 제출·계획 예외는 catch에서 쉬운 안내로 끝낸다.",
+    "owner": "_RatingManagementPanelState._applyAutoRules",
+    "testFile": "test/widgets/rating_management_auto_rating_test.dart",
+    "test": "계획 계산 예외는 쉬운 말로 안내한다"
   }
 ]

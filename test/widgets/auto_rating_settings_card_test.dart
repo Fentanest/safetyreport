@@ -175,6 +175,49 @@ void main() {
     expect(find.text('김담당 · 과태료 → 5점'), findsOneWidget);
   });
 
+  testWidgets('360dp·2배 글꼴에서도 규칙 행이 넘치지 않고 48dp 버튼을 지킨다', (tester) async {
+    _mockConfig(
+      const AutoRatingConfig(
+        enabled: true,
+        rules: [
+          AutoRatingRule(
+            manager: '김담당',
+            disposition: AutoRatingDisposition.warning,
+            score: 4,
+          ),
+          AutoRatingRule(
+            manager: '이담당',
+            disposition: AutoRatingDisposition.fine,
+            score: 5,
+          ),
+        ],
+      ),
+    );
+    tester.view.physicalSize = const Size(360, 2400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(textScaler: TextScaler.linear(2)),
+          child: Scaffold(
+            body: SingleChildScrollView(
+              child: AutoRatingSettingsCard(loadManagers: () async => const []),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.byKey(const ValueKey('auto-rating-rule-0')), findsOneWidget);
+    expect(
+      tester.getSize(find.byKey(const ValueKey('auto-rating-up-0'))).width,
+      greaterThanOrEqualTo(48),
+    );
+  });
+
   testWidgets('위·아래 화살표로 규칙 순서를 바꾸고 저장한다', (tester) async {
     _mockConfig(
       const AutoRatingConfig(

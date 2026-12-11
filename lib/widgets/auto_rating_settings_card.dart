@@ -150,46 +150,50 @@ class _AutoRatingSettingsCardState extends State<AutoRatingSettingsCard> {
                 ),
               ),
               for (var i = 0; i < _config.rules.length; i++)
-                ListTile(
+                Column(
                   key: ValueKey('auto-rating-rule-$i'),
-                  contentPadding: EdgeInsets.zero,
-                  dense: true,
-                  title: Text(
-                    '${_config.rules[i].managerLabel} · '
-                    '${_config.rules[i].disposition.label} → '
-                    '${_config.rules[i].clampedScore}점',
-                  ),
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      IconButton(
-                        key: ValueKey('auto-rating-up-$i'),
-                        icon: const Icon(Icons.keyboard_arrow_up, size: 20),
-                        tooltip: '위로 이동',
-                        onPressed: i == 0 ? null : () => _moveRule(i, -1),
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Text(
+                        '${_config.rules[i].managerLabel} · '
+                        '${_config.rules[i].disposition.label} → '
+                        '${_config.rules[i].clampedScore}점',
                       ),
-                      IconButton(
-                        key: ValueKey('auto-rating-down-$i'),
-                        icon: const Icon(Icons.keyboard_arrow_down, size: 20),
-                        tooltip: '아래로 이동',
-                        onPressed: i == _config.rules.length - 1
-                            ? null
-                            : () => _moveRule(i, 1),
-                      ),
-                      IconButton(
-                        key: ValueKey('auto-rating-edit-$i'),
-                        icon: const Icon(Icons.edit_outlined, size: 20),
-                        tooltip: '규칙 수정',
-                        onPressed: () => _openRuleSheet(index: i),
-                      ),
-                      IconButton(
-                        key: ValueKey('auto-rating-delete-$i'),
-                        icon: const Icon(Icons.delete_outline, size: 20),
-                        tooltip: '규칙 삭제',
-                        onPressed: () => _deleteRule(i),
-                      ),
-                    ],
-                  ),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      children: [
+                        IconButton(
+                          key: ValueKey('auto-rating-up-$i'),
+                          icon: const Icon(Icons.keyboard_arrow_up, size: 20),
+                          tooltip: '위로 이동',
+                          onPressed: i == 0 ? null : () => _moveRule(i, -1),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-down-$i'),
+                          icon: const Icon(Icons.keyboard_arrow_down, size: 20),
+                          tooltip: '아래로 이동',
+                          onPressed: i == _config.rules.length - 1
+                              ? null
+                              : () => _moveRule(i, 1),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-edit-$i'),
+                          icon: const Icon(Icons.edit_outlined, size: 20),
+                          tooltip: '규칙 수정',
+                          onPressed: () => _openRuleSheet(index: i),
+                        ),
+                        IconButton(
+                          key: ValueKey('auto-rating-delete-$i'),
+                          icon: const Icon(Icons.delete_outline, size: 20),
+                          tooltip: '규칙 삭제',
+                          onPressed: () => _deleteRule(i),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
             ],
             const SizedBox(height: 8),

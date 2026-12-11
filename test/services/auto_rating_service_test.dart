@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -343,9 +344,10 @@ void main() {
         fineInfo: '',
         status: '불수용',
       );
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [first, second, third], total: 3);
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [first, second, third], total: 3);
       var calls = 0;
       AutoRatingService.submitForTest =
           ({
@@ -389,9 +391,10 @@ void main() {
           ],
         ),
       );
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [_report('SPP-NET')], total: 1);
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [_report('SPP-NET')], total: 1);
       AutoRatingService.submitForTest =
           ({
             required appMode,
@@ -439,9 +442,10 @@ void main() {
       final missing = _report('SPP-MISS', manager: '가담당');
       final normal = _report('SPP-NORMAL', manager: '나담당');
       final nextGroup = _report('SPP-NEXT', manager: '다담당', fineInfo: '경고');
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [missing, normal, nextGroup], total: 3);
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [missing, normal, nextGroup], total: 3);
       var submits = 0;
       AutoRatingService.submitForTest =
           ({
@@ -551,9 +555,10 @@ void main() {
           ],
         ),
       );
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [_report('SPP-LIMIT')], total: 1);
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [_report('SPP-LIMIT')], total: 1);
       AutoRatingService.submitForTest =
           ({
             required appMode,
@@ -597,17 +602,17 @@ void main() {
           ],
         ),
       );
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [_report('SPP-PERIOD')], total: 1);
-      AutoRatingService.submitForTest =
-          ({
-            required appMode,
-            required selectedReports,
-            required score,
-            required isStandaloneDemo,
-            required stopOnFailure,
-          }) async => throw Exception('연결이 끊겼어요.');
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [_report('SPP-PERIOD')], total: 1);
+      AutoRatingService.submitForTest = ({
+        required appMode,
+        required selectedReports,
+        required score,
+        required isStandaloneDemo,
+        required stopOnFailure,
+      }) async => throw Exception('연결이 끊겼어요.');
 
       final summary = await AutoRatingService.runAfterSync(
         isStandaloneDemo: false,
@@ -626,9 +631,10 @@ void main() {
           ],
         ),
       );
-      AutoRatingService.reportPageLoaderForTest =
-          ({required page, required pageSize}) async =>
-              (reports: [_report('SPP-11')], total: 1);
+      AutoRatingService.reportPageLoaderForTest = ({
+        required page,
+        required pageSize,
+      }) async => (reports: [_report('SPP-11')], total: 1);
       var calls = 0;
       AutoRatingService.submitForTest =
           ({
@@ -654,6 +660,51 @@ void main() {
         "자동 별점: 오류가 생겨 멈췄어요 (서버 응답이 이상해요 (500)). "
         "남은 신고는 나중에 별점 탭에서 '규칙대로 별점 주기'를 누르면 이어서 보내요.",
       );
+    });
+  });
+
+  group('AutoRatingService.executePlan 동시 실행', () {
+    test('실행 중 두 번째 계획은 API를 더 부르지 않고 안내를 돌려준다', () async {
+      final report = _report('SPP-CONCURRENT');
+      final plan = AutoRatingBatchPlan(
+        groups: [
+          AutoRatingScoreGroup(score: 5, reports: [report]),
+        ],
+        excluded: 0,
+        unmatched: 0,
+      );
+      var calls = 0;
+      final firstResult = Completer<RatingBatchResult>();
+      AutoRatingService.submitForTest =
+          ({
+            required appMode,
+            required selectedReports,
+            required score,
+            required isStandaloneDemo,
+            required stopOnFailure,
+          }) {
+            calls++;
+            return firstResult.future;
+          };
+
+      final first = AutoRatingService.executePlan(
+        plan,
+        isStandaloneDemo: false,
+      );
+      await Future<void>.delayed(Duration.zero);
+      final second = await AutoRatingService.executePlan(
+        plan,
+        isStandaloneDemo: false,
+      );
+
+      expect(second.notice, '자동 별점이 이미 실행 중이에요.');
+      expect(calls, 1);
+      expect(AutoRatingService.isRunning.value, isTrue);
+
+      firstResult.complete(_result([report], successes: 1));
+      final summary = await first;
+      expect(summary.sent, 1);
+      expect(AutoRatingService.isRunning.value, isFalse);
     });
   });
 

@@ -1,5 +1,6 @@
 import '../models/app_mode.dart';
 import '../widgets/local_paged_report_list.dart';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -56,6 +57,7 @@ class RatingManagementPanel extends StatefulWidget {
 class _RatingManagementPanelState extends State<RatingManagementPanel> {
   final Set<String> _selected = <String>{};
   List<Report> _pageSelected = const [];
+  bool _planning = false;
 
   bool get _selectionMode => _selected.isNotEmpty;
 
@@ -91,6 +93,8 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
     ReportProvider provider,
     ReportFilter effectiveFilter,
   ) async {
+    if (_planning) return;
+    setState(() => _planning = true);
     final messenger = ScaffoldMessenger.maybeOf(context);
     try {
       final plan = await AutoRatingService.planBatch(
@@ -163,6 +167,8 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
         fallback: '자동 별점을 실행하는 중에 문제가 생겼어요',
       );
       if (messenger != null) showSrSnackOn(messenger, message);
+    } finally {
+      if (mounted) setState(() => _planning = false);
     }
   }
 
@@ -181,11 +187,20 @@ class _RatingManagementPanelState extends State<RatingManagementPanel> {
             padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
             child: Align(
               alignment: Alignment.centerLeft,
-              child: OutlinedButton.icon(
-                key: const ValueKey('rating-apply-auto-rules'),
-                icon: const Icon(Icons.auto_awesome),
-                label: const Text('규칙대로 별점 주기'),
-                onPressed: () => _applyAutoRules(provider, effectiveFilter),
+              child: ValueListenableBuilder<bool>(
+                valueListenable: AutoRatingService.isRunning,
+                builder: (context, running, _) {
+                  final disabled =
+                      running || provider.isStandaloneDemo || _planning;
+                  return OutlinedButton.icon(
+                    key: const ValueKey('rating-apply-auto-rules'),
+                    icon: const Icon(Icons.auto_awesome),
+                    label: Text(running ? '규칙대로 별점 보내는 중...' : '규칙대로 별점 주기'),
+                    onPressed: disabled
+                        ? null
+                        : () => _applyAutoRules(provider, effectiveFilter),
+                  );
+                },
               ),
             ),
           ),

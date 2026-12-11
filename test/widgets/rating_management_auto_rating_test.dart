@@ -20,13 +20,16 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../support/pump_until.dart';
 
 class _Provider extends ReportProvider {
+  _Provider({this.demo = false});
+
+  final bool demo;
   int refreshCount = 0;
 
   @override
   AppMode get appMode => AppMode.standalone;
 
   @override
-  bool get isStandaloneDemo => false;
+  bool get isStandaloneDemo => demo;
 
   @override
   Future<void> refreshAll() async {
@@ -269,6 +272,19 @@ void main() {
     expect(find.text('규칙에 맞는 신고가 없어요.'), findsOneWidget);
     expect(find.text('규칙 설정'), findsOneWidget);
     expect(find.text('닫기'), findsOneWidget);
+  });
+
+  testWidgets('데모 모드에서는 규칙 실행 버튼이 비활성이다', (tester) async {
+    _mockConfig(const [
+      AutoRatingRule(disposition: AutoRatingDisposition.fine, score: 5),
+    ]);
+    provider = _Provider(demo: true);
+    await _pumpPanel(tester, provider);
+
+    final button = tester.widget<OutlinedButton>(
+      find.byKey(const ValueKey('rating-apply-auto-rules')),
+    );
+    expect(button.onPressed, isNull);
   });
 
   testWidgets('계획 계산 예외는 쉬운 말로 안내한다', (tester) async {
