@@ -347,6 +347,25 @@ bool _validOldCatchup(String key, Object? raw, Map<String, Object?> meta) {
   }
 }
 
+/// `v3_activation:<owner>/<dataset>` 저장값(완료된 활성화 스탬프) 검증(정본).
+bool validV3ActivationMeta(String key, Object? raw) =>
+    _validActivation(key, raw);
+
+/// `ccjobx:`·`ccpass:`·`ccpassk:`·`ccjobp:`·`ccrate:` 저장값 검증(정본).
+bool validOldCatchupMeta(
+  String key,
+  Object? raw,
+  Map<String, Object?> meta,
+) => _validOldCatchup(key, raw, meta);
+
+/// 유효한 `ccpass:` 값이 아직 끝나지 않은 단계(`rebinding`/`rebound`/`handed`)인가.
+/// `done`·`superseded` 는 완료라 false.
+bool isOldCatchupPassPending(Object? raw) {
+  final row = _decode(raw);
+  return row is Map &&
+      const {'rebinding', 'rebound', 'handed'}.contains(row['phase']);
+}
+
 bool _validWriterMeta(String key, Object? raw, Map<String, Object?> meta) {
   switch (key) {
     case firstShareConfirmationKey:
@@ -358,8 +377,7 @@ bool _validWriterMeta(String key, Object? raw, Map<String, Object?> meta) {
         return false;
       }
     case 'last_status_work_at':
-      return validCaptureOriginUtc(raw) &&
-          DateTime.parse(raw as String).toIso8601String() == raw;
+      return validLastStatusWorkAt(raw);
     case 'capture_preparation_failure_v1':
       final row = _decode(raw);
       return row is Map &&

@@ -796,6 +796,7 @@ class RuntimeDiagnostics {
     'restore_staging_cleanup_failed',
     'restore_unexpected_error',
     'restore_storage_busy',
+    'restore_post_commit_failed',
     // 직접 카카오 주인 확인의 앱 설정 오류(네이티브 앱 키 없음) — reportOwnerFailure.
     'local_owner_not_configured',
     'owner_change_official_refresh',
@@ -878,6 +879,7 @@ class RuntimeDiagnostics {
     'deferred_start_failed',
     'raw_backfill_retry_failed',
     'raw_backfill_wake_schedule_failed',
+    'backfill_hold_display_failed',
     'personal_save_mark_failed',
     'rebuild_detail_retry_limit',
     'upload_pause_unreadable',
@@ -1726,6 +1728,7 @@ class RuntimeDiagnostics {
     'restore_staging_cleanup_failed',
     'restore_unexpected_error',
     'restore_storage_busy',
+    'restore_post_commit_failed',
   };
 
   static const _restoreFailurePhases = {
@@ -1735,6 +1738,9 @@ class RuntimeDiagnostics {
     'overwrite_commit',
     'overwrite_discard',
     'staging_cleanup',
+    'post_commit_owner',
+    'post_commit_count',
+    'post_commit_refresh',
   };
 
   static const _platformCodes = {

@@ -121,6 +121,50 @@ bool _pause(Object? raw) {
       (resume is int && wake is int && wake >= resume && wake - resume <= 120);
 }
 
+/// 구판·현행 공유 저장소에서 운영·중립으로 남는 meta 키의 공용 목록.
+/// 재확인 intake와 공유 스냅샷 의무 판정이 같은 목록을 쓴다(사본 금지).
+const sharedOperationalMetaKeys = {
+  'manifest_scope',
+  'upload_pause',
+  'progress_report.last',
+  'progress_report.maintenance',
+  'progress_report.result',
+  'raw_backfill_pace',
+  'raw_backfill_progress_call',
+  'last_status_work_at',
+};
+
+// 데이터셋 id 는 UUID 형식이다(`LocalDbService.pcImportCurrentMetaPrefix` 의 suffix).
+final _datasetUuid = RegExp(
+  r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$',
+);
+
+/// `raw_backfill_pace`·`raw_backfill_progress_call` 저장값이 그 키의 형식인가.
+bool validRawBackfillProgressMeta(String key, Object? raw) =>
+    (key == 'raw_backfill_pace' || key == 'raw_backfill_progress_call') &&
+    _journal(key, raw);
+
+/// `upload_pause` 저장값이 일시 운영 상태 형식인가.
+bool validUploadPauseMeta(Object? raw) => _pause(raw);
+
+/// `last_status_work_at` 저장값이 정규 UTC ISO-8601 시각인가.
+bool validLastStatusWorkAt(Object? raw) =>
+    validCaptureOriginUtc(raw) &&
+    DateTime.parse(raw as String).toIso8601String() == raw;
+
+/// `LocalDbService.pcImportCurrentMetaPrefix` 와 같은 접두어.
+const pcImportCurrentMetaPrefix = 'pc_import_current:';
+
+/// 구판 PC 가져오기 완료 기준선(`pc_import_current:<dataset>`)의 형식인가.
+/// suffix 는 데이터셋 UUID, 값은 비어 있지 않은 버전 문자열이다.
+bool validPcImportCurrentMeta(String key, Object? raw) =>
+    key.startsWith(pcImportCurrentMetaPrefix) &&
+    _matches(
+      _datasetUuid,
+      key.substring(pcImportCurrentMetaPrefix.length),
+    ) &&
+    _text(raw);
+
 bool _jobValid(String scope, Object? raw) {
   final row = _decode(raw);
   return row is Map &&

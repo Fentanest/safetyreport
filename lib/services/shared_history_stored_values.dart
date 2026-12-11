@@ -169,27 +169,40 @@ bool _counter(String raw, {int min = 0}) =>
     _decimal.hasMatch(raw) && (int.tryParse(raw) ?? -1) >= min;
 
 void _readStoreMeta(String key, String raw, {required String? database}) {
-  final valid = switch (key) {
-    'db_incarnation' ||
-    'local_dataset_id' ||
-    'legacy_db_instance' => _connectionId.hasMatch(raw),
-    'next_revision' => _counter(raw, min: 1),
-    'work_generation' ||
-    'source_generation' ||
-    'access_denial_revision_v1' => _counter(raw),
-    'dataset_history' => true, // _readDatasetLineage checked every row.
-    'creation_receipt' => _creationReceipt(raw, database),
-    'progress_report.last' => _progressLast(_object(raw)),
-    'progress_report.maintenance' => _progressMaintenance(_object(raw)),
-    'progress_report.result' => _progressResult(_object(raw)),
-    // These are checked against the schema and context before reading jobs.
-    'schema_version' => _counter(raw, min: 1),
-    'manifest_scope' => true,
-    rawBackfillUnstickKey => raw == rawBackfillUnstickVersion,
-    // No supported writer produces control_creation_v1, raw_contract_scope,
-    // or legacy_outbox_schema_v1.
-    _ => false,
-  };
+  final bool valid;
+  if (parseCloudAvailabilityMetaKey(key) != null) {
+    valid = isValidCloudAvailabilityMetaValue(key, raw);
+  } else if (key.startsWith(pcImportCurrentMetaPrefix)) {
+    valid = validPcImportCurrentMeta(key, raw);
+  } else {
+    valid = switch (key) {
+      // 일시 운영 상태(가용성 캐시·백필 속도·일시정지·마지막 상태 확인 시각).
+      // 형식이 맞으면 중립(idle), 손상이면 unknown 이다.
+      'last_status_work_at' => validLastStatusWorkAt(raw),
+      'raw_backfill_pace' ||
+      'raw_backfill_progress_call' => validRawBackfillProgressMeta(key, raw),
+      'upload_pause' => validUploadPauseMeta(raw),
+      'db_incarnation' ||
+      'local_dataset_id' ||
+      'legacy_db_instance' => _connectionId.hasMatch(raw),
+      'next_revision' => _counter(raw, min: 1),
+      'work_generation' ||
+      'source_generation' ||
+      'access_denial_revision_v1' => _counter(raw),
+      'dataset_history' => true, // _readDatasetLineage checked every row.
+      'creation_receipt' => _creationReceipt(raw, database),
+      'progress_report.last' => _progressLast(_object(raw)),
+      'progress_report.maintenance' => _progressMaintenance(_object(raw)),
+      'progress_report.result' => _progressResult(_object(raw)),
+      // These are checked against the schema and context before reading jobs.
+      'schema_version' => _counter(raw, min: 1),
+      'manifest_scope' => true,
+      rawBackfillUnstickKey => raw == rawBackfillUnstickVersion,
+      // No supported writer produces control_creation_v1, raw_contract_scope,
+      // or legacy_outbox_schema_v1.
+      _ => false,
+    };
+  }
   _requireStored(valid, 'store_meta');
 }
 

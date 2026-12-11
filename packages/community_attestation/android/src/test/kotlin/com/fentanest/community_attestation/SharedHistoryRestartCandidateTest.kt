@@ -431,7 +431,7 @@ class SharedHistoryRestartCandidateTest {
         }
     }
 
-    @Test fun unboundFreshRejectsBoundLedgerAndInProgressResetState() =
+    @Test fun unboundFreshRejectsBoundLedgerAndActiveResetTarget() =
         RestartControlPortTest.World().use { world ->
             // 1) boundDbUuid != null -> NotApplicable (both fromOpenLedger and fromFiles)
             val ledger = world.get()
@@ -449,7 +449,10 @@ class SharedHistoryRestartCandidateTest {
             assertEquals("healthy", world.candidate().original.reason)
             assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
 
-            // 2) Unbound ledger with resetState == "InProgress" and resetTargetUuid != null -> ne("healthy") + NotApplicable
+            // 2) Unbound ledger with resetState == "InProgress" and resetTargetUuid != null -> ne("healthy") + NotApplicable.
+            // Note (R2/K1): InProgress without a target is already stopped by resetVerdict returning
+            // "reset_without_workflow" (sharedHistory callback is never invoked); InProgress with a target
+            // is blocked by resetTargetUuid != null together with the defensive redundant resetState != "Ready" guard.
             world.controlBody {
                 remove("boundDbUuid")
                 put("resetState", "InProgress")
@@ -520,14 +523,17 @@ class SharedHistoryRestartCandidateTest {
             world.get()
             assertTrue(world.candidate().candidate is SharedHistoryCandidate.UnboundFreshFamily)
 
-            // 1) D370AliasReceipt file present -> blocked by historyNamePresent (and lineage)
+            // 1) D370AliasReceipt file present -> historyNamePresent (which includes
+            //    D370AliasReceipt.FILE_NAME) blocks first at RestartControlPortImpl.kt:263;
+            //    controlFamilyPattern (:269) is the defensive redundant guard (R2/K5).
             val receipt = File(world.root, D370AliasReceipt.FILE_NAME).apply { writeText("{}") }
             assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
             world.restart()
             assertEquals(SharedHistoryCandidate.NotApplicable, world.candidate().candidate)
             assertTrue(receipt.delete())
 
-            // 2) After a completed user restart -> hasUserRestartHistory == true -> blocked
+            // 2) After a completed user restart -> blocked by noRestartOrTransferHistory
+            //    (together with the defensive redundant hasUserRestartHistory guard, R2/K5).
             world.restartApplied()
             world.get()
             assertEquals("healthy", world.candidate().original.reason)

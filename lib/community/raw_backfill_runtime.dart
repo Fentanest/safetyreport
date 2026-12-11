@@ -234,10 +234,10 @@ class RawBackfillRuntime {
     CommunityStore store,
     Map<String, dynamic> marker,
   ) async {
+    final stats = marker['stats'];
     try {
       final run = marker['run_id'];
       if (run is! String) return;
-      final stats = marker['stats'];
       final holds = stats is Map
           ? (stats['holds'] as num?)?.toInt() ?? 0
           : 0;
@@ -257,8 +257,18 @@ class RawBackfillRuntime {
       } else {
         marker.remove('next_hold_at');
       }
-    } catch (_) {
-      // 화면 표시용이므로 실패해도 상태 조회를 막지 않는다.
+    } catch (error) {
+      marker.remove('next_hold_at');
+      if (stats is Map) {
+        stats.remove('waiting_holds');
+        stats.remove('failed_holds');
+      }
+      RuntimeDiagnostics.emit(
+        RuntimeDiagEvent.channel,
+        RuntimeDiagStage.error,
+        code: 'backfill_hold_display_failed',
+        error: error,
+      );
     }
   }
 

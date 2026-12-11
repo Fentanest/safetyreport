@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
@@ -445,4 +446,876 @@ void main() {
       expect(await read(), SharedUploadObligations.unknown);
     },
   );
+
+  group('auth_transition_preparation settled receipt (P0-1)', () {
+    const owner = '33333333-3333-4333-8333-333333333333';
+    const opId = '77777777-7777-4777-8777-777777777777';
+    const loginTag = '88888888-8888-4888-8888-888888888888';
+
+    const prepSchema = '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      producer_version INTEGER NOT NULL,
+      db_incarnation TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL,
+      operation_id TEXT NOT NULL,
+      descriptor TEXT NOT NULL)''';
+
+    Future<String> seedSettled({
+      String phase = 'stable',
+      int authGeneration = 1,
+      int? lastCompletedGeneration = 1,
+      String? lastCompletedOpId = opId,
+      String? lastCompletedDescriptor,
+      String? lastCompletedPhase,
+      String? pendingOpId,
+      String? transitionKind,
+      String? targetDescriptor,
+      bool includeAuthority = true,
+      Map<String, Object?>? prepOverride,
+    }) async {
+      final dbIncarnation = (await store.meta('db_incarnation'))!;
+      final descriptor = phase == 'logged_out'
+          ? AuthTransitionTarget.logout().descriptor
+          : AuthTransitionTarget.login(owner, loginTag).descriptor;
+      final effectiveLastDesc =
+          lastCompletedOpId == null ? null : (lastCompletedDescriptor ?? descriptor);
+      final effectiveLastGen =
+          lastCompletedOpId == null ? null : lastCompletedGeneration;
+      final effectiveLastPhase = lastCompletedOpId == null
+          ? null
+          : (lastCompletedPhase ??
+              (phase == 'transitioning' ? 'stable' : phase));
+
+      await store.db.execute('DROP TABLE IF EXISTS auth_authority');
+      await store.db.execute('DROP TABLE IF EXISTS auth_transition_preparation');
+      if (includeAuthority) {
+        await store.db.execute(AuthCommitFence.schema);
+        await store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': dbIncarnation,
+          'auth_generation': authGeneration,
+          'phase': phase,
+          'owner_id': phase == 'logged_out' ? null : owner,
+          'login_instance': phase == 'logged_out' ? null : loginTag,
+          'pending_op_id': pendingOpId,
+          'transition_kind': transitionKind,
+          'target_descriptor': targetDescriptor,
+          'last_completed_op_id': lastCompletedOpId,
+          'last_completed_descriptor': effectiveLastDesc,
+          'last_completed_generation': effectiveLastGen,
+          'last_completed_phase': effectiveLastPhase,
+        });
+      }
+      await store.db.execute(prepSchema);
+      await store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': authGeneration,
+        'operation_id': opId,
+        'descriptor': descriptor,
+        ...?prepOverride,
+      });
+      return dbIncarnation;
+    }
+
+    test('settled 1-row receipt matching stable authority is idle', () async {
+      await seedSettled(phase: 'stable', authGeneration: 1);
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('settled 1-row receipt matching logged_out authority is idle', () async {
+      await seedSettled(
+        phase: 'logged_out',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+      );
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('negative (a): transitioning phase with matching receipt stays outstanding', () async {
+      await seedSettled(
+        phase: 'transitioning',
+        authGeneration: 1,
+        lastCompletedGeneration: 1,
+        pendingOpId: '99999999-9999-4999-8999-999999999999',
+        transitionKind: 'login',
+        targetDescriptor: AuthTransitionTarget.login(owner, loginTag).descriptor,
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (b): reauth_required phase with matching receipt stays outstanding', () async {
+      await seedSettled(phase: 'reauth_required', authGeneration: 1);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (c): any field mismatch between receipt and authority stays outstanding', () async {
+      // operation_id mismatch
+      await seedSettled(
+        prepOverride: {'operation_id': '11111111-1111-4111-8111-111111111111'},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // descriptor mismatch
+      await seedSettled(
+        prepOverride: {'descriptor': AuthTransitionTarget.logout().descriptor},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // auth_generation mismatch (prep != last_completed_generation)
+      await seedSettled(
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        prepOverride: {'auth_generation': 1},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // last_completed_generation != authority.generation
+      await seedSettled(
+        authGeneration: 2,
+        lastCompletedGeneration: 1,
+        prepOverride: {'auth_generation': 1},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // db_incarnation mismatch
+      await seedSettled(
+        prepOverride: {'db_incarnation': '00000000-0000-4000-8000-000000000000'},
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+
+      // producer_version mismatch
+      await seedSettled(prepOverride: {'producer_version': 2});
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (d): missing auth_authority with 1 receipt row stays outstanding', () async {
+      await seedSettled(includeAuthority: false);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (e): 2 or more preparation rows stays outstanding', () async {
+      final dbIncarnation = await seedSettled();
+      final descriptor = AuthTransitionTarget.login(owner, loginTag).descriptor;
+      await store.db.execute('DROP TABLE auth_transition_preparation');
+      await store.db.execute('''CREATE TABLE auth_transition_preparation(
+        id INTEGER PRIMARY KEY,
+        producer_version INTEGER NOT NULL,
+        db_incarnation TEXT NOT NULL,
+        auth_generation INTEGER NOT NULL,
+        operation_id TEXT NOT NULL,
+        descriptor TEXT NOT NULL)''');
+      await store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'operation_id': opId,
+        'descriptor': descriptor,
+      });
+      await store.db.insert('auth_transition_preparation', {
+        'id': 2,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'operation_id': opId,
+        'descriptor': descriptor,
+      });
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('negative (f): null last_completed_op_id with 1 receipt row stays outstanding', () async {
+      await seedSettled(lastCompletedOpId: null);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('B1 positive: login receipt superseded by completed officialScope is idle', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      await seedSettled(
+        phase: 'stable',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        lastCompletedOpId: officialOpId,
+        lastCompletedDescriptor: officialDesc,
+        prepOverride: {
+          'auth_generation': 1,
+          'operation_id': opId,
+          'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+        },
+      );
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('B1 negative (1): superseded receipt with prep auth_generation >= last_completed_generation stays outstanding', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      for (final prepGen in [2, 3]) {
+        await seedSettled(
+          phase: 'stable',
+          authGeneration: 2,
+          lastCompletedGeneration: 2,
+          lastCompletedOpId: officialOpId,
+          lastCompletedDescriptor: officialDesc,
+          prepOverride: {
+            'auth_generation': prepGen,
+            'operation_id': opId,
+            'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+          },
+        );
+        expect(
+          await read(),
+          SharedUploadObligations.outstanding,
+          reason: 'prep auth_generation=$prepGen must not be superseded by completed gen 2',
+        );
+      }
+    });
+
+    test('B1 negative (2): superseded receipt with mismatched prep login_instance stays outstanding', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const otherLoginTag = '99999999-9999-4999-8999-999999999999';
+      final officialDesc = AuthTransitionTarget.officialScope(
+        owner,
+        loginTag,
+        'a' * 64,
+      ).descriptor;
+      await seedSettled(
+        phase: 'stable',
+        authGeneration: 2,
+        lastCompletedGeneration: 2,
+        lastCompletedOpId: officialOpId,
+        lastCompletedDescriptor: officialDesc,
+        prepOverride: {
+          'auth_generation': 1,
+          'operation_id': opId,
+          'descriptor':
+              AuthTransitionTarget.login(owner, otherLoginTag).descriptor,
+        },
+      );
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('B1 negative (3): superseded receipt rejects non-officialScope or non-64-hex scope in last_completed_descriptor', () async {
+      const officialOpId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      final badCompletedDescriptors = <String, String>{
+        'login descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+        'logout descriptor': AuthTransitionTarget.logout().descriptor,
+        'non-hex scope': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'g' * 64,
+        }),
+        'short scope (63 chars)': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'a' * 63,
+        }),
+        'uppercase hex scope': jsonEncode({
+          'v': 1,
+          'kind': 'officialScope',
+          'phase': 'stable',
+          'owner': owner,
+          'login': loginTag,
+          'scope': 'A' * 64,
+        }),
+      };
+      for (final entry in badCompletedDescriptors.entries) {
+        await seedSettled(
+          phase: 'stable',
+          authGeneration: 2,
+          lastCompletedGeneration: 2,
+          lastCompletedOpId: officialOpId,
+          lastCompletedDescriptor: entry.value,
+          prepOverride: {
+            'auth_generation': 1,
+            'operation_id': opId,
+            'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+          },
+        );
+        expect(
+          await read(),
+          SharedUploadObligations.outstanding,
+          reason: 'last_completed_descriptor=${entry.key} must stay outstanding',
+        );
+      }
+    });
+  });
+
+  group('v2.7.5 operational and neutral meta keys (P0-4)', () {
+    final digest = 'a' * 64;
+    const owner = '11111111-1111-4111-8111-111111111111';
+
+    String fingerprint(String owner) => sha256
+        .convert(utf8.encode('sr-community-account|v1|$owner'))
+        .toString()
+        .substring(0, 32);
+
+    ({
+      String id,
+      String base,
+      Map<String, Object?> row,
+    }) catchupPass({String phase = 'done'}) {
+      const local = '22222222-2222-4222-8222-222222222222';
+      const connection = 'conn-1';
+      const grant = 'grant-1';
+      const epoch = 1;
+      final fp = fingerprint(owner);
+      final base = sha256
+          .convert(
+            utf8.encode(
+              [owner, fp, digest, local, connection, epoch, grant].join('␟'),
+            ),
+          )
+          .toString()
+          .substring(0, 32);
+      final job = 'consent_catchup:$fp:$grant:$digest';
+      return (
+        id: '$base#1',
+        base: base,
+        row: {
+          'v': 3,
+          'ver': 1,
+          'binding': {
+            'owner_id': owner,
+            'fp': fp,
+            'dataset': digest,
+            'local': local,
+            'connection': connection,
+            'epoch': epoch,
+            'grant': grant,
+          },
+          'job': job,
+          'phase': phase,
+          'cursor': '',
+          'count': 0,
+          'rebind_done': false,
+          'created_at': _time,
+        },
+      );
+    }
+
+    test('last_status_work_at valid UTC timestamps are idle', () async {
+      for (final ok in [
+        '2026-12-10T23:01:52.296466Z',
+        '2026-12-10T23:01:52.296Z',
+      ]) {
+        await store.setMeta('last_status_work_at', ok);
+        expect(await read(), SharedUploadObligations.idle, reason: ok);
+      }
+    });
+
+    test('last_status_work_at non-UTC or non-canonical is unknown', () async {
+      for (final bad in [
+        '2026-12-10T23:01:52.296+09:00',
+        '2026-12-10 23:01:52.296Z',
+        '2026-12-10T23:01:52.2960Z',
+        '2026-12-10T23:01:52Z',
+      ]) {
+        await store.setMeta('last_status_work_at', bad);
+        expect(await read(), SharedUploadObligations.unknown, reason: bad);
+      }
+    });
+
+    test('raw_backfill_pace valid is idle and damaged is unknown', () async {
+      await store.setMeta(
+        'raw_backfill_pace',
+        jsonEncode({'day': '2026-12-10', 'fg': 3, 'bg': 2}),
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        'raw_backfill_pace',
+        jsonEncode({'day': '2026-12-10', 'fg': -1, 'bg': 2}),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.setMeta(
+        'raw_backfill_pace',
+        jsonEncode({'day': '12/10/2026', 'fg': 1, 'bg': 2}),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test(
+      'raw_backfill_progress_call valid is idle and damaged is unknown',
+      () async {
+        final progress = jsonEncode([
+          'uploading',
+          null,
+          null,
+          'ok',
+          true,
+          false,
+          false,
+        ]);
+        await store.setMeta(
+          'raw_backfill_progress_call',
+          jsonEncode({'day': '2026-12-10', 'at': 17, 'key': progress}),
+        );
+        expect(await read(), SharedUploadObligations.idle);
+        await store.setMeta(
+          'raw_backfill_progress_call',
+          jsonEncode({
+            'day': '2026-12-10',
+            'at': 17,
+            'key': jsonEncode(['uploading', null, null, 'ok', true]),
+          }),
+        );
+        expect(await read(), SharedUploadObligations.unknown);
+      },
+    );
+
+    test('upload_pause valid is idle and damaged is unknown', () async {
+      await store.setMeta(
+        'upload_pause',
+        jsonEncode({
+          'paused': true,
+          'resume_at': null,
+          'wake_at': null,
+          'message': '점검 중',
+          'source': 'status',
+          'saved_at': 123,
+        }),
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        'upload_pause',
+        jsonEncode({
+          'paused': false,
+          'resume_at': null,
+          'wake_at': null,
+          'message': null,
+          'source': 'status',
+          'saved_at': 123,
+        }),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('cloud_availability valid keys are idle and damaged is unknown', () async {
+      const ns = '0123456789abcdef';
+      for (final entry in {
+        'cloud_availability:$ns': _time,
+        'cloud_availability:unconfigured:failures': '3',
+        'cloud_availability:$ns:server_wait_v1': '503',
+        'cloud_availability:$ns:failures': '1',
+      }.entries) {
+        await store.setMeta(entry.key, entry.value);
+      }
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta('cloud_availability:$ns:failures', '0');
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.setMeta('cloud_availability:$ns:failures', '1');
+      await store.setMeta('cloud_availability:$ns:server_wait_v1', '500');
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.setMeta('cloud_availability:$ns:server_wait_v1', '503');
+      await store.setMeta('cloud_availability:$ns', 'not-a-time');
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('pc_import_current valid is idle and damaged is unknown', () async {
+      await store.setMeta(
+        'pc_import_current:$owner',
+        'source-rebuild-2026-10-11.1',
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['pc_import_current:$owner'],
+      );
+      await store.setMeta('pc_import_current:not-a-uuid', 'source-rebuild');
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.db.delete(
+        'meta',
+        where: 'key = ?',
+        whereArgs: ['pc_import_current:not-a-uuid'],
+      );
+      await store.setMeta('pc_import_current:$owner', '');
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('consent_record_pending valid fingerprint is outstanding, damage unknown', () async {
+      for (final key in ['consent_record_pending', 'consent_record_pending_v1']) {
+        await store.setMeta(key, 'a' * 32);
+        expect(await read(), SharedUploadObligations.outstanding, reason: key);
+        await store.setMeta(key, 'not-a-fingerprint');
+        expect(await read(), SharedUploadObligations.unknown, reason: key);
+        await store.db.delete('meta', where: 'key = ?', whereArgs: [key]);
+      }
+    });
+
+    test('v3_activation valid is idle and damaged is unknown', () async {
+      final key = 'v3_activation:$owner/$digest';
+      await store.setMeta(key, jsonEncode({'since': _time}));
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        key,
+        jsonEncode({
+          'since': _time,
+          'contributor_fingerprint': fingerprint(owner),
+        }),
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        key,
+        jsonEncode({
+          'since': _time,
+          'contributor_fingerprint': 'b' * 32,
+        }),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.setMeta(key, jsonEncode({'since': '2026-12-02'}));
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('official_account_change_receipt valid is idle and damaged is unknown', () async {
+      const opId = '33333333-3333-4333-8333-333333333333';
+      Map<String, Object?> receipt() => {
+        'v': 1,
+        'operation_id': opId,
+        'owner': owner,
+        'generation': '0',
+        'effects': [
+          {
+            'effect': 'deactivated',
+            'before': null,
+            'after': {
+              'id': 1,
+              'state': 'inactive',
+              'writer_epoch': null,
+              'verified_at': null,
+              'inactive_reason': 'official_account_change',
+              'contributor_fingerprint': null,
+              'connection_id': null,
+              'dataset_key': null,
+              'consent_grant_id': null,
+              'policy_version': null,
+              'consent_text_sha256': null,
+              'source_app': null,
+              'source_mode': null,
+            },
+            'before_dataset': '',
+            'after_dataset': '',
+          },
+        ],
+      };
+      final key = 'official_account_change_receipt:$opId';
+      await store.setMeta(key, jsonEncode(receipt()));
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        key,
+        jsonEncode({...receipt(), 'effects': const []}),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('ccpass done/superseded is idle and rebinding/rebound/handed is outstanding', () async {
+      for (final phase in ['done', 'superseded']) {
+        final pass = catchupPass(phase: phase);
+        await store.setMeta('ccpass:${pass.id}', jsonEncode(pass.row));
+        expect(await read(), SharedUploadObligations.idle, reason: phase);
+      }
+      for (final phase in ['rebinding', 'rebound', 'handed']) {
+        final pass = catchupPass(phase: phase);
+        await store.setMeta('ccpass:${pass.id}', jsonEncode(pass.row));
+        expect(await read(), SharedUploadObligations.outstanding, reason: phase);
+      }
+    });
+
+    test('ccpass damaged is unknown', () async {
+      final pass = catchupPass();
+      await store.setMeta(
+        'ccpass:${pass.id}',
+        jsonEncode({...pass.row, 'count': -1}),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('ccpassk valid pointer is idle and broken is unknown', () async {
+      final pass = catchupPass();
+      await store.setMeta('ccpass:${pass.id}', jsonEncode(pass.row));
+      await store.setMeta('ccpassk:${pass.base}', '1');
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta('ccpassk:${pass.base}', '0');
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('ccjobp valid list is idle and broken is unknown', () async {
+      final pass = catchupPass();
+      final suffix = sha256
+          .convert(utf8.encode(pass.row['job'] as String))
+          .toString()
+          .substring(0, 32);
+      await store.setMeta('ccpass:${pass.id}', jsonEncode(pass.row));
+      await store.setMeta('ccjobp:$suffix', jsonEncode([pass.id]));
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        'ccjobp:$suffix',
+        jsonEncode(['44444444-4444-4444-8444-444444444444#1']),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('ccjobx and ccrate valid are idle and damaged is unknown', () async {
+      await store.setMeta(
+        'ccjobx:${'b' * 32}',
+        jsonEncode({
+          'v': 3,
+          'ver': 1,
+          'state': 'superseded_by_grant',
+          'by': 'newer_grant',
+          'at': _time,
+        }),
+      );
+      await store.setMeta(
+        'ccrate:${'c' * 64}',
+        jsonEncode({
+          'rolls': [0, 1, 2],
+        }),
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta(
+        'ccjobx:${'b' * 32}',
+        jsonEncode({
+          'v': 3,
+          'ver': 1,
+          'state': 'unknown',
+          'by': 'newer_grant',
+          'at': _time,
+        }),
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('ccm markers valid are idle and damaged is unknown', () async {
+      final pass = catchupPass();
+      await store.setMeta('ccm:${pass.id}:report-1:${'d' * 64}', _event);
+      await store.setMeta(
+        'ccm:${pass.id}:report-2:rr7',
+        '77777777-7777-4777-8777-777777777777',
+      );
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta('ccm:${pass.id}:report-1:${'d' * 64}', 'not-a-uuid');
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('rebuild_manifest finished run is idle, missing run is unknown', () async {
+      const run = '33333333-3333-4333-8333-333333333333';
+      const localId = '44444444-4444-4444-8444-444444444444';
+      await store.db.insert('rebuild_jobs', {
+        'run_id': run,
+        'required_version': 'v1',
+        'local_dataset_id': localId,
+        'source_account_namespace': 'ns',
+        'state': 'completed',
+        'updated_at': _time,
+        'completed_at': _time,
+        'list_complete': 1,
+        'counts_json': '{}',
+      });
+      await store.setMeta('rebuild_manifest:$run', '{}');
+      expect(await read(), SharedUploadObligations.idle);
+      await store.setMeta('rebuild_manifest:missing-run', '{}');
+      expect(await read(), SharedUploadObligations.unknown);
+      await store.setMeta('rebuild_manifest:$run', '[]');
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+
+    test('rebuild_manifest open run is outstanding', () async {
+      const run = '55555555-5555-4555-8555-555555555555';
+      const localId = '66666666-6666-4666-8666-666666666666';
+      await store.db.insert('rebuild_jobs', {
+        'run_id': run,
+        'required_version': 'v1',
+        'local_dataset_id': localId,
+        'source_account_namespace': 'ns',
+        'state': 'listing',
+        'updated_at': _time,
+        'list_complete': 0,
+        'counts_json': '{}',
+      });
+      await store.setMeta('rebuild_manifest:$run', '{}');
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+  });
+
+  group('real v2.7.5 v3 shared seed (P0-4)', () {
+    final digest = 'a' * 64;
+    const owner = '11111111-1111-4111-8111-111111111111';
+    const loginTag = '88888888-8888-4888-8888-888888888888';
+    const prepOpId = '77777777-7777-4777-8777-777777777777';
+    const prepSchema = '''CREATE TABLE IF NOT EXISTS auth_transition_preparation(
+      id INTEGER PRIMARY KEY CHECK(id=1),
+      producer_version INTEGER NOT NULL,
+      db_incarnation TEXT NOT NULL,
+      auth_generation INTEGER NOT NULL,
+      operation_id TEXT NOT NULL,
+      descriptor TEXT NOT NULL)''';
+
+    String fingerprint(String owner) => sha256
+        .convert(utf8.encode('sr-community-account|v1|$owner'))
+        .toString()
+        .substring(0, 32);
+
+    Future<void> seed({
+      required String passPhase,
+      bool consentPending = false,
+      Map<String, String> extra = const {},
+    }) async {
+      final dbIncarnation = (await store.meta('db_incarnation'))!;
+      await store.db.execute('DROP TABLE IF EXISTS auth_authority');
+      await store.db.execute('DROP TABLE IF EXISTS auth_transition_preparation');
+      await store.db.execute(AuthCommitFence.schema);
+      await store.db.insert('auth_authority', {
+        'id': 1,
+        'format_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'phase': 'stable',
+        'owner_id': owner,
+        'login_instance': loginTag,
+        'last_completed_op_id': prepOpId,
+        'last_completed_descriptor': AuthTransitionTarget.login(
+          owner,
+          loginTag,
+        ).descriptor,
+        'last_completed_generation': 1,
+        'last_completed_phase': 'stable',
+      });
+      await store.db.execute(prepSchema);
+      await store.db.insert('auth_transition_preparation', {
+        'id': 1,
+        'producer_version': 1,
+        'db_incarnation': dbIncarnation,
+        'auth_generation': 1,
+        'operation_id': prepOpId,
+        'descriptor': AuthTransitionTarget.login(owner, loginTag).descriptor,
+      });
+
+      final fp = fingerprint(owner);
+      const local = '22222222-2222-4222-8222-222222222222';
+      const connection = 'conn-1';
+      const grant = 'grant-1';
+      const epoch = 1;
+      final base = sha256
+          .convert(
+            utf8.encode(
+              [owner, fp, digest, local, connection, epoch, grant].join('␟'),
+            ),
+          )
+          .toString()
+          .substring(0, 32);
+      final passId = '$base#1';
+      final job = 'consent_catchup:$fp:$grant:$digest';
+      final jobpSuffix = sha256
+          .convert(utf8.encode(job))
+          .toString()
+          .substring(0, 32);
+      final pass = {
+        'v': 3,
+        'ver': 1,
+        'binding': {
+          'owner_id': owner,
+          'fp': fp,
+          'dataset': digest,
+          'local': local,
+          'connection': connection,
+          'epoch': epoch,
+          'grant': grant,
+        },
+        'job': job,
+        'phase': passPhase,
+        'cursor': '',
+        'count': 0,
+        'rebind_done': false,
+        'created_at': _time,
+      };
+      final meta = <String, String>{
+        'last_status_work_at': '2026-12-10T23:01:52.296466Z',
+        'raw_backfill_pace': jsonEncode({
+          'day': '2026-12-10',
+          'fg': 3,
+          'bg': 1,
+        }),
+        'raw_backfill_progress_call': jsonEncode({
+          'day': '2026-12-10',
+          'at': 17,
+          'key': jsonEncode([
+            'uploading',
+            null,
+            null,
+            'ok',
+            true,
+            false,
+            false,
+          ]),
+        }),
+        'upload_pause': jsonEncode({
+          'paused': true,
+          'resume_at': null,
+          'wake_at': null,
+          'message': '점검 중',
+          'source': 'status',
+          'saved_at': 123,
+        }),
+        'cloud_availability:0123456789abcdef': _time,
+        'cloud_availability:0123456789abcdef:failures': '2',
+        'cloud_availability:unconfigured:server_wait_v1': '503',
+        'v3_activation:$_event/$digest': jsonEncode({
+          'since': _time,
+          'contributor_fingerprint': fingerprint(_event),
+        }),
+        'ccpass:$passId': jsonEncode(pass),
+        'ccpassk:$base': '1',
+        'ccjobp:$jobpSuffix': jsonEncode([passId]),
+        'ccrate:${'c' * 64}': jsonEncode({
+          'rolls': [0, 1],
+        }),
+        'ccm:$passId:report-1:${'d' * 64}': _event,
+        ...extra,
+      };
+      if (consentPending) meta['consent_record_pending_v1'] = 'a' * 32;
+      for (final entry in meta.entries) {
+        await store.setMeta(entry.key, entry.value);
+      }
+    }
+
+    test('all obligations complete opens V4 (idle)', () async {
+      await seed(passPhase: 'done');
+      expect(await read(), SharedUploadObligations.idle);
+    });
+
+    test('unfinished ccpass keeps the obligation (outstanding)', () async {
+      await seed(passPhase: 'rebinding');
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('pending consent record keeps the obligation (outstanding)', () async {
+      await seed(passPhase: 'done', consentPending: true);
+      expect(await read(), SharedUploadObligations.outstanding);
+    });
+
+    test('damaged operational value fails closed (unknown)', () async {
+      await seed(
+        passPhase: 'done',
+        extra: {'last_status_work_at': 'not-a-time'},
+      );
+      expect(await read(), SharedUploadObligations.unknown);
+    });
+  });
 }

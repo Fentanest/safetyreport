@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/backfill_store.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/community/diagnostics/runtime_diagnostics.dart';
 import 'package:safetyreport/community/raw_backfill.dart';
 import 'package:safetyreport/community/raw_backfill_runtime.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
@@ -296,6 +297,132 @@ void main() {
         expect(stats['waiting_holds'], 2);
         expect(stats['failed_holds'], 1);
         expect(display['next_hold_at'], 500);
+      },
+    );
+
+    test(
+      'display status SQL failure emits backfill_hold_display_failed and strips partial keys',
+      () async {
+        final lines = <String>[];
+        final prevSink = RuntimeDiagnostics.sink;
+        final prevEnabled = RuntimeDiagnostics.enabled;
+        RuntimeDiagnostics.enabled = true;
+        RuntimeDiagnostics.sink = lines.add;
+        addTearDown(() {
+          RuntimeDiagnostics.sink = prevSink;
+          RuntimeDiagnostics.enabled = prevEnabled;
+        });
+
+        await store.setMeta(
+          'raw_backfill',
+          jsonEncode({
+            'run_id': 'run-sql-fail',
+            'state': 'holds',
+            'next_hold_at': 777,
+            'stats': {
+              'holds': 2,
+              'pending': 0,
+              'queued': 0,
+              'waiting_holds': 1,
+              'failed_holds': 1,
+            },
+          }),
+        );
+        await store.db.execute('DROP TABLE raw_backfill_items');
+
+        final display = (await RawBackfillRuntime.status(store, true))!;
+        final stats = display['stats'] as Map;
+        expect(display.containsKey('next_hold_at'), isFalse);
+        expect(stats.containsKey('waiting_holds'), isFalse);
+        expect(stats.containsKey('failed_holds'), isFalse);
+        expect(stats['holds'], 2);
+
+        final records = lines
+            .where((l) => l.startsWith('${RuntimeDiagnostics.tag} '))
+            .map(
+              (l) =>
+                  jsonDecode(l.substring(RuntimeDiagnostics.tag.length + 1))
+                      as Map<String, dynamic>,
+            )
+            .toList();
+        expect(
+          records.any(
+            (r) =>
+                r['event'] == 'channel' &&
+                r['stage'] == 'error' &&
+                r['code'] == 'backfill_hold_display_failed' &&
+                r['error'] == 'sqlite',
+          ),
+          isTrue,
+          reason: 'SQL failure must emit backfill_hold_display_failed: $records',
+        );
+      },
+    );
+
+    test(
+      'display status mid-way failure after summary cleans up waiting_holds and failed_holds',
+      () async {
+        final lines = <String>[];
+        final prevSink = RuntimeDiagnostics.sink;
+        final prevEnabled = RuntimeDiagnostics.enabled;
+        RuntimeDiagnostics.enabled = true;
+        RuntimeDiagnostics.sink = lines.add;
+        addTearDown(() {
+          RuntimeDiagnostics.sink = prevSink;
+          RuntimeDiagnostics.enabled = prevEnabled;
+        });
+
+        await store.db.insert('raw_backfill_items', {
+          'run_id': 'run-mid-fail',
+          'report_id': 'R-bad-time',
+          'position': 0,
+          'state': 'hold',
+          'eligible': 1,
+          'filled': 0,
+          'unfilled': 0,
+          'was_missing': 0,
+          'detail_json': jsonEncode({
+            'state': 'hold',
+            'eligible': true,
+            'error': 'no_prior_observation',
+            'next_attempt_at': 'not-a-number',
+          }),
+        });
+        await store.setMeta(
+          'raw_backfill',
+          jsonEncode({
+            'run_id': 'run-mid-fail',
+            'state': 'holds',
+            'next_hold_at': 999,
+            'stats': {'holds': 1, 'pending': 0, 'queued': 0},
+          }),
+        );
+
+        final display = (await RawBackfillRuntime.status(store, true))!;
+        final stats = display['stats'] as Map;
+        expect(display.containsKey('next_hold_at'), isFalse);
+        expect(stats.containsKey('waiting_holds'), isFalse);
+        expect(stats.containsKey('failed_holds'), isFalse);
+
+        final records = lines
+            .where((l) => l.startsWith('${RuntimeDiagnostics.tag} '))
+            .map(
+              (l) =>
+                  jsonDecode(l.substring(RuntimeDiagnostics.tag.length + 1))
+                      as Map<String, dynamic>,
+            )
+            .toList();
+        expect(
+          records.any(
+            (r) =>
+                r['event'] == 'channel' &&
+                r['stage'] == 'error' &&
+                r['code'] == 'backfill_hold_display_failed',
+          ),
+          isTrue,
+          reason:
+              'mid-way failure must emit backfill_hold_display_failed: $records',
+        );
       },
     );
   });

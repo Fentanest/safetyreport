@@ -77,12 +77,17 @@ class _FakeSharedHistoryChannel extends SharedHistoryRestartChannel {
   final SharingRestartRequestStore store;
   final confirmed = Completer<void>();
   int confirmCalls = 0;
+  int withCaptureCompleted = 0;
   SharingRestartRecord? lastConfirmed;
 
   @override
   Future<T> withCapture<T>(
     Future<T> Function(NativeSharedHistoryRead) read,
-  ) => read(readBuilder());
+  ) async {
+    final result = await read(readBuilder());
+    withCaptureCompleted++;
+    return result;
+  }
 
   @override
   Future<bool> confirm(
@@ -182,6 +187,175 @@ Future<String> _createB2AuthoritySnapshot(Directory dir) async {
       'owner_id': _ownerA,
       'login_instance': _loginTagA,
       'pending_op_id': null,
+    });
+  } finally {
+    await db.close();
+  }
+  return dbPath;
+}
+
+Future<String> _createV275UnsharedSnapshot(
+  Directory dir, {
+  required String fileName,
+  required bool withNeutralContextRow,
+  bool withUnattributedCaptureRows = true,
+}) async {
+  final dbPath = p.join(dir.path, fileName);
+  final seedScope = p.join(
+    dir.path,
+    '.seed_${DateTime.now().microsecondsSinceEpoch}',
+  );
+  Directory(seedScope).createSync(recursive: true);
+  InstallationIdentityPort.genesisReadForTest =
+      () async => const InstallationIdentityPresent(_newInstallId);
+  await CommunityStore.open(
+    path: dbPath,
+    factory: databaseFactoryFfi,
+    scopeRoot: seedScope,
+    creation: const CommunityCreation(creator: 'test', operation: 'seed'),
+  );
+  await CommunityStore.closeForTest(dbPath);
+  Directory(seedScope).deleteSync(recursive: true);
+
+  final db = await databaseFactoryFfi.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(singleInstance: false),
+  );
+  try {
+    await db.delete(
+      'meta',
+      where: 'key IN (?, ?)',
+      whereArgs: ['db_incarnation', 'creation_receipt'],
+    );
+    await db.insert(
+      'meta',
+      {'key': 'local_dataset_id', 'value': _oldIncarnation},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'meta',
+      {
+        'key': 'next_revision',
+        'value': withUnattributedCaptureRows ? '2' : '1',
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.execute('DROP TABLE IF EXISTS auth_authority');
+    await db.delete('context');
+    if (withNeutralContextRow) {
+      await db.insert('context', {
+        'id': 1,
+        'state': 'inactive',
+        'contributor_fingerprint': null,
+        'dataset_key': null,
+        'connection_id': null,
+        'writer_epoch': null,
+        'consent_grant_id': null,
+        'inactive_reason': 'mode_unselected',
+      });
+    }
+    if (withUnattributedCaptureRows) {
+      final payloadSha = '0' * 64;
+      await db.insert('detail_status', {
+        'local_dataset_id': _oldIncarnation,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'c_now_label': '처리완료',
+        'observed_at': '2026-10-01T00:00:00.000Z',
+      });
+      await db.insert('source_journal', {
+        'event_id': 'ev-v275-ui-unattributed-1',
+        'project_namespace': projectNamespace(testAuthConfig().supabaseUrl),
+        'local_dataset_id': _oldIncarnation,
+        'dataset_key': null,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'source_revision': 1,
+        'event_type': 'completed_observation',
+        'captured_at': '2026-10-01T00:00:00.000Z',
+        'capture_trigger': 'sync',
+        'rebuild_run_id': null,
+        'schema_version': 1,
+        'parser_version': 'mobile-parser-1',
+        'payload_json': '{}',
+        'payload_sha256': payloadSha,
+        'eligible': 1,
+        'contributor_fingerprint': null,
+        'connection_id': null,
+        'writer_epoch': null,
+        'consent_grant_id': null,
+        'personal_save_state': 'saved',
+        'blocked_reason': 'no_active_context',
+      });
+      await db.insert('report_latest', {
+        'local_dataset_id': _oldIncarnation,
+        'source_report_id': 'SPP-2026-V275-UI-1',
+        'event_id': 'ev-v275-ui-unattributed-1',
+        'payload_sha256': payloadSha,
+        'eligible': 1,
+        'source_generation': 0,
+      });
+    }
+  } finally {
+    await db.close();
+  }
+  return dbPath;
+}
+
+Future<String> _createScopedContextSnapshot(
+  Directory dir, {
+  required String fileName,
+  required String state,
+  String? inactiveReason,
+  required String dataset,
+  String fingerprint = '0123456789abcdef0123456789abcdef',
+}) async {
+  final dbPath = p.join(dir.path, fileName);
+  final seedScope = p.join(
+    dir.path,
+    '.seed_${DateTime.now().microsecondsSinceEpoch}',
+  );
+  Directory(seedScope).createSync(recursive: true);
+  InstallationIdentityPort.genesisReadForTest =
+      () async => const InstallationIdentityPresent(_newInstallId);
+  await CommunityStore.open(
+    path: dbPath,
+    factory: databaseFactoryFfi,
+    scopeRoot: seedScope,
+    creation: const CommunityCreation(creator: 'test', operation: 'seed'),
+  );
+  await CommunityStore.closeForTest(dbPath);
+  Directory(seedScope).deleteSync(recursive: true);
+
+  final db = await databaseFactoryFfi.openDatabase(
+    dbPath,
+    options: OpenDatabaseOptions(singleInstance: false),
+  );
+  try {
+    await db.delete(
+      'meta',
+      where: 'key IN (?, ?)',
+      whereArgs: ['db_incarnation', 'creation_receipt'],
+    );
+    await db.insert(
+      'meta',
+      {'key': 'local_dataset_id', 'value': _oldIncarnation},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.insert(
+      'meta',
+      {'key': 'next_revision', 'value': '1'},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+    await db.execute('DROP TABLE IF EXISTS auth_authority');
+    await db.delete('context');
+    await db.insert('context', {
+      'id': 1,
+      'state': state,
+      'contributor_fingerprint': fingerprint,
+      'dataset_key': dataset,
+      'connection_id': '11111111-2222-4333-8444-555555555556',
+      'writer_epoch': 1,
+      'consent_grant_id': 'grant-1',
+      'inactive_reason': inactiveReason,
     });
   } finally {
     await db.close();
@@ -560,14 +734,19 @@ void main() {
       final requests = SharingRestartRequestStore(
         noBackupRoot: p.join(tempDir.path, 'nb_setup_c4'),
       );
+      var c4Blocked = false;
       final history = _FakeSharedHistoryChannel(
         store: requests,
-        readBuilder: () => SharedHistoryCapture(
-          kind: SharedHistoryEvidenceKind.unboundFresh,
-          sourceRef: _refA,
-          captureId: _captureId,
-          snapshotPath: snapshotPath,
-        ),
+        readBuilder: () => c4Blocked
+            ? SharedHistoryCapture(
+                kind: SharedHistoryEvidenceKind.unboundFresh,
+                sourceRef: _refA,
+                captureId: _captureId,
+                snapshotPath: snapshotPath,
+              )
+            : const SharedHistoryNotApplicable(
+                NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+              ),
       );
       final restart = SharingRestartService(
         android: true,
@@ -601,6 +780,7 @@ void main() {
       addTearDown(gate.dispose);
 
       await pumpToConsent(tester, auth: auth, gate: gate, restart: restart);
+      c4Blocked = true;
       await tester.tap(find.byType(CheckboxListTile));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('sharingSetupConsent')));
@@ -614,6 +794,78 @@ void main() {
       expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
       expect(find.text(controlUnfinishedSharedHistoryText), findsOneWidget);
       expect(find.text(controlUnverifiableText), findsNothing);
+    });
+
+    testWidgets('Seed 5: SharingSetupScreen initial entry with setupOffer == null && setupBlockedByObligations == true immediately shows controlUnfinishedSharedHistoryText and disables start button without tapping', (
+      tester,
+    ) async {
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_seed5_init'),
+      );
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => SharedHistoryCapture(
+          kind: SharedHistoryEvidenceKind.unboundFresh,
+          sourceRef: _refA,
+          captureId: _captureId,
+          snapshotPath: snapshotPath,
+        ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.outstanding,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.disconnected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient());
+      addTearDown(gate.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SharingSetupScreen(
+            auth: auth,
+            gate: gate,
+            restart: restart,
+            officialUsername: 'official_user_1',
+          ),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => find.text(controlUnfinishedSharedHistoryText).evaluate().isNotEmpty,
+        reason: 'Seed 5 initial screen immediately displays C4 blocked guidance',
+      );
+
+      expect(restart.setupOffer.value, isNull);
+      expect(restart.setupBlockedByObligations.value, isTrue);
+      expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
+      expect(find.text(controlUnfinishedSharedHistoryText), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final startButton = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupLogin')),
+      );
+      expect(startButton.onPressed, isNull);
     });
 
     testWidgets('Opus N4(b) & unreadable: reauth_required session does NOT open V4 and displays controlUnverifiableText on SharingSetupScreen', (
@@ -699,5 +951,399 @@ void main() {
       expect(find.text(controlUnfinishedSharedHistoryText), findsNothing);
       expect(find.textContaining('다시 시도해 주세요'), findsNothing);
     });
+
+    testWidgets('R1 (D14): previously visible _error text is hidden once restartNotice becomes active', (
+      tester,
+    ) async {
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_d14'),
+      );
+      var allowOffer = false;
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => allowOffer
+            ? SharedHistoryCapture(
+                kind: SharedHistoryEvidenceKind.unboundFresh,
+                sourceRef: _refA,
+                captureId: _captureId,
+                snapshotPath: snapshotPath,
+              )
+            : const SharedHistoryNotApplicable(
+                NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+              ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.idle,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.connected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient())
+        ..throwOnRefreshForStart = const AuthControlInstallationWait(
+          'legacy_trace_present',
+          'test_cause',
+        );
+      addTearDown(gate.dispose);
+
+      await pumpToConsent(tester, auth: auth, gate: gate, restart: restart);
+
+      // Step 1: Produce a real visible _error on SharingSetupScreen while restartNotice is null.
+      await tester.tap(find.byType(CheckboxListTile));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sharingSetupConsent')));
+      await pumpUntil(
+        tester,
+        () => find.text(controlUnverifiableText).evaluate().isNotEmpty,
+        reason: '_error becomes visible before restartNotice activates',
+      );
+      expect(find.text(controlUnverifiableText), findsOneWidget);
+      expect(find.byType(SharingSetupRestartNotice), findsNothing);
+      expect(find.byType(SharingRestartNotice), findsNothing);
+
+      // Step 2: Activate V4 setup offer without clearing _error (via startup phase transition).
+      allowOffer = true;
+      gate.publishSharingStartup(SharingStartupPhase.preparing);
+      gate.publishSharingStartup(SharingStartupPhase.ready);
+      await pumpUntil(
+        tester,
+        () => find.byKey(const Key('sharingSetupRestart')).evaluate().isNotEmpty,
+        reason: 'V4 SharingSetupRestartNotice activates while _error is non-null',
+      );
+      expect(find.byType(SharingSetupRestartNotice), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final consentButtonWithOffer = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupConsent')),
+      );
+      expect(consentButtonWithOffer.onPressed, isNull);
+
+      // Step 3: Activate CommunityRestartPendingRelaunch while _error is still non-null.
+      restart.state.value = const CommunityRestartPendingRelaunch();
+      await tester.pumpAndSettle();
+      expect(find.byType(SharingRestartNotice), findsOneWidget);
+      expect(find.text(controlUnverifiableText), findsNothing);
+      final consentButtonPending = tester.widget<FilledButton>(
+        find.byKey(const Key('sharingSetupConsent')),
+      );
+      expect(consentButtonPending.onPressed, isNull);
+    });
+
+    testWidgets('R4: user-decided C4 copy matches exact literal string in constant and rendered widget tree', (
+      tester,
+    ) async {
+      const expectedLiteral =
+          '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+          "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.";
+      expect(controlUnfinishedSharedHistoryText, expectedLiteral);
+
+      final snapshotPath = await tester.runAsync(
+        () => _createB2AuthoritySnapshot(tempDir),
+      );
+      final requests = SharingRestartRequestStore(
+        noBackupRoot: p.join(tempDir.path, 'nb_setup_r4_literal'),
+      );
+      final history = _FakeSharedHistoryChannel(
+        store: requests,
+        readBuilder: () => SharedHistoryCapture(
+          kind: SharedHistoryEvidenceKind.unboundFresh,
+          sourceRef: _refA,
+          captureId: _captureId,
+          snapshotPath: snapshotPath,
+        ),
+      );
+      final restart = SharingRestartService(
+        android: true,
+        native: _FakeNative(
+          const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+        ),
+        sharedHistory: history,
+        requests: requests,
+        authConfig: testAuthConfig(),
+        readSharedUpload: (_) async => SharedUploadObligations.outstanding,
+        readFacts: () async => _healthyFacts(),
+        startupDecision: () => const NotTransferred('same installation'),
+      );
+      addTearDown(() {
+        restart.state.dispose();
+        restart.setupOffer.dispose();
+        restart.setupBlockedByObligations.dispose();
+      });
+
+      final auth = _SetupStubAuth()
+        ..kakaoId = '12345'
+        ..setPhase(CommunityAccountPhase.disconnected);
+      final server = FakeAccountServer(
+        status: () => statusJson(consentState: 'none'),
+      );
+      final gate = _SetupFakeGate(accountClient: server.accountClient());
+      addTearDown(gate.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: SharingSetupScreen(
+            auth: auth,
+            gate: gate,
+            restart: restart,
+            officialUsername: 'official_user_1',
+          ),
+        ),
+      );
+      await pumpUntil(
+        tester,
+        () => find
+            .text(
+              '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+              "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
+            )
+            .evaluate()
+            .isNotEmpty,
+        reason: 'exact user-decided literal text rendered in SharingSetupScreen',
+      );
+      expect(
+        find.text(
+          '아직 서버로 보내지 못한 공유 기록이 남아 있어 공유를 새로 시작할 수 없어요. '
+          "저장된 신고는 그대로예요. 앱을 지우지 말고 설정의 '버그 제보하기'로 알려 주세요.",
+        ),
+        findsOneWidget,
+      );
+    });
+
+    for (final snapshotCase in [
+      (
+        label: 'v2.7.5 capture shape (neutral 1-row context + unattributed capture tables)',
+        fileName: 'v275_neutral_capture.db',
+        withNeutralContextRow: true,
+        withUnattributedCaptureRows: true,
+      ),
+      (
+        label: 'Seed 3 0-row context + unattributed capture tables',
+        fileName: 'seed3_zero_context_capture.db',
+        withNeutralContextRow: false,
+        withUnattributedCaptureRows: true,
+      ),
+      (
+        label: 'Seed 3 0-row context + empty capture tables',
+        fileName: 'seed3_zero_context_empty.db',
+        withNeutralContextRow: false,
+        withUnattributedCaptureRows: false,
+      ),
+    ]) {
+      testWidgets('R3 + Seed 3: SharingSetupScreen hides SharingSetupRestartNotice and keeps sharingSetupLogin enabled for ${snapshotCase.label}', (
+        tester,
+      ) async {
+        final snapshotPath = await tester.runAsync(
+          () => _createV275UnsharedSnapshot(
+            tempDir,
+            fileName: snapshotCase.fileName,
+            withNeutralContextRow: snapshotCase.withNeutralContextRow,
+            withUnattributedCaptureRows:
+                snapshotCase.withUnattributedCaptureRows,
+          ),
+        );
+        final requests = SharingRestartRequestStore(
+          noBackupRoot: p.join(
+            tempDir.path,
+            'nb_setup_${snapshotCase.fileName}',
+          ),
+        );
+        final history = _FakeSharedHistoryChannel(
+          store: requests,
+          readBuilder: () => SharedHistoryCapture(
+            kind: SharedHistoryEvidenceKind.unboundFresh,
+            sourceRef: _refA,
+            captureId: _captureId,
+            snapshotPath: snapshotPath,
+          ),
+        );
+        final restart = SharingRestartService(
+          android: true,
+          native: _FakeNative(
+            const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+          ),
+          sharedHistory: history,
+          requests: requests,
+          authConfig: testAuthConfig(),
+          readSharedUpload: (_) async => SharedUploadObligations.idle,
+          readFacts: () async => _healthyFacts(),
+          startupDecision: () => const NotTransferred('same installation'),
+        );
+        addTearDown(() {
+          restart.state.dispose();
+          restart.setupOffer.dispose();
+          restart.setupBlockedByObligations.dispose();
+        });
+
+        final auth = _SetupStubAuth()
+          ..kakaoId = null
+          ..setPhase(CommunityAccountPhase.disconnected);
+        final server = FakeAccountServer(
+          status: () => statusJson(consentState: 'none'),
+        );
+        final gate = _SetupFakeGate(accountClient: server.accountClient());
+        addTearDown(gate.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: SharingSetupScreen(
+              auth: auth,
+              gate: gate,
+              restart: restart,
+              officialUsername: 'official_user_1',
+            ),
+          ),
+        );
+        await pumpUntil(
+          tester,
+          () => history.withCaptureCompleted > 0,
+          reason: 'evaluateForSharingSetup completed on SharingSetupScreen',
+        );
+        await tester.pumpAndSettle();
+
+        expect(restart.setupOffer.value, isNull);
+        expect(restart.setupBlockedByObligations.value, isFalse);
+        expect(find.byType(SharingSetupRestartNotice), findsNothing);
+        expect(find.byKey(const Key('sharingSetupRestart')), findsNothing);
+        final introButton = tester.widget<FilledButton>(
+          find.byKey(const Key('sharingSetupLogin')),
+        );
+        expect(introButton.onPressed, isNotNull);
+      });
+    }
+
+    final scopeCases = [
+      (
+        label: 'matching inactive gate:config_invalid context',
+        state: 'inactive',
+        reason: 'gate:config_invalid',
+        conflict: false,
+      ),
+      (
+        label: 'matching active context',
+        state: 'active',
+        reason: null as String?,
+        conflict: false,
+      ),
+      (
+        label: 'conflicting dataset a*64',
+        state: 'active',
+        reason: null as String?,
+        conflict: true,
+      ),
+    ];
+    for (final (index, scopeCase) in scopeCases.indexed) {
+      testWidgets(
+        'Integrated Reason 2 scope: ${scopeCase.label} -> V4 ${scopeCase.conflict ? 'shown' : 'hidden'} on SharingSetupScreen',
+        (tester) async {
+          final dataset = scopeCase.conflict
+              ? 'a' * 64
+              : datasetKeyForOfficialId('official_user_1');
+          final snapshotPath = await tester.runAsync(
+            () => _createScopedContextSnapshot(
+              tempDir,
+              fileName: 'scope_$index.db',
+              state: scopeCase.state,
+              inactiveReason: scopeCase.reason,
+              dataset: dataset,
+            ),
+          );
+          final requests = SharingRestartRequestStore(
+            noBackupRoot: p.join(tempDir.path, 'nb_scope_$index'),
+          );
+          final history = _FakeSharedHistoryChannel(
+            store: requests,
+            readBuilder: () => SharedHistoryCapture(
+              kind: SharedHistoryEvidenceKind.unboundFresh,
+              sourceRef: _refA,
+              captureId: _captureId,
+              snapshotPath: snapshotPath,
+            ),
+          );
+          final restart = SharingRestartService(
+            android: true,
+            native: _FakeNative(
+              const NativeEligibilityNotEligible(SharingRestartRefusal.healthy),
+            ),
+            sharedHistory: history,
+            requests: requests,
+            authConfig: testAuthConfig(),
+            readSharedUpload: (_) async => SharedUploadObligations.idle,
+            readFacts: () async => _healthyFacts(),
+            startupDecision: () => const NotTransferred('same installation'),
+          );
+          addTearDown(() {
+            restart.state.dispose();
+            restart.setupOffer.dispose();
+            restart.setupBlockedByObligations.dispose();
+          });
+
+          final auth = _SetupStubAuth()
+            ..kakaoId = null
+            ..setPhase(CommunityAccountPhase.disconnected);
+          final server = FakeAccountServer(
+            status: () => statusJson(consentState: 'none'),
+          );
+          final gate = _SetupFakeGate(accountClient: server.accountClient());
+          addTearDown(gate.dispose);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: SharingSetupScreen(
+                auth: auth,
+                gate: gate,
+                restart: restart,
+                officialUsername: 'official_user_1',
+              ),
+            ),
+          );
+          await pumpUntil(
+            tester,
+            () => history.withCaptureCompleted > 0,
+            reason: 'evaluateForSharingSetup completed (${scopeCase.label})',
+          );
+          await tester.pumpAndSettle();
+
+          final introButton = tester.widget<FilledButton>(
+            find.byKey(const Key('sharingSetupLogin')),
+          );
+          if (scopeCase.conflict) {
+            expect(restart.setupOffer.value, isNotNull);
+            expect(
+              find.byKey(const Key('sharingSetupRestart')),
+              findsOneWidget,
+            );
+            expect(introButton.onPressed, isNull);
+          } else {
+            expect(restart.setupOffer.value, isNull);
+            expect(restart.setupBlockedByObligations.value, isFalse);
+            expect(find.byType(SharingSetupRestartNotice), findsNothing);
+            expect(
+              find.byKey(const Key('sharingSetupRestart')),
+              findsNothing,
+            );
+            expect(introButton.onPressed, isNotNull);
+          }
+        },
+      );
+    }
   });
 }

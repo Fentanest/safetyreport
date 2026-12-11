@@ -72,16 +72,7 @@ bool _knownD422StatusMeta(String key, Object? value) =>
 // These exact keys record transport maintenance, delivery telemetry or pacing.
 // The manifest marker records which cached list was fetched. The actual
 // dataset and writer binding come from context, the receipt and the journal.
-const _reconfirmationOperationalMeta = {
-  'manifest_scope',
-  'upload_pause',
-  'progress_report.last',
-  'progress_report.maintenance',
-  'progress_report.result',
-  'raw_backfill_pace',
-  'raw_backfill_progress_call',
-  'last_status_work_at',
-};
+// (`sharedOperationalMetaKeys` is the single shared definition.)
 
 Object _reconfirmationConsentEvidence(String raw) {
   final history = jsonDecode(raw);
@@ -1057,7 +1048,7 @@ extension ReconfirmationIntake on OwnerLegacyIntakeReader {
     }) compareSql(Map<String, String> baseline) {
       final operationalMeta = {
         for (final entry in baseline.entries)
-          if (!_reconfirmationOperationalMeta.contains(entry.key) &&
+          if (!sharedOperationalMetaKeys.contains(entry.key) &&
               !(entry.key == firstShareConfirmationKey && savedStartForSameScope))
             entry.key: entry.key == 'ingest_status'
                 ? _reconfirmationIngestEvidence(entry.value)

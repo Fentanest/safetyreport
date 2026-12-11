@@ -33,6 +33,115 @@ class _Probe extends FlutterSecureStorage {
   }
 }
 
+class _UndecryptableProbe extends FlutterSecureStorage {
+  _UndecryptableProbe({
+    Map<String, String>? readable,
+    Set<String>? undecryptable,
+    this.upgradeState = SecureStorageUpgradeState.ok,
+    this.upgradeReason = SecureStorageUpgradeReason.none,
+    this.initializes = true,
+  }) : readable = Map<String, String>.from(readable ?? const {}),
+       undecryptable = Set<String>.from(undecryptable ?? const {});
+
+  final Map<String, String> readable;
+  final Set<String> undecryptable;
+  SecureStorageUpgradeState upgradeState;
+  SecureStorageUpgradeReason upgradeReason;
+  bool initializes;
+  final deletedKeys = <String>[];
+
+  List<String> get keyNames =>
+      ({...readable.keys, ...undecryptable}).toList()..sort();
+
+  Never _fail(String message) => throw PlatformException(
+    code: 'Exception encountered',
+    message: message,
+  );
+
+  @override
+  Future<SecureStorageUpgradeStatus> checkUpgradeStatus({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async => SecureStorageUpgradeStatus(
+    state: keyNames.isEmpty ? SecureStorageUpgradeState.ok : upgradeState,
+    reason: keyNames.isEmpty ? SecureStorageUpgradeReason.none : upgradeReason,
+    entryCount: keyNames.length,
+    willDiscardOnNextAccess: false,
+  );
+
+  @override
+  Future<Map<String, String>> readAll({
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (!initializes) _fail('Keystore operation failed');
+    if (undecryptable.isNotEmpty) _fail('AEADBadTagException');
+    return Map<String, String>.of(readable);
+  }
+
+  @override
+  Future<bool> containsKey({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (!initializes) _fail('Keystore operation failed');
+    return readable.containsKey(key) || undecryptable.contains(key);
+  }
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (!initializes) _fail('Keystore operation failed');
+    if (undecryptable.contains(key)) _fail('AEADBadTagException');
+    return readable[key];
+  }
+
+  @override
+  Future<void> delete({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (!initializes) _fail('Keystore operation failed');
+    deletedKeys.add(key);
+    readable.remove(key);
+    undecryptable.remove(key);
+  }
+
+  Future<bool> clearAll() async {
+    readable.clear();
+    undecryptable.clear();
+    upgradeState = SecureStorageUpgradeState.ok;
+    upgradeReason = SecureStorageUpgradeReason.none;
+    initializes = true;
+    return true;
+  }
+}
+
 void main() {
   setUp(installAuthProtocolAdapter);
   tearDown(clearAuthProtocolAdapter);
@@ -451,5 +560,198 @@ void main() {
       );
       expect(await SecureStorageMigration.isDone(), isFalse);
     });
+
+    test(
+      'Android transient KeyStore fault without deterministic evidence waits without wiping',
+      () async {
+        for (final (label, probe, material) in [
+          (
+            'missingKeyMaterial + unknown',
+            _UndecryptableProbe(
+              undecryptable: {AppPrefsKeys.standalonePassword},
+              upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+              upgradeReason: SecureStorageUpgradeReason.missingKeyMaterial,
+              initializes: false,
+            ),
+            'unknown',
+          ),
+          (
+            'missingKeyMaterial + present',
+            _UndecryptableProbe(
+              undecryptable: {AppPrefsKeys.standalonePassword},
+              upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+              upgradeReason: SecureStorageUpgradeReason.missingKeyMaterial,
+              initializes: false,
+            ),
+            'present',
+          ),
+          (
+            'decryptFailed while initialize fails',
+            _UndecryptableProbe(
+              undecryptable: {AppPrefsKeys.standalonePassword},
+              upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+              upgradeReason: SecureStorageUpgradeReason.decryptFailed,
+              initializes: false,
+            ),
+            'present',
+          ),
+        ]) {
+          var cleared = 0;
+          await expectLater(
+            SecureStorageMigration.resetForReauthentication(
+              storage: probe,
+              isAndroid: true,
+              keyNames: () async => probe.keyNames,
+              keyMaterial: () async => material,
+              clearAndroidStorage: () async {
+                cleared++;
+                return probe.clearAll();
+              },
+            ),
+            throwsA(isA<AuthStorageWait>()),
+            reason: label,
+          );
+          expect(cleared, 0, reason: label);
+          expect(probe.deletedKeys, isEmpty, reason: label);
+          expect(
+            probe.undecryptable,
+            {AppPrefsKeys.standalonePassword},
+            reason: label,
+          );
+          expect(await SecureStorageMigration.isDone(), isFalse, reason: label);
+        }
+      },
+    );
+
+    test(
+      'Android partial undecryptable preserves readable community_session_v1 with secure_reset_session_remaining',
+      () async {
+        final probe = _UndecryptableProbe(
+          readable: {AppPrefsKeys.communitySession: 'synthetic-session'},
+          undecryptable: {AppPrefsKeys.standalonePassword},
+          upgradeState: SecureStorageUpgradeState.ok,
+          upgradeReason: SecureStorageUpgradeReason.none,
+          initializes: true,
+        );
+        var cleared = 0;
+        await expectLater(
+          SecureStorageMigration.resetForReauthentication(
+            storage: probe,
+            isAndroid: true,
+            keyNames: () async => probe.keyNames,
+            keyMaterial: () async => 'present',
+            clearAndroidStorage: () async {
+              cleared++;
+              return probe.clearAll();
+            },
+          ),
+          throwsA(
+            isA<AuthFenceWait>().having(
+              (e) => e.code,
+              'code',
+              'secure_reset_session_remaining',
+            ),
+          ),
+        );
+        expect(cleared, 0);
+        expect(probe.deletedKeys, [AppPrefsKeys.standalonePassword]);
+        expect(probe.readable[AppPrefsKeys.communitySession], 'synthetic-session');
+        expect(await SecureStorageMigration.isDone(), isFalse);
+      },
+    );
+
+    test(
+      'Android deterministic undecryptable without community session clears and marks v11',
+      () async {
+        final probe = _UndecryptableProbe(
+          undecryptable: {AppPrefsKeys.standalonePassword},
+          upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+          upgradeReason: SecureStorageUpgradeReason.missingKeyMaterial,
+          initializes: false,
+        );
+        var cleared = 0;
+        await SecureStorageMigration.resetForReauthentication(
+          storage: probe,
+          isAndroid: true,
+          keyNames: () async => probe.keyNames,
+          keyMaterial: () async => 'gone',
+          clearAndroidStorage: () async {
+            cleared++;
+            return probe.clearAll();
+          },
+        );
+        expect(cleared, 1);
+        expect(await probe.readAll(), isEmpty);
+        expect(await SecureStorageMigration.isDone(), isTrue);
+      },
+    );
+
+    test(
+      'Android deterministic WholeStore reset failure propagates StateError (not swallowed as AuthStorageWait) and records no marker',
+      () async {
+        final probe = _UndecryptableProbe(
+          undecryptable: {AppPrefsKeys.standalonePassword},
+          upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+          upgradeReason: SecureStorageUpgradeReason.removedCipher,
+          initializes: false,
+        );
+        var cleared = 0;
+        await expectLater(
+          SecureStorageMigration.resetForReauthentication(
+            storage: probe,
+            isAndroid: true,
+            keyNames: () async => probe.keyNames,
+            keyMaterial: () async => 'unknown',
+            clearAndroidStorage: () async {
+              cleared++;
+              return false;
+            },
+          ),
+          throwsA(
+            isA<StateError>().having(
+              (e) => e.message,
+              'message',
+              'secure_storage_reset_failed',
+            ),
+          ),
+        );
+        expect(cleared, 1);
+        expect(probe.deletedKeys, isEmpty);
+        expect(
+          probe.undecryptable,
+          {AppPrefsKeys.standalonePassword},
+        );
+        expect(await SecureStorageMigration.isDone(), isFalse);
+      },
+    );
+
+    test(
+      'non-Android PlatformException still waits without wiping or marking',
+      () async {
+        final probe = _UndecryptableProbe(
+          undecryptable: {AppPrefsKeys.standalonePassword},
+          upgradeState: SecureStorageUpgradeState.legacyDataUnreadable,
+          upgradeReason: SecureStorageUpgradeReason.missingKeyMaterial,
+          initializes: false,
+        );
+        var cleared = 0;
+        await expectLater(
+          SecureStorageMigration.resetForReauthentication(
+            storage: probe,
+            isAndroid: false,
+            keyNames: () async => probe.keyNames,
+            keyMaterial: () async => 'gone',
+            clearAndroidStorage: () async {
+              cleared++;
+              return probe.clearAll();
+            },
+          ),
+          throwsA(isA<AuthStorageWait>()),
+        );
+        expect(cleared, 0);
+        expect(probe.deletedKeys, isEmpty);
+        expect(await SecureStorageMigration.isDone(), isFalse);
+      },
+    );
   });
 }
