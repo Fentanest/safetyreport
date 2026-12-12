@@ -35,8 +35,7 @@ import 'sqlite_connection.dart' show sqliteBusyTimeoutMs;
 /// 연결 캐시는 isolate-local이라 UI isolate에 SQLite 핸들을 남기지 않는다.
 /// 호출자는 파일 교체가 조회 완료까지 기다리도록 DB 수명을 보호한다.
 ///
-/// 반환값(둘 다 PC `services/report_query_service.py` `_plate_group_key`/`get_duplicate_records`
-/// 와 같은 의미): 정규화 성공 시 정규화된 번호판, 실패 시 원문(트림) — 서로 다른 미인식 값이 하나의
+/// 반환값: 정규화 성공 시 정규화된 번호판, 실패 시 원문(트림) — 서로 다른 미인식 값이 하나의
 /// 그룹으로 뭉치지 않게 정규화 실패 시 입력을 그대로 키로 쓴다. 자세한 Dart 쪽 규칙은
 /// [normalizePlateGroupKey] 참고.
 class PlateGroupSql {
@@ -136,7 +135,7 @@ class PlateGroupSql {
             }),
           );
         }
-        // Only a guard native confirmed released frees the helper's record (Reviewer(sol) b24-62b8e296 P2).
+        // Only a guard native confirmed released frees the helper's record.
         // A failed release — whatever the query's own result — keeps the worker's close record: it is the
         // only evidence that returns that guard later (handed over when this engine ends).
         if (released) {

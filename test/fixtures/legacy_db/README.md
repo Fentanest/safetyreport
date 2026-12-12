@@ -103,4 +103,3 @@ v3 HTTP 업로드·증명 성공을 검증했다고 해석하면 안 된다. rea
 봉인 모두를 시험한다. 봉인에 속하는 journal/outbox는 ACK 정리·재큐·전송에서 원값을
 유지한다. dataset NULL은 두 봉인 모두에서 legacy 대상이며 fingerprint NULL은 기존
 context 정책대로 처리한다. 이 시험은 제품 migration/legacy 처분을 추가하지 않는다.
-M5 R2 뒤 muse-mobile이 시험 자산을 반입하고 M6 최종 코드에서 다시 실행한다.

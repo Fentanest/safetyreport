@@ -14,10 +14,9 @@ import 'performance_trace.dart' show QueryCancelled;
 
 /// Standalone 파일 화면의 "Excel 내보내기".
 ///
-/// 출력은 예전 화면 코드와 같다: 시트 5개(교통위반·주정차위반·안전신고·생활불편·기타, 2026-10-11 5분류 — 이 순서),
+/// 출력: 시트 5개(교통위반·주정차위반·안전신고·생활불편·기타 5분류 — 이 순서),
 /// 같은 열·같은 값, 모든 셀은 문자열(TextCellValue). 확정 과태료는 `범칙금_과태료` 원문 그대로이고, 끝에
-/// 별도 열 `추정 금액`·`추정 근거`를 더한다(row-estimate, 2026-10-12 — PC `docs/design/statistics-spec.md` §4-2
-/// 와 같은 열 이름). 대상이 아니면 빈칸이다. 판정·계산은 [fine_estimate.estimateForReport] 를 그대로 쓴다
+/// 별도 열 `추정 금액`·`추정 근거`를 더한다. 대상이 아니면 빈칸이다. 판정·계산은 [fine_estimate.estimateForReport] 를 그대로 쓴다
 /// (통계·커뮤니티 payload 와 같은 함수 — 중복 구현 금지).
 ///
 /// 설계:
@@ -30,7 +29,7 @@ import 'performance_trace.dart' show QueryCancelled;
 class ExcelExportService {
   ExcelExportService._();
 
-  /// (category, 시트 이름) — 분류 순서(report_category.categories 와 같음, 2026-10-11 5분류).
+  /// (category, 시트 이름) — 분류 순서(report_category.categories 와 같음).
   static const sheets = <(String, String)>[
     ('traffic', '교통위반'),
     ('parking', '주정차위반'),
@@ -259,7 +258,7 @@ void _fillExportSheet(
     (m, l) => l.length > m ? l.length : m,
   );
 
-  // 서버 export.py 컬럼 순서: original_cols + 지도 + 첨부사진N + 첨부파일N
+  // 열 순서: original_cols + 지도 + 첨부사진N + 첨부파일N
   //                        + 만족도조사여부 + 별점 + 별점사유 + 감시목록
   final headers = <String>[
     'ID',
@@ -287,8 +286,7 @@ void _fillExportSheet(
     '만족도조사여부',
     '별점',
     '별점사유',
-    // row-estimate(2026-10-12): 법정 최저 기준 추정(별도 열, 확정 `범칙금_과태료` 는 바꾸지 않음).
-    // PC `docs/design/statistics-spec.md` §4-2 와 같은 열 이름.
+    // 법정 최저 기준 추정(별도 열, 확정 `범칙금_과태료` 는 바꾸지 않음).
     '추정 금액',
     '추정 근거',
     if (hasSupplements) ...['보완_첨부사진', '보완_첨부파일'],

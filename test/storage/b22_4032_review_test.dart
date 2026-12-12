@@ -563,8 +563,8 @@ void main() {
   );
 
   test(
-    // Adaptation: a stop no longer kills mid-SQL (immediate kill leaked an open file,
-    // .team/evidence/opus-dbunavail/b22r3/immediate-kill-leak.log); it ends after the worker's own close.
+    // Adaptation: a stop no longer kills mid-SQL (an immediate kill leaked an open file);
+    // it ends after the worker's own close.
     '14: an explicit stop of a running raw lookup waits for its own close, then its exit; no file open',
     () async {
       final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);

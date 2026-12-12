@@ -6,7 +6,7 @@ import '../community/diagnostics/runtime_diagnostics.dart';
 import '../community/capture/local_capture_draft.dart';
 import '../community/capture/original_observation_scope.dart';
 import '../community/capture/raw_capture_source.dart';
-// DB 최적화 작업: 상세 원본 기반 재파싱 (2026-10-17 명세 3절·7절, 서버 services/db_optimize.py 와 같은 역할).
+// DB 최적화 작업: 상세 원본 기반 재파싱.
 //
 // 파서 버전이 오르면 Standalone 앱 실행 때 한 번, 신고 ID 순으로 훑는다. 원본 표에 행이 있고
 // sha 가 맞으면 네트워크 없이 저장된 원본의 `result` 로 다시 파싱하고, 없으면 상세 API 로 다시 받아
@@ -57,7 +57,7 @@ import 'standalone_parser.dart';
 import 'standalone_pending_queue_store.dart';
 import 'sync_operation_admission.dart';
 
-/// 최적화 한 번 훑기 결과(이번 실행분). 서버 process_all 반환과 같은 모양이다.
+/// 최적화 한 번 훑기 결과(이번 실행분).
 class OptimizeRunResult {
   const OptimizeRunResult({
     required this.total,
@@ -77,7 +77,7 @@ class OptimizeRunResult {
   final String? rest;
 }
 
-/// 일시 저장 실패 — 신고별 시도 횟수를 남기고 나중에 다시 시도하라는 신호(서버 _SaveTransient 와 같음).
+/// 일시 저장 실패 — 신고별 시도 횟수를 남기고 나중에 다시 시도하라는 신호.
 class SaveTransient implements Exception {
   SaveTransient(this.note, {this.personalSaved = false, this.cause});
   final String note;
@@ -177,27 +177,27 @@ class _OptimizeStop implements Exception {}
 class DbOptimize {
   DbOptimize._();
 
-  /// 크롤과 같은 요청 간격(서버 0.3s).
+  /// 크롤과 같은 요청 간격(0.3s).
   static Duration requestInterval = const Duration(milliseconds: 300);
 
   /// 일시 오류(envelope 단위) 재시도 횟수. 상세 API 안의 `_getWithRetry`(5회/1초)가
-  /// 1차 전송 재시도를 맡고, 여기서는 envelope 단위 실패를 이 횟수만큼 다시 받는다(서버와 같음).
+  /// 1차 전송 재시도를 맡고, 여기서는 envelope 단위 실패를 이 횟수만큼 다시 받는다.
   static int fetchRetryAttempts = 3;
 
   /// 일시 실패(네트워크·저장 실패·토큰 갱신 중 예외)를 보류 목록으로 넘기기 전 신고별 시도 횟수
-  /// (회차마다 초기화, 서버 MAX_RETRY_ATTEMPTS 와 같음). 3번째 실패에서
-  /// 그 신고를 보류 목록에 남기고 이번 회차는 건너뛴다(명세 7-1).
+  /// (회차마다 초기화). 3번째 실패에서
+  /// 그 신고를 보류 목록에 남기고 이번 회차는 건너뛴다.
   static const int maxRetryAttempts = 3;
 
-  /// 보류 사유(통계 skipped 키, 서버 RETRY_EXCEEDED_REASON 과 같음).
+  /// 보류 사유(통계 skipped 키).
   /// 영구 건너뜀이 아니라 다음 회차 재시도 대상이다.
   static const String retryExceededReason = 'retry_exceeded';
 
-  /// 전역 장애로 쉬기 전 연속 일시 실패 건수(명세 7-1). 이 횟수만큼 연속으로
+  /// 전역 장애로 쉬기 전 연속 일시 실패 건수. 이 횟수만큼 연속으로
   /// 일시 실패하면 신고별 시도 횟수를 늘리지 않고(롤백) 작업 전체를 쉰다.
   static int outageThreshold = 5;
 
-  /// 쉼 사이 재시도 간격 밑값(지수 백오프, 최대 [maxRestBackoff] 1시간, 명세 7-1).
+  /// 쉼 사이 재시도 간격 밑값(지수 백오프, 최대 [maxRestBackoff] 1시간).
   /// 로그인 쉼은 [loginRetryInterval], 전역 장애 쉼은 [outageRetryInterval],
   /// 보류 재시도 회차 사이는 [roundRetryInterval] 을 쓴다. 시험에서 좁힌다.
   static Duration outageRetryInterval = const Duration(seconds: 60);
@@ -207,12 +207,12 @@ class DbOptimize {
   /// 쉼 중 동기화 성공 wake· 중지 확인 주기.
   static Duration restPollInterval = const Duration(seconds: 1);
 
-  /// 신고 1건 lease 대기 한계·확인 주기(명세 7-4). 다른 엔진이 lease 를 쥐면
+  /// 신고 1건 lease 대기 한계·확인 주기. 다른 엔진이 lease 를 쥐면
   /// 이 한계까지 기다렸다가 일시 실패로 넘기고 다음 신고로 간다.
   static Duration leaseWaitTimeout = const Duration(seconds: 60);
   static Duration leaseWaitPollInterval = const Duration(seconds: 1);
 
-  /// 처리 중 영속 표시(`sync_meta`) 유효 기간(명세 7-4). 매 신고 처리 때 갱신하므로
+  /// 처리 중 영속 표시(`sync_meta`) 유효 기간. 매 신고 처리 때 갱신하므로
   /// 이 시간보다 오래된 표시는 죽은 작업으로 보고 무시한다.
   static Duration processingMarkerTtl = const Duration(seconds: 120);
 
@@ -222,11 +222,11 @@ class DbOptimize {
   static const String processingKey = 'detail_raw_optimize_processing';
 
   /// 동기화 성공 wake 표시 키(`sync_meta`). 값은 epoch ms 문자열.
-  /// 쉼 중 확인하면 백오프를 기다리지 않고 바로 다음 회차로 간다(명세 7-1·7-3).
+  /// 쉼 중 확인하면 백오프를 기다리지 않고 바로 다음 회차로 간다.
   static const String wakeKey = 'detail_raw_optimize_wake';
 
   /// 보류한 수동 동기화 저장 키(`sync_meta`). 하나로 합쳐 실제로 시작될 때까지 남긴다
-  /// (서버 DEFERRED_META_KEY 와 같은 자리 — 값은 합쳐진 1건의 요청 JSON).
+  /// (값은 합쳐진 1건의 요청 JSON).
   static const String deferredManualKey = 'detail_raw_optimize_deferred';
 
   /// 보류한 알림 drain 표시 키(`sync_meta`). 알림 대기열 자체는 기존 영속 큐가 맡고,
@@ -249,7 +249,7 @@ class DbOptimize {
   /// 재시도 간격의 밑값으로 쓴다(지수 백오프, 최대 1시간). 신고당 긴 대기는 두지 않는다.
   static Duration loginRetryInterval = const Duration(seconds: 60);
 
-  /// 실제로 신고를 처리하는 동안만 true 인 동기화 게이트(명세 7-3).
+  /// 실제로 신고를 처리하는 동안만 true 인 동기화 게이트.
   /// `login_required`·`outage`·`partial`·대기 상태에서는 false — 수동·알림 동기화를
   /// 바로 실행하고, 동기화 성공 뒤 최적화를 재판단한다.
   static bool get blocksSync =>
@@ -306,7 +306,7 @@ class DbOptimize {
 
   static bool _dispatchingDeferred = false;
 
-  /// 끝나면 자동 시작할 대기 작업(수동 동기화·알림 동기화가 등록). 서버 `_after_finish` 와 같은 자리.
+  /// 끝나면 자동 시작할 대기 작업(수동 동기화·알림 동기화가 등록).
   /// import 순환을 피하려고 콜백으로 받는다(SyncEngine·StandaloneAutoSyncService 가 등록).
   static final List<Future<void> Function()> _afterFinishHooks = [];
 
@@ -384,7 +384,7 @@ class DbOptimize {
     LocalDbService.upgradeRunning = false;
   }
 
-  // ── DB 정체 확인(복원·모드 전환·교체 감지, 서버 _capture_identity 와 같은 자리) ──
+  // ── DB 정체 확인(복원·모드 전환·교체 감지) ──
 
   /// 시험 주입점. null 이면 실제 저장소·DB 경로를 읽는다.
   @visibleForTesting
@@ -394,7 +394,7 @@ class DbOptimize {
   static Future<String> Function()? dbPathForTest;
 
   /// 시작 때 잡은 DB 정체(개인 DB 경로·커뮤니티 데이터셋). 매 신고 처리 때 비교해 다르면
-  /// 복원·교체로 보고 현재 신고를 끝내고 멈춘다(서버와 같음).
+  /// 복원·교체로 보고 현재 신고를 끝내고 멈춘다.
   static Future<(String, String)> _captureIdentity() async {
     var path = '';
     var dataset = '';
@@ -424,11 +424,11 @@ class DbOptimize {
     try {
       return await _captureIdentity() != start;
     } catch (_) {
-      return false; // 확인 실패하면 막지 않는다(서버 note_fallback 과 같은 자리)
+      return false; // 확인 실패하면 막지 않는다
     }
   }
 
-  // ── 보류 요청 영속(수동 1건 합침 + drain 표시, 서버 defer_full_crawl 과 같은 자리) ──
+  // ── 보류 요청 영속(수동 1건 합침 + drain 표시) ──
 
   /// 끝나면 보류 요청을 실제로 시작하는 함수. import 순환을 피하려고 SyncEngine·
   /// StandaloneAutoSyncService 가 등록한다(지연 등록 + 게이트 통과 때 eager 등록).
@@ -438,7 +438,7 @@ class DbOptimize {
 
   /// 보류한 수동 동기화를 하나로 합쳐 영속한다. 여러 건은 조건을 합쳐 1건으로 남긴다
   /// (전체동기화·데이터유지 OR, catchupKey 는 먼저 온 것, background 는 모두 background 일 때만).
-  /// 실제로 시작될 때까지 DB 에 남는다(서버 defer_full_crawl 과 같은 자리).
+  /// 실제로 시작될 때까지 DB 에 남는다.
   static Future<int> deferManualSync({
     required bool fullSync,
     required bool preserveDataset,
@@ -490,7 +490,7 @@ class DbOptimize {
     }
   }
 
-  /// 지우지 않고 읽는다(시작 성공 뒤에 지움, 서버 peek_deferred_fulls 와 같음).
+  /// 지우지 않고 읽는다(시작 성공 뒤에 지움).
   static Future<bool> hasDeferredManual() async =>
       await peekManualSync() != null;
 
@@ -536,8 +536,8 @@ class DbOptimize {
   static Future<void> writeMeta(Map<String, dynamic> payload) =>
       LocalDbService.setMeta(DbOptimizeState.metaKey, jsonEncode(payload));
 
-  /// `target != 현재 파서 버전` 이거나 `done` 이 아니면 시작/이어서 한다(서버와 같음).
-  /// target 비교는 [sameTarget] 세대 비교다 — 서버(`pc-parser-13`) 메타를 가져와도
+  /// `target != 현재 파서 버전` 이거나 `done` 이 아니면 시작/이어서 한다.
+  /// target 비교는 [sameTarget] 세대 비교다 — 예전 메타를 가져와도
   /// 같은 세대면 처음부터 훑지 않고 보류만 이어서 처리한다.
   static Future<bool> needsRun() async {
     final meta = await readMeta();
@@ -559,7 +559,7 @@ class DbOptimize {
 
   /// target 세대 정규화. 서버·모바일 접두사(`pc-`·`mobile-`)만 떼고 비교한다 —
   /// 한쪽에서 만든 partial 메타를 다른 쪽이 가져오면 holds 만 이어서 처리한다
-  /// (같은 target 세대일 때, 서버와 같은 규칙).
+  /// (같은 target 세대일 때).
   static String canonicalTarget(Object? target) =>
       '$target'.replaceFirst(RegExp(r'^(pc|mobile)-'), '');
 
@@ -567,8 +567,8 @@ class DbOptimize {
   static bool sameTarget(Object? a, Object? b) =>
       canonicalTarget(a) == canonicalTarget(b);
 
-  /// `next_retry_at` 읽기 — UTC ISO8601 문자열(정본, 서버와 같은 형식).
-  /// 고치기 전 서버가 쓰던 epoch 초 숫자(문자열 숫자 포함)도 다음 재시도 시각으로
+  /// `next_retry_at` 읽기 — UTC ISO8601 문자열(정본).
+  /// 예전에 쓰던 epoch 초 숫자(문자열 숫자 포함)도 다음 재시도 시각으로
   /// 받아 하위호환한다. 없거나 0 이하면 null.
   static DateTime? parseNextRetryAt(Object? value) {
     if (value == null) return null;
@@ -589,13 +589,13 @@ class DbOptimize {
     }
   }
 
-  /// `next_retry_at` 쓰기 — UTC ISO8601 문자열(서버와 같은 형식). 없으면 키를 생략한다.
+  /// `next_retry_at` 쓰기 — UTC ISO8601 문자열. 없으면 키를 생략한다.
   static String formatNextRetryAt(DateTime moment) =>
       moment.toUtc().toIso8601String();
 
   // ── 대기 사유 확인 ─────────────────────────────────────────────────────────
 
-  /// 크롤이 끝날 때까지·초기화가 끝날 때까지 기다린다. 중단되면 false(서버와 같음).
+  /// 크롤이 끝날 때까지·초기화가 끝날 때까지 기다린다. 중단되면 false.
   static Future<bool> waitForTurn({
     bool Function()? isSyncing,
     Future<bool> Function()? rebuildPending,
@@ -611,7 +611,7 @@ class DbOptimize {
       try {
         pending = await rebuildPending?.call() ?? false;
       } catch (_) {
-        pending = true; // 확인 실패하면 막는다(fail-closed, 서버와 같음)
+        pending = true; // 확인 실패하면 막는다(fail-closed)
       }
       if (pending) {
         DbOptimizeState.update(
@@ -788,13 +788,13 @@ class DbOptimize {
 
   /// 재파싱 1건 저장. [ReparseSkipped] 는 로그 뒤 그대로 던진다(영구 건너뜀 확정 —
   /// 호출자가 사유를 집계한다). [ReparseConflict] 는 그대로 던진다(다른 엔진이 그사이
-  /// 저장함 — 덮지 않고 다음 회차로 넘기며 시도 횟수는 늘리지 않는다, 명세 7-4).
+  /// 저장함 — 덮지 않고 다음 회차로 넘기며 시도 횟수는 늘리지 않는다).
   /// 일시 실패(저장소 없음·캡처·저장 예외·lease 대기 초과)는 [SaveTransient] 로
   /// 던진다(시도 횟수 누적·재시도). [CaptureStoreUnavailable] 은 그대로 던진다
-  /// (작업 전체를 멈춘다, 서버와 같음). 반환: 바뀐 신고면 true.
+  /// (작업 전체를 멈춘다). 반환: 바뀐 신고면 true.
   ///
   /// 신고 1건 처리는 일반 동기화와 같은 영속 lease(`personal_sync`)를 잡고 한다
-  /// (명세 7-4). 다른 엔진이 lease 를 쥐면 [leaseWaitTimeout] 까지 기다렸다가
+  /// 다른 엔진이 lease 를 쥐면 [leaseWaitTimeout] 까지 기다렸다가
   /// 일시 실패로 넘긴다. 캡처(커뮤니티 쓰기)는 개인 DB 트랜잭션 밖에서 먼저 하고
   /// 개인 DB 쓰기는 뒤 트랜잭션에서 한다 — 일반 저장과 같은 잠금 순서다.
   /// [preRead] 는 lease 전에 읽은 기준 행(없으면 여기서 읽는다). lease 안에서 다시
@@ -802,7 +802,7 @@ class DbOptimize {
   ///
   /// 공유 캡처 입력의 목록 값(상태·신고번호·신고명·신고일·만족도조사여부·별점·별점사유 —
   /// 일반 동기화가 목록·만족도에서 채우는 열 전부)과 진행 상태·사진 촬영 값은
-  /// lease 안에서 읽은 기존 행 스냅샷으로 채운다(서버 REPARSE_CAPTURE_TITLE_COLUMNS 와 같은 규칙).
+  /// lease 안에서 읽은 기존 행 스냅샷으로 채운다(일반 동기화와 같은 규칙).
   /// DB 목록 열은 갱신하지 않는다.
   static Future<bool> saveReparsed(
     Report report,
@@ -850,7 +850,7 @@ class DbOptimize {
     CaptureResult? cap;
     var changed = false;
     // 공유는 확정됐는데 개인 DB 쓰기가 아직인 이벤트. 뒤 UPDATE·원본 저장이 실패해
-    // 롤백되면 이 이벤트의 personal_save_state 를 failed 로 표시한다(서버·일반 동기화와 같음).
+    // 롤백되면 이 이벤트의 personal_save_state 를 failed 로 표시한다(일반 동기화와 같음).
     CaptureResult? capturedBeforePersonalSave;
     try {
       final leaseDeadline = DateTime.now().add(leaseWaitTimeout);
@@ -974,7 +974,7 @@ class DbOptimize {
     if (changed && tallyChanged != null) {
       tallyChanged['changed'] = (tallyChanged['changed'] ?? 0) + 1;
     }
-    // 바뀐 신고 중 실제로 새 journal 행이 생긴 것만 공유 재전송으로 센다(서버와 같음).
+    // 바뀐 신고 중 실제로 새 journal 행이 생긴 것만 공유 재전송으로 센다.
     if (cap?.eventId != null && tallyEvents != null) {
       tallyEvents['events'] = (tallyEvents['events'] ?? 0) + 1;
     }
@@ -1092,13 +1092,13 @@ class DbOptimize {
     }
   }
 
-  /// 신고 ID 순으로 전부 처리한다(동기 — 시험·백그라운드 작업이 함께 쓴다, 서버와 같음).
+  /// 신고 ID 순으로 전부 처리한다(동기 — 시험·백그라운드 작업이 함께 쓴다).
   ///
-  /// 서버 process_all 과 같은 규칙: target 세대가 바뀌면 커서·통계·시도 횟수를 버리고 처음부터,
+  /// target 세대가 바뀌면 커서·통계·시도 횟수를 버리고 처음부터,
   /// 영구 실패(없음·삭제)·파싱 불가만 건너뛰고 일시 실패는 신고별 attempts 에 누적해 3번째 실패에서
   /// 보류(`holds`)로 넘기며, done=true 는 보류가 비었을 때만 기록한다. 보류만 남고 한 바퀴를
   /// 끝내면 `partial`(실행 중 아님, round+1·다음 재시도 시각 기록)로 쉬고, 다음 실행에는
-  /// 보류만 다시 시도한다(서버와 같은 키·같은 모양).
+  /// 보류만 다시 시도한다(같은 키·같은 모양).
   /// 매 신고 처리 때 DB 정체를 확인해 복원·교체가 끼면 현재 신고를 끝내고 멈춘다
   /// (옛 ID 목록·커서·done 을 새 DB 에 쓰지 않음). closeDb 로 멈춰도 상태를 정리한다.
   static Future<OptimizeRunResult> processAll({
@@ -1121,7 +1121,7 @@ class DbOptimize {
     // target 세대(서버·모바일 접두사 무시)가 다르면 커서·통계·보류를 버리고 처음부터.
     final bool targetChanged = !sameTarget(meta['target'], mobileParserVersion);
     final String cursor = targetChanged ? '' : '${meta['cursor'] ?? ''}';
-    // 보류 목록(다음 회차에 다시 시도할 신고, 명세 7-1, 서버와 같은 키 `holds`).
+    // 보류 목록(다음 회차에 다시 시도할 신고, 같은 키 `holds`).
     // 고치기 전 모바일이 쓰던 `pending` 키도 읽는다. 복원된 DB 에 없는 ID 는 버린다.
     final holds = <String>{};
     if (!targetChanged) {
@@ -1135,7 +1135,7 @@ class DbOptimize {
       }
     }
     final Map<String, dynamic> stats;
-    // round 는 0에서 시작해 보류로 한 바퀴를 끝낼 때마다 +1(서버와 같음).
+    // round 는 0에서 시작해 보류로 한 바퀴를 끝낼 때마다 +1.
     final int round;
     if (targetChanged) {
       stats = {};
@@ -1145,10 +1145,10 @@ class DbOptimize {
       final rawRound = meta['round'];
       round = rawRound is int ? rawRound : int.tryParse('$rawRound') ?? 0;
     }
-    // 시도 횟수는 회차마다 초기화한다(명세 7-1). 커서가 남은 채 중단된 같은 회차를
+    // 시도 횟수는 회차마다 초기화한다. 커서가 남은 채 중단된 같은 회차를
     // 이어서 할 때만 메타의 시도 횟수를 살린다(보류만 남은 partial 다음 회차는 초기화).
     final attempts = <String, int>{};
-    // 보류만 남은 채 끝난 회차 다음에는 보류 목록만 다시 시도한다(서버와 같음).
+    // 보류만 남은 채 끝난 회차 다음에는 보류 목록만 다시 시도한다.
     final bool holdsOnly = !targetChanged && cursor.isEmpty && holds.isNotEmpty;
     if (!targetChanged && cursor.isNotEmpty) {
       final rawAttempts = meta['attempts'];
@@ -1211,7 +1211,7 @@ class DbOptimize {
       final count = (attempts[reportId] ?? 0) + 1;
       attempts[reportId] = count;
       if (count >= maxRetryAttempts) {
-        // 3번째 실패에서 보류 목록에 남기고 이번 회차는 건너뛴다(명세 7-1, 서버와 같음).
+        // 3번째 실패에서 보류 목록에 남기고 이번 회차는 건너뛴다.
         // 이미 보류 목록에 있으면(이전 회차분) 그대로 둔다.
         if (holds.add(reportId)) {
           newlyPending.add(reportId);
@@ -1234,7 +1234,7 @@ class DbOptimize {
       newlyPending.remove(reportId);
     }
 
-    /// 다른 엔진이 그사이 저장해 덮지 않고 다음 회차로 넘긴다(시도 횟수 증가 없음, 명세 7-4).
+    /// 다른 엔진이 그사이 저장해 덮지 않고 다음 회차로 넘긴다(시도 횟수 증가 없음).
     /// 처리 완료로 세지 않는다 — 보류에 남겨 다음 회차에 다시 시도한다.
     void carryNext(String reportId, String note) {
       holds.add(reportId);
@@ -1344,12 +1344,12 @@ class DbOptimize {
         fetchFn: fetchFn,
         interval: gap,
       );
-      // 실패해도 요청 간격은 지킨다(명세 7-1).
+      // 실패해도 요청 간격은 지킨다.
       if (gap > Duration.zero) {
         await Future<void>.delayed(gap);
       }
       if (fetched.outcome == 'auth') {
-        // 로그인 문제면 신고별 시도 횟수를 늘리지 않고 작업 전체를 쉰다(명세 7-1).
+        // 로그인 문제면 신고별 시도 횟수를 늘리지 않고 작업 전체를 쉰다.
         // 신고당 긴 대기는 두지 않는다.
         _restArmed = true;
         DbOptimizeState.update(
@@ -1409,7 +1409,7 @@ class DbOptimize {
         recordResolved(reportId);
         return 'resolved';
       }
-      // 새 답변이 온 신고는 저장하지 않고 일반 크롤 대기 큐(영속)에 넘긴다(명세 7-2).
+      // 새 답변이 온 신고는 저장하지 않고 일반 크롤 대기 큐(영속)에 넘긴다.
       // 저장된 원본으로 재파싱하는 경로(네트워크 없음)는 해당하지 않는다.
       if (hasReparseNewActivity(
         storedStatus: '${base['상태'] ?? ''}',
@@ -1421,7 +1421,7 @@ class DbOptimize {
         if (number.isEmpty) {
           // 신고번호 없는 행의 새 활동은 저장하지 않고(원본·파서 열·파일)
           // 대기열에도 넣지 않는다. 다음 일반 크롤에서 처리하도록 두고
-          // 처리 완료로 센다(명세 P5).
+          // 처리 완료로 센다.
           DbOptimizeState.appendLog(
             '$reportId 새 답변이 있어요. 신고번호가 없어 다음 동기화에서 처리해요.',
           );
@@ -1502,7 +1502,7 @@ class DbOptimize {
       return 'resolved';
     }
 
-    // 작업 목록: 보류만 남은 회차 다음에는 보류만 다시 시도하고(명세 7-1),
+    // 작업 목록: 보류만 남은 회차 다음에는 보류만 다시 시도하고,
     // 쉼으로 중간에 끊겼으면 커서 꼬리와 보류 합집합을 이어서 한다(ID 순).
     final order = {for (var i = 0; i < ids.length; i++) ids[i]: i};
     var startIndex = 0;
@@ -1522,7 +1522,7 @@ class DbOptimize {
           if (order.containsKey(id)) workSet.add(id);
         }
         // 커서 앞에서 일시 실패해 시도 횟수만 남은 신고도 다시 시도한다 — 강제 종료·교환 뒤
-        // 재개 때 빠뜨리고 완료하지 않게(서버와 같음).
+        // 재개 때 빠뜨리고 완료하지 않게.
         for (final id in attempts.keys) {
           if (order.containsKey(id)) workSet.add(id);
         }
@@ -1559,7 +1559,7 @@ class DbOptimize {
     }
 
     final pendingRetry = <String>[];
-    // 연속 일시 실패 추적(전역 장애 판정용, 명세 7-1).
+    // 연속 일시 실패 추적(전역 장애 판정용).
     var consecutiveTransient = 0;
     final streak = <String>[];
 
@@ -1570,7 +1570,7 @@ class DbOptimize {
     }
 
     /// 일시 실패 1건을 센다. 전역 장애(연속 [outageThreshold] 건)가 되면 true —
-    /// 이 연속 실패들의 신고별 시도 횟수는 롤백한다(늘리지 않음, 명세 7-1).
+    /// 이 연속 실패들의 신고별 시도 횟수는 롤백한다(늘리지 않음).
     /// 롤백된 신고 ID 목록(`streak`)은 그대로 두고 [abortRest] 가 보류에 넣는다.
     bool noteDeferredTurn(String reportId) {
       consecutiveTransient++;
@@ -1594,10 +1594,10 @@ class DbOptimize {
     /// 메타·표시를 남기고 `rest` 로 돌아간다.
     ///
     /// `partial`(한 바퀴 끝·보류만 남음)이든 `outage`·`login_required`(같은 회차를
-    /// 이어서 함)든 메타 모양은 같다(서버 `_park_partial` 과 같은 자리): 커서를
+    /// 이어서 함)든 메타 모양은 같다: 커서를
     /// 비우고 시도 횟수를 버린 뒤 round+1·다음 재시도 시각(UTC ISO8601)을 기록해
     /// 다음 실행이 보류만 다시 시도한다. 상태·백오프 밑값만 rest 종류대로 둔다.
-    /// 어떤 경로로 쉬든 보류한 수동·단건 넘김 큐 요청을 배출한다(명세 P4) —
+    /// 어떤 경로로 쉬든 보류한 수동·단건 넘김 큐 요청을 배출한다 —
     /// 상태를 먼저 바꿔 게이트를 연 뒤 배출한다.
     String retryText(DateTime retryAt) {
       final local = retryAt.toLocal();
@@ -1860,7 +1860,7 @@ class DbOptimize {
           stats: run,
         );
       }
-      // 보류뿐 아니라 시도 횟수만 남은 일시 실패도 없어야 완료다(서버 has_pending 과 같음).
+      // 보류뿐 아니라 시도 횟수만 남은 일시 실패도 없어야 완료다.
       if (holds.isEmpty && attempts.isEmpty) {
         await writeMeta({
           'target': mobileParserVersion,
@@ -1870,7 +1870,7 @@ class DbOptimize {
           'stats': stats,
           'attempts': <String, int>{},
           'holds': <String>[],
-          // 한 바퀴를 끝낼 때마다 round +1 — 서버 db_optimize 완료 메타와 같은 모양.
+          // 한 바퀴를 끝낼 때마다 round +1.
           'round': round + 1,
         });
         await clearLastError();
@@ -1923,7 +1923,7 @@ class DbOptimize {
     }
   }
 
-  /// 끝나면 대기 작업·보류 요청을 이어서 시작한다(메모리 훅은 순서대로, 보류는 영속분 — 서버 _after_finish 와 같음).
+  /// 끝나면 대기 작업·보류 요청을 이어서 시작한다(메모리 훅은 순서대로, 보류는 영속분).
   static Future<void> _afterFinish() async {
     for (final hook in List.of(_afterFinishHooks)) {
       try {
@@ -1934,7 +1934,7 @@ class DbOptimize {
   }
 
   /// 보류 요청 시작(수동 1건 합침 + drain 1회). 실제로 시작된 뒤에만 보류를 지운다
-  /// (유실 금지, 서버와 같은 규칙 — started 표시는 쓰지 않는다).
+  /// (유실 금지 — started 표시는 쓰지 않는다).
   /// 지우기 실패는 진단 기록만 남긴다. 드물게 다음 훅·실행에서 한 번 더 시작될 수 있으나
   /// 요청 유실보다 낫다. 시작 실패·busy·거절·취소면 보류는 그대로 남아 다음에 시작한다.
   static Future<void> runDeferredStarters() async {
@@ -2004,7 +2004,7 @@ class DbOptimize {
   }
 
   /// 시작 성공 뒤 보류 기록을 지운다. 실패하면 진단 기록만 남긴다(다음에 한 번 더
-  /// 시작될 수 있음 — 요청 유실보다 낫다, 서버와 같음).
+  /// 시작될 수 있음 — 요청 유실보다 낫다).
   static Future<void> _clearDeferredLogged(String key) async {
     try {
       final deleter = deleteMetaForTest;
@@ -2019,7 +2019,7 @@ class DbOptimize {
     }
   }
 
-  /// 쉼 사이 재시도 간격: 밑값의 2의 거듭제곱, 최대 1시간(명세 7-1).
+  /// 쉼 사이 재시도 간격: 밑값의 2의 거듭제곱, 최대 1시간.
   /// [restRounds] 는 이번 구동에서 쉼으로 끝난 회차 수(1부터).
   static Duration restBackoff(String rest, int restRounds) {
     final base = switch (rest) {
@@ -2040,7 +2040,7 @@ class DbOptimize {
   }
 
   /// 동기화 성공 wake(메모리 + 영속). 쉬는 최적화는 백오프를 기다리지 않고
-  /// 바로 다음 회차로 간다(명세 7-1·7-3). 직접 라운드를 돌린 뒤 쉼으로 끝난
+  /// 바로 다음 회차로 간다. 직접 라운드를 돌린 뒤 쉼으로 끝난
   /// 상태(`_restArmed`)에서 구동 중인 작업이 없으면 재판단을 시작한다.
   static bool _syncSuccessWake = false;
 
@@ -2210,7 +2210,7 @@ class DbOptimize {
     }
   }
 
-  /// 작업 예외(error) 뒤: 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
+  /// 작업 예외(error) 뒤: 동기화 보류를 풀어 대기 요청을 실행한다.
   /// 최적화는 다음 기회에 다시 시도한다(메타는 done=false 그대로).
   static Future<void> _afterError() async {
     await _runDeferredStartersFromExit();
@@ -2218,10 +2218,10 @@ class DbOptimize {
 
   // ── 시작/종료 ──────────────────────────────────────────────────────────────
 
-  /// 스키마 업그레이드 뒤 Standalone 앱 실행 때 한 번. 할 일 없으면 null(서버와 같음).
+  /// 스키마 업그레이드 뒤 Standalone 앱 실행 때 한 번. 할 일 없으면 null.
   /// Client 모드는 부르지 않는다(서버가 한다).
   /// 보류 재시도 시각(`next_retry_at`) 전이면 시작하지 않고 그 시각에 다시 판단한다 —
-  /// 동기화 성공 뒤(`notifySyncSucceeded`)는 [ignoreBackoff] 로 바로 시작한다(서버와 같음).
+  /// 동기화 성공 뒤(`notifySyncSucceeded`)는 [ignoreBackoff] 로 바로 시작한다.
   static Future<void>? maybeStart({
     required LocalCaptureJudge sharing,
     bool Function()? isSyncing,
@@ -2245,7 +2245,7 @@ class DbOptimize {
   }
 
   /// 보류가 남았고 저장된 다음 재시도 시각이 아직이면 그 시각, 아니면 null
-  /// (서버 `_retry_allowed_by_backoff` 와 같은 판단 — 다른 세대 메타는 보지 않는다).
+  /// (다른 세대 메타는 보지 않는다).
   static DateTime? pendingRetryAt(Map<String, dynamic>? meta, {DateTime? now}) {
     if (meta == null || meta['done'] == true) return null;
     if (!sameTarget(meta['target'], mobileParserVersion)) return null;
@@ -2351,7 +2351,7 @@ class DbOptimize {
       if (!need) {
         _restArmed = false;
         // 최적화는 done 이어도 미뤄 둔 보류 요청이 있으면 기동 경로에서 시작한다
-        // (서버와 같음 — done=true 기록 직후 끝났어도 유실 없음).
+        // (done=true 기록 직후 끝났어도 유실 없음).
         await _runDeferredStartersFromExit();
         return;
       }
@@ -2432,7 +2432,7 @@ class DbOptimize {
             );
             // 새 프로세스에서도 표시줄에 보이도록 마지막 오류를 영속한다.
             await persistLastError(stopped);
-            // 작업 예외(error) 뒤 동기화 보류를 풀어 대기 요청을 실행한다(서버 _after_error 와 같음).
+            // 작업 예외(error) 뒤 동기화 보류를 풀어 대기 요청을 실행한다.
             // 최적화는 다음 기회에 다시 시도한다. 표시줄은 error 를 '작업 완료'가 아닌 '오류'로 보인다.
             try {
               await _afterError();
@@ -2441,7 +2441,7 @@ class DbOptimize {
           }
           // 완료·외부 중지는 processAll 이 상태·메타를 정리했다.
           if (result.finished || result.rest == null) break;
-          // 쉼: 지수 백오프 뒤 다음 회차로 가고, 동기화 성공 wake 면 바로 간다(명세 7-1).
+          // 쉼: 지수 백오프 뒤 다음 회차로 가고, 동기화 성공 wake 면 바로 간다.
           restRounds++;
           var backoff = restBackoff(result.rest!, restRounds);
           if (result.rest == 'partial') {

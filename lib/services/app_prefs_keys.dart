@@ -2,7 +2,7 @@
 ///
 /// 화면/위젯/서비스 어디서든 raw 문자열 대신 이 상수를 사용한다.
 /// Kotlin 측은 `flutter.` prefix 가 붙은 동일 이름을 직접 알고 있으므로,
-/// 여기서 키를 바꾸면 Kotlin 쪽도 같이 바꿔야 한다 (CLAUDE.md 의 키 표 참고).
+/// 여기서 키를 바꾸면 Kotlin 쪽도 같이 바꿔야 한다.
 class AppPrefsKeys {
   AppPrefsKeys._();
 
@@ -37,7 +37,7 @@ class AppPrefsKeys {
   static const nativeAgencyCodeCache = 'nativeAgencyCodeCacheV1';
 
   /// 이름 검색으로 못 찾아 포털로 받은 신고의 답변에서 배운 기관 전체명 → 기관코드(JSON, 값 'conflict' 는 같은 이름에 다른 코드가 보여 쓰지 않음).
-  /// 같은 옛 기관의 다른 신고가 포털로 가지 않게 한다(2026-10-25 사용자 결정). 공개 기관 코드라 계정과 무관하다.
+  /// 같은 옛 기관의 다른 신고가 포털로 가지 않게 한다. 공개 기관 코드라 계정과 무관하다.
   static const nativeAgencyLearnedCodes = 'nativeAgencyLearnedCodesV1';
 
   /// 모바일 일원화: 기존 Client 사용자가 전환 안내에서 '나중에 하기'를 고르면 true. 첫 로그인 뒤
@@ -46,7 +46,7 @@ class AppPrefsKeys {
   static const standaloneToken = 'standaloneToken';
   static const standaloneTokenExpiresAt = 'standaloneTokenExpiresAt';
 
-  /// 토큰을 받은 안전신문고 아이디. [standaloneUsername] 과 다르면 토큰은 무효다(기술일지 A2-01, 서버 auth_token.json username 과 같음).
+  /// 토큰을 받은 안전신문고 아이디. [standaloneUsername] 과 다르면 토큰은 무효다.
   static const standaloneTokenUsername = 'standaloneTokenUsername';
 
   /// FlutterSecureStorage (Keystore) 에 저장하는 비밀번호 키.
@@ -77,7 +77,7 @@ class AppPrefsKeys {
   static const autoEnqueueCount = 'auto_enqueue_count';
   static const autoEnqueueLastAt = 'auto_enqueue_last_at';
 
-  // 구서버 호환(2026-10, redroid 실측: 운영 PC 서버에 /crawl/notification 이 없어 404).
+  // 구서버 호환: /crawl/notification 이 없는 서버는 404 가 난다.
   // notification_background.dart 가 이 baseUrl·시각을 기억해 재확인 없이 /crawl/enqueue 로 보낸다.
   static const crawlNotificationUnsupportedBaseUrl =
       'crawl_notification_unsupported_base_url';

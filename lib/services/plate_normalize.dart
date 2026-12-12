@@ -7,7 +7,7 @@
 ///   - safetyreport-mobile:         test/fixtures/plate_normalize_vectors.json
 ///   - safetyreport-community-map:  tests/fixtures/plate_normalize_vectors.json (server/plate.ts 가 같은 규칙)
 ///
-/// ## 규칙 (경계 규칙 포함, 2026-10-13 이륜 확장 포함)
+/// ## 규칙 (경계 규칙 포함, 이륜 확장 포함)
 /// 1. NFKC 정규화 → 공백 전부(스페이스·탭·NBSP·전각공백 등) · 유니코드 서식 문자(Unicode category Cf —
 ///    제로폭 공백/조인터, LRM/RLM, bidi 제어, BOM 등, 실제로 섞여 있어도 보이지 않으므로 통째로 제거) ·
 ///    하이픈(`-`, NFKC 가 전각 하이픈도 반각으로 접어 주므로 이 한 글자만 지우면 된다) 제거.
@@ -154,8 +154,7 @@ String? normalizePlate(dynamic raw) {
   return null;
 }
 
-/// 중복차량 그룹핑 키: 정규화 성공 시 [normalizePlate] 결과, 실패 시 원문(트림) — PC
-/// `services/report_query_service.py` `_plate_group_key`/`get_duplicate_records` 와 같은 의미
+/// 중복차량 그룹핑 키: 정규화 성공 시 [normalizePlate] 결과, 실패 시 원문(트림)
 /// (서로 다른 미인식 값이 하나의 그룹으로 뭉치지 않게 정규화 실패 시 입력을 그대로 키로 쓴다).
 /// 번들 SQLite 사용자 정의 함수 `normalize_plate(text)`([PlateGroupSql])의 Dart 쪽 구현이다.
 String normalizePlateGroupKey(dynamic raw) {

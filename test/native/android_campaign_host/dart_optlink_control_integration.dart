@@ -4,7 +4,7 @@
 // Explicit invocation, after the Kotlin owner builds the host:
 // SR_CONTROL_V2_HOST=/absolute/launcher flutter test <this file>
 //
-// Rules (see .team/briefs/OPTLINK-CONTROL-INT14-muse.md):
+// Rules:
 // - Expected values come from contracts/campaign-control-v2/golden-transitions.json
 //   and are asserted ONLY on the Dart side. The host receives action/args only.
 // - Dart drives real public product APIs (ControlV2Transport typed v2 intents).

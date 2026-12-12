@@ -77,7 +77,7 @@ class ServerRestoreFailure implements Exception {
   String toString() => 'ServerRestoreFailure($code)';
 }
 
-/// `DRAFT-B48-wording-neon.md` §5.2 오류 안내(승인 문구). 서버 코드를 그대로 쓰지 않는다.
+/// 사용자에게 보여 줄 오류 안내. 서버 코드를 그대로 쓰지 않는다.
 ///
 /// [isFresh] 가 true(기본)면 첫 실행 빈 DB 복원 제안의 문구다. 설정의 기존 폰
 /// 복원 경로는 false 로 불러 「건너뛰고 안전신문고에서 다시 불러올 수 있어요.」

@@ -9,7 +9,7 @@ import '../community/gate/community_account_client.dart'
     show CommunityAccountError;
 import 'file_storage.dart' show DatabaseStorageBusy;
 
-/// 시작 판정·DB 열기 실패의 종류. 사용자 안내와 복구 방법이 다르다(2026-10-17 사용자 제보: 캐시 삭제 뒤 정상).
+/// 시작 판정·DB 열기 실패의 종류. 사용자 안내와 복구 방법이 다르다.
 enum DbFailureKind {
   /// 저장공간 부족(SQLITE_FULL, ENOSPC). 임시 파일을 정리하면 풀릴 수 있다.
   storageFull,

@@ -6,7 +6,7 @@ class _AgencyAgg {
   final String agencyKey;
   int total = 0, fines = 0, warn = 0, reject = 0, unconfirmed = 0;
 
-  /// S-10: 완료도 취하도 아닌 상태(처리중·진행·검토중·보완요청·이송·빈 값 등). 미분류와 따로 센다.
+  /// 완료도 취하도 아닌 상태(처리중·진행·검토중·보완요청·이송·빈 값 등). 미분류와 따로 센다.
   int inProgress = 0;
 
   int dispositionUnknown = 0;
@@ -28,7 +28,7 @@ class _AgencyAgg {
     total += weight;
     final fine = (r['범칙금_과태료'] as String? ?? '');
     final completed = ReportPolicy.isCompleted(r['처리상태']);
-    // 통계표 8분류: 서버 `_stats_row_disposition_counts` 와 같은 규칙(ReportPolicy.tableDisposition, contracts/report-policy-vectors.json).
+    // 통계표 8분류: ReportPolicy.tableDisposition 과 contracts/report-policy-vectors.json 의 규칙.
     final d = ReportPolicy.tableDisposition(r);
     if (d['fines']!) fines += weight;
     if (d['warnings']!) warn += weight;
@@ -51,13 +51,13 @@ class _AgencyAgg {
 
     final date = r['신고일'] as String? ?? '';
     final resp = r['답변일'] as String? ?? '';
-    // S-10: 처리기간은 완료 신고만(이송 답변일이 붙은 처리중·취하 제외).
+    // 처리기간은 완료 신고만(이송 답변일이 붙은 처리중·취하 제외).
     if (completed && date.length >= 10 && resp.length >= 10) {
       try {
         final d = LocalDbService._parseOverviewDate(date);
         final rd = LocalDbService._parseOverviewDate(resp);
         final days = d == null || rd == null ? -1 : rd.difference(d).inDays;
-        // S-01: 서버와 같이 날짜가 뒤바뀐(음수) 건은 평균에서 제외.
+        // 날짜가 뒤바뀐(음수) 건은 평균에서 제외.
         if (days >= 0) {
           responseDaySum += days * weight;
           responseDayCount += weight;
@@ -112,9 +112,9 @@ class _AgencyAgg {
       'estimated_fine_count': estimatedFineCount,
       'avg_rating': avgRating,
       'rating_count': ratingCount,
-      // 2026-09-28: 평균 처리기간 표본 수(서버 `avg_days_count`). 표 합계가 행 평균을 이 수로 가중한다.
+      // 평균 처리기간 표본 수. 표 합계가 행 평균을 이 수로 가중한다.
       'avg_days_count': responseDayCount,
-      // S-01: 서버 _calc_avg_days 와 같이 소수 1자리.
+      // 소수 1자리.
       'avg_days': responseDayCount == 0
           ? null
           : double.parse(
@@ -129,7 +129,7 @@ class _StatsCategoryAccumulator {
   final agencies = <String, _AgencyAgg>{};
   final persons = <String, _AgencyAgg>{};
   final laws = <String>{};
-  // 완료 행의 저장 키 범위(서버 _build_stats_tables 의 universe). 전체는 모든 분류 행이 한 범위다 —
+  // 완료 행의 저장 키 범위. 전체는 모든 분류 행이 한 범위다 —
   // 전체 탭의 법규 필터·요약 법규 막대와 같은 소속 규칙(law_memberships).
   final tableLaws = <String>{};
   final lawAggs = <String, _AgencyAgg>{};
@@ -336,10 +336,10 @@ class _MapCellAccumulator {
   String address = '';
   String? addressHex;
   bool multipleAddresses = false;
-  // 칸 전체 좌표 범위. SQL 그룹이 주소키로 더 잘게 나뉘어도(2026-10-05 후속 B) 묶음 판정은
+  // 칸 전체 좌표 범위. SQL 그룹이 주소키로 더 잘게 나뉘어도 묶음 판정은
   // 칸 단위로 한다: 칸 안에 서로 다른 좌표나 서로 다른 장소 문구가 있으면 묶음.
   double? minLat, maxLat, minLng, maxLng;
-  // 2026-10-05 후속 B: 칸 묶음 이름용 주소키별 집계(벡터 description 정본).
+  // 칸 묶음 이름용 주소키별 집계(벡터 description 정본).
   // 키 = hex(주소키). keyDisplays/keyTexts 는 화면 문자열, displayHexes 는 비교용.
   final keyCounts = <String, int>{};
   final keyDisplays = <String, String>{};
@@ -377,7 +377,7 @@ class _MapCellAccumulator {
       multipleAddresses = true;
     }
     // 주소키는 hex(UTF-8 바이트)로 구분·비교한다. Dart 로 읽은 문자열은 맨 앞 BOM 을 잃어
-    // 서버에서 다른 두 키가 합쳐질 수 있다. hex 순서 = 바이트 순서 = 코드포인트 순서.
+    // 서로 다른 두 키가 합쳐질 수 있다. hex 순서 = 바이트 순서 = 코드포인트 순서.
     final keyHex = r['addr_key_hex']?.toString() ?? '';
     if (keyHex.isNotEmpty) {
       keyCounts[keyHex] = (keyCounts[keyHex] ?? 0) + n;
@@ -406,13 +406,13 @@ class _MapCellAccumulator {
     }.contains(label)) {
       count(statuses, label);
     }
-    // 4분류(ReportPolicy.dashboardDisposition): 처리중은 '미확인'에 둔다(서버 지도와 같음).
+    // 4분류(ReportPolicy.dashboardDisposition): 처리중은 '미확인'에 둔다.
     final disposition = ReportPolicy.dashboardDisposition(r);
     if (disposition['fines']!) count(dispositions, '과태료');
     if (disposition['warnings']!) count(dispositions, '경고/범칙금');
     if (disposition['rejects']!) count(dispositions, '불수용/기타');
     if (disposition['unconfirmed']!) count(dispositions, '미확인');
-    // Standalone 지도는 서버↔구앱 호환 대상이 아니다(로컬 DB를 직접 읽음) — 늘 5분류 그대로.
+    // Standalone 지도는 로컬 DB를 직접 읽으므로 늘 5분류 그대로.
     count(categories, report_category.categoryLabels[r['category']] ?? '');
     final keyed = registryKeyedAgency(r['처리기관코드'], r['처리기관']?.toString() ?? '');
     if (keyed.display.isNotEmpty) {

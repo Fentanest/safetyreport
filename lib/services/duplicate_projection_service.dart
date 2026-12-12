@@ -62,7 +62,7 @@ class DuplicateProjectionService {
 
   static String _text(dynamic value) => value?.toString().trim() ?? '';
 
-  /// 옛 중복군 상태 → 현재 상태. 서버 duplicate_group_service._LEGACY_STATUS_MAP 과 같다.
+  /// 옛 중복군 상태 → 현재 상태.
   static const _legacyStatusMap = {
     'auto': DuplicateStatuses.confirmedDuplicate,
     'confirmed': DuplicateStatuses.confirmedDuplicate,
@@ -70,7 +70,7 @@ class DuplicateProjectionService {
     'excluded': DuplicateStatuses.notDuplicate,
   };
 
-  /// 서버 `_normalize_duplicate_status` 와 같다: 소문자로 보고, 현재 값이면 그대로, 옛 값이면 변환, 아니면 ''.
+  /// 소문자로 보고, 현재 값이면 그대로, 옛 값이면 변환, 아니면 ''.
   @visibleForTesting
   static String normalizeDuplicateStatus(dynamic value) {
     final v = _text(value).toLowerCase();
@@ -84,7 +84,7 @@ class DuplicateProjectionService {
     return _legacyStatusMap[v] ?? '';
   }
 
-  /// 서버 `_normalize_representative_mode` 와 같다: 현재 값이면 그대로, 옛 상태가 confirmed 면 manual, 아니면 auto.
+  /// 현재 값이면 그대로, 옛 상태가 confirmed 면 manual, 아니면 auto.
   @visibleForTesting
   static String normalizeRepresentativeMode(
     dynamic value, {
@@ -318,7 +318,7 @@ class DuplicateProjectionService {
     return groups;
   }
 
-  /// 사용자 판단을 duplicate_decision 에 남긴다(서버 _record_decisions 와 같음). 그룹 재생성에도 보존된다.
+  /// 사용자 판단을 duplicate_decision 에 남긴다. 그룹 재생성에도 보존된다.
   static Future<void> _recordDecisions(
     DatabaseExecutor db,
     List<String> groupIds,

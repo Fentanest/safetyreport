@@ -12,7 +12,7 @@ import 'package:path_provider/path_provider.dart';
 class AppStoragePaths {
   AppStoragePaths._();
 
-  /// 상세 원본 사본(사람이 보는 JSON) 하위 디렉터리 이름(명세 1-4·4절).
+  /// 상세 원본 사본(사람이 보는 JSON) 하위 디렉터리 이름.
   /// 앱 내부 application support 아래 `raw_details/<ID>.json`.
   static const rawDetailsSubdir = 'raw_details';
 

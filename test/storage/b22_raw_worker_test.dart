@@ -354,8 +354,8 @@ void main() {
     '14: an explicit stop of a running raw lookup waits for its own close (never killed mid-SQL), then its exit; no file open',
     () async {
       // an immediate kill can land between an FFI open/prepare and its native finalizer
-      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3
-      // immediate-kill-leak.log). The stop now takes effect after the worker's synchronous work.
+      // attach and leave the file open after the exit. The stop now takes effect after the
+      // worker's synchronous work.
       final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);
       final sw = Stopwatch()..start();
       final state = await _helper('w-stop')

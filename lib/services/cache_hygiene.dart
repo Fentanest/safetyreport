@@ -8,7 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
-/// 앱 캐시 폴더 정리(2026-10-17 사용자 제보 — 매일 쓰던 2.2 Standalone 이 '다시 불러오기 판정 실패'로 막혔고 캐시 삭제 뒤 정상).
+/// 앱 캐시 폴더 정리. 다시 불러오기 판정 실패가 캐시 삭제 뒤 풀린 사례가 있었다.
 ///
 /// 캐시에는 앱이 만든 임시 자료만 정리한다. DB 파일(databases 폴더)·사용자 내보내기(Documents)는 건드리지 않는다.
 /// - 스테이징 폴더(`Directory.systemTemp.createTemp`): 가져오기·복원·중복 재계산이 `finally` 에서 지우지만,

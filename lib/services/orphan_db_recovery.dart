@@ -1,6 +1,6 @@
 // B단계 (c'): reclaim the personal-DB leases a destroyed FlutterEngine left behind.
 //
-// Facts (2026-11-08, .team/status/opus-dbunavail.md "사실 조사" and S20 field check): destroying an engine
+// Observed behavior: destroying an engine
 // shuts down only its root isolate. The sqflite_common_ffi helper isolate that owns the real SQLite handle
 // keeps running, with the handle and any uncommitted transaction. The native lease therefore cannot be
 // released on detach (no close ACK). Here the destroyed engine's OWN helper closes its handles; only that
@@ -37,7 +37,7 @@ class OwnerHelperPortServer
 
   /// Before the first open (P6b): the helper is watched by the process-wide [HelperExitObserver], which
   /// outlives this engine's root, so its exit stays on record for a later reclaim. Both the watch and the
-  /// helper's evidence port must be confirmed (P10 contract 1, Reviewer(sol) b24-62b8e296 P2): otherwise
+  /// helper's evidence port must be confirmed: otherwise
   /// this throws and the helper's creation fails before anything is granted.
   @override
   Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) =>
@@ -116,7 +116,7 @@ class OwnerHelperPortServer
 
   /// This engine's ready helper port. While a creation is in flight every caller awaits that same creation;
   /// otherwise a request through [factory] creates the helper (the first ordinary open may come before
-  /// anything else used it, Reviewer(sol) b24-62b8e296 P2). Throws when the owner helper's creation failed —
+  /// anything else used it). Throws when the owner helper's creation failed —
   /// at any step, before or inside the observer callback — so no guard is issued without its helper. Null
   /// only when no owner helper creation happened for the request: [factory] is not served by an owner helper
   /// (host factories), and such a guard stays plain, as before. (The FFI layer keeps one helper per isolate,
@@ -475,7 +475,7 @@ abstract class ExchangeAdoptingSource {
   );
 }
 
-/// Reviewer(sol) b24-62b8e296 P2: native's own view of what still names a helper host, the only proof that
+/// Native's own view of what still names a helper host, the only proof that
 /// an exited helper's evidence is no longer needed.
 abstract class HostReferenceSource {
   /// `{hosts: [...], detaching: n, claims: n}`: hosts any lease names (every owner, attached or not), engines
@@ -730,7 +730,7 @@ class OrphanDbRecovery {
   static Future<bool> _claimed(String family) async {
     // This engine already holds the family's handed-over exchange: retry its recovery, nothing else.
     if (_held.containsKey(family)) return _retryHeld(family);
-    // Snapshot the family result BEFORE asking for the claim (Reviewer(sol) fd01b2d3 P2): a holder that
+    // Snapshot the family result BEFORE asking for the claim: a holder that
     // finishes between our Busy and a later lookup must count as "finished while we waited".
     final before = await _familyResult(family);
     var claim = await claims.acquire(family);
@@ -800,7 +800,7 @@ class OrphanDbRecovery {
   /// Hosts a reclaim of this process finished a receipt for, with that host's owner.
   static final Map<String, String> _finishedHosts = {};
 
-  /// Drops exit records nothing can need any more (Reviewer(sol) b24-62b8e296 P2). Only hosts already exited
+  /// Drops exit records nothing can need any more. Only hosts already exited
   /// before native is asked: their engine's detach was marked before its root (and so its helper) ended, so
   /// native either counts it as waiting at its file-queue barrier or has applied every call it queued.
   /// Native ([HostReferenceSource]) decides: nothing is dropped while an engine waits at its barrier or a
@@ -918,8 +918,8 @@ class OrphanDbRecovery {
         skipped++;
         continue;
       }
-      // Observed exits first, per host, whatever the owner's current helper does (Reviewer(sol) fd01b2d3
-      // P2): one owner can have handles on several helpers (a new helper after the first one ended). A
+      // Observed exits first, per host, whatever the owner's current helper does: one owner can have
+      // handles on several helpers (a new helper after the first one ended). A
       // helper's exit proves its own handles and open reservations; a raw worker it spawned is a separate
       // isolate (B2-2) and is not covered.
       final (
@@ -1221,10 +1221,10 @@ class OrphanDbRecovery {
     } catch (_) {
       return 0; // not all proven: the dead owner keeps its protection
     }
-    // The handed-over scope stays open until the record is recovered (Reviewer(sol) b23-0dcb5821 P1). A
+    // The handed-over scope stays open until the record is recovered. A
     // refused or failed recovery keeps it open — ordinary admission stays blocked — and the next reclaim of
     // this family retries under the same protection ([_retryHeld]). Success is reported only once the whole
-    // scope ended, its drain/exchange released (Reviewer(sol) c781de7c P2): the caller's one retry then
+    // scope ended, its drain/exchange released: the caller's one retry then
     // meets normal admission.
     final held = _HeldRecovery(tokens);
     final first = held.attempt;
@@ -1283,8 +1283,8 @@ class OrphanDbRecovery {
   static final Map<String, _HeldRecovery> _held = {};
 
   /// Retries a held scope; true once it ended — record recovered and leases released (admission resumes).
-  /// A scope that already ended and only failed to release a lease is finished by releasing what is left
-  /// (Reviewer(sol) b24-62b8e296 P2): its exchange token may already be gone, so the recovery is not run
+  /// A scope that already ended and only failed to release a lease is finished by releasing what is left.
+  /// Its exchange token may already be gone, so the recovery is not run
   /// again under it.
   static Future<bool> _retryHeld(String family) async {
     final h = _held.remove(family)!;
@@ -1386,7 +1386,7 @@ class OrphanDbRecovery {
     return released;
   }
 
-  /// owner|family → the token of the ONE pending idle wait (review round-2 P3-B: a nested reclaim may register
+  /// owner|family → the token of the ONE pending idle wait (a nested reclaim may register
   /// its own wait; the outer one only ever removes its own token).
   static final Map<String, Object> _idleReruns = {};
 
