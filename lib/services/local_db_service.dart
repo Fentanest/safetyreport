@@ -1424,9 +1424,9 @@ class LocalDbService {
             '앱 DB를 새 형식(18)으로 바꾸지 못했어요. 상세 원본 표가 없어요. DB는 그대로예요.',
           );
         }
-        final columns = (await txn.rawQuery(
-          'PRAGMA table_info("report_detail_raw")',
-        )).map((r) => r['name'] as String).toList()..sort();
+        final columns = [
+          ...await tableColumnNames(txn, 'report_detail_raw'),
+        ]..sort();
         const expected = [
           'ID',
           'fetched_at',
@@ -1494,9 +1494,8 @@ class LocalDbService {
   /// 분류(category·SSNPC) 외 신고 열 전부의 행별 문자열 — 변환 전후 대조용.
   static Future<String> _reportDigest(DatabaseExecutor db) async {
     final columns = [
-      for (final r in await db.rawQuery('PRAGMA table_info("reports")'))
-        if (!const {'category', 'ssnpc_cd', 'ssnpc_type'}.contains(r['name']))
-          r['name'] as String,
+      for (final name in await tableColumnNames(db, 'reports'))
+        if (!const {'category', 'ssnpc_cd', 'ssnpc_type'}.contains(name)) name,
     ]..sort();
     final quoted = columns.map((c) => 'quote("$c")').join(" || '|' || ");
     final rows = await db.rawQuery(
@@ -2026,9 +2025,7 @@ class LocalDbService {
   static const effectiveReportsView = 'reports_effective';
 
   static Future<void> _ensureEffectiveView(DatabaseExecutor db) async {
-    final columns = (await db.rawQuery('PRAGMA table_info("reports")'))
-        .map((r) => r['name'] as String)
-        .toList();
+    final columns = await tableColumnNames(db, 'reports');
     final editable = EditorSchema.defaultDetailFields.toSet();
     // 사용자 수정 주소는 표시용이다. 좌표는 공식 신고 원본에서 읽은 값을 유지한다.
     final select = columns
@@ -3759,9 +3756,10 @@ class LocalDbService {
     bool Function()? isCancelled,
   }) => runBackgroundWork(() async {
     final d = await db;
-    final available = (await d.rawQuery(
-      'PRAGMA table_info("$effectiveReportsView")',
-    )).map((r) => r['name'] as String).toSet();
+    final available = (await tableColumnNames(
+      d,
+      effectiveReportsView,
+    )).toSet();
     // 예전 DB 에 없는 열은 SELECT * 에서처럼 NULL(→ 같은 기본값)로 둔다.
     final columns = [
       for (final c in exportReportColumns)
@@ -5684,8 +5682,9 @@ class LocalDbService {
     // Reject any legacy table, including mixed databases, before accepting reports.
     if (tables.any((name) => name.startsWith('mysafety'))) return 'server';
     if (!tables.contains('reports')) return 'unknown';
-    final columns = await source.rawQuery('PRAGMA table_info(reports)');
-    return columns.any((r) => r['name'] == 'category') ? 'mobile' : 'unknown';
+    return await tableHasColumn(source, 'reports', 'category')
+        ? 'mobile'
+        : 'unknown';
   }
 
   /// Kind inspection only; a legacy kind is never a supported restore format.

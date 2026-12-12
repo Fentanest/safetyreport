@@ -254,10 +254,13 @@ class DuplicateProjectionService {
     ])).isEmpty) {
       return false;
     }
-    final columns = await db.rawQuery(
-      'PRAGMA table_info(${_BoundedDuplicateRebuild.meta})',
-    );
-    if (!columns.any((r) => r['name'] == 'built_revision')) return false;
+    if (!await tableHasColumn(
+      db,
+      _BoundedDuplicateRebuild.meta,
+      'built_revision',
+    )) {
+      return false;
+    }
     return (await db.rawQuery(
       'SELECT 1 FROM ${_BoundedDuplicateRebuild.meta} WHERE id=1 AND built_revision>=0',
     )).isNotEmpty;

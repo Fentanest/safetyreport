@@ -3,6 +3,7 @@ import 'file_storage.dart';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:sqflite/sqflite.dart';
+import '../storage/schema_utils.dart';
 
 /// External databases are opened read-only. A read transaction keeps main/WAL
 /// at one snapshot while bounded pages are copied to a private destination.
@@ -21,7 +22,6 @@ Future<void> copyReadOnlyDatabaseSnapshot(
   Database? source;
   Database? destination;
   var complete = false;
-  String quote(String value) => '"${value.replaceAll('"', '""')}"';
   try {
     if (sourceSnapshot == null) {
       source = await openAppDatabase(
@@ -56,10 +56,8 @@ Future<void> copyReadOnlyDatabaseSnapshot(
           } else {
             await copy.delete(name);
           }
-          final columns = await input.rawQuery(
-            'PRAGMA table_info(${quote(name)})',
-          );
-          final names = columns.map((r) => r['name'] as String).toSet();
+          final columns = await tableColumnNames(input, name);
+          final names = columns.toSet();
           final withoutRowid = RegExp(
             r'WITHOUT\s+ROWID',
             caseSensitive: false,
@@ -81,18 +79,20 @@ Future<void> copyReadOnlyDatabaseSnapshot(
               : null;
           final order =
               cursor ??
-              columns
+              (await input.rawQuery(
+                    'PRAGMA table_info(${quoteSqlIdentifier(name)})',
+                  ))
                   .where((r) => (r['pk'] as int) > 0)
-                  .map((r) => quote(r['name'] as String))
+                  .map((r) => quoteSqlIdentifier(r['name'] as String))
                   .join(',');
           int? last;
           var offset = 0;
           while (true) {
             final projection = cursor == null
                 ? '*'
-                : '${quote(cursor)} AS ${quote(cursorAlias)},*';
+                : '${quoteSqlIdentifier(cursor)} AS ${quoteSqlIdentifier(cursorAlias)},*';
             final rows = await input.rawQuery(
-              'SELECT $projection FROM ${quote(name)} ${last == null || cursor == null ? '' : 'WHERE ${quote(cursor)}> ?'} ${order.isEmpty ? '' : 'ORDER BY $order'} LIMIT 128 ${cursor == null ? 'OFFSET $offset' : ''}',
+              'SELECT $projection FROM ${quoteSqlIdentifier(name)} ${last == null || cursor == null ? '' : 'WHERE ${quoteSqlIdentifier(cursor)}> ?'} ${order.isEmpty ? '' : 'ORDER BY $order'} LIMIT 128 ${cursor == null ? 'OFFSET $offset' : ''}',
               last == null || cursor == null ? [] : [last],
             );
             if (rows.isEmpty) break;
@@ -111,7 +111,7 @@ Future<void> copyReadOnlyDatabaseSnapshot(
             }
             await batch.commit(noResult: true);
             final actual = await copy.rawQuery(
-              'SELECT $projection FROM ${quote(name)} ${last == null || cursor == null ? '' : 'WHERE ${quote(cursor)}> ?'} ${order.isEmpty ? '' : 'ORDER BY $order'} LIMIT 128 ${cursor == null ? 'OFFSET $offset' : ''}',
+              'SELECT $projection FROM ${quoteSqlIdentifier(name)} ${last == null || cursor == null ? '' : 'WHERE ${quoteSqlIdentifier(cursor)}> ?'} ${order.isEmpty ? '' : 'ORDER BY $order'} LIMIT 128 ${cursor == null ? 'OFFSET $offset' : ''}',
               last == null || cursor == null ? [] : [last],
             );
             if (actual.length != rows.length) {
@@ -176,7 +176,7 @@ Future<void> copyReadOnlyDatabaseSnapshot(
           for (final row in created) {
             final name = row['name'] as String;
             if (!statistics.contains(name)) {
-              await copy.execute('DROP TABLE ${quote(name)}');
+              await copy.execute('DROP TABLE ${quoteSqlIdentifier(name)}');
               continue;
             }
             await copy.delete(name);
