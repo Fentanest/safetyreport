@@ -26,6 +26,13 @@ class DbExportLocation {
   static Future<File> stage(String filename) =>
       DbExportDiagnostics.run(DbExportStep.temporaryFile, () async {
         if (!filename.endsWith('.db')) throw ArgumentError('DB 내보내기 파일이 아니에요.');
+        if (filename == '.db' ||
+            filename.contains('/') ||
+            filename.contains(r'\') ||
+            filename.contains('..') ||
+            filename.contains('\x00')) {
+          throw ArgumentError('DB 내보내기 파일 이름에 쓸 수 없는 글자가 있어요.');
+        }
         final dir = await getTemporaryDirectory();
         return File('${dir.path}/$filename');
       });
