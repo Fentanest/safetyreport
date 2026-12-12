@@ -78,7 +78,6 @@ class RatingService {
     required List<Report> selectedReports,
     required int score,
     String cause = '',
-    // Kept so existing callers keep compiling; the standalone path ignores it.
     Object? api,
     required bool isStandaloneDemo,
     bool stopOnFailure = false,

@@ -6,7 +6,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/sharing/sharing_status.dart'
-    show LocalCaptureJudge;
+    show
+        LocalCaptureJudge,
+        PersonalOnlyCapture,
+        PersonalOnlyReason,
+        localCaptureOriginMetaKey;
 import 'package:safetyreport/services/local_db_service.dart';
 import 'package:safetyreport/services/maintenance_service.dart'
     show PhotoBackfillResult;
@@ -18,6 +22,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../support/capture_judge.dart';
 import '../support/kakao_owner.dart';
+import '../community/optlink_sharing_fake.dart';
 
 const _fgsChannel = MethodChannel(
   'com.fentanest.mysafetyreport/permissions',
@@ -184,6 +189,33 @@ void main() {
       projectNamespace: 'sync-helpers-fixture',
     );
 
+    Future<LocalCaptureJudge> prepareKnownGrant({
+      required bool originRow,
+    }) async {
+      var local = await store.localDatasetId();
+      if (local.isEmpty) {
+        local = 'helpers-dataset';
+        await store.setMeta('local_dataset_id', local);
+      }
+      const incarnation = 'helpers-incarnation';
+      await store.setMeta('db_incarnation', incarnation);
+      final origin = originFor(
+        grant: 'grant-1',
+        owner: 'owner-1',
+        contributor: fingerprintForOwner('owner-1'),
+        dataset: 'dataset-1',
+        local: local,
+        dbIncarnation: incarnation,
+      );
+      if (originRow) {
+        await store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode(origin.toJson()),
+        );
+      }
+      return FakeBackfillSharing(mayQuery: true, origin: origin);
+    }
+
     test('증분 실행은 판정을 그대로 둔다', () async {
       final result = await rotate(
         fullSync: false,
@@ -219,6 +251,64 @@ void main() {
       expect(identical(result, personalOnlyInTest), isTrue);
       expect(await store.meta('offline_capture'), isNull);
       expect(await store.meta('capture_preparation_failure_v1'), isNull);
+    });
+
+    test('공유 판정이 있으면 사본을 새로 만들고 판정을 유지한다', () async {
+      final judge = await prepareKnownGrant(originRow: true);
+      final before = await store.localDatasetId();
+      final logs = <String>[];
+      final sub = SyncEngine.events.listen((event) => logs.add(event.message));
+      addTearDown(sub.cancel);
+
+      final result = await SyncEngine.maybeRotateFullResyncDatasetForTest(
+        fullSync: true,
+        isRebuild: false,
+        preserveDataset: false,
+        collectionSharing: judge,
+        store: store,
+        projectNamespace: 'sync-helpers-fixture',
+      );
+
+      expect(identical(result, judge), isTrue);
+      expect(await store.localDatasetId(), isNot(before));
+      expect(
+        logs,
+        contains(
+          '공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.',
+        ),
+      );
+      expect(await store.meta('capture_preparation_failure_v1'), isNull);
+    });
+
+    test('사본 회전이 실패하면 이번 실행만 개인 저장으로 낮춘다', () async {
+      final judge = await prepareKnownGrant(originRow: false);
+      final before = await store.localDatasetId();
+      final logs = <String>[];
+      final sub = SyncEngine.events.listen((event) => logs.add(event.message));
+      addTearDown(sub.cancel);
+
+      final result = await SyncEngine.maybeRotateFullResyncDatasetForTest(
+        fullSync: true,
+        isRebuild: false,
+        preserveDataset: false,
+        collectionSharing: judge,
+        store: store,
+        projectNamespace: 'sync-helpers-fixture',
+      );
+
+      expect(result, isA<PersonalOnlyCapture>());
+      expect(
+        (result as PersonalOnlyCapture).reason,
+        PersonalOnlyReason.datasetRotationFailed,
+      );
+      expect(await store.localDatasetId(), before);
+      expect(await store.meta('capture_preparation_failure_v1'), isNotNull);
+      expect(
+        logs,
+        contains(
+          '공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.',
+        ),
+      );
     });
   });
 
