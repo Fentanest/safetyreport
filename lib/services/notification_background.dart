@@ -1,7 +1,6 @@
 import '../community/campaign/slice/auth_product_adapters.dart'
     show registerM1fAuthProduct;
 import 'worker_finish.dart';
-import 'dart:convert';
 import '../community/gate/access_evidence.dart';
 import '../community/gate/gate_state.dart';
 import '../community/sharing/sharing_assembly.dart';
@@ -13,9 +12,7 @@ import '../community/upload/community_schedule.dart'
 import 'notification_access.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
-import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
-import '../community/update_requirement.dart';
 import 'app_version.dart';
 import '../community/community_store.dart';
 import '../community/upload/upload_background.dart';
@@ -24,16 +21,12 @@ import 'background_login_check.dart';
 import 'bundled_sqlite.dart';
 import 'community_auth_service.dart';
 import 'local_db_service.dart';
-import 'prefs_inbox.dart';
 import 'secure_storage_migration.dart';
-import 'server_contract.dart';
 import 'standalone_auth_service.dart';
 import 'standalone_auto_sync_service.dart';
 import 'sync_engine.dart';
 
 const _channel = MethodChannel('com.fentanest.mysafetyreport/permissions');
-const _enqueuePrefix = PrefsInbox.enqueue;
-const _legacyUncertainPrefix = 'crawl_legacy_enqueue_uncertain.';
 
 /// A separate FlutterEngine owns this entry point; there is no Activity/Provider.
 Future<void> runNotificationBackground() async {
@@ -203,7 +196,8 @@ Future<void> runNotificationBackground() async {
             );
           } on AuthFenceWait catch (error) {
             RuntimeDiagnostics.sharingStatusFailure(
-              error, SharingStatusCheck.notificationWork,
+              error,
+              SharingStatusCheck.notificationWork,
             );
             return null;
           }
@@ -220,8 +214,7 @@ Future<void> runNotificationBackground() async {
             store,
             prefs: prefs,
             sharing:
-                SharingScope.service ??
-                backgroundPrecheckSharing(store: store),
+                SharingScope.service ?? backgroundPrecheckSharing(store: store),
             expectedOwner: beforeBinding?.owner,
             validateScope: checkNativeScope,
             persistIdentity: publishIdentity,
@@ -235,115 +228,80 @@ Future<void> runNotificationBackground() async {
         // 공유 확인이 안 돼도(거부·세션 끊김·서버 장애) 개인 수집 결과는
         // 그대로 둔다. 아래 tail에서 개인 drain 결과로 판정한다.
         if (decision.allowed && binding != null) {
-        Future<void> checkDrainScope() async {
-          await checkNativeScope();
-          final current = await readBinding();
-          if (current?.identity != binding.identity ||
-              current == null ||
-              !contextFields.every(
-                (key) => current.context[key] == binding.context[key],
-              ) ||
-              await AccessEvidence(
-                    store,
-                    prefs,
-                  ).valid(binding, DateTime.now()) ==
-                  null) {
-            throw StateError('notification_access_changed');
+          Future<void> checkDrainScope() async {
+            await checkNativeScope();
+            final current = await readBinding();
+            if (current?.identity != binding.identity ||
+                current == null ||
+                !contextFields.every(
+                  (key) => current.context[key] == binding.context[key],
+                ) ||
+                await AccessEvidence(
+                      store,
+                      prefs,
+                    ).valid(binding, DateTime.now()) ==
+                    null) {
+              throw StateError('notification_access_changed');
+            }
           }
-        }
 
-        await checkDrainScope();
-        if (decision.journalOnly) {
-          await prepareNotificationJournal(store, prefs, binding);
-        }
-        SyncEngine.rebuildBlocks = () => headlessRebuildRequired(store, prefs);
-        final rebuildDecision = await headlessRebuildDecision(store, prefs);
-        if (rebuildDecision == HeadlessRebuildDecision.pending) {
-          // 다른 일꾼과의 일시 경합이다. 안내를 남기지 않고 다음 기회에 다시 판정한다.
-          outcome = 'retry';
-          return;
-        }
-        if (rebuildDecision == HeadlessRebuildDecision.blocked) {
-          outcome = 'needs_foreground';
-          await UserActionNotifier.setAccessAction(
-            UserActionNotifier.reasonCommunityBlocked,
-          );
-          return;
-        }
-        SyncEngine.localAccessAllowed = () async {
           await checkDrainScope();
-          return true;
-        };
-        pendingBefore = await _channel.invokeMethod<int>(
-          'notificationWorkPendingCount',
-        );
-        final actionScope = await UserActionNotifier.processingScope();
-        await StandaloneAuthService.reloadStatus();
-        await StandaloneAutoSyncService.drainIfPending(
-          backgroundWorker: true,
-          validateScope: checkDrainScope,
-          // 수집 판정: 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
-          // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
-          sharing: await collectionCaptureJudge(openStore: () async => store),
-        );
-        await checkDrainScope();
-        await StandaloneAuthService.reloadStatus();
-        await checkDrainScope();
-        final official = StandaloneAuthService.status.value;
-        if (official != null && !official.at.isBefore(startedAt)) {
-          await UserActionNotifier.setOfficialLoginRequired(
-            official.needsManualLogin,
-            expectedScope: actionScope,
+          if (decision.journalOnly) {
+            await prepareNotificationJournal(store, prefs, binding);
+          }
+          SyncEngine.rebuildBlocks = () =>
+              headlessRebuildRequired(store, prefs);
+          final rebuildDecision = await headlessRebuildDecision(store, prefs);
+          if (rebuildDecision == HeadlessRebuildDecision.pending) {
+            // 다른 일꾼과의 일시 경합이다. 안내를 남기지 않고 다음 기회에 다시 판정한다.
+            outcome = 'retry';
+            return;
+          }
+          if (rebuildDecision == HeadlessRebuildDecision.blocked) {
+            outcome = 'needs_foreground';
+            await UserActionNotifier.setAccessAction(
+              UserActionNotifier.reasonCommunityBlocked,
+            );
+            return;
+          }
+          SyncEngine.localAccessAllowed = () async {
+            await checkDrainScope();
+            return true;
+          };
+          pendingBefore = await _channel.invokeMethod<int>(
+            'notificationWorkPendingCount',
           );
-          if (official.needsManualLogin) outcome = 'official_login_required';
-        }
-        // Collection is not an upload permit. The separate worker rechecks the
-        // independent 24h/scope/ownership/server requirements when it runs.
-        try {
-          await reserveCommunityUploadWake();
-        } catch (_) {
-          /* Pending reports and journals remain durable. */
-        }
+          final actionScope = await UserActionNotifier.processingScope();
+          await StandaloneAuthService.reloadStatus();
+          await StandaloneAutoSyncService.drainIfPending(
+            backgroundWorker: true,
+            validateScope: checkDrainScope,
+            // 수집 판정: 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
+            // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
+            sharing: await collectionCaptureJudge(openStore: () async => store),
+          );
+          await checkDrainScope();
+          await StandaloneAuthService.reloadStatus();
+          await checkDrainScope();
+          final official = StandaloneAuthService.status.value;
+          if (official != null && !official.at.isBefore(startedAt)) {
+            await UserActionNotifier.setOfficialLoginRequired(
+              official.needsManualLogin,
+              expectedScope: actionScope,
+            );
+            if (official.needsManualLogin) outcome = 'official_login_required';
+          }
+          // Collection is not an upload permit. The separate worker rechecks the
+          // independent 24h/scope/ownership/server requirements when it runs.
+          try {
+            await reserveCommunityUploadWake();
+          } catch (_) {
+            /* Pending reports and journals remain durable. */
+          }
         } // if (decision.allowed && binding != null) — 아니면 tail로.
       } // 공유 확인 블록(if mayQuery). 개인 수집은 위에서 끝났다.
     }
-    if (!standalone) {
-      // Legacy compatibility does not gain a seven-day upload/collection permit.
-      final cache = AccessEvidence.decode(
-        prefs.getString('community_gate_cache_v1'),
-      );
-      final owner = cache?['owner'];
-      if (owner is! String || owner.isEmpty) return;
-      final gate = await refreshGateHeadless(
-        store,
-        prefs: prefs,
-        sharing:
-            SharingScope.service ?? backgroundPrecheckSharing(store: store),
-        clientMode: true,
-        expectedOwner: owner,
-        validateScope: checkNativeScope,
-        persistVerifiedCache: publishCache,
-      );
-      if (gate != HeadlessGate.ok ||
-          (await UpdateRequirement.load(prefs)).locked) {
-        return;
-      }
-      await ServerContract.loadProductVersion();
-      final baseUrl = prefs.getString(AppPrefsKeys.baseUrl) ?? '';
-      final apiKey = prefs.getString(AppPrefsKeys.apiKey) ?? '';
-      final client = http.Client();
-      try {
-        await drainClientNotifications(
-          prefs,
-          baseUrl: baseUrl,
-          apiKey: apiKey,
-          client: client,
-          checkScope: checkNativeScope,
-        );
-      } finally {
-        client.close();
-      }
-    }
+    if (!standalone) return;
     await checkNativeScope();
     pendingAfter = await _channel.invokeMethod<int>(
       'notificationWorkPendingCount',
@@ -388,244 +346,6 @@ Future<void> runNotificationBackground() async {
         'reason': outcome,
       }),
     );
-  }
-}
-
-/// `/crawl/notification` 이 없는(404) 서버로 한 번 확인되면 이 기간 동안은 baseUrl 당 다시 두드리지
-/// 않고 바로 `/crawl/enqueue` 로 보낸다. 지나면 새 경로를 한 번 더 시도한다(그 사이 PC 서버가
-/// 업데이트됐을 수 있다 — 2026-10 redroid 실측: 운영 PC 서버(3.1.3)에 새 경로가 없어 Doze 중에도
-/// 3회 모두 404, 새 앱이 PC 서버보다 먼저 올라가면 자동 크롤링이 멈춤).
-const _notificationFallbackRetryAfter = Duration(hours: 6);
-
-bool _notificationPathKnownUnsupported(
-  SharedPreferences prefs,
-  String baseUrl,
-) {
-  if (prefs.getString(AppPrefsKeys.crawlNotificationUnsupportedBaseUrl) !=
-      baseUrl) {
-    return false;
-  }
-  final at = prefs.getInt(AppPrefsKeys.crawlNotificationUnsupportedAt);
-  if (at == null) return false;
-  final since = DateTime.fromMillisecondsSinceEpoch(at);
-  return DateTime.now().difference(since) < _notificationFallbackRetryAfter;
-}
-
-Future<void> _markNotificationPathUnsupported(
-  SharedPreferences prefs,
-  String baseUrl,
-) async {
-  await prefs.setString(
-    AppPrefsKeys.crawlNotificationUnsupportedBaseUrl,
-    baseUrl,
-  );
-  await prefs.setInt(
-    AppPrefsKeys.crawlNotificationUnsupportedAt,
-    DateTime.now().millisecondsSinceEpoch,
-  );
-}
-
-Future<void> _clearNotificationPathUnsupported(
-  SharedPreferences prefs,
-  String baseUrl,
-) async {
-  if (prefs.getString(AppPrefsKeys.crawlNotificationUnsupportedBaseUrl) !=
-      baseUrl) {
-    return;
-  }
-  await prefs.remove(AppPrefsKeys.crawlNotificationUnsupportedBaseUrl);
-  await prefs.remove(AppPrefsKeys.crawlNotificationUnsupportedAt);
-}
-
-Set<String> _readLegacySentKeys(SharedPreferences prefs) =>
-    (prefs.getStringList(AppPrefsKeys.crawlLegacyEnqueueSentKeys) ?? const [])
-        .toSet();
-
-Future<void> _markLegacyEnqueueSent(SharedPreferences prefs, String key) async {
-  final keys = _readLegacySentKeys(prefs)..add(key);
-  // 최근 200개만 — 끝없이 쌓이지 않는다. 오래된 키는 보통 이미 pending 에서도 지워졌다.
-  final bounded = keys.length > 200
-      ? keys.skip(keys.length - 200).toList()
-      : keys.toList();
-  if (!await prefs.setStringList(
-    AppPrefsKeys.crawlLegacyEnqueueSentKeys,
-    bounded,
-  )) {
-    throw StateError('legacy_enqueue_receipt_not_saved');
-  }
-}
-
-Future<void> _clearLegacyEnqueueSent(
-  SharedPreferences prefs,
-  String key,
-) async {
-  final keys = _readLegacySentKeys(prefs);
-  if (!keys.remove(key)) return;
-  await prefs.setStringList(
-    AppPrefsKeys.crawlLegacyEnqueueSentKeys,
-    keys.toList(),
-  );
-}
-
-/// 옛 경로(`/crawl/enqueue`, request_id 없음 — 재전송하면 서버가 다시 접수할 수 있다)로 보낸다.
-/// 이미 이 [key] 로 성공했다는 표시가 있으면(성공 뒤 pending 제거가 기기 재시작 등으로 끝나지 못한
-/// 경우) 다시 보내지 않고 바로 받아들인다 — 호출자가 pending 을 지운다(중복 접수 억제).
-Future<void> _sendLegacyEnqueue(
-  SharedPreferences prefs, {
-  required http.Client client,
-  required String baseUrl,
-  required String apiKey,
-  required String key,
-  required String number,
-}) async {
-  if (_readLegacySentKeys(prefs).contains(key)) return;
-  // Persist before POST: no request_id exists on this endpoint. A crash, timeout
-  // or non-200 response cannot prove that the server did not accept the request.
-  final uncertainKey = '$_legacyUncertainPrefix$key';
-  if (prefs.containsKey(uncertainKey)) {
-    throw StateError('legacy_enqueue_uncertain');
-  }
-  if (!await prefs.setBool(uncertainKey, true)) {
-    throw StateError('legacy_enqueue_intent_not_saved');
-  }
-  final response = await client
-      .post(
-        ServerContract.apiUri(baseUrl, ServerContract.crawlEnqueuePath),
-        headers: {
-          ...ServerContract.apiHeaders(apiKey),
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({'report_number': number}),
-      )
-      .timeout(const Duration(seconds: 30));
-  if (response.statusCode != 200) {
-    throw StateError('legacy_enqueue_failed');
-  }
-  await _markLegacyEnqueueSent(prefs, key);
-  await prefs.remove(uncertainKey);
-}
-
-/// 알림 의도 하나를 보낸다. 새 경로(`/crawl/notification`, request_id 로 재시도 안전)를 먼저 쓰고,
-/// 그 경로가 없는(404) 구서버로 확인되면 옛 경로(`/crawl/enqueue`)로 대신 보낸다. 404 가 아닌 다른
-/// 실패(인증·타임아웃·잘못된 ACK 등)는 구서버 신호로 보지 않고 그대로 던져 재시도에 맡긴다.
-Future<void> _sendClientNotification(
-  SharedPreferences prefs, {
-  required http.Client client,
-  required String baseUrl,
-  required String apiKey,
-  required String key,
-  required String number,
-}) async {
-  // Check before even trying the new endpoint after its capability cache expires.
-  if (_readLegacySentKeys(prefs).contains(key)) return;
-  if (prefs.containsKey('$_legacyUncertainPrefix$key')) {
-    throw StateError('legacy_enqueue_uncertain');
-  }
-  if (_notificationPathKnownUnsupported(prefs, baseUrl)) {
-    await _sendLegacyEnqueue(
-      prefs,
-      client: client,
-      baseUrl: baseUrl,
-      apiKey: apiKey,
-      key: key,
-      number: number,
-    );
-    return;
-  }
-
-  final response = await client
-      .post(
-        ServerContract.apiUri(baseUrl, ServerContract.crawlNotificationPath),
-        headers: {
-          ...ServerContract.apiHeaders(apiKey),
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode({'report_number': number, 'request_id': key}),
-      )
-      .timeout(const Duration(seconds: 30));
-
-  if (response.statusCode == 200) {
-    final Object? decoded = jsonDecode(response.body);
-    if (decoded is! Map ||
-        decoded['request_id'] != key ||
-        decoded['status'] != 'accepted') {
-      throw StateError('notification_enqueue_unconfirmed');
-    }
-    // 새 경로가 실제로 동작했다 — 이전에 이 서버를 구서버로 기억해 뒀다면(예: 그사이 업데이트됨) 지운다.
-    await _clearNotificationPathUnsupported(prefs, baseUrl);
-    return;
-  }
-
-  if (response.statusCode != 404) {
-    throw StateError('notification_enqueue_unconfirmed');
-  }
-  // 404: 이 경로가 없는 구서버다. 기억해 두고(일정 시간 뒤 새 경로 재시도) 옛 경로로 대신 보낸다.
-  await _markNotificationPathUnsupported(prefs, baseUrl);
-  await _sendLegacyEnqueue(
-    prefs,
-    client: client,
-    baseUrl: baseUrl,
-    apiKey: apiKey,
-    key: key,
-    number: number,
-  );
-}
-
-Future<void> drainClientNotifications(
-  SharedPreferences prefs, {
-  required String baseUrl,
-  required String apiKey,
-  required http.Client client,
-  required Future<void> Function() checkScope,
-}) async {
-  await prefs.reload();
-  await PrefsInbox.synchronize(prefs, _enqueuePrefix);
-  final keys =
-      prefs
-          .getKeys()
-          .where(
-            (key) =>
-                key.startsWith('${_enqueuePrefix}native.notification.') &&
-                PrefsInbox.isReadableKey(key, _enqueuePrefix),
-          )
-          .toList()
-        ..sort();
-  // Keep uncertain receipts for manual reconciliation, without starving newer
-  // notifications behind them. Confirmed receipts still take the normal ACK path.
-  final sent = _readLegacySentKeys(prefs);
-  final uncertain = keys
-      .where(
-        (key) =>
-            prefs.containsKey('$_legacyUncertainPrefix$key') &&
-            !sent.contains(key),
-      )
-      .toSet();
-  for (final key in keys.where((key) => !uncertain.contains(key)).take(20)) {
-    await checkScope();
-    final number = prefs.getString(key)!;
-    try {
-      await _sendClientNotification(
-        prefs,
-        client: client,
-        baseUrl: baseUrl,
-        apiKey: apiKey,
-        key: key,
-        number: number,
-      );
-    } catch (_) {
-      // A failed legacy POST has no safe automatic retry. Keep its obligation
-      // and intent marker, and continue with other actionable notifications.
-      if (prefs.containsKey('$_legacyUncertainPrefix$key') &&
-          !_readLegacySentKeys(prefs).contains(key)) {
-        await checkScope();
-        continue;
-      }
-      rethrow;
-    }
-    await checkScope();
-    await PrefsInbox.remove(prefs, [key]);
-    await _clearLegacyEnqueueSent(prefs, key);
-    await prefs.remove('$_legacyUncertainPrefix$key');
   }
 }
 

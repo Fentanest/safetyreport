@@ -1,9 +1,7 @@
 import 'dart:async';
 
-import '../../models/app_mode.dart';
 import '../../models/sunwi.dart';
 import '../../providers/report_provider.dart';
-import '../api_service.dart';
 import '../sunwi_service.dart';
 
 /// 한 번의 신고현황 fetch 결과. payload 는 항상 존재, dataset 은 standalone 만.
@@ -21,15 +19,8 @@ abstract class SunwiRepository {
     void Function(int completed, int total, String label)? onProgress,
   });
 
-  factory SunwiRepository.fromProvider(ReportProvider provider) {
-    if (provider.appMode == AppMode.standalone) {
-      return _StandaloneSunwiRepository();
-    }
-    return _ServerSunwiRepository(
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-    );
-  }
+  factory SunwiRepository.fromProvider(ReportProvider provider) =>
+      _StandaloneSunwiRepository();
 }
 
 class _StandaloneSunwiRepository implements SunwiRepository {
@@ -47,22 +38,5 @@ class _StandaloneSunwiRepository implements SunwiRepository {
       await SunwiService.exportStandaloneCsv(dataset, top5: false);
       await SunwiService.exportStandaloneCsv(dataset, top5: true);
     } catch (_) {}
-  }
-}
-
-class _ServerSunwiRepository implements SunwiRepository {
-  final String baseUrl;
-  final String apiKey;
-
-  _ServerSunwiRepository({required this.baseUrl, required this.apiKey});
-
-  ApiService get _api => ApiService(baseUrl: baseUrl, apiKey: apiKey);
-
-  @override
-  Future<SunwiSnapshot> fetch({
-    void Function(int, int, String)? onProgress,
-  }) async {
-    final payload = await _api.getSunwiPayload();
-    return SunwiSnapshot(payload: payload);
   }
 }

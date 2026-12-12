@@ -820,20 +820,20 @@
     "test": "제품 진입 run()이 받은 판정으로 실제로 보충한다 run()은 예외를 삼키지 않는다(끊긴 run은 완료로 표시하지 않고 호출자에게 낸다)"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#cadf3fd97239",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-finally#0#2aa703be07ea",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
     "testFile": "test/services/notification_background_test.dart",
-    "test": "scope change prevents POST"
+    "test": "client mode finishes without personal or shared background work"
   },
   {
-    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#cadf3fd97239",
+    "id": "lib/services/notification_background.dart#<library>.runNotificationBackground#reach-catch#0#2aa703be07ea",
     "disposition": "no_official_transport",
     "reason": "Android 알림 백그라운드 진입. iOS 제품 호출/예약 없음.",
     "owner": "<library>.runNotificationBackground",
     "testFile": "test/services/notification_background_test.dart",
-    "test": "scope change prevents POST"
+    "test": "client mode finishes without personal or shared background work"
   },
   {
     "id": "lib/services/official_ios_failure.dart#<library>.awaitOfficialIosCleanup#catch#0#2795b81f54e2",

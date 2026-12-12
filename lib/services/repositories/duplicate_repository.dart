@@ -1,8 +1,6 @@
 import 'package:sqflite/sqflite.dart';
-import '../../models/app_mode.dart';
 import '../../models/duplicate_group.dart';
 import '../../providers/report_provider.dart';
-import '../api_service.dart';
 import '../duplicate_projection_service.dart';
 import '../local_db_service.dart';
 
@@ -21,15 +19,8 @@ abstract class DuplicateRepository {
     required String note,
   });
 
-  factory DuplicateRepository.fromProvider(ReportProvider provider) {
-    if (provider.appMode == AppMode.standalone) {
-      return _StandaloneDuplicateRepository();
-    }
-    return _ServerDuplicateRepository(
-      baseUrl: provider.baseUrl,
-      apiKey: provider.apiKey,
-    );
-  }
+  factory DuplicateRepository.fromProvider(ReportProvider provider) =>
+      _StandaloneDuplicateRepository();
 }
 
 class _StandaloneDuplicateRepository implements DuplicateRepository {
@@ -92,49 +83,4 @@ class _StandaloneDuplicateRepository implements DuplicateRepository {
     );
     await DuplicateProjectionService.refreshDuplicateGroups(db);
   }
-}
-
-class _ServerDuplicateRepository implements DuplicateRepository {
-  final String baseUrl;
-  final String apiKey;
-
-  _ServerDuplicateRepository({required this.baseUrl, required this.apiKey});
-
-  ApiService get _api => ApiService(baseUrl: baseUrl, apiKey: apiKey);
-
-  @override
-  Future<List<DuplicateGroup>> getGroups({String? status, int page = 0}) =>
-      _api.getDuplicateGroups(status: status);
-  @override
-  Future<Map<String, int>> getStatusCounts() async {
-    final groups = await _api.getDuplicateGroups();
-    final counts = <String, int>{};
-    for (final group in groups) {
-      counts.update(group.status, (n) => n + 1, ifAbsent: () => 1);
-    }
-    return counts;
-  }
-
-  @override
-  Future<List<DuplicateMember>> getMembers(
-    String groupId, {
-    int page = 0,
-  }) async => (await _api.getDuplicateGroups())
-      .firstWhere((g) => g.groupId == groupId)
-      .members;
-
-  @override
-  Future<void> updateGroup(
-    String groupId, {
-    required String duplicateStatus,
-    required String representativeMode,
-    required String representativeId,
-    required String note,
-  }) => _api.updateDuplicateGroup(
-    groupId,
-    duplicateStatus: duplicateStatus,
-    representativeMode: representativeMode,
-    representativeId: representativeId,
-    note: note,
-  );
 }

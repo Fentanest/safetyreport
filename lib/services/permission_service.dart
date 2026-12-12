@@ -20,7 +20,7 @@ class PermissionService {
   /// iOS 에서 표시·요청하지 않는다.
   static bool get supportsNotificationListener => !isIOS;
   static bool get supportsBatteryOptimization => !isIOS;
-  static bool get supportsWsService => !isIOS;
+  static bool get supportsWsService => false;
 
   // 플랫폼 플러그인 확인 호출은 5초 타임아웃으로 fail-closed 한다.
   // 응답 없는 채널(iOS 의 Android 전용 채널, mock 없는 테스트 채널)이
@@ -60,8 +60,9 @@ class PermissionService {
     // iOS 에는 해당 개념이 없어 "해당 없음"(요구하지 않음)으로 처리한다.
     if (isIOS) return true;
     try {
-      return await Permission.ignoreBatteryOptimizations.isGranted
-          .timeout(_checkTimeout);
+      return await Permission.ignoreBatteryOptimizations.isGranted.timeout(
+        _checkTimeout,
+      );
     } catch (_) {
       return false;
     }
@@ -130,57 +131,11 @@ class PermissionService {
 
   // ── WsService 제어 (Android 전용) ───────────────────────────────────────────
   /// 백그라운드 WebSocket 서비스를 시작합니다.
-  static Future<bool> startWsService() async {
-    if (isIOS) return false;
-    try {
-      return await _channel
-              .invokeMethod<bool>('startWsService')
-              .timeout(_checkTimeout) ??
-          false;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException catch (e) {
-      // ignore: avoid_print
-      print('WsService 시작 오류: ${e.message}');
-      return false;
-    } catch (_) {
-      return false;
-    }
-  }
+  static Future<bool> startWsService() => Future<bool>.value(false);
 
   /// 백그라운드 WebSocket 서비스를 중지합니다.
-  static Future<bool> stopWsService() async {
-    if (isIOS) return false;
-    try {
-      return await _channel
-              .invokeMethod<bool>('stopWsService')
-              .timeout(_checkTimeout) ??
-          false;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException catch (e) {
-      // ignore: avoid_print
-      print('WsService 중지 오류: ${e.message}');
-      return false;
-    } catch (_) {
-      return false;
-    }
-  }
+  static Future<bool> stopWsService() => Future<bool>.value(false);
 
   /// 백그라운드 WebSocket 서비스 실행 여부를 반환합니다.
-  static Future<bool> isWsServiceRunning() async {
-    if (isIOS) return false;
-    try {
-      return await _channel
-              .invokeMethod<bool>('isWsServiceRunning')
-              .timeout(_checkTimeout) ??
-          false;
-    } on MissingPluginException {
-      return false;
-    } on PlatformException {
-      return false;
-    } catch (_) {
-      return false;
-    }
-  }
+  static Future<bool> isWsServiceRunning() => Future<bool>.value(false);
 }
