@@ -199,8 +199,6 @@ dependencies {
     // Test only: the real WorkManager database in NotificationBackoffReviewTest (review notifbackoff-84a66082).
     testImplementation("androidx.work:work-testing:2.11.2")
     testImplementation("androidx.room:room-runtime:2.7.0")
-    // WebSocket 클라이언트 (WsService용)
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
 
 tasks.withType<Test>().configureEach {
