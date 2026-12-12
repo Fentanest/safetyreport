@@ -1,0 +1,145 @@
+[
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 0,
+      "frequency_ms": 900000,
+      "policy": "keep",
+      "task": "community-status-check-v3",
+      "unique": "community-status-check-v3"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": true,
+      "delay_ms": 21600000,
+      "frequency_ms": 86400000,
+      "policy": "keep",
+      "task": "standaloneDailyLoginCheck",
+      "unique": "standalone-daily-login-check"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 0,
+      "frequency_ms": 3600000,
+      "policy": "keep",
+      "task": "community-upload-periodic",
+      "unique": "community-upload-periodic"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 0,
+      "frequency_ms": null,
+      "policy": "keep",
+      "task": "community-upload-periodic",
+      "unique": "community-upload-wake-v3"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 5000,
+      "frequency_ms": null,
+      "policy": "replace",
+      "task": "community-cloud-recovery",
+      "unique": "community-cloud-recovery-v1"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 11100000,
+      "frequency_ms": null,
+      "policy": "replace",
+      "task": "community-midnight",
+      "unique": "community-midnight"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 120000,
+      "frequency_ms": null,
+      "policy": "replace",
+      "task": "community-upload-resume",
+      "unique": "community-upload-resume-v1"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 120000,
+      "frequency_ms": null,
+      "policy": "replace",
+      "task": "communityConsentRevokeRetry",
+      "unique": "community-consent-revoke-retry"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": false,
+      "delay_ms": 120000,
+      "frequency_ms": null,
+      "policy": "append",
+      "task": "communityConsentRevokeRetry",
+      "unique": "community-consent-revoke-retry"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "community-cloud-recovery-v1"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "community-upload-periodic"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "community-midnight"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "standalone-daily-login-check"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "community-upload-resume-v1"
+    }
+  }
+]

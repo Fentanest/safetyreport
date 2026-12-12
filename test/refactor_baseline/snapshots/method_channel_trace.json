@@ -1,0 +1,124 @@
+[
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "isNotificationListenerEnabled",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "openNotificationListenerSettings",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "cancelChangeNotifications",
+    "args": {
+      "all": true,
+      "group_ids": [
+        "grp-1"
+      ],
+      "report_numbers": [
+        "12345",
+        "ABC"
+      ]
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "showNotification",
+    "args": {
+      "body": "앱을 열어 확인해 주세요.",
+      "event_type": "user_action_community_check_required",
+      "nav_tab": 0,
+      "scope": "owner:dataset",
+      "title": "나만의 안전신문고"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "startSyncFgs",
+    "args": {
+      "message": "신고 내역을 확인하는 중이에요.",
+      "owner": "<uuid>"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "updateSyncFgs",
+    "args": {
+      "current": 3,
+      "message": "3/10",
+      "owner": "<uuid>",
+      "title": "동기화",
+      "total": 10
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/permissions",
+    "method": "stopSyncFgs",
+    "args": {
+      "owner": "<uuid>"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "scheduleWork",
+    "args": {
+      "battery_not_low": true,
+      "delay_ms": 300000,
+      "frequency_ms": 1800000,
+      "policy": "keep",
+      "task": "baseline-task",
+      "unique": "baseline-unique"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/attestation",
+    "method": "cancelWork",
+    "args": {
+      "unique": "baseline-unique"
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/community_auth",
+    "method": "takePendingLink",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/community_auth",
+    "method": "getInitialLink",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/file_export",
+    "method": "export",
+    "args": {
+      "paths": []
+    }
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/file_export",
+    "method": "cancel",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/app_exit",
+    "method": "finish",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/secure_storage",
+    "method": "storedSecureEntries",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.mysafetyreport/secure_storage",
+    "method": "clearSecureStorageUnreadableStarts",
+    "args": null
+  },
+  {
+    "channel": "com.fentanest.app_file_storage/files",
+    "method": "transferRestartEligibility",
+    "args": {}
+  }
+]
