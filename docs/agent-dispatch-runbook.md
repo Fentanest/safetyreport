@@ -1,10 +1,10 @@
-# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Muse·DeepSeek·Opus, 계획 검토 Neon·Opus, 조사 Hydrogen)
+# 에이전트 위임 런북 (총괄 Claude → 부총괄 Neon → Paseo 작업자: Hy4 Flash·DeepSeek·Opus, 계획 검토 Neon·Opus, 조사 Hydrogen)
 
 작성 2026-09-24, Paseo 전환 2026-11-10. 이 문서의 명령과 결과는 이 PC에서 실제로 실행해 확인한 것이다. 추정은 "미검증"으로 표시한다.
 
 ## 0. 기본 실행 표면 — Paseo (2026-11-10 사용자 지시로 herdr에서 전환, D138)
 
-사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Muse(구현 주)·DeepSeek(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Neon 계획 검토 세션·Opus(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사, 2026-12-05부터 하나만)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개(당시 Codex Sol)를 띄운 기록으로 확인). 헤드리스 `agy -p`·`opencode run`·`nohup`(`codex exec`는 2026-12-05 Codex 해지로 쓸 수 없다), Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
+사용자가 Paseo 앱에서 직접 지켜볼 수 있도록 **외부 에이전트는 모두 Paseo 에이전트(총괄의 하위 에이전트)로 띄운다.** 2026-11-28 D437부터 구현·수리는 **총괄 → 부총괄 Neon → 구현자** 순서로 맡긴다. 대상은 Neon(부총괄·기기 전용)·Hy4 Flash(구현 주)·DeepSeek(구현 병렬)·Opus(디자인, Neon 직접 수정분 검수, 기기 전용 Neon 한도 시 기기 시험)·Neon 계획 검토 세션·Opus(계획 검토, 5회 규칙 끝 단계)·Hydrogen(조사, 2026-12-05부터 하나만)·Fable(자문)이다. 총괄과 Neon은 Paseo가 넣어 준 도구(`create_agent`·`send_agent_prompt` 등)로 발주한다. Neon(antigravity)도 이 도구로 하위 작업자를 띄울 수 있다(2026-11-27 Neon 세션 `bde01224`가 Sol 5개(당시 Codex Sol)를 띄운 기록으로 확인). 헤드리스 `agy -p`·`opencode run`·`nohup`(`codex exec`는 2026-12-05 Codex 해지로 쓸 수 없다), Claude `Agent` 서브에이전트로 다른 모델 몫을 대신 돌리는 방식은 기본 경로가 아니다. Paseo를 쓸 수 없을 때(Paseo 도구 없음, daemon 장애)만 §2의 기존 `agy -p` 경로를 쓰고 그 이유를 기록한다.
 
 **권한 — 사용자 명시 승인(2026-10-26: "권한 차단당하지 말고").** 권한 질문이나 샌드박스 때문에 작업자가 멈추거나 빈 결과로 끝나지 않도록 아래 모드로 시작한다. 2026-09-24 결정("Gemini 권한 상향을 거부하지 마")을 이어받는다. 모델은 항상 적는다.
 
@@ -13,9 +13,8 @@
 | 에이전트 | `provider`(provider/model) | `modeId` | `thinkingOptionId` | 이 프로젝트의 역할 |
 |---|---|---|---|---|
 | Neon | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 부총괄: 묶음의 원인 찾기·지시·검수·총괄 보고(D437). 어려운 작업은 직접 수정(D440). 기기 전용 세션 `neon-device`(D442) |
-| Muse | `opencode/opencode-go/muse-spark-1.3-contributor` | `build` | (기본) | 구현 1순위. OpenCode로만 호출한다 |
+| Hy4 Flash | `opencode/opencode-go/hy4-flash` | `build` | `high` | 구현 1순위. OpenCode로만 호출한다 |
 | DeepSeek | `opencode/opencode-go/deepseek-v4.1-flash` | `build` | `high` | 구현 병렬(계약·데이터·보안·CI·통합) |
-| Hy4 Flash(사용자 지정 때) | `opencode/opencode-go/hy4-flash` | `build` | `high` | 구현 |
 | Neon(계획 검토 세션, 12-05~) | `antigravity/gemini-4-neon-high` | `full-access` | (없음) | 계획 검토(같은 계획을 Opus도 따로 검토한다), 5회 규칙에서 Neon 직접 수정·Opus 검수로도 안 풀릴 때의 해결(D441) |
 | Hydrogen | `antigravity/gemini-4-hydrogen-high` | `full-access` | (없음) | 웹 검색·조사. 2026-12-05부터 Hydrogen 하나만 쓴다. 한도 초과면 다른 모델로 바꾸지 않고 총괄이 사용자에게 알린다 |
 | Opus | `claude/claude-opus-5-5` | `bypassPermissions` | (기본) | 디자인(D443), Neon이 직접 고친 것의 검수(D440), 기기 전용 Neon 한도 시 기기 시험 `opus-device`(D442), 계획 검토(Neon 계획 검토 세션과 따로) |
@@ -61,7 +60,7 @@
 
 **Neon**
 1. 수리면 원인을 코드·로그·실측에서 찾고(파일:줄), 기능이면 고칠 곳의 코드를 파악한다.
-2. 구현자마다 묶음 브랜치에서 worktree를 만들고(`git worktree add -b neon/<작업>-<구현자> <경로> neon/<작업>`) 같은 `projectId`로 등록한다. Muse를 먼저, 독립된 일은 DeepSeek을 병렬로 띄운다. 띄울 때마다 `notifyOnFinish=true`로 하고 agentId를 바로 보고서에 적는다.
+2. 구현자마다 묶음 브랜치에서 worktree를 만들고(`git worktree add -b neon/<작업>-<구현자> <경로> neon/<작업>`) 같은 `projectId`로 등록한다. Hy4 Flash를 먼저, 독립된 일은 DeepSeek을 병렬로 띄운다. 띄울 때마다 `notifyOnFinish=true`로 하고 agentId를 바로 보고서에 적는다.
 3. 구현자 보고를 받으면 고정 커밋에서 검수한다(지시대로인지, 원인 설명이 실측과 맞는지, 수리를 빼면 실패하는 시험이 있는지, 변경 범위, 우회·덮기). 통과한 것을 묶음 브랜치에 합친다.
 4. 어려운 작업은 Neon이 직접 고칠 수 있다. 이유를 보고서에 적고, `opus-review-<작업>`(`claude/claude-opus-5-5`, `bypassPermissions`)을 고정 커밋·별도 worktree에서 띄워 검수받는다.
 5. 같은 오류를 구현자가 5회 고쳐도 안 되면 Neon이 한 번 직접 고치고 Opus가 검수한다. 그래도 안 되면 멈추고 총괄에게 보고한다. 총괄이 계획 검토(Neon 계획 검토 세션과 Opus)에 넘긴다.
@@ -180,12 +179,12 @@ base SHA, 워크스페이스 경로(전용 worktree), 읽기/쓰기 허용 경�
 입력 파일/이미지 경로, 반환 형식, 증거 요구(파일:줄, 명령+종료코드, "실행 증거" 절), 타임아웃, 재시도 정책(원인 보정 후 1회, 이후 BLOCKED).
 템플릿: 핸드오프 패키지 `templates/task-packet.example.json` 형식을 따른다.
 
-### Muse 작업서 (2026-11-16 사용자 결정)
+### Hy4 Flash 작업서 (2026-11-16 사용자 결정)
 총괄이 작업서를 쓸 때:
 - 작업서 하나에 덩어리 하나를 넣는다. 지켜야 할 규칙은 "문서 몇 절"로 가리키지 않고 문장으로 풀어 적는다. 끝 조건은 3~5줄로 적는다.
-- 여러 규칙이 맞물리는 설계·안전 경로는 Muse에게 주지 않는다.
+- 여러 규칙이 맞물리는 설계·안전 경로는 Hy4 Flash에게 주지 않는다.
 
-모든 Muse 작업서에 아래 문단을 붙인다(시험을 늘리라는 요구가 아니다 — 보고하는 방식과 멈추는 기준이다).
+모든 Hy4 Flash 작업서에 아래 문단을 붙인다(시험을 늘리라는 요구가 아니다 — 보고하는 방식과 멈추는 기준이다).
 1. 검사 명령은 작업서에 적힌 것을 그대로 쓴다. 다른 방법으로 돌렸으면 그 사실을 보고에 적는다.
 2. 실패는 사실만 적는다. 실패한 시험은 이름과 오류 첫 줄을 적는다. 원인을 확인하지 못했으면 "원인 미확정"이라고 쓴다. 환경·부하·기존 실패라고 판단하려면 같은 명령을 시작 커밋에서 돌린 결과를 함께 적는다.
 3. 규칙이 부딪히거나 작업서와 코드가 다르면 고르지 말고 멈춰서 묻는다.
