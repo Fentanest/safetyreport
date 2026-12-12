@@ -127,7 +127,7 @@ class ProcessingInboxStoreTest {
         assertEquals(201, count())
     }
 
-    // Fold 2026-11-09 (review fold209-7060def4): a report the user picks can sit outside the oldest-200 window.
+    // A report the user picks can sit outside the oldest-200 window.
     @Suppress("UNCHECKED_CAST")
     private fun readPreferring(owner: String, vararg prefer: String) =
         store.read(prefs, prefix, emptyList(), owner, prefer.toList())["pending"] as List<Map<String, String>>

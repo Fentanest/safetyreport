@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
-/** D256: the plugin's own files per storage namespace; names without values; nothing else touched. */
+/** The plugin's own files per storage namespace; names without values; nothing else touched. */
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, application = Application::class, sdk = [29])
 class SecureStorageRecoveryTest {
@@ -65,7 +65,7 @@ class SecureStorageRecoveryTest {
     private val wrapped = "AESVGhpcyBpcyB0aGUga2V5IGZvciBhIHNlY3VyZSBzdG9yYWdlIEFFUyBLZXkK"
     private fun alias(suffix: String) = "${context.packageName}.FlutterSecureStoragePluginKeyOAEP$suffix"
 
-    /** D256 review P1: "gone" only from a KeyStore read without an exception (the plugin inspector maps any
+    /** "gone" only from a KeyStore read without an exception (the plugin inspector maps any
      * KeyStore exception to missingKeyMaterial, so that alone proves nothing). */
     @Test
     fun keyMaterialIsGoneOnlyWhenTheKeyStoreWasReadAndNeitherLocationHoldsTheKey() {

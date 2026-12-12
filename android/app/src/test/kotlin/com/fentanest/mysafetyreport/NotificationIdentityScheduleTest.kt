@@ -4,17 +4,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * Fold 2026-11-09 (alpha 207): every successful community check rewrites the processing identity
- * (`last_success_at`). The application listener answered every rewrite with [NotificationWork.scheduleFresh],
- * which replaces a failed worker's waiting retry, so NotificationWork → community upload wake → community check →
- * NotificationWork ran every few seconds all night, each run with its own Flutter engine.
+ * Every successful community check rewrites the processing identity (`last_success_at`). A refresh that only moves
+ * it must keep a failed worker's waiting retry; a changed binding (new queue owner or new execution binding) must
+ * run at once.
  */
 class NotificationIdentityScheduleTest {
     private fun decide(changedBinding: Boolean, active: Boolean, pending: Boolean) =
         NotificationWork.identitySchedule(changedBinding, active, pending)
 
     @Test fun aRefreshOfTheSameScopeKeepsAFailedWorkersBackoff() {
-        // The case that looped: nothing changed but last_success_at, no worker running, an item still pending.
+        // Nothing changed but last_success_at, no worker running, an item still pending.
         assertEquals(NotificationIdentitySchedule.KEEP, decide(changedBinding = false, active = false, pending = true))
     }
 
@@ -25,7 +24,7 @@ class NotificationIdentityScheduleTest {
 
     @Test fun aRunningWorkersOwnRenewalAddsNothing() {
         assertEquals(NotificationIdentitySchedule.NONE, decide(changedBinding = false, active = true, pending = true))
-        // Review notifbackoff-75526eb3: a new identity the running worker commits itself is not an outside change.
+        // A new identity the running worker commits itself is not an outside change.
         assertEquals(NotificationIdentitySchedule.NONE,
             NotificationWork.identitySchedule(changedBinding = true, active = true, hasPending = true, ownCommit = true))
     }

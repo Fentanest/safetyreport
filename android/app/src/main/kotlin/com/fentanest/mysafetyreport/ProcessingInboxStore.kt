@@ -188,8 +188,7 @@ class ProcessingInboxStore private constructor(context: Context) :
     /**
      * Claims (for [owner], 10 minutes) and returns the oldest eligible events of the current scope, at most 200.
      * Eligible events whose value is in [prefer] — report numbers the user just picked — are claimed as well even
-     * when they fall outside that window (fold 2026-11-09: with a long queue the picked report was never in the
-     * window, so the drain could not take it first). Eligibility is the same for both: unfinished, current scope,
+     * when they fall outside that window. Eligibility is the same for both: unfinished, current scope,
      * and not held by another owner's live claim.
      */
     @Synchronized fun read(prefs: SharedPreferences, prefix: String, mirrors: List<String>, owner: String, prefer: List<String> = emptyList()): Map<String, Any> {

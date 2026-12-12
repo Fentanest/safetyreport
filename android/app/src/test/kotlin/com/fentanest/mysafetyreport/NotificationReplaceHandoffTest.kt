@@ -25,7 +25,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
 
 /**
- * Review notifbackoff-75526eb3: an outside identity change while NotificationWork runs replaces the running worker
+ * An outside identity change while NotificationWork runs replaces the running worker
  * (the new run is not a dependent of the old run's retry). Two edges of that rule:
  * - the running worker committing a new identity itself is not an outside change and must not cancel itself;
  * - the run that follows a replaced worker waits for its teardown instead of taking a retry wait.

@@ -1,5 +1,3 @@
-// Reviewer(sol) notifbackoff-75526eb3 test (source: .team/reviews/notifbackoff-75526eb3-evidence/NotificationActiveBindingReviewTest.kt), brought in unchanged except the nullable parent in the last print (see the comment there).
-// Reviewer(sol) notifbackoff-84a66082 test, brought in unchanged (source: .team/reviews/notifbackoff-84a66082-evidence/NotificationBackoffReviewTest.kt). Needs work-testing/Room on the test classpath (init script, see the evidence RUN_NOTES).
 package com.fentanest.mysafetyreport
 
 import android.app.Application
@@ -123,8 +121,7 @@ class NotificationActiveBindingReviewTest {
   // DB state after that result; the real enqueue above has already installed its dependency graph.
   dao.setState(WorkInfo.State.ENQUEUED,oldId);dao.setLastEnqueueTime(oldId,System.currentTimeMillis());flag.set(false)
   val child=dao.getWorkSpec(successor.id.toString())!!
-  // Brought-in change (only this line pair): WorkManager REPLACE deletes the replaced row, so the obsolete run's
-  // retry has no row to land in (the original `!!` threw on a null parent).
+  // WorkManager REPLACE deletes the replaced row, so the obsolete run's retry has no row to land in.
   val parent=dao.getWorkSpec(oldId)
   println("new binding: oldState=${parent?.state ?: "deleted"} attempts=${parent?.runAttemptCount} childState=${child.state} parentRemainingMs=${parent?.let{it.calculateNextRunTime()-System.currentTimeMillis()}}")
   assertEquals("new execution must not stay blocked behind the obsolete execution's retry",WorkInfo.State.ENQUEUED,child.state)

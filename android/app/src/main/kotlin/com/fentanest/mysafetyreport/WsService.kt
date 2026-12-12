@@ -383,7 +383,6 @@ class WsService : Service() {
         saveCrawlChangesToHistory(changes, prefs)
 
         // 외부 앱 알림에서 자동 enqueue 된 개별 건이 결과로 돌아온 경우 "개별" prefix 부착.
-        // (auto_enqueue_count > 0 은 NotificationService.sendEnqueue 가 발동한 활성 개별 세션)
         val isIndividual = isAutoEnqueueActive()
 
         if (changes.length() > 20) {
@@ -423,7 +422,7 @@ class WsService : Service() {
             val reportNo   = record.optString("신고번호", "")
             val name       = record.optString("신고명", "신고")
             val status     = record.optString("처리상태", "")
-            // 서버가 registry 로 푼 현행 기관명(2026-10-18 추가)을 먼저, 없으면(구버전 서버) 원문.
+            // 서버가 registry 로 푼 현행 기관명을 먼저, 없으면(구버전 서버) 원문.
             val agency     = record.optString("agency_name_current", "").ifEmpty { record.optString("처리기관", "") }
             val fine       = record.optString("범칙금_과태료", "")
 
@@ -455,7 +454,7 @@ class WsService : Service() {
                 .format(java.util.Date())
             val newArr = org.json.JSONArray()
             val baseMs = System.currentTimeMillis()
-            // 한 묶음 안에서도 ID가 겹치지 않게 순번과 임의 꼬리를 붙인다(SQ-B12). 앱은 같은 ID를 이미 합친 항목으로 보고 버린다.
+            // 한 묶음 안에서도 ID가 겹치지 않게 순번과 임의 꼬리를 붙인다. 앱은 같은 ID를 이미 합친 항목으로 보고 버린다.
             val batchTag = java.util.UUID.randomUUID().toString().take(8)
 
             for (i in 0 until minOf(changes.length(), 200)) {

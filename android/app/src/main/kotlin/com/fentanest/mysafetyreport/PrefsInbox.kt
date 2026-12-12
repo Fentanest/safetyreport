@@ -6,7 +6,7 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * 앱(Flutter)으로 넘기는 설정 수신함 (저장 계층 재설계 R6, M-29/M-31).
+ * 앱(Flutter)으로 넘기는 설정 수신함.
  *
  * 앱과 같은 설정 키를 읽고-고쳐-쓰면 거의 동시에 쓸 때 한쪽이 사라진다. 서비스는 매번 고유한 새 키에만 쓰고,
  * 합치기·지우기는 앱(lib/services/prefs_inbox.dart)이 한다. 접두어는 Dart 쪽과 같아야 한다("flutter." 는 플러그인 접두어).

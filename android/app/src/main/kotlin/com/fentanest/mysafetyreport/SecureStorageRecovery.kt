@@ -42,7 +42,7 @@ internal object SecureStorageRecovery {
         ?: java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.containsAlias(alias)
 
     /**
-     * D256 review P1: independent evidence for the plugin's ambiguous `missingKeyMaterial` (its inspector turns ANY
+     * Independent evidence for the plugin's ambiguous `missingKeyMaterial` (its inspector turns ANY
      * KeyStore exception into "missing", UpgradeInspector.java hasRsaKeyStoreEntry). The key that decrypts the store
      * is "gone" ONLY when the KeyStore was read without an exception and neither this namespace nor the plugin's
      * alternate (pre-switch) location holds BOTH its RSA alias and its wrapped AES key (the inspector's own rule).
@@ -67,7 +67,7 @@ internal object SecureStorageRecovery {
     private const val STARTS_FILE = "secure_storage_unreadable_starts"
 
     /**
-     * D256 escape counter (review 3 P3-3): consecutive app starts whose readiness ended unavailable. It lives in
+     * Escape counter: consecutive app starts whose readiness ended unavailable. It lives in
      * noBackupFilesDir so a device transfer never carries it to a new phone. Missing = 0; anything but a decimal
      * count is an error (never read as 0). Every write and delete goes through app_file_storage (file-write boundary):
      * `PrivateFiles.write` publishes it atomically (fsynced temporary + checked rename, temporary removed on failure)
