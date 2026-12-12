@@ -2,14 +2,12 @@ import 'official_ios_failure.dart';
 import 'work_log.dart';
 
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../models/app_mode.dart';
 import '../models/rating_batch_result.dart';
 import '../models/report.dart';
-import 'api_service.dart';
 import 'local_db_service.dart';
 import 'report_policy.dart';
 import 'standalone_api_service.dart';
@@ -77,7 +75,8 @@ class RatingService {
     required List<Report> selectedReports,
     required int score,
     String cause = '',
-    ApiService? api,
+    // Kept so existing callers keep compiling; the standalone path ignores it.
+    Object? api,
     required bool isStandaloneDemo,
     bool stopOnFailure = false,
     bool Function()? shouldStop,
@@ -89,7 +88,6 @@ class RatingService {
       selectedReports: selectedReports,
       score: score,
       cause: cause,
-      api: api,
       isStandaloneDemo: isStandaloneDemo,
       stopOnFailure: stopOnFailure,
       shouldStop: shouldStop,
@@ -109,7 +107,6 @@ class RatingService {
     required List<Report> selectedReports,
     required int score,
     String cause = '',
-    ApiService? api,
     required bool isStandaloneDemo,
     bool stopOnFailure = false,
     bool Function()? shouldStop,
@@ -156,20 +153,13 @@ class RatingService {
       );
     }
 
-    final remoteItems = appMode == AppMode.standalone
-        ? await _submitStandalone(
-            eligibleReports,
-            score,
-            cause,
-            stopOnFailure: stopOnFailure,
-            shouldStop: shouldStop,
-          )
-        : await _submitServer(
-            api: api,
-            eligibleReports: eligibleReports,
-            score: score,
-            cause: cause,
-          );
+    final remoteItems = await _submitStandalone(
+      eligibleReports,
+      score,
+      cause,
+      stopOnFailure: stopOnFailure,
+      shouldStop: shouldStop,
+    );
 
     return _buildResult(
       timestamp: timestamp,
@@ -407,147 +397,6 @@ class RatingService {
     return text.isEmpty ? '알 수 없는 오류예요' : text;
   }
 
-  static Future<List<RatingBatchItem>> _submitServer({
-    required ApiService? api,
-    required List<Report> eligibleReports,
-    required int score,
-    String cause = '',
-  }) async {
-    if (api == null) {
-      return eligibleReports
-          .map((report) => _failureItem(report, '서버 연결 정보가 없어요.'))
-          .toList(growable: false);
-    }
-
-    await SyncEngine.acquireFgs('별점 진행 상황을 확인하는 중...');
-    try {
-      final start = await api.startRatingBatch(
-        reportNumbers: eligibleReports
-            .map((report) => report.reportNumber)
-            .toList(),
-        score: score,
-        cause: cause,
-      );
-      if (start.$1 == false) {
-        return eligibleReports
-            .map((report) => _failureItem(report, start.$2))
-            .toList(growable: false);
-      }
-
-      String? lastLog;
-      Object? lastError;
-      for (var i = 0; i < 600; i++) {
-        try {
-          lastLog = await api.fetchCurrentRatingLog();
-          final parsed = _parseServerLog(lastLog ?? '');
-          if (parsed.isComplete) {
-            return _buildServerItems(
-              eligibleReports: eligibleReports,
-              parsed: parsed,
-            );
-          }
-        } catch (e) {
-          lastError = e;
-        }
-        await Future.delayed(const Duration(seconds: 2));
-      }
-
-      final parsed = _parseServerLog(lastLog ?? '');
-      return _buildServerItems(
-        eligibleReports: eligibleReports,
-        parsed: parsed,
-        fallbackMessage: lastError == null
-            ? '별점 작업이 끝났는지 제한 시간 안에 확인하지 못했어요.'
-            : '별점 작업이 끝났는지 확인하지 못했어요: $lastError',
-      );
-    } finally {
-      await SyncEngine.releaseFgs();
-    }
-  }
-
-  static List<RatingBatchItem> _buildServerItems({
-    required List<Report> eligibleReports,
-    required _ParsedRatingLog parsed,
-    String? fallbackMessage,
-  }) {
-    return eligibleReports
-        .map((report) {
-          final entry = parsed.byReport[report.reportNumber];
-          if (entry != null) {
-            return RatingBatchItem(
-              reportNumber: report.reportNumber,
-              name: report.name,
-              status: entry.$1,
-              message: entry.$2,
-              reportData: reportToMap(report),
-            );
-          }
-          return RatingBatchItem(
-            reportNumber: report.reportNumber,
-            name: report.name,
-            status: RatingBatchItemStatus.failure,
-            message: fallbackMessage ?? '결과를 확인하지 못했어요.',
-            reportData: reportToMap(report),
-          );
-        })
-        .toList(growable: false);
-  }
-
-  static _ParsedRatingLog _parseServerLog(String log) {
-    final lines = const LineSplitter().convert(log);
-    final byReport = <String, (RatingBatchItemStatus, String)>{};
-    var isComplete = false;
-
-    final successExp = RegExp(r'\[(SPP-.+?)\]\s+\d+점 별점 부여 성공');
-    final skipExp = RegExp(r'스킵:\s+\[(SPP-.+?)\]\s+(.+)$');
-    final failExp = RegExp(r'실패:\s+\[(SPP-.+?)\]\s+(.+)$');
-    final finalFailExp = RegExp(r'최종 실패:\s+\[(SPP-.+?)\]\s+오류 발생:\s*(.+)$');
-    final finalSummaryExp = RegExp(
-      r'성공:\s*(\d+),\s*스킵:\s*(\d+),\s*실패:\s*(\d+)',
-    );
-
-    for (final line in lines) {
-      final successMatch = successExp.firstMatch(line);
-      if (successMatch != null) {
-        final reportNumber = successMatch.group(1)?.trim() ?? '';
-        if (reportNumber.isNotEmpty) {
-          byReport[reportNumber] = (
-            RatingBatchItemStatus.success,
-            line.contains('(API)') ? '별점을 보냈어요.' : line.trim(),
-          );
-        }
-        continue;
-      }
-
-      final skipMatch = skipExp.firstMatch(line);
-      if (skipMatch != null) {
-        final reportNumber = skipMatch.group(1)?.trim() ?? '';
-        final message = skipMatch.group(2)?.trim() ?? '이미 참여한 신고예요.';
-        if (reportNumber.isNotEmpty) {
-          byReport[reportNumber] = (RatingBatchItemStatus.skip, message);
-        }
-        continue;
-      }
-
-      final failMatch =
-          finalFailExp.firstMatch(line) ?? failExp.firstMatch(line);
-      if (failMatch != null) {
-        final reportNumber = failMatch.group(1)?.trim() ?? '';
-        final message = failMatch.group(2)?.trim() ?? '별점을 보내지 못했어요.';
-        if (reportNumber.isNotEmpty) {
-          byReport[reportNumber] = (RatingBatchItemStatus.failure, message);
-        }
-        continue;
-      }
-
-      if (finalSummaryExp.hasMatch(line)) {
-        isComplete = true;
-      }
-    }
-
-    return _ParsedRatingLog(isComplete: isComplete, byReport: byReport);
-  }
-
   static RatingBatchResult _buildResult({
     required String timestamp,
     required AppMode appMode,
@@ -610,11 +459,4 @@ class RatingService {
   @visibleForTesting
   static String canonicalStatusForTest(String status) =>
       _canonicalStatus(status);
-}
-
-class _ParsedRatingLog {
-  final bool isComplete;
-  final Map<String, (RatingBatchItemStatus, String)> byReport;
-
-  const _ParsedRatingLog({required this.isComplete, required this.byReport});
 }
