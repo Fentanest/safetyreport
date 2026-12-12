@@ -13,6 +13,8 @@ object LegacyClientCleanup {
     internal const val LEGACY_WS_FOREGROUND_NOTIF_ID = 1001
     internal const val LEGACY_WS_BULK_CHANGE_NOTIF_ID = 7_000_001
     internal const val LEGACY_WS_PUSH_TAG = "ws-push"
+    internal const val LEGACY_WS_SERVICE_CHANNEL = "ws_service"
+    internal const val LEGACY_WS_PUSH_CHANNEL = "ws_push_v2"
 
     /** 서버 모드로 저장돼 있거나 서버 주소가 남아 있으면 옛 Client 설치다. 키가 없으면 새 설치로 본다. */
     fun shouldCleanup(prefs: SharedPreferences): Boolean =
@@ -24,11 +26,15 @@ object LegacyClientCleanup {
         if (!shouldCleanup(prefs)) return false
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.cancel(LEGACY_WS_FOREGROUND_NOTIF_ID)
-        nm.cancel(LEGACY_WS_BULK_CHANGE_NOTIF_ID)
+        nm.cancel(LEGACY_WS_PUSH_TAG, LEGACY_WS_BULK_CHANGE_NOTIF_ID)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             nm.activeNotifications
                 .filter { it.tag == LEGACY_WS_PUSH_TAG }
                 .forEach { nm.cancel(it.tag, it.id) }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.deleteNotificationChannel(LEGACY_WS_SERVICE_CHANNEL)
+            nm.deleteNotificationChannel(LEGACY_WS_PUSH_CHANNEL)
         }
         return true
     }

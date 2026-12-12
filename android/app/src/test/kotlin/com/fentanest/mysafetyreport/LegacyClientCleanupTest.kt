@@ -8,6 +8,8 @@ import android.os.Build
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -23,15 +25,29 @@ class LegacyClientCleanupTest {
     private val prefs get() = app.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
     private val nm get() = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
+    private val legacyChannels = listOf("ws_service", "ws_push_v2")
+    private val standaloneChannels = listOf("app_push_v2", "sync_fgs")
+
     @Before fun setup() {
         prefs.edit().clear().commit()
         nm.cancelAll()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            nm.createNotificationChannel(NotificationChannel("app_push_v2", "앱 알림", NotificationManager.IMPORTANCE_HIGH))
+            createChannel("ws_service", "옛 서비스")
+            createChannel("ws_push_v2", "옛 푸시")
+            createChannel("app_push_v2", "앱 알림")
+            createChannel("sync_fgs", "동기화")
         }
+        seedNotifications()
+    }
+
+    private fun createChannel(id: String, name: String) {
+        nm.createNotificationChannel(NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    private fun seedNotifications() {
         show(null, LegacyClientCleanup.LEGACY_WS_FOREGROUND_NOTIF_ID)
-        show(null, LegacyClientCleanup.LEGACY_WS_BULK_CHANGE_NOTIF_ID)
-        show(LegacyClientCleanup.LEGACY_WS_PUSH_TAG, 0)
+        show(LegacyClientCleanup.LEGACY_WS_PUSH_TAG, LegacyClientCleanup.LEGACY_WS_BULK_CHANGE_NOTIF_ID)
+        show(LegacyClientCleanup.LEGACY_WS_PUSH_TAG, 2000)
         show(null, 4001)
         show("app", 3001)
         show("sr-report:SPP-1", 1)
@@ -45,16 +61,32 @@ class LegacyClientCleanupTest {
     }
 
     private fun active(): Set<String> = nm.activeNotifications.map { sbn ->
-        if (sbn.tag == null) "id:${sbn.id}" else "tag:${sbn.tag}"
+        if (sbn.tag == null) "id:${sbn.id}" else "tag:${sbn.tag}:${sbn.id}"
     }.toSet()
 
-    private val all = setOf("id:1001", "id:7000001", "tag:ws-push", "id:4001", "tag:app", "tag:sr-report:SPP-1")
-    private val standaloneOnly = setOf("id:4001", "tag:app", "tag:sr-report:SPP-1")
+    private fun assertChannelsKept(channels: List<String>, message: String) {
+        channels.forEach { assertNotNull("$message: channel $it must be kept", nm.getNotificationChannel(it)) }
+    }
+
+    private fun assertChannelsDeleted(channels: List<String>, message: String) {
+        channels.forEach { assertNull("$message: channel $it must be deleted", nm.getNotificationChannel(it)) }
+    }
+
+    private val all = setOf(
+        "id:1001",
+        "tag:ws-push:7000001",
+        "tag:ws-push:2000",
+        "id:4001",
+        "tag:app:3001",
+        "tag:sr-report:SPP-1:1",
+    )
+    private val standaloneOnly = setOf("id:4001", "tag:app:3001", "tag:sr-report:SPP-1:1")
 
     @Test fun aFreshInstallWithoutEitherKeyIsLeftAlone() {
         assertFalse(LegacyClientCleanup.shouldCleanup(prefs))
         assertFalse(LegacyClientCleanup.cleanupIfNeeded(app))
         assertEquals("no notification may be cancelled without evidence of the old client", all, active())
+        assertChannelsKept(legacyChannels + standaloneChannels, "fresh install")
     }
 
     @Test fun standaloneModeIsLeftAlone() {
@@ -65,6 +97,7 @@ class LegacyClientCleanupTest {
             assertFalse("baseUrl=$baseUrl", LegacyClientCleanup.shouldCleanup(prefs))
             assertFalse("baseUrl=$baseUrl", LegacyClientCleanup.cleanupIfNeeded(app))
             assertEquals("baseUrl=$baseUrl", all, active())
+            assertChannelsKept(legacyChannels + standaloneChannels, "baseUrl=$baseUrl")
         }
     }
 
@@ -74,6 +107,8 @@ class LegacyClientCleanupTest {
         assertTrue(LegacyClientCleanup.shouldCleanup(prefs))
         assertTrue(LegacyClientCleanup.cleanupIfNeeded(app))
         assertEquals(standaloneOnly, active())
+        assertChannelsDeleted(legacyChannels, "server mode")
+        assertChannelsKept(standaloneChannels, "server mode")
         assertEquals("cleanup must not write any preference", keysBefore, prefs.all.keys.toSet())
     }
 
@@ -85,13 +120,13 @@ class LegacyClientCleanupTest {
             assertTrue("appMode=$appMode", LegacyClientCleanup.shouldCleanup(prefs))
             assertTrue("appMode=$appMode", LegacyClientCleanup.cleanupIfNeeded(app))
             assertEquals("appMode=$appMode", standaloneOnly, active())
-            nm.cancelAll()
-            show(null, LegacyClientCleanup.LEGACY_WS_FOREGROUND_NOTIF_ID)
-            show(null, LegacyClientCleanup.LEGACY_WS_BULK_CHANGE_NOTIF_ID)
-            show(LegacyClientCleanup.LEGACY_WS_PUSH_TAG, 0)
-            show(null, 4001)
-            show("app", 3001)
-            show("sr-report:SPP-1", 1)
+            assertChannelsDeleted(legacyChannels, "appMode=$appMode")
+            assertChannelsKept(standaloneChannels, "appMode=$appMode")
+            if (appMode == null) {
+                nm.cancelAll()
+                legacyChannels.forEach { createChannel(it, "옛 채널") }
+                seedNotifications()
+            }
         }
     }
 
