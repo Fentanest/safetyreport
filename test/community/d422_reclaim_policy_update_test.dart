@@ -892,8 +892,9 @@ final class _OrdinaryWriterFixture {
 
   // Observability for the confirm-failure test.
   bool statusSubmitted = false;
-  bool bindingRead = false;
+  int checkDataOwnerCalls = 0;
   bool confirmCurrentCalled = false;
+  bool confirmStackMatched = false;
   bool staleSessionAfterBinding = false;
 
   late final MockClient httpClient = MockClient((request) async {
@@ -1092,8 +1093,11 @@ final class _OrdinaryWriterFixture {
       storage: storage,
     );
     (auth as _FixtureAuthService).fingerprintOverride = () {
-      if (!staleSessionAfterBinding || !bindingRead) return null;
+      if (!staleSessionAfterBinding || checkDataOwnerCalls < 3) return null;
       confirmCurrentCalled = true;
+      confirmStackMatched = StackTrace.current.toString().contains(
+        'AccessEvidence.confirm',
+      );
       return 'stale-session-fp';
     };
     await auth.load();
@@ -1234,7 +1238,7 @@ final class _OrdinaryWriterFixture {
     officialAccountId: () async => _user,
     mayQuerySharingOverride: () async => true,
     checkDataOwner: (_) async {
-      bindingRead = true;
+      checkDataOwnerCalls++;
       return 'ok';
     },
     httpClient: httpClient,
@@ -4024,8 +4028,9 @@ void main() {
           await gate.refreshNow();
 
           expect(fx.statusSubmitted, isTrue);
-          expect(fx.bindingRead, isTrue);
+          expect(fx.checkDataOwnerCalls, greaterThanOrEqualTo(3));
           expect(fx.confirmCurrentCalled, isTrue);
+          expect(fx.confirmStackMatched, isTrue);
           final prefs = await SharedPreferences.getInstance();
           expect(prefs.getString(processingIdentityKey), isNull);
           expect(await fx.originRaw(), before);
