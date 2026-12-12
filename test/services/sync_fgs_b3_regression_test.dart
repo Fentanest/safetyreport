@@ -292,6 +292,92 @@ void main() {
     expect(posts, 0);
   });
 
+  test('수동 별점은 반복 중 FGS 가 끝나면 남은 대상을 이유 있는 실패로 채운다', () async {
+    final reports = [
+      _report('SPP-MID-1'),
+      _report('SPP-MID-2'),
+      _report('SPP-MID-3'),
+    ];
+    final lookups = <String>[];
+    final posts = <String>[];
+    final results = await RatingService.submitStandaloneForTest(
+      reports,
+      5,
+      '',
+      lookup: (spp) async {
+        lookups.add(spp);
+        final attempts = lookups.where((id) => id == spp).length;
+        return (
+          score: attempts >= 2 ? 5 : null,
+          cause: '',
+          confirmed: true,
+          exists: true,
+        );
+      },
+      post: (spp, score, cause) async {
+        posts.add(spp);
+        if (spp == 'SPP-MID-1') SyncEngine.onNativeFgsStopped(lastOwner());
+      },
+    );
+
+    expect(results, hasLength(3));
+    expect(results[0].reportNumber, 'SPP-MID-1');
+    expect(results[0].status, RatingBatchItemStatus.success);
+    expect(
+      results.skip(1).map((item) => item.reportNumber),
+      ['SPP-MID-2', 'SPP-MID-3'],
+    );
+    expect(
+      results.skip(1).map((item) => item.status),
+      everyElement(RatingBatchItemStatus.failure),
+    );
+    expect(
+      results.skip(1).map((item) => item.message),
+      everyElement(RatingService.backgroundStoppedMessage),
+    );
+    expect(lookups, ['SPP-MID-1', 'SPP-MID-1']);
+    expect(posts, ['SPP-MID-1']);
+  });
+
+  test('자동 별점은 반복 중 FGS 가 끝나면 다음 대상 1건만 실패로 돌려준다', () async {
+    final reports = [
+      _report('SPP-MID-1'),
+      _report('SPP-MID-2'),
+      _report('SPP-MID-3'),
+    ];
+    final lookups = <String>[];
+    final posts = <String>[];
+    final results = await RatingService.submitStandaloneForTest(
+      reports,
+      5,
+      '',
+      lookup: (spp) async {
+        lookups.add(spp);
+        final attempts = lookups.where((id) => id == spp).length;
+        return (
+          score: attempts >= 2 ? 5 : null,
+          cause: '',
+          confirmed: true,
+          exists: true,
+        );
+      },
+      post: (spp, score, cause) async {
+        posts.add(spp);
+        if (spp == 'SPP-MID-1') SyncEngine.onNativeFgsStopped(lastOwner());
+      },
+      stopOnFailure: true,
+    );
+
+    expect(results, hasLength(2));
+    expect(results[0].reportNumber, 'SPP-MID-1');
+    expect(results[0].status, RatingBatchItemStatus.success);
+    expect(results[1].reportNumber, 'SPP-MID-2');
+    expect(results[1].status, RatingBatchItemStatus.failure);
+    expect(results[1].message, RatingService.backgroundStoppedMessage);
+    expect(lookups, ['SPP-MID-1', 'SPP-MID-1']);
+    expect(posts, ['SPP-MID-1']);
+  });
+
   test('유휴 상태의 오래된 중지 표시는 새 별점 제출을 막지 않는다', () async {
     await SyncEngine.acquireFgs('previous');
     SyncEngine.stop();
