@@ -24,9 +24,13 @@ const _canonicalDoneStatuses = {'수용', '일부수용', '불수용', '기타',
 // 이 값이면 다른 칸(C_R_PROC_STAT_NM)·신고 상태로 보완 — 서버 parser.py 와 같은 규칙.
 const _notFinalAnswerStatuses = {'진행', '처리중', '검토중'};
 
+/// 답변 상태가 아직 끝나지 않은 값(빈 값·진행·처리중·검토중)인지.
+bool _isUnresolvedAnswerStatus(String status) =>
+    status.isEmpty || _notFinalAnswerStatuses.contains(status);
+
 // DB 최적화 새 활동 판정(2026-10-17 명세 7-2, 서버 `_C_NOW_STATUS` 대응 표).
 // 상세의 `C_NOW` 를 위 표로 바꾼 값 — 없으면 양수는 숫자 문자열·그 밖은 '진행'
-// (파서 본문 280행과 같은 규칙, `contracts/reparse-new-activity-vectors.json` 고정).
+// (파서 본문과 같은 규칙, `contracts/reparse-new-activity-vectors.json` 고정).
 // 서버와 바이트 동일한 계약이므로 표·규칙을 바꾸면 계약부터 먼저 바꾼다(여기 단독 변경 금지).
 Map<int, String> cNowStatusTable() => Map<int, String>.of(_cNowStatus);
 
@@ -87,6 +91,11 @@ const _trafficEntry = '자동차·교통위반';
 
 // ── 카테고리 분류 (contracts/report-categories.json, lib/services/report_category.dart) ──────────
 
+/// 접수 메뉴 문구(`본 신고는 안전신문고 앱의 … 메뉴로 접수된 신고입니다`)에서 메뉴 이름을 읽는다.
+final _entryMenuPattern = RegExp(
+  r'본 신고는 안전신문고 (?:앱의|포털의) (.+?) 메뉴로 접수된 신고입니다',
+);
+
 /// 목록+상세 API 응답에서 entryValue를 추출한다.
 /// sync_engine 에서 카테고리 분류용으로 사용.
 String entryValueFromDetail(
@@ -94,9 +103,7 @@ String entryValueFromDetail(
   Map<String, dynamic> detailData,
 ) {
   final content = normalizeRawPayloadText(rawContentOf(detailData));
-  final m = RegExp(
-    r'본 신고는 안전신문고 (?:앱의|포털의) (.+?) 메뉴로 접수된 신고입니다',
-  ).firstMatch(content);
+  final m = _entryMenuPattern.firstMatch(content);
   return m?.group(1)?.trim() ?? (detailData['C_APP_GUBUN_NM'] as String? ?? '');
 }
 
@@ -139,31 +146,32 @@ String rawContentOf(Map<String, dynamic> detailData) {
       : (detailData['C_A_BODY']?.toString() ?? '');
 }
 
+/// 제목 앞의 분류 표기(`(교통위반) …`)를 떼어 낸 신고명.
+String _parseTitleName(String rawTitle) => rawTitle.contains(')')
+    ? rawTitle.split(')').sublist(1).join(')').trim()
+    : rawTitle.trim();
+
+/// 만족도조사여부(서버 crawltitle_api 와 같은 4분기) — 별점 점수가 있으면 참여 완료.
+String _resolvePollStatus(int score, int cNow) {
+  if (score > 0) return '참여 완료';
+  if ([10, 11, 14, 15].contains(cNow)) return '참여 가능';
+  if ([20, 30].contains(cNow)) return '참여 불가';
+  return '답변 대기';
+}
+
 /// 목록 API 한 항목의 목록 값(서버 crawltitle_api 와 같은 규칙): 상태·신고번호·신고명·신고일(날짜만)·만족도조사여부.
 Map<String, String> titleFieldsFromListItem(Map<String, dynamic> item) {
   final cNow = int.tryParse('${item['C_NOW'] ?? 0}'.split('.').first) ?? 0;
   final score =
       int.tryParse('${item['STSFDG_SCORE'] ?? 0}'.split('.').first) ?? 0;
   final title = (item['C_A_TITLE'] ?? '').toString();
-  final String poll;
-  if (score > 0) {
-    poll = '참여 완료';
-  } else if ([10, 11, 14, 15].contains(cNow)) {
-    poll = '참여 가능';
-  } else if ([20, 30].contains(cNow)) {
-    poll = '참여 불가';
-  } else {
-    poll = '답변 대기';
-  }
   final date = (item['C_DATE'] ?? '').toString().trim();
   return {
     '상태': _cNowStatus[cNow] ?? cNow.toString(),
     '신고번호': (item['STTEMNT_NO'] ?? '').toString(),
-    '신고명': title.contains(')')
-        ? title.split(')').sublist(1).join(')').trim()
-        : title.trim(),
+    '신고명': _parseTitleName(title),
     '신고일': date.isEmpty ? '' : date.split(' ').first,
-    '만족도조사여부': poll,
+    '만족도조사여부': _resolvePollStatus(score, cNow),
   };
 }
 
@@ -236,9 +244,7 @@ Report parseJsonToReport(
   // 차량번호 파싱이 실패. \r\n → \n, 단독 \r → \n 으로 정규화.
   final content = normalizeRawPayloadText(rawContentOf(detailData));
 
-  final entryMatch = RegExp(
-    r'본 신고는 안전신문고 (?:앱의|포털의) (.+?) 메뉴로 접수된 신고입니다',
-  ).firstMatch(content);
+  final entryMatch = _entryMenuPattern.firstMatch(content);
   final entryValue =
       entryMatch?.group(1)?.trim() ??
       (detailData['C_APP_GUBUN_NM'] as String? ?? '');
@@ -322,9 +328,7 @@ Report parseJsonToReport(
   // ── 신고 상태 (C_NOW) ────────────────────────────────────────────────────
   // 서버 int(float(c_now)) 와 같게 숫자·"10"·"10.0" 모두 읽고, 못 읽으면 0.
   final rawCNow = detailData['C_NOW'];
-  final int cNow = rawCNow is num
-      ? rawCNow.toInt()
-      : (double.tryParse('${rawCNow ?? ''}'.trim())?.toInt() ?? 0);
+  final int cNow = parseCNowValue(rawCNow);
 
   // 보완요청 상태 판정 (서버 parse_json_details 동일)
   int splmntDmndNo = 0;
@@ -348,7 +352,7 @@ Report parseJsonToReport(
           : detailData['SPLMNT_FNSH_YN'] == 'N' &&
                 detailData['SPLMNT_CMPTN_YN'] == 'N');
 
-  final rawStatus = _cNowStatus[cNow] ?? (cNow > 0 ? cNow.toString() : '진행');
+  final rawStatus = mapCNowStatus(cNow);
   // 답변완료 대역(C_NOW 10~19)에 답변이 있는데 상태를 못 알아보면 '처리중'으로 떨어지지 않게 한다.
   // 단, C_NOW 가 명시적으로 비종결 상태(진행·처리중·검토중, 예: 12=검토중)로 매핑되면 이 안전망이
   // 그 상태를 덮어 '답변완료'로 조기 종결시키지 않는다. 16~19처럼 매핑이 없는 코드는
@@ -376,17 +380,11 @@ Report parseJsonToReport(
   if (answers.isNotEmpty) {
     final latest = answers.last as Map<String, dynamic>;
     processingStatus = latest['C_MANAGER_TYPE_NM'] as String? ?? '';
-    if (processingStatus.isEmpty ||
-        processingStatus == '진행' ||
-        processingStatus == '처리중' ||
-        processingStatus == '검토중') {
+    if (_isUnresolvedAnswerStatus(processingStatus)) {
       processingStatus =
           latest['C_R_PROC_STAT_NM'] as String? ?? processingStatus;
     }
-    if ((processingStatus.isEmpty ||
-            processingStatus == '진행' ||
-            processingStatus == '처리중' ||
-            processingStatus == '검토중') &&
+    if (_isUnresolvedAnswerStatus(processingStatus) &&
         _canonicalDoneStatuses.contains(rawStatus)) {
       processingStatus = rawStatus;
     }
@@ -567,9 +565,7 @@ Report parseJsonToReport(
   // ── 제목/신고번호 ─────────────────────────────────────────────────────────
   final titleRaw =
       (detailData['C_A_TITLE'] ?? listData['C_A_TITLE'] ?? '') as String;
-  final name = titleRaw.contains(')')
-      ? titleRaw.split(')').sublist(1).join(')').trim()
-      : titleRaw.trim();
+  final name = _parseTitleName(titleRaw);
   final reportNumber =
       (detailData['STTEMNT_NO'] ?? listData['STTEMNT_NO'] ?? '') as String;
   final dateRaw = (detailData['C_DATE'] ?? listData['C_DATE'] ?? '') as String;
@@ -583,16 +579,7 @@ Report parseJsonToReport(
             .toString(),
       ) ??
       0;
-  final String pollStatus;
-  if (stsfdg > 0) {
-    pollStatus = '참여 완료';
-  } else if ([10, 11, 14, 15].contains(cNow)) {
-    pollStatus = '참여 가능';
-  } else if ([20, 30].contains(cNow)) {
-    pollStatus = '참여 불가';
-  } else {
-    pollStatus = '답변 대기';
-  }
+  final pollStatus = _resolvePollStatus(stsfdg, cNow);
   // ratingCause는 별도 API(/api/v1/portal/statistics/satisfactionstatistics/score/{spp}/{phone})
   // 에서만 얻을 수 있으므로 parser 단계에서는 비움. sync_engine 에서 보강.
   final ratingValue = stsfdg > 0 ? stsfdg : null;
