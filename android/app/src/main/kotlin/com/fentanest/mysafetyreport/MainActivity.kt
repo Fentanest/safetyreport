@@ -108,6 +108,7 @@ class MainActivity : AppExitActivity() {
         // deprecated system bar color 호출 경로는 피한다.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
+        LegacyClientCleanup.cleanupIfNeeded(this)
         configureSystemBarAppearance()
         createAppNotifChannel()
         updateAppShortcuts()
