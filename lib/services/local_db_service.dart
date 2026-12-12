@@ -3061,6 +3061,7 @@ class LocalDbService {
 
   static const listCardColumns = _LocalDbQueries.listCardColumns;
 
+  @visibleForTesting
   static const exportReportColumns = _LocalDbQueries.exportReportColumns;
 
   static Future<({List<String> statuses, List<String> laws})>
@@ -3223,6 +3224,7 @@ class LocalDbService {
     isCancelled: isCancelled,
   );
 
+  @visibleForTesting
   static Map<String, dynamic> summarizeOverviewRows(
     List<Map<String, dynamic>> rows, {
     bool includeInternal = false,
@@ -3245,16 +3247,19 @@ class LocalDbService {
   static int compareCodePoints(String a, String b) =>
       _LocalDbStatistics.compareCodePoints(a, b);
 
+  @visibleForTesting
   static ({String address, int addressCount, String region})
   resolveMapClusterLabel(List<Map<String, Object?>> rows) =>
       _LocalDbStatistics.resolveMapClusterLabel(rows);
 
+  @visibleForTesting
   static ({String address, int addressCount, String region})
   clusterLabelFromKeyStats(
     Map<String, int> counts,
     Map<String, String> minDisplay,
   ) => _LocalDbStatistics.clusterLabelFromKeyStats(counts, minDisplay);
 
+  @visibleForTesting
   static Future<List<Map<String, Object?>>> debugMapEffectivePoints({
     String? year,
     String category = 'all',
@@ -3269,6 +3274,7 @@ class LocalDbService {
     pinBasis: pinBasis,
   );
 
+  @visibleForTesting
   static Future<List<Map<String, Object?>>> debugMapEffectiveRows({
     String pinBasis = 'coords',
   }) => _LocalDbStatistics.debugMapEffectiveRows(pinBasis: pinBasis);
@@ -3313,6 +3319,7 @@ class LocalDbService {
     filter: filter,
   );
 
+  @visibleForTesting
   static Map<String, dynamic> buildStatsCategory(
     List<Map<String, dynamic>> rows,
     List<Map<String, dynamic>> lawScopeCatRows,

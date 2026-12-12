@@ -297,7 +297,6 @@ abstract final class _LocalDbStatistics {
 
   /// 평균 처리일은 기관 평균을 합치지 않고
   /// 완료 상태이면서 두 날짜가 모두 유효하고 차이 >= 0 인 신고만으로 직접 계산하며 표본 수를 함께 돌려준다.
-  @visibleForTesting
   static Map<String, dynamic> summarizeOverviewRows(
     List<Map<String, dynamic>> rows, {
     bool includeInternal = false,
@@ -519,7 +518,6 @@ abstract final class _LocalDbStatistics {
   /// address = 대표 주소키 신고들의 비지 않은 trim(위반장소) 중 가장 작은 값,
   /// 없으면 대표 주소키, 주소키가 하나도 없으면 빈 문자열.
   /// region = 0곳 '주소 정보 없음' / 1곳 address / 2곳 이상 '{address} 외 {N-1}곳'.
-  @visibleForTesting
   static ({String address, int addressCount, String region})
   resolveMapClusterLabel(List<Map<String, Object?>> rows) {
     final counts = <String, int>{};
@@ -541,7 +539,6 @@ abstract final class _LocalDbStatistics {
   /// 칸 집계(SQL 그룹 행)에서 모은 주소키별 건수·최소 표시문구로 같은 라벨을 낸다.
   /// counts: 비지 않은 주소키 → 그 키 신고 수. minDisplay: 키 → 그 키 신고들의
   /// 비지 않은 trim(위반장소) 중 가장 작은 값(없으면 항목 없음).
-  @visibleForTesting
   static ({String address, int addressCount, String region})
   clusterLabelFromKeyStats(
     Map<String, int> counts,
@@ -727,7 +724,6 @@ abstract final class _LocalDbStatistics {
   /// 시험 전용: 지도 칸으로 묶기 직전의 (effective 위도, 경도, 주소키)별 건수.
   /// [computeReportMapStats] 와 같은 표·같은 모집단을 쓴다. 공용 벡터의 점 집합을
   /// 한 번의 조회로 비교하는 데 쓴다.
-  @visibleForTesting
   static Future<List<Map<String, Object?>>> debugMapEffectivePoints({
     String? year,
     String category = 'all',
@@ -755,7 +751,6 @@ abstract final class _LocalDbStatistics {
   }
 
   /// 시험 전용: 신고별 effective 좌표·주소키(지도 집계와 같은 표).
-  @visibleForTesting
   static Future<List<Map<String, Object?>>> debugMapEffectiveRows({
     String pinBasis = 'coords',
   }) async {
@@ -873,7 +868,6 @@ abstract final class _LocalDbStatistics {
     final lngStep = (box[3] - box[1]) / 32;
     final table = 'sr_map_${++_statsQuerySerial}';
     final cells = <String, _MapCellAccumulator>{};
-    final timer = Stopwatch()..start();
     try {
       await d.execute(
         'CREATE TEMP TABLE $table AS SELECT '
@@ -918,7 +912,6 @@ abstract final class _LocalDbStatistics {
       return cells;
     } finally {
       await d.execute('DROP TABLE IF EXISTS temp.$table');
-      PerformanceTrace.record('map.total', timer, rows: cells.length);
     }
   }
 
@@ -1007,26 +1000,36 @@ abstract final class _LocalDbStatistics {
         }
         // All coordinates remain unmodified. Cell centroids are presentation only.
         final box = _validateMapBounds(bounds);
-        final cells = await _queryMapSpatialCells(d, box, eff, isCancelled);
-        final points = cells.values.map((c) => c.toJson()).toList()
-          ..sort((a, b) => (b['total'] as int).compareTo(a['total'] as int));
-        final result = <String, dynamic>{
-          'points': points,
-          'meta': {
-            ...meta,
-            'rendered_cells': cells.length,
-            'point_mode': 'spatial_cells',
-            'viewport_reports': cells.values.fold<int>(0, (n, c) => n + c.total),
-          },
-        };
-        if (isCancelled?.call() == true || closeRequested) {
-          throw const QueryCancelled();
+        final timer = Stopwatch()..start();
+        var cellCount = 0;
+        try {
+          final cells = await _queryMapSpatialCells(d, box, eff, isCancelled);
+          cellCount = cells.length;
+          final points = cells.values.map((c) => c.toJson()).toList()
+            ..sort((a, b) => (b['total'] as int).compareTo(a['total'] as int));
+          final result = <String, dynamic>{
+            'points': points,
+            'meta': {
+              ...meta,
+              'rendered_cells': cells.length,
+              'point_mode': 'spatial_cells',
+              'viewport_reports': cells.values.fold<int>(
+                0,
+                (n, c) => n + c.total,
+              ),
+            },
+          };
+          if (isCancelled?.call() == true || closeRequested) {
+            throw const QueryCancelled();
+          }
+          if (await _readRevision(d) == revision) {
+            if (_mapCache.length >= 8) _mapCache.clear();
+            _mapCache[cacheKey] = result;
+          }
+          return result;
+        } finally {
+          PerformanceTrace.record('map.total', timer, rows: cellCount);
         }
-        if (await _readRevision(d) == revision) {
-          if (_mapCache.length >= 8) _mapCache.clear();
-          _mapCache[cacheKey] = result;
-        }
-        return result;
       }, exclusive: false);
     } catch (_) {
       // 되돌려진 트랜잭션은 temp 표 내용도 되돌린다. 다음 조회가 다시 만들게 한다.
@@ -1239,7 +1242,6 @@ abstract final class _LocalDbStatistics {
   static const _unassignedPersonValues = {'', '미지정'};
 
   /// 한 카테고리의 기관별/담당자별 표.
-  @visibleForTesting
   static Map<String, dynamic> buildStatsCategory(
     List<Map<String, dynamic>> rows,
     List<Map<String, dynamic>> lawScopeCatRows,

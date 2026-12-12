@@ -679,7 +679,6 @@ abstract final class _LocalDbQueries {
   }
 
   /// 엑셀 내보내기가 시트에 쓰는 값을 만드는 데 필요한 열. 처리기관코드는 기관 표시명 해석에 쓴다.
-  @visibleForTesting
   static const exportReportColumns = <String>[
     'ID',
     '상태',

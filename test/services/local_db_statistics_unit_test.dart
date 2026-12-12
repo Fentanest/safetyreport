@@ -90,8 +90,8 @@ void main() {
   });
 
   group('computeReportMapStats bounds', () {
-    test('rejects bounds with the wrong length', () {
-      expect(
+    test('rejects bounds with the wrong length', () async {
+      await expectLater(
         LocalDbService.computeReportMapStats(bounds: [37.0, 127.0, 38.0]),
         throwsA(
           isA<ArgumentError>().having(
@@ -103,14 +103,14 @@ void main() {
       );
     });
 
-    test('rejects NaN and infinite bounds', () {
-      expect(
+    test('rejects NaN and infinite bounds', () async {
+      await expectLater(
         LocalDbService.computeReportMapStats(
           bounds: [double.nan, 127.0, 38.0, 128.0],
         ),
         throwsA(isA<ArgumentError>()),
       );
-      expect(
+      await expectLater(
         LocalDbService.computeReportMapStats(
           bounds: [37.0, 127.0, double.infinity, 128.0],
         ),
@@ -118,14 +118,14 @@ void main() {
       );
     });
 
-    test('rejects min >= max bounds', () {
-      expect(
+    test('rejects min >= max bounds', () async {
+      await expectLater(
         LocalDbService.computeReportMapStats(
           bounds: [38.0, 127.0, 37.0, 128.0],
         ),
         throwsA(isA<ArgumentError>()),
       );
-      expect(
+      await expectLater(
         LocalDbService.computeReportMapStats(
           bounds: [37.0, 128.0, 38.0, 128.0],
         ),
