@@ -26,8 +26,6 @@ class MainActivity : AppExitActivity() {
     private val NOTIF_CHANNEL_APP = "app_push_v2"
     private val PREFS_NAME = "FlutterSharedPreferences"
     private val PREF_APP_MODE = "flutter.appMode"
-    private val PREF_BASE_URL = "flutter.baseUrl"
-    private val PREF_API_KEY = "flutter.apiKey"
     private val PREF_STANDALONE_USERNAME = "flutter.standaloneUsername"
     private val PREF_STANDALONE_DEMO_MODE = "flutter.standaloneDemoMode"
     private val QUICK_ACTION_ID = "mode_primary_action"
@@ -329,14 +327,6 @@ class MainActivity : AppExitActivity() {
                 eventType = EVENT_QUICK_SYNC,
             )
         }
-        if (isConfiguredServer()) {
-            return buildShortcut(
-                id = QUICK_ACTION_ID,
-                shortLabel = "크롤링",
-                longLabel = "서버 크롤링 시작",
-                eventType = EVENT_QUICK_CRAWL,
-            )
-        }
         return null
     }
 
@@ -369,13 +359,6 @@ class MainActivity : AppExitActivity() {
         val username = flutterStringPref(PREF_STANDALONE_USERNAME)
         val isDemoMode = flutterBooleanPref(PREF_STANDALONE_DEMO_MODE)
         return appMode == "standalone" && username.isNotBlank() && !isDemoMode
-    }
-
-    private fun isConfiguredServer(): Boolean {
-        val appMode = flutterStringPref(PREF_APP_MODE)
-        val baseUrl = flutterStringPref(PREF_BASE_URL)
-        val apiKey = flutterStringPref(PREF_API_KEY)
-        return appMode != "standalone" && baseUrl.isNotBlank() && apiKey.isNotBlank()
     }
 
     private fun flutterStringPref(key: String): String {
@@ -602,7 +585,6 @@ class MainActivity : AppExitActivity() {
                         result.success(null)
                     }
 
-                    // ── WsService 제어 ─────────────────────────────────────
                     "processingInboxPut", "processingInboxRead", "processingInboxAck" -> {
                         Thread {
                             try {
@@ -623,43 +605,6 @@ class MainActivity : AppExitActivity() {
                                 runOnUiThread { result.error("PROCESSING_INBOX_FAILED", "처리 대기 자료를 확인하지 못했습니다.", null) }
                             }
                         }.start()
-                    }
-
-                    "startWsService" -> {
-                        try {
-                            val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-                            if (!ClientGateGuard.isOpen(prefs)) {
-                                result.success(false)
-                                return@setMethodCallHandler
-                            }
-                            val intent = Intent(this, WsService::class.java).apply {
-                                action = WsService.ACTION_START
-                            }
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                startForegroundService(intent)
-                            } else {
-                                startService(intent)
-                            }
-                            result.success(true)
-                        } catch (e: Exception) {
-                            result.error("WS_START_FAILED", e.message, null)
-                        }
-                    }
-                    "stopWsService" -> {
-                        try {
-                            stopService(Intent(this, WsService::class.java))
-                            result.success(true)
-                        } catch (e: Exception) {
-                            result.error("WS_STOP_FAILED", e.message, null)
-                        }
-                    }
-                    "isWsServiceRunning" -> {
-                        val am = getSystemService(ACTIVITY_SERVICE) as android.app.ActivityManager
-                        @Suppress("DEPRECATION")
-                        val running = am.getRunningServices(Int.MAX_VALUE).any {
-                            it.service.className == WsService::class.java.name
-                        }
-                        result.success(running)
                     }
 
                     "showNotification" -> {
@@ -764,46 +709,5 @@ class MainActivity : AppExitActivity() {
     override fun onResume() {
         super.onResume()
         updateAppShortcuts()
-        autoStartWsServiceIfConfigured()
-    }
-
-    private fun autoStartWsServiceIfConfigured() {
-        val prefs = getSharedPreferences("FlutterSharedPreferences", MODE_PRIVATE)
-        val appMode = prefs.getString("flutter.appMode", "server") ?: "server"
-        // 인증 확인이 만료만 됐으면(철회 아님) 서비스를 멈추지 않는다 — 서비스는 갱신을 기다렸다 다시 연결하고(메시지는
-        // 처리하지 않음), 화면의 게이트 확인(_resumeClientConnection)도 곧 새 결과를 쓴다. 멈추면 앱을 열 때마다 연결을 처음부터 다시 맺는다.
-        val gateUsable = ClientGateGuard.isOpen(prefs) || ClientGateGuard.canRenew(prefs)
-        if (appMode != "server" || !gateUsable) {
-            try {
-                val intent = Intent(this, WsService::class.java).apply {
-                    action = WsService.ACTION_STOP
-                }
-                startService(intent)
-            } catch (_: Exception) {}
-            return
-        }
-        
-        val baseUrl = prefs.getString("flutter.baseUrl", "") ?: ""
-        val apiKey  = prefs.getString("flutter.apiKey",  "") ?: ""
-        if (baseUrl.isEmpty() || apiKey.isEmpty()) {
-            try {
-                val intent = Intent(this, WsService::class.java).apply {
-                    action = WsService.ACTION_STOP
-                }
-                startService(intent)
-            } catch (_: Exception) {}
-            return
-        }
-
-        val intent = Intent(this, WsService::class.java).apply {
-            action = WsService.ACTION_START
-        }
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-        } catch (_: Exception) {}
     }
 }

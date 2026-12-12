@@ -101,17 +101,6 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
             }
         }
 
-        /**
-         * Client 인증 확인 갱신(WsService). [schedule] 의 KEEP 은 앞선 실패의 지수 대기(최대 5시간) 중인 작업에
-         * 묶여 그동안 WebSocket 이 '인증 확인 후 서버에 다시 연결합니다' 에서 멈춘다. [scheduleFresh] 와 같은 규칙으로 바로 예약한다.
-         * 호출 빈도는 WsService 가 제한한다.
-         */
-        fun scheduleGateRenewal(context: Context) {
-            context.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
-                .edit().putBoolean("renew_gate", true).commit()
-            scheduleFresh(context)
-        }
-
         private fun oneTime(): OneTimeWorkRequest.Builder {
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val request = OneTimeWorkRequest.Builder(NotificationWork::class.java)
@@ -121,9 +110,7 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
             return request
         }
 
-        fun schedule(context: Context, renewGate: Boolean = false) {
-            if (renewGate) context.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
-                .edit().putBoolean("renew_gate", true).commit()
+        fun schedule(context: Context) {
             val constraints = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build()
             val manager = WorkManager.getInstance(context)
             manager.enqueueUniqueWork(UNIQUE, ExistingWorkPolicy.KEEP, oneTime().build())
@@ -172,14 +159,12 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                 clearLegacyNotice(applicationContext)
                 baseStamp = ClientGateGuard.baseStamp(prefs)
                 stamp = ClientGateGuard.configStamp(prefs)
-                val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
-                val renew = prefix == PrefsInbox.ENQUEUE && ClientGateGuard.canRenew(prefs) &&
-                    applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE).getBoolean("renew_gate", false)
+                val prefix = PrefsInbox.QUEUE
                 val inbox = ProcessingInboxStore.get(applicationContext)
                 hadPending = inbox.hasPending(prefs, prefix) ||
                     (ClientGateGuard.ownerScope(prefs).isBlank() && inbox.hasAnyPending(prefix)) ||
-                    (prefix == PrefsInbox.QUEUE && inbox.unverifiedLegacyCount(prefs) > 0)
-                if (!renew && !hadPending) {
+                    inbox.unverifiedLegacyCount(prefs) > 0
+                if (!hadPending) {
                     finish(true); return@admit
                 }
                 main.postDelayed(timeout, 8 * 60_000L)
@@ -238,12 +223,12 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                                 return@setMethodCallHandler
                             }
                             if (call.method == "notificationWorkPendingCount") {
-                                val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
+                                val prefix = PrefsInbox.QUEUE
                                 result.success(if (ClientGateGuard.ownerScope(prefs).isBlank()) null else ProcessingInboxStore.get(applicationContext).pendingCount(prefs, prefix))
                                 return@setMethodCallHandler
                             }
                             if (call.method == "notificationWorkPending") {
-                                val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
+                                val prefix = PrefsInbox.QUEUE
                                 result.success(ProcessingInboxStore.get(applicationContext).hasPending(prefs, prefix)); return@setMethodCallHandler
                             }
                             if (call.method == "notificationWorkScope") {
@@ -272,10 +257,6 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
                                         "processingInboxAck" -> {
                                             val keys = (call.argument<List<String>>("keys") ?: emptyList()).map { "flutter.$it" }
                                             inbox.acknowledge(keys, call.argument<String>("owner") ?: error("missing owner"))
-                                            val count = keys.count { it.startsWith(PrefsInbox.ENQUEUE) }
-                                            if (count > 0) prefs.edit()
-                                                .putInt("flutter.auto_enqueue_count", prefs.getInt("flutter.auto_enqueue_count", 0) + count)
-                                                .putLong("flutter.auto_enqueue_last_at", System.currentTimeMillis()).commit()
                                             true
                                         }
                                         else -> null
@@ -354,8 +335,6 @@ class NotificationWork(context: Context, params: WorkerParameters) : ListenableW
             main.post {
                 // A retry is not a user action. Dart records explicit actions
                 // through UserActionNotifier; unfinished claims are never ACKed.
-                if (success) applicationContext.getSharedPreferences("NotificationWork", Context.MODE_PRIVATE)
-                    .edit().remove("renew_gate").commit()
                 if (admitted) { ownIdentity.set(null); active.set(false) }
                 completion?.set(if (success) Result.success() else Result.retry())
                 io.shutdown()

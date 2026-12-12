@@ -30,7 +30,7 @@ open class SafetyReportApplication : Application() {
                     val changedBinding = next != processingScope || nextStamp != processingStamp
                     processingScope = next
                     processingStamp = nextStamp
-                    val prefix = if (prefs.getString("flutter.appMode", "server") == "standalone") PrefsInbox.QUEUE else PrefsInbox.ENQUEUE
+                    val prefix = PrefsInbox.QUEUE
                     // A running worker's own successful renewal must not append another worker after every
                     // ordinary API failure, and a refresh that only moved the last success time must not cut a
                     // failed worker's backoff short. A new queue owner or a new execution binding (renewed login,
@@ -59,10 +59,6 @@ open class SafetyReportApplication : Application() {
             processingStamp = ClientGateGuard.configStamp(it)
         }
         runCatching { NotificationWork.schedule(this) }
-        @Suppress("DEPRECATION")
-        val info = packageManager.getPackageInfo(packageName, 0)
-        val code = if (android.os.Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
-        ServerContract.productVersion = "${info.versionName}+$code"
         getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .registerOnSharedPreferenceChangeListener(userActionListener)
     }
