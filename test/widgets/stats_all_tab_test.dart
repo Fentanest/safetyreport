@@ -9,6 +9,7 @@ import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/providers/report_provider.dart';
 import 'package:safetyreport/screens/statistics_screen.dart';
 import 'package:safetyreport/screens/filtered_list_screen.dart';
+import 'package:safetyreport/screens/sunwi_screen.dart';
 import 'package:safetyreport/services/server_contract.dart';
 import 'package:safetyreport/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -36,6 +37,8 @@ void main() {
   for (final hasAll in [true, false]) {
     testWidgets('전체 칩 기본 선택/구서버 폴백: all=$hasAll', (tester) async {
       resetSelfhostFixture();
+      SunwiSection.debugClearCache();
+      addTearDown(SunwiSection.debugClearCache);
       SharedPreferences.setMockInitialValues({});
       final provider = _Client();
       addTearDown(provider.dispose);
@@ -130,6 +133,12 @@ void main() {
           return http.Response(jsonEncode({'data': {
             'all': {'total': 10}, 'traffic': {'total': 4},
           }}), 200);
+        }
+        if (request.url.host == 'www.safetyreport.go.kr' &&
+            request.url.path ==
+                '/api/v1/portal/introduction/safeSingoStatistics') {
+          return http.Response(jsonEncode({'result': <dynamic>[]}), 200,
+              headers: {'content-type': 'application/json; charset=utf-8'});
         }
         return http.Response('{}', 404);
       }));
