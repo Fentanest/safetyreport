@@ -59,6 +59,9 @@ class RatingService {
   /// 429로 멈춰 아직 시도하지 못한 수동 별점 대상에 남기는 문구.
   static const rateLimitedNotAttemptedMessage = '요청이 많아 보내지 않았어요 (429)';
 
+  /// 앱이 백그라운드에서 계속 실행되지 못해 제출을 멈췄을 때 남기는 문구.
+  static const backgroundStoppedMessage = '앱이 백그라운드에서 계속 실행되지 못해 별점을 멈췄어요.';
+
   /// 안전신문고에서 이 신고·휴대폰 조합을 찾지 못한 확정 실패 문구.
   static const notFoundMessage = '안전신문고에서 신고를 찾지 못했거나 휴대폰 번호가 맞지 않아요.';
 
@@ -220,7 +223,21 @@ class RatingService {
     SyncEngine.beginOperation();
     await SyncEngine.acquireFgs('별점 주는 중...');
     try {
-      if (SyncEngine.stopRequested) return results;
+      if (shouldStop?.call() ?? false) return results;
+      if (SyncEngine.stopRequested) {
+        if (stopOnFailure) {
+          if (reports.isNotEmpty) {
+            results.add(_failureItem(reports.first, backgroundStoppedMessage));
+          }
+        } else {
+          results.addAll(
+            reports.map(
+              (report) => _failureItem(report, backgroundStoppedMessage),
+            ),
+          );
+        }
+        return results;
+      }
       if (lookup == null) {
         try {
           await StandaloneApiService.warmUpSatisfaction();
@@ -244,7 +261,17 @@ class RatingService {
       }
       for (var index = 0; index < reports.length; index++) {
         final report = reports[index];
-        if ((shouldStop?.call() ?? false) || SyncEngine.stopRequested) break;
+        if (shouldStop?.call() ?? false) break;
+        if (SyncEngine.stopRequested) {
+          if (stopOnFailure) {
+            results.add(_failureItem(report, backgroundStoppedMessage));
+          } else {
+            for (final remaining in reports.skip(index)) {
+              results.add(_failureItem(remaining, backgroundStoppedMessage));
+            }
+          }
+          break;
+        }
         final reportNumber = report.reportNumber;
         var posted = false;
         var rateLimited = false;

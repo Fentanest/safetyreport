@@ -357,8 +357,6 @@ class SyncEngine {
           .timeout(const Duration(seconds: 6));
       if (_fgsOwner != owner) return;
       if (started != true) {
-        // No service was started, so releaseFgs must not stop this owner.
-        _fgsOwner = null;
         fgsActive.value = false;
         if (Platform.isAndroid) {
           _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');
@@ -369,7 +367,6 @@ class SyncEngine {
       fgsActive.value = true;
     } catch (_) {
       if (_fgsOwner != owner) return;
-      _fgsOwner = null;
       fgsActive.value = false;
       if (Platform.isAndroid) {
         _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');

@@ -1122,7 +1122,7 @@
     "test": "EXIF retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#8370c0c374a8",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#6aaf46de5ac4",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1130,7 +1130,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#e4e3f79b71da",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#d2b55faf5504",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1138,7 +1138,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#e4e3f79b71da",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#d2b55faf5504",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1146,7 +1146,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#7042d8442f77",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#e080ad51609c",
     "disposition": "reviewed_owner",
     "reason": "별점 루프의 429·일반 오류를 재시도 없이 실패 항목으로 바꾸되 iOS 실행 중단은 rethrow한다. 429는 남은 신고를 시도하지 않는다.",
     "owner": "RatingService._submitStandalone",

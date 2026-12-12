@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/community_store.dart';
+import 'package:safetyreport/models/rating_batch_result.dart';
 import 'package:safetyreport/models/report.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
 import 'package:safetyreport/services/auto_rating_service.dart';
@@ -150,7 +151,7 @@ void main() {
   );
 
   for (final failure in ['throws', 'returns false']) {
-    test('FGS 시작이 실패하면($failure) 정지 요청을 보내지 않는다', () async {
+    test('FGS 시작이 실패하면($failure) 시작한 owner 로 정지 요청을 한 번 보낸다', () async {
       handler = (call) async {
         if (call.method != 'startSyncFgs') return true;
         if (failure == 'throws') {
@@ -160,13 +161,18 @@ void main() {
       };
 
       await SyncEngine.acquireFgs('fixture');
+      final startedOwner =
+          (calls.lastWhere((call) => call.method == 'startSyncFgs').arguments
+                  as Map)['owner']
+              as String;
 
       expect(SyncEngine.fgsActive.value, isFalse);
       await SyncEngine.releaseFgs();
-      expect(
-        calls.where((call) => call.method == 'stopSyncFgs'),
-        isEmpty,
-      );
+      final stops = calls
+          .where((call) => call.method == 'stopSyncFgs')
+          .toList();
+      expect(stops, hasLength(1));
+      expect((stops.single.arguments as Map)['owner'], startedOwner);
       expect(SyncEngine.fgsActive.value, isFalse);
     });
   }
@@ -197,7 +203,8 @@ void main() {
     expect(calls.where((call) => call.method == 'startSyncFgs'), hasLength(1));
   });
 
-  test('중첩 FGS 가 네이티브에서 끝나면 별점 요청을 보내지 않는다', () async {
+  test('중첩 FGS 가 네이티브에서 끝나면 수동 별점은 이유 있는 실패로 돌려준다', () async {
+    final reports = [_report('SPP-STOPPED-1'), _report('SPP-STOPPED-2')];
     await SyncEngine.acquireFgs('drain');
     SyncEngine.onNativeFgsStopped(lastOwner());
     expect(SyncEngine.stopRequested, isTrue);
@@ -205,7 +212,7 @@ void main() {
     var lookups = 0;
     var posts = 0;
     final results = await RatingService.submitStandaloneForTest(
-      [_report('SPP-STOPPED')],
+      reports,
       5,
       '',
       lookup: (spp) async {
@@ -215,6 +222,69 @@ void main() {
       post: (spp, score, cause) async {
         posts++;
       },
+    );
+
+    expect(lookups, 0);
+    expect(posts, 0);
+    expect(
+      results.map((item) => item.reportNumber),
+      reports.map((report) => report.reportNumber),
+    );
+    expect(
+      results.map((item) => item.status),
+      everyElement(RatingBatchItemStatus.failure),
+    );
+    expect(
+      results.map((item) => item.message),
+      everyElement(RatingService.backgroundStoppedMessage),
+    );
+  });
+
+  test('중첩 FGS 가 네이티브에서 끝나면 자동 별점은 첫 미시도 신고만 실패로 돌려준다', () async {
+    await SyncEngine.acquireFgs('drain');
+    SyncEngine.onNativeFgsStopped(lastOwner());
+    expect(SyncEngine.stopRequested, isTrue);
+
+    var lookups = 0;
+    var posts = 0;
+    final results = await RatingService.submitStandaloneForTest(
+      [_report('SPP-AUTO-1'), _report('SPP-AUTO-2')],
+      5,
+      '',
+      lookup: (spp) async {
+        lookups++;
+        return (score: null, cause: '', confirmed: true, exists: true);
+      },
+      post: (spp, score, cause) async {
+        posts++;
+      },
+      stopOnFailure: true,
+    );
+
+    expect(lookups, 0);
+    expect(posts, 0);
+    expect(results, hasLength(1));
+    expect(results.single.reportNumber, 'SPP-AUTO-1');
+    expect(results.single.status, RatingBatchItemStatus.failure);
+    expect(results.single.message, RatingService.backgroundStoppedMessage);
+  });
+
+  test('호출자가 멈추면 실패 항목 없이 빈 목록으로 끝난다', () async {
+    var lookups = 0;
+    var posts = 0;
+    final results = await RatingService.submitStandaloneForTest(
+      [_report('SPP-CANCELLED')],
+      5,
+      '',
+      lookup: (spp) async {
+        lookups++;
+        return (score: null, cause: '', confirmed: true, exists: true);
+      },
+      post: (spp, score, cause) async {
+        posts++;
+      },
+      stopOnFailure: true,
+      shouldStop: () => true,
     );
 
     expect(results, isEmpty);
