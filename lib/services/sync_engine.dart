@@ -1061,27 +1061,14 @@ class SyncEngine {
     }
 
     if (totalCount == 0) {
-      if (fullSync &&
-          !isRebuild &&
-          !preserveDataset &&
-          (await LocalCaptureDraft.beforeFetch(
-            sharing: collectionSharing,
-            store: community.store,
-            projectNamespace: community.projectNamespace,
-          )).hasKnownGrant &&
-          await community.store!.meta('offline_capture') == null) {
-        // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
-        // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        if (await _rotateFullResyncDataset(community.store!)) {
-          _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
-        } else {
-          // 사본을 새로 만들지 못했다: 이번 실행은 개인만 저장하고 공유 재시도 의도를 남긴다.
-          collectionSharing = const PersonalOnlyCapture(
-            PersonalOnlyReason.datasetRotationFailed,
-          );
-          _log('공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.');
-        }
-      }
+      collectionSharing = await _maybeRotateFullResyncDataset(
+        fullSync: fullSync,
+        isRebuild: isRebuild,
+        preserveDataset: preserveDataset,
+        collectionSharing: collectionSharing,
+        store: community.store!,
+        projectNamespace: community.projectNamespace,
+      );
 
       _log('신고 내역이 없어요.$yearLabel');
       if (isRebuild) {
@@ -1114,7 +1101,6 @@ class SyncEngine {
     );
     try {
       _log(fullSync ? '전체 동기화 (내가 고친 내용은 그대로 둬요)' : '새 신고와 변경된 신고를 확인해요.');
-      var listPageErrors = 0;
       // 재캡처 의도는 목록을 읽기 전에 한 번 읽어, 아직 목록에서 만나지 못한 의도가 있으면
       // 멈추지 않는 데 쓴다. 상세 선택도 같은 스냅숏을 쓴다.
       final retrySnapshot = await CaptureRetryStore.readRetrySnapshot(
@@ -1124,7 +1110,6 @@ class SyncEngine {
       final remainingRetryIds = listYears == null
           ? Set<String>.of(retryIds)
           : await _retryIdsForListYears(retryIds, listYears);
-      final foundTargets = <String>{};
       // 기본(체크 안 함)은 처리 중인 신고가 더 없으면 여기서 멈춘다. 전체 재동기화·다시 불러오기·
       // 사용자가 「끝난 신고까지 모두 확인」을 고른 경우는 지금처럼 끝까지 읽는다.
       // 개인 목록은 「끝까지 읽음」 표시가 있을 때만 멈추고, 연도 한정(알림) 읽기는
@@ -1139,96 +1124,27 @@ class SyncEngine {
       final openDates = stopAtFinished
           ? await _oldestInProgressReportDate()
           : (hasUnreadableDate: false, oldest: null);
-      var reachedFinishedPages = false;
-      int start = 1;
-      // 공식 목록의 한 번 최대치(50건)와 같게 받는다 — 로그의 'N~M건 조회 중' 이 실제 요청 단위다.
-      const pageSize = StandaloneApiService.officialListPageLimit;
 
-      while (start <= totalCount) {
-        if (!await proceed()) break;
-        if (workerDeadline != null && DateTime.now().isAfter(workerDeadline)) {
-          _stopRequested = true;
-        }
-        if (_stopping) break;
-        if (_stopping) {
-          listPageErrors++; // 목록을 다 받지 못함 → 정리·동기화 시각 기록 안 함
-          _log('멈춤 요청을 받아 목록 불러오기를 멈췄어요.');
-          break;
-        }
-        final end = (start + pageSize - 1).clamp(1, totalCount);
-        _log('목록 $start~$end건을 불러오는 중...');
-        List<Map<String, dynamic>>? fetchedPage;
-        try {
-          final data = await StandaloneApiService.fetchReportList(
-            startRow: start,
-            endRow: end,
-            years: listYears,
-          );
-          await SyncOperationAdmission.checkOwnership();
-          final list = inventory.addPage(data, start, end);
-          if (_stopping) break;
-          try {
-            await stage.addPage(list);
-            if (isRebuild) {
-              await _touchRebuildProgress(rebuildRunId);
-            }
-          } catch (_) {
-            inventory.invalidReasons.add('목록 staging ID 또는 저장 검증 실패');
-            rethrow;
-          }
-          fetchedPage = list;
-        } on TokenExpiredException {
-          rethrow;
-        } on AuthTemporarilyUnavailableException {
-          rethrow;
-        } catch (e) {
-          if (stopsOfficialIosRun(e)) rethrow;
-          if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
-          listPageErrors++;
-          _log(
-            '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
-          );
-          final status = errorHttpStatus(e);
-          if (status != null) errorStatuses.add(status);
-          final kind = classifySyncFailure(e);
-          if (kind != null) failureKinds.add(kind);
-        }
-        if (fetchedPage != null) {
-          for (final item in fetchedPage) {
-            final id = item['C_NO']?.toString() ?? '';
-            if (id.isNotEmpty) remainingRetryIds.remove(id);
-            final number = (item['STTEMNT_NO'] ?? '').toString().trim();
-            if (number.isNotEmpty && listTargetsNormalized.contains(number)) {
-              foundTargets.add(number);
-            }
-          }
-        }
-        final targetsPending =
-            listTargetsNormalized.isNotEmpty &&
-            foundTargets.length < listTargetsNormalized.length;
-        if (fetchedPage != null &&
-            stopAtFinished &&
-            !targetsPending &&
-            remainingRetryIds.isEmpty &&
-            await _shouldStopAfterFinishedPage(
-              store: community.store!,
-              items: fetchedPage,
-              captureRetryIds: retryIds,
-              hasUnreadableInProgressDate: openDates.hasUnreadableDate,
-              oldestInProgressDate: openDates.oldest,
-            )) {
-          inventory.markStoppedAtFinished();
-          reachedFinishedPages = true;
-        }
-        start += pageSize;
-        if (reachedFinishedPages) {
-          _log(
-            '처리 중인 신고를 모두 확인해서 여기서 멈췄어요. '
-            '끝난 신고까지 보려면 ‘끝난 신고까지 모두 확인’을 켜 주세요.',
-          );
-          break;
-        }
-      }
+      final listResult = await _fetchStagedListPages(
+        stage: stage,
+        inventory: inventory,
+        store: community.store!,
+        totalCount: totalCount,
+        isRebuild: isRebuild,
+        rebuildRunId: rebuildRunId,
+        listYears: listYears,
+        listTargetsNormalized: listTargetsNormalized,
+        retryIds: retryIds,
+        remainingRetryIds: remainingRetryIds,
+        stopAtFinished: stopAtFinished,
+        openDates: openDates,
+        workerDeadline: workerDeadline,
+        proceed: proceed,
+        errorStatuses: errorStatuses,
+        failureKinds: failureKinds,
+      );
+      final listPageErrors = listResult.listPageErrors;
+      final reachedFinishedPages = listResult.reachedFinishedPages;
 
       if (_stopping) {
         return SyncRunResult(
@@ -1243,107 +1159,27 @@ class SyncEngine {
       if (listPageErrors > 0 || !inventory.listComplete) {
         throw const FormatException('목록을 끝까지 확인하지 못해 상세 저장을 시작하지 않았어요.');
       }
-      if (fullSync &&
-          !isRebuild &&
-          !preserveDataset &&
-          (await LocalCaptureDraft.beforeFetch(
-            sharing: collectionSharing,
-            store: community.store,
-            projectNamespace: community.projectNamespace,
-          )).hasKnownGrant &&
-          await community.store!.meta('offline_capture') == null) {
-        // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
-        // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
-        if (await _rotateFullResyncDataset(community.store!)) {
-          _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
-        } else {
-          // 사본을 새로 만들지 못했다: 이번 실행은 개인만 저장하고 공유 재시도 의도를 남긴다.
-          collectionSharing = const PersonalOnlyCapture(
-            PersonalOnlyReason.datasetRotationFailed,
-          );
-          _log('공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.');
-        }
-      }
+      collectionSharing = await _maybeRotateFullResyncDataset(
+        fullSync: fullSync,
+        isRebuild: isRebuild,
+        preserveDataset: preserveDataset,
+        collectionSharing: collectionSharing,
+        store: community.store!,
+        projectNamespace: community.projectNamespace,
+      );
 
-      final changedIds = <String>[];
-      final selectedIds = <String>[];
-      final savedDetailIds = <String>{};
-      await for (final page in stage.pages()) {
-        if (_stopping || !await proceed()) break;
-        await SyncOperationAdmission.checkOwnership();
-        final items = page.map((r) => r.item).toList();
-        final ids = items.map((i) => i['C_NO'].toString()).toSet();
-        if (isRebuild) {
-          await registerRebuildItems(rebuildRunId, ids);
-        }
-        final rebuildItems = isRebuild
-            ? await PersonalRebuildState.readItems(
-                await LocalDbService.db,
-                rebuildRunId,
-                ids,
-              )
-            : <String, Map<String, Object?>>{};
-        final states = {
-          for (final e in rebuildItems.entries)
-            e.key: {
-              'state': e.value['state']?.toString() ?? 'pending',
-              'last_list_label': e.value['last_list_label']?.toString() ?? '',
-            },
-        };
-        final detailLabels = !fullSync && !isRebuild
-            ? await _detailStatusLabels(community.store!, ids: ids)
-            : <String, String>{};
-        final permanentFails = !fullSync && !isRebuild
-            ? await _permanentFailLabels(ids: ids)
-            : <String, String>{};
-        final catchupDone = catchupKey == null
-            ? <String>{}
-            : {
-                for (final row in await community.store!.db.rawQuery(
-                  "SELECT key FROM meta WHERE key IN (${List.filled(ids.length, '?').join(',')}) AND CASE WHEN json_valid(value) THEN COALESCE(json_extract(value,'\$.raw_ready'),1) ELSE 1 END<>0",
-                  [for (final id in ids) '$catchupKey:collected:$id'],
-                ))
-                  (row['key'] as String).substring(
-                    '$catchupKey:collected:'.length,
-                  ),
-              };
-        final selected = isRebuild
-            ? filterRebuildTodo(items, states).map((i) => i['C_NO'].toString())
-            : page
-                  .where((r) {
-                    if (catchupDone.contains(r.item['C_NO'].toString())) {
-                      return false;
-                    }
-                    if (fullSync || r.previous == null) return true;
-                    final id = r.item['C_NO'].toString();
-                    return shouldRefetchListItem(
-                      inPersonalDetail: true,
-                      listLabel: _listLabel(r.item),
-                      detailStatusLabel: detailLabels[id],
-                      closed: r.previous!['종결여부'],
-                      supplementOpen: r.previous!['보완_미응답'],
-                      hasPersonalDetailRaw: r.previous!['_detail_raw'] == 'Y',
-                      personalStatusLabel: r.previous!['상태'],
-                      rebuildFailedPermanent: permanentFails.containsKey(id),
-                      failedListLabel: permanentFails[id],
-                      inCaptureRetry: retryIds.contains(id),
-                    );
-                  })
-                  .map((r) => r.item['C_NO'].toString());
-        await stage.select(selected);
-        selectedIds.addAll(selected);
-        // Eligibility used the original personal snapshot, before title updates.
-        final changed = await SyncOperationAdmission.protectWrite(
-          () => LocalDbService.updateTitlesFromListChanged(items),
-        );
-        changedIds.addAll(changed);
-        // A changed report that this run will not fetch needs its supplement
-        // recaptured later. Avoid reading the whole stored body here.
-        final selectedSet = selected.toSet();
-        for (final id in changed) {
-          if (!selectedSet.contains(id)) await _queueSupplementUpdated(id);
-        }
-      }
+      final selection = await _selectStagedDetails(
+        stage: stage,
+        store: community.store!,
+        fullSync: fullSync,
+        isRebuild: isRebuild,
+        rebuildRunId: rebuildRunId,
+        catchupKey: catchupKey,
+        retryIds: retryIds,
+        proceed: proceed,
+      );
+      final changedIds = selection.changedIds;
+      final selectedIds = selection.selectedIds;
       if (isRebuild && !_stopping) {
         await markRebuildListComplete(rebuildRunId);
       }
@@ -1362,12 +1198,6 @@ class SyncEngine {
         await _clearFullListCompleted();
       }
 
-      int done = 0;
-      int errors = 0;
-      var consecutivePortalForbidden = 0;
-      var consecutiveRebuildDetailFailures = 0;
-      var rebuildDetailRetriesPaused = false;
-      final cStore = community.store;
       // 이번 실행에서 캡처한 공유 이벤트 — 10건 단위 '전송' 진행 표시용.
       Future<void> reportProgress() async {
         try {
@@ -1380,389 +1210,776 @@ class SyncEngine {
         }
       }
 
-      // 포털로 보강한 사유별 건수(앱용 조회로 못 받은 이유를 사용자와 개발자가 알 수 있게, 2026-10-25 사용자 지시).
-      final portalReasons = <String, int>{};
-      await for (final page in stage.pages(todoOnly: true)) {
-        for (final staged in page) {
-          final item = staged.item;
-          if (workerDeadline != null &&
-              DateTime.now().isAfter(workerDeadline)) {
-            _stopRequested = true;
-          }
-          if (_stopping) {
-            _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
-            break;
-          }
-          final cNo = item['C_NO']?.toString() ?? '';
-          if (cNo.isEmpty) continue;
-
-          _emit(
-            SyncEvent(
-              type: SyncEventType.progress,
-              message: '상세 내용을 받는 중... ($cNo)',
-              current: done,
-              total: todoCount,
-            ),
-          );
-
-          try {
-            await SyncOperationAdmission.checkOwnership();
-            if (!await proceed()) break;
-            final localDraft = await LocalCaptureDraft.beforeFetch(
-              sharing: collectionSharing,
-              store: community.store,
-              projectNamespace: community.projectNamespace,
-            );
-            final fetched = await StandaloneApiService.fetchReportDetail(cNo);
-            final portalReason = StandaloneApiService.lastPortalReason;
-            if (portalReason != null) {
-              portalReasons[portalReason] =
-                  (portalReasons[portalReason] ?? 0) + 1;
-              _log(
-                '[포털 보강] $cNo: ${StandaloneApiService.portalReasonLabel(portalReason)}',
-              );
-            }
-            await SyncOperationAdmission.checkOwnership();
-            final saved = await captureAndSaveDetail(
-              cNo: cNo,
-              item: item,
-              detail: fetched.result,
-              envelope: fetched.envelope,
-              // 증분·전체 루프는 'crawl', rebuild 루프는 'rebuild' 로 원본 출처를 남긴다(명세 1-2 source·서버와 같음).
-              rawSource: isRebuild ? 'rebuild' : 'crawl',
-              trigger: trigger,
-              rebuildRunId: rebuildRunId,
-              tracker: captureTracker,
-              communityStore: community.store,
-              retryFile: community.retryFile,
-              projectNamespace: community.projectNamespace,
-              localDraft: localDraft,
-              isCancelled: () => _stopping,
-            );
-            if (isRebuild && cStore != null) {
-              await _markRebuildItem(rebuildRunId, cNo, 'fetched', null);
-            }
-            if (!fullSync && !isRebuild) {
-              _trackChange(staged.previous, saved.report, saved.saved);
-            }
-            done++;
-            savedDetailIds.add(cNo);
-            if (collectionSaved != null) {
-              await collectionSaved(cNo, saved);
-            } else if (catchupKey != null) {
-              await community.store!.setMeta(
-                '$catchupKey:collected:$cNo',
-                isoUtc(DateTime.now()),
-              );
-            }
-            final eventId = saved.capture?.eventId;
-            if (eventId != null) await stage.recordEvent(eventId);
-            consecutivePortalForbidden = 0;
-            consecutiveRebuildDetailFailures = 0;
-
-            if (done % 10 == 0) {
-              _log('$done/$todoCount건 받았어요.');
-              await reportProgress();
-            }
-          } on TokenExpiredException {
-            // API 계층이 이미 자동 재로그인을 해 봤고 실패했다(비밀번호 거부·로그인 정보 없음) — 동기화를 멈추고 안내.
-            rethrow;
-          } on AuthTemporarilyUnavailableException {
-            // 중지 요청·백그라운드 마감이면 공식 요청 관문이 요청 제한 예외로 끊는다 — 오류가 아니라 중지다(2026-10-25 검토).
-            if (StandaloneApiService.abortWait?.call() == true) {
-              _stopRequested = true;
-              _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
-              break;
-            }
-            // 네트워크·점검 — 남은 건도 같은 이유로 실패하므로 멈춘다. '토큰 만료'로 안내하지 않는다.
-            rethrow;
-          } on CaptureStoreUnavailable catch (e) {
-            // 한 실행에서 연속 3회 capture 실패 → 공식 사이트 반복 호출 방지, 수집 중단.
-            _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
-            rethrow;
-          } catch (e) {
-            if (stopsOfficialIosRun(e)) rethrow;
-            if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
-            if (_stopping) {
-              rethrow; // Cancellation is not a failed detail attempt.
-            }
-            if (e is OfficialApiException && e.requiresImmediateLogin) {
-              // 저장·진행 표시와 마무리는 기존 토큰 만료 중단 경로를 그대로 따른다.
-              throw TokenExpiredException(
-                '로그인 상태를 확인하지 못했어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
-                e.httpStatus,
-              );
-            }
-            consecutivePortalForbidden =
-                e is OfficialApiException && e.httpStatus == 403
-                ? consecutivePortalForbidden + 1
-                : 0;
-            errors++;
-            // 앱이 이 신고의 응답을 읽지 못한 실패(앱용 응답 계약 불일치, 응답 해석 단계의
-            // 형식·형 변환 오류)는 다시 받아도 같으므로 '잠시 뒤 다시 시도' 대신 제보를 안내한다.
-            // 예외 종류로만 가른다. 실패 처리(건수·저장 안 함·다음 선정)는 같다.
-            final unreadable =
-                e is NativeCompatibilityException ||
-                e is OfficialResponseUnreadable;
-            _log(
-              '[오류] $cNo: ${unreadable ? unreadableDetailMessage : userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
-            );
-            final status = errorHttpStatus(e);
-            if (status != null) errorStatuses.add(status);
-            final kind = classifySyncFailure(e);
-            if (kind != null) failureKinds.add(kind);
-            if (isRebuild && cStore != null) {
-              final failure = await _markRebuildItemFailed(
-                rebuildRunId,
-                cNo,
-                _listLabel(item),
-                e,
-                previousConsecutiveFailures: consecutiveRebuildDetailFailures,
-                loginRequired: consecutivePortalForbidden >= 3,
-              );
-              consecutiveRebuildDetailFailures = failure.consecutiveFailures;
-              rebuildDetailRetriesPaused = failure.pause;
-            }
-            // 세 번째 403도 rebuild 항목 실패를 기록한 뒤 로그인 중단으로 넘긴다.
-            if (consecutivePortalForbidden >= 3 && !_stopping) {
-              throw const TokenExpiredException(
-                '신고 조회가 연달아 거부됐어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
-                403,
-              );
-            }
-            if (rebuildDetailRetriesPaused) {
-              RuntimeDiagnostics.emit(
-                RuntimeDiagEvent.rebuildDetail,
-                RuntimeDiagStage.result,
-                code: rebuildDetailRetryLimitReason,
-              );
-              break;
-            }
-          }
-
-          // 요청 간격은 StandaloneApiService 의 공식 요청 관문이 지킨다(429 실측 기반 자동 조절).
-        }
-        if (_stopping || rebuildDetailRetriesPaused) break;
-      }
-
-      if (portalReasons.isNotEmpty) {
-        final total = portalReasons.values.fold<int>(0, (a, b) => a + b);
-        _log(
-          '[포털 보강] 이번 동기화 $total건 — ${portalReasons.entries.map((e) => '${StandaloneApiService.portalReasonLabel(e.key)} ${e.value}건').join(', ')}',
-        );
-      }
-
-      // Selected reports whose detail save was interrupted or failed still owe
-      // the changed supplement. Queue the intent now instead of leaving the
-      // catch-up selection to guess.
-      if (changedIds.isNotEmpty) {
-        final selectedSet = selectedIds.toSet();
-        for (final id in changedIds) {
-          if (selectedSet.contains(id) && !savedDetailIds.contains(id)) {
-            await _queueSupplementUpdated(id);
-          }
-        }
-      }
-
-      if (!_stopping && !rebuildDetailRetriesPaused) {
-        // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음).
-        // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다(이번 실행이 개인만 돌아도
-        // 사진 갱신의 공유 여부는 서비스 판정이 정한다).
-        final photo = await backfillMissingPhotos();
-        MaintenanceService.backfillLogLines(photo).forEach(_log);
-      }
-
-      // 사이트 목록에서 사라진 신고 정리는 중복군 재계산보다 먼저(지운 신고를 가리키는 중복 멤버가 남지 않게).
-      // 정리 조건은 전체 재동기화이고 목록을 빠짐없이 받았을 때만.
-      // rebuild 모드에서는 목록 부재 행을 삭제하지 않는다(orphan 수만 결과에).
-      var orphans = 0;
-      if (isRebuild) {
-        orphans = await stage.orphanCount;
-        if (orphans > 0) _log('목록에 없는 기존 신고 $orphans건은 지우지 않고 그대로 두었어요.');
-      } else if (fullSync) {
-        // Offset pages have no stable snapshot authority, even with matching totals.
-        // Keep absent reports, raw and user overrides until that contract exists.
-        _log('목록에 없는 기존 신고는 지우지 않고 그대로 둬요.');
-      }
-
-      final duplicateRefresh =
-          await DuplicateProjectionService.refreshDuplicateGroups(
-            await LocalDbService.db,
-            trackChanges: !fullSync,
-          );
-      if (!fullSync) {
-        final duplicateChanges =
-            (duplicateRefresh['changes'] as List? ?? const [])
-                .whereType<Map<String, dynamic>>()
-                .toList();
-        if (duplicateChanges.isNotEmpty) {
-          _lastChanges = [..._lastChanges, ...duplicateChanges];
-        }
-      }
-
-      // 목록을 끝까지(또는 멈춤 기준 페이지까지) 읽고 받을 것을 모두 받았을 때만
-      // 「끝까지 읽음」 표시를 남긴다. 하나라도 못 받았으면 지워 다음 실행이 끝까지 읽는다.
-      final noMissed =
-          !_stopping &&
-          !rebuildDetailRetriesPaused &&
-          !collectionStopped &&
-          errors == 0 &&
-          done == todoCount;
-      final fullTraversal =
-          !reachedFinishedPages && inventory.listComplete && listPageErrors == 0;
-      if (listYears == null &&
-          fullTraversal &&
-          !_stopping &&
-          remainingRetryIds.isNotEmpty) {
-        final missingRetryIds = remainingRetryIds.toList();
-        for (final id in missingRetryIds) {
-          final observed = retrySnapshot[id];
-          if (observed != null && observed.isNotEmpty) {
-            await CaptureRetryStore.resolveAbsentFromList(
-              community.retryFile,
-              id,
-              observed: observed,
-            );
-            RuntimeDiagnostics.emit(
-              RuntimeDiagEvent.channel,
-              RuntimeDiagStage.result,
-              phase: 'capture_retry_resolution',
-              code: 'absent_from_official_list',
-            );
-          }
-        }
-      }
-      if (touchesFullListState) {
-        if (noMissed && (fullTraversal || reachedFinishedPages)) {
-          await _markFullListCompleted();
-        }
-      } else if (!isRebuild) {
-        if (fullListWasComplete &&
-            noMissed &&
-            listPageErrors == 0 &&
-            (inventory.listComplete || reachedFinishedPages)) {
-          await _markFullListCompleted();
-        } else {
-          // 연도 한정(알림) 읽기가 받지 못한 것을 남겼으면 다음 기본 동기화가 끝까지 읽는다.
-          await _clearFullListCompleted();
-        }
-      }
-
-      // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다.
-      // 갈래는 실제 이유로 나눈다: 목록 실패일 때만 목록 실패 글을 쓴다.
-      if (_stopping) {
-        _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
-      } else if (rebuildDetailRetriesPaused) {
-        _log(rebuildDetailRetryLimitNotice);
-      } else if (listYears != null) {
-        // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
-      } else if (listPageErrors > 0 || !inventory.listComplete) {
-        _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
-      } else if (errors == 0) {
-        await _saveSyncTime();
-      } else if (isRebuild) {
-        // 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
-        // 다시 불러오기를 이어서 진행하면 pending·failed_retryable만 다시 받는다
-        // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks로 시작하지 않는다.
-        _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.');
-      } else {
-        // 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
-        // 다음 동기화가 다시 받는다 — 받을 대상은 이 시각이 아니라 저장된 행(previous)·
-        // detail_status 와 목록을 비교해 고르고(위 상세 선택, shouldRefetchListItem), 실패는
-        // 그 입력을 바꾸지 않는다. 시각은 화면 표시만 읽는다(sync_status_card·crawl_screen).
-        await _saveSyncTime();
-        _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.');
-      }
-
-      if (_lastChanges.isNotEmpty && !isRebuild) {
-        // 신고 변경은 서버와 같은 순서로, 중복군 변경은 그 뒤에
-        final reportChanges = _lastChanges
-            .where((c) => c['notification_kind'] == 'report')
-            .toList();
-        final others = _lastChanges
-            .where((c) => c['notification_kind'] != 'report')
-            .toList();
-        _sortReportChanges(reportChanges);
-        _lastChanges = [...reportChanges, ...others];
-        await emitChanges(_lastChanges);
-      }
-
-      if ((await LocalCaptureDraft.beforeFetch(
-        sharing: collectionSharing,
-        store: community.store,
+      final details = await _fetchAndSaveDetails(
+        stage: stage,
+        communityStore: community.store,
+        retryFile: community.retryFile,
         projectNamespace: community.projectNamespace,
-      )).hasKnownGrant) {
-        await finishCollectionUpload(isRebuild: isRebuild);
-      }
-      await reportProgress();
-      // 자동 별점은 사용자가 직접 누른 동기화가 오류 없이 끝까지 읽었을 때만 실행한다.
-      // 백그라운드·다시 불러오기·중단·미완료 실행에서는 절대 제출하지 않는다.
-      if (runAutoRating &&
-          !backgroundWorker &&
-          !isRebuild &&
-          !_stopping &&
-          !rebuildDetailRetriesPaused &&
-          errors == 0 &&
-          listPageErrors == 0 &&
-          inventory.listComplete) {
-        try {
-          await AutoRatingService.runAfterSync(
-            isStandaloneDemo: isStandaloneDemo,
-            onLog: _log,
-            shouldStop: () => _stopping,
-          );
-        } catch (error) {
-          // 공식 연결 실패는 실행 중단 신호다. 자동 별점 로그로 덮지 않는다.
-          if (stopsOfficialIosRun(error)) rethrow;
-          _log(
-            '자동 별점을 실행하지 못했어요: '
-            '${officialFailureMessage(error, fallback: '알 수 없는 오류예요')}',
-          );
-        }
-      }
-      // 자동 별점 도중 사용자가 멈췄을 수 있으므로 완료 문구는 그 뒤에 만든다.
-      final msg = httpStatusMessage(
-        '${_stopping || rebuildDetailRetriesPaused ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
-        null,
-        statuses: errorStatuses,
-      );
-      _log(msg);
-      _emit(
-        SyncEvent(
-          type: SyncEventType.done,
-          message: msg,
-          current: done,
-          total: todoCount,
-        ),
-      );
-      return SyncRunResult(
-        done: done,
-        errors: errors,
-        orphans: orphans,
+        collectionSharing: collectionSharing,
+        captureTracker: captureTracker,
+        todoCount: todoCount,
+        fullSync: fullSync,
+        isRebuild: isRebuild,
+        trigger: trigger,
         rebuildRunId: rebuildRunId,
-        started: true,
-        listComplete: inventory.listComplete && listPageErrors == 0,
-        cancelled: _stopping || collectionStopped,
-        failed:
-            _stopping ||
-            collectionStopped ||
-            errors > 0 ||
-            !inventory.listComplete ||
-            listPageErrors > 0,
-        httpStatuses: Set.unmodifiable(errorStatuses),
-        failureKind: _failureKindOf(failureKinds),
-        errorMessage: _stopping
-            ? 'sync_cancelled'
-            : rebuildDetailRetriesPaused
-            ? rebuildDetailRetryLimitReason
-            : (errors > 0 || !inventory.listComplete || listPageErrors > 0
-                  ? 'sync_incomplete'
-                  : null),
+        catchupKey: catchupKey,
+        workerDeadline: workerDeadline,
+        proceed: proceed,
+        reportProgress: reportProgress,
+        collectionSaved: collectionSaved,
+        errorStatuses: errorStatuses,
+        failureKinds: failureKinds,
+      );
+
+      return await _finalizeSyncRun(
+        stage: stage,
+        inventory: inventory,
+        store: community.store!,
+        retryFile: community.retryFile,
+        projectNamespace: community.projectNamespace,
+        collectionSharing: collectionSharing,
+        fullSync: fullSync,
+        isRebuild: isRebuild,
+        rebuildRunId: rebuildRunId,
+        listYears: listYears,
+        touchesFullListState: touchesFullListState,
+        fullListWasComplete: fullListWasComplete,
+        backgroundWorker: backgroundWorker,
+        runAutoRating: runAutoRating,
+        isStandaloneDemo: isStandaloneDemo,
+        collectionStopped: collectionStopped,
+        reachedFinishedPages: reachedFinishedPages,
+        rebuildDetailRetriesPaused: details.rebuildDetailRetriesPaused,
+        listPageErrors: listPageErrors,
+        todoCount: todoCount,
+        done: details.done,
+        errors: details.errors,
+        changedIds: changedIds,
+        selectedIds: selectedIds,
+        savedDetailIds: details.savedDetailIds,
+        retrySnapshot: retrySnapshot,
+        remainingRetryIds: remainingRetryIds,
+        reportProgress: reportProgress,
+        errorStatuses: errorStatuses,
+        failureKinds: failureKinds,
       );
     } finally {
       await stage.close();
     }
   }
+
+  /// 1단계 — 목록 페이지를 받아 stage 에 쌓고, 기본 멈춤 기준에 닿으면 멈춘다.
+  static Future<({int listPageErrors, bool reachedFinishedPages})>
+  _fetchStagedListPages({
+    required SyncRunStage stage,
+    required ListInventory inventory,
+    required CommunityStore store,
+    required int totalCount,
+    required bool isRebuild,
+    required String? rebuildRunId,
+    required Set<int>? listYears,
+    required Set<String> listTargetsNormalized,
+    required Set<String> retryIds,
+    required Set<String> remainingRetryIds,
+    required bool stopAtFinished,
+    required ({bool hasUnreadableDate, String? oldest}) openDates,
+    required DateTime? workerDeadline,
+    required Future<bool> Function() proceed,
+    required Set<int> errorStatuses,
+    required Set<SyncFailureKind> failureKinds,
+  }) async {
+    var listPageErrors = 0;
+    var reachedFinishedPages = false;
+    final foundTargets = <String>{};
+    int start = 1;
+    // 공식 목록의 한 번 최대치(50건)와 같게 받는다 — 로그의 'N~M건 조회 중' 이 실제 요청 단위다.
+    const pageSize = StandaloneApiService.officialListPageLimit;
+
+    while (start <= totalCount) {
+      if (!await proceed()) break;
+      if (workerDeadline != null && DateTime.now().isAfter(workerDeadline)) {
+        _stopRequested = true;
+      }
+      if (_stopping) break;
+      final end = (start + pageSize - 1).clamp(1, totalCount);
+      _log('목록 $start~$end건을 불러오는 중...');
+      List<Map<String, dynamic>>? fetchedPage;
+      try {
+        final data = await StandaloneApiService.fetchReportList(
+          startRow: start,
+          endRow: end,
+          years: listYears,
+        );
+        await SyncOperationAdmission.checkOwnership();
+        final list = inventory.addPage(data, start, end);
+        if (_stopping) break;
+        try {
+          await stage.addPage(list);
+          if (isRebuild) {
+            await _touchRebuildProgress(rebuildRunId!);
+          }
+        } catch (_) {
+          inventory.invalidReasons.add('목록 staging ID 또는 저장 검증 실패');
+          rethrow;
+        }
+        fetchedPage = list;
+      } on TokenExpiredException {
+        rethrow;
+      } on AuthTemporarilyUnavailableException {
+        rethrow;
+      } catch (e) {
+        if (stopsOfficialIosRun(e)) rethrow;
+        if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
+        listPageErrors++;
+        _log(
+          '[오류] ${userErrorMessage(e, fallback: '목록을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
+        );
+        final status = errorHttpStatus(e);
+        if (status != null) errorStatuses.add(status);
+        final kind = classifySyncFailure(e);
+        if (kind != null) failureKinds.add(kind);
+      }
+      if (fetchedPage != null) {
+        for (final item in fetchedPage) {
+          final id = item['C_NO']?.toString() ?? '';
+          if (id.isNotEmpty) remainingRetryIds.remove(id);
+          final number = (item['STTEMNT_NO'] ?? '').toString().trim();
+          if (number.isNotEmpty && listTargetsNormalized.contains(number)) {
+            foundTargets.add(number);
+          }
+        }
+      }
+      final targetsPending =
+          listTargetsNormalized.isNotEmpty &&
+          foundTargets.length < listTargetsNormalized.length;
+      if (fetchedPage != null &&
+          stopAtFinished &&
+          !targetsPending &&
+          remainingRetryIds.isEmpty &&
+          await _shouldStopAfterFinishedPage(
+            store: store,
+            items: fetchedPage,
+            captureRetryIds: retryIds,
+            hasUnreadableInProgressDate: openDates.hasUnreadableDate,
+            oldestInProgressDate: openDates.oldest,
+          )) {
+        inventory.markStoppedAtFinished();
+        reachedFinishedPages = true;
+      }
+      start += pageSize;
+      if (reachedFinishedPages) {
+        _log(
+          '처리 중인 신고를 모두 확인해서 여기서 멈췄어요. '
+          '끝난 신고까지 보려면 ‘끝난 신고까지 모두 확인’을 켜 주세요.',
+        );
+        break;
+      }
+    }
+
+    return (
+      listPageErrors: listPageErrors,
+      reachedFinishedPages: reachedFinishedPages,
+    );
+  }
+
+  /// 2단계 — 쌓은 목록에서 상세를 다시 받을 신고를 고르고 제목을 갱신한다.
+  static Future<({List<String> changedIds, List<String> selectedIds})>
+  _selectStagedDetails({
+    required SyncRunStage stage,
+    required CommunityStore store,
+    required bool fullSync,
+    required bool isRebuild,
+    required String? rebuildRunId,
+    required String? catchupKey,
+    required Set<String> retryIds,
+    required Future<bool> Function() proceed,
+  }) async {
+    final changedIds = <String>[];
+    final selectedIds = <String>[];
+    await for (final page in stage.pages()) {
+      if (_stopping || !await proceed()) break;
+      await SyncOperationAdmission.checkOwnership();
+      final items = page.map((r) => r.item).toList();
+      final ids = items.map((i) => i['C_NO'].toString()).toSet();
+      if (isRebuild) {
+        await registerRebuildItems(rebuildRunId!, ids);
+      }
+      final rebuildItems = isRebuild
+          ? await PersonalRebuildState.readItems(
+              await LocalDbService.db,
+              rebuildRunId!,
+              ids,
+            )
+          : <String, Map<String, Object?>>{};
+      final states = {
+        for (final e in rebuildItems.entries)
+          e.key: {
+            'state': e.value['state']?.toString() ?? 'pending',
+            'last_list_label': e.value['last_list_label']?.toString() ?? '',
+          },
+      };
+      final detailLabels = !fullSync && !isRebuild
+          ? await _detailStatusLabels(store, ids: ids)
+          : <String, String>{};
+      final permanentFails = !fullSync && !isRebuild
+          ? await _permanentFailLabels(ids: ids)
+          : <String, String>{};
+      final catchupDone = catchupKey == null
+          ? <String>{}
+          : {
+              for (final row in await store.db.rawQuery(
+                "SELECT key FROM meta WHERE key IN (${List.filled(ids.length, '?').join(',')}) AND CASE WHEN json_valid(value) THEN COALESCE(json_extract(value,'\$.raw_ready'),1) ELSE 1 END<>0",
+                [for (final id in ids) '$catchupKey:collected:$id'],
+              ))
+                (row['key'] as String).substring(
+                  '$catchupKey:collected:'.length,
+                ),
+            };
+      final selected = isRebuild
+          ? filterRebuildTodo(items, states).map((i) => i['C_NO'].toString())
+          : page
+                .where((r) {
+                  if (catchupDone.contains(r.item['C_NO'].toString())) {
+                    return false;
+                  }
+                  if (fullSync || r.previous == null) return true;
+                  final id = r.item['C_NO'].toString();
+                  return shouldRefetchListItem(
+                    inPersonalDetail: true,
+                    listLabel: _listLabel(r.item),
+                    detailStatusLabel: detailLabels[id],
+                    closed: r.previous!['종결여부'],
+                    supplementOpen: r.previous!['보완_미응답'],
+                    hasPersonalDetailRaw: r.previous!['_detail_raw'] == 'Y',
+                    personalStatusLabel: r.previous!['상태'],
+                    rebuildFailedPermanent: permanentFails.containsKey(id),
+                    failedListLabel: permanentFails[id],
+                    inCaptureRetry: retryIds.contains(id),
+                  );
+                })
+                .map((r) => r.item['C_NO'].toString());
+      await stage.select(selected);
+      selectedIds.addAll(selected);
+      // Eligibility used the original personal snapshot, before title updates.
+      final changed = await SyncOperationAdmission.protectWrite(
+        () => LocalDbService.updateTitlesFromListChanged(items),
+      );
+      changedIds.addAll(changed);
+      // A changed report that this run will not fetch needs its supplement
+      // recaptured later. Avoid reading the whole stored body here.
+      final selectedSet = selected.toSet();
+      for (final id in changed) {
+        if (!selectedSet.contains(id)) await _queueSupplementUpdated(id);
+      }
+    }
+    return (changedIds: changedIds, selectedIds: selectedIds);
+  }
+
+  /// 3단계 — 고른 신고의 상세를 받아 저장한다(재시도·오류 집계 포함).
+  static Future<({
+    int done,
+    int errors,
+    Set<String> savedDetailIds,
+    bool rebuildDetailRetriesPaused,
+  })>
+  _fetchAndSaveDetails({
+    required SyncRunStage stage,
+    required CommunityStore? communityStore,
+    required File retryFile,
+    required String projectNamespace,
+    required LocalCaptureJudge collectionSharing,
+    required CaptureTracker captureTracker,
+    required int todoCount,
+    required bool fullSync,
+    required bool isRebuild,
+    required String trigger,
+    required String? rebuildRunId,
+    required String? catchupKey,
+    required DateTime? workerDeadline,
+    required Future<bool> Function() proceed,
+    required Future<void> Function() reportProgress,
+    required Future<void> Function(String sourceId, SavedDetail detail)?
+    collectionSaved,
+    required Set<int> errorStatuses,
+    required Set<SyncFailureKind> failureKinds,
+  }) async {
+    int done = 0;
+    int errors = 0;
+    var consecutivePortalForbidden = 0;
+    var consecutiveRebuildDetailFailures = 0;
+    var rebuildDetailRetriesPaused = false;
+    final cStore = communityStore;
+    final savedDetailIds = <String>{};
+    // 포털로 보강한 사유별 건수(앱용 조회로 못 받은 이유를 사용자와 개발자가 알 수 있게, 2026-10-25 사용자 지시).
+    final portalReasons = <String, int>{};
+    await for (final page in stage.pages(todoOnly: true)) {
+      for (final staged in page) {
+        final item = staged.item;
+        if (workerDeadline != null &&
+            DateTime.now().isAfter(workerDeadline)) {
+          _stopRequested = true;
+        }
+        if (_stopping) {
+          _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
+          break;
+        }
+        final cNo = item['C_NO']?.toString() ?? '';
+        if (cNo.isEmpty) continue;
+
+        _emit(
+          SyncEvent(
+            type: SyncEventType.progress,
+            message: '상세 내용을 받는 중... ($cNo)',
+            current: done,
+            total: todoCount,
+          ),
+        );
+
+        try {
+          await SyncOperationAdmission.checkOwnership();
+          if (!await proceed()) break;
+          final localDraft = await LocalCaptureDraft.beforeFetch(
+            sharing: collectionSharing,
+            store: communityStore,
+            projectNamespace: projectNamespace,
+          );
+          final fetched = await StandaloneApiService.fetchReportDetail(cNo);
+          final portalReason = StandaloneApiService.lastPortalReason;
+          if (portalReason != null) {
+            portalReasons[portalReason] =
+                (portalReasons[portalReason] ?? 0) + 1;
+            _log(
+              '[포털 보강] $cNo: ${StandaloneApiService.portalReasonLabel(portalReason)}',
+            );
+          }
+          await SyncOperationAdmission.checkOwnership();
+          final saved = await captureAndSaveDetail(
+            cNo: cNo,
+            item: item,
+            detail: fetched.result,
+            envelope: fetched.envelope,
+            // 증분·전체 루프는 'crawl', rebuild 루프는 'rebuild' 로 원본 출처를 남긴다(명세 1-2 source·서버와 같음).
+            rawSource: isRebuild ? 'rebuild' : 'crawl',
+            trigger: trigger,
+            rebuildRunId: rebuildRunId,
+            tracker: captureTracker,
+            communityStore: communityStore,
+            retryFile: retryFile,
+            projectNamespace: projectNamespace,
+            localDraft: localDraft,
+            isCancelled: () => _stopping,
+          );
+          if (isRebuild && cStore != null) {
+            await _markRebuildItem(rebuildRunId!, cNo, 'fetched', null);
+          }
+          if (!fullSync && !isRebuild) {
+            _trackChange(staged.previous, saved.report, saved.saved);
+          }
+          done++;
+          savedDetailIds.add(cNo);
+          if (collectionSaved != null) {
+            await collectionSaved(cNo, saved);
+          } else if (catchupKey != null) {
+            await communityStore!.setMeta(
+              '$catchupKey:collected:$cNo',
+              isoUtc(DateTime.now()),
+            );
+          }
+          final eventId = saved.capture?.eventId;
+          if (eventId != null) await stage.recordEvent(eventId);
+          consecutivePortalForbidden = 0;
+          consecutiveRebuildDetailFailures = 0;
+
+          if (done % 10 == 0) {
+            _log('$done/$todoCount건 받았어요.');
+            await reportProgress();
+          }
+        } on TokenExpiredException {
+          // API 계층이 이미 자동 재로그인을 해 봤고 실패했다(비밀번호 거부·로그인 정보 없음) — 동기화를 멈추고 안내.
+          rethrow;
+        } on AuthTemporarilyUnavailableException {
+          // 중지 요청·백그라운드 마감이면 공식 요청 관문이 요청 제한 예외로 끊는다 — 오류가 아니라 중지다(2026-10-25 검토).
+          if (StandaloneApiService.abortWait?.call() == true) {
+            _stopRequested = true;
+            _log('멈춤 요청을 받아 상세 내용 받기를 멈췄어요. ($done/$todoCount건 저장됨)');
+            break;
+          }
+          // 네트워크·점검 — 남은 건도 같은 이유로 실패하므로 멈춘다. '토큰 만료'로 안내하지 않는다.
+          rethrow;
+        } on CaptureStoreUnavailable catch (e) {
+          // 한 실행에서 연속 3회 capture 실패 → 공식 사이트 반복 호출 방지, 수집 중단.
+          _log('휴대폰 저장소에 계속 저장하지 못해 동기화를 멈췄어요: $e');
+          rethrow;
+        } catch (e) {
+          if (stopsOfficialIosRun(e)) rethrow;
+          if (isOfficialIosItemFailure(e)) emitOfficialFailure(e);
+          if (_stopping) {
+            rethrow; // Cancellation is not a failed detail attempt.
+          }
+          if (e is OfficialApiException && e.requiresImmediateLogin) {
+            // 저장·진행 표시와 마무리는 기존 토큰 만료 중단 경로를 그대로 따른다.
+            throw TokenExpiredException(
+              '로그인 상태를 확인하지 못했어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
+              e.httpStatus,
+            );
+          }
+          consecutivePortalForbidden =
+              e is OfficialApiException && e.httpStatus == 403
+              ? consecutivePortalForbidden + 1
+              : 0;
+          errors++;
+          // 앱이 이 신고의 응답을 읽지 못한 실패(앱용 응답 계약 불일치, 응답 해석 단계의
+          // 형식·형 변환 오류)는 다시 받아도 같으므로 '잠시 뒤 다시 시도' 대신 제보를 안내한다.
+          // 예외 종류로만 가른다. 실패 처리(건수·저장 안 함·다음 선정)는 같다.
+          final unreadable =
+              e is NativeCompatibilityException ||
+              e is OfficialResponseUnreadable;
+          _log(
+            '[오류] $cNo: ${unreadable ? unreadableDetailMessage : userErrorMessage(e, fallback: '신고 상세를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.')}',
+          );
+          final status = errorHttpStatus(e);
+          if (status != null) errorStatuses.add(status);
+          final kind = classifySyncFailure(e);
+          if (kind != null) failureKinds.add(kind);
+          if (isRebuild && cStore != null) {
+            final failure = await _markRebuildItemFailed(
+              rebuildRunId!,
+              cNo,
+              _listLabel(item),
+              e,
+              previousConsecutiveFailures: consecutiveRebuildDetailFailures,
+              loginRequired: consecutivePortalForbidden >= 3,
+            );
+            consecutiveRebuildDetailFailures = failure.consecutiveFailures;
+            rebuildDetailRetriesPaused = failure.pause;
+          }
+          // 세 번째 403도 rebuild 항목 실패를 기록한 뒤 로그인 중단으로 넘긴다.
+          if (consecutivePortalForbidden >= 3 && !_stopping) {
+            throw const TokenExpiredException(
+              '신고 조회가 연달아 거부됐어요. 설정 > 재로그인에서 다시 로그인해 주세요.',
+              403,
+            );
+          }
+          if (rebuildDetailRetriesPaused) {
+            RuntimeDiagnostics.emit(
+              RuntimeDiagEvent.rebuildDetail,
+              RuntimeDiagStage.result,
+              code: rebuildDetailRetryLimitReason,
+            );
+            break;
+          }
+        }
+
+        // 요청 간격은 StandaloneApiService 의 공식 요청 관문이 지킨다(429 실측 기반 자동 조절).
+      }
+      if (_stopping || rebuildDetailRetriesPaused) break;
+    }
+
+    if (portalReasons.isNotEmpty) {
+      final total = portalReasons.values.fold<int>(0, (a, b) => a + b);
+      _log(
+        '[포털 보강] 이번 동기화 $total건 — ${portalReasons.entries.map((e) => '${StandaloneApiService.portalReasonLabel(e.key)} ${e.value}건').join(', ')}',
+      );
+    }
+
+    return (
+      done: done,
+      errors: errors,
+      savedDetailIds: savedDetailIds,
+      rebuildDetailRetriesPaused: rebuildDetailRetriesPaused,
+    );
+  }
+
+  /// 4단계 — 보완 재큐·사진 보충·중복군·완료 표시·시각·알림·자동 별점을 마치고 결과를 만든다.
+  static Future<SyncRunResult> _finalizeSyncRun({
+    required SyncRunStage stage,
+    required ListInventory inventory,
+    required CommunityStore store,
+    required File retryFile,
+    required String projectNamespace,
+    required LocalCaptureJudge collectionSharing,
+    required bool fullSync,
+    required bool isRebuild,
+    required String? rebuildRunId,
+    required Set<int>? listYears,
+    required bool touchesFullListState,
+    required bool fullListWasComplete,
+    required bool backgroundWorker,
+    required bool runAutoRating,
+    required bool isStandaloneDemo,
+    required bool collectionStopped,
+    required bool reachedFinishedPages,
+    required bool rebuildDetailRetriesPaused,
+    required int listPageErrors,
+    required int todoCount,
+    required int done,
+    required int errors,
+    required List<String> changedIds,
+    required List<String> selectedIds,
+    required Set<String> savedDetailIds,
+    required Map<String, List<String>> retrySnapshot,
+    required Set<String> remainingRetryIds,
+    required Future<void> Function() reportProgress,
+    required Set<int> errorStatuses,
+    required Set<SyncFailureKind> failureKinds,
+  }) async {
+    // Selected reports whose detail save was interrupted or failed still owe
+    // the changed supplement. Queue the intent now instead of leaving the
+    // catch-up selection to guess.
+    if (changedIds.isNotEmpty) {
+      final selectedSet = selectedIds.toSet();
+      for (final id in changedIds) {
+        if (selectedSet.contains(id) && !savedDetailIds.contains(id)) {
+          await _queueSupplementUpdated(id);
+        }
+      }
+    }
+
+    if (!_stopping && !rebuildDetailRetriesPaused) {
+      // 종결돼 다시 받지 않는 주정차 신고의 촬영 시각 재시도(서버 크롤링 끝 backfill_missing 과 같음).
+      // 공유 쪽 갱신은 이 isolate에 설치된 공유 판정으로 한다(이번 실행이 개인만 돌아도
+      // 사진 갱신의 공유 여부는 서비스 판정이 정한다).
+      final photo = await backfillMissingPhotos();
+      MaintenanceService.backfillLogLines(photo).forEach(_log);
+    }
+
+    // 사이트 목록에서 사라진 신고 정리는 중복군 재계산보다 먼저(지운 신고를 가리키는 중복 멤버가 남지 않게).
+    // 정리 조건은 전체 재동기화이고 목록을 빠짐없이 받았을 때만.
+    // rebuild 모드에서는 목록 부재 행을 삭제하지 않는다(orphan 수만 결과에).
+    var orphans = 0;
+    if (isRebuild) {
+      orphans = await stage.orphanCount;
+      if (orphans > 0) _log('목록에 없는 기존 신고 $orphans건은 지우지 않고 그대로 두었어요.');
+    } else if (fullSync) {
+      // Offset pages have no stable snapshot authority, even with matching totals.
+      // Keep absent reports, raw and user overrides until that contract exists.
+      _log('목록에 없는 기존 신고는 지우지 않고 그대로 둬요.');
+    }
+
+    final duplicateRefresh =
+        await DuplicateProjectionService.refreshDuplicateGroups(
+          await LocalDbService.db,
+          trackChanges: !fullSync,
+        );
+    if (!fullSync) {
+      final duplicateChanges =
+          (duplicateRefresh['changes'] as List? ?? const [])
+              .whereType<Map<String, dynamic>>()
+              .toList();
+      if (duplicateChanges.isNotEmpty) {
+        _lastChanges = [..._lastChanges, ...duplicateChanges];
+      }
+    }
+
+    // 목록을 끝까지(또는 멈춤 기준 페이지까지) 읽고 받을 것을 모두 받았을 때만
+    // 「끝까지 읽음」 표시를 남긴다. 하나라도 못 받았으면 지워 다음 실행이 끝까지 읽는다.
+    final noMissed =
+        !_stopping &&
+        !rebuildDetailRetriesPaused &&
+        !collectionStopped &&
+        errors == 0 &&
+        done == todoCount;
+    final fullTraversal =
+        !reachedFinishedPages && inventory.listComplete && listPageErrors == 0;
+    if (listYears == null &&
+        fullTraversal &&
+        !_stopping &&
+        remainingRetryIds.isNotEmpty) {
+      final missingRetryIds = remainingRetryIds.toList();
+      for (final id in missingRetryIds) {
+        final observed = retrySnapshot[id];
+        if (observed != null && observed.isNotEmpty) {
+          await CaptureRetryStore.resolveAbsentFromList(
+            retryFile,
+            id,
+            observed: observed,
+          );
+          RuntimeDiagnostics.emit(
+            RuntimeDiagEvent.channel,
+            RuntimeDiagStage.result,
+            phase: 'capture_retry_resolution',
+            code: 'absent_from_official_list',
+          );
+        }
+      }
+    }
+    if (touchesFullListState) {
+      if (noMissed && (fullTraversal || reachedFinishedPages)) {
+        await _markFullListCompleted();
+      }
+    } else if (!isRebuild) {
+      if (fullListWasComplete &&
+          noMissed &&
+          listPageErrors == 0 &&
+          (inventory.listComplete || reachedFinishedPages)) {
+        await _markFullListCompleted();
+      } else {
+        // 연도 한정(알림) 읽기가 받지 못한 것을 남겼으면 다음 기본 동기화가 끝까지 읽는다.
+        await _clearFullListCompleted();
+      }
+    }
+
+    // 목록 페이지가 하나라도 실패하면 마지막 동기화 시각을 성공으로 남기지 않는다.
+    // 갈래는 실제 이유로 나눈다: 목록 실패일 때만 목록 실패 글을 쓴다.
+    if (_stopping) {
+      _log('[주의] 중간에 멈춰서 마지막 동기화 시각은 바꾸지 않았어요.');
+    } else if (rebuildDetailRetriesPaused) {
+      _log(rebuildDetailRetryLimitNotice);
+    } else if (listYears != null) {
+      // 연도 한정 확인 — 다른 연도는 보지 않았으므로 마지막 동기화 시각으로 남기지 않는다.
+    } else if (listPageErrors > 0 || !inventory.listComplete) {
+      _log('[주의] 목록 $listPageErrors페이지를 불러오지 못해 마지막 동기화 시각은 바꾸지 않았어요.');
+    } else if (errors == 0) {
+      await _saveSyncTime();
+    } else if (isRebuild) {
+      // 다시 불러오기는 시각을 남기지 않는다(규칙 그대로). 못 받은 신고는
+      // 다시 불러오기를 이어서 진행하면 pending·failed_retryable만 다시 받는다
+      // (filterRebuildTodo). 그동안 일반 동기화는 rebuildBlocks로 시작하지 않는다.
+      _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다시 불러오기를 이어서 진행하면 다시 받아요.');
+    } else {
+      // 목록을 빠짐없이 받았으면 상세 일부를 못 받아도 시각을 남긴다. 못 받은 신고는
+      // 다음 동기화가 다시 받는다 — 받을 대상은 이 시각이 아니라 저장된 행(previous)·
+      // detail_status 와 목록을 비교해 고르고(위 상세 선택, shouldRefetchListItem), 실패는
+      // 그 입력을 바꾸지 않는다. 시각은 화면 표시만 읽는다(sync_status_card·crawl_screen).
+      await _saveSyncTime();
+      _log('[주의] 신고 $errors건의 내용을 받지 못했어요. 다음 동기화 때 다시 받아요.');
+    }
+
+    if (_lastChanges.isNotEmpty && !isRebuild) {
+      // 신고 변경은 서버와 같은 순서로, 중복군 변경은 그 뒤에
+      final reportChanges = _lastChanges
+          .where((c) => c['notification_kind'] == 'report')
+          .toList();
+      final others = _lastChanges
+          .where((c) => c['notification_kind'] != 'report')
+          .toList();
+      _sortReportChanges(reportChanges);
+      _lastChanges = [...reportChanges, ...others];
+      await emitChanges(_lastChanges);
+    }
+
+    if ((await LocalCaptureDraft.beforeFetch(
+      sharing: collectionSharing,
+      store: store,
+      projectNamespace: projectNamespace,
+    )).hasKnownGrant) {
+      await finishCollectionUpload(isRebuild: isRebuild);
+    }
+    await reportProgress();
+    // 자동 별점은 사용자가 직접 누른 동기화가 오류 없이 끝까지 읽었을 때만 실행한다.
+    // 백그라운드·다시 불러오기·중단·미완료 실행에서는 절대 제출하지 않는다.
+    if (runAutoRating &&
+        !backgroundWorker &&
+        !isRebuild &&
+        !_stopping &&
+        !rebuildDetailRetriesPaused &&
+        errors == 0 &&
+        listPageErrors == 0 &&
+        inventory.listComplete) {
+      try {
+        await AutoRatingService.runAfterSync(
+          isStandaloneDemo: isStandaloneDemo,
+          onLog: _log,
+          shouldStop: () => _stopping,
+        );
+      } catch (error) {
+        // 공식 연결 실패는 실행 중단 신호다. 자동 별점 로그로 덮지 않는다.
+        if (stopsOfficialIosRun(error)) rethrow;
+        _log(
+          '자동 별점을 실행하지 못했어요: '
+          '${officialFailureMessage(error, fallback: '알 수 없는 오류예요')}',
+        );
+      }
+    }
+    // 자동 별점 도중 사용자가 멈췄을 수 있으므로 완료 문구는 그 뒤에 만든다.
+    final msg = httpStatusMessage(
+      '${_stopping || rebuildDetailRetriesPaused ? '동기화를 멈췄어요' : '동기화를 마쳤어요'}: $done건 저장${errors > 0 ? ', $errors건 오류' : ''}',
+      null,
+      statuses: errorStatuses,
+    );
+    _log(msg);
+    _emit(
+      SyncEvent(
+        type: SyncEventType.done,
+        message: msg,
+        current: done,
+        total: todoCount,
+      ),
+    );
+    return SyncRunResult(
+      done: done,
+      errors: errors,
+      orphans: orphans,
+      rebuildRunId: rebuildRunId,
+      started: true,
+      listComplete: inventory.listComplete && listPageErrors == 0,
+      cancelled: _stopping || collectionStopped,
+      failed:
+          _stopping ||
+          collectionStopped ||
+          errors > 0 ||
+          !inventory.listComplete ||
+          listPageErrors > 0,
+      httpStatuses: Set.unmodifiable(errorStatuses),
+      failureKind: _failureKindOf(failureKinds),
+      errorMessage: _stopping
+          ? 'sync_cancelled'
+          : rebuildDetailRetriesPaused
+          ? rebuildDetailRetryLimitReason
+          : (errors > 0 || !inventory.listComplete || listPageErrors > 0
+                ? 'sync_incomplete'
+                : null),
+    );
+  }
+
+  /// 전체 재동기화에서 공유할 로컬 사본을 새로 만들지 판단하고 회전한다.
+  /// 회전하지 못하면 이번 실행만 개인 저장으로 낮춘다(공유 재시도 의도는 남긴다).
+  static Future<LocalCaptureJudge> _maybeRotateFullResyncDataset({
+    required bool fullSync,
+    required bool isRebuild,
+    required bool preserveDataset,
+    required LocalCaptureJudge collectionSharing,
+    required CommunityStore store,
+    required String projectNamespace,
+  }) async {
+    if (!fullSync || isRebuild || preserveDataset) return collectionSharing;
+    if (!(await LocalCaptureDraft.beforeFetch(
+      sharing: collectionSharing,
+      store: store,
+      projectNamespace: projectNamespace,
+    )).hasKnownGrant) {
+      return collectionSharing;
+    }
+    if (await store.meta('offline_capture') != null) return collectionSharing;
+    // 새 로컬 사본에서 전 건을 다시 capture 한다. 이전 journal/outbox 는 이미 보낸 사실과
+    // 미전송 수정 기록을 잃지 않도록 보존하고, 중앙 manifest 도 그대로 둔다.
+    if (await _rotateFullResyncDataset(store)) {
+      _log('공유할 사본을 새로 만들어요. 이전에 보낸 기록과 서버에 공유한 자료는 그대로 남아 있어요.');
+      return collectionSharing;
+    }
+    // 사본을 새로 만들지 못했다: 이번 실행은 개인만 저장하고 공유 재시도 의도를 남긴다.
+    _log('공유할 사본을 새로 만들지 못했어요. 이번에는 내 신고만 저장하고, 공유는 다음에 다시 해요.');
+    return const PersonalOnlyCapture(
+      PersonalOnlyReason.datasetRotationFailed,
+    );
+  }
+
+  @visibleForTesting
+  static Future<LocalCaptureJudge> maybeRotateFullResyncDatasetForTest({
+    required bool fullSync,
+    required bool isRebuild,
+    required bool preserveDataset,
+    required LocalCaptureJudge collectionSharing,
+    required CommunityStore store,
+    required String projectNamespace,
+  }) => _maybeRotateFullResyncDataset(
+    fullSync: fullSync,
+    isRebuild: isRebuild,
+    preserveDataset: preserveDataset,
+    collectionSharing: collectionSharing,
+    store: store,
+    projectNamespace: projectNamespace,
+  );
 
   /// Inside collection this only wakes durable delivery. The final drain is
   /// started outside the personal admission and never extends its lease.
