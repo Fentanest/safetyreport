@@ -314,6 +314,7 @@ class SyncEngine {
   /// (drain → SyncEngine.start) 한 번만 startSyncFgs / stopSyncFgs 호출되도록 관리.
   static int _fgsRefCount = 0;
   static String? _fgsOwner;
+  static Future<void>? _fgsStartFuture;
   static final fgsActive = ValueNotifier<bool>(false);
 
   static void onNativeFgsStopped(String? owner) {
@@ -332,25 +333,47 @@ class SyncEngine {
     if (_fgsRefCount == 1) {
       final owner = newUuidV4();
       _fgsOwner = owner;
+      final start = _startFgs(owner, message);
+      _fgsStartFuture = start;
       try {
-        final started = await _methodChannel
-            .invokeMethod<bool>('startSyncFgs', {
-              'message': message,
-              'owner': owner,
-            })
-            .timeout(const Duration(seconds: 6));
-        if (_fgsOwner != owner) return;
-        fgsActive.value = started == true;
-        if (Platform.isAndroid && started != true) {
-          throw StateError('FGS start not confirmed');
-        }
-      } catch (_) {
-        if (_fgsOwner != owner) return;
+        await start;
+      } finally {
+        if (identical(_fgsStartFuture, start)) _fgsStartFuture = null;
+      }
+      return;
+    }
+    // A nested caller must not run before the first start has answered.
+    final pending = _fgsStartFuture;
+    if (pending != null) await pending;
+  }
+
+  static Future<void> _startFgs(String owner, String message) async {
+    try {
+      final started = await _methodChannel
+          .invokeMethod<bool>('startSyncFgs', {
+            'message': message,
+            'owner': owner,
+          })
+          .timeout(const Duration(seconds: 6));
+      if (_fgsOwner != owner) return;
+      if (started != true) {
+        // No service was started, so releaseFgs must not stop this owner.
+        _fgsOwner = null;
         fgsActive.value = false;
         if (Platform.isAndroid) {
           _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');
           _stopRequested = true;
         }
+        return;
+      }
+      fgsActive.value = true;
+    } catch (_) {
+      if (_fgsOwner != owner) return;
+      _fgsOwner = null;
+      fgsActive.value = false;
+      if (Platform.isAndroid) {
+        _log('백그라운드 실행을 시작하지 못해 동기화를 시작하지 않았어요.');
+        _stopRequested = true;
       }
     }
   }
@@ -791,7 +814,7 @@ class SyncEngine {
         errorMessage: 'db_optimize_running',
       );
     }
-    _stopRequested = false;
+    beginOperation();
     _running = true;
     _refreshRunningNotifier();
     final blocks = rebuildBlocks;

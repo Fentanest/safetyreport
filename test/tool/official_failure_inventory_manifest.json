@@ -1122,7 +1122,7 @@
     "test": "EXIF retains timeout plus cleanup failure"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#f02ace44e739",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#finally#0#8370c0c374a8",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1130,7 +1130,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#3d5b638db78b",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#0#e4e3f79b71da",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1138,7 +1138,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#3d5b638db78b",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#1#e4e3f79b71da",
     "disposition": "reviewed_owner",
     "reason": "warmup/item 실패는 종류/안내를 기록하고 다음 대상, run은 같은 오류 전파. 제출의 숨은 재시도/중복 제출 없음. FGS는 기존 lifecycle.",
     "owner": "RatingService._submitStandalone",
@@ -1146,7 +1146,7 @@
     "test": "services preserve support pending through their public boundaries"
   },
   {
-    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#236b6f4ec8b0",
+    "id": "lib/services/rating_service.dart#RatingService._submitStandalone#catch#2#7042d8442f77",
     "disposition": "reviewed_owner",
     "reason": "별점 루프의 429·일반 오류를 재시도 없이 실패 항목으로 바꾸되 iOS 실행 중단은 rethrow한다. 429는 남은 신고를 시도하지 않는다.",
     "owner": "RatingService._submitStandalone",
@@ -1898,7 +1898,7 @@
     "test": "regional statistics retain item failures and stop on unknown failures"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#finally#0#0fa56a973379",
+    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#finally#0#4f2460ec713d",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._startOwned",
@@ -1908,7 +1908,7 @@
     "test2": "iOS detail pending stops before the following report"
   },
   {
-    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#catch#0#0fa56a973379",
+    "id": "lib/services/sync_engine.dart#SyncEngine._startOwned#catch#0#4f2460ec713d",
     "disposition": "reviewed_owner",
     "reason": "목록/상세 반복 scope 판단, terminal result/event의 종류와 안내 보존. 보강 run 실패는 capture 이전 전파; item만 보강 없는 저장. 로컬 원본 준비/파일 실패와 공식 전송을 구별. 실패 종류(SyncFailureKind)는 예외 타입으로 기록만 하며 기존 rethrow·isOfficialIosFailure·안내 메시지 경로는 그대로다.",
     "owner": "SyncEngine._startOwned",

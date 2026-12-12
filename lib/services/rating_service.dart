@@ -217,8 +217,10 @@ class RatingService {
         (String spp, int s, String c) =>
             StandaloneApiService.submitSatisfaction(spp, score: s, cause: c);
     final results = <RatingBatchItem>[];
+    SyncEngine.beginOperation();
     await SyncEngine.acquireFgs('별점 주는 중...');
     try {
+      if (SyncEngine.stopRequested) return results;
       if (lookup == null) {
         try {
           await StandaloneApiService.warmUpSatisfaction();
@@ -242,7 +244,7 @@ class RatingService {
       }
       for (var index = 0; index < reports.length; index++) {
         final report = reports[index];
-        if (shouldStop?.call() ?? false) break;
+        if ((shouldStop?.call() ?? false) || SyncEngine.stopRequested) break;
         final reportNumber = report.reportNumber;
         var posted = false;
         var rateLimited = false;
