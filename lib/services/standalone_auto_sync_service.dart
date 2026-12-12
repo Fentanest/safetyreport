@@ -129,7 +129,7 @@ class SingleSyncSummary {
   };
 
   /// [waiting]: 결과는 아직 없지만 지금 도는 확인이 끝난 뒤 이어서 확인하기로 넘겨받은 신고번호.
-  /// 그 밖에 결과가 없는 신고는 이어서 확인한다고 약속하지 않는다(검수 fold209-7060def4).
+  /// 그 밖에 결과가 없는 신고는 이어서 확인한다고 약속하지 않는다.
   /// [handedOverMessage]: 넘겨받은 이유를 담은 안내(예: DB 정리 중). 없으면 일반 「다른 확인이 진행 중」 문구.
   static SingleSyncSummary of(
     List<String> requested,
@@ -173,7 +173,6 @@ class SingleSyncSummary {
       );
     }
     // 확인을 시작하지 못한 이유(다른 작업이 자리를 쥐고 있었음·최적화 중·접근 잠금·시작 오류)를
-    // 그대로 보인다. 예전에는 이 갈래가 모두 「잠시 뒤 다시 눌러 주세요」로 끝나 이유가 사라졌다.
     final blocked = results
         .where((r) => r.failure == null && r.notice != null)
         .toList();
@@ -443,22 +442,22 @@ class StandaloneAutoSyncService {
     );
   }
 
-  /// 공유 DB 연결을 쓰는 백그라운드 작업으로 등록한다 — 백업·복원이 도중에 연결을 닫지 않게(M-25).
+  /// 공유 DB 연결을 쓰는 백그라운드 작업으로 등록한다 — 백업·복원이 도중에 연결을 닫지 않게.
   ///
   /// 반환: 실제 작업을 시작했으면 true. 최적화 중 보류·소유권 경합이면 false — 알림 대기열(기존 영속 큐)은
   /// 그대로 두고, 최적화 보류 표시는 [DbOptimize] 가 실제로 시작된 뒤에만 지운다(유실 금지).
   ///
   /// [prefer]: 사용자가 꾹 눌러 고른 신고번호. 대기 목록의 앞선 항목보다 먼저 꺼낸다. 이 엔진에서 다른 drain 이
   /// 이미 돌고 있으면 그 drain 이 넘겨받는다: 다음 항목으로 이것을 먼저 꺼내고, 그 전에 끝나면 끝난 뒤 한 번 더
-  /// 확인한다(검수 fold209-7060def4 — 예전에는 바쁘면 그냥 false 로 끝나 선택이 사라졌다). 차례가 끝내 오지 않은
+  /// 확인한다(바쁘면 그냥 false 로 끝나 선택이 사라지지 않게). 차례가 끝내 오지 않은
   /// 신고는 [SingleSyncOutcome.notReached] 로 남긴다.
   ///
   /// 고른 확인([prefer] 있음)이 다른 작업의 자리 때문에 시작하지 못하면(다른 엔진의 동기화·업로드, 같은 엔진의
   /// 목록 동기화, DB 최적화) 그 작업이 끝난 뒤 이어서 확인하도록 넘긴다(handedOver). 넘긴 뒤에도 시작하지
   /// 못하거나 넘길 수 없는 갈래(접근 잠금·시작 오류)는 실제 이유를 안내하고 작업 로그에 닫힌 이유 코드로
-  /// 남긴다. 예전에는 이 갈래가 모두 「잠시 뒤 다시 눌러 주세요」만 보이고 이유가 사라졌다(이슈 180).
+  /// 남긴다.
   ///
-  /// [sharing]은 수집 판정(D235)이다 — 호출부가 반드시 정한다. 그 isolate의 판정
+  /// [sharing]은 수집 판정이다 — 호출부가 반드시 정한다. 그 isolate의 판정
   /// (`collectionCaptureJudge`)을 넘기고, null은 "판정 없음"(개인만 저장, 공유 재시도
   /// 의도 보존)이다. 연동 안 함과 다르다.
   static Future<bool> drainIfPending({
@@ -515,8 +514,7 @@ class StandaloneAutoSyncService {
           started = attempt.started || started;
         }
         // 사용자가 꾹 눌러 고른 확인이 다른 작업(다른 엔진의 동기화·업로드, 같은 엔진의 목록 동기화)의
-        // 자리 때문에 시작하지 못했으면, 그 작업이 끝난 뒤 이어서 확인하도록 넘긴다. 예전에는 이 갈래가
-        // 결과 없는 notReached 로 떨어져 「잠시 뒤 다시 눌러 주세요」만 보이고 이유가 사라졌다(이슈 180).
+        // 자리 때문에 시작하지 못했으면, 그 작업이 끝난 뒤 이어서 확인하도록 넘긴다.
         if (!attempt.started &&
             !_lastRunStopped &&
             _requested.isNotEmpty &&
@@ -681,8 +679,7 @@ class StandaloneAutoSyncService {
   static const _genericStartFailureMessage =
       '개별 확인을 시작하지 못했어요. 잠시 뒤 다시 시도해 주세요. 대기 중인 신고는 그대로 남아 있어요.';
 
-  /// 시작하지 못한 이유를 사용자에게 그대로 보인다. 예전에는 이 갈래가 모두
-  /// 「잠시 뒤 다시 눌러 주세요」로 끝나 실제 이유가 화면에도 기록에도 남지 않았다(이슈 180).
+  /// 시작하지 못한 이유를 사용자에게 그대로 보인다.
   static String _startBlockMessage(_DrainAttempt attempt) {
     final notice = attempt.notice;
     if (notice != null) return notice;
@@ -739,7 +736,7 @@ class StandaloneAutoSyncService {
     if (active == null || _requested.isEmpty) return false;
     final waiting = _requested.length;
     final picked = _requested.toSet();
-    // 첫 handedOver 안내는 정리 중일 때만 D612 문구 1로 바꾼다. 다른 작업(같은/다른 엔진)은
+    // 첫 handedOver 안내는 정리 중일 때만 문구 1로 바꾼다. 다른 작업(같은/다른 엔진)은
     // 기존 「그 확인이 끝나면 … 결과를 알려 드릴게요」를 쓴다(사용자 확정).
     _handoverReason = block == _DrainBlock.optimize
         ? _StartBlockText.optimize
@@ -775,7 +772,7 @@ class StandaloneAutoSyncService {
                 : (sameEngineNow
                       ? _StartBlockText.otherWorkTimedOutSame
                       : _StartBlockText.otherWorkTimedOutOther),
-            // D611: 상한은 실패가 아니라 대기 안내다.
+            // 상한은 실패가 아니라 대기 안내다.
             problem: false,
           );
           if (block == _DrainBlock.otherWork && sameEngineNow) {

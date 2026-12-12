@@ -43,7 +43,7 @@ class OwnerHelperPortServer
   Future<void> srHelperSpawned(Isolate helper, SendPort requestPort) =>
       _confirmWatched(helper, requestPort);
 
-  /// P10c (Reviewer(sol) b24 재검수 50b3b8dc P2): the helper's creation started. Its port is published —
+  /// The helper's creation started. Its port is published —
   /// [currentPort] and the owner's port name — only when [ready] succeeds, i.e. after the outside watch and
   /// the evidence port were confirmed. Every caller meanwhile awaits the same result ([ensureCurrent]); a
   /// failure fails them all (the next request creates a new helper).
@@ -169,7 +169,7 @@ class OwnerHelperPortServer
   bool unregisterPort() => IsolateNameServer.removePortNameMapping(_name);
 }
 
-/// B2-1 (Astra 구현 방식 결정 2, Reviewer(sol) b21-c97b3db0 P2): one observer isolate per process records
+/// One observer isolate per process records
 /// the real exit of every SQLite helper registered with it. It is not tied to any engine's root (a destroyed
 /// engine's spawned isolates live on, as the helper itself does), so a helper's exit observed after its
 /// engine and even after the reclaiming caller are gone can still be looked up. Only an observed exit counts:
@@ -656,7 +656,7 @@ class _NameServerClaims implements ReclaimClaims {
 class OrphanDbRecovery {
   static OrphanLeaseSource source = const _NativeOrphanLeaseSource();
 
-  /// B2-3: recovers a handed-over exchange record inside the adopted scope (LocalDatabaseExchange.recover;
+  /// Recovers a handed-over exchange record inside the adopted scope (LocalDatabaseExchange.recover;
   /// injected by the app — this file does not depend on the personal DB service).
   static Future<void> Function(String family)? recoverExchange;
 
@@ -674,7 +674,7 @@ class OrphanDbRecovery {
     body,
   );
 
-  /// B2-3: releases what is left of an adopted scope that already ended (DatabaseStorage.finishAdoptedExchange;
+  /// Releases what is left of an adopted scope that already ended (DatabaseStorage.finishAdoptedExchange;
   /// replaceable in tests). False when that scope has not ended and must be run again.
   @visibleForTesting
   static Future<bool> Function(String family, Map<String, String> tokens)
@@ -1181,7 +1181,7 @@ class OrphanDbRecovery {
         }
       }
       // A dead exchange whose borrowed handles are now all proven closed: hand it over (never release it)
-      // and recover its exchange record in that protected scope (B2-3, Astra 4.5).
+      // and recover its exchange record in that protected scope.
       if (exchange) {
         final adopted = await _adoptExchange(claim, owner, family);
         releasedTokens += adopted;
@@ -1377,7 +1377,7 @@ class OrphanDbRecovery {
         }
       } catch (error) {
         // No evidence (timeout, lost reply, refused): nothing is released and the same claim retries later.
-        // The failure is still recorded by its closed kind (review P3-1) — never its message, path or ids.
+        // The failure is still recorded by its closed kind — never its message, path or ids.
         final kind = ScopeSettleFailure.of(error);
         scopeSettleFailures[kind] = (scopeSettleFailures[kind] ?? 0) + 1;
         debugPrint('SR_RECLAIM scope_settle_failed (${kind.name})');
@@ -1394,7 +1394,7 @@ class OrphanDbRecovery {
   @visibleForTesting
   static Future<bool> Function(String family) rerunReclaim = reclaim;
 
-  /// Review P3-3: a scope that is `busy` only because of other work on its family is settled again when that
+  /// A scope that is `busy` only because of other work on its family is settled again when that
   /// work ends — the helper wakes us (event, no polling, no time limit) and the same family reclaim runs once
   /// more, so the bootstrap waiting on this record is woken by the release, not by a later app start.
   static void _rerunWhenFamilyIdle(

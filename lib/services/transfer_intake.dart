@@ -1,13 +1,13 @@
 import 'dart:convert';
 
-// optlink-4.9.1 CREATION-SCOPE §6 F6 (D245/D247/D248) & issue 151: runtime transfer evidence and decision.
-// New T2/T3 device-transfer quarantine initiation is disabled (issue 151): decideTransfer never returns
+// CREATION-SCOPE §6 F6: runtime transfer evidence and decision.
+// New T2/T3 device-transfer quarantine initiation is disabled: decideTransfer never returns
 // TransferredIn. Unfinished historical quarantines (`inProgress`) still resume to completion, and unreadable
 // required inputs stay fail-closed (`TransferUnresolved`).
 //
 // This file holds the typed evidence, its strict wire parser and the pure decision. The reads themselves are
 // native (app_file_storage `transferEvidence`, with the Kotlin native and OWNER readers plugged in at plugin
-// composition) plus the Dart read of the shared catalog prefs keys (D248).
+// composition) plus the Dart read of the shared catalog prefs keys.
 
 import 'dart:convert' show base64Decode;
 
@@ -21,7 +21,7 @@ enum TransferQuarantineState { none, inProgress, complete }
 
 /// The copied community.db `meta.db_incarnation`, read strictly by native from a temporary copy
 /// (never from the original or quarantined bytes). Carried into the quarantine manifest for the
-/// D246 lineage check (§5.2(3)). `absent` with reason `noSharedDb` = no copied community.db.
+/// lineage check (§5.2(3)). `absent` with reason `noSharedDb` = no copied community.db.
 class TransferIncarnation {
   const TransferIncarnation(this.state, this.value, this.reason);
   final TransferRead state;
@@ -37,7 +37,7 @@ class TransferCreationReceipt {
   final List<Object?>? rows;
 }
 
-/// D274 B′ (design v4.5 I0-5): raw community rows the native strict copy read hands over, unwrapped to the
+/// Raw community rows the native strict copy read hands over, unwrapped to the
 /// Dart types sqflite returns (int/String/null/double/Uint8List). Never interpreted here — the Dart readers
 /// (`AuthCommitFence.authorityFromRows`, `deletionPendingFromMeta`) are the only interpreters. Never logged
 /// (account identifiers inside).
@@ -75,18 +75,18 @@ class TransferCommunityRows {
   /// Every meta row whose key starts with `deletion_pending:` (`key`, `value`).
   final List<Map<String, Object?>>? deletionPending;
 
-  /// D274 O3: every `meta.creation_receipt` value (0 rows = no receipt; the row count is judged by Dart).
+  /// Every `meta.creation_receipt` value (0 rows = no receipt; the row count is judged by Dart).
   final List<Object?>? creationReceipt;
 
   @override
   String toString() => 'TransferCommunityRows(${state.name})';
 }
 
-/// T2(a) = the decisive set (non-transferable stores only, D247) was all read Absent;
+/// T2(a) = the decisive set (non-transferable stores only) was all read Absent;
 /// T2(b) = C row (installation/target/op mismatch) with a never-bound ledger and no pending op.
 enum TransferRoute { decisiveAbsent, cRowNeverBound }
 
-/// What the transferred shared content was: shared files, or (D248) only the shared catalog prefs keys.
+/// What the transferred shared content was: shared files, or only the shared catalog prefs keys.
 enum TransferContent { sharedFiles, sharedPrefsKeysOnly }
 
 class TransferEvidence {
@@ -120,7 +120,7 @@ class TransferEvidence {
   /// T1 shared family (generated list), each file read by native.
   final Map<String, TransferRead> sharedFiles;
 
-  /// D248: the shared catalog prefs keys in the transferred FlutterSharedPreferences (Dart read).
+  /// The shared catalog prefs keys in the transferred FlutterSharedPreferences (Dart read).
   final TransferRead sharedPrefsKeys;
   final TransferRead nativeControlFamily;
   final TransferRead ownerCreationRecord;
@@ -138,12 +138,12 @@ class TransferEvidence {
   final String? quarantinePhase;
   final TransferIncarnation sharedDbIncarnation;
 
-  /// D274 (design v4.5 I0-5): the user-confirmed restart quarantine on disk. `complete` = this installation's
+  /// The user-confirmed restart quarantine on disk. `complete` = this installation's
   /// own history (§2.6): T2(a) is false.
   final TransferQuarantineState userRestart;
   final String? userRestartId;
 
-  /// D274 B′: raw community rows from the same native copy as [sharedDbIncarnation].
+  /// Raw community rows from the same native copy as [sharedDbIncarnation].
   final TransferCommunityRows communityRows;
 
   final TransferCreationReceipt creationReceipt;
@@ -152,7 +152,7 @@ class TransferEvidence {
 
   /// Strict parse of the native `transferEvidence` reply (version 3). Any missing/extra key, unknown
   /// value or a shared file list different from [expectedSharedFiles] returns null: the caller treats
-  /// null as unreadable (never Absent, never T). D274 O3: [cRowMismatch] is
+  /// null as unreadable (never Absent, never T). [cRowMismatch] is
   /// computed by Dart (the native reply no longer carries it). The T4 rows are not part of the evidence at all
   /// (contract E9-2): Dart reads them with its own personal readers where they are judged (the restart step); see [communityRowsOf].
   static TransferEvidence? fromWire(
@@ -461,7 +461,7 @@ class TransferredIn extends TransferDecision {
   final TransferRead personalAccountChange;
 }
 
-/// Not transferred-in: continue to D228/F3/D244/D246 and the ordinary rows.
+/// Not transferred-in: continue to the ordinary rows.
 class NotTransferred extends TransferDecision {
   const NotTransferred(this.reason);
   final String reason;
@@ -493,7 +493,7 @@ TransferDecision decideTransfer(TransferEvidence e) {
     e.nativeWorkState,
   ];
   // T2(a): true only when every decisive store was positively read Absent; null = undecidable.
-  // D274 §2.6: a complete user-confirmed restart quarantine is this installation's own history, never a
+  // A complete user-confirmed restart quarantine is this installation's own history, never a
   // transferred-in one (the shared prefs keys that reappear before the new genesis are not copied content).
   // Issue 151: new T2/T3 device-transfer quarantine initiation is disabled — never return TransferredIn.
   final bool? a =

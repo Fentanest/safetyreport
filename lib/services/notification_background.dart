@@ -158,7 +158,7 @@ Future<void> runNotificationBackground() async {
         await StandaloneAutoSyncService.drainIfPending(
           backgroundWorker: true,
           validateScope: checkPersonalScope,
-          // 수집 판정(D235): 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
+          // 수집 판정: 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
           // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
           sharing: await collectionCaptureJudge(openStore: () async => store),
         );
@@ -178,7 +178,7 @@ Future<void> runNotificationBackground() async {
 
       if (!await runPersonalNotifications()) return;
       // 공유 판정(로컬 선택 기록)을 읽지 못하면 개인 결과를 바꾸지 않고 이번 공유 확인만
-      // 다음 기회로 미룬다(D225: 모름은 비활성이 아니다). 원 오류는 진단에 남긴다.
+      // 다음 기회로 미룬다(모름은 비활성이 아니다). 원 오류는 진단에 남긴다.
       bool sharingSelected;
       try {
         sharingSelected = await SharingScope.mayQueryServer();
@@ -282,7 +282,7 @@ Future<void> runNotificationBackground() async {
         await StandaloneAutoSyncService.drainIfPending(
           backgroundWorker: true,
           validateScope: checkDrainScope,
-          // 수집 판정(D235): 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
+          // 수집 판정: 이 isolate에 설치된 공유 판정 서비스, 없으면 로컬 전용 판정.
           // 서버 요청 0 — 연동한 폰의 알림 수집도 원 grant의 공유 관측(보내지 않음)을 만든다.
           sharing: await collectionCaptureJudge(openStore: () async => store),
         );
@@ -469,7 +469,7 @@ Future<void> _clearLegacyEnqueueSent(
 
 /// 옛 경로(`/crawl/enqueue`, request_id 없음 — 재전송하면 서버가 다시 접수할 수 있다)로 보낸다.
 /// 이미 이 [key] 로 성공했다는 표시가 있으면(성공 뒤 pending 제거가 기기 재시작 등으로 끝나지 못한
-/// 경우) 다시 보내지 않고 바로 받아들인다 — 호출자가 pending 을 지운다(SQ-B14 중복 접수 억제).
+/// 경우) 다시 보내지 않고 바로 받아들인다 — 호출자가 pending 을 지운다(중복 접수 억제).
 Future<void> _sendLegacyEnqueue(
   SharedPreferences prefs, {
   required http.Client client,

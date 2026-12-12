@@ -20,7 +20,7 @@ class PendingChangesStore {
   PendingChangesStore._();
 
   /// 누적된 changes 를 읽고 비운다. main.dart 의 소비 흐름에서 사용.
-  /// 소유권이 확인된 수신함을 합치고 읽은 키만 지운다(M-29/M-31).
+  /// 소유권이 확인된 수신함을 합치고 읽은 키만 지운다.
   static Future<List<Map<String, dynamic>>> readAndClear() async {
     final claim = await readPending();
     await acknowledge(claim);

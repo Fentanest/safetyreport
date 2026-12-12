@@ -87,7 +87,7 @@ class SaveTransient implements Exception {
   String toString() => 'SaveTransient($note)';
 }
 
-/// 사용자 화면·상태·영속 로그에는 쉬운 말만 둔다(D123). 원 오류 종류는
+/// 사용자 화면·상태·영속 로그에는 쉬운 말만 둔다. 원 오류 종류는
 /// 닫힌 runtime_diagnostics 분류(`error`)로만 기록한다(릴리스 난독화 대비).
 /// 판정 로직은 건드리지 않는다 — 문구·진단만.
 void _emitReparseDiag(String code, [Object? error]) {
@@ -138,7 +138,7 @@ String _reparseNoteKorean(String note) {
   return '원인을 알 수 없어요';
 }
 
-/// 원 note의 영문 클래스 이름(릴리스 난독화 대상·D123) 판별.
+/// 원 note의 영문 클래스 이름(릴리스 난독화 대상) 판별.
 bool _hasReparseClassName(String s) => RegExp(
   r'[A-Za-z_][A-Za-z0-9_]*Exception\b|[A-Za-z_][A-Za-z0-9_]*Error\b',
 ).hasMatch(s);
@@ -1002,7 +1002,7 @@ class DbOptimize {
       );
       final scope = draft.scope;
       if (scope == null) {
-        // 연동 안 함이 정해진 경우와 판정을 읽지 못한 경우를 나눠 남긴다(D235).
+        // 연동 안 함이 정해진 경우와 판정을 읽지 못한 경우를 나눠 남긴다.
         pending(
           draft.sharingStopReason ??
               (draft.sharingSettled
@@ -1522,7 +1522,7 @@ class DbOptimize {
           if (order.containsKey(id)) workSet.add(id);
         }
         // 커서 앞에서 일시 실패해 시도 횟수만 남은 신고도 다시 시도한다 — 강제 종료·교환 뒤
-        // 재개 때 빠뜨리고 완료하지 않게(Astra 교차 확인, 서버와 같음).
+        // 재개 때 빠뜨리고 완료하지 않게(서버와 같음).
         for (final id in attempts.keys) {
           if (order.containsKey(id)) workSet.add(id);
         }
@@ -1870,7 +1870,7 @@ class DbOptimize {
           'stats': stats,
           'attempts': <String, int>{},
           'holds': <String>[],
-          // 한 바퀴를 끝낼 때마다 round +1 — 서버 db_optimize 완료 메타와 같은 모양(Opus P1).
+          // 한 바퀴를 끝낼 때마다 round +1 — 서버 db_optimize 완료 메타와 같은 모양.
           'round': round + 1,
         });
         await clearLastError();
@@ -1906,7 +1906,7 @@ class DbOptimize {
             );
           } catch (_) {}
         }
-        // 처리 중 영속 표시를 먼저 지운다 — 넘김 큐 배출이 자기 표시에 막히지 않게(Astra 교차 확인).
+        // 처리 중 영속 표시를 먼저 지운다 — 넘김 큐 배출이 자기 표시에 막히지 않게.
         await clearProcessingMarker();
         await _afterFinish();
         return OptimizeRunResult(
@@ -2261,7 +2261,7 @@ class DbOptimize {
 
   /// 앱 모드가 최적화를 허용하는지(Standalone·데모 아님). 재시도 타이머·동기화 성공
   /// 재판단처럼 화면 밖에서 시작하는 경로가 확인한다 — Client 전환 뒤 로컬 최적화가
-  /// 다시 돌지 않게(Astra 재확인). ReportProvider 가 등록한다. null 이면 허용.
+  /// 다시 돌지 않게. ReportProvider 가 등록한다. null 이면 허용.
   static bool Function()? startAllowed;
 
   static bool get _startAllowedNow {
@@ -2297,7 +2297,7 @@ class DbOptimize {
     void fire() {
       if (_stopRequested || !_startAllowedNow) return;
       // 다른 판단(보류 배출 등)이 아직 돌면 끝난 뒤 다시 본다 — 돌려받은 future 에
-      // 묻혀 재시도가 사라지지 않게(Astra 재확인).
+      // 묻혀 재시도가 사라지지 않게.
       final busy = _running;
       if (busy != null) {
         busy.whenComplete(fire).ignore();
@@ -2337,10 +2337,10 @@ class DbOptimize {
         need = await needsRun();
       } catch (_) {
         // DB 를 열지 못하는 환경에서는 조용히 건너뛴다(다음 실행에 다시 시도).
-        // 게이트 통과 흐름을 깨지 않는다 — F18 회귀 방지.
+        // 게이트 통과 흐름을 깨지 않는다.
         return;
       }
-      // DB 교체 뒤 표시 재동기화(새 DB 기준 — Sol R3). needsRun 이 DB 를 방금
+      // DB 교체 뒤 표시 재동기화(새 DB 기준). needsRun 이 DB 를 방금
       // 읽었으므로 여기서 읽는다: 교체 훅에서 닫힌 DB 를 바로 열면 되돌리기
       // 위젯 시험이 끝나지 않는 것을 확인했다. done 이면 오류 없음, 오류
       // 기록이 있으면 그것만 복원한다(다른 DB 의 오류가 남지 않게).
@@ -2358,7 +2358,7 @@ class DbOptimize {
       _lastIsSyncing = isSyncing;
       _lastRebuildPending = rebuildPending;
       // 저장된 다음 재시도 시각 전이면 바로 돌리지 않는다 — 재실행·DB 가져오기로 백오프를
-      // 우회하지 않게(Astra 교차 확인). 동기화 성공 wake 는 _restArmed 로 바로 깨운다.
+      // 우회하지 않게. 동기화 성공 wake 는 _restArmed 로 바로 깨운다.
       if (!ignoreBackoff) {
         DateTime? due;
         try {
@@ -2382,7 +2382,7 @@ class DbOptimize {
       }
       _retryTimer?.cancel();
       _retryTimer = null;
-      // 준비(needsRun 등)를 기다리는 사이 Client 전환됐으면 시작하지 않는다(Astra 재확인).
+      // 준비(needsRun 등)를 기다리는 사이 Client 전환됐으면 시작하지 않는다.
       if (_stopRequested || !_startAllowedNow) return;
       _restArmed = false;
       // 시작 때 DB 정체를 잡는다(쉼 중 교체 감지용).
@@ -2399,7 +2399,7 @@ class DbOptimize {
           try {
             result = await LocalDbService.runBackgroundWork(() async {
               // 파일 작업 잠금을 기다린 뒤에도 모드를 다시 본다 — 그사이 Client 로 바뀌었으면
-              // 로컬 최적화를 시작하지 않고 끝낸다(Astra 재확인).
+              // 로컬 최적화를 시작하지 않고 끝낸다.
               if (_stopRequested || !_startAllowedNow) {
                 DbOptimizeState.update(state: 'idle', stage: '', message: '');
                 return const OptimizeRunResult(
@@ -2419,7 +2419,7 @@ class DbOptimize {
           } catch (e) {
             if (isOfficialIosFailure(e)) SyncEngine.emitOfficialFailure(e);
             // 로그를 먼저 남기고 상태를 바꾼다 — 표시줄이 error 스냅샷에 로그를 함께 싣게.
-            // 화면·영속 글은 쉬운 말로, 원 종류는 진단으로만 남긴다(D123).
+            // 화면·영속 글은 쉬운 말로, 원 종류는 진단으로만 남긴다.
             final stopped = isOfficialIosFailure(e)
           ? officialFailureMessage(e, fallback: '')
           : '오류로 멈췄어요. 다음에 다시 시도해요.';

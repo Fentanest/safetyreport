@@ -730,7 +730,7 @@ abstract final class LocalOwnerChange {
     }
     await _requireNoMarker(db);
     // 다시 불러오기가 끝나지 않았으면(진행·일시정지·누락 수락 대기) 계정을 바꾸지 않는다.
-    // 그 상태는 개인 DB 에 있다(이슈 152).
+    // 그 상태는 개인 DB 에 있다.
     if (await PersonalRebuildState.hasUnfinishedRun(db)) {
       _reject(OwnerChangeFailure.busy);
     }

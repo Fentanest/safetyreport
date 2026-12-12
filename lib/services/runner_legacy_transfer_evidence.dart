@@ -1,4 +1,4 @@
-// F6 implementation of the legacy adoption gateway's LegacyTransferEvidenceSource (D265, CREATION-SCOPE §5/§6).
+// F6 implementation of the legacy adoption gateway's LegacyTransferEvidenceSource (CREATION-SCOPE §5/§6).
 import '../community/campaign/control/creation_activation.dart';
 import '../community/campaign/control/legacy_adoption.dart';
 import '../community/campaign/control/legacy_adoption_gateway.dart';
@@ -45,7 +45,7 @@ final class MainProcessTransferEvidence
   /// an incomplete read-only snapshot before sharing consumers are assembled.
   static void record(TransferIntakeOutcome outcome) => _outcome = outcome;
 
-  /// The recorded outcome of this process's start (null until main recorded it). D274: the restart step result
+  /// The recorded outcome of this process's start (null until main recorded it). The restart step result
   /// is read from here by the screen ([SharingRestartService.loadStartup]); main.dart is not changed for it.
   static TransferIntakeOutcome? get outcome => _outcome;
 

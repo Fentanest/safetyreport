@@ -143,7 +143,7 @@ class ServerConnectionService {
               .timeout(timeout);
           break;
         } on SocketException {
-          // 아래에서 다시 시도한다. 원문 오류는 화면에 보이지 않는다(쉬운 말 안내, D123).
+          // 아래에서 다시 시도한다. 원문 오류는 화면에 보이지 않는다(쉬운 말 안내).
         } on http.ClientException {
           // 위와 같다.
         } on TimeoutException {

@@ -38,7 +38,7 @@ ServerRestoreMode? restoreRunOverridePhase;
 @visibleForTesting
 ServerRestoreClient? Function()? restoreClientOverride;
 
-/// 첫 실행 빈 DB 복원 제안(D550 §5.2 문구 그대로).
+/// 첫 실행 빈 DB 복원 제안(정해진 문구 그대로).
 Future<bool> showServerRestoreOffer(BuildContext context) async {
   final accepted = await showDialog<bool>(
     context: context,
@@ -74,7 +74,7 @@ Future<bool> showServerRestoreOffer(BuildContext context) async {
   return accepted == true;
 }
 
-/// 기존 폰 복원 방식 선택(D547). 기본은 「없는 신고만 채우기」.
+/// 기존 폰 복원 방식 선택. 기본은 「없는 신고만 채우기」.
 Future<ServerRestoreMode?> showServerRestoreModeChoice(BuildContext context) {
   return showDialog<ServerRestoreMode>(
     context: context,
@@ -117,7 +117,7 @@ Future<ServerRestoreMode?> showServerRestoreModeChoice(BuildContext context) {
   );
 }
 
-/// 「통째로 덮어쓰기」 최종 확인(D550 §5.2·이슈 182).
+/// 「통째로 덮어쓰기」 최종 확인.
 ///
 /// 서버에서 복원할 신고 건수(0건 경고·미확인 안내 포함)와 사라질 로컬 5종 건수를
 /// 구분해 보여 준다.
@@ -223,7 +223,7 @@ Future<void> runExistingPhoneRestore(
   );
 }
 
-/// 격리된 예전 자료를 서버 백업으로 통째로 덮어쓰는 복구 진입(이슈 182, D617).
+/// 격리된 예전 자료를 서버 백업으로 통째로 덮어쓰는 복구 진입.
 ///
 /// 일반 설정 경로([runExistingPhoneRestore])와 달리 방식 선택(「없는 신고만
 /// 채우기」)을 띄우지 않고 **항상 통째로 덮어쓰기만** 한다. 주인을 확인하지 못한
@@ -315,7 +315,7 @@ Future<bool> runQuarantinedOverwriteRestore(
         }
         final memberId = verified.memberId;
         // 다중 페이지 401 재인증은 새 카카오 확인을 하므로 첫 확인(`verified`)이
-        // 무효가 된다. 커밋 뒤 표식은 마지막으로 확인된 결과로 맞춘다(D613).
+        // 무효가 된다. 커밋 뒤 표식은 마지막으로 확인된 결과로 맞춘다.
         var latestVerified = verified;
         // id_token 은 이 함수의 메모리 홀더에만 두고 prepareOverwrite 가 쓰고 지운다.
         final idToken = owner.takeLastLoginIdToken();

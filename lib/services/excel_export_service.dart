@@ -12,7 +12,7 @@ import 'fine_estimate.dart' as fine_estimate;
 import 'local_db_service.dart';
 import 'performance_trace.dart' show QueryCancelled;
 
-/// Standalone 파일 화면의 "Excel 내보내기"(SQ-P03).
+/// Standalone 파일 화면의 "Excel 내보내기".
 ///
 /// 출력은 예전 화면 코드와 같다: 시트 5개(교통위반·주정차위반·안전신고·생활불편·기타, 2026-10-11 5분류 — 이 순서),
 /// 같은 열·같은 값, 모든 셀은 문자열(TextCellValue). 확정 과태료는 `범칙금_과태료` 원문 그대로이고, 끝에
@@ -24,7 +24,7 @@ import 'performance_trace.dart' show QueryCancelled;
 /// - sqflite 는 일반 isolate 에서 쓸 수 없고 공유 연결·close guard([LocalDbService.runBackgroundWork])를
 ///   그대로 쓰려면 읽기는 UI isolate 에 남아야 한다. 그래서 UI isolate 는 필요한 열만 ID keyset 1,000행씩
 ///   읽어 페이지를 문자열 행으로 바꿔 작업자 isolate 로 보내고, 그 페이지를 버린다.
-/// - 작업자는 시트별 문자열 행을 모았다가 예전과 같은 순서(ID 오름차순 → 신고번호 내림차순 `List.sort`)로
+/// - 작업자는 시트별 문자열 행을 모았다가 정해진 순서(ID 오름차순 → 신고번호 내림차순 `List.sort`)로
 ///   정렬하고, 같은 셀 쓰기 순서로 통합 문서를 만들어 `encode()` 한 뒤 바이트를 [Isolate.exit] 로 넘긴다.
 /// - 취소는 페이지 경계(읽기) 또는 즉시(작업자 kill)이며, 파일은 `.part` 에 다 쓴 뒤에만 최종 이름으로 바꾼다.
 class ExcelExportService {
@@ -41,7 +41,7 @@ class ExcelExportService {
 
   static final _fileStamp = DateFormat('yyyyMMdd_HHmmss');
 
-  /// 저장 파일 이름(예전과 같은 형식).
+  /// 저장 파일 이름.
   static String fileNameFor(DateTime time) =>
       '안전신문고_${_fileStamp.format(time)}.xlsx';
 
@@ -103,7 +103,7 @@ class ExcelExportService {
         }
       }
       checkCancel();
-      // 예전 코드처럼 감시 목록은 신고를 다 읽은 뒤 읽는다.
+      // 감시 목록은 신고를 다 읽은 뒤 읽는다.
       final watchlist = await LocalDbService.getWatchlistNumbers();
       checkCancel();
       onProgress?.call(
@@ -190,7 +190,7 @@ class ExcelExportCancelToken {
 // ── 행 값과 통합 문서(작업자 isolate 에서 실행) ─────────────────────────────
 
 /// 신고 1건 → 작업자로 보내는 문자열 행. 첨부는 원문 그대로(시트에서 나눈다), 감시 여부는 작업자가 붙인다.
-/// 순서: 예전 시트 열의 앞 20개 + 첨부사진 원문 + 첨부파일 원문 + 만족도조사여부 + 별점 + 별점사유
+/// 순서: 시트 열의 앞 20개 + 첨부사진 원문 + 첨부파일 원문 + 만족도조사여부 + 별점 + 별점사유
 /// + 추정 금액 + 추정 근거 + 보완 사진·파일 원문(기존 열 인덱스를 바꾸지 않고 끝에 붙인다).
 List<String> excelExportRowValues(Report r) {
   final est = fine_estimate.estimateForReport(r);
@@ -237,7 +237,7 @@ List<String> _splitAttachments(String raw) => raw.isEmpty
     ? <String>[]
     : raw.split('\n').where((s) => s.trim().isNotEmpty).toList();
 
-/// 예전 `_fillSheet` 과 같은 순서로 같은 셀을 쓴다. [rows] 는 이미 정렬된 행이다.
+/// 시트에 같은 순서로 같은 셀을 쓴다. [rows] 는 이미 정렬된 행이다.
 void _fillExportSheet(
   Excel excel,
   String sheetName,
@@ -324,7 +324,7 @@ void _fillExportSheet(
   }
 }
 
-/// 시트별 행(ID 오름차순으로 받은 그대로)을 예전과 같이 정렬해 통합 문서를 만든다.
+/// 시트별 행(ID 오름차순으로 받은 그대로)을 정렬해 통합 문서를 만든다.
 List<int> _encodeWorkbook(
   List<List<List<String>>> sheetRows,
   Set<String> watchlist,
@@ -332,7 +332,6 @@ List<int> _encodeWorkbook(
   final excel = Excel.createExcel();
   for (var i = 0; i < ExcelExportService.sheets.length; i++) {
     final rows = sheetRows[i];
-    // 예전: projected.sort((l, r) => _stringify(r['신고번호']).compareTo(_stringify(l['신고번호'])))
     rows.sort(
       (left, right) =>
           right[_idxReportNumber].compareTo(left[_idxReportNumber]),

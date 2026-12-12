@@ -273,7 +273,7 @@ Future<String> _dispatchFixedBackgroundTask(
       openStore: openStore ?? CommunityStore.open,
     );
     if (store == null) return 'deferred';
-    // 철회 재시도도 공유 판정 문 뒤에 둔다(P2-4b). 진행 중인 철회는 표시가
+    // 철회 재시도도 공유 판정 문 뒤에 둔다. 진행 중인 철회는 표시가
     // 남아 있어 문을 통과한다. 판정을 읽지 못하면 다음 기회에 다시 본다.
     bool mayQuery = false;
     try {
@@ -478,7 +478,6 @@ Future<bool> runCommunityUploadTask(
   Future<bool> Function(CommunityStore store, {DateTime? now})? recoveryCheck,
 }) async {
   // 예기치 못한 예외는 삼키지 않는다: 디스패처가 원 오류를 기록하고 실패로 보고한다
-  // (예전에는 false → 'deferred' → WorkManager 성공으로 보고돼 원인이 사라졌다).
   final prefs = await SharedPreferences.getInstance();
   await prefs.reload();
   final mode = AppModeX.fromString(prefs.getString(AppPrefsKeys.appMode));
@@ -494,7 +493,7 @@ Future<bool> runCommunityUploadTask(
   // recovery asks WorkManager for another attempt.
   if (await _independentSharingHold(store)) return true;
   // 공유를 선택하지 않은 폰은 주기·자정·복구·재개·원본 보충·철회 재시도를
-  // 시작하지 않는다(206 요청 0, P2-4b). 진단·상태 확인과 같은 문이다.
+  // 시작하지 않는다(206 요청 0). 진단·상태 확인과 같은 문이다.
   // 읽기 실패(unknown)는 재시도 쪽으로 닫는다(false 반환 → deferred).
   final bool mayQuery;
   try {
@@ -505,7 +504,7 @@ Future<bool> runCommunityUploadTask(
   if (!mayQuery) return true;
   if (task == communityMidnightTaskName) await registerMidnightTask(now: now);
   // Only the retained cloud writer can reach status without ordinary
-  // admission. D422 approval and other independent holds still stop here.
+  // admission. Other independent holds still stop here.
   final admission = await SharingWorkAdmission.read(store);
   if (admission == null && !await mayRecoverRetainedCloudWriter(store)) {
     RuntimeDiagnostics.backgroundCheck('status_admission_wait', actualHttp: false);
@@ -726,7 +725,7 @@ Future<bool> runCommunityUploadTask(
     await backfill(backfillSharing);
   }
   if (contention) return followupReserved == true;
-  // D206: 수집은 D206 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
+  // 수집은 수집 job(공유 설정·복구 확인·마이그레이션에서 시작, 예약이
   // 재개)이 맡는다. 여기서 별도 전체 수집을 돌리면 같은 grant가 두 번
   // 수집된다. 이어가기는 아래 'recovery' 트리거가 맡는다.
   // 복구는 자정 결과와 별개다(자정 key 가 다른 실행에 잡혀 deferred 여도 재시도 시각이 된 행은 보낸다)
@@ -923,7 +922,7 @@ GateState _backgroundSharingVerdict(HeadlessGate headless) =>
 /// 백그라운드 isolate 용 초기화(신고 내역 다시 불러오기) 필요 판정 — main.dart `standaloneRebuild(...).required()` 와 같은
 /// 규칙을 ReportProvider 없이(아이디는 SharedPreferences 에서) 계산한다.
 ///
-/// D217: 로컬 개인 확인·공유 상태·공유 대기 wake를 main.dart 공장과 같이 둔다.
+/// 로컬 개인 확인·공유 상태·공유 대기 wake를 main.dart 공장과 같이 둔다.
 /// 백그라운드 isolate에는 전역 조립이 없을 수 있어 [sharing]이 없으면
 /// "미배선은 미완료"로 둔다(계약: missing wiring is not ready).
 Future<bool> headlessRebuildRequired(
@@ -974,7 +973,7 @@ Future<HeadlessRebuildDecision> headlessRebuildDecision(
     onSharingPending:
         onSharingPending ??
         (_) {
-          // 예약은 기다리지 않지만 실패는 버리지 않는다(P3-14): 원 오류를 진단에 남긴다.
+          // 예약은 기다리지 않지만 실패는 버리지 않는다: 원 오류를 진단에 남긴다.
           // 공유 대기는 영속 기록이라 다음 주기 작업이 다시 깨운다.
           unawaited(
             Future<void>.sync(
@@ -1002,7 +1001,7 @@ Future<HeadlessRebuildDecision> headlessRebuildDecision(
   }
 }
 
-/// D217 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.
+/// 로컬 개인 확인(백그라운드 isolate 용). 서버 요청 0.
 Future<RebuildPersonalAccess> _headlessPersonalCheck(
   Future<String?> Function()? officialAccountId,
 ) async {

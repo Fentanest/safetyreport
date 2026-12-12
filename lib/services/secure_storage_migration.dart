@@ -14,7 +14,7 @@ enum SecureStorageReadiness {
   ready,
   reauthenticationRequired,
 
-  /// D256: values this phone can never decrypt (plugin evidence only, see [SecureStorageMigration.checkReady]).
+  /// Values this phone can never decrypt (plugin evidence only, see [SecureStorageMigration.checkReady]).
   /// Offered the user-confirmed minimum reset; never retried as if it were a transient fault.
   undecryptable,
   unavailable,
@@ -69,8 +69,8 @@ class SecureStorageMigration {
           isAndroid ??
           (!kIsWeb && defaultTargetPlatform == TargetPlatform.android);
       final names = keyNames ?? _keyNames;
-      // D256: the plugin's read-only pre-initialize inspection. Its "unreadable" mixes permanent states with
-      // transient KeyStore faults (review P1), so it counts only with deterministic evidence (_fromInspection);
+      // The plugin's read-only pre-initialize inspection. Its "unreadable" mixes permanent states with
+      // transient KeyStore faults, so it counts only with deterministic evidence (_fromInspection);
       // anything not established is retry-only.
       if (android) {
         final status = await secure.checkUpgradeStatus();
@@ -105,7 +105,7 @@ class SecureStorageMigration {
           return SecureStorageReadiness.unavailable;
         }
       }
-      // D256 escape: a ready read ends the run of unavailable starts (noBackup counter, Android).
+      // A ready read ends the run of unavailable starts (noBackup counter, Android).
       if (android &&
           !await (clearUnreadableStarts ?? _clearUnreadableStarts)()) {
         return SecureStorageReadiness.unavailable;
@@ -251,20 +251,20 @@ class SecureStorageMigration {
     );
   }
 
-  /// D256 escape (orchestrator decision): a store that keeps failing with nothing established offers, as a user
+  /// Escape: a store that keeps failing with nothing established offers, as a user
   /// choice only, to delete the login data and start again. Criterion: the "unavailable" state survived at least
   /// [userResetStarts] app starts in a row AND at least one recheck in this run — a transient KeyStore fault
   /// (not ready right after unlock, a failed side process) rarely survives a new process plus a manual recheck.
   static const userResetStarts = 2;
 
   /// Counts an app start that ended "unavailable" and returns the consecutive count. The count lives in a noBackup
-  /// file (native `noteSecureStorageUnreadableStart`), so a device transfer never carries it to a new phone (review 3
-  /// P3-3); a ready read clears it. Errors propagate (the recovery screen shows them).
+  /// file (native `noteSecureStorageUnreadableStart`), so a device transfer never carries it to a new phone;
+  /// a ready read clears it. Errors propagate (the recovery screen shows them).
   static Future<int> noteUnavailableStart() async =>
       await _channel.invokeMethod<int>('noteSecureStorageUnreadableStart') ??
       (throw StateError('secure_storage_unreadable_starts_missing'));
 
-  /// false = the noBackup counter could not be removed. Review 4 P3-2: checkReady runs only in the UI engines
+  /// false = the noBackup counter could not be removed. checkReady runs only in the UI engines
   /// (main.dart, staging_main.dart and the recovery screen), all on MainActivity, which registers this channel —
   /// so a missing channel is a wiring defect, never "nothing to clear": it propagates (checkReady → unavailable).
   static Future<bool> _clearUnreadableStarts() async =>
@@ -276,8 +276,8 @@ class SecureStorageMigration {
     required int failedRechecks,
   }) => unavailableStarts >= userResetStarts && failedRechecks >= 1;
 
-  /// D256 escape, ONLY after the user explicitly chose it on the recovery screen. Nothing is deleted when the store
-  /// reads now. When evidence is established now, the D256 minimum applies ([resetUndecryptable]). Otherwise nothing
+  /// Escape, ONLY after the user explicitly chose it on the recovery screen. Nothing is deleted when the store
+  /// reads now. When evidence is established now, the minimum applies ([resetUndecryptable]). Otherwise nothing
   /// decrypts because the plugin cannot initialize, so the only scope that holds the login data is the plugin's own
   /// files of this build's namespace — cleared while no cipher is cached (an initialized plugin here means the state
   /// changed: delete nothing). The report DB and app settings are never touched.
@@ -289,7 +289,7 @@ class SecureStorageMigration {
     @visibleForTesting Future<bool> Function()? clearUnreadableStarts,
     @visibleForTesting bool? isAndroid,
   }) async {
-    // Review 3 P3-4: the minimum scope is the plugin's own Android files; never rely on the screen alone.
+    // The minimum scope is the plugin's own Android files; never rely on the screen alone.
     if (!(isAndroid ??
         (!kIsWeb && defaultTargetPlatform == TargetPlatform.android))) {
       throw StateError('secure_storage_user_reset_android_only');
@@ -369,7 +369,7 @@ class SecureStorageMigration {
     SecureStorageUpgradeReason.legacyBackendPresent,
   };
 
-  /// D256 review P1: what an "unreadable" inspection establishes.
+  /// What an "unreadable" inspection establishes.
   /// - a permanent reason → the whole store;
   /// - `missingKeyMaterial` (the inspector maps ANY KeyStore exception to it) → the whole store only when native
   ///   read the KeyStore without an exception and found no key (`secureStorageKeyMaterial` = gone). The plugin is
@@ -412,7 +412,7 @@ class SecureStorageMigration {
     return failed.isEmpty ? null : _Keys(failed);
   }
 
-  /// D256: after the user's explicit confirmation, delete exactly what this phone can never decrypt. The evidence
+  /// After the user's explicit confirmation, delete exactly what this phone can never decrypt. The evidence
   /// is re-established here by the same rules (never taken from the screen's earlier state):
   /// - values that fail after the plugin initialized → only those keys, by name (`delete` never decrypts; the
   ///   wrapped key file the plugin has cached stays);
@@ -495,7 +495,7 @@ class SecureStorageMigration {
   }
 }
 
-/// D256: what this phone can never decrypt, established only by deterministic evidence.
+/// What this phone can never decrypt, established only by deterministic evidence.
 sealed class _Undecryptable {
   const _Undecryptable();
 }

@@ -57,12 +57,12 @@ class AppExit {
   static const retryLabel = '다시 닫기';
   static const continueLabel = '계속 쓰기';
 
-  /// The ONE live exit flow (review round-2 P1). A blocked cleanup does not end the wait — the operation keeps
+  /// The ONE live exit flow. A blocked cleanup does not end the wait — the operation keeps
   /// retrying on progress and `done` completes only on actual completion — so "blocked" is a stage event shown
   /// by the notice, and the user's choices act on this flow, never on a return value.
   static _ExitFlow? _flow;
 
-  /// "계속 쓰기" (any stage, P3-D): cancel the waiting exit flow and return to the app. The cleanup operation itself stays
+  /// "계속 쓰기" (any stage): cancel the waiting exit flow and return to the app. The cleanup operation itself stays
   /// (it is shared and keeps retrying); when it completes later this cancelled flow closes nothing.
   static void dismissBlocked() {
     final flow = _flow;

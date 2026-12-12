@@ -991,7 +991,7 @@ class ApiService {
   }
 
   Future<List<Map<String, dynamic>>> fetchCrawlResults() async {
-    // 기기별 읽은 위치(서버 결정 D-5). 구서버는 모르는 매개변수를 무시하고 예전처럼 응답한다.
+    // 기기별 읽은 위치. 구서버는 모르는 매개변수를 무시하고 예전처럼 응답한다.
     final deviceId = await deviceInstallId();
     final response = await _sendWithRetry(
       (client) => client.get(
@@ -1081,8 +1081,6 @@ class ApiService {
 
   /// 서버 DB 를 [targetPath] 로 흘려 받는다(메모리에 통째로 두지 않는다).
   ///
-  /// 예전 `downloadDb()` 는 파일 전체를 한 요청에 2분 안에 받아야 했고, 넘기면 이전 요청을 끊지 않은 채 처음부터 다시(최대 5회)
-  /// 받아 느린 회선에서 같은 파일을 여럿 동시에 받다가 최대 약 10분 동안 스피너만 돌았다(1.3.5 Client DB 백업 증상).
   /// - 전체 시간 제한 대신 [idleTimeout] 동안 한 바이트도 오지 않으면 멈추고 요청을 실제로 닫는다.
   /// - 큰 파일이라 자동으로 처음부터 다시 받지 않는다(사용자가 다시 누른다).
   /// - `<targetPath>.part` 에 받다가, 끝까지 받고 크기가 `Content-Length` 와 맞을 때만 이름을 바꾼다. 실패·취소면 조각을 지운다.

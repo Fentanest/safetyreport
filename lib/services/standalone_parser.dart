@@ -257,7 +257,7 @@ Report parseJsonToReport(
   var occurrenceTime = timeMatch?.group(1)?.trim() ?? '';
 
   // 위반장소
-  // 서버 parser 처럼 빈 문자열도 "없음"으로 보고 다음 후보로 넘어간다(2026-09-25 동등성 검수).
+  // 서버 parser 처럼 빈 문자열도 "없음"으로 보고 다음 후보로 넘어간다.
   String? nonEmpty(Object? v) {
     final t = v?.toString() ?? '';
     return t.isEmpty ? null : t;
@@ -351,7 +351,7 @@ Report parseJsonToReport(
   final rawStatus = _cNowStatus[cNow] ?? (cNow > 0 ? cNow.toString() : '진행');
   // 답변완료 대역(C_NOW 10~19)에 답변이 있는데 상태를 못 알아보면 '처리중'으로 떨어지지 않게 한다.
   // 단, C_NOW 가 명시적으로 비종결 상태(진행·처리중·검토중, 예: 12=검토중)로 매핑되면 이 안전망이
-  // 그 상태를 덮어 '답변완료'로 조기 종결시키지 않는다(Astra 검토 항목 3). 16~19처럼 매핑이 없는 코드는
+  // 그 상태를 덮어 '답변완료'로 조기 종결시키지 않는다. 16~19처럼 매핑이 없는 코드는
   // 선택한 답변의 상태도 비종결이 아닐 때(빈 값·모르는 라벨)만 닫는다 — 아래 최종 상태 판정 참고.
   final answeredBand =
       answersList.isNotEmpty &&
@@ -365,7 +365,7 @@ Report parseJsonToReport(
   // ── 처리 기관 답변 파싱 ──────────────────────────────────────────────────
   var processingStatus = '';
   var processingAgency = '';
-  // 원문 기관코드(TEXT·없으면 null — '' 로 두면 DB NULL 과 합쳐진다, REVIEW2 중간-3).
+  // 원문 기관코드(TEXT·없으면 null — '' 로 두면 DB NULL 과 합쳐진다).
   String? processingAgencyCode;
   var personInCharge = '';
   var responseDate = '';
@@ -475,7 +475,7 @@ Report parseJsonToReport(
   } else if (answeredBand &&
       !_notFinalAnswerStatuses.contains(processingStatus)) {
     // 답변완료 대역(2026-10, 답변완료인데 진행중으로 보이던 버그) — 새 canonical 값은 만들지 않고 '답변완료'로만 닫는다.
-    // 답변이 스스로 진행·처리중·검토중이라고 밝히면 모르는 C_NOW(16~19)라도 닫지 않는다(Astra 재검수 검토 항목 3).
+    // 답변이 스스로 진행·처리중·검토중이라고 밝히면 모르는 C_NOW(16~19)라도 닫지 않는다.
     processingStatus = '답변완료';
   } else {
     processingStatus = '처리중';

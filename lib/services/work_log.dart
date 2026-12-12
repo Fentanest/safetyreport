@@ -247,7 +247,7 @@ class WorkLog {
   static WeakReference<SharingStatusService>? _scheduledFor;
   static bool _periodicInstalled = false;
   static bool _hadReservations = false;
-  // D204: the sharing status check (community-status-check-v3) is a sharing worker. It is reserved only after the
+  // The sharing status check (community-status-check-v3) is a sharing worker. It is reserved only after the
   // Dart sharing judgment says sharing is active, and a phone whose judgment is known-inactive keeps none — older
   // versions reserved it at every app start, so a known-inactive judgment cancels it once per process by name.
   static bool _statusCheckInstalled = false;

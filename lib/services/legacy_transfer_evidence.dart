@@ -1,4 +1,4 @@
-// optlink-4.9 CREATION-SCOPE §5 D246 / §6 F6: the actual F6 result as
+// CREATION-SCOPE §5·§6 F6: the actual F6 result as
 // `LegacyTransferEvidence` for `judgeLegacyAdoption`.
 //
 // Pure adapter, no channel or file reads: the caller (the F6 gateway) passes
@@ -65,7 +65,7 @@ final _uuid = RegExp(
 /// the transport failure of that read, if it failed — the community side
 /// stays open (this is legacy-adoption input only, not a T2/T3 fault), but a
 /// complete quarantine whose records could not be read cannot be compared, so
-/// D246 rejects, with the cause kept on the runner outcome for logs.
+/// The gateway rejects, with the cause kept on the runner outcome for logs.
 ///
 /// Inconsistent mixes (a decision that cannot come from the given evidence,
 /// manifests without a complete quarantine or vice versa) throw
@@ -139,7 +139,7 @@ LegacyTransferEvidence legacyTransferEvidenceFromF6({
 
 /// The recorded incarnations of every complete manifest, aggregated with the
 /// catalog precedence (malformed > unreadable > present > absent): one
-/// unreadable or malformed record rejects D246, never compares as different.
+/// unreadable or malformed record rejects adoption, never compares as different.
 CompleteQuarantineManifests _completeManifests(
   List<Object?> wires,
   Object? failure,

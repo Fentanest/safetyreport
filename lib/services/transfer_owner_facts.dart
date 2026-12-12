@@ -1,11 +1,11 @@
-// optlink-4.9.1 F6 T2(b) C 행 — Dart가 계산한다(D274 O3, 설계 §8, 총괄 결정 C-2). native는 incarnation과 같은
+// optlink-4.9.1 F6 T2(b) C 행 — Dart가 계산한다(설계 §8). native는 incarnation과 같은
 // 사본·같은 연결에서 읽은 `meta.creation_receipt` 원시 값만 evidence v3 `creationReceipt`로 준다.
 // 판단은 여기 하나: 기존 판독기(CommunityCreationReceipt·InstallationIdentityPort·CreationScopeRecord)와 F1 규칙
-// (`control_bootstrap_inspection.dart:889-935`), 그리고 검토 판정 "F6 cRowMismatch 정의"(RV-D274…opus.md):
+// (`control_bootstrap_inspection.dart:889-935`):
 // - present: v2 receipt이고 installationId가 UUID인데 (a) 현재 설치 ID가 Present이고 다름, 또는 (b) 현재 설치 ID가
 //   strict Absent이고 같은 저장소의 OWNER 생성 기록 family도 strict Absent(v2 receipt는 ID·기록이 있을 때만 써지고
 //   둘 다 noBackup이라 기기 이전이 옮기지 않는다 — CREATION-SCOPE.md:51-56, :484-486).
-// - absent: receipt 없음(D244 경계 :547-549), 또는 같은 ID(기록 유무와 무관 — 기록 없는 쪽은 생성 판정 A행이 막는다).
+// - absent: receipt 없음(경계 :547-549), 또는 같은 ID(기록 유무와 무관 — 기록 없는 쪽은 생성 판정 A행이 막는다).
 // - unreadable: 필요한 판독 하나라도 실패·형식 위반, receipt가 여러 행, v1 receipt(계약 E9-3: v1 = unreadable; 출고 v2.0.0~v2.7.5에는 receipt 코드가 없어 v1을 쓴 출고 판 0).
 import 'dart:io';
 
@@ -95,7 +95,7 @@ Future<TransferRead> cRowMismatchFrom(
   }
 }
 
-/// 현재 설치 ID는 strict Absent인데 생성 기록이 있다(총괄 결정 `[D274-R2-CROW]`, 검토 `[RV-CROW-CHOICE1]`).
+/// 현재 설치 ID는 strict Absent인데 생성 기록이 있다.
 /// 정체(op·D·logicalStore·설치 ID)만 견준다 — 단계·revision·activation은 견주지 않는다(기록 ACTIVATING + receipt
 /// PREPARED는 정상 끊김 창). 기록에 설치 ID가 없으면 견줄 수 없어 unreadable.
 TransferRead _pairFromIdentity(

@@ -6,7 +6,7 @@ import '../community/community_store.dart' show newUuidV4;
 
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 백그라운드 서비스(Kotlin WsService)와 앱이 주고받는 설정 수신함 (M-29/M-31, 저장 계층 재설계 R6).
+/// 백그라운드 서비스(Kotlin WsService)와 앱이 주고받는 설정 수신함.
 ///
 /// 예전엔 두 쪽이 같은 키(알림 기록·대기 변경)를 읽고-고쳐-써서, 거의 동시에 쓰면 한쪽 쓰기가 사라졌다.
 /// 이제 넣는 쪽은 항목마다 고유한 새 키(`<prefix><epoch ms 15자리>_<순번>`)에만 쓰고,

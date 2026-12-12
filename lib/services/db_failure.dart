@@ -173,7 +173,7 @@ bool isDbFailure(Object error) =>
     error is FileSystemException ||
     classifyDbFailure(error) != DbFailureKind.other;
 
-/// 로그인 뒤 계정 변경 단계의 대기·거절([AuthFenceWait] 계열) 안내(D312, 2026-11-17 사용자 결정).
+/// 로그인 뒤 계정 변경 단계의 대기·거절([AuthFenceWait] 계열) 안내.
 /// 뒤에 ` (오류 코드)`가 붙는다.
 const loginAccountSaveWaitMessage =
     "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요.";

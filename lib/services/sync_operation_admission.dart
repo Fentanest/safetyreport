@@ -466,7 +466,7 @@ class SyncOperationAdmission {
   @visibleForTesting
   static AuthSessionReader? ownershipSessionsForTest;
 
-  // D220(D83 대체): 확정된 소유권 보류는 공유 입장만 막는다. 개인 입장은
+  // 확정된 소유권 보류는 공유 입장만 막는다. 개인 입장은
   // _run에서 거절하지 않고 진행 중에도 중단하지 않는다.
   static Future<bool> _ownershipBlocked(CommunityStore store) async =>
       (await ownershipUploadAdmission(
@@ -475,7 +475,7 @@ class SyncOperationAdmission {
       )).reason ==
       OwnershipAdmissionReason.ownershipBlocked;
 
-  // D220(D83 대체): 소유권 보류는 공유만 막는다. 개인 수집(수동·자동·전체
+  // 소유권 보류는 공유만 막는다. 개인 수집(수동·자동·전체
   // 다시 불러오기)은 보류 중에도 돈다. 진행 중인 개인 수집도 소유 보류로
   // 중단되지 않는다.
   static Future<void> _refreshOwnershipStop(_SyncOwner owner) async {
@@ -870,7 +870,7 @@ class SyncOperationAdmission {
         );
         throw const SyncAdmissionDenied(SyncAdmissionReason.communityBlocked);
       }
-      // D220: 소유권 보류는 공유 입장(run)만 거절한다. 개인 입장(runPersonal)은
+      // 소유권 보류는 공유 입장(run)만 거절한다. 개인 입장(runPersonal)은
       // 통과한다(수동·자동·전체 다시 불러오기 허용). 원 queue·ACK·receipt·로컬
       // 삭제/이관 없음, 운영자 해제 뒤 공유 재개는 그대로.
       if (!personalOnly && await _ownershipBlocked(store)) {
@@ -1102,7 +1102,7 @@ class SyncOperationAdmission {
   ///
   /// 참가권은 개인 수집 owner의 SQL 범위일 뿐 공유 허가가 아니다 —
   /// 공유 쓰기 허가(소유 보류 포함)는 공유 쓰기 권한 장치
-  /// (CONTROL `NormalProductAuthority`)가 판정한다 (D220).
+  /// (CONTROL `NormalProductAuthority`)가 판정한다.
   static SyncSqlParticipation? issueSqlParticipation() {
     final owner = Zone.current[_ownerKey] as _SyncOwner?;
     if (owner == null ||

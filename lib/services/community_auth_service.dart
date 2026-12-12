@@ -80,7 +80,7 @@ enum CommunityAccountPhase {
   reauthRequired,
 
   /// 계정 연결(인증 설치)이 아직 준비되지 않았다(native 복구·저장소 대기 등). 세션은 그대로이며 만료가 아니다:
-  /// 재로그인을 요구하지 않고 준비 중 안내만 보인다(U2 S20: 재시작 직후 '로그인 만료' 오표시).
+  /// 재로그인을 요구하지 않고 준비 중 안내만 보인다(재시작 직후 '로그인 만료' 오표시).
   preparing,
 }
 
@@ -300,11 +300,11 @@ class CommunityAuthService implements SharedScopeSessionReader {
   final Random? _random;
   final Duration _timeout;
 
-  /// D274 R2: a control-only recovery wait reached the startup (§1.2). The restart offer is judged here.
+  /// A control-only recovery wait can reach the startup (§1.2). The restart offer is judged here.
   /// Null = the product service ([SharingRestartService.instance]). Tests inject.
   final Future<void> Function()? _onControlRecoveryWait;
 
-  /// 이슈 151 후속 V4 확대: `legacy_trace_present` 설치 대기가 시작에 도달했을 때 V4 제안을 판정한다.
+  /// `legacy_trace_present` 설치 대기가 시작에 도달했을 때 V4 제안을 판정한다.
   final Future<void> Function()? _onLegacyTraceWait;
 
   final ValueNotifier<CommunityAuthState> state;
@@ -1160,7 +1160,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     }
     return _StoredSession.decode(reboundRaw!);
   }
-  /// D274 R2 (총괄 결정 Q3): the approved D273 text for a control-only recovery wait, or null for the generic
+  /// The approved text for a control-only recovery wait, or null for the generic
   /// preparing notice. "앱을 완전히 종료한 뒤 다시 열어 주세요" only where a new process changes the answer:
   /// native's plan continues in a new process (`nativePhase`, control_recovery_source.dart run()/_nativeOutcome)
   /// or the engine's source lease is registered again (`engineLease`). A refusal is a source fact that reopening
@@ -1247,7 +1247,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
                 '연결 준비를 확인하지 못했어요. 다시 확인해 주세요.',
     );
     if (config.isConfigured) _watchInstallation();
-    // D274 §1.2: a control-only recovery that stopped may be a restart target; the service judges (read-only).
+    // A control-only recovery that stopped may be a restart target; the service judges (read-only).
     if (!isIosApp && wait is ControlRecoveryInstallationWait) {
       unawaited(
         (_onControlRecoveryWait ?? SharingRestartService.instance.evaluate)(),
@@ -2385,7 +2385,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   ) {
     _candidate = pending;
     final user = pending.user;
-    // A deleted server account (Kakao unlink, D282-1) comes back with a new
+    // A deleted server account (Kakao unlink) comes back with a new
     // user id for the SAME Kakao member: that is not an account change. Only
     // two readable, equal member numbers count as the same person; an unknown
     // number on either side keeps the warning.
@@ -2509,7 +2509,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
 
   /// "이 계정으로 연결" — 이때만 세션을 저장한다(한 키에 한 번 쓰기). 한 번에 하나만 실행한다.
   /// 저장에 성공한 뒤에만 후보를 지운다 — 실패하면 확인 화면을 유지해 다시 누를 수 있게 한다
-  /// (서버 community_auth_service 의 영속 후보와 같은 동작, 서버 기술일지 2026-10-04 D2-05).
+  /// (서버 community_auth_service 의 영속 후보와 같은 동작).
   Future<bool> confirmCandidate({CommunityCandidate? expected}) {
     final candidate = state.value.generalCandidate;
     if (candidate == null ||
@@ -2688,7 +2688,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         .toString();
   }
 
-  /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다(PC `connected_at` 과 같은 뜻). 없으면 null.
+  /// 이 세션을 만든(로그인 확정) 시각. 철회 요청 뒤 새로 로그인한 세션을 구별하는 데 쓴다. 없으면 null.
   Future<String?> sessionConnectedAt() async =>
       (await _readSession())?.connectedAt?.toUtc().toIso8601String();
 
@@ -2933,7 +2933,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
           current.accessToken != s.accessToken) {
         return _fromCurrent(current);
       }
-      // D290: 이 세션의 마지막 토큰은 "카카오 연결 끊기로 지워진 계정인가"를
+      // 이 세션의 마지막 토큰은 "카카오 연결 끊기로 지워진 계정인가"를
       // 서버에 물을 유일한 증명이다. 토큰을 지우기 전에 칸에 둔다. 칸을 못 쓰면
       // 토큰도 지우지 않는다(다음 갱신이 같은 400을 받아 다시 여기로 온다).
       if (!await _saveKakaoUnlinkProbe(s)) {
@@ -2949,7 +2949,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
         ),
       );
     }
-    // D290: 서버는 카카오 끊기로 지우는 중인 계정을 먼저 막는다(`user_banned`). 이 응답은
+    // 서버는 카카오 끊기로 지우는 중인 계정을 먼저 막는다(`user_banned`). 이 응답은
     // "다시 로그인"이 아니어서 세션과 토큰을 그대로 두지만, 끊김인지는 물어볼 수 있다.
     // 물어볼 칸만 둔다(못 써도 토큰이 남아 있어 잃는 것이 없다). 정지 등 다른 이유면
     // 서버가 "아니오"라고 답하고, 게이트는 같은 세션으로 하루 뒤에야 다시 묻는다.
@@ -2994,7 +2994,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
     return res.statusCode == 400 && code == 'invalid_grant';
   }
 
-  // ── 카카오 연결 끊김 확인(D290) ────────────────────────────
+  // ── 카카오 연결 끊김 확인 ──────────────────────────────────
 
   /// 끊김을 물을 증명과 그 진행 단계를 두는 칸. 값은 토큰을 담으므로 보안 저장소에만 둔다.
   static const kakaoUnlinkProbeKey = 'community_kakao_unlink_probe_v1';
@@ -3455,7 +3455,7 @@ class CommunityAuthService implements SharedScopeSessionReader {
   Future<http.Response> _get(Uri uri, {String? bearer}) =>
       _viaEgress('GET', uri, const <String, Object?>{}, bearer);
 
-  /// D100 AuthPreparation: every auth request reaches the network only through
+  /// Every auth request reaches the network only through
   /// the common egress (exact registered path+query, one permit).
   Future<http.Response> _viaEgress(
     String method,
@@ -3596,7 +3596,7 @@ class _Tokens {
 }
 
 /// GoTrue /auth/v1/user 의 카카오 identity 에서 카카오 회원번호(숫자 문자열). 사용자가 스스로 고칠 수 있는 user_metadata 는
-/// 쓰지 않는다 — 서버가 관리하는 identities[provider=kakao] 만(identity_data.provider_id → sub → id). PC kakao_member_id 와 같은 규칙.
+/// 쓰지 않는다 — 서버가 관리하는 identities[provider=kakao] 만(identity_data.provider_id → sub → id).
 String? kakaoMemberId(Map<String, dynamic> user, {bool requireUnique = false}) {
   final identities = user['identities'];
   if (identities is! List) return null;
