@@ -244,6 +244,175 @@ Report parseJsonToReport(
   // 차량번호 파싱이 실패. \r\n → \n, 단독 \r → \n 으로 정규화.
   final content = normalizeRawPayloadText(rawContentOf(detailData));
 
+  final info = _parseSubmissionInfo(
+    detailData,
+    content,
+    nativeResult: nativeResult,
+    nativeSubmission: nativeSubmission,
+  );
+
+  // ── 신고 상태 (C_NOW) ────────────────────────────────────────────────────
+  // 서버 int(float(c_now)) 와 같게 숫자·"10"·"10.0" 모두 읽고, 못 읽으면 0.
+  final rawCNow = detailData['C_NOW'];
+  final int cNow = parseCNowValue(rawCNow);
+
+  // 보완요청 상태 판정 (서버 parse_json_details 동일)
+  int splmntDmndNo = 0;
+  final rawDmndNo = detailData['SPLMNT_DMND_NO'];
+  if (rawDmndNo is num) {
+    splmntDmndNo = rawDmndNo.toInt();
+  } else if (rawDmndNo is String) {
+    splmntDmndNo = int.tryParse(rawDmndNo) ?? 0;
+  }
+  final answersList = detailData['answers'] as List? ?? [];
+  // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 앱용 원본은 기한과 관계없이
+  // 보완 중으로 본다. 요약 입력을 우선 읽고, 없으면 상세 명시값을 읽는다(2026-11-12 사용자 결정).
+  // 포털·PC 원본은 기존 두 값이 모두 N일 때의 규칙을 그대로 쓴다.
+  // 앱용 원본 표시는 safepeople_adapter 만 넣는 `STTEMNT_IMAGE_URL_ORG` 열이다.
+  final splmntOpen =
+      splmntDmndNo > 0 &&
+      answersList.isEmpty &&
+      cNow == 0 &&
+      (nativeResult
+          ? nativeSubmission != 'Y'
+          : detailData['SPLMNT_FNSH_YN'] == 'N' &&
+                detailData['SPLMNT_CMPTN_YN'] == 'N');
+
+  final rawStatus = mapCNowStatus(cNow);
+  // 답변완료 대역(C_NOW 10~19)에 답변이 있는데 상태를 못 알아보면 '처리중'으로 떨어지지 않게 한다.
+  // 단, C_NOW 가 명시적으로 비종결 상태(진행·처리중·검토중, 예: 12=검토중)로 매핑되면 이 안전망이
+  // 그 상태를 덮어 '답변완료'로 조기 종결시키지 않는다. 16~19처럼 매핑이 없는 코드는
+  // 선택한 답변의 상태도 비종결이 아닐 때(빈 값·모르는 라벨)만 닫는다 — 아래 최종 상태 판정 참고.
+  final answeredBand =
+      answersList.isNotEmpty &&
+      cNow >= 10 &&
+      cNow <= 19 &&
+      !_notFinalAnswerStatuses.contains(rawStatus);
+
+  // ── 신고 내용 ────────────────────────────────────────────────────────────
+  final reportContent = reportContentOf(content);
+
+  // ── 처리 기관 답변 파싱 ──────────────────────────────────────────────────
+  final answer = _parseLatestAnswer(detailData, rawStatus);
+
+  // 기존 법규 인식 결과를 공통 보완기로 검증·보완한다.
+  final violationLaw = parseViolationLaw(answer.content);
+
+  final outcome = _resolveOutcome(
+    rawStatus: rawStatus,
+    splmntOpen: splmntOpen,
+    answeredBand: answeredBand,
+    entryValue: info.entryValue,
+    answer: answer,
+  );
+
+  // ── 첨부파일 ─────────────────────────────────────────────────────────────
+  final attachments = _extractAttachments(detailData, supplementFiles);
+
+  // ── 제목/신고번호 ─────────────────────────────────────────────────────────
+  final titleRaw =
+      (detailData['C_A_TITLE'] ?? listData['C_A_TITLE'] ?? '') as String;
+  final name = _parseTitleName(titleRaw);
+  final reportNumber =
+      (detailData['STTEMNT_NO'] ?? listData['STTEMNT_NO'] ?? '') as String;
+  final dateRaw = (detailData['C_DATE'] ?? listData['C_DATE'] ?? '') as String;
+  final date = dateRaw.isNotEmpty ? dateRaw.split(' ').first : '';
+
+  // ── 만족도조사여부 (서버 crawltitle_api.py 동일 로직) + 별점 점수 ─────────────
+  // 점수는 detailData → listData 순으로 fallback. 응답이 둘 다에 있을 수 있음.
+  final stsfdg =
+      int.tryParse(
+        (detailData['STSFDG_SCORE'] ?? listData['STSFDG_SCORE'] ?? '0')
+            .toString(),
+      ) ??
+      0;
+  final pollStatus = _resolvePollStatus(stsfdg, cNow);
+  // ratingCause는 별도 API(/api/v1/portal/statistics/satisfactionstatistics/score/{spp}/{phone})
+  // 에서만 얻을 수 있으므로 parser 단계에서는 비움. sync_engine 에서 보강.
+  final ratingValue = stsfdg > 0 ? stsfdg : null;
+
+  // 보완요청 마지막 round 요약 (count / open / 요청자 / 일시 / 본문 / 신고자 의견).
+  final supplementSummary = _summarizeLastSupplementFromJson(
+    detailData,
+    closedState: outcome.status != '보완요청',
+    nativeSupplementCompletion: nativeSupplementCompletion,
+  );
+
+  // 분류용 원시 코드. 정규화(대문자·두 자리·빈 값은 null)만 하고 분류 자체는 하지 않는다.
+  final ssnpc = report_category.normalizeCode(
+    detailData['SSNPC_CD'],
+    detailData['SSNPC_TYPE'],
+  );
+
+  return Report(
+    id: cNo,
+    reportNumber: reportNumber,
+    name: name,
+    date: date,
+    responseDate: answer.responseDate,
+    agency: answer.agency,
+    agencyCode: answer.agencyCode,
+    manager: answer.manager,
+    status: outcome.status,
+    result: rawStatus,
+    fineInfo: outcome.fineInfo,
+    penaltyPoints: outcome.penaltyPoints,
+    carNumber: info.carNumber,
+    ssnpcCd: ssnpc.ssnpcCd,
+    ssnpcType: ssnpc.ssnpcType,
+    law: violationLaw,
+    location: info.location,
+    latitude: info.latitude,
+    longitude: info.longitude,
+    occurrenceDate: info.occurrenceDate,
+    occurrenceTime: info.occurrenceTime,
+    reportContent: reportContent,
+    processContent: answer.content,
+    attachedPhotos: attachments.images.join('\n'),
+    attachedFiles: attachments.others.join('\n'),
+    supplementPhotos: attachments.supplementImages.join('\n'),
+    supplementFiles: attachments.supplementOthers.join('\n'),
+    mapImage: attachments.mapImage,
+    pollStatus: pollStatus,
+    processingFinish: outcome.finish,
+    rating: ratingValue,
+    supplementCount: supplementSummary.count,
+    supplementOpen: supplementSummary.open,
+    supplementRequester: supplementSummary.requester,
+    supplementRequestedAt: supplementSummary.requestedAt,
+    supplementCompletedAt: supplementSummary.completedAt,
+    supplementRequest: supplementSummary.request,
+    supplementOpinion: supplementSummary.opinion,
+  );
+}
+
+/// 단계 1 결과: 본문·상세에서 읽은 신고 기본정보(보완 완료 덮어쓰기 반영).
+class _SubmissionInfo {
+  final String entryValue;
+  final String carNumber;
+  final String occurrenceDate;
+  final String occurrenceTime;
+  final String location;
+  final double? latitude;
+  final double? longitude;
+  const _SubmissionInfo({
+    required this.entryValue,
+    required this.carNumber,
+    required this.occurrenceDate,
+    required this.occurrenceTime,
+    required this.location,
+    required this.latitude,
+    required this.longitude,
+  });
+}
+
+/// 단계 1 — 본문 메뉴·차량번호·발생일시·위반장소·좌표를 읽고, 보완 완료 값으로 덮어쓴다.
+_SubmissionInfo _parseSubmissionInfo(
+  Map<String, dynamic> detailData,
+  String content, {
+  required bool nativeResult,
+  required Object? nativeSubmission,
+}) {
   final entryMatch = _entryMenuPattern.firstMatch(content);
   final entryValue =
       entryMatch?.group(1)?.trim() ??
@@ -325,48 +494,42 @@ Report parseJsonToReport(
     }
   }
 
-  // ── 신고 상태 (C_NOW) ────────────────────────────────────────────────────
-  // 서버 int(float(c_now)) 와 같게 숫자·"10"·"10.0" 모두 읽고, 못 읽으면 0.
-  final rawCNow = detailData['C_NOW'];
-  final int cNow = parseCNowValue(rawCNow);
+  return _SubmissionInfo(
+    entryValue: entryValue,
+    carNumber: carNumber,
+    occurrenceDate: occurrenceDate,
+    occurrenceTime: occurrenceTime,
+    location: violationLocation,
+    latitude: latitude,
+    longitude: longitude,
+  );
+}
 
-  // 보완요청 상태 판정 (서버 parse_json_details 동일)
-  int splmntDmndNo = 0;
-  final rawDmndNo = detailData['SPLMNT_DMND_NO'];
-  if (rawDmndNo is num) {
-    splmntDmndNo = rawDmndNo.toInt();
-  } else if (rawDmndNo is String) {
-    splmntDmndNo = int.tryParse(rawDmndNo) ?? 0;
-  }
-  final answersList = detailData['answers'] as List? ?? [];
-  // 앱용 원본에는 보완 기한 종료 여부(SPLMNT_FNSH_YN)가 없어 null 이다. 2026-10-25 사용자 결정: 앱용 원본은 기한과 관계없이
-  // 보완 중으로 본다. 요약 입력을 우선 읽고, 없으면 상세 명시값을 읽는다(2026-11-12 사용자 결정).
-  // 포털·PC 원본은 기존 두 값이 모두 N일 때의 규칙을 그대로 쓴다.
-  // 앱용 원본 표시는 safepeople_adapter 만 넣는 `STTEMNT_IMAGE_URL_ORG` 열이다.
-  final splmntOpen =
-      splmntDmndNo > 0 &&
-      answersList.isEmpty &&
-      cNow == 0 &&
-      (nativeResult
-          ? nativeSubmission != 'Y'
-          : detailData['SPLMNT_FNSH_YN'] == 'N' &&
-                detailData['SPLMNT_CMPTN_YN'] == 'N');
+/// 단계 2 결과: 최신 처리기관 답변.
+class _AnswerInfo {
+  final String status;
+  final String agency;
+  final String? agencyCode;
+  final String manager;
+  final String responseDate;
+  final String content;
+  final String finish;
+  const _AnswerInfo({
+    required this.status,
+    required this.agency,
+    required this.agencyCode,
+    required this.manager,
+    required this.responseDate,
+    required this.content,
+    required this.finish,
+  });
+}
 
-  final rawStatus = mapCNowStatus(cNow);
-  // 답변완료 대역(C_NOW 10~19)에 답변이 있는데 상태를 못 알아보면 '처리중'으로 떨어지지 않게 한다.
-  // 단, C_NOW 가 명시적으로 비종결 상태(진행·처리중·검토중, 예: 12=검토중)로 매핑되면 이 안전망이
-  // 그 상태를 덮어 '답변완료'로 조기 종결시키지 않는다. 16~19처럼 매핑이 없는 코드는
-  // 선택한 답변의 상태도 비종결이 아닐 때(빈 값·모르는 라벨)만 닫는다 — 아래 최종 상태 판정 참고.
-  final answeredBand =
-      answersList.isNotEmpty &&
-      cNow >= 10 &&
-      cNow <= 19 &&
-      !_notFinalAnswerStatuses.contains(rawStatus);
-
-  // ── 신고 내용 ────────────────────────────────────────────────────────────
-  final reportContent = reportContentOf(content);
-
-  // ── 처리 기관 답변 파싱 ──────────────────────────────────────────────────
+/// 단계 2 — `answers` 의 최신 답변에서 상태·기관·담당자·답변일·처리내용·종결 표시를 읽는다.
+_AnswerInfo _parseLatestAnswer(
+  Map<String, dynamic> detailData,
+  String rawStatus,
+) {
   var processingStatus = '';
   var processingAgency = '';
   // 원문 기관코드(TEXT·없으면 null — '' 로 두면 DB NULL 과 합쳐진다).
@@ -411,8 +574,42 @@ Report parseJsonToReport(
     );
   }
 
-  // 기존 법규 인식 결과를 공통 보완기로 검증·보완한다.
-  final violationLaw = parseViolationLaw(processingContent);
+  return _AnswerInfo(
+    status: processingStatus,
+    agency: processingAgency,
+    agencyCode: processingAgencyCode,
+    manager: personInCharge,
+    responseDate: responseDate,
+    content: processingContent,
+    finish: processingFinish,
+  );
+}
+
+/// 단계 3 결과: 과태료·범칙금·종결 여부까지 확정한 상태.
+class _ResolvedOutcome {
+  final String status;
+  final String finish;
+  final String fineInfo;
+  final String penaltyPoints;
+  const _ResolvedOutcome({
+    required this.status,
+    required this.finish,
+    required this.fineInfo,
+    required this.penaltyPoints,
+  });
+}
+
+/// 단계 3 — 과태료·범칙금을 읽고 불수용/경고/미확인을 교정한 뒤 최종 상태를 확정한다.
+_ResolvedOutcome _resolveOutcome({
+  required String rawStatus,
+  required bool splmntOpen,
+  required bool answeredBand,
+  required String entryValue,
+  required _AnswerInfo answer,
+}) {
+  final processingContent = answer.content;
+  var processingStatus = answer.status;
+  var processingFinish = answer.finish;
 
   // 과태료/범칙금
   var fineEntry = '';
@@ -493,7 +690,35 @@ Report parseJsonToReport(
     processingContent,
   );
 
-  // ── 첨부파일 ─────────────────────────────────────────────────────────────
+  return _ResolvedOutcome(
+    status: processingStatus,
+    finish: processingFinish,
+    fineInfo: penaltyAmount,
+    penaltyPoints: penaltyPoints,
+  );
+}
+
+/// 단계 4 결과: 지도 이미지와 첨부(사진·기타, 보완 첨부 포함).
+class _AttachmentInfo {
+  final String mapImage;
+  final List<String> images;
+  final List<String> others;
+  final List<String> supplementImages;
+  final List<String> supplementOthers;
+  const _AttachmentInfo({
+    required this.mapImage,
+    required this.images,
+    required this.others,
+    required this.supplementImages,
+    required this.supplementOthers,
+  });
+}
+
+/// 단계 4 — `STTEMNT_IMAGE_URL`·`ARR_C_FILES`/`files`·보완 첨부를 지도/사진/기타로 나눈다.
+_AttachmentInfo _extractAttachments(
+  Map<String, dynamic> detailData,
+  List<Map<String, dynamic>> supplementFiles,
+) {
   var mapImage = '';
   final stmntImg = detailData['STTEMNT_IMAGE_URL'] as String? ?? '';
   if (stmntImg.isNotEmpty) {
@@ -562,80 +787,12 @@ Report parseJsonToReport(
     }
   }
 
-  // ── 제목/신고번호 ─────────────────────────────────────────────────────────
-  final titleRaw =
-      (detailData['C_A_TITLE'] ?? listData['C_A_TITLE'] ?? '') as String;
-  final name = _parseTitleName(titleRaw);
-  final reportNumber =
-      (detailData['STTEMNT_NO'] ?? listData['STTEMNT_NO'] ?? '') as String;
-  final dateRaw = (detailData['C_DATE'] ?? listData['C_DATE'] ?? '') as String;
-  final date = dateRaw.isNotEmpty ? dateRaw.split(' ').first : '';
-
-  // ── 만족도조사여부 (서버 crawltitle_api.py 동일 로직) + 별점 점수 ─────────────
-  // 점수는 detailData → listData 순으로 fallback. 응답이 둘 다에 있을 수 있음.
-  final stsfdg =
-      int.tryParse(
-        (detailData['STSFDG_SCORE'] ?? listData['STSFDG_SCORE'] ?? '0')
-            .toString(),
-      ) ??
-      0;
-  final pollStatus = _resolvePollStatus(stsfdg, cNow);
-  // ratingCause는 별도 API(/api/v1/portal/statistics/satisfactionstatistics/score/{spp}/{phone})
-  // 에서만 얻을 수 있으므로 parser 단계에서는 비움. sync_engine 에서 보강.
-  final ratingValue = stsfdg > 0 ? stsfdg : null;
-
-  // 보완요청 마지막 round 요약 (count / open / 요청자 / 일시 / 본문 / 신고자 의견).
-  final supplementSummary = _summarizeLastSupplementFromJson(
-    detailData,
-    closedState: processingStatus != '보완요청',
-    nativeSupplementCompletion: nativeSupplementCompletion,
-  );
-
-  // 분류용 원시 코드. 정규화(대문자·두 자리·빈 값은 null)만 하고 분류 자체는 하지 않는다.
-  final ssnpc = report_category.normalizeCode(
-    detailData['SSNPC_CD'],
-    detailData['SSNPC_TYPE'],
-  );
-
-  return Report(
-    id: cNo,
-    reportNumber: reportNumber,
-    name: name,
-    date: date,
-    responseDate: responseDate,
-    agency: processingAgency,
-    agencyCode: processingAgencyCode,
-    manager: personInCharge,
-    status: processingStatus,
-    result: rawStatus,
-    fineInfo: penaltyAmount,
-    penaltyPoints: penaltyPoints,
-    carNumber: carNumber,
-    ssnpcCd: ssnpc.ssnpcCd,
-    ssnpcType: ssnpc.ssnpcType,
-    law: violationLaw,
-    location: violationLocation,
-    latitude: latitude,
-    longitude: longitude,
-    occurrenceDate: occurrenceDate,
-    occurrenceTime: occurrenceTime,
-    reportContent: reportContent,
-    processContent: processingContent,
-    attachedPhotos: imgLinks.join('\n'),
-    attachedFiles: otherLinks.join('\n'),
-    supplementPhotos: supplementImages.join('\n'),
-    supplementFiles: supplementOthers.join('\n'),
+  return _AttachmentInfo(
     mapImage: mapImage,
-    pollStatus: pollStatus,
-    processingFinish: processingFinish,
-    rating: ratingValue,
-    supplementCount: supplementSummary.count,
-    supplementOpen: supplementSummary.open,
-    supplementRequester: supplementSummary.requester,
-    supplementRequestedAt: supplementSummary.requestedAt,
-    supplementCompletedAt: supplementSummary.completedAt,
-    supplementRequest: supplementSummary.request,
-    supplementOpinion: supplementSummary.opinion,
+    images: imgLinks,
+    others: otherLinks,
+    supplementImages: supplementImages,
+    supplementOthers: supplementOthers,
   );
 }
 
