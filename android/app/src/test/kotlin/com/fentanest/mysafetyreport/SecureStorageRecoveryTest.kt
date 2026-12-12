@@ -89,7 +89,7 @@ class SecureStorageRecoveryTest {
         assertEquals("staging namespace", "present", SecureStorageRecovery.keyMaterial(context, "staging"))
     }
 
-    /** D256 review 3 P3-3: the escape counter lives in noBackup (never transfers); malformed is an error, not 0. */
+    /** The escape counter lives in noBackup (never transfers); malformed is an error, not 0. */
     @Test
     fun unreadableStartsCountInNoBackupAndAMalformedCountIsAnError() {
         val file = java.io.File(context.noBackupFilesDir, "secure_storage_unreadable_starts")
@@ -104,7 +104,7 @@ class SecureStorageRecoveryTest {
         assertEquals("x", file.readText())
     }
 
-    /** Review 4 P3-1 / file-write boundary: the counter is published by app_file_storage's atomic write (its checked
+    /** The counter is published by app_file_storage's atomic write (its checked
      * rename is pinned in PrivateFilesTest); a write that cannot complete is an error and keeps the committed count. */
     @Test
     fun theCounterIsWrittenThroughAppFileStorageAndAFailedWriteKeepsTheCommittedCount() {

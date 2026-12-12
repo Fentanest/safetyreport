@@ -19,7 +19,7 @@ open class SafetyReportApplication : Application() {
     // last success time: a renewed login keeps the queue owner but changes this.
     private var processingStamp: String? = null
 
-    // 사용자 조치 알림(CLIENT-RULES 8절). WorkManager 백그라운드 엔진에는 MainActivity 의 showNotification 채널이 없어서
+    // 사용자 조치 알림. WorkManager 백그라운드 엔진에는 MainActivity 의 showNotification 채널이 없어서
     // Dart 가 이 키에 `{"title","body","nav_tab","event_type","at"}` 를 쓰면 여기서 앱 알림과 같은 모양으로 띄운다.
     private val userActionListener =
         SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
