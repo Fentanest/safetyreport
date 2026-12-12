@@ -34,6 +34,7 @@ class NativeWorkScheduler {
     frequency: frequency,
     delay: initialDelay,
     constraints: constraints,
+    policy: existingWorkPolicy?.name ?? 'keep',
   );
   Future<void> registerOneOffTask(
     String unique,
