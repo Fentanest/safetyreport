@@ -11,8 +11,10 @@ import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/pending_account_change.dart';
 import 'package:safetyreport/community/auth/same_account_resolution.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
+import 'package:safetyreport/community/gate/account_change_contract.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/d370_alias_evidence.dart';
@@ -102,6 +104,14 @@ final class _FixtureAuthService extends CommunityAuthService {
     required super.client,
     required super.storage,
   });
+
+  /// Lets a test return a different fingerprint only after the live access
+  /// binding was read, so `AccessEvidence.confirm`'s `current()` fails.
+  String? Function()? fingerprintOverride;
+
+  @override
+  Future<String?> sessionFingerprint() async =>
+      fingerprintOverride?.call() ?? super.sessionFingerprint();
 
   @override
   ({CommunityAccountPhase phase, bool restored, bool storageOnly})?
@@ -880,6 +890,12 @@ final class _OrdinaryWriterFixture {
   int? statusHttpStatus;
   void Function()? onStatusRequest;
 
+  // Observability for the confirm-failure test.
+  bool statusSubmitted = false;
+  bool bindingRead = false;
+  bool confirmCurrentCalled = false;
+  bool staleSessionAfterBinding = false;
+
   late final MockClient httpClient = MockClient((request) async {
     final path = request.url.path;
     requests.add(path);
@@ -937,6 +953,7 @@ final class _OrdinaryWriterFixture {
       );
     }
     if (path.endsWith('/status')) {
+      statusSubmitted = true;
       onStatusRequest?.call();
       final failure = statusHttpStatus;
       if (failure != null) {
@@ -1074,6 +1091,11 @@ final class _OrdinaryWriterFixture {
       client: httpClient,
       storage: storage,
     );
+    (auth as _FixtureAuthService).fingerprintOverride = () {
+      if (!staleSessionAfterBinding || !bindingRead) return null;
+      confirmCurrentCalled = true;
+      return 'stale-session-fp';
+    };
     await auth.load();
     CommunityAuthService.instance = auth;
 
@@ -1210,8 +1232,11 @@ final class _OrdinaryWriterFixture {
     store: store,
     appMode: () => 'standalone',
     officialAccountId: () async => _user,
-    checkDataOwner: (_) async => 'ok',
     mayQuerySharingOverride: () async => true,
+    checkDataOwner: (_) async {
+      bindingRead = true;
+      return 'ok';
+    },
     httpClient: httpClient,
     secureStorage: storage,
     deviceLabel: () => 'S20 FE',
@@ -3590,6 +3615,148 @@ void main() {
     );
 
     test(
+      '(가-4) closesAccountChangeHold still advances the ordinary origin after live confirmation',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+
+        final target = sha256.convert(utf8.encode(_user)).toString();
+        final fence = jsonEncode({
+          'v': 1,
+          'change_id': _change,
+          'target_digest': target,
+          'remote_disposition': 'pending',
+          'remote_scopes': <Object?>[],
+          'external_stamp': _oldPolicyHash,
+          'fenced_sql_stamp': _oldPolicyHash,
+        });
+        await fx.store.setMeta(reconfirmationFenceKey, fence);
+        await fx.store.db.execute(AuthCommitFence.schema);
+        await fx.store.db.insert('auth_authority', {
+          'id': 1,
+          'format_version': 1,
+          'db_incarnation': fx.dbUuid,
+          'auth_generation': 1,
+          'phase': 'stable',
+          'owner_id': _owner,
+          'login_instance': _loginTag,
+          'last_completed_op_id': _confirmationId,
+          'last_completed_descriptor': AuthTransitionTarget.login(
+            _owner,
+            _loginTag,
+          ).descriptor,
+          'last_completed_generation': 1,
+          'last_completed_phase': 'stable',
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(reconfirmationChannel, (call) async {
+              if (call.method == 'inspectExistingInstallation') {
+                return {'status': 'present', 'installId': _install};
+              }
+              if (call.method == 'verifyOfficialAccountReconfirmation') {
+                return true;
+              }
+              return null;
+            });
+        addTearDown(
+          () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(reconfirmationChannel, null),
+        );
+        final personal = await CreationScopeRecord.canonicalizeOwnerDb(
+          await LocalDbService.getDbPath(),
+        );
+        final shared = await CreationScopeRecord.canonicalizeOwnerDb(
+          fx.store.path,
+        );
+        final personalIdentity = await DatabaseFiles.identity(File(personal));
+        final sharedIdentity = await DatabaseFiles.identity(File(shared));
+        final login = (await fx.auth.readExistingAccountChangeLogin())!;
+        final unsigned = <String, Object?>{
+          'v': 1,
+          'purpose': sameAccountNoCleanupPurpose,
+          'operation': _creationOp,
+          'change': _change,
+          'pending': pendingAccountChangeDigest(fence, const <String, String>{}),
+          'dataset': _dataset,
+          'target': target,
+          'official_epoch': 'e' * 64,
+          'local': _local,
+          'work': '0',
+          'source': '0',
+          'installation': _install,
+          'pin': reconfirmationDigest('account_change_bound_store', [
+            _install,
+            fx.dbUuid,
+            shared,
+            sharedIdentity,
+          ]),
+          'files': reconfirmationFilesDigest(
+            _install,
+            personal,
+            personalIdentity,
+            shared,
+            sharedIdentity,
+          ),
+          'session': SameAccountResolution.loginDigest(login),
+          'database': fx.dbUuid,
+          'config': 2,
+          'prefs_rev': '0',
+          'denial': '1',
+          'denial_reason': 'writer_superseded',
+          'server': '3' * 64,
+          'checked_at': _at,
+          'confirmed_at': _at,
+          'binding_revision': _op,
+        };
+        final digest = reconfirmationDigest(
+          'same_account_resolution_v1',
+          unsigned,
+        );
+        await fx.store.setMeta(
+          sameAccountResolutionKey,
+          jsonEncode({
+            ...unsigned,
+            'seal': {'digest': digest, 'mac': '4' * 64},
+          }),
+        );
+
+        expect(await SameAccountResolution.readCurrent(fx.store), isNotNull);
+        final admission = await SharingWorkAdmission.read(
+          fx.store,
+          foreground: true,
+          startSameAccountSharing: true,
+        );
+        expect(admission, isNotNull);
+        expect(admission!.closesAccountChangeHold, isTrue);
+        expect(admission.allowsOrdinaryWriterOriginAdvance, isTrue);
+
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = originMap((await fx.originRaw())!);
+        expect(before['connection_id'], _foldOldConnection);
+        expect(before['writer_epoch'], 330);
+        expect(
+          await gate.refreshForSharingStart(),
+          isTrue,
+          reason: gate.notice,
+        );
+        final after = originMap((await fx.originRaw())!);
+        expect(after['grant_id'], _newGrant);
+        expect(after['connection_id'], _foldLiveConnection);
+        expect(after['writer_epoch'], 337);
+        expect(after['revocation_revision'], before['revocation_revision']);
+      },
+    );
+
+    test(
       '(나) the updated origin opens hasOrdinaryAccountChangeWriter while the old one stays closed',
       () async {
         final fx = _OrdinaryWriterFixture();
@@ -3838,23 +4005,53 @@ void main() {
         expect(await fx.originRaw(), before);
       });
 
-      test('(다-2) a failed AccessEvidence.confirm leaves the raw origin untouched', () async {
-        final fx = _OrdinaryWriterFixture();
-        await fx.setUp();
-        addTearDown(fx.tearDown);
-        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
-        await fx.seedOrigin(
-          connection: _foldOldConnection,
-          epoch: 330,
-          revision: 1,
-        );
-        await fx.store.setMeta('revoke_pending', '{}');
-        final gate = fx.makeGate();
-        addTearDown(gate.dispose);
-        final before = await fx.originRaw();
-        await gate.refreshNow();
-        expect(await fx.originRaw(), before);
-      });
+      test(
+        '(다-2) a failed AccessEvidence.confirm current leaves the raw origin untouched',
+        () async {
+          final fx = _OrdinaryWriterFixture();
+          await fx.setUp();
+          addTearDown(fx.tearDown);
+          await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+          await fx.seedOrigin(
+            connection: _foldOldConnection,
+            epoch: 330,
+            revision: 1,
+          );
+          fx.staleSessionAfterBinding = true;
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          final before = await fx.originRaw();
+          await gate.refreshNow();
+
+          expect(fx.statusSubmitted, isTrue);
+          expect(fx.bindingRead, isTrue);
+          expect(fx.confirmCurrentCalled, isTrue);
+          final prefs = await SharedPreferences.getInstance();
+          expect(prefs.getString(processingIdentityKey), isNull);
+          expect(await fx.originRaw(), before);
+        },
+      );
+
+      test(
+        '(다-2b) a revoke_pending hold leaves the raw origin untouched',
+        () async {
+          final fx = _OrdinaryWriterFixture();
+          await fx.setUp();
+          addTearDown(fx.tearDown);
+          await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+          await fx.seedOrigin(
+            connection: _foldOldConnection,
+            epoch: 330,
+            revision: 1,
+          );
+          await fx.store.setMeta('revoke_pending', '{}');
+          final gate = fx.makeGate();
+          addTearDown(gate.dispose);
+          final before = await fx.originRaw();
+          await gate.refreshNow();
+          expect(await fx.originRaw(), before);
+        },
+      );
 
       test('(다-3) a missing origin is never created', () async {
         final fx = _OrdinaryWriterFixture();
