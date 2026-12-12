@@ -5,7 +5,7 @@ import '../services/map_presentation.dart';
 import '../theme/sr_colors.dart';
 import '../theme/sr_tokens.dart';
 
-/// 지도 마커 색 구간(과태료율). 경계값은 예전 `_mapPointColorForFineRate` 와 같다.
+/// 지도 마커 색 구간(과태료율).
 enum MapFineRateBand {
   // sr-allow: 지도 타일은 테마와 무관하게 밝아 마커 색을 고정한다(아래 color 주석).
   high('과태료율 60% 이상', Color(0xFF2E7D32)), // sr-allow
@@ -40,7 +40,7 @@ String mapMarkerRegionLabel(ReportMapPoint point) {
 }
 
 /// 지도 마커 라벨. 지도 타일이 늘 밝은 색이라 라벨도 테마와 상관없이 밝은 바탕·어두운 글자로 고정한다
-/// (다크 테마의 밝은 글자색을 물려받으면 흰 바탕에 흰 글자가 된다 — SQ-U03).
+/// (다크 테마의 밝은 글자색을 물려받으면 흰 바탕에 흰 글자가 된다).
 class MapMarkerRegionPill extends StatelessWidget {
   const MapMarkerRegionPill({
     super.key,
@@ -237,7 +237,7 @@ class _Swatch extends StatelessWidget {
   }
 }
 
-/// OpenStreetMap 출처 표기(SQ-U10, ODbL·OSMF 타일 정책의 필수 조건).
+/// OpenStreetMap 출처 표기(ODbL·OSMF 타일 정책의 필수 조건).
 /// flutter_map 의 `SimpleAttributionWidget` 은 줄바꿈 없는 Row 라 좁은 폭·큰 글꼴에서 넘치므로,
 /// 테마 색을 쓰고 두 줄까지 접히는 작은 표기를 직접 둔다. 누르면 [onTap](저작권 안내 페이지 열기).
 class MapOsmAttribution extends StatelessWidget {

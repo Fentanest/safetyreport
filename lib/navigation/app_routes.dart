@@ -10,7 +10,7 @@ import '../providers/report_provider.dart';
 import '../screens/file_manager_screen.dart';
 import '../services/file_manager_service.dart';
 
-/// 하단 탭에서 빠진 화면(동기화/크롤링, 파일)으로 가는 공용 경로 (D-06, 2026-09-24).
+/// 하단 탭에서 빠진 화면(동기화/크롤링, 파일)으로 가는 공용 경로.
 ///
 /// - 하단 탭: 0 대시보드, 1 신고내역, 2 신고관리, 3 통계, 4 알림 (기존 인덱스 유지)
 /// - 네이티브 딥링크의 옛 인덱스 5(파일)·6(동기화/크롤링)은 여기서 화면을 연다.

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 ///
 /// - 라이트: 토큰 보드 라이트 값.
 /// - 다크: B안 "딥 다크"(2026-09-25 사용자 결정) — 채도 거의 없는 검정 계단. 서버 웹 `web/static/ui/tokens.css` 다크와 같은 값
-///   (대응표 `docs/design/dark-palette.md`). 예전 슬레이트(푸른 기) 값은 D-01(2026-09-24).
+///   (대응표 `docs/design/dark-palette.md`).
 /// 화면 코드는 색을 직접 쓰지 말고 `context.sr` 또는 `Theme.of(context).colorScheme` 을 읽는다.
 @immutable
 class SrColors extends ThemeExtension<SrColors> {
@@ -22,11 +22,11 @@ class SrColors extends ThemeExtension<SrColors> {
   final Color brand;
   final Color brandSoft;
 
-  /// 실행 모드 식별색 (D-03: primary 통합 후 모드는 별도 표시).
+  /// 실행 모드 식별색(primary 통합 후 모드는 별도 표시).
   final Color modeClient;
   final Color modeStandalone;
 
-  /// 의미색(SQ-U23). 글자·아이콘으로 바로 써도 [surface]/[background] 위 AA 이고,
+  /// 의미색. 글자·아이콘으로 바로 써도 [surface]/[background] 위 AA 이고,
   /// 틴트 칩·박스는 `context.tone(SrTone.x)`([StatusTone])로 만든다.
   final Color success;
   final Color warning;
@@ -70,7 +70,7 @@ class SrColors extends ThemeExtension<SrColors> {
     required this.categoryOther,
   });
 
-  /// 크롤링/동기화 로그 창 바탕. 라이트/다크 모두 어두운 터미널로 고정한다(spec §8 결정, SQ-U18).
+  /// 크롤링/동기화 로그 창 바탕. 라이트/다크 모두 어두운 터미널로 고정한다(spec §8 결정).
   static const logPanel = Color(0xFF1E1E1E);
 
   static const light = SrColors(
@@ -246,7 +246,6 @@ extension SrColorsContext on BuildContext {
   }
 
   /// 의미 톤을 현재 테마의 [surface](기본: 카드 표면) 위 틴트 묶음으로.
-  /// 예전의 이중 호출(원색 → StatusTone 글자색 → 다시 StatusTone)을 대신한다(SQ-U23).
   StatusTone tone(SrTone tone, {Color? surface}) =>
       toneOf(semantic(tone), surface: surface);
 

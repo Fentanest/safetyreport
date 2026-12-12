@@ -82,7 +82,7 @@ class _SharingRecoveryNoticeState extends State<SharingRecoveryNotice> {
     if (!mounted || gate == null) return;
     if (!gate.canEnter && (gate.localCheckPending || gate.isChecking)) {
       // 게이트 확인 전이면 과거 동의 이력만으로 복구 카드를 띄우지 않는다.
-      // 확인이 끝나 상태가 바뀌면 리스너가 다시 평가한다(이슈 157).
+      // 확인이 끝나 상태가 바뀌면 리스너가 다시 평가한다.
       setState(() {
         _visible = Future.value(false);
       });

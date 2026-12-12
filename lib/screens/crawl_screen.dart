@@ -257,7 +257,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
   }) async {
     try {
       // 연동한 폰의 수동 수집은 공유 기록도 만든다(미연동이면 개인 수집만). 수집
-      // 판정은 이 isolate의 판정(D235) — 판정을 얻지 못하면 이유를 가진 개인 전용 값.
+      // 판정은 이 isolate의 판정 — 판정을 얻지 못하면 이유를 가진 개인 전용 값.
       // 판정부터 try 안에 둔다: 판정이 예외로 끝나도 진행 표시를 풀고 안내한다.
       final judge = await collectionCaptureJudge();
       final isDemo = mounted
@@ -416,7 +416,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
   /// 상단 제어 영역 + 로그 창. 상단은 내용 높이만 차지하되 [topMaxFraction] 을 넘으면 스크롤되고,
   /// 로그 창은 남은 높이를 모두 쓴다. 로그가 한 줄도 없으면 로그 창은 한 줄 높이로 접히고
-  /// 상단이 남는 높이를 쓴다(SQ-U18). edge-to-edge 에서 로그 마지막 줄이 시스템 내비게이션 바에
+  /// 상단이 남는 높이를 쓴다. edge-to-edge 에서 로그 마지막 줄이 시스템 내비게이션 바에
   /// 가리지 않도록 하단 안전 영역 위에서 끝낸다.
   Widget _withLogPanel({required Widget top, required double topMaxFraction}) {
     final hasLogs = _logLines.isNotEmpty;
@@ -657,7 +657,7 @@ class CrawlScreenState extends State<CrawlScreen> with WidgetsBindingObserver {
 
   // ── 공통 로그 패널 ───────────────────────────────────────────────────────────
 
-  /// 로그 창은 앱 테마와 관계없이 늘 어둡다. 글자색은 이 배경을 기준으로 맞춘다(SQ-U18).
+  /// 로그 창은 앱 테마와 관계없이 늘 어둡다. 글자색은 이 배경을 기준으로 맞춘다.
   static const _logPanelColor = SrColors.logPanel;
   static final Color _logTextColor = StatusTone.of(
     SrColors.dark.success,

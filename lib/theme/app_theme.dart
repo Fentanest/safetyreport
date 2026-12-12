@@ -4,8 +4,8 @@ import 'package:flutter/services.dart';
 import 'sr_colors.dart';
 import 'sr_tokens.dart';
 
-/// 앱 공통 테마. 두 실행 모드가 같은 primary 를 쓰고(D-03), 모드는 `ModeBadge` 로 따로 표시한다.
-/// 글꼴은 기기 기본(D-04)이라 fontFamily 를 지정하지 않는다.
+/// 앱 공통 테마. 두 실행 모드가 같은 primary 를 쓰고, 모드는 `ModeBadge` 로 따로 표시한다.
+/// 글꼴은 기기 기본이라 fontFamily 를 지정하지 않는다.
 class AppTheme {
   AppTheme._();
 
@@ -18,7 +18,7 @@ class AppTheme {
   /// 다크 채움(버튼·선택 탭 바탕, 흰 글자 5.17:1). 웹 `--sr-primary` 와 같은 값. 라이트는 [lightPrimary] 가 채움도 맡는다.
   static const darkPrimaryFill = Color(0xFF2563EB);
 
-  /// 앱이 쓰는 테마는 한 번만 만든다(SQ-P01). ThemeData 안의 `WidgetStateProperty.resolveWith` 는 `==` 가 없어
+  /// 앱이 쓰는 테마는 한 번만 만든다. ThemeData 안의 `WidgetStateProperty.resolveWith` 는 `==` 가 없어
   /// 새로 만든 테마는 늘 "다른 테마"로 판정되고, MaterialApp 의 AnimatedTheme 이 200ms 보간으로 전체를 다시 그린다.
   static final ThemeData _light = build(Brightness.light);
   static final ThemeData _dark = build(Brightness.dark);
@@ -26,8 +26,8 @@ class AppTheme {
   static ThemeData light() => _light;
   static ThemeData dark() => _dark;
 
-  /// 바텀시트 위 모서리 반경. 시트마다 따로 주지 않고 테마로 맞춘다(SQ-U07).
-  /// 20 은 반경 단계 밖이라 2xl(24)로 맞췄다(SQ-U23, 2026-10-04).
+  /// 바텀시트 위 모서리 반경. 시트마다 따로 주지 않고 테마로 맞춘다.
+  /// 20 은 반경 단계 밖이라 2xl(24)로 맞췄다(2026-10-04).
   static const sheetRadius = SrRadius.xxl;
 
   static ThemeData build(Brightness brightness) {
@@ -108,7 +108,7 @@ class AppTheme {
       scaffoldBackgroundColor: t.background,
       canvasColor: t.background,
       dividerColor: t.border,
-      // 작은 글자 단계(spec §3 Caption 12/16). Material 기본 labelSmall(11)은 최소 크기 밑이라 올린다(SQ-U19).
+      // 작은 글자 단계(spec §3 Caption 12/16). Material 기본 labelSmall(11)은 최소 크기 밑이라 올린다.
       textTheme: const TextTheme(
         bodySmall: TextStyle(fontSize: SrFontSize.caption),
         labelSmall: TextStyle(fontSize: SrFontSize.caption),
@@ -172,7 +172,7 @@ class AppTheme {
         backgroundColor: t.surface,
         modalBackgroundColor: t.surface,
         surfaceTintColor: Colors.transparent,
-        // 손잡이는 테마 하나만 그린다 — 시트가 직접 그리지 않는다(SQ-U07).
+        // 손잡이는 테마 하나만 그린다 — 시트가 직접 그리지 않는다.
         showDragHandle: true,
         dragHandleColor: t.textDisabled,
         shape: const RoundedRectangleBorder(

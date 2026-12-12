@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 /// 현재 탭의 뒤로가기를 가로채지 않도록 `TickerMode`(main.dart 가 비활성 탭에 false)로 한 번 더 거른다.
 ///
 /// 위에 [SelectionBackRegistry] 가 있으면(메인 하단 탭 화면) 가로채는 동안 거기에 등록해,
-/// 같은 경로의 다른 뒤로가기 처리(비0 탭 → 대시보드, SQ-U05)가 선택 취소보다 먼저 움직이지 않게 한다.
+/// 같은 경로의 다른 뒤로가기 처리(비0 탭 → 대시보드)가 선택 취소보다 먼저 움직이지 않게 한다.
 class SelectionBackScope extends StatefulWidget {
   final bool selectionMode;
   final VoidCallback onCancel;

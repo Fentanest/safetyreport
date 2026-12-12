@@ -237,7 +237,7 @@ class StatsOverview {
   final OverviewSummary? living;
   final OverviewSummary other;
 
-  /// 연도 필터 기준 컬럼. S-08 결정으로 두 모드 모두 '답변일'.
+  /// 연도 필터 기준 컬럼. 두 모드 모두 '답변일'.
   final String yearBasis;
 
   /// 취하 데이터 숨기기 설정 적용 여부(대시보드 '전체'는 취하 포함이라 통계 총계와 다를 수 있음).

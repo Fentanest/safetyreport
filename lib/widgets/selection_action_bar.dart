@@ -103,7 +103,7 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
       if (!mounted) return;
       _snack('동기화 요청: ${reportNumbers.length}건', icon: Icons.sync);
       // 백그라운드 drain 시작 — 완료되면 refreshAll
-      // 수집 판정은 이 isolate의 공유 판정 서비스(D235).
+      // 수집 판정은 이 isolate의 공유 판정 서비스.
       final drain = collectionCaptureJudge()
           .then(
             (judge) => StandaloneAutoSyncService.drainIfPending(
@@ -113,7 +113,7 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
             ),
           )
           .then((_) => provider.refreshAll());
-      // 결과를 알린다(선택 막대가 닫혀도 화면의 안내 줄로). 예전에는 요청 안내 뒤에 아무 결과가 없었다.
+      // 결과를 알린다(선택 막대가 닫혀도 화면의 안내 줄로).
       // 다른 확인이 넘겨받았으면 그 확인(이어서 하는 확인 포함)이 끝난 뒤 실제 결과를 한 번 더 알린다.
       unawaited(() async {
         void show(SingleSyncSummary summary) {
@@ -186,8 +186,7 @@ class _SelectionActionBarState extends State<SelectionActionBar> {
     final pickedScore = picked.score;
 
     // 별점 batch 는 안전신문고 응답 + 서버 로그 폴링까지 수십 초~수 분이 걸릴 수 있다.
-    // 이전엔 _busy=true 로 액션 바 전체가 잠겨 사용자에게 화면이 멈춘 듯한 인상을 줬음.
-    // 이제는 fire-and-forget 으로 처리: 즉시 SnackBar 안내 → 선택 모드 종료 →
+    // fire-and-forget 으로 처리: 즉시 SnackBar 안내 → 선택 모드 종료 →
     // 완료 시 알림/히스토리/SnackBar(가능하면) 로 결과만 통지.
     final reportsCopy = List<Report>.unmodifiable(reports);
     final messenger = ScaffoldMessenger.of(context);

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 /// 모서리 반경 단계(`docs/design/ui-renewal-spec.md` §4: sm 4 / md 8 / lg 12 / xl 16 / 2xl 24 + 알약).
-/// 화면 코드는 리터럴 대신 이 상수를 쓴다(SQ-U23). 규격 밖 값은 `test/theme/design_token_scan_test.dart` 가 막는다.
+/// 화면 코드는 리터럴 대신 이 상수를 쓴다. 규격 밖 값은 `test/theme/design_token_scan_test.dart` 가 막는다.
 abstract final class SrRadius {
   /// 작은 꼬리표·진행 막대.
   static const double sm = 4;
@@ -23,7 +23,7 @@ abstract final class SrRadius {
 }
 
 /// 글자 크기 단계(spec §3: Display 32 · H1 24 · H2 20 · H3 18 · Body1 16 · Body2 14 · Caption 12).
-/// 12 미만은 쓰지 않는다 — 예외는 차트 축 눈금 [chartAxis](11) 하나(SQ-U19).
+/// 12 미만은 쓰지 않는다 — 예외는 차트 축 눈금 [chartAxis](11) 하나.
 abstract final class SrFontSize {
   /// Caption 12/16 — 앱의 최소 글자(배지·칩·메타 정보·하단 내비 라벨).
   static const double caption = 12;

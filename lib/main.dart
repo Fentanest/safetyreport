@@ -116,7 +116,7 @@ Future<void> main() async {
 
 Future<Future<void> Function()?> _mainWithoutWorkLog() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Kotlin → Dart 호출(알림 탭 이동·동기화 서비스 중지)은 화면과 무관하게 앱 루트에서 한 번 받는다(SQ-B05).
+  // Kotlin → Dart 호출(알림 탭 이동·동기화 서비스 중지)은 화면과 무관하게 앱 루트에서 한 번 받는다.
   // 이동 요청은 메인 화면이 붙을 때까지 보관하고, Kotlin 은 dartReady 를 받은 뒤 보류한 요청을 보낸다.
   unawaited(NativeCallRouter.instance.start());
   await ServerContract.loadProductVersion();
@@ -128,22 +128,22 @@ Future<Future<void> Function()?> _mainWithoutWorkLog() async {
       SecureStorageRecoveryApp(
         readiness: storageReadiness,
         onRecovered: main,
-        // D256 escape: this app start is counted by the screen (failure shown there, never swallowed).
+        // This app start is counted by the screen (failure shown there, never swallowed).
         countThisStart: true,
       ),
     );
     return null;
   }
-  // D204: the sharing status check is reserved only after the Dart sharing judgment (WorkLog sharing scheduling),
+  // The sharing status check is reserved only after the Dart sharing judgment (WorkLog sharing scheduling),
   // never here for every phone.
-  // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다(Sol 재검수 R2 #1).
+  // 첫 프레임을 DB 열기(17→18 업그레이드 포함)보다 먼저 그린다.
   // DB 를 여는 동안 시작 화면(StartupLoadingScreen)이 그려지고, 업그레이드 단계 로그가
   // DbOptimizeState 변경마다 다시 그려진다. 백그라운드 등록은 onGatePassed 에서 1회 한다.
   runApp(const StartupLoadingApp());
   await BundledSqlite.initialize();
   // 앱 캐시에 남은 스테이징 사본·오래된 첨부를 정리한다(2026-10-17 제보 — 캐시 삭제 뒤 정상). 시작을 기다리게 하지 않는다.
   unawaited(CacheHygiene.runAtStartup());
-  // 서로 독립인 준비를 함께 기다린다(SQ-P12). 카카오 세션은 공유 배선 뒤에 읽는다.
+  // 서로 독립인 준비를 함께 기다린다. 카카오 세션은 공유 배선 뒤에 읽는다.
   final communityAuth = CommunityAuthService.instance;
   await Future.wait<void>([
     // Standalone 하루 1회 로그인 점검(BackgroundLoginCheck). 등록/해제는 ReportProvider 가 모드에 따라 한다.
@@ -359,7 +359,7 @@ class _SafetyReportAppState extends State<SafetyReportApp>
   void initState() {
     super.initState();
     _gate = context.read<CommunityGate>();
-    // 새 앱 루트는 아직 모드를 고르지 않은 상태로 시작한다(예전의 State 필드 초기값과 같다).
+    // 새 앱 루트는 아직 모드를 고르지 않은 상태로 시작한다.
     FirstRunMode.choice.value = null;
     _gateWasOpen = _gate.canEnter;
     _gateWasBrowsable = _gate.canBrowse;
@@ -439,12 +439,12 @@ class _SafetyReportAppState extends State<SafetyReportApp>
 
   @override
   Widget build(BuildContext context) {
-    // 루트는 테마 설정만 보고 MaterialApp 을 다시 만든다(SQ-P01). 테마는 캐시된 같은 객체라 보간이 돌지 않는다.
+    // 루트는 테마 설정만 보고 MaterialApp 을 다시 만든다. 테마는 캐시된 같은 객체라 보간이 돌지 않는다.
     // 첫 화면 판정은 아래 Builder 가 쓰는 값이 바뀔 때만 다시 한다(목록·통계 갱신 알림은 무시).
     final themeMode = context.select<ReportProvider, ThemeMode>(
       (p) => p.themeMode.themeMode,
     );
-    // 두 모드 공통 테마(D-03). 모드는 ModeBadge 로 따로 표시한다.
+    // 두 모드 공통 테마. 모드는 ModeBadge 로 따로 표시한다.
     return MaterialApp(
       title: '나만의 안전신문고',
       debugShowCheckedModeBanner: false,
@@ -969,7 +969,7 @@ class _PostGateFlowState extends State<_PostGateFlow> {
           officialUsername: provider.standaloneUsername,
         ),
       );
-      // D200 이행: 유효 동의자의 전체 확인 1회(조용한 이행은 끝난 사용자만).
+      // 유효 동의자의 전체 확인 1회(조용한 이행은 끝난 사용자만).
       unawaited(
         SharingRecovery.migrateSilentlyIfNeeded(
           gate: gate,
@@ -991,7 +991,7 @@ class _PostGateFlowState extends State<_PostGateFlow> {
 }
 
 /// 이 기기에서 초기화 크롤링을 판정·실행하는가: Standalone 이고 데모(심사용 합성 데이터, 별도 DB 파일)가 아닐 때만.
-/// 데모는 사이트에서 다시 읽을 실제 신고가 없다 — 첫 데모 로그인이 시드한 신고 때문에 초기화 대상이 되지 않게 한다(Sol 검토 4).
+/// 데모는 사이트에서 다시 읽을 실제 신고가 없다 — 첫 데모 로그인이 시드한 신고 때문에 초기화 대상이 되지 않게 한다.
 /// Client 는 서버가 판정한다.
 @visibleForTesting
 bool rebuildAppliesOnDevice(ReportProvider provider) =>
@@ -1000,7 +1000,7 @@ bool rebuildAppliesOnDevice(ReportProvider provider) =>
 /// Standalone 초기화 판정·실행 객체. 새 설치 판정에 개인 DB 사실(신고 수·이전 DB 를 비운 기록)을 쓴다.
 /// 시작 버튼이 있는 화면만 [gateFresh] 를 넘긴다(판정만 할 때는 게이트를 확인하지 않는다).
 ///
-/// D217: [personalCheck]는 로컬 개인 확인만(서버 요청 0 — [checkPersonalAccess]
+/// [personalCheck]는 로컬 개인 확인만(서버 요청 0 — [checkPersonalAccess]
 /// 계열), [sharing]은 조립된 공유 상태, [onSharingPending]은 기존 업로드 wake다.
 /// 셋 다 주입 가능하고, 없으면 로컬 기본값·전역 조립·업로드 wake를 쓴다.
 /// [scopeGeneration] 은 [ReportProvider.accountConfigEpoch] 를 본다 — 모드 전환
@@ -1036,7 +1036,7 @@ CommunityRebuild standaloneRebuild(
   manifestCheck: manifestCheck,
 );
 
-/// D217 로컬 개인 확인: 공식 계정·로컬 주인·DB 범위만 본다(서버 요청 0).
+/// 로컬 개인 확인: 공식 계정·로컬 주인·DB 범위만 본다(서버 요청 0).
 /// [checkPersonalAccess] 결과를 공유 계약의 enum으로 옮긴다.
 Future<RebuildPersonalAccess> _standalonePersonalCheck(
   ReportProvider provider,
@@ -1063,7 +1063,7 @@ Future<RebuildPersonalAccess> _standalonePersonalCheck(
   }
 }
 
-/// D217 공유 대기 wake: 기존 업로드 깨우기에 맡긴다(기다리지 않음).
+/// 공유 대기 wake: 기존 업로드 깨우기에 맡긴다(기다리지 않음).
 /// 공유 성공으로 보지 않고 grant를 만들지 않는다.
 void _wakeUploadForRebuild(String originalRunId) {
   try {
@@ -1074,11 +1074,11 @@ void _wakeUploadForRebuild(String originalRunId) {
 /// [StandaloneRebuildGate._prepare] 가 [StandaloneRebuildRunner.attach] 에 넘기는 범위 키.
 /// 계정·계정 설정 세대·DB 복원 횟수가 같으면 같은 문자열 — [ReportProvider.accountConfigEpoch] 로 모드 전환·계정 변경·
 /// 로그아웃만 본다. 표시 필터(`datasetEpoch`)를 넣지 않는다: 안 그러면 필터만 바꿔도 범위가 바뀐 것으로 보여 진행 중인
-/// 작업을 중단·폐기하고 새 객체를 만든다(Astra 재검수2 #4).
+/// 작업을 중단·폐기하고 새 객체를 만든다.
 ///
-/// 다시 불러오기 상태는 개인 DB 에 있으므로(이슈 152) 공유 dataset ID 는 넣지 않는다. 그러나 [CommunityRebuild] 는 만들 때
+/// 다시 불러오기 상태는 개인 DB 에 있으므로 공유 dataset ID 는 넣지 않는다. 그러나 [CommunityRebuild] 는 만들 때
 /// 받은 공유 store 객체를 계속 쥐므로(lease·게시·구판 읽기) **그 store 객체의 동일성은 넣는다**: 같은 세션에서 공유 store 가
-/// 닫히고 다시 열리면 새 객체를 만든다(닫힌 store 를 재사용하면 판정이 database_closed 로 실패한다 — 검수 P1-2).
+/// 닫히고 다시 열리면 새 객체를 만든다(닫힌 store 를 재사용하면 판정이 database_closed 로 실패한다).
 /// 복원·되돌리기는 개인 세대를 바꾸고 [LocalDbService.backupRestoreRevision] 을 올리므로 이 키도 바뀐다. 개인 세대 자체는
 /// 넣지 않는다 — 세대는 첫 쓰기 때 만들어져 같은 세션 안에서 키가 바뀌면 진행 중인 run 을 끊기 때문이다.
 @visibleForTesting
@@ -1240,7 +1240,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   bool _exiting = false;
 
   /// [_decideOnce] 를 부르되, 저장공간 부족이면 앱 캐시를 정리하고, DB 잠금이면 잠시 기다린 뒤 한 번 더 판정한다
-  /// (2026-10-17 제보: 판정 실패 화면에서 막혔고 캐시 삭제 뒤 정상). 실패는 로그로 남긴다 — 예전에는 버려서 원인을 알 수 없었다.
+  /// (2026-10-17 제보: 판정 실패 화면에서 막혔고 캐시 삭제 뒤 정상). 실패는 로그로 남긴다.
   Future<CommunityRebuild?> _decide(_RebuildDecision decision) async {
     try {
       return await _decideOnceWaiting(decision);
@@ -1290,7 +1290,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
   }
 
   /// [_decideOnce] 를 부르되, 다른 일꾼이 개인 배타권을 쥐고 있어 판정을 끝내지 못했으면([RebuildJudgmentPending]) 실패 화면도
-  /// 안내 재표시도 하지 않고 조용히 기다렸다가 다시 판정한다(검수 P2-2·P2-5). 판독 오류는 그대로 올린다.
+  /// 안내 재표시도 하지 않고 조용히 기다렸다가 다시 판정한다. 판독 오류는 그대로 올린다.
   Future<CommunityRebuild?> _decideOnceWaiting(
     _RebuildDecision decision,
   ) async {
@@ -1342,7 +1342,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
       await injected();
       return;
     }
-    // ENGINE-ORPHAN 6: the engine ends only after its owned control cleanup actually completed.
+    // The engine ends only after its owned control cleanup actually completed.
     if (!await AppExit.waitOwnedControlBeforeExit()) {
       if (mounted) setState(() => _exiting = false);
       return;
@@ -1361,7 +1361,7 @@ class _StandaloneRebuildGateState extends State<StandaloneRebuildGate> {
     if (rebuild == null || !_isCurrent(decision)) return null;
     if (injected != null) _runner.adopt(rebuild);
     // 확인 기록을 읽지 못한 것(오류)은 "확인 안 함"이 아니다. 오류는 판정 실패 화면과 다시 시도로 가고,
-    // 안내는 확인 기록이 정상적으로 없을 때만 보인다(제품 선택 2, 검수 P2-5).
+    // 안내는 확인 기록이 정상적으로 없을 때만 보인다(제품 선택 2).
     final acknowledged = await rebuild.guideAcknowledged();
     if (!_isCurrent(decision)) return null;
     if (!acknowledged) return rebuild;
@@ -1533,8 +1533,8 @@ class MainNavigationScreen extends StatefulWidget {
   State<MainNavigationScreen> createState() => _MainNavigationScreenState();
 }
 
-/// 게이트 미충족이면 알림 탭 이동·payload 상세 열기를 무시한다 (F06).
-/// Provider 가 없으면(예전 테스트) 허용으로 둔다.
+/// 게이트 미충족이면 알림 탭 이동·payload 상세 열기를 무시한다.
+/// Provider 가 없으면 허용으로 둔다.
 bool communityNavAllowed(BuildContext context) {
   try {
     if (Provider.of<ReportProvider>(context, listen: false).isStandaloneDemo) {
@@ -1553,7 +1553,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   String _lastQuickActionSignature = '';
   late final List<Widget?> _screenCache = List<Widget?>.filled(_tabCount, null);
 
-  /// 하단 탭 전환·하위 탭 지정 통로(SQ-U06). 대시보드 "감시 목록 › 관리" 등이 화면을 새로 쌓지 않고 쓴다.
+  /// 하단 탭 전환·하위 탭 지정 통로. 대시보드 "감시 목록 › 관리" 등이 화면을 새로 쌓지 않고 쓴다.
   late final MainTabController _tabs = MainTabController(
     onSelectTab: _selectTab,
   );
@@ -1562,7 +1562,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   bool get _gateAllows => communityNavAllowed(context);
 
   /// 푸시를 눌러 특정 신고(중복군) 상세를 연 시각(2026-10-18). 같은 복귀에서 변경 결과 시트·하단 알림이
-  /// 그 상세를 가리거나 다른 신고를 열지 않게 잠시 미룬다(예전: 누른 건 대신 마지막 변경 건이 열렸다).
+  /// 그 상세를 가리거나 다른 신고를 열지 않게 잠시 미룬다.
   DateTime? _payloadNavAt;
   bool get _payloadNavRecent =>
       _payloadNavAt != null &&
@@ -1576,14 +1576,14 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   /// 떠 있는 변경 결과 시트(푸시로 다른 신고를 열 때 닫는다).
   BuildContext? _changesSheetContext;
 
-  /// 하단 탭 수(D-06: 7 → 5). 동기화/크롤링·파일은 [AppRoutes] 로 연다.
+  /// 하단 탭 수. 동기화/크롤링·파일은 [AppRoutes] 로 연다.
   static const _tabCount = MainTabs.count;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // Native 의 navigateToTab 은 앱 루트 처리기가 받아 이 화면이 붙을 때까지 보관한다(SQ-B05).
+    // Native 의 navigateToTab 은 앱 루트 처리기가 받아 이 화면이 붙을 때까지 보관한다.
     NativeCallRouter.instance.attach(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final history = context.read<NotificationHistoryProvider>();
@@ -1789,7 +1789,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       case 0:
         if (p.isConfigured) p.fetchSummary();
         // 크롤링 탭이 닫혀 있는 동안 서버에서 끝난 크롤링을 대시보드가 계속 '진행 중'으로 보이는
-        // 문제(2026-10 사용자 보고) — 대시보드로 돌아올 때마다 실제 상태로 다시 맞춘다(SQ-B13).
+        // 문제(2026-10 사용자 보고) — 대시보드로 돌아올 때마다 실제 상태로 다시 맞춘다.
         unawaited(p.refreshCrawlStatus());
         break;
       case 1:
@@ -1809,7 +1809,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
   /// 하단 알림(SnackBar): WsService 가 마지막으로 띄운 푸시 하나를 앱 안에서 다시 알린다.
   /// - 같은 복귀에서 변경 결과 시트를 띄웠으면 변경 알림은 생략한다(시트에 이미 있다).
   /// - 알림을 눌러 돌아왔으면 생략한다(그 상세가 열린다).
-  /// - 한 번에 하나만, 4초 뒤 자동으로 닫힌다(예전: 버튼이 있어 닫히지 않고 복귀마다 쌓였다).
+  /// - 한 번에 하나만, 4초 뒤 자동으로 닫힌다.
   /// - 가리키는 변경을 다른 경로로 읽으면 닫힌다([_onHistoryChanged]).
   Future<void> _checkForegroundEvent({bool changesSheetShown = false}) async {
     final event = await ForegroundEventStore.readAndClear();
@@ -1945,7 +1945,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       final changes = claim.items;
       if (changes.isEmpty || !current() || !mounted) return false;
       final history = context.read<NotificationHistoryProvider>();
-      // 읽음 판정은 변경 하나 단위다(SQ-B01). 판정·기록 추가·저장을 한 번에 끝낸 뒤에만 ack 한다(SQ-B02).
+      // 읽음 판정은 변경 하나 단위다. 판정·기록 추가·저장을 한 번에 끝낸 뒤에만 ack 한다.
       // 알림 히스토리에 extraData 포함해서 저장 (신고 결과 탭에서 상세 조회 가능하도록)
       final unreadChanges = await history.recordPendingChanges(
         changes,
@@ -1985,7 +1985,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
     final sheet = showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
       useSafeArea: true,
       builder: (_) => DraggableScrollableSheet(
         initialChildSize: 0.6,
@@ -2015,7 +2015,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
               changes.length - newCount - confirmCount - duplicateCount;
           return Column(
             children: [
-              // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+              // 손잡이는 테마(showDragHandle)가 그린다.
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: Column(
@@ -2372,7 +2372,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
 
   @override
   Widget build(BuildContext context) {
-    // 탭 화면은 캐시된 위젯이라 여기서 다시 그릴 필요가 있는 값만 구독한다(SQ-P07).
+    // 탭 화면은 캐시된 위젯이라 여기서 다시 그릴 필요가 있는 값만 구독한다.
     context.select<ReportProvider, Object>(
       (p) => (
         p.appMode,
@@ -2382,7 +2382,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
       ),
     );
     final p = context.read<ReportProvider>();
-    // 하단 배지는 읽지 않은 수가 바뀔 때만 다시 그린다(SQ-P08).
+    // 하단 배지는 읽지 않은 수가 바뀔 때만 다시 그린다.
     final unread = context.select<NotificationHistoryProvider, int>(
       (h) => h.unreadCount,
     );
@@ -2462,7 +2462,7 @@ class _MainNavigationScreenState extends State<MainNavigationScreen>
         ],
       ),
     );
-    // 뒤로 가기: 선택 취소 → 비0 탭이면 대시보드 → 동기화 중 종료 막기 → 종료(SQ-U05).
+    // 뒤로 가기: 선택 취소 → 비0 탭이면 대시보드 → 동기화 중 종료 막기 → 종료.
     return MainTabScope(
       controller: _tabs,
       child: MainTabBackScope(

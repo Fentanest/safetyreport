@@ -46,7 +46,7 @@ const double _kMapMarkerHeight = 98;
 const double _kMapMarkerLabelMaxWidth = 92;
 const String _kOsmCopyrightUrl = 'https://www.openstreetmap.org/copyright';
 
-/// 지도 화면이 쓰는 위치 기능. 권한 요청 시점(SQ-U11)을 테스트로 고정하려고 주입할 수 있게 둔다.
+/// 지도 화면이 쓰는 위치 기능. 권한 요청 시점을 테스트로 고정하려고 주입할 수 있게 둔다.
 class ReportMapLocationGateway {
   const ReportMapLocationGateway();
 
@@ -161,13 +161,13 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   /// 핀 기준. 'coords'(위도·경도) 또는 'address'(주소). 분류 선택과 같이 화면 상태로 유지한다.
   String _selectedPinBasis = 'coords';
 
-  /// 이 화면만의 상세검색 조건. 하단 신고내역 탭의 공용 필터(provider.filter)는 건드리지 않는다(SQ-U02).
+  /// 이 화면만의 상세검색 조건. 하단 신고내역 탭의 공용 필터(provider.filter)는 건드리지 않는다.
   ReportFilter _filter = const ReportFilter();
 
   /// 서버가 주소 기준을 지원하지 않을 때의 안내(토글을 다시 누르면 지운다).
   String? _pinBasisNotice;
 
-  // SQ-P05: 마커는 조회 결과(_payload)가 바뀔 때만 다시 만든다. marker_cluster 는 마커 리스트를
+  // 마커는 조회 결과(_payload)가 바뀔 때만 다시 만든다. marker_cluster 는 마커 리스트를
   // 동일성으로 비교하므로, 매 build 마다 새 리스트를 주면 줌 단계 전체 클러스터를 다시 계산한다.
   _MapMarkerCache? _markerCache;
 
@@ -187,17 +187,17 @@ class _ReportMapScreenState extends State<ReportMapScreen>
         : 'coords';
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadMap();
-      // SQ-U11: 진입 시에는 권한을 요청하지 않는다. 이미 허용된 경우에만 현재 위치를 보인다.
+      // 진입 시에는 권한을 요청하지 않는다. 이미 허용된 경우에만 현재 위치를 보인다.
       // 요청은 "현재 위치" 버튼을 눌렀을 때 설명을 먼저 보인 뒤 한다.
       _loadCurrentLocation(requestPermission: false, moveCamera: true);
     });
   }
 
-  /// 자료가 바뀌었는데 화면이 가려져 있던 동안(TickerMode 꺼짐) 미뤄 둔 다시 조회(SQ-P02).
+  /// 자료가 바뀌었는데 화면이 가려져 있던 동안(TickerMode 꺼짐) 미뤄 둔 다시 조회.
   bool _stale = false;
 
-  /// Provider 중 이 화면이 실제로 쓰는 값만 구독한다(SQ-P05). 값이 바뀌면 처음부터 다시 조회한다.
-  /// 자료 변경은 dataRevision 으로만 본다(통계 탭 진입은 자료 변경이 아니다 — SQ-P02).
+  /// Provider 중 이 화면이 실제로 쓰는 값만 구독한다. 값이 바뀌면 처음부터 다시 조회한다.
+  /// 자료 변경은 dataRevision 으로만 본다(통계 탭 진입은 자료 변경이 아니다).
   /// 다른 화면에 가려져 있으면 표시만 해 두고 다시 보일 때 한 번 읽는다.
   void _watchDatasetScope(BuildContext context) {
     final visible = TickerMode.valuesOf(context).enabled;
@@ -303,7 +303,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
 
       if (!mounted || seq != _loadSeq || epoch != provider.datasetEpoch) return;
       // 구 서버는 pin_basis 를 모르고 위도·경도 기준으로 답한다. 받은 기준으로 토글을 되돌려
-      // 화면 표시와 실제 핀이 어긋나지 않게 한다(Sol 1차 M4).
+      // 화면 표시와 실제 핀이 어긋나지 않게 한다.
       final unsupported =
           _selectedPinBasis == 'address' && payload.meta.pinBasis != 'address';
       setState(() {
@@ -612,7 +612,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                               height: mapHeight,
                               // 빈 안내는 좌표 있는 신고가 하나도 없을 때만 보인다. 이번 화면 범위에
                               // 점이 없을 뿐이면 지도를 남겨 사용자가 옮겨 볼 수 있게 한다
-                              // (S20-MAP-ENTRY: 빈 안내가 지도를 없애면 좁은 범위에 갇혔다).
+                              // (빈 안내가 지도를 없애면 좁은 범위에 갇혔다).
                               child:
                                   markerCache.validPoints.isEmpty &&
                                       _currentLocation == null &&
@@ -897,7 +897,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
         ),
         subtitle: region.isNotEmpty ? Text(region) : null,
-        // 대비 보정 배지(SQ-U13): 원색 글자 + 옅은 배경은 AA 미달이었다.
+        // 대비 보정 배지: 원색 글자 + 옅은 배경은 AA 미달이었다.
         trailing: StatusBadge(
           label: '${group.reportCount}건',
           color: serverSupplementColor,
@@ -1098,7 +1098,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
     final message = _filter.isEmpty
         ? '표시할 공식 좌표가 없습니다.\n신고를 동기화한 뒤 다시 확인해 주세요.'
         : '설정한 검색 조건에 맞는 공식 좌표가 없어요.\n조건을 바꾸거나 초기화해 보세요.';
-    // 공유 시작 버튼은 지도가 없을 때도 보여야 한다(S20-MAP-ENTRY). 좌표가 아직 없는 사용자
+    // 공유 시작 버튼은 지도가 없을 때도 보여야 한다. 좌표가 아직 없는 사용자
     // (새 설치 직후 동기화 전 등)도 지도 탭에서 공유를 시작할 수 있다. 큰 글꼴에서 넘치지 않게 스크롤한다.
     return Card(
       child: Center(
@@ -1222,7 +1222,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 // initialCameraFit이 nonRotatedSizeChange 뒤에 적용되므로,
                 // 맞춘 뒤의 카메라는 microtask에서 읽어 첫 타일 경합을 피한다.
                 // 이미 범위를 읽은 뒤 다시 만든 지도(가렸다 다시 보임·필터 전환)는
-                // 그 범위를 이어 쓴다(SQ-P02).
+                // 그 범위를 이어 쓴다.
                 scheduleMicrotask(() {
                   if (mounted) _scheduleViewportLoad(_mapController.camera);
                 });
@@ -1354,7 +1354,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
-                    // SQ-U10: OSM 타일 출처는 범례의 스크롤과 무관하게 보존한다.
+                    // OSM 타일 출처는 범례의 스크롤과 무관하게 보존한다.
                     Expanded(
                       child: Align(
                         alignment: Alignment.bottomLeft,
@@ -1502,7 +1502,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
   }
 
   /// 점들의 원좌표 범위. 묶음 점은 평균 위치가 아니라 묶인 신고들의 범위를 쓴다
-  /// (평균 위치를 크게 확대하면 그 근처에 신고가 없어 다시 읽은 화면이 비었다, S20-MAP-ENTRY).
+  /// (평균 위치를 크게 확대하면 그 근처에 신고가 없어 다시 읽은 화면이 비었다).
   LatLngBounds? _dataBounds(List<ReportMapPoint> points) {
     if (points.isEmpty) return null;
     var south = double.infinity, west = double.infinity;
@@ -1724,7 +1724,7 @@ class _ReportMapScreenState extends State<ReportMapScreen>
 
     final provider = context.read<ReportProvider>();
     final tabIndex = provider.categoryToTabIndex(preferredCategory);
-    // SQ-U02: 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
+    // 공용 필터(하단 신고내역 탭)를 바꾸지 않고 이 화면만의 조건으로 연다.
     // 지도에 걸린 상세검색 조건(_filter)에 핀의 좌표 또는 주소를 더한다.
     final drillDownFilter = coordinates == null
         ? _filter.copyWith(location: normalizedAddress)
@@ -1932,7 +1932,7 @@ class _MapPointMarker extends StatelessWidget {
     final band = MapFineRateBand.of(point.fineRate);
     final markerColor = band.color;
 
-    // 색만으로 구분하지 않도록 스크린리더에는 지역·건수·과태료율 구간을 읽어 준다(SQ-U24).
+    // 색만으로 구분하지 않도록 스크린리더에는 지역·건수·과태료율 구간을 읽어 준다.
     return Semantics(
       container: true,
       excludeSemantics: true,

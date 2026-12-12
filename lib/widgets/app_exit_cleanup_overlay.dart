@@ -52,7 +52,7 @@ class AppExitCleanupOverlay extends StatelessWidget {
                           ),
                         ],
                       ),
-                      // P3-D: "계속 쓰기" in EVERY stage — the barrier never leaves the user without a way out.
+                      // "계속 쓰기" in EVERY stage — the barrier never leaves the user without a way out.
                       const SizedBox(height: 12),
                       Row(
                         mainAxisSize: MainAxisSize.min,

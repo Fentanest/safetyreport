@@ -65,7 +65,7 @@ class _PermissionScreenState extends State<PermissionScreen>
   }
 
   Future<void> _checkAll() async {
-    // 권한 요청·서비스 시작을 기다린 뒤 불리므로 그사이 화면이 닫혔을 수 있다(SQ-B09).
+    // 권한 요청·서비스 시작을 기다린 뒤 불리므로 그사이 화면이 닫혔을 수 있다.
     if (!mounted) return;
     setState(() => _loading = true);
     final results = await Future.wait([
@@ -149,7 +149,7 @@ class _PermissionScreenState extends State<PermissionScreen>
         AppMode.standalone;
 
     return SingleChildScrollView(
-      // 시스템 바 여백(SQ-U26).
+      // 시스템 바 여백.
       padding: srPagePadding(context, const EdgeInsets.all(20)),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,

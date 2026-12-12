@@ -1,4 +1,4 @@
-// D296: 카카오 연결이 끊겨 공유를 껐을 때 한 번 띄우는 안내.
+// 카카오 연결이 끊겨 공유를 껐을 때 한 번 띄우는 안내.
 // 서버가 "끊겼다"고 확실히 답해 적용이 끝난 뒤에만 뜬다(CommunityGate.kakaoUnlinkNoticePending).
 // 화면에는 아무것도 그리지 않고, 띄울 차례가 되면 대화상자를 연다.
 import 'dart:async';
@@ -9,7 +9,7 @@ import 'package:provider/provider.dart';
 import '../community/gate/community_gate.dart';
 import '../screens/sharing_setup_screen.dart';
 
-/// D296 문장(사용자가 쓴 글). 글자·띄어쓰기를 바꾸지 않는다.
+/// 안내 문장(사용자가 쓴 글). 글자·띄어쓰기를 바꾸지 않는다.
 const kakaoUnlinkNoticeText =
     '카카오 연결이 끊겨 커뮤니티 동의가 철회되었습니다. 다시 커뮤니티 신고지도에 제공하려면 동의과정을 진행해주세요.';
 

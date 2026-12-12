@@ -36,7 +36,7 @@ class LocalPagedReportList extends StatefulWidget {
   final Future<void> Function(Report)? onRemove;
   final Widget Function(BuildContext, Report)? itemBuilder;
 
-  /// 조회가 끝날 때마다 전체 건수를 알린다(오류면 null). 앱바 건수 배지가 쓴다(SQ-U01).
+  /// 조회가 끝날 때마다 전체 건수를 알린다(오류면 null). 앱바 건수 배지가 쓴다.
   final ValueChanged<PagedReportTotal?>? onTotalChanged;
 
   /// 길게 눌러 선택한 신고 목록이 바뀔 때마다 알린다.
@@ -102,7 +102,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
     if (_scrollController.hasClients) _scrollController.jumpTo(0);
   }
 
-  /// 숨은 탭(TickerMode 꺼짐)에서 자료가 바뀌면 표시만 해 두고, 다시 보일 때 한 번 읽는다(SQ-P02).
+  /// 숨은 탭(TickerMode 꺼짐)에서 자료가 바뀌면 표시만 해 두고, 다시 보일 때 한 번 읽는다.
   /// 필터 변경으로 숨은 동안 미룬 전체 스캔도 같은 표시로 둔다(2026-10-17 명세 5절).
   bool _stale = false;
 
@@ -147,7 +147,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
   }
 
   /// build 에서 부른다(context.select 는 build 안에서만 쓸 수 있다).
-  /// 이 목록이 쓰는 값만 구독한다(SQ-P07). 자료 변경은 dataRevision 으로만 본다 — 통계 탭 진입 신호는 보지 않는다(SQ-P02).
+  /// 이 목록이 쓰는 값만 구독한다. 자료 변경은 dataRevision 으로만 본다 — 통계 탭 진입 신호는 보지 않는다.
   /// 숨은 탭이면 표시만 해 두고, 다시 보일 때(TickerMode 켜짐) 한 번 읽는다.
   /// 미룬 필터 스캔(_pendingFilter)도 여기서 보일 때 한 번 실행한다(2026-10-17 명세 5절).
   void _watchDataset(BuildContext context) {
@@ -364,7 +364,7 @@ class _LocalPagedReportListState extends State<LocalPagedReportList>
     }
   }
 
-  /// 빈 목록과 조회 오류를 구분한다. 오류는 오류 톤 + "다시 시도"(SQ-U21).
+  /// 빈 목록과 조회 오류를 구분한다. 오류는 오류 톤 + "다시 시도".
   Widget _buildEmptyOrError() {
     final error = _error;
     if (error != null) {

@@ -4,7 +4,7 @@ import '../theme/sr_tokens.dart';
 /// 앱바 하단 알약형 탭. 색·글자는 `AppTheme` 의 tabBarTheme 을 따른다.
 /// 탭 수·순서·스와이프 동작은 호출부의 [TabController] 그대로다.
 ///
-/// 큰 글자(SQ-U04): 높이는 [textScaler] 에 맞춰 늘고, 탭 이름이 같은 폭 칸에 다 들어가지 않으면
+/// 큰 글자: 높이는 [textScaler] 에 맞춰 늘고, 탭 이름이 같은 폭 칸에 다 들어가지 않으면
 /// 가로 스크롤 탭(왼쪽 정렬)으로 바뀐다. 탭 이름은 한 줄로 끝까지 보인다.
 class SrTabBar extends StatelessWidget implements PreferredSizeWidget {
   const SrTabBar({
@@ -31,8 +31,7 @@ class SrTabBar extends StatelessWidget implements PreferredSizeWidget {
   static const double _badgeFontSize = SrFontSize.caption;
   static const EdgeInsets _barPadding = EdgeInsets.fromLTRB(12, 0, 12, 0);
 
-  /// 알약 아래 여백. 예전에는 막대 바깥 여백이라 탭을 누르는 영역이 42dp 였다.
-  /// 이제 탭 안쪽(글자 여백·알약 여백)에 두어 보이는 모양은 같고 누르는 영역은 막대 높이(48dp 이상)다(SQ-U20).
+  /// 알약 아래 여백. 탭 안쪽(글자 여백·알약 여백)에 두어 보이는 모양은 같고 누르는 영역은 막대 높이(48dp 이상)다.
   static const double _tabBottomGap = 6;
   static const double _indicatorWeight = 2;
 

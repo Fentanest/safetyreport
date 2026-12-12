@@ -31,8 +31,6 @@ import '../services/sync_engine.dart';
 // 겹치지 않게 한다. 라이트·다크는 Theme colorScheme, 스크린리더 라벨·live region.
 //
 // Client 모드: `업로드는 연결된 서버가 수행합니다` + 서버 상태/실행.
-// 서버 경로 상수는 T5 가 server_contract.dart 에 추가하므로 여기서는 두지 않고,
-// [CommunityServerUploadClient] 로 주입받는다 (테스트는 가짜, T5 병합 후 연결).
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../community/community_wiring.dart';
@@ -43,7 +41,7 @@ import '../../services/app_prefs_keys.dart';
 import '../community/upload/community_uploader.dart';
 import '../community/upload/upload_defaults.dart';
 
-/// Client 모드 서버 업로드 상태 (T5 가 server_contract.dart 로 구현해 주입).
+/// Client 모드 서버 업로드 상태(server_contract.dart 에서 구현해 주입).
 class CommunityServerUploadState {
   const CommunityServerUploadState({this.statusText, this.pending});
   final String? statusText;
@@ -147,7 +145,7 @@ class CommunityPanelData {
   final AttestationIssue? attestationIssue;
 
   /// 이 기기에서 동기화(신고 불러오기)를 한 번이라도 마쳤는지. 새 설치에서 지도
-  /// 공유 카드가 "먼저 동기화하라"고 안내할 때만 false 다(기본값은 기존 화면 호환).
+  /// 공유 카드가 "먼저 동기화하라"고 안내할 때만 false 다.
   final bool hasSyncHistory;
 }
 
@@ -289,7 +287,6 @@ Future<CommunityPanelData> loadCommunityPanelData({
       deadLetter: status.deadLetter,
       lastResult: status.lastResult,
       lastFinishedAt: status.lastFinishedAt,
-      // TODO: Restore candidate loading only with an explicit reshare UI.
       lastProjection: status.lastProjection,
       authRequired: status.authRequired,
       quarantined: status.quarantined,
@@ -340,7 +337,7 @@ Future<String> runCommunityReshareNow({SharingStatusService? sharing}) async {
 
 String uploadRunMessage(UploadRunResult result) {
   // 삭제 대기 표시로 막혔다(업로드 실행이 다른 막음보다 먼저 이것을 본다 — 앱 모드·데모
-  // 다음): 연결 문제처럼 보이지 않게 그 사실만 말한다(D309 후속).
+  // 다음): 연결 문제처럼 보이지 않게 그 사실만 말한다.
   if (result.errorCode == 'deletion_cleanup_pending') {
     return deletionUploadStoppedText;
   }
@@ -412,7 +409,7 @@ String uploadErrorText(String? code) {
   return '공유 상태를 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요.';
 }
 
-/// 공유 카드가 쓰는 공유 판정. 비어 있을 수 없다(검수 2회차 P3): 이 isolate에 판정
+/// 공유 카드가 쓰는 공유 판정. 비어 있을 수 없다: 이 isolate에 판정
 /// 서비스가 없으면 사유를 가진 값을 넘겨, 카드가 버튼을 조용히 막지 않고 사유를 보인다.
 sealed class UploadPanelSharing {
   const UploadPanelSharing();
@@ -432,7 +429,7 @@ final class UploadPanelSharingReady extends UploadPanelSharing {
 }
 
 /// 판정 서비스가 설치되지 않았다(앱 시작 때 공용 저장소를 열지 못함). '다시 보내기'를 누르면
-/// 앱 안에서 저장소를 다시 열어 시작과 같은 조립을 하고 이어서 보낸다(검수 3회차 P2).
+/// 앱 안에서 저장소를 다시 열어 시작과 같은 조립을 하고 이어서 보낸다.
 final class UploadPanelSharingUnavailable extends UploadPanelSharing {
   const UploadPanelSharingUnavailable();
 }
@@ -450,7 +447,7 @@ class CommunityUploadPanelHost extends StatefulWidget {
     this.showAttestationIssue = false,
   });
 
-  /// D274 공유 새로 시작. 비우면 제품 서비스([SharingRestartService.instance]). 시험이 넣는다.
+  /// 공유 새로 시작. 비우면 제품 서비스([SharingRestartService.instance]). 시험이 넣는다.
   final SharingRestartService? restart;
 
   final CommunityServerUploadClient? serverClient;
@@ -466,7 +463,7 @@ class CommunityUploadPanelHost extends StatefulWidget {
   loader;
 
   /// 취소 토큰을 받는 조회. 백엔드 연결·위젯 시험에서 진행 중 조회 취소를 직접
-  /// 전달·검증한다. 비우면 기존 [loader]를 쓴다(호환 유지).
+  /// 전달·검증한다. 비우면 기존 [loader]를 쓴다.
   final Future<CommunityPanelData> Function({
     CommunityServerUploadClient? serverClient,
     bool Function()? isCancelled,
@@ -521,7 +518,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
       AttestationIssueStore.addUploadViewListener(_onAttestationChanged);
       _attestationAuth.addListener(_onAttestationChanged);
       // 시작 때 위젯이 게이트 연결(wire)보다 먼저 그려져도, 게이트가 붙는 순간
-      // 그 게이트를 구독해 최신 상태를 다시 읽는다(이슈 165).
+      // 그 게이트를 구독해 최신 상태를 다시 읽는다.
       CommunityWiring.installedGate.addListener(_syncAttestationGate);
       _syncAttestationGate(notify: false);
     }
@@ -607,7 +604,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
   }
 
   /// 설치된 게이트가 생기거나 바뀌면 그 게이트를 구독한다. 첫 실행에서 게이트가
-  /// null 인 채 마운트된 위젯도, 연결 뒤 상태 변경을 놓치지 않는다(이슈 165).
+  /// null 인 채 마운트된 위젯도, 연결 뒤 상태 변경을 놓치지 않는다.
   void _syncAttestationGate({bool notify = true}) {
     final next = CommunityWiring.installedGate.value;
     if (!identical(next, _attestationGate)) {
@@ -953,7 +950,7 @@ class _CommunityUploadPanelHostState extends State<CommunityUploadPanelHost>
         return Column(
           children: [
             if (!data.clientMode) const DeletionRetryNoticeHost(),
-            // D274: 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
+            // 멈춘 공유의 "공유 새로 시작" 안내(상태가 없으면 아무것도 그리지 않는다).
             if (restart != null)
               SharingRestartNotice(
                 state: restart,
@@ -1174,7 +1171,7 @@ class CommunityUploadPanel extends StatelessWidget {
                                   : (data.clientMode ? '서버에서 공유' : '지금 공유'),
                             ),
                           ),
-                        // 새 설치는 자동 동기화를 시작하지 않고 화면만 연다(이슈 35).
+                        // 새 설치는 자동 동기화를 시작하지 않고 화면만 연다.
                         if (_needsFirstSync && !syncing)
                           FilledButton.tonal(
                             onPressed: () =>
@@ -1182,7 +1179,7 @@ class CommunityUploadPanel extends StatelessWidget {
                                     () => AppRoutes.openCrawl(context))(),
                             child: const Text('동기화 화면으로 이동'),
                           ),
-                        // D136: historical reshare candidates include saved reports.
+                        // Historical reshare candidates include saved reports.
                         // Hide the action until a server-backed target contract exists.
                       ],
                     ),
@@ -1385,7 +1382,7 @@ String rawBackfillProgress(
     return notice;
   }
   // paused 사유는 holds 수보다 먼저 본다. 보류가 있어도 "동기화 중/점검/로그인"을
-  // "보내지 못했어요"로 덮지 않는다(이슈 174).
+  // "보내지 못했어요"로 덮지 않는다.
   final reason = marker['reason'];
   if (state == 'paused') {
     switch (reason) {

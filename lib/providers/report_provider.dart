@@ -84,12 +84,12 @@ class ReportProvider with ChangeNotifier {
   /// 변경도 올라간다 — 필터가 바뀌면 필터 적용 전에 시작한 조회의 결과는 새 화면에 쓰지 않아야 하기 때문이다.
   /// 실제 계정·DB 교체(모드 전환·계정 변경·로그아웃)도 올라간다. 그래서 늦은 응답 버리기·캐시 무효화에는 맞지만,
   /// **계정·자료셋 정체성**(예: Standalone 초기화 다시 불러오기의 scope) 판정에는 쓰지 않는다 — 그건
-  /// [accountConfigEpoch] 가 맡는다(Astra 재검수2 검토 항목 4, 2026-10-12). 표시 필터만 바뀌어도 다시 불러오기가
+  /// [accountConfigEpoch] 가 맡는다. 표시 필터만 바뀌어도 다시 불러오기가
   /// 계정이 바뀐 것으로 오판해 멈추는 사고가 있었다.
   int _datasetEpoch = 0;
   int get datasetEpoch => _datasetEpoch;
 
-  /// 진행 중인 요약·분류·중복 조회 수(SQ-B11). 하나라도 돌면 [isLoading] 이 true 다.
+  /// 진행 중인 요약·분류·중복 조회 수. 하나라도 돌면 [isLoading] 이 true 다.
   /// 먼저 끝난 조회가 다른 조회의 스피너를 끄지 않게 플래그 하나 대신 센다.
   int _loadingCount = 0;
   bool _isInitialized = false;
@@ -119,7 +119,7 @@ class ReportProvider with ChangeNotifier {
   List<String> _serverCapabilities = const [];
 
   /// 지금 연결한 서버의 기능 목록을 받았는가. 서버·모드를 바꾸면 false(알 수 없음)로 돌아가고,
-  /// 그동안 기능 게이트 UI 는 숨긴다(SQ-B08 — 예전에는 이전 서버 목록이 남아 지원하지 않는 API 를 불렀다).
+  /// 그동안 기능 게이트 UI 는 숨긴다.
   bool _serverCapabilitiesKnown = false;
   bool get serverCapabilitiesKnown => _serverCapabilitiesKnown;
 
@@ -169,10 +169,10 @@ class ReportProvider with ChangeNotifier {
       _serverCapabilitiesKnown &&
       _serverCapabilities.contains(ServerContract.communityAccountCapability);
 
-  /// `/server/version` 의 report_taxonomy 로 확인한 값(2026-10-11, Astra 검토 항목 5).
+  /// `/server/version` 의 report_taxonomy 로 확인한 값.
   /// null = 아직 확인 전 — 실제로 구서버라고 확인되기 전까지는 5분류로 보고 평소대로 안전신고·
-  /// 생활불편을 조회한다(연결 초기 짧은 창 동안 기존 동작을 바꾸지 않는다, `onGatePassed` 가
-  /// 탭이 뜨기 전에 먼저 확인한다). 확인해서 구서버로 밝혀지면 그 뒤로는 3분류로 본다.
+  /// 생활불편을 조회한다(`onGatePassed` 가 탭이 뜨기 전에 먼저 확인한다). 확인해서
+  /// 구서버로 밝혀지면 그 뒤로는 3분류로 본다.
   bool? _serverSupportsFiveCategoriesKnown;
 
   /// 서버가 5분류(안전신고·생활불편 분리)를 지원하는가. Standalone 은 항상 지원한다.
@@ -180,7 +180,7 @@ class ReportProvider with ChangeNotifier {
       _appMode == AppMode.standalone ||
       (_serverSupportsFiveCategoriesKnown ?? true);
 
-  /// [refreshServerTaxonomySupport] 진행 중인 확인을 공유한다(Astra 검토 항목 5-A, 중복 요청 금지).
+  /// [refreshServerTaxonomySupport] 진행 중인 확인을 공유한다.
   /// 서버·모드가 바뀌면 [_forgetServerTaxonomySupport] 가 버린다 — 늦게 끝난 이전 연결의 확인이
   /// 새 연결의 호출과 섞이지 않는다.
   Future<void>? _taxonomyLoadFuture;
@@ -196,7 +196,7 @@ class ReportProvider with ChangeNotifier {
   /// `/server/version` 으로 서버의 report_taxonomy 를 확인해 저장한다(Client 모드만 의미 있음).
   /// 조회 자체가 실패하면(네트워크 오류 등) 이전 값을 유지한다 — 일시적 실패로 알던 서버가
   /// 갑자기 구서버로 보이면 안 된다. 같은 연결에 대해 이미 진행 중인 확인이 있으면 그 Future 를
-  /// 그대로 돌려줘 중복 요청을 보내지 않는다(Astra 검토 항목 5-A).
+  /// 그대로 돌려줘 중복 요청을 보내지 않는다.
   Future<void> refreshServerTaxonomySupport() {
     if (_appMode != AppMode.server || _baseUrl.isEmpty || _apiKey.isEmpty) {
       return Future.value();
@@ -221,7 +221,7 @@ class ReportProvider with ChangeNotifier {
       apiKey: apiKey,
     );
     // 늦게 도착한 이전 연결의 응답이 그 사이 바뀐 지금 연결의 분류 지원 여부를 덮지 않게, 적용
-    // 직전에 요청 당시 epoch·baseUrl·apiKey 가 지금과 같은지 다시 확인한다(Astra 검토 항목 5-B, 신규 회귀).
+    // 직전에 요청 당시 epoch·baseUrl·apiKey 가 지금과 같은지 다시 확인한다.
     if (epoch != _datasetEpoch ||
         _baseUrl != baseUrl ||
         _apiKey != apiKey ||
@@ -236,7 +236,7 @@ class ReportProvider with ChangeNotifier {
     }
   }
 
-  /// 안전신고·생활불편 요청 전 공통 게이트(Astra 검토 항목 5-A). 능력이 아직 미확인이면 같은 연결에 대한
+  /// 안전신고·생활불편 요청 전 공통 게이트. 능력이 아직 미확인이면 같은 연결에 대한
   /// 확인을 먼저 기다린다 — [refreshServerTaxonomySupport] 자체가 진행 중인 확인을 공유하므로
   /// 안전신고·생활불편을 동시에 요청해도 확인은 한 번만 나간다. 확인 뒤 구서버로 밝혀졌으면
   /// true(요청 자체를 건너뛴다). 확인이 실패해 그래도 미확인이면 false — 호출자가 평소대로
@@ -254,10 +254,9 @@ class ReportProvider with ChangeNotifier {
   }
 
   /// `ApiService.getReportsPage` 가 안전신고·생활불편 요청에 400(Invalid category)으로 실패했는지
-  /// 판별해 구서버로 확정한다(Astra 검토 항목 5-A). `getReportsPage` 의 구조화된 HTTP 상태를
+  /// 판별해 구서버로 확정한다. `getReportsPage` 의 구조화된 HTTP 상태를
   /// 읽고, 구 어댑터의 '실패: 400' 문구는 호환용으로만 읽는다. 그 외 오류(네트워크 오류 등)는
-  /// 구서버 판정에 쓰지 않는다. 확인 대기 중 연결이 바뀌었으면(epoch·baseUrl·apiKey) 지금 연결에 적용하지 않는다
-  /// (Astra 검토 항목 5-B 와 같은 보호).
+  /// 구서버 판정에 쓰지 않는다. 확인 대기 중 연결이 바뀌었으면(epoch·baseUrl·apiKey) 지금 연결에 적용하지 않는다.
   bool _markLegacyCategoryIfRejected(
     String category,
     Object error, {
@@ -282,8 +281,8 @@ class ReportProvider with ChangeNotifier {
     return true;
   }
 
-  /// `getReportsPage` 를 부르고, 안전신고·생활불편이 구서버 400 으로 거부되면 빈 페이지로 바꾼다
-  /// (Astra 검토 항목 5-A). 다른 오류는 그대로 올린다. [_readServerPageOwned]·[resolveReportCategory] 공용.
+  /// `getReportsPage` 를 부르고, 안전신고·생활불편이 구서버 400 으로 거부되면 빈 페이지로 바꾼다.
+  /// 다른 오류는 그대로 올린다. [_readServerPageOwned]·[resolveReportCategory] 공용.
   Future<({List<Report> reports, int total})> _getReportsPageLegacyAware(
     String category, {
     required int offset,
@@ -320,7 +319,7 @@ class ReportProvider with ChangeNotifier {
   bool _excludeWithdraw = true;
   bool _useRepresentativeRecords = true;
 
-  /// 실제 자료가 바뀌었을 때만 오르는 번호(SQ-P02). 목록·지도·통계·첨부 캐시 범위가 이 값을 본다.
+  /// 실제 자료가 바뀌었을 때만 오르는 번호. 목록·지도·통계·첨부 캐시 범위가 이 값을 본다.
   /// 오르는 때: 로컬 DB 쓰기 revision·data_version·연결이 바뀐 refreshAll, Client 의 refreshAll(변경·사용자 요청 뒤에만 불림),
   /// 받은 변경 알림, [markDataChanged] 를 부르는 명시적 변경. 모드·자료 전환은 [datasetEpoch] 가 따로 맡는다.
   int _dataRevision = 0;
@@ -335,7 +334,7 @@ class ReportProvider with ChangeNotifier {
     notifyListeners();
   }
 
-  // 통계 탭에 들어왔다는 신호(통계 화면 전용). 자료 변경 신호가 아니다 — 다른 화면은 [dataRevision] 을 본다(SQ-P02).
+  // 통계 탭에 들어왔다는 신호(통계 화면 전용). 자료 변경 신호가 아니다 — 다른 화면은 [dataRevision] 을 본다.
   // 파일·전국 현황 nonce 는 각 화면 진입 신호다.
   int _statsRefreshNonce = 0;
   int _filesRefreshNonce = 0;
@@ -462,7 +461,7 @@ class ReportProvider with ChangeNotifier {
     return null;
   }
 
-  /// 상세 시트의 "같은 조건으로 검색"이 열 분류 탭을 정한다(SQ-P09).
+  /// 상세 시트의 "같은 조건으로 검색"이 열 분류 탭을 정한다.
   ///
   /// 분류만 확인한다. 목록은 드릴다운 화면의 페이지 조회가 직접 읽으므로 여기서
   /// 분류 목록(200건)을 미리 읽거나 `_loadedCategories` 에 올리지 않는다
@@ -482,7 +481,7 @@ class ReportProvider with ChangeNotifier {
     // The canonical server has category pages, but no single-report lookup.
     // This rare, explicit navigation fallback holds at most one 200-row page.
     for (final category in _kCoreCategories) {
-      // 구서버(Astra 검토 항목 5-A)는 안전신고·생활불편을 모른다 — 확인하고 건너뛴다.
+      // 구서버는 안전신고·생활불편을 모른다 — 확인하고 건너뛴다.
       if (await _shouldSkipLegacyOnlyCategory(category)) continue;
       var offset = 0;
       while (epoch == _datasetEpoch) {
@@ -541,7 +540,7 @@ class ReportProvider with ChangeNotifier {
 
   ReportFilter get filter => _filter;
 
-  // 대시보드 상태 카드(SyncStatusCard)와 크롤링 탭(CrawlScreen)이 공유하는 '진행 중' 신호(SQ-B13).
+  // 대시보드 상태 카드(SyncStatusCard)와 크롤링 탭(CrawlScreen)이 공유하는 '진행 중' 신호.
   // CrawlScreen 이 열려 있을 때만 서버 상태로 갱신되던 문제(화면을 나가거나 WS 가 끊긴 뒤 크롤링이
   // 끝나도 대시보드가 계속 '크롤링 중'으로 남음 — 2026-10 사용자 보고)를 고치려고
   // [_syncingConfirmedAt]/[refreshCrawlStatus] 로 재확인 지점(탭 복귀·앱 재개)과 오래된 값 만료를 둔다.
@@ -596,7 +595,7 @@ class ReportProvider with ChangeNotifier {
   bool _crawlStatusChecking = false;
 
   /// Client 모드 크롤링 실행 여부를 서버에서 다시 확인해 [isSyncing] 을 맞춘다 — 대시보드·크롤링 탭
-  /// 둘 다 이 메서드를 거쳐야 같은 소스를 쓴다(SQ-B13). [apiOverride] 를 주면 그 [ApiService] 로만 확인하고
+  /// 둘 다 이 메서드를 거쳐야 같은 소스를 쓴다. [apiOverride] 를 주면 그 [ApiService] 로만 확인하고
   /// (크롤링 탭이 자신의 서버 연결로 호출), 없으면 Provider 자신의 서버 설정으로 확인한다(대시보드 진입,
   /// 앱 포그라운드 복귀처럼 크롤링 탭이 열려 있지 않을 때). 호출자가 추가로 쓸 원본 상태 맵을 돌려준다
   /// (확인하지 않았거나 실패하면 null).
@@ -908,7 +907,7 @@ class ReportProvider with ChangeNotifier {
       final exclude = prefs.getBool('standaloneExcludeWithdraw') ?? true;
       final representative =
           prefs.getBool('standaloneUseRepresentativeRecords') ?? true;
-      // 값이 같으면 알리지 않는다(SQ-P07 — 매 refreshAll 마다 전체 화면 재빌드 방지).
+      // 값이 같으면 알리지 않는다(매 refreshAll 마다 전체 화면 재빌드 방지).
       if (exclude == _excludeWithdraw &&
           representative == _useRepresentativeRecords) {
         return;
@@ -1086,7 +1085,7 @@ class ReportProvider with ChangeNotifier {
   }
 
   /// 테스트 주입용 훅. null 이면 실제 서비스를 부른다.
-  /// F18: 게이트 전에는 이 훅들이 호출되지 않아야 한다.
+  /// 게이트 전에는 이 훅들이 호출되지 않아야 한다.
   static Future<void> Function()? scheduleLoginCheckHook;
   static Future<void> Function(PersonalOnlyCapture? startupCapture)?
   drainAndRefreshHook;
@@ -1225,7 +1224,7 @@ class ReportProvider with ChangeNotifier {
           } catch (_) {}
         }
       } else {
-        // 안전신고·생활불편 탭이 뜨기 전에 구서버(3분류) 여부를 먼저 안다(Astra 검토 항목 5).
+        // 안전신고·생활불편 탭이 뜨기 전에 구서버(3분류) 여부를 먼저 안다.
         await refreshServerTaxonomySupport();
         fetchWatchlistNumbers();
         fetchAppConfig();
@@ -1248,7 +1247,7 @@ class ReportProvider with ChangeNotifier {
   /// 업로드·자정 작업은 공유가 실제로 동작할 때만 시작한다(선택 + 서버 허용).
   /// 미선택·철회 뒤에는 예약하지 않는다. 개인 시작은 공유와 무관하게 돈다.
   /// 공유 판정을 읽지 못하면(로컬 기록 읽기 실패) 개인 시작 오류로 바꾸지 않는다:
-  /// 모름은 비활성이 아니므로(D225) 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
+  /// 모름은 비활성이 아니므로 예약을 켜지도 끄지도 않고 원 오류를 진단에 남긴다.
   Future<void> startSharingWork() async {
     final bool sharingActive;
     try {
@@ -1321,7 +1320,7 @@ class ReportProvider with ChangeNotifier {
       await drainAndRefreshHook!(startupCapture);
       return;
     }
-    // 수집 판정은 이 isolate의 공유 판정 서비스(D235). 연동한 폰의 자동 수집도 공유 관측을 만든다.
+    // 수집 판정은 이 isolate의 공유 판정 서비스. 연동한 폰의 자동 수집도 공유 관측을 만든다.
     await StandaloneAutoSyncService.drainIfPending(
       sharing: startupCapture ?? await collectionCaptureJudge(),
     );
@@ -1331,7 +1330,7 @@ class ReportProvider with ChangeNotifier {
   }
 
   /// DB 교체(백업 복원·서버 DB 가져오기) 완료 뒤 최적화 재판단
-  /// (Sol 재검수 R2 #2, 성공·실패 공통 종료에서 호출 — `LocalDbService.onDatabaseReplaced`
+  /// 성공·실패 공통 종료에서 호출한다(`LocalDbService.onDatabaseReplaced`
   /// 훅·설정 화면 되돌리기/복원 버튼).
   /// Standalone(데모 제외)에서만 `DbOptimize.maybeStart` 로 새 DB 의 메타부터 다시
   /// 판단한다. Client·데모·미설정은 아무 것도 안 한다.
@@ -1391,7 +1390,7 @@ class ReportProvider with ChangeNotifier {
         await refreshAll();
       });
     }
-    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다(D235).
+    // 최적화의 재파싱 관측도 이 isolate의 수집 판정으로 남긴다.
     final epoch = _datasetEpoch;
     final stopping = _stoppingDbOptimize;
     unawaited(() async {
@@ -1462,7 +1461,7 @@ class ReportProvider with ChangeNotifier {
   /// 실제 계정·DB 교체 세대 — Client 서버 설정 변경([setConfig]), Standalone 계정·데모 전환
   /// ([setStandaloneConfig]), 로그아웃([resetConfig])에서만 올라간다. 표시 필터 변경([setStandaloneFilter])
   /// 으로는 올라가지 않는다 — Standalone 초기화 다시 불러오기의 scope·scopeGeneration(`main.dart`
-  /// `standaloneRebuild`·`standaloneRebuildScope`)이 이 값을 본다(Astra 재검수2 검토 항목 4).
+  /// `standaloneRebuild`·`standaloneRebuildScope`)이 이 값을 본다.
   /// DB 복원·서버 DB 가져오기는 여기 얹지 않는다 — `CommunityStore.rotateDataset` 이 돌리는
   /// `local_dataset_id` 자체가 바뀌어 CommunityRebuild 의 scope 비교가 이미 따로 잡아낸다.
   int accountConfigEpoch = 0;
@@ -1857,7 +1856,7 @@ class ReportProvider with ChangeNotifier {
     await prefs.remove(AppPrefsKeys.standalonePhoneNumber);
     await prefs.remove(AppPrefsKeys.standaloneDemoMode);
     await StandaloneAuthService.clearToken();
-    // 실제 모드 변경: Standalone 커뮤니티 세션·대기 로그인을 지운다(M05). 서버의 커뮤니티 계정은 건드리지 않는다.
+    // 실제 모드 변경: Standalone 커뮤니티 세션·대기 로그인을 지운다. 서버의 커뮤니티 계정은 건드리지 않는다.
     _forgetServerCapabilities();
     _forgetServerTaxonomySupport();
     await LocalDbService.closeDb();
@@ -2019,7 +2018,7 @@ class ReportProvider with ChangeNotifier {
     bool Function()? isCancelled,
   }) {
     final epoch = _datasetEpoch;
-    // 자료가 바뀐 뒤의 요청은 바뀌기 전에 시작한 요청을 공유하지 않는다(SQ-P02: 통계 탭 신호가 아닌 dataRevision).
+    // 자료가 바뀐 뒤의 요청은 바뀌기 전에 시작한 요청을 공유하지 않는다(통계 탭 신호가 아닌 dataRevision).
     final key = (
       epoch,
       _dataRevision,
@@ -2069,8 +2068,8 @@ class ReportProvider with ChangeNotifier {
     ReportFilter? searchFilter,
     bool Function()? isCancelled,
   }) async {
-    // 구서버(3분류, Astra 검토 항목 5) 는 안전신고·생활불편 엔드포인트가 없다(400). 안전신고·생활불편은
-    // 구서버에서 원래 '기타'에 있었으므로 — 미확인이면 먼저 확인을 기다리고(Astra 검토 항목 5-A), 구서버로
+    // 구서버(3분류) 는 안전신고·생활불편 엔드포인트가 없다(400). 안전신고·생활불편은
+    // 구서버에서 원래 '기타'에 있었으므로 — 미확인이면 먼저 확인을 기다리고, 구서버로
     // 확정되면 요청 자체를 보내지 않고 빈 목록으로 본다.
     if (searchFilter == null && await _shouldSkipLegacyOnlyCategory(category)) {
       return (reports: const <Report>[], total: 0);
@@ -2182,7 +2181,6 @@ class ReportProvider with ChangeNotifier {
   /// 화면이 분류 라벨을 직접 하드코딩하지 않도록 공개한다(탭·칩 등).
   static String categoryLabel(String category) => _categoryLabel(category);
 
-  // 기존 API 호환 — 화면 측은 카테고리 이름을 직접 알지 않아도 되도록 thin wrapper 유지.
   Future<void> fetchTrafficReports() => fetchCategoryReports('traffic');
   Future<void> fetchParkingReports() => fetchCategoryReports('parking');
   Future<void> fetchSafetyReports() => fetchCategoryReports('safety');
@@ -2250,14 +2248,14 @@ class ReportProvider with ChangeNotifier {
         numbers = reports.map((r) => r.reportNumber).toSet();
       }
       if (epoch != _datasetEpoch) return;
-      // 같은 목록이면 알리지 않는다(SQ-P07).
+      // 같은 목록이면 알리지 않는다.
       if (_sameSet(numbers, _watchlistNumbers)) return;
       _watchlistNumbers = numbers;
       notifyListeners();
     } catch (_) {}
   }
 
-  /// 감시 목록 추가·해제(SQ-B10). 요청 중 모드·서버·자료셋이 바뀌면([datasetEpoch]) 결과를 새 자료셋에 쓰지 않는다.
+  /// 감시 목록 추가·해제. 요청 중 모드·서버·자료셋이 바뀌면([datasetEpoch]) 결과를 새 자료셋에 쓰지 않는다.
   /// 같은 Set 을 제자리에서 바꾸지 않고 새 Set 을 넣어, 이전 값을 들고 비교하는 화면이 변경을 알아채게 한다.
   Future<void> addToWatchlist(List<String> reportNumbers) =>
       _changeWatchlist(reportNumbers, add: true);
@@ -2318,7 +2316,7 @@ class ReportProvider with ChangeNotifier {
   }
 
   Future<void> startCrawlQueue(List<String> reportNumbers) async {
-    // 큐 지정 크롤링은 목록 전체를 다시 보지 않는다 — 모드는 full 로 보낸다(예전 설정의 min 은 레거시 전용이라 없앰)
+    // 큐 지정 크롤링은 목록 전체를 다시 보지 않는다 — 모드는 full 로 보낸다.
     await _api.startCrawl(
       crawlMode: 'full',
       queueList: reportNumbers.join('\n'),
@@ -2415,7 +2413,7 @@ class ReportProvider with ChangeNotifier {
       ]);
     }
     if (epoch != _datasetEpoch) return;
-    // SQ-P02: 자료가 실제로 바뀐 때만 화면들에 다시 읽으라고 알린다.
+    // 자료가 실제로 바뀐 때만 화면들에 다시 읽으라고 알린다.
     // Standalone 은 DB 쓰기 표시(연결·쓰기 revision·data_version)로 판정한다 — 앱 복귀처럼 대기열이 비어 아무것도
     // 쓰지 않은 refreshAll 은 목록·지도·통계를 다시 읽게 하지 않는다. 표시를 읽지 못하면 바뀐 것으로 본다.
     // Client 의 refreshAll 은 변경(크롤링 완료·별점·수정·DB 가져오기)이나 사용자 요청 뒤에만 불리므로 바뀐 것으로 본다.

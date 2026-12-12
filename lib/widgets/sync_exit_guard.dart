@@ -8,7 +8,7 @@ import 'sr_snack_bar.dart';
 /// 위에 쌓인 동기화/크롤링 화면은 진행 중에도 뒤로 가기로 상위 화면에 돌아갈 수 있다 — 동기화 엔진·서버 크롤링은
 /// 화면과 따로 계속 돈다(2026-10-24 사용자 지시). 중지는 동기화 화면의 중지 버튼으로 요청한다.
 ///
-/// 메인 하단 탭 화면은 [allowPop]·[onBackBlocked] 로 "비0 탭 → 대시보드"(SQ-U05)를 같은 PopScope 에서 처리한다.
+/// 메인 하단 탭 화면은 [allowPop]·[onBackBlocked] 로 "비0 탭 → 대시보드"를 같은 PopScope 에서 처리한다.
 /// 한 콜백에서 순서대로 판단하므로 탭 이동 뒤에 동기화 안내가 잘못 뜨지 않는다.
 class SyncExitGuard extends StatelessWidget {
   const SyncExitGuard({

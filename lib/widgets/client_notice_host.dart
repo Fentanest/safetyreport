@@ -22,7 +22,7 @@ class ClientNoticeHost extends StatefulWidget {
   /// The store already opened by sharing startup, when the root owns startup.
   final CommunityStore? store;
 
-  /// The root with staged sharing supplies its store only after F6.
+  /// The root with staged sharing supplies its store only after sharing startup.
   final bool openStoreWhenMissing;
 
   /// The root sets this while the mandatory update lock screen is up, so a

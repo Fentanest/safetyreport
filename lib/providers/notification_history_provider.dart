@@ -18,9 +18,9 @@ typedef ServerCrawlPoll = ({bool ok, int? doneChangedCount});
 
 /// 알림 기록(알림 탭 3개 하위 탭의 자료).
 ///
-/// - 모든 읽기·쓰기는 한 줄로 세운 작업 큐에서 차례로 돈다(SQ-B02). 다시 읽기가 저장 중인 새 항목을 덮지 않는다.
-/// - 읽음·중복 판정은 신고번호가 아니라 "변경 하나"(신고번호+변경 종류+처리상태+동기화 시각+답변일) 단위다(SQ-B01).
-/// - 저장 원문이 그대로면 다시 해석하거나 알리지 않고, 읽음 표시 저장은 몰아서 한다(SQ-P08).
+/// - 모든 읽기·쓰기는 한 줄로 세운 작업 큐에서 차례로 돈다. 다시 읽기가 저장 중인 새 항목을 덮지 않는다.
+/// - 읽음·중복 판정은 신고번호가 아니라 "변경 하나"(신고번호+변경 종류+처리상태+동기화 시각+답변일) 단위다.
+/// - 저장 원문이 그대로면 다시 해석하거나 알리지 않고, 읽음 표시 저장은 몰아서 한다.
 class NotificationHistoryProvider with ChangeNotifier {
   static const _key = AppPrefsKeys.notificationsHistory;
   static const _maxItems = 200;
@@ -225,7 +225,7 @@ class NotificationHistoryProvider with ChangeNotifier {
     return matches.every((item) => item.isRead);
   }
 
-  /// 이 변경 자체를 이미 읽었는지. 같은 신고의 다른(뒤에 온) 변경은 읽은 것으로 치지 않는다(SQ-B01).
+  /// 이 변경 자체를 이미 읽었는지. 같은 신고의 다른(뒤에 온) 변경은 읽은 것으로 치지 않는다.
   bool isPayloadRead(Map<String, dynamic>? payload) {
     final key = changeKeyOf(payload);
     if (key == null) return false;
@@ -378,7 +378,7 @@ class NotificationHistoryProvider with ChangeNotifier {
 
   /// 대기 변경 가운데 아직 읽지 않은 것을 기록에 넣고 저장까지 마친 뒤 돌려준다.
   /// 읽음 판정과 추가가 한 작업 안에서 일어나 그 사이 다른 읽기·쓰기가 끼지 않는다.
-  /// 중복군 변경은 늘 돌려준다(예전과 같음). 저장이 실패하면 throw — 호출자는 대기열을 ack 하지 않는다.
+  /// 중복군 변경은 늘 돌려준다. 저장이 실패하면 throw — 호출자는 대기열을 ack 하지 않는다.
   Future<List<Map<String, dynamic>>> recordPendingChanges(
     List<Map<String, dynamic>> changes, {
     int? preferredTabIndexIfUnread,
@@ -433,7 +433,7 @@ class NotificationHistoryProvider with ChangeNotifier {
         _notify();
       });
 
-  /// Client 모드: 서버 변경 결과를 먼저 받아 기록에 영속 저장한 뒤에야 한 번만 읽히는 완료 신호를 소비한다(SQ-B04).
+  /// Client 모드: 서버 변경 결과를 먼저 받아 기록에 영속 저장한 뒤에야 한 번만 읽히는 완료 신호를 소비한다.
   /// 화면이 닫혀도 이 객체가 끝까지 처리한다. 겹친 호출은 진행 중인 확인을 같이 기다린다.
   Future<ServerCrawlPoll> pollServerCrawlResults({
     required Future<List<Map<String, dynamic>>> Function() fetchResults,
@@ -518,7 +518,7 @@ class NotificationHistoryProvider with ChangeNotifier {
       );
     } else {
       final existingKeys = <String>{for (final item in _items) ?_itemKey(item)};
-      // 한 묶음 안에서도 ID가 겹치지 않게 순번과 임의 꼬리를 붙인다(SQ-B12).
+      // 한 묶음 안에서도 ID가 겹치지 않게 순번과 임의 꼬리를 붙인다.
       final tag = _uniqueTag();
 
       // 기록은 최대 200개만 보관한다. 대량 변경 때 수천 개 객체를 먼저 만드는 일을 피한다.
@@ -632,7 +632,7 @@ class NotificationHistoryProvider with ChangeNotifier {
   }
 
   /// 알림 기록 키는 이 앱만 쓴다. 백그라운드 서비스(Kotlin WsService)는 새 알림을 수신함 키에 넣고,
-  /// 여기서 합친 뒤 합친 키만 지운다(같은 키를 두 쪽이 읽고-고쳐-쓰며 서로 덮던 문제 — M-29/M-31).
+  /// 여기서 합친 뒤 합친 키만 지운다(같은 키를 두 쪽이 읽고-고쳐-쓰며 서로 덮던 문제).
   /// 실패하면 throw 하고 [_dirty] 를 남겨 다음 작업이 다시 저장한다.
   Future<void> _persist(
     SharedPreferences prefs,
@@ -664,7 +664,7 @@ class NotificationHistoryProvider with ChangeNotifier {
   }
 
   /// 예전 버전이 저장한 겹친 ID(`밀리초_신고번호` 에서 번호가 비었던 경우 등)를 고유하게 바꾼다.
-  /// 그대로 두면 읽음 표시가 첫 항목에만 적용된다(SQ-B12). 바뀌면 다음 저장 때 기록된다.
+  /// 그대로 두면 읽음 표시가 첫 항목에만 적용된다. 바뀌면 다음 저장 때 기록된다.
   List<NotificationItem> _withUniqueIds(List<NotificationItem> items) {
     final seen = <String>{};
     var renamed = false;

@@ -204,9 +204,9 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
     await showModalBottomSheet(
       context: context,
       isScrollControlled: true,
-      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다(SQ-U07).
+      // 전체 높이까지 끌어올려도 상태 표시줄 아래에서 멈춘다.
       useSafeArea: true,
-      // 시트가 완전히 닫힌 뒤 메모 컨트롤러를 해제한다(SQ-B14).
+      // 시트가 완전히 닫힌 뒤 메모 컨트롤러를 해제한다.
       builder: (sheetCtx) => DisposeOnUnmount(
         onDispose: noteCtrl.dispose,
         child: StatefulBuilder(
@@ -217,7 +217,7 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
             maxChildSize: 0.95,
             builder: (_, controller) => ListView(
               controller: controller,
-              // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+              // 손잡이는 테마(showDragHandle)가 그린다.
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
               children: [
                 Row(
@@ -493,7 +493,7 @@ class _DuplicateManagementPanelState extends State<DuplicateManagementPanel>
       return const Center(child: CircularProgressIndicator());
     }
     if (_error != null) {
-      // 공용 오류 상태(SQ-U21).
+      // 공용 오류 상태.
       return SrEmptyState.error(
         title: '중복 신고를 불러오지 못했습니다',
         detail: _error,

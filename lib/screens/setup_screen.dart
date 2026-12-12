@@ -97,7 +97,7 @@ class SetupScreen extends StatefulWidget {
   @visibleForTesting
   static Future<bool> Function(Uri uri)? openUrlOverride;
 
-  /// 테스트 전용: 마지막 주인 확인이 「빈 DB 신규 채택」이었는지(P0-1 회귀 방지).
+  /// 테스트 전용: 마지막 주인 확인이 「빈 DB 신규 채택」이었는지.
   @visibleForTesting
   static bool? lastOwnerWasEmptyForTest;
 
@@ -477,7 +477,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// 설정 단계 보고(공식 로그인 시작·실패·성공). 공유 판정 문 뒤에만 둔다 —
-  /// 미선택 폰에서는 옛 206 세션(토큰)이 남아 있어도 206 요청 0(P2-4).
+  /// 미선택 폰에서는 옛 206 세션(토큰)이 남아 있어도 206 요청 0.
   /// 판정을 읽지 못하면 보내지 않는다(false로 덮지 않음).
   Future<void> _reportSetupStage(String stage, {String? reason}) async {
     try {
@@ -502,7 +502,7 @@ class _SetupScreenState extends State<SetupScreen> {
   Future<void> _doOfficialLogin(String username, String password) async {
     final loginOverride = SetupScreen.standaloneLoginOverride;
     // 설정 단계 보고(4-2): 공식 로그인 시작·실패(사유 코드)·성공. 아이디·비밀번호는 넣지 않는다.
-    // 공유 판정 문 뒤에만 보낸다(P2-4a).
+    // 공유 판정 문 뒤에만 보낸다.
     unawaited(_reportSetupStage('official_login_started'));
     try {
       if (loginOverride != null) {
@@ -691,7 +691,7 @@ class _SetupScreenState extends State<SetupScreen> {
           }
           // accept 분기 **전에** 초기 판정을 확인한다. acceptForRestore 는
           // checkOwner 콜백이 실행되기 전에 고르므로, 여기서 wasEmpty 를
-          // 평가해야 한다(2차 검수 P0). adopt 는 이 뒤 recordOwner 에서 일어난다.
+          // 평가해야 한다. adopt 는 이 뒤 recordOwner 에서 일어난다.
           if (!await evaluateOwner()) return null;
           final initialVerdict = verdict;
           useRestoreAccept =
@@ -713,7 +713,7 @@ class _SetupScreenState extends State<SetupScreen> {
                     recordOwner: recordOwner,
                   );
             if (accepted) {
-              // adopt 가 verdict 를 'ok' 로 바꾸므로 채택 전 값을 따로 보관한다(P0-1).
+              // adopt 가 verdict 를 'ok' 로 바꾸므로 채택 전 값을 따로 보관한다.
               _ownerWasEmpty = wasEmpty;
               SetupScreen.lastOwnerWasEmptyForTest = wasEmpty;
               _ownerMemberId = memberId;
@@ -721,7 +721,7 @@ class _SetupScreenState extends State<SetupScreen> {
                 _restoreIdToken = RestoreTokenHolder()
                   ..put(identity.takeLastLoginIdToken());
               }
-              // 경로 A(이슈 182): 기존 DB 주인과 방금 확인한 카카오 계정이 실제로
+              // 경로 A: 기존 DB 주인과 방금 확인한 카카오 계정이 실제로
               // 같을 때만 격리 표시를 푼다. 로그아웃 때 남은 격리 표시가 같은 주인의
               // 재로그인을 막아 무한 복구 루프에 갇히던 결함을 고친다. 시험 주입
               // (`ownerCheckOverride`)이면 실제 DB 를 건드리지 않는다.
@@ -769,7 +769,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// 첫 실행 빈 DB 복원 후보일 때만 `/nonce` 를 먼저 받는다. 받지 못하면 null
-  /// (nonce 없이 일반 주인 확인으로 폴백). 조건은 발주서 §2.5-1 그대로다.
+  /// (nonce 없이 일반 주인 확인으로 폴백).
   ///
   /// 닫힌 사유 코드만 진단에 남긴다(토큰·계정·개인정보·원문 예외 금지).
   void _emitRestoreNonceClosed(String code) => RuntimeDiagnostics.emit(
@@ -806,7 +806,7 @@ class _SetupScreenState extends State<SetupScreen> {
         _emitRestoreNonceClosed('restore_nonce_shared_history');
         return null;
       }
-      // F2: 이미 주인이 있는 DB 에서는 서버 nonce 를 받지 않는다. nonce 로그인
+      // 이미 주인이 있는 DB 에서는 서버 nonce 를 받지 않는다. nonce 로그인
       // 결과는 교환용 자격이 없어 일반 accept 와 섞이면 안 된다.
       final owner = await LocalDbService.dbOwner();
       if (owner != null && owner.isNotEmpty) {
@@ -994,7 +994,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  /// 경로 B(이슈 182): 격리된 자료를 서버 백업으로 통째로 덮어쓴다.
+  /// 경로 B: 격리된 자료를 서버 백업으로 통째로 덮어쓴다.
   /// 성공하면 이 화면의 격리 표시를 푼다(루트 게이트는 진입 함수가 다시 확인한다).
   Future<void> _startServerRestore() async {
     if (_loading) return;
@@ -1025,7 +1025,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  /// 경로 C(이슈 182, D617·D536): 「예전 자료 비우고 새로 시작」 확인 창.
+  /// 경로 C: 「예전 자료 비우고 새로 시작」 확인 창.
   /// 사용자가 위험 작업 버튼을 직접 눌렀을 때만 true. 취소·바깥 탭·뒤로 가기는
   /// null/false 이며, 그때는 삭제를 절대 실행하지 않는다.
   Future<bool> _confirmWipeReports() async {
@@ -1116,7 +1116,7 @@ class _SetupScreenState extends State<SetupScreen> {
     }
   }
 
-  /// 경로 D(이슈 182): 계정 복구 화면 공통 「문의하기」. 설정 화면의 버그 제보와
+  /// 경로 D: 계정 복구 화면 공통 「문의하기」. 설정 화면의 버그 제보와
   /// 같은 방식으로 최근 오류 요약을 함께 보낼지 묻는다.
   Future<void> _openBugReport() async {
     SupportDeviceInfo device;
@@ -1253,7 +1253,7 @@ class _SetupScreenState extends State<SetupScreen> {
     if (!mounted) return;
     // 빈 DB 복원 후보면 Standalone 를 켜기 전에 서버 백업을 제안·복원한다.
     // setStandaloneConfig 는 루트 전환·게이트·자동 동기화를 즉시 시작하므로
-    // 그 뒤에 복원하면 화면이 닫히거나 빈 DB 동시 쓰기와 경합한다(P0-2).
+    // 그 뒤에 복원하면 화면이 닫히거나 빈 DB 동시 쓰기와 경합한다.
     // 대기 DB 가져오기를 이미 적용했으면 빈 DB가 아니므로 복원하지 않는다.
     var restoredFresh = false;
     if (imported.status != PendingDbImportStatus.applied) {
@@ -1274,7 +1274,7 @@ class _SetupScreenState extends State<SetupScreen> {
   }
 
   /// `pending_db_import` 키에 저장된 [PendingDbImportAction] 을 적용한다.
-  /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다(SQ-B03).
+  /// 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남긴 채 "다시 시도 / 버리기"를 묻는다.
   Future<PendingDbImportOutcome> _applyPendingDbImport({
     Future<void> Function()? beforeApply,
   }) async {
@@ -1286,7 +1286,7 @@ class _SetupScreenState extends State<SetupScreen> {
     // 확인을 취소·실패하면 적용하지 않고 대기를 유지한다(kept, 다음 로그인에서 다시).
     var ownerUnconfirmed = false;
     String? note;
-    // 확인자의 프로그램 오류(LocalOwnerFailure가 아닌 것)는 예전처럼 밖으로 올린다.
+    // 확인자의 프로그램 오류(LocalOwnerFailure가 아닌 것)는 밖으로 올린다.
     Object? verifyError;
     return PendingDbImportAction.applyPending(
       beforeApply: beforeApply,
@@ -1295,7 +1295,7 @@ class _SetupScreenState extends State<SetupScreen> {
         note = null;
         try {
           final ticket = await _ownerIdentity.verifyForImport(
-            // D178: 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 앞에서 거절).
+            // 남은 대기 가져오기는 앱 백업 복원뿐이다(convert는 앞에서 거절).
             purpose: ImportPurpose.backupRestore,
             sourcePath: action.path,
             interaction: localOwnerInteraction(context),
@@ -1601,7 +1601,7 @@ class _SetupScreenState extends State<SetupScreen> {
           ],
           if (widget.accountRecovery || _ownerQuarantined) ...[
             const SizedBox(height: 20),
-            // 경로 B·C(이슈 182): 주인을 확인하지 못한 예전 자료가 격리됐을 때만
+            // 경로 B·C: 주인을 확인하지 못한 예전 자료가 격리됐을 때만
             // 복원·비우기 버튼을 보인다. 격리 판정은 계정 복구 화면이 아니어도
             // 로그인 결과(quarantined)로 드러날 수 있으므로 그때도 보인다.
             // 일반 첫 실행(!accountRecovery && !_ownerQuarantined)에서는 숨긴다.

@@ -39,7 +39,7 @@ class _ReportManagementScreenState extends State<ReportManagementScreen>
     _tabController.addListener(_onTabChanged);
   }
 
-  /// 앱바 검색/필터 아이콘은 지금 하위 탭의 검색을 연다(SQ-U16). 하위 탭이 바뀌면 다시 그린다.
+  /// 앱바 검색/필터 아이콘은 지금 하위 탭의 검색을 연다. 하위 탭이 바뀌면 다시 그린다.
   /// 별점·데이터 수정에서 떠나면 공용 검색 조건을 비운다(2026-10-17 명세 5절).
   /// 탭 이동 애니메이션이 끝날 때까지 미루면 도착 탭이 이전 조건으로 먼저 조회하고
   /// 초기화 뒤 다시 조회하므로, 이동 시작 첫 알림에서 바로 비운다.
@@ -70,7 +70,7 @@ class _ReportManagementScreenState extends State<ReportManagementScreen>
     _ => null,
   };
 
-  /// 하단 탭 화면일 때 메인 화면이 보내는 하위 탭 요청(대시보드 "감시 목록 › 관리", SQ-U06).
+  /// 하단 탭 화면일 때 메인 화면이 보내는 하위 탭 요청(대시보드 "감시 목록 › 관리").
   MainTabController? _mainTabs;
 
   @override

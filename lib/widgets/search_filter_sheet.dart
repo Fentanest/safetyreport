@@ -10,7 +10,7 @@ import '../theme/sr_tokens.dart';
 
 /// 신고 리스트 / 검색탭 공용 상세검색 팝업
 /// 상세 검색 시트를 연다. 키보드와 긴 내용 때문에 높이가 화면 끝까지 갈 수 있으므로
-/// 상태 표시줄 아래에서 멈추게 한다(useSafeArea, SQ-U07). 손잡이·모서리는 테마를 따른다.
+/// 상태 표시줄 아래에서 멈추게 한다(useSafeArea). 손잡이·모서리는 테마를 따른다.
 Future<void> showSearchFilterSheet(
   BuildContext context, {
   required ReportProvider provider,
@@ -39,7 +39,7 @@ class SearchFilterSheet extends StatefulWidget {
   final bool ratingManagementMode;
 
   /// [onApply] 가 있으면 공용 필터(provider.filter) 대신 이 조건으로 시작하고,
-  /// 적용·초기화 결과를 [onApply] 로만 돌려준다(드릴다운 화면의 지역 조건, SQ-U02).
+  /// 적용·초기화 결과를 [onApply] 로만 돌려준다(드릴다운 화면의 지역 조건).
   final ReportFilter? initialFilter;
   final ValueChanged<ReportFilter>? onApply;
   const SearchFilterSheet({
@@ -90,7 +90,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
   bool _statusExpanded = false;
   bool _ratingExpanded = false;
 
-  /// "조건 더 보기" 펼침(SQ-U27). 접힌 칸에 값이 있으면 처음부터 펼친다.
+  /// "조건 더 보기" 펼침. 접힌 칸에 값이 있으면 처음부터 펼친다.
   late bool _moreExpanded;
 
   /// 주요 검색 / 조건 더 보기 배치(저장된 구성). 시트가 열린 동안 즉시 반영된다.
@@ -476,7 +476,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
           bottom: MediaQuery.of(context).viewInsets.bottom,
           left: 20,
           right: 20,
-          // 손잡이는 테마(showDragHandle)가 그린다(SQ-U07).
+          // 손잡이는 테마(showDragHandle)가 그린다.
           top: 0,
         ),
         child: SingleChildScrollView(
@@ -512,7 +512,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
               ),
               const SizedBox(height: 12),
 
-              // 자주 쓰는 4칸을 펼쳐 두고 나머지는 "조건 더 보기"에 접는다(SQ-U27).
+              // 자주 쓰는 4칸을 펼쳐 두고 나머지는 "조건 더 보기"에 접는다.
               // 실제 배치는 저장된 주요 검색 구성(SearchFilterLayout)을 따른다.
               Row(
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -612,7 +612,7 @@ class _SearchFilterSheetState extends State<SearchFilterSheet> {
       case SearchFilterSlot.agency:
         return _input(_agencyCtrl, '처리기관', Icons.business_outlined);
       case SearchFilterSlot.id:
-        // 신고번호(#)와 구분되는 아이콘(SQ-U27).
+        // 신고번호(#)와 구분되는 아이콘.
         return _input(_idCtrl, 'ID', Icons.fingerprint);
       case SearchFilterSlot.manager:
         return _input(_managerCtrl, '담당자', Icons.person_outline);

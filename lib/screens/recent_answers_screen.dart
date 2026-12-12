@@ -53,7 +53,7 @@ class _RecentAnswersScreenState extends State<RecentAnswersScreen> {
 
     return Scaffold(
       appBar: AppBar(title: Text('최근 답변 완료 (3일) · 미리보기')),
-      // 빈 미리보기와 조회 오류를 구분하고, 오류에는 "다시 시도"를 단다(SQ-U21).
+      // 빈 미리보기와 조회 오류를 구분하고, 오류에는 "다시 시도"를 단다.
       body: items.isEmpty
           ? RefreshIndicator(
               onRefresh: provider.refreshSummaryAndRecentAnswers,

@@ -103,7 +103,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadFilterSettings();
     _loadPreviousImportBackup();
     LocalDbService.backupRestoreRevision.addListener(_loadPreviousImportBackup);
-    // 모드·데모 DB 가 바뀌면 되돌리기 사본 표시도 그 DB 기준으로 다시 읽는다(감사 R2-03).
+    // 모드·데모 DB 가 바뀌면 되돌리기 사본 표시도 그 DB 기준으로 다시 읽는다.
     _dbKeyProvider = provider..addListener(_onDbTargetMaybeChanged);
     _dbKey = _dbKeyOf(provider);
     PackageInfo.fromPlatform().then((info) {
@@ -342,7 +342,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     await showDialog(
       context: context,
       barrierDismissible: false,
-      // 창이 완전히 닫힌 뒤 컨트롤러를 해제한다. 비밀번호는 먼저 지운다(SQ-B14).
+      // 창이 완전히 닫힌 뒤 컨트롤러를 해제한다. 비밀번호는 먼저 지운다.
       builder: (ctx) => DisposeOnUnmount(
         onDispose: () {
           passwordCtrl.clear();
@@ -584,8 +584,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return true;
   }
 
-  /// 공유 기록 저장(설정 > 데이터 관리). 개인 DB 파일 내보내기·복원 버튼은
-  /// 이슈 156 3-a/3-b에서 제거했다.
+  /// 공유 기록 저장(설정 > 데이터 관리).
   Future<void> _saveSharingRecords() async {
     if (_isBackingUpDb) return;
     if (context.read<ReportProvider>().appMode != AppMode.standalone) {
@@ -653,7 +652,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  /// 가져오기·복원 직전 사본(단독 모드, 없으면 null — 되돌리기 버튼 표시용, 감사 SOL-05).
+  /// 가져오기·복원 직전 사본(단독 모드, 없으면 null — 되돌리기 버튼 표시용).
   String? _previousImportBackup;
 
   Future<void> _loadPreviousImportBackup() async {
@@ -888,20 +887,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('앱 설정')),
-      // 마지막 항목이 3버튼 내비·가로 컷아웃 아래로 들어가지 않게(SQ-U26).
+      // 마지막 항목이 3버튼 내비·가로 컷아웃 아래로 들어가지 않게.
       body: SingleChildScrollView(
         padding: srPagePadding(context, const EdgeInsets.all(20)),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            // 순서(SQ-U17): 연결·계정(맨 위 도움·문의 포함) → 데이터 관리 → 표시 → 목록·통계 기준 → 권한 → 정보(앱 정보·홈페이지).
+            // 순서: 연결·계정(맨 위 도움·문의 포함) → 데이터 관리 → 표시 → 목록·통계 기준 → 권한 → 정보(앱 정보·홈페이지).
             const _SettingsSectionHeader(
               key: ValueKey('settings-section-connection'),
               title: '연결·계정',
             ),
             // ── 도움·문의 카드 ─────────────────────────────
             // 버그 제보 위치를 사용자가 자주 찾지 못해(2026-09-24 제보) 설정 맨 위(연결 방식 카드 바로 아래)에 둔다.
-            // 버그 제보는 이 카드 한 곳에만 있다(SQ-U17: 앱 정보 카드의 중복 버튼 제거).
+            // 버그 제보는 이 카드 한 곳에만 있다(앱 정보 카드의 중복 버튼 제거).
             _SupportCard(
               onBugReport: _openBugReport,
               onFeatureRequest: () => _openSupportLink(
@@ -1032,7 +1031,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    // F8-6: 데모(합성 자료)에서는 서버 복원을 숨긴다. 데모 DB 에
+                    // 데모(합성 자료)에서는 서버 복원을 숨긴다. 데모 DB 에
                     // 주인을 채택한 뒤 서버 409 로 끝나는 경로를 열지 않는다.
                     if (provider.appMode == AppMode.standalone &&
                         !provider.isStandaloneDemo) ...[
@@ -1066,7 +1065,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     context,
                                     provider: provider,
                                   );
-                                  // F7: 덮어쓰기 직후 「직전 DB 로 되돌리기」 버튼이
+                                  // 덮어쓰기 직후 「직전 DB 로 되돌리기」 버튼이
                                   // 바로 보이도록 사본 목록을 다시 읽는다.
                                   if (mounted) {
                                     await _loadPreviousImportBackup();
@@ -1077,7 +1076,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 14),
                     ],
-                    // D-06: 하단 '파일' 탭이 이곳으로 이동했다(기능·화면은 그대로).
+                    // 하단 '파일' 탭이 이곳으로 이동했다(기능·화면은 그대로).
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.tonalIcon(
@@ -1164,7 +1163,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ],
                     ),
                     const SizedBox(height: 12),
-                    // 라디오 3줄 + 설명 상자 대신 3칸 세그먼트 한 줄(SQ-U17).
+                    // 라디오 3줄 + 설명 상자 대신 3칸 세그먼트 한 줄.
                     SegmentedButton<AppThemeMode>(
                       key: const ValueKey('settings-theme-mode'),
                       showSelectedIcon: false,
@@ -1507,7 +1506,7 @@ class _InfoRow extends StatelessWidget {
   }
 }
 
-/// 설정 묶음 머리(SQ-U17). 모든 묶음이 같은 모양·색을 쓴다.
+/// 설정 묶음 머리. 모든 묶음이 같은 모양·색을 쓴다.
 class _SettingsSectionHeader extends StatelessWidget {
   const _SettingsSectionHeader({super.key, required this.title});
 
@@ -1529,7 +1528,7 @@ class _SettingsSectionHeader extends StatelessWidget {
   );
 }
 
-/// 설정 맨 위 도움·문의 카드. 버그 제보는 설정에서 이 카드 한 곳에만 있다(2026-09-24 결정, SQ-U17).
+/// 설정 맨 위 도움·문의 카드. 버그 제보는 설정에서 이 카드 한 곳에만 있다(2026-09-24 결정).
 class _SupportCard extends StatelessWidget {
   final VoidCallback onBugReport;
   final VoidCallback onFeatureRequest;
