@@ -1,4 +1,4 @@
-// SQ-U20: 아이콘 버튼은 스크린리더 이름(tooltip)과 48dp 이상 터치 영역을 가진다.
+// 아이콘 버튼은 스크린리더 이름(tooltip)과 48dp 이상 터치 영역을 가진다.
 // Flutter 접근성 지침(androidTapTargetGuideline·labeledTapTargetGuideline)을 몇 화면에 건다.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

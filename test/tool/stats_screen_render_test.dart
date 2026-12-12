@@ -1,8 +1,8 @@
 import '../support/pump_until.dart';
-// 통계 화면 실제 렌더 캡처(검수용 도구). 환경변수가 있을 때만 실행하고, 일반 flutter test 에는 영향이 없다.
-//   SR_RENDER_OUT=<PNG 폴더>  SR_RENDER_MODE=standalone|client
-//   standalone: SR_RENDER_DB=<서버 fixture 를 가져온 모바일 DB>  (임시 폴더에 복사해서 쓴다)
-//   client:     SR_RENDER_BASE=<fixture 서버 주소>  SR_RENDER_KEY=<fixture API 키>
+// 통계 화면 실제 렌더 캡처. 환경변수가 있을 때만 실행하고, 일반 flutter test 에는 영향이 없다.
+// SR_RENDER_OUT=<PNG 폴더> SR_RENDER_MODE=standalone|client
+// standalone: SR_RENDER_DB=<서버 fixture 를 가져온 모바일 DB> (임시 폴더에 복사해서 쓴다)
+// client: SR_RENDER_BASE=<fixture 서버 주소> SR_RENDER_KEY=<fixture API 키>
 // 폰트: loadGoldenFonts(호스트 Noto CJK + MaterialIcons). 렌더 중 예외(overflow 포함)가 하나라도 있으면 실패한다.
 import 'dart:io';
 import 'dart:ui' as ui;

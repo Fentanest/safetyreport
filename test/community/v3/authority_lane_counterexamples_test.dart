@@ -1,5 +1,5 @@
 import '../sharing_fixture.dart';
-// Fixed reconstruction of review Y1/Y2; no production-source edits required.
+// Counterexamples for the authority lane; no production-source edits required.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

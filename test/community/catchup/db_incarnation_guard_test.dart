@@ -1,5 +1,5 @@
-// P3-2 DB 식별값(db_incarnation) 보호 — authprod_incarnation_followup_test의
-// M2 engine 차량이 삭제되어 유지 public API로 다시 쓴다. 원 단언과 1:1이다:
+// DB 식별값(db_incarnation) 보호 — authprod_incarnation_followup_test의
+// engine 차량이 삭제되어 유지 public API로 다시 쓴다. 원 단언과 1:1이다
 // 불일치 → 쓰기 거부·롤백·불변 투영 보존. M2 outcome enum 매핑과 tx 중 명시 재조회는
 // 삭제 엔진의 것이라, 유지 fence의 capture/checkInTx 거부 코드(db_replaced) 단언으로 둔다.
 // 요구 자체(불일치 DB에 쓰지 않고 기존 기록을 보존)는 같다.
@@ -36,7 +36,7 @@ void main() {
       final before = await journal();
       final beforeAuthority = await authority();
       expect(before, hasLength(1));
-      // capture 전에 교체: capture 경로 거부.
+      // Capture 전에 교체: capture 경로 거부.
       await f.base.store.setMeta('db_incarnation', 'replacement');
       await f.inUnit('w', (e) async {
         await expectLater(
@@ -62,7 +62,7 @@ void main() {
       await f.base.store.db.insert('probe', {'k': 'keep', 'v': 'v1'});
       final before = await journal();
       final beforeAuthority = await authority();
-      // capture 뒤·쓰기 직전 교체: checkInTx 경로 거부. 같은 execution에서 수행한다.
+      // Capture 뒤·쓰기 직전 교체: checkInTx 경로 거부. 같은 execution에서 수행한다.
       await f.inUnit('w', (e) async {
         final ticket = await f.capture(e);
         await f.base.store.setMeta('db_incarnation', 'replacement');

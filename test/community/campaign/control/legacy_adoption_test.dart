@@ -1,4 +1,4 @@
-// CREATION-SCOPE §5 D228/D244/D246 judgment over the frozen read set. Inputs
+// CREATION-SCOPE §5 judgment over the frozen read set. Inputs
 // are typed readings as their owners would report them; this is NOT the
 // actual native fingerprint writer or OWNER inspection (CS21–CS24, CS31–CS34
 // actual-host vertical tests wait for the Kotlin legacyRow SHA and OWNER).
@@ -115,7 +115,7 @@ void main() {
         expect(a.route, route);
         expect(a.wireOrigin.wire, 'legacy_empty_exception_D228');
         expect(a.keptDbUuid, incarnation, reason: 'D246 keeps D, no new UUID');
-        // Reported wire: every key absent, incl. D246's canonicalUuid.
+        // Reported wire: every key absent, incl. 's canonicalUuid.
         ControlV2Contract.instance.validate('intakeReadSet', a.readSet);
         expect((a.readSet['reads'] as Map).values.toSet(), {'absent'});
       });

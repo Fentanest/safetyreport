@@ -1,4 +1,4 @@
-// D274 O4 parity: the OWNER confirmation-record read (Kotlin RestartRequest, TransferQuarantine.restartRequestPending)
+// The OWNER confirmation-record read (Kotlin RestartRequest, TransferQuarantine.restartRequestPending)
 // and the Dart read (SharingRestartRequestStore) are bound by one shared fixture. Each case's exact file content is
 // written as request.json and read by the product reader (file bytes → SharingRestartRequestStore.read, the path
 // where BOM, links and non-UTF-8 show): `record` valid → present with that `state`, invalid → unreadable (never

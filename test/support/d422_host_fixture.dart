@@ -511,7 +511,7 @@ class D422HostFixture {
     await LocalDbService.closeDb();
   }
 
-  // DEVICE-B3-META-neon.md provides the stored key set and field shapes,
+  // DEVICE--META-neon.md provides the stored key set and field shapes,
   // but never the original values. Keep this cohort separate from the small
   // protocol fixtures. The host still uploads just one representative report.
   Future<void> seedS20MetaBeforeApproval(CommunityStore store) async {

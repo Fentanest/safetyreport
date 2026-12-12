@@ -1,4 +1,4 @@
-// D274 R2: the restart offer and the next-start re-judgment (design v4.5 §1.2·§1.3·§2.3, F-4).
+// The restart offer and the next-start re-judgment (design v4.5 §1.2·§1.3·§2.3, F-4).
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/sharing_restart_state.dart';
 import 'package:safetyreport/services/sharing_restart_judge.dart';

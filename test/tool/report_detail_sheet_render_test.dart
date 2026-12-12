@@ -1,5 +1,5 @@
 // 합성 신고 상세 시트 캡처. SR_DETAIL_RENDER_OUT=<PNG 경로>일 때만 실행한다.
-// golden 기준을 생성하거나 갱신하지 않는다.
+// Golden 기준을 생성하거나 갱신하지 않는다.
 import 'dart:io';
 import 'dart:ui' as ui;
 

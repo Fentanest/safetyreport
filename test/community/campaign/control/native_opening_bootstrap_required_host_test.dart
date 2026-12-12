@@ -1,5 +1,5 @@
 // Native refuses ordinary use of a never-bound legacy family with BootstrapRequired until adoption is approved;
-// the gateway turns to observe (Kotlin D265 table, CREATION-SCOPE §5.1 E6). Before correction E6 the code was
+// The gateway turns to observe. Before correction the code was
 // outside the frozen error.code enum and this test failed with ControlV2ProtocolError(enum at $.code).
 import 'dart:io';
 

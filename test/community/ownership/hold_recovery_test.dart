@@ -1,4 +1,4 @@
-// 공유 보류·해제 때 일반 업로드 재개 요구 — em3_floor·em3_cold·em4(snapshot·
+// 공유 보류·해제 때 일반 업로드 재개 요구 — em3_floor·em3_cold·em4(snapshot
 // blocked·identity·fence·cloud)의 삭제 challenge 차량을 정상 경로로 옮긴 것.
 // V3Upload + PublicationFence + CloudAvailability + sendViaEgress egress,
 // 실제 제품 객체·실제 SQLite, 옛 가짜 금지.
@@ -945,7 +945,7 @@ void main() {
     () async {
       // 원문 em4 identity kind: "로그인 신원 null". V3Upload에서는 세션 발급
       // 실패가 아니라 게이트의 로그인 신원 null이다. 서명 핀 없이 전송 대기하고
-      // throw하지 않는다(upload.dart D90 signing-pin 대기).
+      // throw하지 않는다.
       var identityOk = false;
       const identity = auth.AuthSessionIdentity(
         owner: fixtureOwner,
@@ -1691,7 +1691,7 @@ class _OrderedTestSink extends http.BaseClient {
 
 /// Test-only manual timer for the pre-submit deadline.
 ///
-/// [sendViaEgress] creates its pre-submit timer with `Timer(limit, ...)`. The
+/// [sendViaEgress] creates its pre-submit timer with `Timer(limit,...)`. The
 /// real wall clock makes that timer race `cloud.admit()`: under CPU load the
 /// SQLite lease can outlive the deadline, so the send is cancelled with
 /// `Pre-submit cancelled` before `current()` is even entered. A

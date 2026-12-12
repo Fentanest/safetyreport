@@ -184,7 +184,7 @@ void main() {
               : 'kakao_required',
         );
         // G7: the server itself still says kakao=false, so the gate stays kakao_required afterwards;
-        // the point is that the reset did not cut the new session.
+        // The point is that the reset did not cut the new session.
         if (bad['gate'] is Map && (bad['gate'] as Map)['kakao'] == true) {
           expect(gate.state.state, 'consent_required', reason: '$bad');
         }

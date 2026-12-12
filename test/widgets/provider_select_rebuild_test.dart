@@ -1,4 +1,4 @@
-// SQ-P07: 화면이 쓰지 않는 Provider 값이 바뀌어도(다른 화면용 신호) 대시보드·신고내역 탭은 다시 그리지 않는다.
+// 화면이 쓰지 않는 Provider 값이 바뀌어도(다른 화면용 신호) 대시보드·신고내역 탭은 다시 그리지 않는다.
 // debugOnRebuildDirtyWidget 으로 알림 뒤 다시 빌드된 위젯 종류를 센다.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

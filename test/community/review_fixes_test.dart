@@ -1,5 +1,5 @@
 import '../support/pump_until.dart';
-// Review fixes (mobile-review 3, 6, 15): v2 -> v1 fallback, 503 for a disabled v2, update notices.
+// v2 -> v1 fallback, 503 for a disabled v2, update notices.
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -227,7 +227,7 @@ void main() {
       () async {
         final v2 = (await capV2('CMP1'))!;
         // The compaction subject is an observation whose personal save has
-        // finished. D212 deliberately reissues pending/failed observations.
+        // finished. deliberately reissues pending/failed observations.
         await markPersonalSave(v2, true, store: store);
         final client = MockClient((req) async {
           return http.Response(

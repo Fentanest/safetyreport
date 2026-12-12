@@ -1,6 +1,6 @@
-// 계정 변경 재작성(D213)용 가짜 SharedScope 판정기.
+// 계정 변경 재작성용 가짜 SharedScope 판정기.
 //
-// 제품 strict reader(CONTROL `303057b2`)는 이 트리에 없다(통합 때 연결).
+// 제품 strict reader는 이 트리에 없다(통합 때 연결).
 // 시험은 이 가짜로 세션 판독·선택·활동을 주입하고, `readLocal`은 제품 정본
 // (`LocalDbService.readLocalSharedEvidence`)을 그대로 쓴다.
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';

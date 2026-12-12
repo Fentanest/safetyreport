@@ -1,6 +1,6 @@
-// M1b R2 P2-B: W4 단일 원천에서 목적/generation별 identity 보존.
-// normal lane과 campaign G1/G2가 run_identity 행 하나를 공유하지 않는다.
-// campaign 패키지에 별도 ID 저장소를 두지 않는다.
+// 단일 원천에서 목적/generation별 identity 보존.
+// Normal lane과 campaign G1/G2가 run_identity 행 하나를 공유하지 않는다.
+// Campaign 패키지에 별도 ID 저장소를 두지 않는다.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

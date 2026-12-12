@@ -36,7 +36,7 @@ void main() {
   test(
     '비완료 5종도 캡처→V3 업로드→not_public 정산되어 owed=5/completed=5/pending=0/cannotSend=0',
     () async {
-      // processing, withdrawn, transferred, supplement, other(표에 없는 상태)
+      // Processing, withdrawn, transferred, supplement, other(표에 없는 상태)
       const statuses = ['처리중', '취하', '이송', '보완요청', '진행'];
       await f.seed(statuses.length);
       f.server.receiptState = 'not_public';
@@ -104,7 +104,7 @@ void main() {
     expect(rows, hasLength(1));
     expect(rows.single['event_id'], first.eventId);
 
-    // force 재수집은 같은 내용이어도 새 이벤트를 만든다(비완료 예외 경로).
+    // Force 재수집은 같은 내용이어도 새 이벤트를 만든다(비완료 예외 경로).
     final forced = await f.observe(
       1,
       'raw-processing-same',

@@ -3,9 +3,9 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/upload/staging_status_view.dart';
 
-// I2s(194 화면 결함): v3 활성 문맥은 v3 저장소 한 곳에서 계산하고 legacy와
+// v3 활성 문맥은 v3 저장소 한 곳에서 계산하고 legacy와
 // 더하지 않는다. 최근 확인 시각·저장 건수·다음 재시도는 같은 v3 outcome 원천이다.
-// flavor 분기와 떨어진 순수 함수이므로 DB 없이 단위로 검증한다.
+// Flavor 분기와 떨어진 순수 함수이므로 DB 없이 단위로 검증한다.
 void main() {
   Map<String, Object?> ctx() => {
         'dataset_key': 'd',
@@ -38,7 +38,7 @@ void main() {
       }),
       activeCtx: ctx(),
     )!;
-    // legacy pending을 더하지 않는다: 대기 10만 보인다.
+    // Legacy pending을 더하지 않는다: 대기 10만 보인다.
     expect(v3.retryWait, 10);
     expect(v3.stored, 10);
     expect(v3.published, 10);

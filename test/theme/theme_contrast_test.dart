@@ -16,7 +16,7 @@ import 'package:safetyreport/widgets/sr_snack_bar.dart';
 import 'package:safetyreport/widgets/status_badge.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// 상태색이 시안(D-02)으로 바뀌면서 흰 글자 채움 배지는 대부분 AA 미달이 된다.
+/// 상태색이 시안으로 바뀌면서 흰 글자 채움 배지는 대부분 AA 미달이 된다.
 /// 배지·카드 글자는 StatusTone 으로 보정하고, 이 테스트가 두 테마 모두 4.5:1 이상을 보장한다.
 const _statusColors = {
   '보완요청': serverSupplementColor,
@@ -47,7 +47,7 @@ double _renderedChipContrast(WidgetTester tester, Finder text) {
 
 void main() {
   test('contrastRatio 는 반투명 전경을 배경에 합성해 계산한다', () {
-    // white70 on #1A73E8 : 합성 전 luminance 로 계산하면 4.5 로 거짓 통과한다(C2 검수).
+    // white70 on #1A73E8: 합성 전 luminance 로 계산하면 4.5 로 거짓 통과한다.
     expect(
       contrastRatio(Colors.white70, const Color(0xFF1A73E8)),
       lessThan(3.1),
@@ -131,7 +131,7 @@ void main() {
         });
       }
 
-      // SQ-U23: 의미색·분류색 토큰. 원색(Colors.green 등)을 두 번 StatusTone 에 넣던 코드를 대신한다.
+      // 의미색·분류색 토큰. 원색(Colors.green 등)을 두 번 StatusTone 에 넣던 코드를 대신한다.
       test('의미색(success/warning/info) 글자는 배경·카드 위 AA', () {
         for (final color in [sr.success, sr.warning, sr.info]) {
           for (final bg in [sr.surface, sr.background]) {
@@ -220,7 +220,7 @@ void main() {
     });
   }
 
-  // SQ-U23: context.tone 은 현재 테마 표면 위 StatusTone 과 같고, showSrSnack 은 채움 + 흰 글자를 그린다.
+  // context.tone 은 현재 테마 표면 위 StatusTone 과 같고, showSrSnack 은 채움 + 흰 글자를 그린다.
   for (final brightness in Brightness.values) {
     testWidgets('context.tone / showSrSnack (${brightness.name})', (
       tester,
@@ -286,7 +286,7 @@ void main() {
     });
   }
 
-  // SQ-U13: 상세 시트·알림·지도의 상태 칩이 StatusBadge 를 우회해 원색 글자 + 옅은 배경으로 그려
+  // 상세 시트·알림·지도의 상태 칩이 StatusBadge 를 우회해 원색 글자 + 옅은 배경으로 그려
   // 일부수용 1.96:1 등 AA 미달이었다. 이제 모두 StatusBadge 를 쓰고, 실제 렌더 색으로 검사한다.
   // (상세 시트 칩은 test/widgets/report_detail_sheet_wp4_test.dart 에서 검사한다.)
   for (final brightness in Brightness.values) {

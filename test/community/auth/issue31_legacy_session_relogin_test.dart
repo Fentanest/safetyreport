@@ -184,7 +184,7 @@ void main() {
         );
         // officialScope (the 2.7.5 failure point) was not entered: no
         // protected transition ran. A stable authority the legacy session can
-        // not prove is closed by the local revocation (D213), never kept
+        // not prove is closed by the local revocation, never kept
         // stable for a session without a login instance.
         expect(f.protection.enters, 0);
         final after = await f.fence.readAuthority();

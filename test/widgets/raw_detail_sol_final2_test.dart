@@ -1,4 +1,4 @@
-// Sol final2 재현 2건(검색 이동 취소·공유 쓰기 실패 정리).
+// final2 재현 2건(검색 이동 취소·공유 쓰기 실패 정리).
 import 'dart:io';
 
 import 'package:flutter/material.dart';

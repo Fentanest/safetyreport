@@ -1,4 +1,3 @@
-// Reviewer(sol) b24-62b8e296 P2 evidence test, brought in unchanged (source: .team/reviews/b24-62b8e296-evidence/observer_bootstrap_review_test.dart).
 // Reviewer fault injection: an available observer rejects the helper watch confirmation.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print
 import 'dart:io';import 'dart:isolate';import 'dart:ui' show IsolateNameServer;

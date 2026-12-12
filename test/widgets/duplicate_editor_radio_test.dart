@@ -126,7 +126,7 @@ void main() {
     expect(find.text('자동 선정'), findsNothing);
   });
 
-  // SQ-B14: 편집 시트의 메모 컨트롤러를 시트가 닫힌 뒤 해제한다.
+  // 편집 시트의 메모 컨트롤러를 시트가 닫힌 뒤 해제한다.
   testWidgets('closing the editor sheet disposes the note controller', (
     tester,
   ) async {

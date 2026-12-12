@@ -266,14 +266,14 @@ void main() {
       expect(SetupScreen.lastOwnerWasEmptyForTest, isTrue);
       expect(SetupScreen.lastRestoreIdTokenPresentForTest, isTrue);
       expect(db.owner, testKakaoId);
-      // acceptForRestore 는 보안 저장소에 카카오 교환 자격을 쓰지 않는다(F2).
-      // 다만 확인된 주인 표식은 남겨 두 번째 화면이 같은 주인을 확인하게 한다(F1).
+      // acceptForRestore 는 보안 저장소에 카카오 교환 자격을 쓰지 않는다.
+      // 다만 확인된 주인 표식은 남겨 두 번째 화면이 같은 주인을 확인하게 한다.
       expect(await owner.currentKakaoId(), testKakaoId);
       expect(await owner.acceptedCredential(testKakaoId), isNull);
     },
   );
 
-  // F1: 실제 첫 실행은 두 화면 흐름이다(첫 화면 로그인 → 권한 → 둘째 화면).
+  // 실제 첫 실행은 두 화면 흐름이다(첫 화면 로그인 → 권한 → 둘째 화면).
   // 복원 경로로 확인한 주인이 표식을 남기지 않으면 둘째 화면이 같은 주인을
   // 확인하지 못해 공식·카카오 로그인을 다시 하고 복원 제안도 사라진다.
   testWidgets(

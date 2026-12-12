@@ -1,4 +1,4 @@
-// 초기화 크롤링을 이 기기에서 판정·실행하는가 — Standalone 이고 데모가 아닐 때만(Sol 검토 4, 2026-09-27).
+// 초기화 크롤링을 이 기기에서 판정·실행하는가 — Standalone 이고 데모가 아닐 때만.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/main.dart' show rebuildAppliesOnDevice;
 import 'package:safetyreport/models/app_mode.dart';

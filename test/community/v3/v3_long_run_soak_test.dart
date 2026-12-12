@@ -518,7 +518,7 @@ void main() {
           );
         }
         // Simulate the upload lease expiring while the run is in flight:
-        // expire it, then renew it before the next attempt.
+        // Expire it, then renew it before the next attempt.
         if (calls == reports ~/ 2) {
           await f.store.db.update(
             'leases',

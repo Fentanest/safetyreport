@@ -153,7 +153,7 @@ void main() {
     expect(unavailable.retryable, isTrue);
     final limited = await failureFrom(429, 'rate_limited');
     expect(limited.retryable, isTrue);
-    // F8-4: 계약의 요청 오류 3종은 재시도 가능한 serviceUnavailable 로 떨어지지
+    // 계약의 요청 오류 3종은 재시도 가능한 serviceUnavailable 로 떨어지지
     // 않고 요청 오류(invalidRequest)로 닫힌다.
     for (final code in [
       'method_not_allowed',

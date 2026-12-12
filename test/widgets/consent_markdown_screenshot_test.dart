@@ -28,7 +28,7 @@ void main() {
       tester.view.devicePixelRatio = 1;
       await tester.pumpWidget(
         MaterialApp(
-          // 앱 테마로 렌더한다(SQ-U28). 예전에는 기본 ThemeData(보라 #FEF7FF 바탕)라 실제 화면과 달랐다.
+          // 앱 테마로 렌더한다.
           theme: dark ? AppTheme.dark() : AppTheme.light(),
           home: Scaffold(
             body: RepaintBoundary(

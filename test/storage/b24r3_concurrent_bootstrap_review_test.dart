@@ -1,4 +1,3 @@
-// Reviewer(sol) b24 재검수 50b3b8dc P2 evidence test, brought in unchanged (source: .team/reviews/b24-50b3b8dc-evidence/concurrent_bootstrap_review_test.dart).
 // ignore_for_file: unused_import, unused_local_variable
 // Reviewer: actual owned helper + product query while the outside watch acknowledgement is pending.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print

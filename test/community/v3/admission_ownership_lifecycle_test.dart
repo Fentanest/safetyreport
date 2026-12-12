@@ -200,7 +200,7 @@ void main() {
   test(
     'S4 normal writes log no acquired/released; refusals are logged',
     () async {
-      // 1. Normal independent short write: no lifecycle log (issue 100 E2).
+      // 1. Normal independent short write: no lifecycle log.
       final before = verifier.events.length;
       final written =
           await SyncOperationAdmission.runShortIndependentWrite<String>(
@@ -472,7 +472,7 @@ void main() {
         whereArgs: ['personal_sync'],
       );
 
-      // upload dead owner -> takeover(deadOwner) for the uploader lease.
+      // Upload dead owner -> takeover(deadOwner) for the uploader lease.
       final uploadDeadOwner = 'p1:200:12345:${newUuidV4()}';
       await store.db.insert('leases', {
         'name': 'upload',
@@ -489,7 +489,7 @@ void main() {
         holder: AdmissionHolderKind.uploader,
       );
 
-      // upload expired row -> takeover(expiredRow).
+      // Upload expired row -> takeover(expiredRow).
       await store.db.insert('leases', {
         'name': 'upload',
         'owner': 'other-engine',
@@ -505,7 +505,7 @@ void main() {
         holder: AdmissionHolderKind.uploader,
       );
 
-      // upload live other owner -> refused(busyLease), no takeover.
+      // Upload live other owner -> refused(busyLease), no takeover.
       await store.db.insert('leases', {
         'name': 'upload',
         'owner': 'other-engine',

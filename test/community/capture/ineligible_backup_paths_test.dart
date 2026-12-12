@@ -1,6 +1,6 @@
 // 이슈 156 1C-핵심: community_capture.dart 의 비완료 예외 경로 값 단언.
 //
-// eligible 차단(:473 pending/failed 재수집, :484 force·rawMissing, :496 codeBlocked
+// eligible 차단(:473 pending/failed 재수집,:484 force·rawMissing,:496 codeBlocked
 // 전환)을 되살리면 각 단언이 실패한다.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/capture/community_capture.dart';
@@ -62,7 +62,7 @@ void main() {
       expect(afterFailed.eventId, isNotNull);
       expect(afterFailed.eventId, isNot(first.eventId));
 
-      // force 재수집 → 같은 내용이어도 새 이벤트(:484).
+      // Force 재수집 → 같은 내용이어도 새 이벤트(:484).
       final forced = await f.observe(
         1,
         'raw-path-same',
@@ -109,7 +109,7 @@ void main() {
       )).single;
       expect(fixedRow['blocked_reason'], isNull);
       expect(fixedRow['eligible'], 0);
-      // payload sha 는 두 번 같아야 :496 전환 수리로만 새 이벤트가 나온다.
+      // Payload sha 는 두 번 같아야:496 전환 수리로만 새 이벤트가 나온다.
       expect(fixedRow['payload_sha256'], blockedRow['payload_sha256']);
     },
   );

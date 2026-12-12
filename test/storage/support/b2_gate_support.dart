@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 release-gate host tests (Reviewer(sol) b24 재검수 296f72f4, items 6, 7, 9, 10, 11): shared support.
+// Shared support.
 //
 // [NativeLedger] models the native lease ledger (DatabaseBridge.kt): leases with the same tags
 // ("pending:<host>:<rid>", "scope:<host>:<rid>", "activity:<host>:<worker>", "handle:<host>:<id>"), writes on

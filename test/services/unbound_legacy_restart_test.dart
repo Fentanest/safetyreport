@@ -1,9 +1,9 @@
-// 이슈 151 후속 V4 확대 Step 2 (B2 · B1-trap 1b):
+// 이슈 151 후속 V4 확대 Step 2
 // - SharingRestartRecord v2 9키/10키 및 v1/v2 sourceReason 교차 오염 거부
 // - NativeSharedHistoryRead.fromWire unbound_fresh / absent_family / outstanding 검증
 // - classifyUnboundLegacyUnadoptable 사유 1·사유 2 양성 및 전수 부정 경계
-// - 양성 종단 시험 (B2 분기 A/B + B1-trap 1b): 제안 → 10키 request.json → 콜드 스타트 적용 → 개인 DB 무변경 + 새 CommunityStore.open()
-// - Opus N4 (a)~(e) 5종 전부 및 Neon ④ auth_authority owner_id 불일치 fail-closed
+// - 양성 종단 시험: 제안 → 10키 request.json → 콜드 스타트 적용 → 개인 DB 무변경 + 새 CommunityStore.open()
+// - (a)~(e) 5종 전부 및 auth_authority owner_id 불일치 fail-closed
 // - 제안↔적용 상태 변화 및 Classic RestartNowHealthy 무회귀
 import 'dart:async';
 import 'dart:convert';
@@ -726,7 +726,7 @@ void main() {
         isA<SharedHistoryUnknown>(),
       );
 
-      // outstanding allows control_family_lost, legacy_adoption_in_progress, healthy; rejects others.
+      // Outstanding allows control_family_lost, legacy_adoption_in_progress, healthy; rejects others.
       for (final r in [
         'control_family_lost',
         'legacy_adoption_in_progress',
@@ -760,7 +760,7 @@ void main() {
       );
       final prefs = await SharedPreferences.getInstance();
 
-      // raw == null
+      // Raw == null
       final v1 = await classifyUnboundLegacyUnadoptable(
         snapshotPath: dbPath,
         secure: const FlutterSecureStorage(),
@@ -776,7 +776,7 @@ void main() {
         ),
       );
 
-      // raw == null WITH DirectKakaoOwner present → still permanentAuthorityInstanceLost (§2-1 proof).
+      // Raw == null WITH DirectKakaoOwner present → still permanentAuthorityInstanceLost (§2-1 proof).
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: 'standalone',
         AppPrefsKeys.standaloneUsername: 'official_user_1',
@@ -846,7 +846,7 @@ void main() {
       );
       expect(sameOwner, isA<UnboundLegacyNotApplicable>());
 
-      // Same login_instance + DIFFERENT owner_id → unknown (fail-closed, Neon ④)
+      // Same login_instance + DIFFERENT owner_id → unknown
       FlutterSecureStorage.setMockInitialValues({
         CommunityAuthService.sessionKey: _activeSessionJson(
           userId: _ownerB,
@@ -1036,7 +1036,7 @@ void main() {
         isA<UnboundLegacyUnknown>(),
       );
 
-      // prefs empty → unknown
+      // Prefs empty → unknown
       SharedPreferences.setMockInitialValues({});
       expect(
         await classifyUnboundLegacyUnadoptable(
@@ -1099,7 +1099,7 @@ void main() {
         isA<UnboundLegacyNotApplicable>(),
       );
 
-      // dataset == null (empty standaloneUsername) → notApplicable
+      // Dataset == null (empty standaloneUsername) → notApplicable
       FlutterSecureStorage.setMockInitialValues({});
       SharedPreferences.setMockInitialValues({
         AppPrefsKeys.appMode: 'standalone',
@@ -1535,7 +1535,7 @@ void main() {
         noBackupRoot: p.join(tempDir.path, 'nb_mutex'),
       );
 
-      // healthy + absent_family (noPlan / plannedNone) → refused!
+      // Healthy + absent_family (noPlan / plannedNone) → refused!
       for (final kind in [
         SharedHistoryEvidenceKind.noPlan,
         SharedHistoryEvidenceKind.plannedNone,
@@ -2077,7 +2077,7 @@ void main() {
 
         final (authBefore, ctxBefore) = await readDbState();
 
-        // Real secure storage starts with raw == null (D256 reset / logged out).
+        // Real secure storage starts with raw == null.
         FlutterSecureStorage.setMockInitialValues({});
         SharedPreferences.setMockInitialValues({
           AppPrefsKeys.appMode: 'standalone',
@@ -2323,7 +2323,7 @@ void main() {
       //     context 0행 DB를 남긴다(같은 폰·옮긴 폰 모두 owner_creation_record 없음).
       // (b) sharing_setup_screen.dart:708,713 → legacy_adoption_intake.dart:215-228 →
       //     legacy_owner_scope.dart:196,240-303 → legacy_adoption.dart:292-296에서
-      //     「카카오로 로그인」만으로 정상 D370 채택(LegacyAdoptionAccepted)되므로
+      //     「카카오로 로그인」만으로 정상 채택(LegacyAdoptionAccepted)되므로
       //     옮겨 온 폰(unboundFresh)에서도 V4 배너로 로그인 버튼을 막지 않는다.
       final dbPath = await _createCommunityDb(
         tempDir,
@@ -2636,10 +2636,10 @@ void main() {
       expect(latchHeld, isFalse);
       LocalDbService.beforeOpenForTest = null;
 
-      // (c) Real non-pending_open DatabaseStorageBusy (N3 contract):
+      // (c) Real non-pending_open DatabaseStorageBusy
       // (1) rethrows DatabaseStorageBusy fail-closed,
       // (2) body executes 0 times,
-      // (3) emits RuntimeDiagnostics.localDb('shared_history_writer_fence', ...)
+      // (3) emits RuntimeDiagnostics.localDb('shared_history_writer_fence',...)
       //     record (step normalized to 'other' by _localDbSteps whitelist),
       // (4) enters AuthSessionWriterLatch exactly once (no fence-level retry loop,
       //     independent of internal _drainAndroid reclaim retries).
@@ -3077,7 +3077,7 @@ void main() {
           authConfig: _testConfig,
         );
 
-        // ① Cold start before login: personal.member == null, no DirectKakaoOwner, no session.
+        // Cold start before login: personal.member == null, no DirectKakaoOwner, no session.
         SharedPreferences.setMockInitialValues({
           AppPrefsKeys.appMode: 'standalone',
           AppPrefsKeys.standaloneUsername: 'official_user_1',
@@ -3122,7 +3122,7 @@ void main() {
         expect(coldService.setupOffer.value, isNull);
         expect(coldService.setupBlockedByObligations.value, isFalse);
 
-        // ② Immediately after same-phone _confirmLocalOwner:
+        // Immediately after same-phone _confirmLocalOwner
         // adoptOwnerIfEmpty(memberId) + DirectKakaoOwner.accept() (session still absent).
         await setPersonalOwner(personalDbPath, memberId);
         SharedPreferences.setMockInitialValues({
@@ -3174,7 +3174,7 @@ void main() {
         );
 
         // Before reauth: personal.member == M exists in safetyreport.db,
-        // but D256 cleared secure storage session and DirectKakaoOwner marker.
+        // but cleared secure storage session and DirectKakaoOwner marker.
         SharedPreferences.setMockInitialValues({
           AppPrefsKeys.appMode: 'standalone',
           AppPrefsKeys.standaloneUsername: 'official_user_1',

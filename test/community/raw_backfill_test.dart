@@ -73,7 +73,7 @@ void main() {
   });
   test('a fresh grant keeps the run; a new dataset resets it', () async {
     // Policy: the run identity is dataset + account + local database. A renewed grant (same lineage),
-    // a new writer or a new parser generation never re-sends everything (mobile-review 11).
+    // a new writer or a new parser generation never re-sends everything.
     final backend = offline.FixtureBackend();
     Map<String, dynamic>? saved;
     final runner = RawBackfill(

@@ -1,4 +1,4 @@
-// SQ-P01: 테마는 한 번만 만들고, 루트는 자기가 쓰는 값이 바뀔 때만 MaterialApp 을 다시 만든다.
+// 테마는 한 번만 만들고, 루트는 자기가 쓰는 값이 바뀔 때만 MaterialApp 을 다시 만든다.
 // 새 ThemeData 는 WidgetStateProperty.resolveWith 때문에 항상 "다른 테마"로 판정돼 AnimatedTheme 이 200ms 보간을 돈다.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';

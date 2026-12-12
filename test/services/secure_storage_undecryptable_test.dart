@@ -1,5 +1,5 @@
-// D256: a secure store this phone can never decrypt is offered the user-confirmed minimum reset instead of the
-// retry-only dead end — and ONLY then (review P1): the plugin's "unreadable" inspection mixes permanent states with
+// a secure store this phone can never decrypt is offered the user-confirmed minimum reset instead of the
+// retry-only dead end — and ONLY then: the plugin's "unreadable" inspection mixes permanent states with
 // transient KeyStore faults, so it counts only with deterministic evidence.
 //
 // The plugin is driven through its REAL method channel (`plugins.it_nomads.com/flutter_secure_storage`) with its
@@ -38,7 +38,7 @@ class _Plugin {
   final Set<String> undecryptable;
   String inspection, inspectionReason, keyMaterial;
 
-  /// false = initialize fails (a KeyStore fault, transient or not): every call errors before touching a value.
+  /// False = initialize fails (a KeyStore fault, transient or not): every call errors before touching a value.
   bool initializes;
 
   /// Initialize fails this many more times, then succeeds (the state changes between two calls).

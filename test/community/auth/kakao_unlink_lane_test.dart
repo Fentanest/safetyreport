@@ -1,4 +1,4 @@
-// D290: 확인된 카카오 끊김의 적용을 실제 계정 변경 장치(AuthTransitionController·
+// 확인된 카카오 끊김의 적용을 실제 계정 변경 장치(AuthTransitionController
 // SyncOperationAdmission.runAccountChange·AccountChangeGuard) 위에서 돌린다.
 // 로컬 정리는 그 줄 밖에서, 세션 끊기만 줄 안에서 한다 — 줄의 확인이 깨지지 않고,
 // 멈출 때 미완 전환이 남지 않는다.

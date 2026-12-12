@@ -35,7 +35,7 @@ void main() {
   });
   tearDown(() async { await CommunityStore.closeForTest(store.path); await dir.delete(recursive: true); });
 
-  // 455-P2-B audit for the v3 envelope family: a first-preparation failure
+  // 455--B audit for the v3 envelope family: a first-preparation failure
   // (token, execution context, budget, signing) leaves nothing that could turn
   // into a permanent hold: after the condition clears the SAME domain event is
   // sent once (stored body, if any, is fresh-treated against the applied view).

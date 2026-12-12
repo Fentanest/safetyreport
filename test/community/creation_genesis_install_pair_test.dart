@@ -1,4 +1,4 @@
-// D315 check for the genesis installation-ID fix (CREATION-SCOPE B row·F1): now that the genesis record and
+// Check for the genesis installation-ID fix: now that the genesis record and
 // receipt both carry the installation ID, the inspection's install comparison (installPairOk in
 // control_bootstrap_inspection.dart) compares values in more states than before. For every normal phone state
 // (first creation done or cut, activation cut at each write, adoption from v2.7.5) the creation verdict with the

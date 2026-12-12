@@ -325,8 +325,8 @@ void main() {
     });
   });
 
-  // 티켓 요구(직전 직접 확인 1회분, 개정 묶음, 1회 소모)는 D178 뒤 남은 진입인
-  // 앱 백업 복원으로 값 단언한다(예전에는 서버 DB 가져오기로 단언했다).
+  // 티켓 요구(직전 직접 확인 1회분, 개정 묶음, 1회 소모)는 남은 진입인
+  // 앱 백업 복원으로 값 단언한다.
   group('fresh verify ticket', () {
     setUp(() async => LocalDbService.adoptOwnerIfEmpty('910001'));
 

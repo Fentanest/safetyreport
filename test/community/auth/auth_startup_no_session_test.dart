@@ -1,11 +1,11 @@
 // 공유를 고르지 않았고 카카오 세션도 없는 폰의 시작(내부 219 실측: 매 실행 authInstall 대기 →
-// 30초마다 community-cloud-recovery). 실제 제품 설치(registerM1fAuthProduct)·실제
+// 30초마다 community-cloud-recovery). 실제 제품 설치·실제
 // CommunityAuthService.load()·실제 CommunityGate(공용 저장소 포함)를 쓴다.
 //
 // 설치 대기는 보관된 카카오 자격을 지키려는 것이다. 세션이 없으면 지킬 것이 없으므로 시작 상태는
 // "연결 안 됨"이어야 한다. "준비 중"이면 게이트가 이를 살아 있는 세션으로 읽어(sessionStatus
 // 'valid') 공유 미선택 판정을 건너뛰고, 토큰이 없어 cloud_unavailable로 가며 30초마다 다시
-// 예약한다(D204 위반).
+// 예약한다.
 import 'dart:convert';
 
 import 'package:flutter/services.dart';

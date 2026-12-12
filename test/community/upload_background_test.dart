@@ -1064,7 +1064,7 @@ void main() {
   test(
     'leaseless contention retries after 30 seconds, not five minutes',
     () async {
-      // R6-A3: 활성 upload 임대가 없을 때(예: driver_Coalesced 무리스 경합)의
+      // 활성 upload 임대가 없을 때(예: driver_Coalesced 무리스 경합)의
       // 후속 재시도 지연은 5분이 아니라 30초다. 항상 5분으로 미루는 회귀에서는
       // delay_ms가 300000이 되어 이 시험이 실패한다. 위 임대 있음 시험은
       // liveUntil + 요청 간격으로 보존한다(남은 임대가 짧으면 그만큼만 기다린다).

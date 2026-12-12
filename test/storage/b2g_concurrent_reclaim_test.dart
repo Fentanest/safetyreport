@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 gate items 7 and 8 (Reviewer(sol) b24 재검수 296f72f4, Astra 7절 7·8): P10 together with two real reclaim
+// Two real reclaim
 // isolates over two families in both orders, a lost reply, a dead caller, a helper that ends in the middle of
 // a reclaim and a delayed exit observer.
 //

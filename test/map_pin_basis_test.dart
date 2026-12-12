@@ -1,5 +1,5 @@
 // 신고 지도 핀 기준(pin_basis) — contracts/map-pin-basis-vectors.json(서버와 바이트 동일).
-// Standalone 계산(LocalDbService)이 벡터와 같은 effective 좌표·geocoded/missing 건수·
+// Standalone 계산(LocalDbService)이 벡터와 같은 effective 좌표·geocoded/missing 건수
 // 점 집합(lat,lng,total)·좌표 없는 그룹을 내는지 본다. 표시용 계산이며 DB 의 위도·경도는
 // 바꾸지 않는다.
 import 'dart:convert';
@@ -66,7 +66,7 @@ void main() {
   setUpAll(() async {
     sqfliteFfiInit();
     databaseFactory = databaseFactoryFfi;
-    // flutter test 는 파일별로 병렬 실행된다. DB 를 쓰는 테스트 파일마다 전용 경로를 쓴다.
+    // Flutter test 는 파일별로 병렬 실행된다. DB 를 쓰는 테스트 파일마다 전용 경로를 쓴다.
     await databaseFactory.setDatabasesPath(
       (tempDbDir = Directory.systemTemp.createTempSync('sr_pin_basis_test_'))
           .path,
@@ -203,7 +203,7 @@ void main() {
     test('standalone stats: 점 집합(lat,lng,total)이 벡터와 같다(한 번의 조회)', () async {
       // 모바일 Standalone 은 기존부터 화면 칸으로 점을 묶는다. 칸으로 묶기 직전의
       // (effective 위도, 경도, 주소키)별 건수를 지도 집계와 같은 표에서 한 번에 읽어
-      // 서버 점 집합과 비교한다(명세 §7, Sol 1차 M5).
+      // 서버 점 집합과 비교한다.
       final vectors = _vectors();
       await _seedVectors(vectors);
       final expected = vectors['expected'] as Map<String, dynamic>;

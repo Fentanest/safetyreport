@@ -437,7 +437,7 @@ void main() {
     ).readAsStringSync()) as Map)['keys'] as Map;
     // Add a key here only with all three probes. The adoption intake test
     // sends actual transient status failures through the writer, then reads
-    // both adoption and bootstrap. The D422 intake test checks all its formats.
+    // both adoption and bootstrap. The intake test checks all its formats.
     expect(verification.keys, unorderedEquals([statusVerificationKey]));
     final observedVerification = <String>{};
     final failures = <String>[];
@@ -534,8 +534,8 @@ void main() {
     unit!.unit.accept(writes);
 
     // 3x CommunityStore.setMeta (direct, alias receiver, indirect constant),
-    // a getter-shadow `LocalDbService.setMeta`, insert('meta', ...) and
-    // rawInsert('INSERT INTO meta ...').
+    // a getter-shadow `LocalDbService.setMeta`, insert('meta',...) and
+    // rawInsert('INSERT INTO meta...').
     expect(writes.sites, hasLength(6));
     // The genuinely static `LocalDbService.setMeta` is not a CommunityStore
     // write, but the getter shadow that resolves to CommunityStore must be.

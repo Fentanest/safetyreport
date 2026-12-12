@@ -1,4 +1,3 @@
-// Reviewer(sol) b24-62b8e296 P2 evidence test, brought in unchanged (source: .team/reviews/b24-62b8e296-evidence/cold_ordinary_guard_review_test.dart).
 // Reviewer: exact install -> first LocalDbService.db sequence, without an unrelated warm-up DB.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages, avoid_print
 import 'dart:async';import 'dart:io';

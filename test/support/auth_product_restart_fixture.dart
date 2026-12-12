@@ -10,7 +10,7 @@ import 'fixture_first_bind.dart';
 
 /// Real Kotlin-host restart fixture for the authprod restart/recovery tests.
 ///
-/// The host is the 497a3ff5 CampaignV2Host built from git objects (no FakeNative,
+/// The host is the CampaignV2Host built from git objects (no FakeNative,
 /// no seeded native state). "Restart" always replaces the real OS process while
 /// keeping the same host directory (ledger file), so health returns to Recovering
 /// with the bound DB kept and the old capability/identity gone.
@@ -60,7 +60,7 @@ final class AuthProductRestartFixture {
   /// Recorded RPCs: {rpc, business, nonce, seq, disposition}.
   final calls = <Map<String, Object?>>[];
 
-  /// nonce -> {business, capability} for every staged business command.
+  /// Nonce -> {business, capability} for every staged business command.
   final staged = <String, Map<String, Object?>>{};
 
   Future<Map<Object?, Object?>?> invoke(

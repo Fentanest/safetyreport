@@ -1,4 +1,4 @@
-// P2-8: 앱 안 철회(recordLocalRevocation)는 capture origin의 철회 revision을
+// 앱 안 철회(recordLocalRevocation)는 capture origin의 철회 revision을
 // 올린다. 값으로 단언한다. 실제 DB를 쓴다(일반 async 시험).
 import 'dart:io';
 
@@ -90,7 +90,7 @@ void main() {
     );
   });
 
-  // P2-17: 저장된 관측 근거 행이 깨져 있어도 앱 안 철회가 멈추지 않는다.
+  // 저장된 관측 근거 행이 깨져 있어도 앱 안 철회가 멈추지 않는다.
   // 이전 revision을 0으로 추정하지 않고 지금까지의 어떤 값보다 큰 값으로 남긴다.
   test('corrupt origin record: in-app revocation still records a larger revision', () async {
     await seedCaptureOrigin(

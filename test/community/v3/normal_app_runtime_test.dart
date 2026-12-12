@@ -3274,7 +3274,7 @@ void main() {
         )!.dbUuid!;
         await f.store.setMeta('db_incarnation', dbUuid);
         await f.store.db.update('auth_authority', {'db_incarnation': dbUuid});
-        // R1: a pre-4.9 file has neither the external creation record nor a
+        // a pre-4.9 file has neither the external creation record nor a
         // receipt. The same bound database must still supply its worker units.
         if (hold == 'R1') {
           final canonical = await CreationScopeRecord.canonicalize(

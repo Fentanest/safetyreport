@@ -157,7 +157,7 @@ void main() {
     ]);
     expect(summary['waiting_holds'], 1);
     expect(summary['failed_holds'], 1);
-    // publish 는 summary.entries 를 stats 로 복사한다. 화면 전용 키가 여기 섞이면
+    // Publish 는 summary.entries 를 stats 로 복사한다. 화면 전용 키가 여기 섞이면
     // 저장 값 검증(stats 키 집합)이 깨지므로 iteration 에서는 숨긴다.
     expect(summary.keys, isNot(contains('waiting_holds')));
     expect(summary.keys, isNot(contains('failed_holds')));

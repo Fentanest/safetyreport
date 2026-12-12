@@ -198,7 +198,7 @@ void main() {
         ),
         '신고 내용 3건을 보내지 못했어요',
       );
-      // state failed 에서는 대기만 있어도 "자동으로 이어서"를 쓰지 않는다.
+      // State failed 에서는 대기만 있어도 "자동으로 이어서"를 쓰지 않는다.
       final failedState = rawBackfillProgress(
         _marker(state: 'failed', holds: 1, waiting: 1, failed: 0),
         now: _fixedNow,

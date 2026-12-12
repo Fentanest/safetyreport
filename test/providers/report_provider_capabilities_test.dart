@@ -1,4 +1,4 @@
-// SQ-B08: Client 서버 주소를 바꾸면 이전 서버의 기능 목록(capabilities)을 버리고, 새 서버에서 받기 전까지는
+// Client 서버 주소를 바꾸면 이전 서버의 기능 목록(capabilities)을 버리고, 새 서버에서 받기 전까지는
 // "알 수 없음"으로 둔다(기능 게이트 UI 를 숨긴다). 새 서버 조회가 실패해도 이전 서버의 목록이 되살아나지 않는다.
 import 'dart:async';
 import 'dart:convert';

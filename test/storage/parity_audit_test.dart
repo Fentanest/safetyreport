@@ -1,4 +1,4 @@
-// 2026-09-25 서버↔모바일 동등성 검수(6Sol·Opus)에서 맞춘 규칙들. 서버 쪽 대응:
+// 2026-09-25 서버↔모바일 동등성 대조로 맞춘 규칙들. 서버 쪽 대응
 // reports_repo._save_raw·_save_one, database._normalize_processing_layers, maintenance_service.repair_car_numbers,
 // duplicate_group_service._normalize_duplicate_status/_normalize_representative_mode.
 import 'dart:io';

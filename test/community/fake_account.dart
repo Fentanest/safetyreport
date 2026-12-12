@@ -44,8 +44,8 @@ class StubAuthService extends CommunityAuthService {
   String? tokenResult = 'test-access-token';
 
   /// 시험용 세션 확정 시각(새 로그인은 값을 바꾼다).
-  /// 묵은 세션을 뜻할 때는 옛 시각을 직접 넣는다(D216 dormant 판정용).
-  /// 새 로그인을 뜻할 때는 현재 시각을 넣는다(D216 정리에서 제외).
+  /// 묵은 세션을 뜻할 때는 옛 시각을 직접 넣는다.
+  /// 새 로그인을 뜻할 때는 현재 시각을 넣는다.
   String? connectedAt = '2026-10-21T01:00:00.000Z';
 
   @override
@@ -205,7 +205,7 @@ Map<String, Object?> takeoverProofJson(
   'expires_at': '2026-12-02T00:10:00Z',
 };
 
-/// community-account 가짜. action 별 응답·요청 기록.
+/// Community-account 가짜. action 별 응답·요청 기록.
 class FakeAccountServer {
   FakeAccountServer({
     Map<String, Object?> Function()? status,
@@ -231,7 +231,7 @@ class FakeAccountServer {
   /// `/connections` 요청 본문의 takeover 값 기록.
   final registerTakeovers = <bool>[];
 
-  /// consent 실패 주입 (F04). 예: {'code':'policy_mismatch',...} → 409.
+  /// Consent 실패 주입. 예: {'code':'policy_mismatch',...} → 409.
   Map<String, Object?>? consentThrows;
 
   FutureOr<http.Response> Function(http.Request)? onBindingCheck;

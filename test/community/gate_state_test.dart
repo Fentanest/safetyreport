@@ -823,7 +823,7 @@ void main() {
     expect((await gate.refreshNow()).canEnter, isTrue);
     expect(gate.writerConflict, isNotNull);
     expect(server.count('/connections'), 1);
-    // takeover 재등록 성공 시 충돌 해소.
+    // Takeover 재등록 성공 시 충돌 해소.
     server.registerThrows = null;
     final ok = await gate.requestTakeover();
     expect(ok, isTrue);
@@ -1280,7 +1280,7 @@ void main() {
     expect((await gate.refreshNow()).canEnter, isTrue);
     expect(server.count('/connections'), 0);
     expect(server.count('/connections-rebind'), 0);
-    // 통합 검수(2026-09-26): Client 폰은 writer 가 아니므로 업로드 context 를 켜지 않는다(서버가 올린다).
+    // Client 폰은 writer 가 아니므로 업로드 context 를 켜지 않는다(서버가 올린다).
     final ctx = await store.context();
     expect(ctx?['state'], 'inactive');
     expect(ctx?['inactive_reason'], 'client_mode');

@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 4.1 W3 (optlink-4.8): logical waiter vs delivery attempts. No bootstrap state is
+// Logical waiter vs delivery attempts. No bootstrap state is
 // polled; only the CURRENT attempt's answer counts; a lost reply is re-observed with the same ID.
 import 'dart:async';
 

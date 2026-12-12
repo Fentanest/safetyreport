@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:flutter_test/flutter_test.dart';
 
 /// Advance widget timers while yielding to host I/O. Iterations are not a clock:
-/// fail by elapsed real time if the observable outcome never arrives.
+/// Fail by elapsed real time if the observable outcome never arrives.
 Future<void> pumpUntil(
   WidgetTester tester,
   FutureOr<bool> Function() ready, {

@@ -733,7 +733,7 @@ void main() {
         now: f.now,
       );
       expect(due?.millisecondsSinceEpoch, f.now.millisecondsSinceEpoch);
-      // No false completion is manufactured before the recapture (D541).
+      // No false completion is manufactured before the recapture.
       expect(await f.state.read(f.bridge.completionKey(f.id(1))), isNull);
       return (journalId: old.journalId, latestActive: active);
     }

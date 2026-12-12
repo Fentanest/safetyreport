@@ -1,5 +1,5 @@
 import '../support/pump_until.dart';
-// Sol 모바일 P4 검수 5건 회귀 시험(명세 4절 원본 응답).
+// 모바일 결함 5건 회귀 시험(명세 4절 원본 응답).
 //
 // 1. source 미주입 실제 진입 경로(Provider 해결 → Standalone 로컬 DB·Client API)로 JSON 표시.
 // 2. 열린 시트에서 capability 가 생기면 '원본 응답' 버튼 표시.

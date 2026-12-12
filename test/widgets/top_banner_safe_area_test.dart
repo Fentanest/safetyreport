@@ -1,5 +1,5 @@
-// B3: 상단 안내 띠는 상태 표시줄과 겹치지 않고, 띠 아래에 빈칸을 두지 않는다.
-// B3 후속: 화면 맨 위의 상태 표시줄 아이콘 색은 테마 값으로 잡는다.
+// 상단 안내 띠는 상태 표시줄과 겹치지 않고, 띠 아래에 빈칸을 두지 않는다.
+// 후속: 화면 맨 위의 상태 표시줄 아이콘 색은 테마 값으로 잡는다.
 // 실제 제품 경로(MainNavigationScreen + 실제 띠 위젯 + 실제 알림 상태)로 그려 확인한다.
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';

@@ -1,4 +1,4 @@
-// ENGINE-ORPHAN 6: a legacy WorkManager task hands its engine back ONLY after the owned control cleanup
+// a legacy WorkManager task hands its engine back ONLY after the owned control cleanup
 // actually completed — for the true, false and exception (Exception and Error) dispatch results alike —
 // and a blocked/unconfirmed cleanup keeps the task (no false/exception that would let the plugin destroy
 // the engine). Values are asserted, not just that a Future completed.

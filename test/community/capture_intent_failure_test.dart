@@ -1,4 +1,4 @@
-// Sol 4차 §20-5: capture 의도(retry) 파일을 쓰지 못하면 개인 DB 를 바꾸지 않는다.
+// Capture 의도(retry) 파일을 쓰지 못하면 개인 DB 를 바꾸지 않는다.
 // SyncEngine.captureAndSaveDetail 전체 경로를 실제 개인 DB(sqflite ffi)와 실제 community.db 로 실행한다.
 // 양성 대조: 같은 입력에 쓸 수 있는 retry 파일을 주면 개인 DB·journal 에 저장된다.
 import 'dart:convert';
@@ -108,7 +108,7 @@ void main() {
         ),
       );
 
-  // capture 는 공유 대상 여부와 무관하게 모든 관측을 detail_status 에 기록한다(처리중은 journal 이벤트 없음).
+  // Capture 는 공유 대상 여부와 무관하게 모든 관측을 detail_status 에 기록한다(처리중은 journal 이벤트 없음).
   Future<int> capturedRows() async =>
       (await store.db.rawQuery(
             'SELECT count(*) AS n FROM detail_status',

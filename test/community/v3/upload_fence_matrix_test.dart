@@ -1,5 +1,5 @@
-// Upload fence counterexample matrix (written before the upload cost fix, D310).
-// Each cell must pass on the unfixed code 3e5bdd9e and after every fix step.
+// Upload fence counterexample matrix.
+// Each cell must pass on the unfixed code and after every fix step.
 import 'dart:async';
 import 'package:safetyreport/community/cloud_availability.dart';
 import 'package:safetyreport/services/sync_engine.dart';
@@ -336,7 +336,7 @@ void main() {
     await f.observe(2, 'second-body');
   }
 
-  // Values observed on the unfixed code (3e5bdd9e). The cost fix must keep them (I7).
+  // Values observed on the unfixed code. The cost fix must keep them.
   const t1 = <String, Map<String, String>>{
     'independent': {
       'auth-generation': 'AuthFenceWait:original_operation_changed',
@@ -347,7 +347,7 @@ void main() {
       'ownership-hold': 'SyncAdmissionDenied:ownershipBlocked',
       'sharing-off': 'V3Failure:sharing_not_allowed',
       'upload-lease-lost': 'V3Failure:context_mismatch',
-      // busy (V3Failure normal_admission_busy, retryable) becomes storage_wait
+      // Busy (V3Failure normal_admission_busy, retryable) becomes storage_wait
       // because V3Upload.run then records 'retry' and that write is refused by
       // the same collector lease; its catch maps it (upload.dart:711-728).
       'collector-running': 'V3Failure:storage_wait',
@@ -373,7 +373,7 @@ void main() {
       'ownership-hold': 'SyncAdmissionDenied:ownershipBlocked',
       'sharing-off': 'V3Failure:sharing_not_allowed',
       'upload-lease-lost': 'V3Failure:context_mismatch',
-      // same mapping as collector-running (upload.dart:711-728)
+      // Same mapping as collector-running (upload.dart:711-728)
       'collector-starts': 'V3Failure:storage_wait',
     },
     'participating': {
@@ -406,7 +406,7 @@ void main() {
             ? await independent()
             : await participating(asParticipant);
         expect(cutDone, isTrue);
-        // upload-lease-lost was ['community-ingest-v3/ownership-status'] before the
+        // Upload-lease-lost was ['community-ingest-v3/ownership-status'] before the
         // fix after S2′: the gate folded "not the lease owner" into
         // OwnershipUnknown and the ownership read still left. A run that lost the
         // upload lease now sends nothing (send window throws context_mismatch).
@@ -449,7 +449,7 @@ void main() {
         expect(f.server.sent, hasLength(1));
         final id = ((f.server.sent.single['events'] as List).single as Map)['event_id'];
         expect((await batchKeys()), ['batch:$id'], reason: 'no batch for the next report');
-        // I5 included: after the upload lease is lost the in-flight ACK is not
+        // After the upload lease is lost the in-flight ACK is not
         // recorded either (its write follows a fence(), upload.dart:1684).
         expect(await f.state.read('ack:$id'), isNull, reason: 'late ACK refused');
         expect(await f.state.read('tracking:$id'), isNull);
@@ -499,7 +499,7 @@ void main() {
       expect(f.server.sent, isEmpty);
       expect(outcome, startsWith('AuthFenceWait'));
     });
-    // Single-layer cells (UPLOAD-COST-FIX-2, review recommendation 1). Each
+    // Single-layer cells. Each
     // check of the send path must refuse ON ITS OWN: the later layers re-check
     // the same facts (every fenced write renews the lease, the send renews it
     // and re-verifies), so the run-level cells above stay the same when one

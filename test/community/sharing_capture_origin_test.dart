@@ -420,7 +420,7 @@ void main() {
   test(
     'corrupt row never resets to zero (reads fail visibly; revocation still lands)',
     () async {
-      // P2-5: 읽기 실패는 0으로 추정하지 않고 예외로 드러낸다.
+      // 읽기 실패는 0으로 추정하지 않고 예외로 드러낸다.
       await store.db.insert('meta', {
         'key': localCaptureOriginMetaKey,
         'value': '{broken',
@@ -433,7 +433,7 @@ void main() {
         seedCaptureOrigin(store: store, scope: _scope()),
         throwsStateError,
       );
-      // P2-17: 철회는 깨진 행 때문에 멈추지 않는다 — 그래도 0으로 되돌리지 않고, 지금까지의
+      // 철회는 깨진 행 때문에 멈추지 않는다 — 그래도 0으로 되돌리지 않고, 지금까지의
       // 어떤 값보다 큰 revision(시각 ms)으로 남긴다.
       final at = DateTime.utc(2026, 11, 15, 5);
       await bumpSharingRevocation(store: store, now: () => at);
@@ -444,7 +444,7 @@ void main() {
   );
 
   test('grant-less row reads none, key-less row reads unavailable', () async {
-    // P3-2: grant 없음 + revision 있음 = 툼스톤(none). 키 자체 없음({} 파손)은
+    // Grant 없음 + revision 있음 = 툼스톤(none). 키 자체 없음({} 파손)은
     // unavailable이다(읽기 실패가 none으로 떨어지지 않는다).
     await store.db.insert('meta', {
       'key': localCaptureOriginMetaKey,

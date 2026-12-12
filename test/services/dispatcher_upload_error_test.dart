@@ -1,4 +1,4 @@
-// OPTLINK-BACKFILL-3X ③: 예약 작업(공유 업로드) 안의 예외는 삼키지 않는다.
+// 3X ③: 예약 작업(공유 업로드) 안의 예외는 삼키지 않는다.
 // 예전에는 업로드 작업의 바깥 catch가 false를 돌려 디스패처가 'deferred'로 받고
 // WorkManager에 성공(true)으로 보고했다. 디스패처 본문의 catch도 원 오류를 다시
 // 던지지 않아 dispatch_exception 기록에 닿지 않았다.

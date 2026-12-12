@@ -6,7 +6,7 @@ import '../support/auth_protocol_adapter.dart';
 //   COMMUNITY_STACK=1 COMMUNITY_PUBLISHABLE_KEY=<npx supabase status 의 PUBLISHABLE_KEY> \
 //     flutter test --no-pub test/community/live_stack_test.dart
 // 실제: GoTrue·PostgREST·Postgres·edge-runtime. 가짜: 카카오(로컬 mock). 호스팅 카카오·실기기 아님.
-// 시험 바인딩은 초기화한다(4bc266f3 이후 setUp 의 인증 프로토콜 어댑터가 MethodChannel 목을 건다).
+// 시험 바인딩은 초기화한다.
 // 바인딩이 거는 HTTP 차단(HttpOverrides)만 걷어 이 로컬 스택에 실제 요청을 보낸다.
 import 'dart:convert';
 import 'dart:io';

@@ -286,7 +286,7 @@ void main() {
     expect(found.personalOwner.state, BootstrapItemState.present);
     expect(found.personalPending.state, BootstrapItemState.present);
     expect((found.personalPhase.value as Map)['stage'], 'prepared');
-    // virgin 설정: 키 자체가 없으면 absent이지 0이 아니다.
+    // Virgin 설정: 키 자체가 없으면 absent이지 0이 아니다.
     expect(
       found.configurationRevision.state,
       BootstrapItemState.absent,
@@ -331,7 +331,7 @@ void main() {
 
   test('빈 개인 phase·pending은 malformed다', () async {
     // 계약 4.3: positive는 nonempty, neutral은 absent only.
-    // stage 없는 유효 JSON도 valid가 아니다.
+    // Stage 없는 유효 JSON도 valid가 아니다.
     final path = await seedCommunity(auth: false, contextActive: false);
     final personal = await LocalDbService.db;
     await personal.insert('sync_meta', {
@@ -621,7 +621,7 @@ void main() {
     await writeJournal(path, record);
     final found = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
     expect(found.creationReceipt.state, BootstrapItemState.malformed);
-    // stage 이름이 고정 패턴이 아니면 binding 불일치다.
+    // Stage 이름이 고정 패턴이 아니면 binding 불일치다.
     final record2 = Map<String, Object?>.from(journalRecord(path))
       ..['stage'] = '$path.somewhere-else.db';
     await writeJournal(path, record2);
@@ -642,7 +642,7 @@ void main() {
   });
 
   test('stage 읽기 실패는 없음이 아니라 unreadable이다', () async {
-    // P2-6: 고정 stage 경로의 FileStat이 실패하면 stage 항목은 unreadable이지
+    // 고정 stage 경로의 FileStat이 실패하면 stage 항목은 unreadable이지
     // absent가 아니다. 실제 파일시스템의 stat 실패는 notFound로 뭉개지므로
     // IOOverrides로 읽기 실패를 주입한다(주입은 이 시험에만 한정, 제품 무변경).
     final path = await seedCommunity(auth: false, contextActive: false);
@@ -661,7 +661,7 @@ void main() {
   });
 
   test('journal 일반 읽기 실패는 없음이 아니라 unreadable이다', () async {
-    // P2-6: journal 경로가 디렉터리라 읽기가 PathNotFound가 아닌 일반 예외로
+    // Journal 경로가 디렉터리라 읽기가 PathNotFound가 아닌 일반 예외로
     // 실패하면 journal 항목은 unreadable이지 absent가 아니다.
     final path = await seedCommunity(auth: false, contextActive: false);
     await Directory('$path.publish-journal').create();
@@ -676,7 +676,7 @@ void main() {
   });
 
   test('DB 열기는 단일 입구만 쓴다 (OWNER 직접 openDatabase 금지)', () async {
-    // F6 격리: DB 열기는 `openAppDatabase` 한 곳으로만 간다(통합 뒤 fence
+    // 격리: DB 열기는 `openAppDatabase` 한 곳으로만 간다(통합 뒤 fence
     // 자동 적용) — inspection의 `_openReadOnly`, reader·활성화 port의 직접
     // 호출. 직접 열기로 되돌리면 이 시험이 깨진다.
     final targets = <String>[
@@ -721,7 +721,7 @@ void main() {
   });
 
   test('끊긴 게시는 열기로 재개하지 않는다', () async {    // 읽기만 한다: target을 만들거나 journal을 진행시키면 안 된다.
-    // community 파일 자체는 없이 journal+stage만 둔다.
+    // Community 파일 자체는 없이 journal+stage만 둔다.
     final path = '${dir.path}/unopened-${DateTime.now().microsecondsSinceEpoch}.db';
     final record = journalRecord(path);
     await writeJournal(path, record);
@@ -751,7 +751,7 @@ void main() {
 
   // optlink-4.9 fail-first: 원 생성 write-ahead 기록의 보수 집계.
   // v2 receipt + 일치하는 record + 발행 기록이 있어야 present다.
-  // record 없이 v2만 돌아온 복원(A)은 새 생성 승인이 아니다(malformed).
+  // Record 없이 v2만 돌아온 복원(A)은 새 생성 승인이 아니다(malformed).
   Future<void> writeScopeRecord(
     String target, {
     required String op,
@@ -829,7 +829,7 @@ void main() {
   });
 
   test('record 읽기 실패는 없음이 아니라 unreadable이다', () async {
-    // record namespace 자체가 읽히지 않으면 부재로 뭉개지 않고 unreadable이다.
+    // Record namespace 자체가 읽히지 않으면 부재로 뭉개지 않고 unreadable이다.
     // 시험 전용 격리 루트 아래에서만 chmod한다(공유 경로·seedCommunity 금지).
     final nested = await Directory('${dir.path}/iso-r5').create();
     final path = '${nested.path}/databases/c.db';
@@ -859,8 +859,8 @@ void main() {
   });
 
   test('일치하는 설치 ID만으로는 승인하지 않는다', () async {
-    // 설치 ID는 거절 근거(F1 mismatch)일 뿐, 승인 근거가 아니다.
-    // record 없이 v2만 있으면 설치 ID가 일치해도 malformed다.
+    // 설치 ID는 거절 근거일 뿐, 승인 근거가 아니다.
+    // Record 없이 v2만 있으면 설치 ID가 일치해도 malformed다.
     final path = await seedCommunity(auth: false, contextActive: false);
     await seedMeta(
       path,
@@ -1057,7 +1057,7 @@ void main() {
         1,
         reason: 'pre_v 백업은 교환 흔적이 아니다',
       );
-      // exchange-good artefacts도 같은 묶음이다.
+      // Exchange-good artefacts도 같은 묶음이다.
       await File(exchangeGood).writeAsString('x');
       final found3 = await inspectControlBootstrapSources(communityPath: path, scopeRoot: scopeRootPath);
       expect(

@@ -103,7 +103,7 @@ void main() {
     );
   });
 
-  // D178 뒤 남은 진입(앱 백업 복원)으로 1회 소모를 값으로 단언한다.
+  // 앱 백업 복원 진입만 1회 소모를 값으로 단언한다.
   test('one ticket is spent by a single entry', () async {
     final once = await appBackup('once');
     final ticket = await freshTicketForTest(

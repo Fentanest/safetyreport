@@ -8,7 +8,7 @@ import 'package:safetyreport/theme/sr_colors.dart';
 import 'package:safetyreport/widgets/report_detail_sheet.dart';
 import 'package:video_player/video_player.dart';
 
-/// WP4 상세 시트: SQ-U12(라벨 폭) · SQ-U13(상태 칩 대비) · SQ-U14(동영상 방향 복원) · SQ-U20(툴팁·터치 영역).
+/// 상세 시트: 라벨 폭·상태 칩 대비·동영상 방향 복원·툴팁·터치 영역.
 
 Report _report({
   String status = '일부수용',

@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-1 (Astra astra-orphandb.md "구현 방식 결정"): reclaim through the dead engine's own SQLite helper, with
+// Reclaim through the dead engine's own SQLite helper, with
 // the patched pinned sqflite_common_ffi (third_party/sqflite_common_ffi/SR_PATCHES.md). Real FFI helpers whose
 // parent isolate has exited; real files checked through /proc/self/fd.
 import '../support/darwin_host_storage.dart';

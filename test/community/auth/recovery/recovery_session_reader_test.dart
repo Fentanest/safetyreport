@@ -1,4 +1,4 @@
-// D221 Sol §5.1 (D1, case 49): the control-only continuation finishes the ORIGINAL auth pending with the session
+// The control-only continuation finishes the ORIGINAL auth pending with the session
 // reader of the AuthProductLifecycle.start that is installing — the same reader recoverAtStartup gets after
 // installation. It exists only during that start; a direct ensureInstalled has none (nothing is invented).
 import 'package:flutter_test/flutter_test.dart';

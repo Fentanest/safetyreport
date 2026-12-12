@@ -1,4 +1,4 @@
-// Q4 (issue 128): the ownership gate must not open a write transaction when
+// The ownership gate must not open a write transaction when
 // the transaction would write nothing. Each test counts calls into the two SQL
 // wrappers the gate was built with: `sql` is the write transaction, `sqlRead`
 // is the read-only judgement. Removing a read-first guard makes `sql` run, so

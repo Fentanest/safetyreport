@@ -1,7 +1,7 @@
-// CREATION-SCOPE.md:125 "UUID D and receipt commit in SAME original genesis SQL transaction" and :203 "bound D
+// CREATION-SCOPE.md:125 "UUID D and receipt commit in SAME original genesis SQL transaction" and:203 "bound D
 // equals community.db meta.db_incarnation". OWNER's genesis wrote D into the creation record, the v2 receipt
 // and local_dataset_id but not meta.db_incarnation, so the bootstrap's ensureDbIncarnation minted another UUID
-// and the first bind through the creation record (D253) would refuse every new install (creation_db_mismatch).
+// and the first bind through the creation record would refuse every new install (creation_db_mismatch).
 import 'dart:convert';
 import 'dart:io';
 
@@ -63,8 +63,8 @@ void main() {
     expect(await AuthControlWiring.ensureDbIncarnation(store), legacyD);
   });
 
-  // D270 kept: the receipt carries exactly the native Present value. CREATION-SCOPE B row·F1 (2.7.6 fix): genesis
-  // allocates-or-reuses the installation ID through the same native call the D228 adoption boundary uses
+  // The receipt carries exactly the native Present value. CREATION-SCOPE B row· (2.7.6 fix): genesis
+  // allocates-or-reuses the installation ID through the same native call the adoption boundary uses
   // (`ensureInstallationForAdoption`), writes it into the creation record, and the receipt copies the record's
   // value. It never takes the read-only inspect as the genesis source (that read could be Absent → null ID).
   test('new install: genesis secures the ID through the native allocate-or-reuse call; record and receipt carry it', () async {

@@ -1,7 +1,7 @@
-// D274 O3 (Dart part): the F6 C row from the receipt rows (검토 "F6 cRowMismatch 정의") and the product start path
-// for the cases of that review table (①′ same phone never-bound, ②-b transferred phone with a never-bound ledger,
-// ③ new install). These replace the Kotlin-side C row / personal value tests (the native reply no longer carries
-// them, 총괄 결정 C-2·P-2).
+// The C row from the receipt rows and the product start path
+// for the cases of that table (①′ same phone never-bound, ②-b transferred phone with a never-bound ledger,
+// new install). These replace the Kotlin-side C row / personal value tests (the native reply no longer carries
+// them).
 import 'dart:convert';
 import 'dart:io';
 
@@ -418,7 +418,7 @@ void main() {
           'creationReceipt': null,
         };
         final out = await start(wire);
-        // The decision is what D228/D246 read (legacy_transfer_evidence.dart:82): an unresolved T2 is never
+        // The decision is what the adoption boundary reads (legacy_transfer_evidence.dart:82): an unresolved T2 is never
         // "not transferred" there.
         expect(out.decision, isA<TransferUnresolved>());
       },

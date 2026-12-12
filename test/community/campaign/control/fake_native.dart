@@ -2,7 +2,7 @@
 // over the old CampaignControlLedger v1 API). Do not use as a stand-in for
 // the retained typed v2 contract — it speaks the removed protocol and its
 // ledger expectations contradict the v2 schema. Retained tests drive the
-// actual Kotlin host (see control_harness.dart CH + test/support/
+// actual Kotlin host (see control_harness.dart CH + test/support
 // control_v2_native_process.dart) or assert natively-quiet paths with a
 // fail-closed hook. This file stays only so old imports fail loudly and
 // point here instead of compiling a wrong double.

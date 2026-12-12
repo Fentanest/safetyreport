@@ -6,7 +6,7 @@
 //   - _saveConsentAndStart catch AuthFenceWait('legacy_trace_present'):
 //     - V4 제안 열림 → _error 숨김 + SharingSetupRestartNotice 노출
 //     - C4 outstanding 차단 → 사용자 결정 새 문구 controlUnfinishedSharedHistoryText 노출
-//     - 판독 실패 / Opus N4(b) reauth_required → controlUnverifiableText 노출
+//     - 판독 실패 / reauth_required → controlUnverifiableText 노출
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -874,7 +874,7 @@ void main() {
       final snapshotPath = await tester.runAsync(
         () => _createB2AuthoritySnapshot(tempDir),
       );
-      // Real reauth_required stored session (Opus N4(b) / M1).
+      // Real reauth_required stored session ((b) /).
       FlutterSecureStorage.setMockInitialValues({
         CommunityAuthService.sessionKey: jsonEncode({
           'v': 1,

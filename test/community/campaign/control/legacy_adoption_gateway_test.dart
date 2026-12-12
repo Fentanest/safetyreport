@@ -1,5 +1,5 @@
-// CREATION-SCOPE §5 adoption gateway ordering (D228/D244/D246, D265). Ports are recording fakes here: the actual
-// OWNER/F6/native implementations and the host vertical cases live in their own lanes' tests.
+// CREATION-SCOPE §5 adoption gateway ordering. Ports are recording fakes here: the actual
+// OWNER, native implementations and the host vertical cases live in their own lanes' tests.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -105,7 +105,7 @@ Future<NativeOpening> _status({bool v275 = false, bool bound = false}) async {
 
 const _id = '11111111-1111-4111-8111-111111111111';
 
-/// Native refused ordinary use with BootstrapRequired and observe reports the plan (Kotlin D265 table).
+/// Native refused ordinary use with BootstrapRequired and observe reports the plan.
 NativeOpening _adoptionRequired({
   String origin = 'none',
   String phase = 'awaiting_source',

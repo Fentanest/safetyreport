@@ -1,4 +1,4 @@
-// P1-3 변이 사살(실행 가능 부분): 실제 세션 값으로 owner가 서버 사용자 UUID이고
+// 실제 세션 값으로 owner가 서버 사용자 UUID이고
 // 지문이 아님을 단언한다. 호출부 기본 배선(confirm의 주입 없음 경로)은
 // recovery_default_owner_test.dart가 맡는다(통합 뒤 실행).
 import 'dart:convert';

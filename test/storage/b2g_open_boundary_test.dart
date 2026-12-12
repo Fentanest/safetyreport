@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 gate item 6 (Reviewer(sol) b24 재검수 296f72f4, Astra 7절 6 / P10 contract 1): an engine (root isolate)
+// an engine (root isolate)
 // ends at each boundary of its first open, with self-cleanup on (the Android default):
 //   spawn (before the helper's creator listener/ping; right after spawn), the outside watch still unconfirmed,
 //   after the reservation, after the native lease, open sent, open replied (before dbTag), after dbTag, after

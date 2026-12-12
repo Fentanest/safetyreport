@@ -1299,7 +1299,7 @@ Future<_W65PostBindFixture> _openCompletedPostBind({
   await prefs.reload();
   await prefs.setString(accessRevisionKey, revision);
 
-  // Main's F6 startup evidence: this device was not transferred.
+  // Main's startup evidence: this device was not transferred.
   MainProcessTransferEvidence.record(
     TransferIntakeOutcome(
       const NotTransferred('decisive_present'),
@@ -1469,7 +1469,7 @@ class _TestPathProvider extends PathProviderPlatform {
   @override
   Future<String?> getTemporaryPath() async => _dir;
 }
-// ---- W6-5 post-bind fixture (adapted from the D422 reclaim fixture) ----
+// ---- post-bind fixture ----
 const _origin = 'https://fixture.example';
 const _user = 'fixture_user';
 const _member = '12345';
@@ -1544,7 +1544,7 @@ final class _W65PostBindAuth extends CommunityAuthService {
   }
 }
 
-/// Pure-Dart fixture reproducing a completed D422 (`keep_current_connection`)
+/// Pure-Dart fixture reproducing a completed (`keep_current_connection`)
 /// installation with real SQLite databases, sealed MAC, CreationScopeRecord
 /// slot, AuthCommitFence stable row, and programmable server status/takeover.
 final class _W65PostBindFixture {
@@ -1562,7 +1562,7 @@ final class _W65PostBindFixture {
   final storage = D422FixtureStorage();
   final requests = <String>[];
 
-  /// Fingerprint sealed into the completed D422 record and its old context.
+  /// Fingerprint sealed into the completed record and its old context.
   /// Tests that must isolate the record-vs-session fingerprint guard set this
   /// apart from the live session fingerprint.
   String recordFingerprint = _fp;
@@ -2148,7 +2148,7 @@ final class _W65PostBindFixture {
       await DatabaseFiles.identity(File(canonicalShared)),
     );
     expect(updatedFilesDigest, filesDigest);
-    // Sanity-check all completed D422 invariants in fixture setup.
+    // Sanity-check all completed invariants in fixture setup.
     final phase = await ReconfirmationProgress.read(
       record,
       canonicalShared,

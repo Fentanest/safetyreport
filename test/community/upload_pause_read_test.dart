@@ -1,5 +1,5 @@
 // UploadPause.read: a broken stored value is "no pause" (documented intent:
-// never block uploads forever on a corrupt record), but a failed DB READ is
+// Never block uploads forever on a corrupt record), but a failed DB READ is
 // not a value at all. Sending must stay closed while the pause cannot be
 // read, with a diagnostic, and the banner must not claim a server pause.
 import 'dart:convert';

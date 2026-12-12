@@ -1,4 +1,4 @@
-// P2-4(b): 주기·자정·복구·재개·원본 보충·철회 재시도 예약 작업도 공유 판정 문
+// 주기·자정·복구·재개·원본 보충·철회 재시도 예약 작업도 공유 판정 문
 // 뒤에 둔다. 미선택 폰은 업로드 gate 확인·전송을 시작하지 않는다(206 요청 0).
 // verifyGate·upload 주입이 불리면 실패한다.
 import 'dart:io';
@@ -83,7 +83,7 @@ void main() {
   });
 
   test('gate read failure propagates instead of silently disabling', () async {
-    // P2-5: 읽기 실패는 false로 덮지 않는다. 호출자가 재시도 쪽으로 닫는다.
+    // 읽기 실패는 false로 덮지 않는다. 호출자가 재시도 쪽으로 닫는다.
     await expectLater(
       mayQuerySharingBackground(
         openStore: () async => throw StateError('disk'),

@@ -6,7 +6,7 @@ import 'package:safetyreport/community/campaign/control/control_v2_transport.dar
 
 import 'control_v2_native_process.dart';
 
-/// OPTLINK-CONTROL-INT14 shared frame: boot the actual Kotlin host and read
+/// Shared frame: boot the actual Kotlin host and read
 /// actual native state (rows/registry/session) for Dart-side assertions.
 ///
 /// This file contains no ledger/grant/expected-state implementation. Expected
@@ -152,7 +152,7 @@ Map<String, Object?> int14GoldenExpects(int caseId) {
 }
 
 /// Asserts the "no leftover work" projection shared by the release cases:
-/// golden `barrierCount: 0` is the native `barrier` table; golden
+/// Golden `barrierCount: 0` is the native `barrier` table; golden
 /// `bodyCount: 0` is observed as no participant/permit rows and no lingering
 /// receipts/heads/outcomes. Numeric projection only.
 void int14ExpectNoLeftoverWork(Map<String, int> actualCounts) {

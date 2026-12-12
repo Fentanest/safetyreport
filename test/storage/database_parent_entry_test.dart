@@ -1,4 +1,4 @@
-// OWNER 12th review P1 (release blocking): on a new Android install the community open created the databases
+// On a new Android install the community open created the databases
 // directory through PrivateFiles.ensureDirectory, which native refuses (not a private root), so the first open
 // failed. The DB-parent entry (DatabaseStorage.ensureDatabaseParent → native dbEnsureDatabaseParent) creates
 // only that directory. The Android branch is chosen by the injectable storage platform (debugNativeBridge), not

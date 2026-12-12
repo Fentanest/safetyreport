@@ -1,9 +1,9 @@
 import 'sharing_fixture.dart';
 import 'temp_store_cleanup.dart';
 import 'dart:async';
-// uploader 테스트: 가짜 HTTP·게이트·토큰 (네트워크 없음).
+// Uploader 테스트: 가짜 HTTP·게이트·토큰 (네트워크 없음).
 //
-// B01~B05·B08·B11~B13 대응: enqueue+drain, durable ACK 삭제, 403 blocked+게이트
+// enqueue+drain, durable ACK 삭제, 403 blocked+게이트
 // 무효화, 429 Retry-After, 5xx 백오프, 같은 신고 한 요청 하나, context 불일치
 // 차단(C04), Client 모드 전송 금지, projection_status 저장.
 import 'dart:convert';
@@ -66,7 +66,7 @@ Future<CommunityStore> openStore({DatabaseFactory? factory}) =>
         'source_mode': 'standalone',
       },
     );
-// 통합 검수: 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
+// 업로더는 공개 설정 URL 로 namespace 를 계산한다(capture 와 같은 규칙) — 테스트 capture 도 같은 값.
 
 /// DB를 닫고 캐시에서 뺀 뒤 폴더를 지운다. 닫지 못하면 폴더를 남기고 오류를 낸다.
 Future<void> closeStore(CommunityStore store) =>
@@ -316,7 +316,7 @@ void main() {
         journal.single['blocked_reason'],
         'blocked:deprecated_status_correction',
       );
-      // eligible 행은 그대로, 다시 호출해도 0 (멱등).
+      // Eligible 행은 그대로, 다시 호출해도 0 (멱등).
       final pending = await store.db.rawQuery(
         'SELECT state FROM outbox WHERE event_id=?',
         [goodId],
@@ -447,7 +447,7 @@ void main() {
         trigger: 'manual',
         store: store,
       );
-      // payload 가 같으면 두 번째는 이벤트 없음 → 다른 내용으로 다시.
+      // Payload 가 같으면 두 번째는 이벤트 없음 → 다른 내용으로 다시.
       await capture(
         {...adapter('수용'), 'penalty_amount': '과태료: 50,000원'},
         scope: await UploadScope.read(projectNamespace: kNs, store: store),

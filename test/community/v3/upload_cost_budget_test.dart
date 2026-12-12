@@ -1,4 +1,4 @@
-// Upload cost budget (D310): counts per report, not time. Measures the writes,
+// Upload cost budget: counts per report, not time. Measures the writes,
 // reads, statements, native permits, sharing checks and secure-storage reads
 // one upload of N reports costs in both modes.
 import 'dart:async';
@@ -716,17 +716,17 @@ void main() {
     };
   }
 
-  // Per-report budget after the fix (D310). Counts, not time: each value is
+  // Per-report budget after the fix. Counts, not time: each value is
   // the slope (N=5 minus N=1)/4. The only time-driven count is current()'s
   // lease renewal (at most one per 15 s by design); its writes are subtracted
   // with their own measured count and bounded separately.
   //
-  // writeTx/permits are the measured slopes on this branch after Q4 (issue 128
+  // writeTx/permits are the measured slopes on this branch after (issue 128
   // read-first 4 sites + 20-row receipt batch) AND S4 (issue 63 in-tx
   // personal_sync lease for independent writes) — see the [SITES] table this
   // test prints: participating 7.00/8.00, independent 8.00/8.00 (in tests
   // `fixedRunId == null` so `runId` adds 1 writeTx; in production
-  // `fixedRunId != null` so 0). Q4 removed the empty write transactions at
+  // `fixedRunId != null` so 0). removed the empty write transactions at
   // `_accept`, `beginStatusProbe` and the receipts answer; S4 folded the
   // independent `personal_sync` acquire+release into the single exclusive write
   // transaction, dropping independent `writeTx` from 23 to 8 (baseline 30 → 8,
@@ -1103,7 +1103,7 @@ void main() {
       now: f.now,
     );
     expect(issued, 0);
-    // b43 budget: twenty failure verdicts must not cost twenty owner writes.
+    // Twenty failure verdicts must not cost twenty owner writes.
     expect(ownerWrites, lessThanOrEqualTo(10));
     expect(ownerWrites, 1, reason: 'the batch writer is one transaction');
     for (var index = 1; index <= n; index++) {
@@ -1173,7 +1173,7 @@ void main() {
     );
     await bridge.link(now: f.now);
 
-    // b43 budget: twenty closed-link holds must not cost twenty owner writes.
+    // Twenty closed-link holds must not cost twenty owner writes.
     expect(ownerWrites, lessThanOrEqualTo(10));
     expect(ownerWrites, 1, reason: 'the closed-link page is one transaction');
     for (final row in await f.store.db.query('source_journal')) {
@@ -1209,7 +1209,7 @@ void main() {
       final readings = <int>[];
       late _PanelReadCost cost;
       // The wire-hash cache is now a requirement, not an optimization detail:
-      // identical (text, digest) inputs must not be re-hashed on repeated panel
+      // Identical (text, digest) inputs must not be re-hashed on repeated panel
       // reads. setUp resets the cache, so i == 0 is cold and i > 0 is warm.
       for (var i = 0; i < 3; i++) {
         cost = _PanelReadCost();

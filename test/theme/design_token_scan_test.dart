@@ -1,4 +1,4 @@
-// SQ-U19·SQ-U23: 화면 코드가 디자인 토큰(lib/theme/)을 우회하지 않는지 lib/ 소스를 훑는다.
+// 화면 코드가 디자인 토큰(lib/theme/)을 우회하지 않는지 lib/ 소스를 훑는다.
 //
 // 일부러 고정한 값은 같은 줄이나 바로 윗줄에 `sr-allow` 주석(이유 포함)을 달면 통과한다.
 // 예) 지도 마커 색(지도 타일은 테마와 무관하게 밝다), 차트 막대 끝 반경(막대 폭에 묶인 표식).
@@ -6,13 +6,13 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-/// 상태·처분 기준색 팔레트(spec §2 D-02). 테마와 무관한 고정값이라 파일 단위로 허용한다.
+/// 상태·처분 기준색 팔레트. 테마와 무관한 고정값이라 파일 단위로 허용한다.
 const _colorLiteralFiles = {'lib/server_palette.dart'};
 
 /// 차트 축 눈금(11)을 쓰는 파일. 그 밖의 곳은 12(Caption) 미만을 쓰지 않는다(spec §3).
 const _chartAxisFiles = {'lib/widgets/stats_overview_section.dart'};
 
-/// spec §4 반경 단계 + 알약.
+/// Spec §4 반경 단계 + 알약.
 final _radiusSteps = <double>{4, 8, 12, 16, 24, 999};
 
 class _Hit {

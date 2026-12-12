@@ -356,7 +356,7 @@ void main() {
     final kept = rows.first;
     expect(kept['신고명'], '휴대폰에 있던 신고');
     expect(kept['감시목록'], 'Y');
-    // 추가된 신고는 원문 표(report_raw)와 상세 원본도 함께 와야 한다(P0-3).
+    // 추가된 신고는 원문 표(report_raw)와 상세 원본도 함께 와야 한다.
     final added = rows.last;
     expect(added['ID'], 'R-2');
     final addedRaw = await (await LocalDbService.db).query(
@@ -686,7 +686,7 @@ void main() {
     return item;
   }
 
-  // F6: 계약(raw-detail-vectors.json case 3)과 같은 범위다. result 바로 아래
+  // 계약(raw-detail-vectors.json case 3)과 같은 범위다. result 바로 아래
   // 신고자 5키만 거절하고, 최상위 C_NAME 과 result 안 깊은 곳의 C_EMAIL 은 정상이다.
   test('a reporter key at the top level is kept, not rejected', () async {
     final envelope = _envelope('R-1');
@@ -911,7 +911,7 @@ void main() {
         client: MockClient((_) async => _pageResponse([_item('R-1')])),
       ),
       communityDbPath: () async => communityPath,
-      // 비공유 상태에서는 주인·이름공간을 읽지 못해도 0 이 맞다(R2-2).
+      // 비공유 상태에서는 주인·이름공간을 읽지 못해도 0 이 맞다.
       sharingOwnerId: () async => null,
       sharingNamespace: () => 'unconfigured',
       now: () => '2026-12-07T00:00:00.000Z',
@@ -931,7 +931,7 @@ void main() {
     expect(await (await LocalDbService.db).query('reports'), isEmpty);
   });
 
-  // F5: 「아직 서버에 보내지 않은 신고」는 업로드 패널과 같은 v3 기준이다.
+  // 「아직 서버에 보내지 않은 신고」는 업로드 패널과 같은 v3 기준이다.
   // v3로 전송을 마친 신고(delivered·completed)는 0, 아직 대기 중인 신고만 센다.
   test('unsent count follows the v3 panel scope and never counts delivered rows', () async {
     final f = NormalSourceFixture();
@@ -1043,7 +1043,7 @@ void main() {
     }
   });
 
-  // R2-2: 활성 공유 범위인데 세션 주인을 읽지 못하면 0건으로 보이지 않고
+  // 활성 공유 범위인데 세션 주인을 읽지 못하면 0건으로 보이지 않고
   // 덮어쓰기를 멈춘다. 실제로 사라질 미전송 신고 2건이 0건으로 안내되면 안 된다.
   test('an active sharing scope without a readable owner fails closed (R2-2)',
       () async {
@@ -1085,7 +1085,7 @@ void main() {
           ),
         ),
       );
-      // R2-2: 미리보기가 실패하면 다 받아 둔 스테이징 원문 사본을 남기지 않는다.
+      // 미리보기가 실패하면 다 받아 둔 스테이징 원문 사본을 남기지 않는다.
       expect(await File(await svc.stagingPath()).exists(), isFalse);
     } finally {
       await f.close();
@@ -1374,7 +1374,7 @@ void main() {
     timeout: const Timeout(Duration(minutes: 10)),
   );
 
-  // F8-1: 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인한다.
+  // 「새 설치」 경로는 빈 개인 DB 에서만 돈다. 서비스가 직접 확인한다.
   test('fresh restore refuses a non-empty personal DB and changes nothing', () async {
     final db = await LocalDbService.db;
     await db.insert('reports', {
@@ -1415,7 +1415,7 @@ void main() {
     );
   });
 
-  // F8-2: 항목이 주장한 ID 와 원문 ID 가 다르면 다른 신고를 덮지 않고 거절한다.
+  // 항목이 주장한 ID 와 원문 ID 가 다르면 다른 신고를 덮지 않고 거절한다.
   test('an item whose raw body names another report is rejected', () async {
     final item = _item('R-BODY');
     item['source_report_id'] = 'R-CLAIMED';
@@ -1438,7 +1438,7 @@ void main() {
     expect(await (await LocalDbService.db).query('reports'), isEmpty);
   });
 
-  // F8-3: 진척 없는 401 재인증은 한 번만. 서버 인증 설정이 틀려도 카카오 로그인을
+  // 진척 없는 401 재인증은 한 번만. 서버 인증 설정이 틀려도 카카오 로그인을
   // 끝없이 반복하지 않는다.
   test('repeated 401 stops after one re-authentication', () async {
     var calls = 0;
@@ -1470,7 +1470,7 @@ void main() {
     expect(calls, 2);
   });
 
-  // F3: 만료·무효 커서(400 invalid_cursor)에서 영구히 멈추지 않고 스테이징을 버린 뒤
+  // 만료·무효 커서(400 invalid_cursor)에서 영구히 멈추지 않고 스테이징을 버린 뒤
   // 처음부터 다시 받는다. 재시작 첫 요청이 401 이면 재인증 1회로 이어 간다.
   test('an invalid cursor restarts from the first page and can re-authenticate once',
       () async {
@@ -1553,7 +1553,7 @@ void main() {
     expect(summary, hasLength(1));
   });
 
-  // F8-8: 마지막 페이지(cursor == null)를 커밋한 뒤 마무리 전에 멈춘 스테이징은
+  // 마지막 페이지(cursor == null)를 커밋한 뒤 마무리 전에 멈춘 스테이징은
   // 이어받지 않는다. 재사용하면 받은 수가 두 번 더해진다.
   test('a staging without a resume cursor restarts instead of doubling received',
       () async {
@@ -1589,7 +1589,7 @@ void main() {
     );
   });
 
-  // F4: 덮어쓰기 교체가 실패하면 정식 되돌리기 칸(3칸)을 건드리지 않고, 임시
+  // 덮어쓰기 교체가 실패하면 정식 되돌리기 칸(3칸)을 건드리지 않고, 임시
   // `import-undo-pending` 파일도 남기지 않는다.
   test('a failed overwrite exchange leaves the undo slots untouched', () async {
     final db = await LocalDbService.db;
@@ -1637,7 +1637,7 @@ void main() {
     expect(rows.map((r) => r['ID']), ['KEEP-1']);
   });
 
-  // R2-3: 덮어쓰기 교환도 파일 복원과 같이 끊긴 주인 변경 저널을 복구한다.
+  // 덮어쓰기 교환도 파일 복원과 같이 끊긴 주인 변경 저널을 복구한다.
   // `recoverOwnerChange: false` 로 되돌리면 임시 저널이 그대로 남아 실패한다.
   test('overwrite exchange recovers an interrupted owner-change journal',
       () async {
@@ -1665,7 +1665,7 @@ void main() {
     expect(rows.map((r) => r['ID']), ['R-1']);
   });
 
-  // F4: 성공한 덮어쓰기의 되돌리기 사본은 체크포인트 뒤에 뜬 「덮어쓰기 직전」
+  // 성공한 덮어쓰기의 되돌리기 사본은 체크포인트 뒤에 뜬 「덮어쓰기 직전」
   // 개인 DB 다. 그 사본을 열면 옛 신고가 하나도 빠지지 않는다(방금 쓴 WAL 행 포함).
   test('the undo copy after a successful overwrite is the exact previous DB',
       () async {
@@ -1725,7 +1725,7 @@ void main() {
     );
   });
 
-  // F7: 덮어쓰기 성공은 되돌리기 개정을 올리고 DB 교체 훅을 부른다. 실패는 올리지 않는다.
+  // 덮어쓰기 성공은 되돌리기 개정을 올리고 DB 교체 훅을 부른다. 실패는 올리지 않는다.
   test('a successful overwrite bumps the revert revision and notifies', () async {
     final db = await LocalDbService.db;
     await db.insert('reports', {
@@ -1743,7 +1743,7 @@ void main() {
     var notified = 0;
     var revisionSawReleased = false;
     LocalDbService.onDatabaseReplaced = () {
-      // F7: 리스너가 도는 시점에 복원 잠금·파일 교환 잠금이 모두 풀려 있어야
+      // 리스너가 도는 시점에 복원 잠금·파일 교환 잠금이 모두 풀려 있어야
       // 다시 DB 를 열 수 있다(`_refuseDuringBackgroundWork` 에 막히지 않는다).
       expect(LocalDbService.serverRestoreInProgress, isFalse);
       expect(LocalDbService.fileOperationInProgress, isFalse);
@@ -1827,7 +1827,7 @@ void main() {
     expect(notified, greaterThanOrEqualTo(1), reason: '실패도 잠금이 풀린 뒤 알린다');
   });
 
-  // Neon 추가 검수: restore(overwrite) 가 자기 runServerRestore 안에서
+  // restore(overwrite) 가 자기 runServerRestore 안에서
   // commitOverwrite() 를 중첩 호출해 늘 DbBusyException 으로 실패하던 결함.
   test('restore(overwrite) commits in one restore lock and notifies after release',
       () async {

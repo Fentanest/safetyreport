@@ -1,8 +1,6 @@
-// P1-3 변이 사살(호출부 기본 배선): 복구 confirm()을 주입 없이 호출했을 때
+// 복구 confirm()을 주입 없이 호출했을 때
 // 생산 기본값(CommunityAuthService.instance.sessionUserId)이 들어가
 // ownerId가 서버 사용자 UUID가 된다. 세션 지문으로 되돌리면 떨어진다.
-// NOTE: 이 파일은 통합 뒤 실행한다 — gate import 체인이 CONTROL/UPLOAD
-// 소유의 옛 ConsentCatchup 참조 때문에 지금은 컴파일되지 않는다(상태 파일).
 import 'dart:convert';
 import 'dart:io';
 

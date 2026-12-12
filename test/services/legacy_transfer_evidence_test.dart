@@ -54,7 +54,7 @@ Map<String, TransferRead> _copied() => {
   for (final f in _files) f: TransferRead.present,
 };
 
-/// manifest 기록 wire 1건: 실제 F6 기록 모양 {state,value,reason} 그대로.
+/// Manifest 기록 wire 1건: 실제 기록 모양 {state,value,reason} 그대로.
 Map<String, Object?> _manifestWire(
   String state,
   Object? value,

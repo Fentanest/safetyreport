@@ -1,6 +1,6 @@
-// Original active campaign replay/renewal/target adoption is retired. D185/D206
-// preserve history but execute no old feature; D211 normal same-source upload
-// is new normal evidence. Original code is retained under .reference/.
+// Original active campaign replay/renewal/target adoption is retired.
+// Preserve history but execute no old feature; normal same-source upload
+// is new normal evidence. Original code is retained under.reference/.
 import 'package:flutter_test/flutter_test.dart';
 import 'retired_campaign_fixture.dart';
 

@@ -1,5 +1,5 @@
-// D221 RECOVERY-PLAN v2 §7.4 (D1): the production RecoverySourceIoScope runner admits the whole source body
-// through the OWNER storage activity with `controlRecoverySource=<sourceCheckId>` (O1 40c89217), bound to the
+// RECOVERY-PLAN v2 §7.4: the production RecoverySourceIoScope runner admits the whole source body
+// through the OWNER storage activity with `controlRecoverySource=<sourceCheckId>`, bound to the
 // helper reservation, and never starts the body without the helper reservation.
 import 'dart:isolate';
 

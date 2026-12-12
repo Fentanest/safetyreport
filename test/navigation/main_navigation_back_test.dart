@@ -1,6 +1,6 @@
-// SQ-U05: 대시보드가 아닌 하단 탭에서 뒤로가기는 대시보드(0)로 가고, 0 에서만 앱을 닫는다.
-// SQ-B05: 메인 화면이 뜨기 전에 온 알림 탭 이동은 보관했다가 메인 화면이 붙으면 전달한다.
-// SQ-U06: 대시보드 "감시 목록 › 관리"는 화면을 새로 쌓지 않고 하단 탭 2(신고관리)의 "감시 목록"으로 전환한다.
+// 대시보드가 아닌 하단 탭에서 뒤로가기는 대시보드(0)로 가고, 0 에서만 앱을 닫는다.
+// 메인 화면이 뜨기 전에 온 알림 탭 이동은 보관했다가 메인 화면이 붙으면 전달한다.
+// 대시보드 "감시 목록 › 관리"는 화면을 새로 쌓지 않고 하단 탭 2(신고관리)의 "감시 목록"으로 전환한다.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';

@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// Astra 7절 7 (B2 release gate): the engine that took a dead engine's exchange over dies before its
+// The engine that took a dead engine's exchange over dies before its
 // recovery completed; another engine takes it over again and finishes the recovery. Two real engine
 // isolates (each with its own OrphanDbRecovery state) talk to one model of the native ledger kept in the
 // test isolate: adopt moves the drain/exchange to the claimant, a live claimant is never listed, and a
@@ -197,7 +197,7 @@ void main() {
       );
       expect(model.holder, 'a');
 
-      // a's engine is destroyed: its root ends; natively it becomes a detached owner.
+      // A's engine is destroyed: its root ends; natively it becomes a detached owner.
       a.$1.send('end');
       await a.$3.first;
       model.attached.remove('a');

@@ -1,5 +1,5 @@
-// FIX-M 회귀 시험: 공지 팝업이 떠 있을 때 게이트가 막히면 팝업을 닫는다(검수 의심 항목),
-// 공지 링크 허용 규칙이 서버 정규식과 같다(R5-5 경계 경우).
+// 회귀 시험: 공지 팝업이 떠 있을 때 게이트가 막히면 팝업을 닫는다,
+// 공지 링크 허용 규칙이 서버 정규식과 같다.
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -102,7 +102,7 @@ void main() {
   });
 
   test('링크 허용은 서버(SQL·Edge) 정규식과 같다: 벡터 밖 경계 경우', () {
-    // R5 보고서 5번 표의 SQL/Edge 열(T=허용).
+    // 보고서 5번 표의 SQL/Edge 열(T=허용).
     const cases = {
       'https://github.com/Fentanest/': true,
       'https://safemap.worklazy.net?x=1': false,

@@ -1,4 +1,4 @@
-// 모든 common open의 journal 확인 경계 시험 (optlink-4.1 Q2, OWNER).
+// 모든 common open의 journal 확인 경계 시험.
 //
 // - 기록 없음·끝난 게시(PUBLISHED)는 그대로 연다.
 // - 끊긴 게시(PLANNED·TARGET_DURABLE)는 같은 작업 기록으로 owner primitive에
@@ -134,7 +134,7 @@ void main() {
           seen.add(call);
           if (call.method == 'dbPublishNoReplace') return 'published';
           if (call.method == 'dbEnsureDatabaseParent') {
-            // Native creates the app's databases directory (9cb3d2ee DB-parent entry).
+            // Native creates the app's databases directory.
             Directory((call.arguments as Map)['path'] as String).createSync(recursive: true);
             return true;
           }
@@ -172,7 +172,7 @@ void main() {
   test('이어하기 거절이면 열고 있던 target 없이 닫힌다', () async {    DatabaseStorage.debugNativeBridge = true;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(DatabaseStorage.channel, (call) async {
-          // Answer as the native owner does: the F6 fence (resolve + open
+          // Answer as the native owner does: the fence (resolve + open
           // allowed, checked before any write since the OWNER integration)
           // passes, and only the resumed publication is refused.
           switch (call.method) {
@@ -182,7 +182,7 @@ void main() {
             case 'transferCommunityOpenAllowed':
               return true;
             case 'dbEnsureDatabaseParent':
-              // Native creates the app's databases directory (9cb3d2ee DB-parent entry).
+              // Native creates the app's databases directory.
               Directory((call.arguments as Map)['path'] as String).createSync(recursive: true);
               return true;
             case 'dbPublishNoReplace':

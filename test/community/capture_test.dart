@@ -1,4 +1,4 @@
-// capture 트랜잭션·event 결정·server_completed·삭제·reshare 테스트 (네트워크 없음).
+// Capture 트랜잭션·event 결정·server_completed·삭제·reshare 테스트 (네트워크 없음).
 import 'dart:convert';
 import 'dart:io';
 
@@ -263,7 +263,7 @@ void main() {
         equals('completed_observation'),
       );
     });
-    // D528: 앱 캡처 경로(backupAllStatuses)는 eligible 을 보지 않고 백업 이벤트를 만든다.
+    // 앱 캡처 경로(backupAllStatuses)는 eligible 을 보지 않고 백업 이벤트를 만든다.
     test('전 상태 백업 모드: 처음부터 부적격이어도 이벤트', () {
       expect(
         decideEvent(
@@ -488,7 +488,7 @@ void main() {
       expect(r3.eventId, isNull); // A는 이미 같은 내용을 냈다
     });
 
-    // 2026-12-07 D528·D542(이슈 156): 비완료도 서버 백업 대상이므로 상태 변경도
+    // 2026-12-07(이슈 156): 비완료도 서버 백업 대상이므로 상태 변경도
     // 새 백업 이벤트(completed_observation)를 만든다. eligible 은 로컬 메타(0)로 남는다.
     test('상태 변경: 적격→취하도 백업 이벤트를 발급한다', () async {
       await capture(
@@ -757,7 +757,7 @@ void main() {
         [r.eventId],
       );
       expect(row.first['s'], equals('saved'));
-      // D212: 시간과 같은 status만으로 원 개인 commit을 증명할 수 없다.
+      // 시간과 같은 status만으로 원 개인 commit을 증명할 수 없다.
       final old = isoUtcForTest(
         DateTime.now().toUtc().subtract(const Duration(minutes: 11)),
       );
@@ -1045,7 +1045,7 @@ void main() {
       expect(await reshareCandidates(store: store), equals(1));
     });
 
-    // 2026-12-07 D528·D542(이슈 156): server_completed 적중 여부와 무관하게 비완료도
+    // 2026-12-07(이슈 156): server_completed 적중 여부와 무관하게 비완료도
     // 백업 이벤트를 발급한다. 표·manifest 신선도 검사는 그대로 유지한다.
     test('server_completed hit: 첫 비적격도 백업 이벤트를 발급한다', () async {
       final prefix = sourceReportKeyPrefix('RX');

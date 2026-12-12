@@ -1,12 +1,12 @@
 // iOS 공식 오류 처리 재고: 수집과 의미 판정을 분리한다.
-// lib 전체 AST의 직접 공식 호출/처리 helper, 2단계 선언 도달,
+// Lib 전체 AST의 직접 공식 호출/처리 helper, 2단계 선언 도달,
 // 변수 수신 send/get/post/prepare/inventory/enqueue/receipt/closeAndWait/cancelAndWait
 // 상위집합에서 모든 catch(명시 타입 포함), finally, catchError, unawaited,
 // onError와 async Timer를 수집한다. formatter/rethrow 이름은 제외 근거가 아니다.
 // 모든 후보(보존·로컬·다른 owner 포함)를 클래스/선언/종류/순번/전체 try hash로
 // JSON 검토 목록에 고정한다. 별개 AST 노드는 같은 본문이어도 합치지 않는다.
 // 목록은 자동 갱신하지 않는다. 변경은 종류/최종 owner/실패 주입을 다시 검토해야 한다.
-// resolved 인스턴스 호출 대조는 tool/ios_ident/official_instance_inventory.dart도 사용한다.
+// Resolved 인스턴스 호출 대조는 tool/ios_ident/official_instance_inventory.dart도 사용한다.
 // 문법/이름 상위집합은 임의 dynamic/외부 패키지의 완전한 효과 그래프 증명이 아니다.
 // ignore_for_file: depend_on_referenced_packages
 import 'dart:convert';

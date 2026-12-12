@@ -242,7 +242,7 @@ void main() {
     );
   });
 
-  // Review fold209-r1-6a7ae1d6: a stop is not an item failure, and a stopped run is never continued.
+  // A stop is not an item failure, and a stopped run is never continued.
   test('고른 신고를 확인하는 중에 중지하면 실패가 아니라 중지로 끝나고 다시 시작하지 않는다', () async {
     await seed(_mine);
     final entered = Completer<void>(), release = Completer<void>();

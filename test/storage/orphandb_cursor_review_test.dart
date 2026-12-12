@@ -1,5 +1,4 @@
 // ignore_for_file: avoid_print, annotate_overrides, implementation_imports, depend_on_referenced_packages, curly_braces_in_flow_control_structures, unnecessary_underscores
-// Reviewer(sol) orphandb-c202d49b evidence, brought in as a regression test.
 // Adaptation: the fake source reports the unfinished cursor as native DatabaseBridge.detachedOwners now does
 // (cursor guards are tagged), so reclaim must cancel it before the helper close ACK. Assertions unchanged.
 import '../support/open_fd_probe.dart';

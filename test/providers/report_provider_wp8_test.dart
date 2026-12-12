@@ -1,8 +1,8 @@
-// WP8 Provider 회귀:
-// SQ-B11 로딩 표시는 겹친 조회가 모두 끝나야 꺼진다.
-// SQ-B10 감시 목록 변경은 요청 중 자료셋이 바뀌면 새 자료셋에 쓰지 않고, 같은 Set 을 제자리에서 바꾸지 않는다.
-// SQ-P07 값이 그대로인 조회 결과는 알리지 않는다.
-// SQ-P02 Standalone refreshAll 은 DB 에 쓰기가 없으면 dataRevision 을 올리지 않는다.
+// Provider 회귀
+// 로딩 표시는 겹친 조회가 모두 끝나야 꺼진다.
+// 감시 목록 변경은 요청 중 자료셋이 바뀌면 새 자료셋에 쓰지 않고, 같은 Set 을 제자리에서 바꾸지 않는다.
+// 값이 그대로인 조회 결과는 알리지 않는다.
+// Standalone refreshAll 은 DB 에 쓰기가 없으면 dataRevision 을 올리지 않는다.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';

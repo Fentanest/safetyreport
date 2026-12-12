@@ -1,4 +1,4 @@
-// D282-1: 카카오 연결 끊기·탈퇴 때 서버 계정을 지운다. 같은 카카오로 다시 로그인하면 서버 사용자 id 가
+// 카카오 연결 끊기·탈퇴 때 서버 계정을 지운다. 같은 카카오로 다시 로그인하면 서버 사용자 id 가
 // 새로 생긴다. 통합 시험: 계정 삭제 → 같은 카카오 재로그인 → 재동의 → 전체 다시 올림이 개인 자료를
 // 지우지 않고 끝나는지(M-a·M-b·M-c를 한 흐름에서). 철회를 누른 채 계정이 지워진 경우도 함께 본다.
 // 실제: CommunityAuthService(가짜 HTTP)·CommunityGate·CommunityStore·개인 DB(LocalDbService).
@@ -77,13 +77,13 @@ class _Auth {
   final requests = <http.Request>[];
   String userId = _deletedUser;
 
-  /// false: 그 사용자에게 카카오 identity 가 없다(끊는 순간과 겹친 로그인으로 옛 계정에 생긴 세션, 설계 3-3).
+  /// False: 그 사용자에게 카카오 identity 가 없다(끊는 순간과 겹친 로그인으로 옛 계정에 생긴 세션, 설계 3-3).
   bool kakaoIdentity = true;
 
-  /// true: 세션이 살아 있어 refresh 가 새 토큰을 준다.
+  /// True: 세션이 살아 있어 refresh 가 새 토큰을 준다.
   bool refreshOk = false;
 
-  /// refresh 거절 코드. 기본은 세션이 지워진 경우(실측). 정리 전 경합 세션의 refresh 는
+  /// Refresh 거절 코드. 기본은 세션이 지워진 경우(실측). 정리 전 경합 세션의 refresh 는
   /// 실측이 없어 `user_banned`(세션은 있고 사용자는 막힘)도 따로 본다.
   String refreshError = 'refresh_token_not_found';
   int get refreshCalls => requests
@@ -432,11 +432,11 @@ void main() {
 
   // ── 후속(설계 REVOKE-PURGE-ASYNC v2): 서버가 계정을 바로 지우지 않고 "지우는 중"으로 막아 둔다 ──
   group('account being deleted (server responses)', () {
-    // community-account 가짜: 막힌 토큰에 401 auth_required(옛 세션이 지워짐) 또는
+    // Community-account 가짜: 막힌 토큰에 401 auth_required(옛 세션이 지워짐) 또는
     // 403 kakao_required(카카오 identity 없는 경합 세션)를 준다. 나머지는 FakeAccountServer.
     final unauthenticated = <String>{};
     final noKakao = <String>{};
-    // 신호 함수(D290) 가짜. 기본은 아직 배포되지 않은 서버(404 = 답 없음)다.
+    // 신호 함수 가짜. 기본은 아직 배포되지 않은 서버(404 = 답 없음)다.
     final unlinkAsks = <http.Request>[];
     var unlinkAnswer = http.Response('not found', 404);
     setUp(() {
@@ -859,7 +859,7 @@ void main() {
     }
 
     // ── 후속 3 ──
-    // D290: 서버가 연결 끊기·탈퇴로 지워짐(지우는 중)을 확실히 알렸을 때만 공유를 끈다.
+    // 서버가 연결 끊기·탈퇴로 지워짐(지우는 중)을 확실히 알렸을 때만 공유를 끈다.
     // 신호 함수(가짜)가 "예"라고 답하면 게이트가 묻고 적용한다. 흐름별 시험은
     // kakao_unlink_signal_test.dart, 여기서는 그 뒤 새 설치처럼 다시 공유되는지를 본다.
     for (final pendingWithdrawal in [false, true]) {
@@ -976,7 +976,7 @@ void main() {
       );
     }
 
-    // D292-1: 설정 카드의 철회 진행 줄.
+    // 설정 카드의 철회 진행 줄.
     testWidgets(
       'settings card: pending withdrawal line depends on the Kakao login,'
       ' and the card goes away once a new login finishes it',

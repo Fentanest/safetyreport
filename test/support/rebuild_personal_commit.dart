@@ -132,7 +132,7 @@ Future<void> deletePersonalRebuildJobs() async {
   );
 }
 
-/// Sets fields on the only run header (the old `UPDATE rebuild_jobs SET ...`).
+/// Sets fields on the only run header (the old `UPDATE rebuild_jobs SET...`).
 Future<void> updateOnlyPersonalRebuildJob(Map<String, Object?> fields) async {
   final jobs = await personalRebuildJobRows();
   expect(jobs, hasLength(1));

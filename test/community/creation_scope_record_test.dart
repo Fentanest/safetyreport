@@ -90,7 +90,7 @@ void main() {
   });
 
   test('iOS는 typed 거절이다 (폴백 0, M10)', () async {
-    // M10(iOS 분기를 폴백으로 바꿈)이 죽는다: 호스트에서 Platform.isIOS를
+    // 호스트에서 Platform.isIOS를
     // 만들 수 없으므로 플랫폼 판정은 주입 값으로 시험한다.
     await expectLater(
       CreationScopeRoots.resolveWith(
@@ -170,7 +170,7 @@ void main() {
       isNull,
       reason: '형식 위반은 파손이다',
     );
-    // unknown 키가 있으면 거절한다(버전은 format으로만 올린다).
+    // Unknown 키가 있으면 거절한다(버전은 format으로만 올린다).
     final withExtra = (jsonDecode(raw) as Map<String, dynamic>)
       ..['unknownFuture'] = 1;
     expect(

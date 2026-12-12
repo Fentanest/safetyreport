@@ -1,5 +1,5 @@
-// SQ-U05: 하단 탭 뒤로 가기와 선택 모드 해제(SelectionBackScope)·동기화 중 종료 막기(SyncExitGuard)의 순서.
-// ① 보이는 탭의 선택 취소 ② 비0 탭 → 대시보드 ③ 대시보드에서 동기화 중이면 안내 ④ 종료.
+// 하단 탭 뒤로 가기와 선택 모드 해제(SelectionBackScope)·동기화 중 종료 막기(SyncExitGuard)의 순서.
+// 보이는 탭의 선택 취소 ② 비0 탭 → 대시보드 ③ 대시보드에서 동기화 중이면 안내 ④ 종료.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

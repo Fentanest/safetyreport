@@ -1,4 +1,4 @@
-// D274 I0-5 (B′) contract fixture, Dart side: for each case of
+// (B′) contract fixture, Dart side: for each case of
 // packages/app_file_storage/test/fixtures/community_rows_envelope_v1.json, the rows sqflite reads directly from the
 // same DB equal the fixture envelopes after Dart unwraps them (TransferEvidence.communityRowsOf). The Kotlin side
 // (CommunityRowsTest) asserts the native read produces the same envelopes. One interpreter: the authority rows are

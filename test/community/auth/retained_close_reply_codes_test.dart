@@ -1,4 +1,4 @@
-// Schema gate for permit-close replies: actualTxnEnd / abandonWrite /
+// Schema gate for permit-close replies: actualTxnEnd / abandonWrite
 // closeProtected only admit Closed. The real host never emits anything else
 // for these methods (it Closes or throws), so the forged replies below are
 // built by the test deliberately — that is the point. They go through the

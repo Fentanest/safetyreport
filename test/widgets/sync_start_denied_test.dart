@@ -240,7 +240,7 @@ void main() {
   testWidgets(
     'sharing-only denial lets personal sync finish and clears UI',
     (tester) async {
-      // 통합(D220·공유 선택): 공유 전용 거절(needs_foreground 등)은 개인 진입을
+      // 통합: 공유 전용 거절(needs_foreground 등)은 개인 진입을
       // 막지 않는다. 화면이 "실행 중"에 고착되지 않고 정상 완료로 풀리는지 본다.
       await tester.runAsync(
         () => store.setMeta('access_explicit_denial_v1', 'needs_foreground'),
@@ -306,7 +306,7 @@ void main() {
   testWidgets('ownership block lets personal sync finish and clears UI', (
     tester,
   ) async {
-    // 통합(D220): 소유권 보류는 공유 진입만 막고 개인 수동 동기화는 돈다.
+    // 통합: 소유권 보류는 공유 진입만 막고 개인 수동 동기화는 돈다.
     // 화면이 "실행 중"에 고착되지 않고 정상 완료로 풀리는지 본다.
     // 거절 안내 문구 자체는 아래 합성 결과 시험에서 단언한다.
     await tester.runAsync(() async {

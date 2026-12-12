@@ -1,4 +1,4 @@
-// optlink-4.9.1 F6 same-session gap: while the transferred-in shared family is not fully quarantined, NO path opens
+// optlink-4.9.1 same-session gap: while the transferred-in shared family is not fully quarantined, NO path opens
 // the community store — the screen path included (it enters through CommunityStore.open → openAppDatabase →
 // DatabaseStorage.open, the one entry every community open uses). Native bridge branch against a mocked channel.
 import 'dart:io';
@@ -66,7 +66,7 @@ void main() {
     'quarantine unfinished: no creation record is written before the fence refuses',
     () async {
       // OWNER's CreationScope.ensureForOpen writes the original creation record for a new file. The record
-      // family is F6 transfer evidence (OwnerTransferReader.creationRecordFamily), so it must not be created
+      // family is transfer evidence (OwnerTransferReader.creationRecordFamily), so it must not be created
       // while the quarantine is unfinished: the fence comes before any write of the community family.
       allowed = false;
       final path = '${root.path}/community.db';

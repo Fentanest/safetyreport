@@ -1,4 +1,4 @@
-// 공유 DB 연결과 백그라운드 작업 (저장 계층 재설계 R6, M-25).
+// 공유 DB 연결과 백그라운드 작업.
 import 'dart:async';
 import 'dart:io';
 
@@ -72,7 +72,7 @@ void main() {
         throwsBusy,
       );
       await expectLater(
-        // D178: 은퇴한 입력도 작업 중이면 같은 바쁨 거절이 먼저다.
+        // 은퇴한 입력도 작업 중이면 같은 바쁨 거절이 먼저다.
         LocalDbService.importFromServerDb(target),
         throwsBusy,
       );

@@ -1,4 +1,4 @@
-// D229: actual typed v2/native host and the production worker encoder. Legacy
+// Actual typed v2/native host and the production worker encoder. Legacy
 // product assertions are preserved/mapped in baseline/*.reference and the team
 // migration table. Session-latch/plugin engine E2E remains a device-only check.
 import 'dart:async';

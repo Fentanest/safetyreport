@@ -1,4 +1,4 @@
-// D221 RECOVERY-PLAN v2 §1.2-5 / Sol §5.1 (D1, Q-D1-1 (가)): the restricted continuation allocates the original
+// RECOVERY-PLAN v2 §1.2-5 / §5.1: the restricted continuation allocates the original
 // bootstrap and the preparation driver/unit for native's recovery consumer (ControlRecoveryGate.checkTicket
 // refuses any other owner). On the actual retained Kotlin host: with a given consumer every request of those
 // allocations carries exactly it; without one, every caller keeps its fresh per-allocation consumer.

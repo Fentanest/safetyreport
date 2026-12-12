@@ -55,7 +55,7 @@ void main() {
         expect(action, isA<DetectAndApplyDbFileAction>());
         expect(action?.encode(), 'file:/tmp/picked.db');
         expect(action?.path, '/tmp/picked.db');
-        // 읽기만으로는 지우지 않는다(SQ-B03 — 예전 readAndClear 는 적용 전에 지웠다).
+        // 읽기만으로는 지우지 않는다.
         expect(
           prefs.getString(AppPrefsKeys.pendingDbImport),
           'file:/tmp/picked.db',
@@ -75,7 +75,7 @@ void main() {
     });
   });
 
-  // SQ-B03: 적용에 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남겨 다시 시도할 수 있다.
+  // 적용에 성공하거나 사용자가 버릴 때만 지운다. 실패하면 남겨 다시 시도할 수 있다.
   group('PendingDbImportAction.applyPending', () {
     late int attempts;
     late int failUntil;

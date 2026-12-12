@@ -1,5 +1,5 @@
 import '../sharing_fixture.dart';
-// M4c: the W3 `/logs/join` keys are produced by the REAL client paths and then
+// The W3 `/logs/join` keys are produced by the REAL client paths and then
 // observed, not assembled by the test.
 //
 //  - real `CommunityUploader` → real `UploadWorkLog` (K begin/finish through the
@@ -12,7 +12,7 @@ import '../sharing_fixture.dart';
 //    the work_log batch rows).
 // Only the network peer, the Android native layer and the report database are
 // stand-ins. The observed rows are written to `build/m4c_join_<scenario>.json`
-// so the fixed server function (`ops.v3_diagnostics_join`, map-ops 4bcc1e5) can
+// so the fixed server function can
 // be run on exactly those rows (see the status report).
 import 'dart:convert';
 import 'dart:io';
@@ -278,8 +278,8 @@ Map<String, Object?> _input() {
   };
 }
 
-/// Server-side predicate of `ops.v3_diagnostics_join` (map-ops 4bcc1e5
-/// 20261028125200:56-108), evaluated on **observed** rows only.
+/// Server-side predicate of `ops.v3_diagnostics_join` (map-ops
+/// 56-108), evaluated on **observed** rows only.
 String joinState(Map<String, Object?> o) {
   final run = o['query_run_id'], attempt = o['query_attempt_id'];
   final wl = (o['client_logs'] as List).where((r) => r['run_id'] == run).toList();
@@ -643,7 +643,7 @@ void main() {
     expect(peer.ingest, isEmpty);
     final obs = await deliverAndObserve('session_fail');
     expect(joinState(obs), isNot('matched'));
-    // the K log row exists and is closed as a failure/deferral, not completed
+    // The K log row exists and is closed as a failure/deferral, not completed
     final finishes = natives.where((n) => n['op'] == 'finish').map((n) => n['code']).toList();
     expect(finishes, isNot(contains('completed')));
   });
@@ -663,12 +663,12 @@ void main() {
     o = clone();
     o['query_run_id'] = '00000000-0000-4000-8000-000000000001'; // preflight wire id
     expect(joinState(o), isNot('matched'));
-    // Differential (P3-A): only the request row's user differs — the fixed SQL
+    // Differential: only the request row's user differs — the fixed SQL
     // joins on (user_id, request_id) / (user_id, session_id), so this is not linked.
     o = clone();
     (o['requests'] as List).first['user_id'] = '99999999-9999-4999-8999-999999999999';
     expect(joinState(o), isNot('matched'));
-    // and only the session row's user differs
+    // And only the session row's user differs
     o = clone();
     (o['sessions'] as List).first['user_id'] = '99999999-9999-4999-8999-999999999999';
     expect(joinState(o), isNot('matched'));

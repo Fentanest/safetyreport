@@ -1,5 +1,5 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2 gate item 11 (Reviewer(sol) b24 재검수 296f72f4, Astra 7절 11): late work of an ended engine after a real
+// Late work of an ended engine after a real
 // exchange (new inode) and new WAL writes.
 //
 // Why it matters: SQLite deletes "<db>-wal" BY NAME when a connection that was the last one closes, so an old

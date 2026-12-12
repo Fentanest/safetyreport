@@ -1,4 +1,4 @@
-// D539 Part 2A recapture tests.
+// Part 2A recapture tests.
 //
 // Each case asserts concrete stored values. Removing the recapture, the
 // compact guards, the backoff/cap or the atomic `saved` state makes the
@@ -77,7 +77,7 @@ void main() {
 
   /// Captures a saved observation whose stored body carries a completed
   /// official status so a later offline reparse is still eligible.
-  /// [cNow] 20(취하)·30(이송) 등으로 바꾸면 비완료 백업 관측을 만든다(D528).
+  /// [cNow] 20(취하)·30(이송) 등으로 바꾸면 비완료 백업 관측을 만든다.
   Future<Map<String, Object?>> observeEligible(
     int index, {
     int cNow = 10,
@@ -417,7 +417,7 @@ void main() {
     expect(result.cannotSend, 0);
   });
 
-  // D528·D542(이슈 156): 비완료 신고의 보충 변경도 ineligible_current_status 로
+  // 비완료 신고의 보충 변경도 ineligible_current_status 로
   // 영구 보류하지 않고 새 revision 을 재캡처한다.
   test('비완료 신고의 보충 변경도 재캡처한다', () async {
     await f.seed(1);
@@ -462,7 +462,7 @@ void main() {
     expect(retry['recapture_attempts'], 1);
   });
 
-  // b47 실행 중 이미 영구 사유로 저장된 행은 분류가 recapturable 이어야 하고,
+  // 실행 중 이미 영구 사유로 저장된 행은 분류가 recapturable 이어야 하고,
   // next_retry_ms 가 미래여도(recapture_attempts 0) 다음 due 가 즉시 잡힌다.
   test('기존 ineligible_current_status 행은 재캡처 대상으로 풀린다', () async {
     await f.seed(1);
@@ -1333,7 +1333,7 @@ void main() {
     expect(await issueReshare(f.id(1), store: f.store, now: f.now), isNull);
   });
 
-  // D528·D542: 완료되지 않은 활성 행도 최신 행이면 재공유한다(결함 A: 구 완료 행을
+  // 완료되지 않은 활성 행도 최신 행이면 재공유한다(결함 A: 구 완료 행을
   // 되살리지 않고 최신 eligible 을 승계). 위의 unconfigured 행은 복사하지 않는다.
   test('reshare copies the ineligible active row below an unconfigured revision', () async {
     await f.seed(1);
@@ -1385,7 +1385,7 @@ void main() {
     expect(latestActive['capture_trigger'], supplementRecaptureTrigger);
   });
 
-  // b47 × 1C: 위에 unconfigured 행이 있어도, 신고가 비완료여도 재캡처는
+  // 위에 unconfigured 행이 있어도, 신고가 비완료여도 재캡처는
   // unconfigured 를 건너뛰고 활성 네임스페이스 행을 읽어 비완료 백업을 만든다.
   test('비완료 신고에서도 unconfigured 위 행을 건너뛰고 활성 행을 재캡처한다', () async {
     await f.seed(1);
@@ -1421,7 +1421,7 @@ void main() {
     expect(latestActive['eligible'], 0);
   });
 
-  // D528·D542: 비완료로 판명된 신고(미검증, 그리고 2.7.19 가 eligible_verified 로
+  // 비완료로 판명된 신고(미검증, 그리고 2.7.19 가 eligible_verified 로
   // 봉인한 행)도 백업 대상이다. resync 는 비완료 백업 이벤트(eligible=0,
   // completed_observation)를 발급하고 묶인 capture_retry 를 푼다. 영구 보류로 굳지 않는다.
   for (final sealed in [false, true]) {

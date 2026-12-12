@@ -1,4 +1,4 @@
-// D274 R2: the live-process offer/confirm service (design v4.5 §1.3·§2.1·§2.7) and the startup state mapping (§2.4).
+// The live-process offer/confirm service (design v4.5 §1.3·§2.1·§2.7) and the startup state mapping (§2.4).
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -174,7 +174,7 @@ void main() {
       );
       await s.evaluate();
       expect(probes, 1);
-      // The second check found the unlink: D290 handling first, no offer.
+      // The second check found the unlink: handling first, no offer.
       expect(s.state.value, isNull);
     },
   );
@@ -231,7 +231,7 @@ void main() {
       ),
       isA<CommunityRestartRequestUnreadable>(),
     );
-    // R2 수리 1회차: only the first failure keeps the "reopen" promise; from the second on (or when the count could
+    // 수리 1회차: only the first failure keeps the "reopen" promise; from the second on (or when the count could
     // not be recorded) the approved "확인하지 못해" text.
     const refused = SharingRestartStepFailure(
       SharingRestartStepFailure.claimRefused,

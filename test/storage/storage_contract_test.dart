@@ -1,4 +1,4 @@
-// 저장 계약(contracts/storage-contract.json) ↔ 모바일 스키마 일치 (저장 계층 재설계 R0, 서버 레포 docs/plans/storage-refactor-plan.md).
+// 저장 계약(contracts/storage-contract.json) ↔ 모바일 스키마 일치.
 // 서버 레포의 같은 파일과 바이트 동일해야 한다(서버 scripts/dev/db_roundtrip_check.py 가 sha256 비교).
 import 'dart:convert';
 import 'dart:io';

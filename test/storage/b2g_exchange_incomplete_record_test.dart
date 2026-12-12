@@ -1,4 +1,4 @@
-// B2 device step (S20, s20-b6/24-restore-interrupted-0.5s): an engine ended while the exchange journal's FIRST
+// Device step (S20, s20-b6/24-restore-interrupted-0.5s): an engine ended while the exchange journal's FIRST
 // record was being written (DatabaseFiles.writeJournal: "<journal>.tmp" written, flushed, then renamed). It left
 // an empty "<journal>.tmp", no journal and the untouched DB. The recovery read that empty record as an unknown
 // one and failed closed every time: the handed-over exchange stayed held and the app could not open its DB.

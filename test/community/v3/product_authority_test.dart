@@ -781,8 +781,8 @@ void main() {
         'sealed',
       );
       expect(await f.store.db.query('outbox'), original);
-      // D124: ONE bounded legacy scan. The second look (after the lane settled something) is skipped when
-      // nothing was settled and the scan is complete; ordinary lane owns no Q2 unit.
+      // ONE bounded legacy scan. The second look (after the lane settled something) is skipped when
+      // nothing was settled and the scan is complete; ordinary lane owns no unit.
       expect(units.entered, 1);
       client.close();
     },

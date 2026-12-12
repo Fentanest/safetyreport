@@ -1,4 +1,4 @@
-// D253 on the actual native host: a new install's first bind goes through the ACTUAL OWNER reader and file port
+// On the actual native host: a new install's first bind goes through the ACTUAL OWNER reader and file port
 // (FileCreationIdentityReader + FileCreationActivationPort) over a store created by CommunityStore.open (genesis
 // D = meta.db_incarnation, record PUBLISHED). Requires SR_CONTROL_V2_HOST (real Kotlin JSON-lines host).
 import 'dart:io';

@@ -1,4 +1,4 @@
-// b43 read-first decisions (D536).
+// Read-first decisions.
 //
 // The fold stalled because a run re-opened write transactions and reloaded
 // whole `batch:` bodies for quarantined events that can never change. These
@@ -725,7 +725,7 @@ void main() {
             reference: 'quarantined:$id',
           ).toJson(),
         );
-        // D536: the active copy stays.
+        // The active copy stays.
         expect(await state.read('batch:$id'), body);
       });
     }

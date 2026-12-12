@@ -1,4 +1,3 @@
-// Reconstructed from reviews/authfence-f1a38c18.md (review scratch was deleted).
 // Keep this file byte-for-byte fixed for forward/reverse verification.
 import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';

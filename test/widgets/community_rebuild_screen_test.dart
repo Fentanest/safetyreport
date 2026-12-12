@@ -353,7 +353,7 @@ void main() {
         expect(find.text(actionLabel), findsNothing);
         final login = code == 'user_token_required';
         if (login) {
-          // D219: 로그인 화면을 열지 않는다 — 지도 탭 안내만 보인다.
+          // 로그인 화면을 열지 않는다 — 지도 탭 안내만 보인다.
           expect(
             find.text(CommunityRebuildScreen.mapTabSharingNotice),
             findsOneWidget,
@@ -421,7 +421,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        // D219: 목록 실패는 지도 탭 안내만 보인다. 로그인 화면 진입 버튼은
+        // 목록 실패는 지도 탭 안내만 보인다. 로그인 화면 진입 버튼은
         // 없고, 옛 동의 화면을 여는 곳이 lib에 0임은 구조 시험이 고정한다.
         expect(
           find.text(CommunityRebuildScreen.mapTabSharingNotice),

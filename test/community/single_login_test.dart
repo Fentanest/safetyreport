@@ -192,7 +192,7 @@ void main() {
       await firstLogin(tester);
       await passGateAndPermissions(tester);
       await _settle(tester);
-      // D178: 복원 안내 창을 띄우지 않고 바로 Standalone 을 켠다.
+      // 복원 안내 창을 띄우지 않고 바로 Standalone 을 켠다.
       expect(find.text('신고 자료 복원'), findsNothing);
       expect(events, [
         'login:user:pw1',

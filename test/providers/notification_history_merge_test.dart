@@ -1,4 +1,4 @@
-// 알림 기록: 백그라운드 서비스(Kotlin WsService)는 수신함 키에만 넣고 앱이 합친다 (M-29/M-31, R6).
+// 알림 기록: 백그라운드 서비스(Kotlin WsService)는 수신함 키에만 넣고 앱이 합친다.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

@@ -662,7 +662,7 @@ void main() {
     expect(await queue(), [_mine.number]);
 
     // Finish the list sync normally. _running=false fires while runPersonal still owns;
-    // the later owner release must resume the picked report.
+    // The later owner release must resume the picked report.
     listRelease.complete();
     await sync;
     final autoIdle = StandaloneAutoSyncService.idle;
@@ -894,7 +894,7 @@ void main() {
   });
 
   test('수리를 빼면 이 갈래들이 다시 결과 없는 빨간 안내로 끝난다', () {
-    // This is the old summary shape for a start that never recorded an outcome. If the handover /
+    // This is the old summary shape for a start that never recorded an outcome. If the handover
     // reason recording above is removed, the same notReached outcome falls back to this message.
     final summary = SingleSyncSummary.of([
       _mine.number,

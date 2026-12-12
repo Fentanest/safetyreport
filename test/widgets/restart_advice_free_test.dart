@@ -34,7 +34,7 @@ const _restartAdvice = [
 /// 사용자가 "앱을 껐다 켜라"는 내용임을 알고 승인한 문장만 **문장 전체·그 파일**로 허용한다(파일·패턴 단위 허용 0).
 /// 한 글자라도 바뀌거나, 같은 문장이 다른 파일에 생기거나, 다른 재시작 안내가 생기면 실패한다.
 const _approvedRestartSentences = <({String path, String sentence, String decision})>[
-  // D273 첫 문구(자동 복구 안내). 재시작으로 때우는 안내가 아니다: 새 프로세스가 실제로 답을 바꾸는 두 경우에만
+  // 첫 문구(자동 복구 안내). 재시작으로 때우는 안내가 아니다: 새 프로세스가 실제로 답을 바꾸는 두 경우에만
   // 보인다 — lib/services/community_auth_service.dart `controlRecoveryNotice`의
   // `ControlRecoveryWaitKind.nativePhase`(native 계획이 이 실행이 답하지 않는 단계, 새 프로세스의 observe가 이어감:
   // lib/community/auth/recovery/control_recovery_source.dart run() 첫 분기·`_nativeOutcome`)와
@@ -45,9 +45,9 @@ const _approvedRestartSentences = <({String path, String sentence, String decisi
     sentence: '공유를 다시 준비하지 못했어요. 앱을 완전히 종료한 뒤 다시 열어 주세요. 휴대폰에 저장된 신고는 지우지 마세요.',
     decision: 'D273',
   ),
-  // D306 넷째 문구(공유 새로 시작 확인 뒤). 재시작이 설계상 필요한 단계다: 확인한 프로세스에서는 아무것도 옮기지 않고
+  // 넷째 문구(공유 새로 시작 확인 뒤). 재시작이 설계상 필요한 단계다: 확인한 프로세스에서는 아무것도 옮기지 않고
   // 다음 cold start의 main() 단계가 다시 판정·이동한다(설계 v4 §2.3·§2.7, case 51). 총괄이 이 점을 따로 설명했고
-  // 사용자가 그대로 승인했다(decisions.md D306).
+  // 사용자가 그대로 승인했다.
   (
     path: 'lib/widgets/sharing_restart_notice.dart',
     sentence:
@@ -210,7 +210,7 @@ void main() {
               lockRetryDelay: Duration.zero,
               prepare: () async {
                 calls++;
-                // locked waits and re-decides once by itself; other does not.
+                // Locked waits and re-decides once by itself; other does not.
                 if (calls <= (name == 'locked' ? 2 : 1)) throw first;
                 return null;
               },

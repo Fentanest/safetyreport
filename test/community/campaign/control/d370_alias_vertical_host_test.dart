@@ -964,7 +964,7 @@ void main() {
         await d422.seed(store);
         if ((maintenance && !after271) || roundTrip || preservedHeadless) {
           // The device already had both halves of its denial revision pair
-          // before its first D422 approval.
+          // before its first approval.
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString(accessRevisionKey, '10');
         }
@@ -3775,7 +3775,7 @@ void main() {
                 current: () async => true, uploadVerified: false,
               ), isTrue);
               expect(await hasReconfirmedAccess(store, approval.record), isFalse);
-              // 요구 변경: 사용자 결정 D614(U1, 설명 뒤 추천안). The judgement
+              // 요구 변경: 사용자 결정(U1, 설명 뒤 추천안). The judgement
               // only reads; unsent earlier-writer rows stay and do not block.
               expect(
                 (await readMaintenance())?.kind,

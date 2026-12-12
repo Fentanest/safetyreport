@@ -246,7 +246,7 @@ void main() {
         'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
       });
       expect(stored.reuploads.single.ref.sourceReportKey, 'd' * 64);
-      // older snapshot / older control revision cannot regress the state
+      // Older snapshot / older control revision cannot regress the state
       expect(
         await gate.acceptSnapshot(
           OwnershipSnapshot('2', allowedCtl('9'), [], []),
@@ -260,7 +260,7 @@ void main() {
         isFalse,
       );
       expect((await gate.readSnapshot())!.exclusions.length, 1);
-      // another owner's late snapshot is not applied to this owner/DB
+      // Another owner's late snapshot is not applied to this owner/DB
       await changeAuth('owner-x', 'login-x');
       expect(
         await gate.acceptSnapshot(

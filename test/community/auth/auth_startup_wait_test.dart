@@ -1,4 +1,4 @@
-// D66 P2-2/P3-1: real lifecycle/producer, local SQLite and mocked external I/O.
+// Real lifecycle/producer, local SQLite and mocked external I/O.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -381,8 +381,8 @@ void main() {
     );
   }
 
-  // D274 R2 (총괄 결정 Q3): the control-only recovery wait shows the approved D273 text on the actual path
-  // (auth state notice), and the restart offer is judged. These replace the F1 upload-panel widget tests: no code
+  // The control-only recovery wait shows the approved text on the actual path
+  // (auth state notice), and the restart offer is judged. These replace the upload-panel widget tests: no code
   // path returned those panel states (in-app recovery never reaches the control router).
   for (final (name, wait, text) in [
     (

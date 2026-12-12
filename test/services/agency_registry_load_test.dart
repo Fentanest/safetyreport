@@ -1,4 +1,4 @@
-// SQ-P12: 기관 registry 를 앱 시작 때 읽는 경로(asset → isolate 해석)가 원본 JSON 과 같은 스냅샷을 만드는지.
+// 기관 registry 를 앱 시작 때 읽는 경로(asset → isolate 해석)가 원본 JSON 과 같은 스냅샷을 만드는지.
 // 문자열을 UI isolate 에서 만든 뒤 넘기던 방식을 바이트 전달로 바꿔도 색인·링크·버전이 한 글자도 달라지지 않아야 한다.
 import 'dart:convert';
 import 'dart:io';

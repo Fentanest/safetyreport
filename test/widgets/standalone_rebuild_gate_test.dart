@@ -1,4 +1,4 @@
-// SQ-B13: Standalone 초기화 게이트는 "건너뛰기(onDone)"를 build 마다 예약하지 않고 한 번만, 살아 있을 때만 부른다.
+// Standalone 초기화 게이트는 "건너뛰기(onDone)"를 build 마다 예약하지 않고 한 번만, 살아 있을 때만 부른다.
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

@@ -1,4 +1,4 @@
-// D274 I0-6: wire values are exactly the closed lists of the design (v4.2 §5.2 I0-1·I0-3·I0-4).
+// Wire values are exactly the closed lists of the design.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/sharing_restart_state.dart';
 

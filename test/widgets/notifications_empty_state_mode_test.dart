@@ -1,4 +1,4 @@
-// SQ-U08: 알림 빈 상태 문구는 모드에 맞춘다(Client=크롤링, Standalone=동기화).
+// 알림 빈 상태 문구는 모드에 맞춘다(Client=크롤링, Standalone=동기화).
 // 하위 탭 이름 "동기화 현황"(2026-10-25 '크롤링 현황'에서 바꿈)은 제품 불변 항목이므로 두 모드 모두 그대로다.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';

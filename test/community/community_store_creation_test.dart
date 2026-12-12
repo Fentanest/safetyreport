@@ -1,4 +1,4 @@
-// creation receipt 계약 시험 (optlink-4 R1, OWNER).
+// Creation receipt 계약 시험.
 //
 // - 새 파일은 처음 만들 때 같은 단계 트랜잭션에서 receipt를 남긴다.
 // - 이미 있던 파일에는 사후 부착하지 않는다(legacy는 receipt 없음).
@@ -48,7 +48,7 @@ void main() {
   }) async {
     final path =
         '${dir.path}/${name ?? 'c-${DateTime.now().microsecondsSinceEpoch}.db'}';
-    // F8: open 경로의 record 확보는 Opus 몫 — 시험은 port를 직접 불러
+    // Open 경로의 record 확보는 시험 몫이 아니다 — 시험은 port를 직접 불러
     // 같은 순서를 재현한다(없으면 v2 민팅 없음).
     await CreationScope.ensureForOpen(path, scopeRoot: scopeRoot.path);
     final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
@@ -184,7 +184,7 @@ void main() {
   });
 
   // optlink-4.9 fail-first: SQL creation_receipt v2 (원 생성 write-ahead 짝).
-  // 계약 CREATION-SCOPE §3: descriptive 필드를 유지하고 creationOperationId·
+  // 계약 CREATION-SCOPE §3: descriptive 필드를 유지하고 creationOperationId
   // installationId·dbUuid·logicalStore·phase·revision을 더한다. UUID D와
   // receipt는 같은 genesis 트랜잭션에서 커밋한다.
   Map<String, Object?> v2Json({
@@ -207,7 +207,7 @@ void main() {
       };
 
   test('v2 receipt는 새 필드와 함께 읽힌다', () {
-    // fail-first: v2는 현행 모양이어야 한다. 오늘은 null로 버려진다.
+    // Fail-first: v2는 현행 모양이어야 한다. 오늘은 null로 버려진다.
     final receipt = CommunityCreationReceipt.parse(jsonEncode(v2Json()));
     expect(receipt, isNotNull, reason: 'v2는 현행 모양이다');
     expect(receipt!.creationOperationId, '00000000-0000-4000-8000-000000000001');
@@ -233,7 +233,7 @@ void main() {
   });
 
   test('심볼릭 링크 부모 아래에서 생성 전후 키가 같다', () async {
-    // P1-2: canonicalize는 존재하는 부모를 풀고 basename을 붙인다.
+    // canonicalize는 존재하는 부모를 풀고 basename을 붙인다.
     // 파일 유무와 무관하게 같은 키가 나온다.
     final real = await Directory('${dir.path}/real').create();
     final link = Link('${dir.path}/link');
@@ -251,7 +251,7 @@ void main() {
       CreationScopeRecord.keyFor(after),
       CreationScopeRecord.keyFor(before),
     );
-    // genesis-time read가 pre-open record를 찾아야 한다.
+    // Genesis-time read가 pre-open record를 찾아야 한다.
     final store = await CommunityStore.open(scopeRoot: scopeRoot.path, 
       path: target,
       factory: databaseFactoryFfi,
@@ -274,7 +274,7 @@ void main() {
   });
 
   test('새 파일 open은 record를 확보하고 v2를 민팅한다', () async {
-    // P2-2 fail-first: open이 ensureForOpen을 부르지 않으면 새 파일에 v2가
+    // open이 ensureForOpen을 부르지 않으면 새 파일에 v2가
     // 없다. 오늘은 null로 실패한다.
     final path =
         '${dir.path}/autogens-${DateTime.now().microsecondsSinceEpoch}.db';
@@ -976,7 +976,7 @@ void main() {
 
   group('게시 이어감과 잔재 (P2-2)', () {
     test('영수증 커밋 뒤 advance 전 절단도 다음 open이 이어간다', () async {
-      // record PREPARED + 검증 v2 영수증, advance 미실행 상태.
+      // Record PREPARED + 검증 v2 영수증, advance 미실행 상태.
       final path =
           '${dir.path}/cut-advance-${DateTime.now().microsecondsSinceEpoch}.db';
       await Directory(path).parent.create(recursive: true);
@@ -1023,7 +1023,7 @@ void main() {
     });
 
     test('경계 임시 파일 잔재가 있어도 다음 open이 덮어쓰고 게시한다', () async {
-      // 경계(PrivateFiles)는 .file-storage-part에 쓰고 rename한다.
+      // 경계(PrivateFiles)는.file-storage-part에 쓰고 rename한다.
       // 절단 잔재가 있어도 다음 open이 덮어쓰고 게시까지 이어간다.
       final path =
           '${dir.path}/cut-tmp-${DateTime.now().microsecondsSinceEpoch}.db';
@@ -1192,7 +1192,7 @@ void main() {
   });
 
   test('open은 부모 디렉터리를 먼저 만들고 진행한다', () async {
-    // P2-1: 없는 부모를 open이 직접 만든다(실패는 typed).
+    // 없는 부모를 open이 직접 만든다(실패는 typed).
     final path =
         '${dir.path}/mkdir-${DateTime.now().microsecondsSinceEpoch}/deep/c.db';
     expect(await File(path).exists(), isFalse);
@@ -1274,7 +1274,7 @@ void main() {
   });
 
   test('새 파일의 genesis는 receipt v2를 같은 트랜잭션의 D와 함께 남긴다', () async {
-    // F8: open 경로의 record 확보는 Opus 몫 — 시험은 port를 직접 불러
+    // Open 경로의 record 확보는 시험 몫이 아니다 — 시험은 port를 직접 불러
     // 같은 순서를 재현한다(없으면 v2 민팅 없음).
     final path =
         '${dir.path}/v2-${DateTime.now().microsecondsSinceEpoch}.db';

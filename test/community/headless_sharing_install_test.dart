@@ -1,5 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-// worker isolate 진입용 공유 service 설치 단일 접점.
+// Worker isolate 진입용 공유 service 설치 단일 접점.
 // 순서: mayQuery(로컬만) → 될 때만 headless gate 서버 판정 → 실제 service 설치.
 // 미연동은 첫 단계에서 끝나 206 요청 0. 판정 실패·서버 장애는 비활성이 아니라
 // failed로 구분한다. 개인 작업은 이것과 무관하다.
@@ -116,7 +116,7 @@ void main() {
   });
 
   test('installed service reports unknown, not denied, on server failure', () async {
-    // D225: 모름과 비활성은 다르다. 서버 장애 뒤에도 check()는 unknown이다.
+    // 모름과 비활성은 다르다. 서버 장애 뒤에도 check()는 unknown이다.
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(AppPrefsKeys.sharingSelected, true);
     var calls = 0;

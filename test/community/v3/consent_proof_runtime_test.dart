@@ -1,4 +1,4 @@
-// M1b/D25: 정식 consent proof 진입점 — project number 누락 시 설정 오류 차단(P1-A).
+// 정식 consent proof 진입점 — project number 누락 시 설정 오류 차단.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/community/v3/app_runtime.dart';

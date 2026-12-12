@@ -1,6 +1,6 @@
-// The F6 port implementation the legacy adoption gateway reads (D265). The outcome is the one main's
+// The port implementation the legacy adoption gateway reads. The outcome is the one main's
 // TransferIntakeRunner produced before any shared consumer; a runner failure (e.g. the community fence could
-// not be released) is refused before the adapter is asked anything (Sonnet P3-1).
+// not be released) is refused before the adapter is asked anything.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
 import 'package:safetyreport/community/campaign/control/legacy_adoption.dart';

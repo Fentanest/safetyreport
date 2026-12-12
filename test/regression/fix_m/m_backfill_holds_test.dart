@@ -1,4 +1,4 @@
-// FIX-M 회귀 시험: 1회 전송의 신고별 일시적 오류 상한(D1), 보류 횟수 유지(D2), 보류+확인 대기 깨움 간격(R1-3).
+// 회귀 시험: 1회 전송의 신고별 일시적 오류 상한, 보류 횟수 유지, 보류+확인 대기 깨움 간격.
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';

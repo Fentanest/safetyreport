@@ -373,7 +373,7 @@ void main() {
       (500, const {}, jsonEncode({'protocol': 1, 'request_id': 'r', 'results': [
         {'event_id': id, 'status': 'accepted', 'durable': true, 'receipt_id': receipt}
       ]})),
-      // 오류 응답 본문의 httpStatus 필드가 실제 상태를 덮지 않는다(예전 모바일 결함 R2)
+      // 오류 응답 본문의 httpStatus 필드가 실제 상태를 덮지 않는다
       (503, const {}, jsonEncode({'httpStatus': 200, 'protocol': 1, 'request_id': 'r', 'results': [
         {'event_id': id, 'status': 'accepted', 'durable': true, 'receipt_id': receipt}
       ]})),

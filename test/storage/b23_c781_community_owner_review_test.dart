@@ -1,7 +1,6 @@
-// Reviewer(sol) b23-0dcb5821 "재검수 c781de7c" test, brought in as a regression test (.team/reviews/b23-c781de7c-evidence/community_owner_review_test.dart).
 // ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, unused_import, duplicate_import, unnecessary_import
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-3 fix round 1 (Reviewer(sol) b23-0dcb5821): a refused exchange-record recovery keeps the handed-over
+// a refused exchange-record recovery keeps the handed-over
 // scope and is retried under it; a helper whose creator is gone retires once it holds nothing, and its
 // name goes with it. Real FFI helpers, real files; native leases modelled by [_Scope].
 import '../support/darwin_host_storage.dart';
@@ -390,8 +389,8 @@ void main() {
 
 Future<void> _communityOwner(List<Object> a) async {
   final ready = a[0] as SendPort, path = a[1] as String, comm = a[2] as String;
-  // Adaptation (B2-4): this engine's helper uses the product (Android) default, self-cleanup on creator
-  // exit (P10); host tests otherwise keep the P9 helper. Assertions unchanged.
+  // This engine's helper uses the product (Android) default, self-cleanup on creator
+  // exit; host tests otherwise keep the helper. Assertions unchanged.
   srSelfCleanupOnCreatorExit = true;
   configureDarwinHostForTest();
   sqfliteFfiInit();

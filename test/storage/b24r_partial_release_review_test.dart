@@ -1,6 +1,5 @@
-// Reviewer(sol) b24-62b8e296 P2 evidence test, brought in unchanged (source: .team/reviews/b24-62b8e296-evidence/partial_release_review_test.dart).
 // ignore_for_file: avoid_print
-// B2-3 fix round 2 (Reviewer(sol) c781de7c P2): a held exchange whose recovery succeeded but whose release
+// a held exchange whose recovery succeeded but whose release
 // failed keeps its state; the next reclaim runs the scope again with the same tokens and reports success only
 // after both leases are released. Native bridge branch against a mocked channel (DatabaseStorage.debugNativeBridge).
 import 'dart:io';

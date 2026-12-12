@@ -1,4 +1,4 @@
-// SQ-U20: 아이콘만 있는 버튼은 스크린리더가 읽을 이름(tooltip)이 있어야 한다.
+// 아이콘만 있는 버튼은 스크린리더가 읽을 이름(tooltip)이 있어야 한다.
 // lib/ 의 모든 `IconButton(`·`IconButton.filled(` 등 생성 호출을 훑어, 같은 괄호 깊이에 `tooltip:` 이 없으면 실패한다.
 import 'dart:io';
 

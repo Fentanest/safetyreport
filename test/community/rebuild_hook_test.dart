@@ -1,4 +1,4 @@
-// rebuild 분류·staging 병합·rotate 훅·빌드 스크립트 테스트 (네트워크 없음).
+// Rebuild 분류·staging 병합·rotate 훅·빌드 스크립트 테스트 (네트워크 없음).
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -112,7 +112,7 @@ void main() {
             scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R0', trigger: 'realtime',
             store: store,);
-        // rebuild run: R1 신규 + R0 무변경 포인터 carry.
+        // Rebuild run: R1 신규 + R0 무변경 포인터 carry.
         await capture(adapter('수용'),
             scope: await UploadScope.read(projectNamespace: 'ns1', store: store),
             sourceReportId: 'R1', trigger: 'rebuild', rebuildRunId: 'run1',
@@ -164,7 +164,7 @@ void main() {
         // 백업 파일: exportBackup 으로 만든 진짜 백업 (형식 보장).
         final backupPath = '${dir.path}/backup.db';
         await LocalDbService.exportBackup(backupPath);
-        // community dataset id 기록.
+        // Community dataset id 기록.
         final before = await CommunityStore.open(scopeRoot: '${dir.path}/scope');
         final beforeId = await before.localDatasetId();
         await CommunityStore.closeForTest(before.path);

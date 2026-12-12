@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:safetyreport/community/gate/status_read_cache.dart';
 import 'package:safetyreport/community/v3/client.dart';
 // CloudAvailability 쿨다운 지터(±20%) + 연속 실패 점증(300·2^(n-1), 상한 1800초, 성공 시 n=0) 회귀.
-// cloud-retry-brief 공용 원칙 ①(PC 와 같은 식). isolate 간 공유는 같은 community.db(store)를 쓰는
+// Cloud-retry-brief 공용 원칙 ①(PC 와 같은 식). isolate 간 공유는 같은 community.db(store)를 쓰는
 // 서로 다른 CloudAvailability 인스턴스로 흉내 낸다(실제로는 포그라운드/WorkManager 가 각자 isolate).
 import 'dart:io';
 

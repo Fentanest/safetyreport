@@ -1,9 +1,8 @@
-// Reviewer(sol) b24-62b8e296 P2 evidence test, brought in (source: .team/reviews/b24-62b8e296-evidence/prune_barrier_review_test.dart).
 // ignore_for_file: avoid_print
-// Adapted (Opus, b24-62b8e296 fix): the six-round test's scope also answers native's referencedHosts
+// The six-round test's scope also answers native's referencedHosts
 // (_NativeModelScope) — the evidence GC no longer trusts the detached list; everything else unchanged.
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-4 (Astra astra-orphandb.md "P10 판단", contracts 1-7): once the isolate that created a SQLite helper has
+// once the isolate that created a SQLite helper has
 // exited, the helper closes everything it holds (every family, community and temporary DBs, transactions
 // rolled back, cursors finalized), settles its raw workers, hands its evidence to the exit observer and
 // ends. Native leases are still returned only through the reclaim (claim + evidence). Real helpers, real
@@ -68,7 +67,7 @@ class _Scope implements ReceiptLeaseSource {
 }
 
 /// The native ledger's own answer (DatabaseBridge.referencedHosts): every host its rows name, no engine
-/// waiting at a file-queue barrier, no claim running (Reviewer(sol) b24-62b8e296 P2: the evidence GC asks
+/// waiting at a file-queue barrier, no claim running (the evidence GC asks
 /// native, never the detached list).
 class _NativeModelScope extends _Scope implements HostReferenceSource {
   _NativeModelScope(super.rows);
@@ -387,7 +386,7 @@ void main() {
   test(
     'an abnormal helper exit without handed-over evidence never returns a raw worker guard',
     () async {
-      // A helper without self-cleanup (P9 helper), killed: its exit is observed, nothing was prepared.
+      // A helper without self-cleanup, killed: its exit is observed, nothing was prepared.
       final ready = ReceivePort(), exited = ReceivePort();
       await Isolate.spawn(_plainRootWithWorker, [
         ready.sendPort,
@@ -544,7 +543,7 @@ void main() {
   });
 }
 
-/// A root whose helper has no self-cleanup (P9 helper): registers and starts a slow raw worker, then ends.
+/// A root whose helper has no self-cleanup: registers and starts a slow raw worker, then ends.
 Future<void> _plainRootWithWorker(List<Object> a) async {
   final ready = a[0] as SendPort, dir = a[1] as String;
   srSelfCleanupOnCreatorExit = false;

@@ -261,7 +261,7 @@ void main() {
     expect(find.byKey(const Key('sharingRecoveryConfirm')), findsNothing);    await tester.pumpWidget(Container());
   });
 
-  // 막힌 이유마다 카드가 실제로 할 일을 보인다(검수 제안 승인, 결과를 하나로 합치지 않는다).
+  // 막힌 이유마다 카드가 실제로 할 일을 보인다.
   Future<void> confirmCard(WidgetTester tester) async {
     await tester.pumpWidget(cardWithEvidence());
     await _settleCard(tester);

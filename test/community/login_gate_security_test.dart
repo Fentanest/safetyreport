@@ -50,7 +50,7 @@ void main() {
           'display_name': 'fixture',
           'state': 'active',
           'kakao_id': '12345',
-          // 살아 있는 세션으로 둔다(D216 묵은 세션 정리에서 제외).
+          // 살아 있는 세션으로 둔다.
           'connected_at': DateTime.now().toUtc().toIso8601String(),
         }),
       };

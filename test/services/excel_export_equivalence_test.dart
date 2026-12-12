@@ -1,4 +1,4 @@
-// SQ-P03: 엑셀 내보내기를 페이지 읽기 + 작업자 isolate 로 옮긴 뒤에도 통합 문서 내용이 예전과 같은지 본다.
+// 엑셀 내보내기를 페이지 읽기 + 작업자 isolate 로 옮긴 뒤에도 통합 문서 내용이 예전과 같은지 본다.
 // "예전 경로"는 f27c7899 의 file_browser_screen._exportExcel/_fillSheet 를 그대로 옮긴 것이다.
 import 'dart:io';
 

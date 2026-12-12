@@ -153,7 +153,7 @@ void main() {
   test(
     'a closed old item without control characters links its original receipt',
     () async {
-      // D541: the old-release check must no longer depend on control characters
+      // The old-release check must no longer depend on control characters
       // in the stored supplement. A plain answer links exactly like an escaped one.
       final old = await sendLikeOldRelease(text: 'plain old answer');
       final original = await journal(old.journalId);

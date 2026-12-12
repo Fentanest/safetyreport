@@ -234,7 +234,7 @@ void main() {
           expect(calls, ids.take(attempted).toList());
           expect(result.failed, isTrue);
           expect(result.cancelled, isFalse);
-          // D311(2026-11-17): a normal sync that received the whole list keeps the time even
+          // a normal sync that received the whole list keeps the time even
           // when some details failed (they are refetched next sync). A login stop and a rebuild
           // run keep the old rule — the time stays as it was.
           final keepsOldTime = rebuild || stopAt != null;
@@ -324,7 +324,7 @@ void main() {
       final namespace = datasetKeyForOfficialId(account);
       final old = await store.localDatasetId();
       // Rotation is a sharing operation. These retained baseline cases model
-      // a known same-grant phone; unselected phones do not rotate (D185/D212).
+      // a known same-grant phone; unselected phones do not rotate.
       const owner = '33333333-3333-4333-8333-333333333333';
       const grant = '66666666-6666-4666-8666-666666666666';
       const connection = '55555555-5555-4555-8555-555555555555';

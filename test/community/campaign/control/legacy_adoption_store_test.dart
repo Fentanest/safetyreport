@@ -1,4 +1,4 @@
-// D228/D244/D246 OWNER adoption recorder (F) fail-first.
+// OWNER adoption recorder fail-first.
 // 첫 record 슬롯 + SQL v2 입양 영수증 + 같은 트랜잭션 db_incarnation=D.
 // bind는 부르지 않는다(통합 ActivationFirstBind가 이어간다).
 import 'dart:convert';
@@ -121,7 +121,7 @@ const _d228Canonical =
 const _d228Digest =
     '317679e36183fd6a808832783e90aba124c0bb202d1f1efbb91bbfb32fae85af';
 
-/// D246 + 완료된 격리 manifest 2개(다른 incarnation)의 골든.
+/// 완료된 격리 manifest 2개(다른 incarnation)의 골든.
 const _d246CompleteDigest =
     '928d7728711dbda8e02a625f369ac08462948ffe87c6afddc623eaf2ef05ea6d';
 
@@ -204,7 +204,7 @@ void main() {
   Future<String> canonicalOf(String path) =>
       CreationScopeRecord.canonicalize(path);
 
-  // D270: the installation ID is the approval creationScopeId; the recorder never writes a failed read as null.
+  // The installation ID is the approval creationScopeId; the recorder never writes a failed read as null.
   const install = '99999999-9999-4999-8999-999999999999';
   FileLegacyAdoptionRecorder recorder() => FileLegacyAdoptionRecorder(
     scopeRoot: scopeRoot.path,
@@ -299,7 +299,7 @@ void main() {
     expect(record['dbUuid'], d);
   });
 
-  // D270: 입양 경계의 설치 ID가 Present가 아니면(할당 실패·판독 실패·native 없음) 입양하지 않는다.
+  // 입양 경계의 설치 ID가 Present가 아니면(할당 실패·판독 실패·native 없음) 입양하지 않는다.
   for (final (name, read) in [
     ('absent', const InstallationIdentityRead.absent()),
     ('unreadable', const InstallationIdentityRead.unreadable()),
@@ -584,10 +584,10 @@ void main() {
         );
       }
     }
-    // incarnation 원값.
+    // Incarnation 원값.
     add('owner.incarnation=kept', _inputs(incarnation: _kept));
     add('owner.incarnation=other', _inputs(incarnation: _otherA));
-    // native 4키.
+    // Native 4키.
     for (final k in const [
       'nativeValidControlRow',
       'creatorReceipt',
@@ -607,7 +607,7 @@ void main() {
     }
     // legacyRow.
     add('legacyRow', _inputs(row: NativeLegacyRow.v275NeverBound));
-    // F6 판정·격리 manifest.
+    // 판정·격리 manifest.
     for (final j in [
       LegacyTransferJudgment.transferred,
       LegacyTransferJudgment.unresolved,
@@ -838,7 +838,7 @@ void main() {
 
   test('재개 때 다른 원 판독값(같은 route)이면 거절, 같은 값이면 이어감 (R2)',
       () async {
-    // D246 입양이 record PREPARED 직후(영수증 전) 끊겼다. 다시 판독했더니
+    // 입양이 record PREPARED 직후(영수증 전) 끊겼다. 다시 판독했더니
     // 격리 manifest가 달라졌다 — route·readSet·kept D는 같아도 관측이 다르다.
     final path = await freshDb(incarnation: _kept);
     final canonical = await canonicalOf(path);
@@ -876,7 +876,7 @@ void main() {
 
   test('원 판독값이 그 판정을 만들지 않으면 기록 0 (R2)', () async {
     final path = await freshDb();
-    // D228 판정에 D244 원 판독값(legacyRow)을 붙여 넘김.
+    // 판정에 원 판독값(legacyRow)을 붙여 넘김.
     await refused(
       () => adopt(
         path,
@@ -906,7 +906,7 @@ void main() {
       ),
       'creation_binding_mismatch',
     );
-    // D246 판정에 다른 incarnation의 원 판독값.
+    // 판정에 다른 incarnation의 원 판독값.
     await refused(
       () => adopt(
         path,
@@ -950,10 +950,10 @@ void main() {
     expect(receiptBefore['creationOperationId'], op);
     expect((await communityMeta(path))['db_incarnation'], d);
 
-    // 다시 판독하면 incarnation이 present다. E5(D268)부터 지문 관측 없는
-    // incarnation도 판정상 D246(D 유지)으로 수락되므로, 새 입양·새 ID 0은
+    // 다시 판독하면 incarnation이 present다. E5부터 지문 관측 없는
+    // incarnation도 판정상 수락으로 수락되므로, 새 입양·새 ID 0은
     // recorder가 지킨다: 슬롯을 차지한 record의 origin(legacy_empty_exception)이
-    // 재판정 route(D246)와 달라 creation_operation_changed로 거절하고 아무것도
+    // 재판정 route와 달라 creation_operation_changed로 거절하고 아무것도
     // 바꾸지 않는다.
     final reread = _inputs(incarnation: d);
     final rejudged = _judgeOf(reread);
@@ -1056,7 +1056,7 @@ void main() {
   });
 
   test('D246 다른 D면 거절, D228 incarnation 선행이면 거절', () async {
-    // D246: DB incarnation이 kept와 다르면 creation_db_mismatch.
+    // DB incarnation이 kept와 다르면 creation_db_mismatch.
     var path = await freshDb(incarnation: '55555555-5555-4555-8555-555555555555');
     await refused(
       () => adopt(
@@ -1065,7 +1065,7 @@ void main() {
       ),
       'creation_db_mismatch',
     );
-    // D228: intake 뒤 민팅된 incarnation이 있으면 순서 위반 → 거절.
+    // Intake 뒤 민팅된 incarnation이 있으면 순서 위반 → 거절.
     path = await freshDb(incarnation: _kept);
     await refused(
       () => adopt(path, _inputs()),

@@ -1,4 +1,4 @@
-// 계정 변경이 낡은 공유 잔재를 plain local로 덮지 않는지 검증한다 (D213 재작성 뒤).
+// 계정 변경이 낡은 공유 잔재를 plain local로 덮지 않는지 검증한다.
 //
 // - legacy 세션 + stable auth row: 판정이 inconsistent로 닫아 로컬 변경을
 //   거절한다(무시하고 덮지 않는다).

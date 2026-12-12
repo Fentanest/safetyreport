@@ -171,7 +171,7 @@ void main() {
     });
 
     test('DB 자리는 있지만 열 수 없으면 Unreadable이다 (뭉갬 0)', () async {
-      // dangling symlink: `exists()`는 false(링크 추적 실패)를 "없음"으로
+      // Dangling symlink: `exists()`는 false(링크 추적 실패)를 "없음"으로
       // 뭉개어 Malformed(absent)로 오분류한다. 목록화는 자리가 있음을 보고
       // 열기 실패로 Unreadable을 돌려준다.
       final path = await freshTarget('receipt-dangling');

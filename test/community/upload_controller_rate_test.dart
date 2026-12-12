@@ -8,7 +8,7 @@ import 'package:safetyreport/community/auth/auth_commit_fence.dart'
 import 'package:safetyreport/community/capture/community_capture.dart'
     show CaptureStoreUnavailable;
 import 'package:safetyreport/community/manifest_result.dart';
-// D124 (U2 S20): the upload controller must not re-run at once when the next-due time computed from state is
+// The upload controller must not re-run at once when the next-due time computed from state is
 // already past after a run that could not act on it (observed ~143 runs/min on the device).
 // ignore_for_file: depend_on_referenced_packages
 import 'package:fake_async/fake_async.dart';

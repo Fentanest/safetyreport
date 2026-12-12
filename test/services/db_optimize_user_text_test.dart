@@ -1,4 +1,4 @@
-// DbOptimize 사용자 노출 글의 D123 점검: 화면·상태·영속 로그에 영문 클래스 이름이
+// DbOptimize 사용자 노출 글의 점검: 화면·상태·영속 로그에 영문 클래스 이름이
 // 없고 쉬운 말이 나오는지, 원 오류 종류는 runtime_diagnostics 닫힌 분류로 남는지.
 import 'dart:convert';
 import 'dart:io';
@@ -91,7 +91,7 @@ Report _reportFor(String id) => Report(
   attachedPhotos: '',
 );
 
-/// 화면 글에 영문 클래스 이름이 있으면 안 된다(릴리스 난독화 대상·D123).
+/// 화면 글에 영문 클래스 이름이 있으면 안 된다.
 /// 신고 ID(R-1·SPP-… 등)는 허용하고, 예외 클래스명만 잡는다.
 bool _hasCodeName(String line) =>
     RegExp(r'[A-Za-z_][A-Za-z0-9_]*Exception\b|[A-Za-z_][A-Za-z0-9_]*Error\b').hasMatch(line);
@@ -268,7 +268,7 @@ void main() {
       thrown = e;
     }
     expect(thrown, isNotNull);
-    // :844 — 안정된 닫힌 token만 남기고 난독화되는 종류 접미사를 뺀다.
+    // 844 — 안정된 닫힌 token만 남기고 난독화되는 종류 접미사를 뺀다.
     // (recordTransient가 이 note를 로그 시트에 싣는다 — 잔여 영문 token은 status에 별도 기록)
     expect(thrown!.note, 'local_reparse_record_failed');
     final line = _logs().last;
@@ -405,7 +405,7 @@ void main() {
   });
 
   test('lease 경합의 화면 줄은 쉬운 말로, 종류는 진단에만 남는다', () async {
-    // lease 경합은 저장 대기로 기록된 뒤 :834에서 일시 실패로 전환된다(서버와 같음).
+    // Lease 경합은 저장 대기로 기록된 뒤:834에서 일시 실패로 전환된다(서버와 같음).
     // 화면에는 저장 대기 + 저장 실패 두 줄이 남고, lease token 자체는 나오지 않는다.
     const id = '92000002';
     await seedReport(id);
@@ -624,7 +624,7 @@ void main() {
           ('공유 확인은 다음에 다시 해요', 'personal_saved_sharing_mark_pending'), // :857
       // 도달 불가 경로의 방어 매핑(화면에 나오지 않음):
       'lease_busy': ('다른 작업이 처리 중이에요', 'lease_busy'), // :817→:834 전환
-      // fetch note (_fetchFailureNote):
+      // Fetch note (_fetchFailureNote):
       'fetch_failed': ('다시 받아오지 못했어요', 'fetch_failed'),
       'fetch_failed_retryable':
           ('다시 받아오지 못했어요', 'fetch_failed_retryable'),

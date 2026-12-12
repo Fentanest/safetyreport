@@ -107,7 +107,7 @@ void main() {
   test(
     'D220 hold blocks shared start but personal runs; local viewing works',
     () async {
-      // D220(D83 대체): 보류 중에도 개인 동기화는 돈다. 공유 run만 거절한다.
+      // 보류 중에도 개인 동기화는 돈다. 공유 run만 거절한다.
       await control('B', true);
       expect(
         await SyncOperationAdmission.runPersonal(
@@ -137,7 +137,7 @@ void main() {
       );
       final personal = await LocalDbService.db;
       final before = await personal.rawQuery('SELECT * FROM reports');
-      // D220: 개인 수집이 돌면 community.db 장부(lease·상태)에 쓰기가 생긴다.
+      // 개인 수집이 돌면 community.db 장부(lease·상태)에 쓰기가 생긴다.
       // 공유 자료(cursor·queue) 보존은 아래에서 따로 단언한다.
       // 엔진(start·drain)은 개인 수집을 그대로 돈다. 보류는 공유 진입만 막는다.
       final result = await SyncEngine.start(sharing: personalOnlyInTest);
@@ -156,7 +156,7 @@ void main() {
         await personal.rawQuery('SELECT * FROM reports'),
         before,
       ); // same query used by local viewing
-      // D220: 개인 수집이 돌면 last_sync는 앞으로 간다. 주인 표식은 그대로다.
+      // 개인 수집이 돌면 last_sync는 앞으로 간다. 주인 표식은 그대로다.
       expect(await LocalDbService.getMeta('kakao_member_id'), '910001');
       expect(
         await LocalDbService.getMeta('last_sync'),
@@ -227,7 +227,7 @@ void main() {
   test(
     'D220 in-flight personal run is not stopped by a hold and completes',
     () async {
-      // D220(D83 대체): 진행 중이던 개인 수집은 소유 보류로 중단되지 않는다.
+      // 진행 중이던 개인 수집은 소유 보류로 중단되지 않는다.
       // 보류가 걸려도 목록 응답이 오면 끝까지 돈다(공유 run은 안전한 지점에서 멈춘다).
       await control('B', false);
       final entered = Completer<void>(), release = Completer<void>();

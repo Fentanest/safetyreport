@@ -1,13 +1,13 @@
-// 검수 3회차 P2: 앱 시작 때 공용 저장소(community.db)를 열지 못해도 앱 안에서 회복한다.
+// 앱 시작 때 공용 저장소(community.db)를 열지 못해도 앱 안에서 회복한다.
 // 시작과 회복은 같은 조립 함수(CommunityAssembly)를 쓴다. 실제 저장소(ffi)·실제 게이트로 본다.
 // - 시작 실패 → 회복: 게이트에 저장소가 붙고, 공유 판정이 설치되고, 공유 작업 시작이 1회.
 // - 계속 실패: 회복하지 못했다는 typed 결과, 원래 오류 종류 진단, 아무것도 설치하지 않음.
 // - 동시에 두 번: 진행 중 회복을 함께 기다려 열기·조립·작업 시작이 1회.
 // - 다른 저장소가 붙은 게이트: 덮어 조립하지 않고 typed 결과로 드러낸다.
-// - 중간 단계가 던지면(검수 4회차 P2): 예외가 호출자에게 가고, 다음 회복이 남은 단계를 이어
+// - 중간 단계가 던지면: 예외가 호출자에게 가고, 다음 회복이 남은 단계를 이어
 //   끝낸다(같은 저장소가 붙은 게이트는 모순이 아니다).
 // - 붙인 뒤 확인은 진행 중 확인(저장소 없이 시작)에 합류하지 않는 새 확인이고, 업로드 일시정지
-//   기록과 서버 대기 알림도 회복이 다시 잇는다(검수 4회차 P3).
+// 기록과 서버 대기 알림도 회복이 다시 잇는다.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -950,7 +950,7 @@ void main() {
     expect(works, 1);
   });
 
-  // OWNER's typed creation-scope failures and the F6 fence are not one generic
+  // OWNER's typed creation-scope failures and the fence are not one generic
   // open failure: each keeps its own diagnostic code, and the start-up failure
   // mark carries that same code (not a fixed string).
   group('typed open failures keep their own code', () {

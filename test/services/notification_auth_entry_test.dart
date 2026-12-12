@@ -29,7 +29,7 @@ void main() {
   late FenceFixture f;
   late AuthProductHostFixture control;
   // Transport-level record of actual requests: method names plus the business
-  // method of every staged request (enterProtected, closeProtected, ...).
+  // method of every staged request (enterProtected, closeProtected,...).
   final calls = <String>[];
   var httpCalls = 0;
   setUp(() async {
@@ -137,7 +137,7 @@ void main() {
         await runNotificationBackground();
         expect(AuthCommitFenceBindings.productBootstrap, isNotNull);
         // The retired campaign activation policy is no longer registered by
-        // any entry (D185; retired_ap21_registration_test asserts the entry
+        // any entry (; retired_ap21_registration_test asserts the entry
         // registers only the retained product).
         expect(AuthCommitFenceBindings.sessionTransitions, isNull);
         expect(

@@ -1,4 +1,4 @@
-// FIX-CONSENT-CONFIRM B: 앱 업데이트·강제 종료로 죽은 프로세스가 status 요청 중에 잡은 45초 확인 잠금이 남아 있어도,
+// B: 앱 업데이트·강제 종료로 죽은 프로세스가 status 요청 중에 잡은 45초 확인 잠금이 남아 있어도,
 // 소유자가 **확실히 죽었으면** 새 프로세스의 첫 status가 기다리지 않고 서버로 간다. 살아 있거나 판정 못 하면 지금처럼 막는다.
 import 'dart:io';
 
@@ -71,7 +71,7 @@ void main() {
       expect(me(p: LeasePlatform.other, start: 'x').judge('p1:200:x:u'), LeaseOwnerLiveness.unknown);
     });
     test('판정은 벽시계를 쓰지 않는다(시계가 뒤로 가도 같은 답)', () {
-      // judge 는 시계 값을 받지 않는다. 같은 입력은 어느 시각에도 같은 답이다.
+      // Judge 는 시계 값을 받지 않는다. 같은 입력은 어느 시각에도 같은 답이다.
       final l = me(procs: {200: statLine(200, '5000')});
       expect(l.judge('p1:200:5000:u'), l.judge('p1:200:5000:u'));
       expect(l.judge('p1:300:5000:u'), LeaseOwnerLiveness.dead);
@@ -84,7 +84,7 @@ void main() {
       await child.exitCode;
       expect(real.judge('p1:${child.pid}:123:u'), LeaseOwnerLiveness.dead);
       expect(real.judge(real.mint()), LeaseOwnerLiveness.alive);
-      // pid 1(init)은 보이면 시작 표식을 비교한다 — 틀린 표식이면 dead, 못 읽으면 unknown, 절대 alive 가 아니다.
+      // Pid 1(init)은 보이면 시작 표식을 비교한다 — 틀린 표식이면 dead, 못 읽으면 unknown, 절대 alive 가 아니다.
       expect(real.judge('p1:1:1:u'), isNot(LeaseOwnerLiveness.alive));
     });
   });

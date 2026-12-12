@@ -1,4 +1,4 @@
-// S20 device defect (DEVICE-S20-PREVIEW-E2E): transferFenceCommunity was sent with no arguments and the plugin cast
+// Device defect: transferFenceCommunity was sent with no arguments and the plugin cast
 // null to Map, so the community store never opened. The argument contract now lives in ONE Dart table
 // (TransferChannel) mirrored by Kotlin TransferQuarantine.argumentKeys; this keeps the two equal and checks that the
 // runner sends exactly those keys (the real Kotlin dispatch is exercised by PluginTransferDispatchTest).
@@ -101,7 +101,7 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({});
       await TransferIntakeRunner(
         android: true,
-        // D274: no confirmed restart (an absent no-backup root on this host).
+        // no confirmed restart (an absent no-backup root on this host).
         restartRequests: SharingRestartRequestStore(
           noBackupRoot:
               '${Directory.systemTemp.path}/no_restart_contract_absent',

@@ -1,6 +1,6 @@
 // recoverControl observe on the actual Android-channel host (real CampaignControl plugin): the CREATION-SCOPE §5
 // adoption judgment reads the 4 native intake keys only from this original native observation, never from a
-// caller bool. Kotlin legacy-adoption lane (b47a0763): the original audit is pinned at the first open and every
+// caller bool. Kotlin legacy-adoption lane: the original audit is pinned at the first open and every
 // later observe returns it, even on a published instance; a brand-new install (no control family at all) is not
 // put into recovery. Gateway order is status → observe.
 import 'package:flutter_test/flutter_test.dart';

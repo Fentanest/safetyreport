@@ -1,5 +1,5 @@
-// optlink-4.9.1 F6 T2/T3 startup step: call order against the native quarantine, raw key record, shared-only
-// key reset (personal untouched, D245), resume by phase, and failures surfaced (never folded).
+// Startup step: call order against the native quarantine, raw key record, shared-only
+// key reset, resume by phase, and failures surfaced (never folded).
 import 'dart:convert';
 import 'dart:io' show Directory, File;
 
@@ -18,7 +18,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 const _channel = MethodChannel('com.fentanest.app_file_storage/files');
 
-/// D274: no confirmed restart on this host (an empty no-backup root, not an unreadable one).
+/// No confirmed restart on this host (an empty no-backup root, not an unreadable one).
 SharingRestartRequestStore _noRestart() => SharingRestartRequestStore(
   noBackupRoot: (Directory.systemTemp.createTempSync(
     'no_restart',
@@ -68,7 +68,7 @@ Map<String, Object?> _evidence({
   },
 };
 
-/// Review F6 P3-B: a secure storage whose read-back of a quarantine copy returns another value than was written.
+/// A secure storage whose read-back of a quarantine copy returns another value than was written.
 class _MisreadingSecure extends FlutterSecureStorage {
   const _MisreadingSecure();
   @override
@@ -404,7 +404,7 @@ void main() {
         'community_session_v1',
         'community_consent_history_v1:acct',
       });
-      // Review F6 P3-3: no secret value in the on-disk record; the values stay Keystore-protected.
+      // No secret value in the on-disk record; the values stay Keystore-protected.
       final recordText = utf8.decode(args[3]['keys'] as Uint8List);
       expect(recordText, isNot(contains('"s"')));
       expect(recordText, isNot(contains('"h"')));
@@ -600,7 +600,7 @@ void main() {
       expect(personal, greaterThan(firstFrame));
       expect(shared, greaterThan(personal));
       expect(body.indexOf('unawaited(gate.refreshPersonal())'), inInclusiveRange(personal, shared));
-      // D204: main no longer reserves the sharing status check for every phone; it follows the sharing judgment.
+      // Main no longer reserves the sharing status check for every phone; it follows the sharing judgment.
       expect(body, isNot(contains('NativeWorkScheduler.ensureStatusCheck()')));
       expect(body.substring(0, shared), isNot(contains('CommunityStore.open()')));
       final assembly = File('lib/community/community_assembly.dart').readAsStringSync();
@@ -673,7 +673,7 @@ void main() {
         'transferReleaseCommunityFence',
       ]);
       expect(args[2], isEmpty, reason: 'no-argument call is still a map');
-      // The outcome feeds the adapter directly (no re-read): D246 sees absent.
+      // The outcome feeds the adapter directly (no re-read): the ledger sees absent.
       final transfer = legacyTransferEvidenceFromF6(
         decision: out.decision,
         evidence: out.evidence,

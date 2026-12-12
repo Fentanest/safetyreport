@@ -201,7 +201,7 @@ void main() {
       final ui = describeLoginFailure(error);
       expect(ui, isNot(contains('AuthFenceWait')));
       expect(ui, isNot(contains('Auth')));
-      // D312(2026-11-17 사용자 결정): 이 문구를 글자 그대로 쓴다.
+      // 이 문구를 글자 그대로 쓴다.
       expect(
         ui,
         "로그인은 됐지만 계정 정보를 저장하지 못했어요. 다시 눌러도 계속되면 설정의 '버그 제보하기'로 알려 주세요. ($code)",

@@ -1,5 +1,5 @@
 import 'package:safetyreport/community/manifest_result.dart';
-// Astra 재검수2 #4 회귀 — 백그라운드 다시 불러오기 진행 중 표시 필터('취하 데이터 숨기기'·'중복 신고 대표건만
+// 2 #4 회귀 — 백그라운드 다시 불러오기 진행 중 표시 필터('취하 데이터 숨기기'·'중복 신고 대표건만
 // 반영')를 바꿔도 scopeGeneration(`main.dart` standaloneRebuild)·scope(standaloneRebuildScope) 가
 // 계정이 바뀐 것으로 오판해 중단하지 않아야 한다. 실제 계정·모드 교체(ReportProvider.accountConfigEpoch)는
 // 여전히 중단해야 한다. 이미 이 버그로 멈춘(비정상 종료) run 이 같은 계정·자료셋에서 자동 재개 대상인지도 본다.
@@ -57,7 +57,7 @@ void main() {
   late CommunityStore store;
   late ReportProvider provider;
 
-  // D217: every rebuild start runs the real local personal check
+  // Every rebuild start runs the real local personal check
   // (main.dart _standalonePersonalCheck → checkPersonalAccess): configured
   // official account, its stored official session and a recorded personal DB
   // owner. Prepare that actual state instead of injecting a verdict.
@@ -200,7 +200,7 @@ void main() {
     test(
       '이 버그로 $stuckState 상태로 멈춘 run 은 같은 계정·자료셋이면 다음 실행에서 자동 재개된다',
       () async {
-        // 고치기 전 코드가 남겼을 법한 job: 생성 불일치로 실패/중단됐지만 정체성(local_dataset_id·
+        // 고치기 전 코드가 남겼을 법한 job: 생성 불일치로 실패/중단됐지만 정체성(local_dataset_id
         // source_account_namespace)은 그대로다.
         await seedPersonalRebuildJob(
           runId: 'stuck-run',

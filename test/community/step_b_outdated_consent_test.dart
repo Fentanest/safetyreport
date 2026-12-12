@@ -1,7 +1,7 @@
 // Step B(consent_outdated) 회귀 시험.
 //
 // 결함 A: 서버가 동의문 갱신(outdated)을 알려 준 기존 기여자의 세션·선택 표시를
-//   D216 미동의 정리가 잘못 지워 「확인하고 있어요」에 영구 교착되던 문제.
+// 미동의 정리가 잘못 지워 「확인하고 있어요」에 영구 교착되던 문제.
 // 결함 B: 이미 결함 A를 맞은 폰(세션은 없지만 문맥 행에 기여자 지문과 outdated
 //   동의 이력이 남음)이 공유 동의 증거를 잃어 서버 확인을 영영 못 하던 문제.
 import 'dart:io';
@@ -28,7 +28,7 @@ const _fingerprint = 'fp-32hex';
 const _member = '12345';
 
 /// 실제 앱처럼 로그아웃(세션 없음)이면 `verifiedGateSession`이 null이다.
-/// base 스텁은 disconnected인데도 기록을 돌려줘, 실제로는 일어나지 않는
+/// Base 스텁은 disconnected인데도 기록을 돌려줘, 실제로는 일어나지 않는
 /// 로그아웃 무효화(문맥 비활성화) 경로를 시험 중에 만들 수 있다.
 class _DisconnectNullAuth extends StubAuthService {
   @override

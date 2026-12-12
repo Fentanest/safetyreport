@@ -1,5 +1,5 @@
-// D274 R2: the restart step inside TransferIntakeRunner (design v4.5 §2.3·§2.4, F-1). Native/OWNER calls go through
-// a fake port (I0-2/I0-4 names) until O2·R1 land; the transfer channel is the existing mock.
+// The restart step inside TransferIntakeRunner (design v4.5 §2.3·§2.4, F-1). Native/OWNER calls go through
+// a fake port until land; the transfer channel is the existing mock.
 import 'dart:io';
 
 import 'package:flutter/services.dart';
@@ -178,7 +178,7 @@ void main() {
       final r = await record();
       expect(r.state, SharingRestartRequestState.applied);
       expect(r.quarantineId, _restartId);
-      // Shared keys reset, personal kept (T-c, D245).
+      // Shared keys reset, personal kept.
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getString('community_processing_identity_v1'), isNull);
       expect(prefs.getString('report_sort'), 'date');
@@ -286,7 +286,7 @@ void main() {
       );
       expect(calls, ['transferFenceCommunity', 'claim']);
       expect((await record()).state, SharingRestartRequestState.requested);
-      // R2 수리 1회차: the record counts the starts that did not finish.
+      // 수리 1회차: the record counts the starts that did not finish.
       expect((out.restart as RestartStepFailed).failedStarts, 1);
       expect((await record()).failedStarts, 1);
       calls.clear();

@@ -1,4 +1,4 @@
-// Gate review fixes (mobile-review 1, 4, 5, 7, 8, 16 + low items): a revoked account can log in
+// A revoked account can log in
 // again and reach the consent screen, Client mode is not locked by an unreachable PC, upgrade
 // seeding of the 72-hour grace, and the background withdrawal retry back-off.
 import 'dart:convert';
@@ -167,7 +167,7 @@ void main() {
     test(
       'a new device (no G1 evidence) with a revoked account sees the consent screen at once',
       () async {
-        // 새 기기에서 막 로그인한 세션은 정리하지 않는다(D216: 이번 실행의 새 로그인 보호).
+        // 새 기기에서 막 로그인한 세션은 정리하지 않는다.
         auth.connectedAt = DateTime.now().toUtc().toIso8601String();
         final gate = makeGate(
           FakeAccountServer(status: () => status(consent: 'revoked')),

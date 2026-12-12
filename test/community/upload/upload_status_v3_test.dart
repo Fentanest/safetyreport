@@ -1,6 +1,6 @@
 import '../sharing_fixture.dart';
-// uploadStatus의 staging 분기를 DB fixture로 실제 호출한다(P3-2).
-// legacy pending 10 + v3 waiting 10 + legacy 시각·사유·인증을 깔고,
+// uploadStatus의 staging 분기를 DB fixture로 실제 호출한다.
+// Legacy pending 10 + v3 waiting 10 + legacy 시각·사유·인증을 깔고,
 // v3 JSON(새 형식·옛 형식·문맥 불일치)별로 패널 수치를 확인한다.
 import 'dart:async';
 import 'dart:convert';

@@ -1,4 +1,4 @@
-// CREATION-SCOPE §4 preparation: the gateway's first bind through Opus-dart's `activateThenFirstBind`, with the OWNER
+// CREATION-SCOPE §4 preparation: the gateway's first bind through the Dart side's `activateThenFirstBind`, with the OWNER
 // identity reader REQUIRED. The port/guard fakes implement the CONTROL declarations (OWNER's creation_activation_port.dart
 // declares the same names/signatures for those); `_Reader` stands in for `CreationIdentityReader`, a NEW interface OWNER
 // has not implemented yet. They are transition recorders, not the actual OWNER files/fsync.

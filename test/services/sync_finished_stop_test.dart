@@ -1,4 +1,4 @@
-// 이슈 173 (D596·D597): 동기화의 「끝난 신고까지 모두 확인」 옵션과 기본 멈춤 기준.
+// 이슈 173: 동기화의 「끝난 신고까지 모두 확인」 옵션과 기본 멈춤 기준.
 //
 // 기본(체크 안 함)은 목록 최신순으로 읽다가,
 //  1) 한 페이지가 모두 「폰에 있고 폰에 저장된 상태와 같은 끝난 신고」이고
@@ -592,7 +592,7 @@ void main() {
       final retryId = serverItems[90]['C_NO'] as String;
       await SyncEngine.queueRatingRecapture(retryId);
 
-      // 재캡처 의도 제거는 공유 판정이 정해졌을 때 일어난다(D235).
+      // 재캡처 의도 제거는 공유 판정이 정해졌을 때 일어난다.
       final result = await sync(sharing: backgroundCaptureJudge(store: store));
 
       expect(result.failed, isFalse, reason: result.errorMessage);

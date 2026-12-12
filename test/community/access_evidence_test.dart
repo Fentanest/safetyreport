@@ -703,7 +703,7 @@ void main() {
     },
   );
 
-  // D282-1: Kakao unlink deletes the server account. The same Kakao member
+  // Kakao unlink deletes the server account. The same Kakao member
   // signing in again gets a NEW account id; the old (inactive) context still
   // carries the deleted account's fingerprint. Synthetic values only.
   group('same Kakao member back with a new server account', () {

@@ -1,7 +1,7 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
-// SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
-// /proc/self/fd.
+// PlateGroupSql's raw sqlite3 worker is managed by the engine's
+// SQLite helper. Real helpers and worker isolates; files via
+// proc/self/fd.
 import '../support/darwin_host_storage.dart';
 import '../support/open_fd_probe.dart';
 import 'dart:async';
@@ -156,7 +156,7 @@ Future<void> _deadEngine(List<Object> a) async {
   Isolate.exit();
 }
 
-/// Fault injection (B2-2 fix round 2): rows come back with `closed: false` while the raw connection is still
+/// Fault injection: rows come back with `closed: false` while the raw connection is still
 /// open; the worker closes it 1500 ms later and only then exits.
 Map<String, Object?> _rowsWithoutCloseEntry(Object? a) {
   final path = (a as List)[0] as String;
@@ -353,8 +353,8 @@ void main() {
   test(
     '14: an explicit stop of a running raw lookup waits for its own close (never killed mid-SQL), then its exit; no file open',
     () async {
-      // B2-2 fix round 1: an immediate kill can land between an FFI open/prepare and its native finalizer
-      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3/
+      // an immediate kill can land between an FFI open/prepare and its native finalizer
+      // attach and leave the file open after the exit (.team/evidence/opus-dbunavail/b22r3
       // immediate-kill-leak.log). The stop now takes effect after the worker's synchronous work.
       final d = await _engine(path, 'w-stop', start: true, holdMs: 3000);
       final sw = Stopwatch()..start();

@@ -1,9 +1,8 @@
 // ignore_for_file: implementation_imports, depend_on_referenced_packages
-// Reviewer(sol) b22-4040ed2d + "재검수 4032dd72" tests, brought in as a regression test (.team/reviews/b22-4032dd72-evidence/live_failed_close_review_test.dart; superset of b22_4040_review_test).
 // ignore_for_file: avoid_print, annotate_overrides, unnecessary_underscores, curly_braces_in_flow_control_structures, duplicate_import, unnecessary_import
-// B2-2 (Astra astra-orphandb.md 구현 방식 결정 3): PlateGroupSql's raw sqlite3 worker is managed by the engine's
-// SQLite helper (pinned sqflite_common_ffi, SR patch P7). Real helpers and worker isolates; files via
-// /proc/self/fd.
+// PlateGroupSql's raw sqlite3 worker is managed by the engine's
+// SQLite helper. Real helpers and worker isolates; files via
+// proc/self/fd.
 import '../support/darwin_host_storage.dart';
 import '../support/open_fd_probe.dart';
 import 'dart:async';
@@ -174,7 +173,7 @@ SqfliteIsolate _helper(String owner) =>
 /// Until the owner's raw workers are no longer running. A helper ends only after its running workers closed
 /// themselves or exited (`srRawQuiesceAll`), so a helper that is gone means the same. Not a time budget: the
 /// old 100 polls x 100 ms crashed on `lookupHelper(owner)!` when the helper ended between two polls under load
-/// (same cause and fix as b22_raw_worker_test 146ad0dc). A worker that never ends fails by the test timeout.
+/// A worker that never ends fails by the test timeout.
 Future<void> _untilIdle(String owner) async {
   while (true) {
     final port = OrphanDbRecovery.lookupHelper(owner);
@@ -564,7 +563,7 @@ void main() {
   );
 
   test(
-    // Adaptation (B2-2 fix round 1): a stop no longer kills mid-SQL (immediate kill leaked an open file,
+    // Adaptation: a stop no longer kills mid-SQL (immediate kill leaked an open file,
     // .team/evidence/opus-dbunavail/b22r3/immediate-kill-leak.log); it ends after the worker's own close.
     '14: an explicit stop of a running raw lookup waits for its own close, then its exit; no file open',
     () async {
