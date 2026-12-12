@@ -3546,17 +3546,22 @@ class LocalDbService {
   static Future<void> clearAll() async {
     final d = await db;
     _invalidateProjectRowsCache();
-    await d.delete('report_raw');
-    await d.delete('report_detail_raw');
-    try {
-      await d.delete('geocode_cache');
-    } catch (_) {}
-    try {
-      await d.delete(DuplicateProjectionService.memberTable);
-      await d.delete(DuplicateProjectionService.groupTable);
-    } catch (_) {}
-    await d.delete('reports');
-    await d.delete('sync_meta');
+    await d.transaction((txn) async {
+      for (final table in [
+        'report_raw',
+        'report_detail_raw',
+        'report_override',
+        'duplicate_decision',
+        'geocode_cache',
+        DuplicateProjectionService.memberTable,
+        DuplicateProjectionService.groupTable,
+        'reports',
+        'sync_meta',
+      ]) {
+        await txn.delete(table);
+      }
+    });
+    _invalidateProjectRowsCache();
   }
 
   /// 모든 사용자가 볼 수 있는 합성 예시 신고 100건. 별도 DB만 비우고 다시 채운다.
