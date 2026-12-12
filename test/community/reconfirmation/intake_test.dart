@@ -19,6 +19,7 @@ import 'package:safetyreport/community/gate/community_account_client.dart';
 import 'package:safetyreport/services/file_storage.dart';
 import 'package:safetyreport/community/reconfirmation/reconfirmation_record.dart';
 import 'package:safetyreport/community/sharing/first_share_confirmation.dart';
+import 'package:safetyreport/community/sharing/sharing_status.dart';
 import 'package:safetyreport/community/upload/share_upload_service.dart';
 import 'package:safetyreport/community/v3/normal_observation.dart';
 import 'package:safetyreport/services/app_prefs_keys.dart';
@@ -1179,6 +1180,111 @@ CREATE TABLE source_journal (
       await db.close();
     }
   });
+
+  test(
+    'origin writer must equal the reconfirmation connection: prior writer is pending, live writer passes',
+    () async {
+      const liveConnection = '9a9a1ca6-6d1f-4a55-9d36-0f5d4f0f8b31';
+      const liveEpoch = 337;
+      const oldConnection = 'f3955c45-1f9e-4a4b-8f1c-3f0b8c6a1d22';
+      const oldEpoch = 330;
+      const incarnation = '5b0e7f3a-4c2d-4e1f-8a9b-000000000abc';
+      final liveContext = {
+        ..._context(),
+        'connection_id': liveConnection,
+        'writer_epoch': liveEpoch,
+      };
+      await meta(
+        reconfirmationFenceKey,
+        jsonEncode({
+          ..._fence(),
+          'remote_scopes': [
+            {
+              'owner': _owner,
+              'namespace': _project,
+              'context': liveContext,
+              'history': [_history],
+            },
+          ],
+        }),
+      );
+      await meta(
+        _receiptKey,
+        jsonEncode({
+          ..._receipt(),
+          'effects': [
+            {
+              'effect': 'deactivated',
+              'before': liveContext,
+              'after': {
+                ...liveContext,
+                'state': 'inactive',
+                'inactive_reason': 'official_account_change',
+              },
+              'before_dataset': _local,
+              'after_dataset': _local,
+            },
+          ],
+        }),
+      );
+      await meta('db_incarnation', incarnation);
+      await db.update('context', {
+        ...liveContext,
+        'state': 'inactive',
+        'inactive_reason': 'gate:kakao_required',
+      });
+      await db.update('source_journal', {
+        'connection_id': liveConnection,
+        'writer_epoch': liveEpoch,
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        ...secure,
+        'community_connection_v1': jsonEncode({
+          'v': 1,
+          'connection_id': liveConnection,
+          'connection_secret': 'fixture-secret',
+          'dataset_key': _dataset,
+          'project_namespace': _project,
+          'writer_epoch': liveEpoch,
+        }),
+      });
+      Map<String, Object?> origin(String connection, int epoch) => {
+        'grant_id': _grant,
+        'owner_id': _owner,
+        'dataset_key': _dataset,
+        'local_dataset_id': _local,
+        'db_incarnation': incarnation,
+        'revocation_revision': 0,
+        'recorded_at': _time,
+        'contributor_fingerprint': _fp,
+        'connection_id': connection,
+        'writer_epoch': epoch,
+      };
+
+      await meta(
+        localCaptureOriginMetaKey,
+        jsonEncode(origin(oldConnection, oldEpoch)),
+      );
+      await expectLater(
+        read(),
+        throwsA(
+          isA<ReconfirmationLocalRejected>().having(
+            (error) => error.reason,
+            'reason',
+            ReconfirmationLocalFailure.pending,
+          ),
+        ),
+      );
+
+      await meta(
+        localCaptureOriginMetaKey,
+        jsonEncode(origin(liveConnection, liveEpoch)),
+      );
+      final local = await read();
+      expect(local.sql.binding.connection, liveConnection);
+      expect(local.sql.binding.epoch, liveEpoch);
+    },
+  );
 }
 
 void assertParse(Map raw) => ReconfirmationRecord.parse(jsonEncode(raw));

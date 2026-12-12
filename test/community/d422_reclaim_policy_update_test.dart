@@ -11,6 +11,7 @@ import 'package:http/testing.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:safetyreport/community/attestation/session_contract.dart';
 import 'package:safetyreport/community/auth/auth_commit_fence.dart';
+import 'package:safetyreport/community/auth/same_account_resolution.dart';
 import 'package:safetyreport/community/auth/shared_scope_assessment.dart';
 import 'package:safetyreport/community/campaign/control/control_v2_codec.dart';
 import 'package:safetyreport/community/campaign/control/creation_activation.dart';
@@ -20,6 +21,7 @@ import 'package:safetyreport/community/campaign/control/ownership.dart';
 import 'package:safetyreport/community/upload/sendable_queue.dart'
     show legacyUploadLiveStates;
 import 'package:safetyreport/community/capture/community_capture.dart';
+import 'package:safetyreport/community/capture/local_capture_draft.dart';
 import 'package:safetyreport/community/community_store.dart';
 import 'package:safetyreport/community/consent_history.dart';
 import 'package:safetyreport/community/creation_scope_record.dart';
@@ -85,9 +87,9 @@ const _session = 'be24186f-12bf-4fe3-b8bb-be42d145cd8a';
 const _at = '2026-11-27T11:43:00.000Z';
 const _oldPolicy = '2026-10-21.1';
 const _newPolicy = '2026-12-08.1';
-final _oldPolicyHash = 'a' * 64;
-final _newPolicyHash = 'b' * 64;
-final _pinHash = 'c' * 64;
+const _oldPolicyHash = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+const _newPolicyHash = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+const _pinHash = 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
 final _dataset = datasetKeyForOfficialId(_user);
 final _fp = normalContributor(_owner);
 final _namespace = projectNamespace(_origin);
@@ -820,6 +822,428 @@ final class _D422PolicyFixture {
     InstallationIdentityPort.genesisReadForTest = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(reconfirmationChannel, null);
+    LocalDbService.communityScopeRootForTest = null;
+    try {
+      await LocalDbService.closeDb();
+    } catch (_) {}
+    try {
+      await CommunityStore.closeForTest(sharedPath);
+    } catch (_) {}
+    try {
+      await dir.delete(recursive: true);
+    } catch (_) {}
+  }
+}
+
+const _ordinaryOriginAt = '2026-12-08T12:41:44.000Z';
+const _foldLiveConnection = '9a9a1ca6-6d1f-4a55-9d36-0f5d4f0f8b31';
+const _foldOldConnection = 'f3955c45-1f9e-4a4b-8f1c-3f0b8c6a1d22';
+const _s20LiveConnection = '295515ba-3c4e-4f0b-9f8e-6f6c2f7a1b11';
+const _s20OldConnection = 'd0d50ea7-6b8f-4c2d-b3a1-2f4e5d6c7b22';
+
+/// Normal phone (no D422 [ReconfirmationRecord]). The live context, stored
+/// connection and capture origin are independent so a test can leave the origin
+/// one writer behind a successful live status.
+final class _OrdinaryWriterFixture {
+  _OrdinaryWriterFixture() {
+    dbUuid =
+        '5b0e7f3a-4c2d-4e1f-8a9b-${(++_seq).toString().padLeft(12, '0')}';
+  }
+  static int _seq = 0;
+  late final String dbUuid;
+  late Directory dir;
+  late String scopeRoot;
+  late String sharedPath;
+  late CommunityStore store;
+  late CommunityAuthService auth;
+  final config = CommunityAuthConfig.validate(url: _origin, key: 'fixture');
+  final storage = D422FixtureStorage();
+  final requests = <String>[];
+
+  // Programmable server state.
+  String requiredPolicy = _newPolicy;
+  String requiredPolicyHash = _newPolicyHash;
+  String consentState = 'active';
+  String consentGrant = _newGrant;
+  String consentPolicy = _newPolicy;
+  String consentPolicyHash = _newPolicyHash;
+  String serverFingerprint = _fp;
+  String? serverDataset = _dataset;
+  String liveConnection = _newConnection;
+  int liveEpoch = 337;
+  String connectionStatus = 'active';
+  bool boundToCurrentSession = true;
+  bool otherDeviceActive = false;
+  String takeoverConnection = _newConnection;
+  int takeoverEpoch = 339;
+  int registrations = 0;
+  int? statusHttpStatus;
+  void Function()? onStatusRequest;
+
+  late final MockClient httpClient = MockClient((request) async {
+    final path = request.url.path;
+    requests.add(path);
+    if (path == '/auth/v1/user') {
+      return http.Response(
+        jsonEncode({
+          'id': _owner,
+          'identities': [
+            {
+              'provider': 'kakao',
+              'identity_data': {'sub': _member},
+            },
+          ],
+        }),
+        200,
+      );
+    }
+    if (path.endsWith('/binding-check')) {
+      return http.Response(
+        jsonEncode({'protocol': 3, 'state': 'mine'}),
+        200,
+        headers: const {'content-type': 'application/json'},
+      );
+    }
+    if (path.endsWith('/policy')) {
+      return http.Response(
+        jsonEncode({
+          'version': requiredPolicy,
+          'consent_text_sha256': requiredPolicyHash,
+          'title': '지도 공유 동의',
+          'body': '동의 본문',
+        }),
+        200,
+        headers: const {'content-type': 'application/json'},
+      );
+    }
+    if (path.endsWith('/connections')) {
+      registrations++;
+      final body = jsonDecode(request.body) as Map;
+      if (body['takeover'] == true) {
+        liveConnection = takeoverConnection;
+        liveEpoch = takeoverEpoch;
+        connectionStatus = 'active';
+        otherDeviceActive = false;
+      }
+      return http.Response(
+        jsonEncode({
+          'protocol': 3,
+          'connection_id': liveConnection,
+          'writer_epoch': liveEpoch,
+          'superseded_previous': body['takeover'] == true,
+        }),
+        200,
+        headers: const {'content-type': 'application/json'},
+      );
+    }
+    if (path.endsWith('/status')) {
+      onStatusRequest?.call();
+      final failure = statusHttpStatus;
+      if (failure != null) {
+        return http.Response('{"error":"unavailable"}', failure);
+      }
+      final consentValid =
+          consentState == 'active' &&
+          consentPolicy == requiredPolicy &&
+          consentPolicyHash == requiredPolicyHash;
+      final body = <String, Object?>{
+        'protocol': 1,
+        'gate': {
+          'kakao': true,
+          'consent': consentValid,
+          'can_enter': consentValid,
+          'reasons': consentValid ? [] : ['consent_outdated'],
+        },
+        'policy': {
+          'required_version': requiredPolicy,
+          'consent_text_sha256': requiredPolicyHash,
+        },
+        'consent': {
+          'state': consentState,
+          'grant_id': consentGrant,
+          'policy_version': consentPolicy,
+          'consent_text_sha256': consentPolicyHash,
+          'granted_at': _at,
+        },
+        'contributor': {'status': 'active'},
+        'official_account': {'dataset_key': serverDataset},
+        if (otherDeviceActive)
+          'active_writer': {'target_token': takeoverFixtureTarget},
+        'connection': {
+          'connection_id': liveConnection,
+          'status': otherDeviceActive ? 'superseded' : connectionStatus,
+          'writer_epoch': liveEpoch,
+          'bound_to_current_session': boundToCurrentSession,
+          'last_accepted_revision': 10,
+          'source_app': 'safetyreport-mobile',
+          'source_mode': 'standalone',
+        },
+        'account': {
+          'fingerprint': serverFingerprint,
+          'hidden_reason': [],
+          'recovery_required': false,
+          'recovery_epoch': null,
+          'eligibility_revision': '0',
+          'consent_epoch': 2,
+        },
+        'server_time': DateTime.now().toUtc().toIso8601String(),
+        'ingest': {
+          'contracts': [2, 3],
+          'paused': false,
+        },
+        'account_upload': {
+          'state': 'allowed',
+          'reason': null,
+          'inquiry_id': null,
+          'revision': '0',
+          'blocked_at': null,
+        },
+        'upload_allowed': {
+          'can_issue_upload_session': {'allowed': true, 'code': 'allowed'},
+          'can_upload_batch': {
+            'allowed': false,
+            'code': 'upload_session_required',
+          },
+        },
+      };
+      return http.Response(
+        jsonEncode(body),
+        200,
+        headers: const {'content-type': 'application/json; charset=utf-8'},
+      );
+    }
+    return http.Response('{"error":"unexpected:$path"}', 404);
+  });
+
+  Future<void> setUp() async {
+    dir = await Directory.systemTemp.createTemp('ordinary_writer_');
+    scopeRoot = '${dir.path}/creation-scope';
+    await Directory(scopeRoot).create(recursive: true);
+    SharedPreferences.setMockInitialValues({
+      AppPrefsKeys.appMode: 'standalone',
+      AppPrefsKeys.standaloneUsername: _user,
+      AppPrefsKeys.officialSessionEpoch: 'fixture-epoch',
+      AppPrefsKeys.sharingSelected: true,
+      DirectKakaoOwner.prefsMemberIdKey: _member,
+      'native_config_generation': 2,
+    });
+    FlutterSecureStorage.setMockInitialValues({});
+
+    databaseFactory.setDatabasesPath(dir.path);
+    sharedPath = '${dir.path}/community.db';
+
+    LocalDbService.communityScopeRootForTest = scopeRoot;
+    await LocalDbService.closeDb();
+    await LocalDbService.db;
+    await LocalDbService.setMeta(LocalDbService.kakaoMemberMetaKey, _member);
+
+    final claims = base64UrlEncode(
+      utf8.encode(
+        jsonEncode({
+          'iss': '$_origin/auth/v1',
+          'sub': _owner,
+          'session_id': _session,
+          'exp': 4102444800,
+        }),
+      ),
+    );
+    await storage.write(
+      key: CommunityAuthService.sessionKey,
+      value: jsonEncode({
+        'v': 1,
+        'state': 'active',
+        'user_id': _owner,
+        'kakao_id': _member,
+        'connected_at': _at,
+        'login_instance': _loginTag,
+        'access_token': 'fixture.$claims.signature',
+        'refresh_token': 'fixture-refresh',
+        'expires_at': 4102444800,
+      }),
+    );
+    await storage.write(
+      key: 'community_consent_history_v1:$_fp',
+      value: jsonEncode({
+        'grant_id': _newGrant,
+        'last_g1': {'member': _member, 'dataset': _dataset},
+      }),
+    );
+
+    auth = _FixtureAuthService(
+      config: config,
+      client: httpClient,
+      storage: storage,
+    );
+    await auth.load();
+    CommunityAuthService.instance = auth;
+
+    store = await CommunityStore.open(
+      path: sharedPath,
+      scopeRoot: scopeRoot,
+      factory: databaseFactoryFfiNoIsolate,
+    );
+    await store.setMeta('db_incarnation', dbUuid);
+    await store.setMeta('local_dataset_id', _local);
+    await store.setMeta('work_generation', '0');
+    await store.setMeta('source_generation', '0');
+    await store.setMeta('dataset_history', '[]');
+    await store.setMeta('access_denial_revision_v1', '0');
+    (auth as _FixtureAuthService).publishConnected();
+  }
+
+  /// Writes the live context and the stored connection the live status names.
+  Future<void> seedLive({
+    required String connection,
+    required int epoch,
+    String grant = _newGrant,
+    String policy = _newPolicy,
+    String policyHash = _newPolicyHash,
+    bool active = true,
+    String? inactiveReason,
+    String? denial,
+    bool superseded = false,
+  }) async {
+    liveConnection = connection;
+    liveEpoch = epoch;
+    consentGrant = grant;
+    consentPolicy = policy;
+    consentPolicyHash = policyHash;
+    requiredPolicy = policy;
+    requiredPolicyHash = policyHash;
+    connectionStatus = superseded ? 'superseded' : 'active';
+    otherDeviceActive = superseded;
+    await store.db.delete('context');
+    await store.db.insert('context', {
+      'id': 1,
+      'state': active ? 'active' : 'inactive',
+      'inactive_reason': inactiveReason,
+      'contributor_fingerprint': _fp,
+      'connection_id': connection,
+      'writer_epoch': epoch,
+      'dataset_key': _dataset,
+      'consent_grant_id': grant,
+      'policy_version': policy,
+      'consent_text_sha256': policyHash,
+      'source_app': 'safetyreport-mobile',
+      'source_mode': 'standalone',
+      'verified_at': _at,
+    });
+    if (denial == null) {
+      await store.db.delete(
+        'meta',
+        where: 'key=?',
+        whereArgs: ['access_explicit_denial_v1'],
+      );
+    } else {
+      await store.setMeta('access_explicit_denial_v1', denial);
+    }
+    await storage.write(
+      key: CommunityGate.connectionStorageKey,
+      value: jsonEncode({
+        'v': 1,
+        'connection_id': connection,
+        'connection_secret': 'fixture-secret',
+        'dataset_key': _dataset,
+        'project_namespace': _namespace,
+        'writer_epoch': epoch,
+      }),
+    );
+  }
+
+  Future<void> seedOrigin({
+    String grant = _newGrant,
+    String connection = _newConnection,
+    int epoch = 337,
+    int revision = 0,
+    Map<String, Object?>? override,
+    bool exists = true,
+  }) async {
+    if (!exists) {
+      await store.db.delete(
+        'meta',
+        where: 'key=?',
+        whereArgs: [localCaptureOriginMetaKey],
+      );
+      return;
+    }
+    await store.setMeta(
+      localCaptureOriginMetaKey,
+      jsonEncode(
+        override ??
+            {
+              'grant_id': grant,
+              'owner_id': _owner,
+              'dataset_key': _dataset,
+              'local_dataset_id': _local,
+              'db_incarnation': dbUuid,
+              'revocation_revision': revision,
+              'recorded_at': _ordinaryOriginAt,
+              'contributor_fingerprint': _fp,
+              'connection_id': connection,
+              'writer_epoch': epoch,
+            },
+      ),
+    );
+  }
+
+  /// The personal-only official change receipt of an S20 FE install.
+  Future<void> seedPersonalOnlyReceipt() async {
+    await store.setMeta(
+      sharedScopeChangeRecordKey,
+      jsonEncode({
+        'v': 1,
+        'change_id': _change,
+        'target_digest': sha256.convert(utf8.encode(_user)).toString(),
+        'remote_disposition': 'not_applicable',
+        'remote_scopes': <Object?>[],
+        'external_stamp': _oldPolicyHash,
+        'fenced_sql_stamp': _oldPolicyHash,
+      }),
+    );
+  }
+
+  Future<String?> originRaw() => store.meta(localCaptureOriginMetaKey);
+
+  CommunityGate makeGate() => CommunityGate(
+    auth: auth,
+    config: config,
+    store: store,
+    appMode: () => 'standalone',
+    officialAccountId: () async => _user,
+    checkDataOwner: (_) async => 'ok',
+    mayQuerySharingOverride: () async => true,
+    httpClient: httpClient,
+    secureStorage: storage,
+    deviceLabel: () => 'S20 FE',
+    platformName: () => 'android',
+    takeoverProofForTest:
+        ({
+          required store,
+          required owner,
+          required authGeneration,
+          required dataset,
+          required binding,
+          required current,
+        }) async {
+          final issuedAt = DateTime.now().toUtc();
+          final expiresAt = issuedAt.add(const Duration(minutes: 5));
+          return IssuedTakeoverProof.fromJson({
+            'protocol': 3,
+            'purpose': 'takeover',
+            'proof_id': '88888888-8888-4888-8888-888888888881',
+            'account_id': owner,
+            'attempt_id': binding['attempt_id'],
+            'challenge_id': '88888888-8888-4888-8888-888888888882',
+            'key_id': '88888888-8888-4888-8888-888888888883',
+            'dataset_key': dataset,
+            'expected_writer_token': binding['expected_writer_token'],
+            'issued_at': issuedAt.toIso8601String(),
+            'expires_at': expiresAt.toIso8601String(),
+          });
+        },
+  );
+
+  Future<void> tearDown() async {
     LocalDbService.communityScopeRootForTest = null;
     try {
       await LocalDbService.closeDb();
@@ -3034,6 +3458,554 @@ void main() {
       );
     },
   );
+
+  group('Issue 176 ordinary writer origin advance', () {
+    Map<String, Object?> originMap(String raw) =>
+        (jsonDecode(raw) as Map).cast<String, Object?>();
+
+    test(
+      '(가) ordinary Fold shape: one live confirmation moves the origin to the live writer and keeps its identifiers',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+
+        final before = originMap((await fx.originRaw())!);
+        expect(before['connection_id'], _foldOldConnection);
+        expect(before['writer_epoch'], 330);
+        expect(await gate.refreshNow(), isNotNull);
+
+        final after = originMap((await fx.originRaw())!);
+        expect(after['grant_id'], _newGrant);
+        expect(after['connection_id'], _foldLiveConnection);
+        expect(after['writer_epoch'], 337);
+        expect(after['revocation_revision'], 1);
+        for (final key in [
+          'owner_id',
+          'dataset_key',
+          'local_dataset_id',
+          'db_incarnation',
+          'contributor_fingerprint',
+        ]) {
+          expect(after[key], before[key], reason: key);
+        }
+      },
+    );
+
+    test(
+      '(가-2) ordinary S20 FE shape: a personal-only official change receipt still advances the origin after live confirmation',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _s20LiveConnection, epoch: 338);
+        await fx.seedOrigin(
+          connection: _s20OldConnection,
+          epoch: 332,
+          revision: 0,
+        );
+        await fx.seedPersonalOnlyReceipt();
+        final receipt = await fx.store.meta(sharedScopeChangeRecordKey);
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+
+        final admission = await SharingWorkAdmission.read(fx.store);
+        expect(admission, isNotNull);
+        expect(admission!.allowsOrdinaryWriterOriginAdvance, isTrue);
+        expect(admission.closesAccountChangeHold, isFalse);
+
+        final before = originMap((await fx.originRaw())!);
+        expect(before['connection_id'], _s20OldConnection);
+        expect(before['writer_epoch'], 332);
+        await gate.refreshNow();
+
+        final after = originMap((await fx.originRaw())!);
+        expect(after['grant_id'], _newGrant);
+        expect(after['connection_id'], _s20LiveConnection);
+        expect(after['writer_epoch'], 338);
+        expect(after['revocation_revision'], 0);
+        for (final key in [
+          'owner_id',
+          'dataset_key',
+          'local_dataset_id',
+          'db_incarnation',
+          'contributor_fingerprint',
+        ]) {
+          expect(after[key], before[key], reason: key);
+        }
+        expect(await fx.store.meta(sharedScopeChangeRecordKey), receipt);
+      },
+    );
+
+    test(
+      '(가-3) ordinary writer_superseded reconnect advances the origin in one takeover',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(
+          connection: _foldLiveConnection,
+          epoch: 337,
+          active: false,
+          inactiveReason: 'gate:writer_superseded',
+          denial: 'writer_superseded',
+          superseded: true,
+        );
+        fx.takeoverConnection = _foldOldConnection;
+        fx.takeoverEpoch = 339;
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setBool(UserActionNotifier.prefsWriterSuperseded, true);
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+        expect(gate.writerSuperseded, isTrue);
+
+        final expected = await gate.prepareTakeoverTarget();
+        expect(expected, isNotNull, reason: gate.notice);
+        expect(
+          await gate.requestTakeoverOutcome(expected: expected!),
+          TakeoverOutcome.succeeded,
+          reason: gate.notice,
+        );
+
+        final after = originMap((await fx.originRaw())!);
+        expect(after['grant_id'], _newGrant);
+        expect(after['connection_id'], _foldOldConnection);
+        expect(after['writer_epoch'], 339);
+        expect(after['revocation_revision'], 1);
+      },
+    );
+
+    test(
+      '(나) the updated origin opens hasOrdinaryAccountChangeWriter while the old one stays closed',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+
+        expect(
+          await hasOrdinaryAccountChangeWriter(fx.store, _dataset),
+          isFalse,
+        );
+        await gate.refreshNow();
+        expect(
+          await hasOrdinaryAccountChangeWriter(fx.store, _dataset),
+          isTrue,
+        );
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        expect(
+          await hasOrdinaryAccountChangeWriter(fx.store, _dataset),
+          isFalse,
+        );
+      },
+    );
+
+    test(
+      '(나-2) capture retirement accepts the live writer and rejects the prior one',
+      () {
+        String origin(String connection, int epoch) => jsonEncode({
+          'grant_id': _newGrant,
+          'owner_id': _owner,
+          'dataset_key': _dataset,
+          'local_dataset_id': _local,
+          'db_incarnation': '5b0e7f3a-4c2d-4e1f-8a9b-000000000abc',
+          'revocation_revision': 1,
+          'recorded_at': _ordinaryOriginAt,
+          'contributor_fingerprint': _fp,
+          'connection_id': connection,
+          'writer_epoch': epoch,
+        });
+        final observations = [
+          (
+            datasetKey: _dataset,
+            grantId: _newGrant,
+            connectionId: _foldLiveConnection,
+            epoch: 337,
+          ),
+        ];
+        bool retire(String? raw) => canRetireCapture(
+          raw,
+          owner: _owner,
+          localDataset: _local,
+          observations: observations,
+        );
+        expect(retire(origin(_foldOldConnection, 330)), isFalse);
+        expect(retire(origin(_foldLiveConnection, 337)), isTrue);
+        expect(retire(null), isTrue);
+      },
+    );
+
+    test(
+      '(나-3) D422 reconfirmation reader accepts the live writer and rejects the prior one',
+      () async {
+        final fx = _D422PolicyFixture();
+        await fx.setUp(
+          inactiveReason: 'gate:writer_superseded',
+          explicitDenial: null,
+          prefsSuperseded: false,
+        );
+        addTearDown(fx.tearDown);
+        final personal = await _seedAdvancedOriginStuckState(fx);
+        final reader = OwnerLegacyIntakeReader(
+          personalDbPath: personal,
+          authConfig: fx.config,
+          documentsDir: fx.dir.path,
+          accountRecoveryRoot: Directory('${fx.dir.path}/account-recovery'),
+        );
+        Future<PostBindReapproval?> read() => PostBindReapproval.read(
+          store: fx.store,
+          auth: fx.auth,
+          record: fx.record,
+          username: _user,
+          personal: personal,
+          reader: reader,
+        );
+        final lines = <String>[];
+        RuntimeDiagnostics.sink = lines.add;
+        addTearDown(() => RuntimeDiagnostics.sink = null);
+        bool hasDiag(String phase, String code) => lines.any((line) {
+          final record =
+              jsonDecode(line.substring(RuntimeDiagnostics.tag.length + 1))
+                  as Map;
+          return record['event'] == 'reconfirmation' &&
+              record['phase'] == phase &&
+              record['code'] == code;
+        });
+
+        // The origin names the live connection at an older writer epoch (6)
+        // while the sealed/live context uses epoch 7. Only the exact live
+        // writer tuple may pass; an older epoch is refused.
+        await fx.store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode(
+            _advancedOrigin(
+              fx.dbUuid,
+              connection: _secondConnection,
+              epoch: 6,
+            ),
+          ),
+        );
+        lines.clear();
+        expect(await read(), isNull);
+        expect(hasDiag('maintenanceOrigin', 'maintenance_mismatch'), isTrue);
+        expect(
+          await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+          isFalse,
+        );
+
+        // The origin now names exactly the live writer.
+        await fx.store.setMeta(
+          localCaptureOriginMetaKey,
+          jsonEncode(
+            _advancedOrigin(
+              fx.dbUuid,
+              connection: _secondConnection,
+              epoch: 7,
+            ),
+          ),
+        );
+        lines.clear();
+        final advanced = await read();
+        if (advanced != null) {
+          expect(advanced.kind, PostBindReapprovalKind.maintenance);
+        }
+        expect(hasDiag('maintenanceOrigin', 'maintenance_match'), isTrue);
+        expect(
+          await hasReconfirmedAccess(fx.store, fx.record, auth: fx.auth),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      '(라) a new local draft records the live writer after the origin advances',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+
+        final draft = await LocalCaptureDraft.beforeFetch(
+          sharing: SharingStatusService(store: fx.store),
+          store: fx.store,
+          projectNamespace: _namespace,
+        );
+        expect(draft.scope, isNotNull);
+        expect(draft.scope!.context['connection_id'], _foldLiveConnection);
+        expect(draft.scope!.context['writer_epoch'], 337);
+        expect(draft.scope!.context['consent_grant_id'], _newGrant);
+      },
+    );
+
+    test(
+      '(마) an origin already equal to the context writes nothing and keeps every byte',
+      () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldLiveConnection,
+          epoch: 337,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+
+        await fx.store.db.execute(
+          'CREATE TABLE origin_write_probe (n INTEGER)',
+        );
+        await fx.store.db.insert('origin_write_probe', {'n': 0});
+        await fx.store.db.execute(
+          "CREATE TRIGGER origin_update_probe AFTER UPDATE ON meta "
+          "WHEN NEW.key='sharing_capture_origin_v1' "
+          'BEGIN UPDATE origin_write_probe SET n=n+1; END',
+        );
+        await fx.store.db.execute(
+          "CREATE TRIGGER origin_insert_probe AFTER INSERT ON meta "
+          "WHEN NEW.key='sharing_capture_origin_v1' "
+          'BEGIN UPDATE origin_write_probe SET n=n+1; END',
+        );
+
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        final after = await fx.originRaw();
+        final writes =
+            (await fx.store.db.query(
+                  'origin_write_probe',
+                  columns: ['n'],
+                )).single['n']
+                as int;
+        expect(writes, 0);
+        expect(after, before);
+      },
+    );
+
+    group('(다) no advance when the live proof or the origin is not eligible', () {
+      Future<_OrdinaryWriterFixture> fixtureWithMismatchedServer() async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        fx.liveEpoch = 336;
+        return fx;
+      }
+
+      test('(다-1) uploadVerified false leaves the raw origin untouched', () async {
+        final fx = await fixtureWithMismatchedServer();
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-2) a failed AccessEvidence.confirm leaves the raw origin untouched', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        await fx.store.setMeta('revoke_pending', '{}');
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-3) a missing origin is never created', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(exists: false);
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        await gate.refreshNow();
+        expect(await fx.originRaw(), isNull);
+      });
+
+      test('(다-4) a tombstone keeps its exact bytes', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(override: {'revocation_revision': 1});
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-5a) an unsealed non-legacy origin keeps its exact bytes', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          override: {
+            'grant_id': _newGrant,
+            'owner_id': _owner,
+            'dataset_key': _dataset,
+            'local_dataset_id': _local,
+            'db_incarnation': null,
+            'revocation_revision': 1,
+            'recorded_at': _ordinaryOriginAt,
+            'contributor_fingerprint': _fp,
+            'connection_id': _foldOldConnection,
+            'writer_epoch': 330,
+          },
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-5b) a legacy-adoption origin promotes only db_incarnation', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          override: {
+            'grant_id': _newGrant,
+            'owner_id': _owner,
+            'dataset_key': _dataset,
+            'local_dataset_id': _local,
+            'db_incarnation': null,
+            'revocation_revision': 1,
+            'recorded_at': _ordinaryOriginAt,
+            'contributor_fingerprint': _fp,
+            'connection_id': _foldOldConnection,
+            'writer_epoch': 330,
+          },
+        );
+        await fx.store.setMeta(
+          'creation_receipt',
+          jsonEncode({
+            'v': 2,
+            'creator': 'legacy-adoption',
+            'operation': 'legacy_never_bound_row_D244',
+            'created_at': _at,
+            'creationOperationId': _creationOp,
+            'installationId': _install,
+            'dbUuid': fx.dbUuid,
+            'logicalStore': fx.sharedPath,
+            'phase': 'activated',
+            'revision': 1,
+            'activation': null,
+          }),
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = originMap((await fx.originRaw())!);
+        await gate.refreshNow();
+        final after = originMap((await fx.originRaw())!);
+        expect(after['db_incarnation'], fx.dbUuid);
+        expect(after['connection_id'], before['connection_id']);
+        expect(after['writer_epoch'], before['writer_epoch']);
+        expect(after['recorded_at'], before['recorded_at']);
+      });
+
+      test('(다-6) a different origin grant keeps its exact bytes', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          grant: _oldGrant,
+          connection: _foldOldConnection,
+          epoch: 330,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-7) the same writer epoch keeps its exact bytes', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _foldOldConnection,
+          epoch: 337,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+
+      test('(다-8) an older live epoch keeps its exact bytes', () async {
+        final fx = _OrdinaryWriterFixture();
+        await fx.setUp();
+        addTearDown(fx.tearDown);
+        await fx.seedLive(connection: _foldLiveConnection, epoch: 337);
+        await fx.seedOrigin(
+          connection: _s20OldConnection,
+          epoch: 338,
+          revision: 1,
+        );
+        final gate = fx.makeGate();
+        addTearDown(gate.dispose);
+        final before = await fx.originRaw();
+        await gate.refreshNow();
+        expect(await fx.originRaw(), before);
+      });
+    });
+  });
 }
 
 /// Minimal path_provider stand-in for the retained cloud reader, which resolves

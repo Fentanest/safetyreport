@@ -3754,20 +3754,42 @@ class CommunityGate extends ChangeNotifier with WidgetsBindingObserver {
                   _registeredRetainedWriterGrant == grant &&
                   grant == workAdmission.retainedWriter!.grant &&
                   grant != workAdmission.retainedWriter!.originalGrant;
-              if (!sameAccount || startSharing) {
+              final ordinaryWriterAdvance =
+                  confirmed &&
+                  workAdmission?.allowsOrdinaryWriterOriginAdvance == true;
+              if (!sameAccount || startSharing || ordinaryWriterAdvance) {
                 try {
-                  await recordLocalCaptureOrigin(
-                    store: currentStore,
-                    confirmation: proof,
-                    grantId: grant,
-                    legacyOnly:
-                        !sameAccount &&
-                        !advanceRetainedGrant &&
-                        !advanceRetainedWriter,
-                    replaceUnboundOrigin: sameAccount,
-                    allowGrantAdvance: advanceRetainedGrant,
-                    allowWriterAdvance: advanceRetainedWriter,
-                  );
+                  var firstResult = CaptureOriginRecordResult.refused;
+                  if (!sameAccount || startSharing) {
+                    firstResult = await recordLocalCaptureOrigin(
+                      store: currentStore,
+                      confirmation: proof,
+                      grantId: grant,
+                      legacyOnly:
+                          !sameAccount &&
+                          !advanceRetainedGrant &&
+                          !advanceRetainedWriter,
+                      replaceUnboundOrigin: sameAccount,
+                      allowGrantAdvance: advanceRetainedGrant,
+                      allowWriterAdvance: advanceRetainedWriter,
+                    );
+                  }
+                  if (firstResult != CaptureOriginRecordResult.promoted &&
+                      firstResult != CaptureOriginRecordResult.inserted &&
+                      ordinaryWriterAdvance &&
+                      !advanceRetainedGrant &&
+                      !advanceRetainedWriter) {
+                    // This device has no D422 ReconfirmationRecord. The legacy
+                    // writers above refuse to move an ordinary origin, so the
+                    // live-confirmed writer advances it without touching the
+                    // grant, revision or other origin fields.
+                    await recordLocalCaptureOrigin(
+                      store: currentStore,
+                      confirmation: proof,
+                      grantId: grant,
+                      allowWriterAdvance: true,
+                    );
+                  }
                 } catch (error) {
                   RuntimeDiagnostics.emit(
                     RuntimeDiagEvent.channel,

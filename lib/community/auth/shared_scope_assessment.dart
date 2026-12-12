@@ -200,6 +200,11 @@ final class SharingWorkAdmission {
   final RetainedWriterReconnect? retainedConsentRenewal;
   bool get closesAccountChangeHold => _sameAccount != null || _completed != null;
 
+  /// Ordinary sharing writers (no D422 ReconfirmationRecord) may advance a
+  /// sealed capture origin's writer tuple after live server confirmation.
+  bool get allowsOrdinaryWriterOriginAdvance =>
+      !_requiresReconfirmedAccess || closesAccountChangeHold;
+
   static Future<Map<String, Object?>> _read(DatabaseExecutor db) async => {
     for (final row in await db.query(
       'meta',

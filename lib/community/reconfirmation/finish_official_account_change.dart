@@ -583,18 +583,46 @@ Future<OfficialAccountChangeCompletion> _sealNewOfficialCleanup(
 String? _captureDigest(String? raw) =>
     raw == null ? null : reconfirmationDigest('official_change_capture', raw);
 
-bool _canRetireCapture(String? raw, PendingAccountChangeIntake intake) {
+bool _canRetireCapture(String? raw, PendingAccountChangeIntake intake) =>
+    canRetireCapture(
+      raw,
+      owner: intake.login.owner,
+      localDataset: intake.source.localDataset,
+      observations: [
+        for (final observed in intake.source.observations)
+          (
+            datasetKey: observed.pair.datasetKey,
+            grantId: observed.grantId,
+            connectionId: observed.pair.connectionId,
+            epoch: observed.epoch,
+          ),
+      ],
+    );
+
+/// The capture retirement guard without its private intake argument. Production
+/// uses the same comparisons through [_canRetireCapture]; the test seam only
+/// makes the strict writer match reachable without a host account-change flow.
+@visibleForTesting
+bool canRetireCapture(
+  String? raw, {
+  required String owner,
+  required String localDataset,
+  required Iterable<
+    ({String datasetKey, String grantId, String connectionId, int epoch})
+  >
+  observations,
+}) {
   if (raw == null) return true;
   final capture = LocalCaptureOrigin.tryParse(jsonDecode(raw));
   return capture?.isKnownGrant == true &&
-      capture?.ownerId == intake.login.owner &&
-      capture?.localDatasetId == intake.source.localDataset &&
-      intake.source.observations.any(
+      capture?.ownerId == owner &&
+      capture?.localDatasetId == localDataset &&
+      observations.any(
         (observed) =>
-            observed.pair.datasetKey == capture?.datasetKey &&
+            observed.datasetKey == capture?.datasetKey &&
             observed.grantId == capture?.consentGrantId &&
             (capture?.connectionId == null ||
-                (capture?.connectionId == observed.pair.connectionId &&
+                (capture?.connectionId == observed.connectionId &&
                     capture?.writerEpoch == observed.epoch)),
       );
 }
